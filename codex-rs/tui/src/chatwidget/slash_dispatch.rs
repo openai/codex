@@ -602,7 +602,7 @@ impl ChatWidget {
             )),
             SlashCommand::Warnings => self.app_event_tx.send(AppEvent::OpenWarnings),
             SlashCommand::Status => {
-                let quota_request = self.should_prefetch_rate_limits().then(uuid::Uuid::new_v4);
+                let quota_request = self.rate_limit_source().map(|_| uuid::Uuid::new_v4());
                 self.show_status(quota_request);
                 if let Some(request_id) = quota_request {
                     self.app_event_tx.send(AppEvent::RefreshRateLimits {

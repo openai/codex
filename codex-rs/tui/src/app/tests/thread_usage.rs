@@ -136,6 +136,7 @@ async fn quota_reply_updates_account_in_open_status_view() -> Result<()> {
             origin,
             request_id,
             hard_stop_generation,
+            source: RateLimitSource::Account,
             result: Ok(super::rate_limits::account_rate_limits_response(quota)),
         },
     )

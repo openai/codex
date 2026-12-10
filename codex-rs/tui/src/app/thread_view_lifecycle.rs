@@ -171,15 +171,7 @@ impl App {
         } else {
             None
         };
-        self.install_thread_widget(
-            thread_id,
-            init,
-            snapshot
-                .session
-                .as_ref()
-                .map(|session| session.model_provider_id.as_str()),
-            retain_previous,
-        );
+        self.install_thread_widget(thread_id, init, snapshot.session.as_ref(), retain_previous);
         self.before_replay = before_replay;
         if let Some(frame) = presented {
             self.conversation_frame = frame;
@@ -287,16 +279,16 @@ impl App {
         &mut self,
         thread_id: ThreadId,
         init: crate::chatwidget::ChatWidgetInit,
-        provider: Option<&str>,
+        session: Option<&ThreadSessionState>,
         retain_previous: bool,
     ) {
         let widget = ChatWidget::new_with_app_event(init);
         if retain_previous {
             let key = self.thread_view_key(thread_id);
             self.insert_attached_widget(key, widget);
-            self.select_widget(WidgetSelection::Install(key), provider);
+            self.select_widget(WidgetSelection::Install(key), session);
         } else {
-            self.replace_chat_widget_for_provider(widget, provider, Some(thread_id));
+            self.replace_chat_widget_for_session(widget, session, Some(thread_id));
         }
     }
 
@@ -320,33 +312,33 @@ impl App {
     }
 
     pub(super) fn replace_chat_widget(&mut self, chat_widget: ChatWidget) {
-        self.replace_chat_widget_for_provider(
+        self.replace_chat_widget_for_session(
             chat_widget,
-            /*thread_provider*/ None,
+            /*session*/ None,
             self.active_thread_id(),
         );
     }
 
     pub(super) fn select_loaded_view(&mut self, key: ThreadKey) {
         self.park_dot();
-        self.select_widget(WidgetSelection::Select(key), /*thread_provider*/ None);
+        self.select_widget(WidgetSelection::Select(key), /*session*/ None);
     }
 
-    pub(super) fn replace_chat_widget_for_provider(
+    pub(super) fn replace_chat_widget_for_session(
         &mut self,
         chat_widget: ChatWidget,
-        thread_provider: Option<&str>,
+        session: Option<&ThreadSessionState>,
         thread_id: Option<ThreadId>,
     ) {
         self.select_widget(
             WidgetSelection::Replace(Box::new(chat_widget), thread_id),
-            thread_provider,
+            session,
         );
     }
 
     /// Transfer the state shared by all editors in this terminal, including
     /// the yank register, key guard, account notices and last-written OSC title.
-    fn select_widget(&mut self, next: WidgetSelection, thread_provider: Option<&str>) {
+    fn select_widget(&mut self, next: WidgetSelection, session: Option<&ThreadSessionState>) {
         self.conversation_frame = Default::default();
         self.statusline_picker = None;
         self.pending_right_click_paste = None;
@@ -399,7 +391,7 @@ impl App {
         if replacing {
             // The new widget has no thread ID yet, but its catalog may belong to the old thread.
             chat_widget.daybreak_refresh_pending =
-                thread_provider.is_some() && previous.thread_id().is_some();
+                session.is_some() && previous.thread_id().is_some();
         }
         chat_widget.fork_in_progress = previous.fork_in_progress;
         // Transfer the last-written terminal title to the replacement widget
@@ -433,17 +425,20 @@ impl App {
             }
         }
         // Different providers can report identical account details.
-        let thread_provider =
-            thread_provider.or_else(|| (!replacing).then(|| chat_widget.quota_provider_id()));
+        let thread_provider = session
+            .map(|session| session.model_provider_id.as_str())
+            .or_else(|| (!replacing).then(|| chat_widget.quota_provider_id()));
         let provider_changed = !same_backend
             || thread_provider.is_some_and(|provider| {
                 provider != previous.quota_provider_id()
                     || chat_widget.config_ref().model_providers.get(provider)
                         != previous.config_ref().model_providers.get(provider)
             });
+        // Switching live views preserves their own gateway balances and restarts polling.
+        let quota_changed = provider_changed || previous.provider_usage_changed(session);
         let lost_chatgpt_account =
             previous.has_chatgpt_account() && !chat_widget.has_chatgpt_account();
-        if provider_changed || lost_chatgpt_account {
+        if quota_changed || lost_chatgpt_account {
             self.rate_limit_hard_stop_generation =
                 self.rate_limit_hard_stop_generation.wrapping_add(1);
             self.rate_limit_refresh_state.invalidate_recovery();
@@ -454,7 +449,7 @@ impl App {
             && chat_widget.status_account_display() == previous.status_account_display()
             && chat_widget.has_chatgpt_account() == previous.has_chatgpt_account()
         {
-            if !provider_changed {
+            if !quota_changed {
                 chat_widget.inherit_backend_banner_state(previous);
             }
             chat_widget.inherit_security_setup(previous);

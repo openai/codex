@@ -1013,7 +1013,7 @@ async fn detached_peer_keeps_callbacks_pages_and_the_active_command() -> Result<
         /*initial_user_message*/ None,
     );
     app.install_thread_widget(
-        child, init, /*provider*/ None, /*retain_previous*/ true,
+        child, init, /*session*/ None, /*retain_previous*/ true,
     );
     sender.send(row("late callback"));
     app.chat_widget.event_sender().send(row("child"));

@@ -1,0 +1,18 @@
+---
+source: tui/src/status/tests.rs
+expression: "samples.join(\"\\n\\n\")"
+---
+  Monthly spend:  [███████░░░░░░░░░░░░░] 33% left (resets 07:08 on 7 May)
+                  $3.35 of $5.00 used
+
+  Monthly spend:  [████████████████████] 100% left (resets 07:08 on 7 May)
+                  <$0.01 of $1.50 used
+
+  Monthly spend:  [░░░░░░░░░░░░░░░░░░░░] <1% left
+                  (resets 07:08 on 7 May)
+                  <$0.01 left of $100.00
+
+  Monthly spend:  [░░░░░░░░░░░░░░░░░░░░] 0% left (resets 07:08 on 7 May)
+                  $0.00 of $0.00 used
+
+  Monthly spend:  $1.01 used · No limit (resets 07:08 on 7 May)

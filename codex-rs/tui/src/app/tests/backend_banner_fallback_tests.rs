@@ -87,6 +87,7 @@ async fn backend_banner_fallback_updates_task_settings_and_keeps_notice() -> Res
                     request_id: uuid::Uuid::new_v4(),
                 },
                 hard_stop_generation: generation,
+                source: RateLimitSource::Account,
                 result: Ok(response.clone()),
             },
         )
@@ -207,6 +208,7 @@ async fn backend_banner_fallback_uses_current_task_and_accepted_generation() -> 
                     request_id: uuid::Uuid::new_v4(),
                 },
                 hard_stop_generation: generation,
+                source: RateLimitSource::Account,
                 result: Ok(fallback_response()),
             },
         )

@@ -11,6 +11,7 @@ use crate::backend_id::BackendId;
 use codex_app_server_client::CloudRecoveryRelease;
 use codex_app_server_client::TypedRequestError;
 use codex_app_server_protocol::ThreadItem;
+use codex_config::config_toml::is_reserved_model_provider_id;
 use std::io;
 use tokio_util::task::AbortOnDropHandle;
 
@@ -34,9 +35,7 @@ pub(super) struct RuntimeOverrides {
 }
 
 pub(super) fn needs_remote_provider_config(mode: crate::ThreadParamsMode, provider: &str) -> bool {
-    mode == crate::ThreadParamsMode::Remote
-        && !codex_model_provider_info::built_in_model_providers(/*openai_base_url*/ None)
-            .contains_key(provider)
+    mode == crate::ThreadParamsMode::Remote && !is_reserved_model_provider_id(provider)
 }
 
 /// The settings source for a resume attempt.
@@ -1191,7 +1190,7 @@ impl App {
             && needs_remote_provider_config(app_server.thread_params_mode(), provider)
         {
             // The server may have changed credentials under the same ID since the last chat.
-            // Without a current definition, this chat can only use turn-derived quota.
+            // A live thread can still override the provider returned by config/read.
             resume_config.model_providers.remove(provider);
             if let Ok(defaults) = crate::config_update::read_effective_config_with_optional_layers(
                 &app_server.request_handle(),

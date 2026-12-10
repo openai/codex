@@ -20,6 +20,7 @@ use codex_app_server_protocol::CreditsSnapshot as CoreCreditsSnapshot;
 use codex_app_server_protocol::RateLimitSnapshot;
 use codex_app_server_protocol::RateLimitWindow;
 use codex_app_server_protocol::SpendControlLimitSnapshot as CoreSpendControlLimitSnapshot;
+use codex_app_server_protocol::SpendControlUnit;
 use codex_protocol::num_format::format_with_separators;
 
 const STATUS_LIMIT_BAR_SEGMENTS: usize = 20;
@@ -42,6 +43,7 @@ pub(crate) enum StatusRateLimitValue {
     Window {
         /// Percent of the window that has been consumed.
         percent_used: f64,
+        less_than_one_percent_left: bool,
         /// Localized reset string, or `None` when unknown.
         resets_at: Option<String>,
         /// Optional detail line rendered beneath the progress bar.
@@ -120,7 +122,7 @@ pub(crate) struct RateLimitSnapshotDisplay {
     pub secondary: Option<RateLimitWindowDisplay>,
     /// Optional credits metadata when available.
     pub credits: Option<CreditsSnapshotDisplay>,
-    /// Optional effective monthly credit limit from workspace spend controls.
+    /// Effective monthly limit, in workspace credits or provider currency.
     pub individual_limit: Option<SpendControlLimitSnapshotDisplay>,
 }
 
@@ -140,9 +142,10 @@ pub(crate) struct CreditsSnapshotDisplay {
 pub(crate) struct SpendControlLimitSnapshotDisplay {
     /// Local timestamp representing when this monthly usage value was captured.
     pub captured_at: DateTime<Local>,
-    pub percent_remaining: f64,
-    pub used: String,
-    pub limit: String,
+    pub percent_remaining: Option<f64>,
+    pub details: String,
+    pub label: &'static str,
+    pub less_than_one_percent_left: bool,
     pub resets_at: Option<String>,
 }
 
@@ -184,7 +187,12 @@ pub(crate) fn rate_limit_snapshot_display_for_limit(
             .map(|window| RateLimitWindowDisplay::from_window(window, captured_at, clock_format)),
         credits: snapshot.credits.as_ref().map(CreditsSnapshotDisplay::from),
         individual_limit: snapshot.individual_limit.as_ref().and_then(|limit| {
-            SpendControlLimitSnapshotDisplay::from_limit(limit, captured_at, clock_format)
+            SpendControlLimitSnapshotDisplay::from_limit(
+                limit,
+                snapshot.spend_control_reached,
+                captured_at,
+                clock_format,
+            )
         }),
     }
 }
@@ -202,14 +210,41 @@ impl From<&CoreCreditsSnapshot> for CreditsSnapshotDisplay {
 impl SpendControlLimitSnapshotDisplay {
     fn from_limit(
         value: &CoreSpendControlLimitSnapshot,
+        reached: Option<bool>,
         captured_at: DateTime<Local>,
         clock_format: ClockFormat,
     ) -> Option<Self> {
+        let amount = |raw: &str| match value.unit {
+            SpendControlUnit::Credit => format_credit_amount(raw),
+            SpendControlUnit::Usd => format_usd_amount(raw),
+        };
+        let used = amount(&value.used)?;
+        let (label, suffix) = match value.unit {
+            SpendControlUnit::Credit => ("Monthly credit limit", " credits"),
+            SpendControlUnit::Usd => ("Monthly spend", ""),
+        };
+        let less_than_one_percent_left = value.remaining_percent == 0 && reached == Some(false);
+        let (percent_remaining, details) = if value.limit == "unlimited" {
+            (None, format!("{used}{suffix} used · No limit"))
+        } else {
+            let limit = amount(&value.limit)?;
+            let details =
+                if value.unit == SpendControlUnit::Usd && reached == Some(false) && used == limit {
+                    format!("<$0.01 left of {limit}")
+                } else {
+                    format!("{used} of {limit}{suffix} used")
+                };
+            (
+                Some(f64::from(value.remaining_percent.clamp(0, 100))),
+                details,
+            )
+        };
         Some(Self {
             captured_at,
-            percent_remaining: f64::from(value.remaining_percent.clamp(0, 100)),
-            used: format_credit_amount(&value.used)?,
-            limit: format_credit_amount(&value.limit)?,
+            percent_remaining,
+            details,
+            label,
+            less_than_one_percent_left,
             resets_at: DateTime::<Utc>::from_timestamp(value.resets_at, 0).map(|dt| {
                 format_reset_timestamp(dt.with_timezone(&Local), captured_at, clock_format)
             }),
@@ -284,7 +319,9 @@ pub(crate) fn compose_rate_limit_data_many(
             usize::from(snapshot.primary.is_some()) + usize::from(snapshot.secondary.is_some());
         let combine_non_codex_single_limit = show_limit_prefix && window_count == 1;
 
-        if show_limit_prefix && !combine_non_codex_single_limit {
+        let monthly_only =
+            window_count == 0 && credit_value.is_none() && snapshot.individual_limit.is_some();
+        if show_limit_prefix && !combine_non_codex_single_limit && !monthly_only {
             rows.push(StatusRateLimitRow {
                 field_id: None,
                 label: format!("{limit_bucket_label} limit"),
@@ -317,6 +354,7 @@ pub(crate) fn compose_rate_limit_data_many(
                 label,
                 value: StatusRateLimitValue::Window {
                     percent_used: primary.used_percent,
+                    less_than_one_percent_left: false,
                     resets_at: primary.resets_at.clone(),
                     details: None,
                 },
@@ -348,6 +386,7 @@ pub(crate) fn compose_rate_limit_data_many(
                 label,
                 value: StatusRateLimitValue::Window {
                     percent_used: secondary.used_percent,
+                    less_than_one_percent_left: false,
                     resets_at: secondary.resets_at.clone(),
                     details: None,
                 },
@@ -362,17 +401,27 @@ pub(crate) fn compose_rate_limit_data_many(
             });
         }
         if let Some(individual_limit) = snapshot.individual_limit.as_ref() {
+            let details = &individual_limit.details;
+            let value = match individual_limit.percent_remaining {
+                Some(percent_remaining) => StatusRateLimitValue::Window {
+                    percent_used: 100.0 - percent_remaining,
+                    less_than_one_percent_left: individual_limit.less_than_one_percent_left,
+                    resets_at: individual_limit.resets_at.clone(),
+                    details: Some(details.clone()),
+                },
+                None => {
+                    let reset = individual_limit
+                        .resets_at
+                        .as_ref()
+                        .map(|at| format!(" (resets {at})"))
+                        .unwrap_or_default();
+                    StatusRateLimitValue::Text(format!("{details}{reset}"))
+                }
+            };
             rows.push(StatusRateLimitRow {
                 field_id: Some(StatusFieldId::Monthly(snapshot.limit_id.clone())),
-                label: "Monthly credit limit".to_string(),
-                value: StatusRateLimitValue::Window {
-                    percent_used: 100.0 - individual_limit.percent_remaining,
-                    resets_at: individual_limit.resets_at.clone(),
-                    details: Some(format!(
-                        "{} of {} credits used",
-                        individual_limit.used, individual_limit.limit
-                    )),
-                },
+                label: individual_limit.label.to_owned(),
+                value,
             });
         }
     }
@@ -454,6 +503,22 @@ fn format_credit_balance(raw: &str) -> Option<String> {
     }
 
     None
+}
+
+fn format_usd_amount(raw: &str) -> Option<String> {
+    let (whole, fraction) = raw.split_once('.').unwrap_or((raw, ""));
+    if !whole.bytes().all(|b| b.is_ascii_digit()) || !fraction.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let dollars = u128::from(whole.parse::<u64>().ok()?);
+    // Round decimal digits directly so half cents like $1.005 round to $1.01.
+    let digit = |i: usize| u128::from(fraction.as_bytes().get(i).copied().unwrap_or(b'0') - b'0');
+    let cents = dollars * 100 + digit(0) * 10 + digit(1);
+    if cents == 0 && fraction.bytes().any(|b| b != b'0') {
+        return Some("<$0.01".into());
+    }
+    let cents = cents + u128::from(digit(2) >= 5);
+    Some(format!("${}.{:02}", cents / 100, cents % 100))
 }
 
 fn format_credit_amount(raw: &str) -> Option<String> {

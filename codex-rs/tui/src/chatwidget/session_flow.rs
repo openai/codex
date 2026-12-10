@@ -32,7 +32,7 @@ impl ChatWidget {
 
     /// Reconcile this task with retained account state before sending its initial or queued prompt.
     pub(crate) fn schedule_backend_banner_fallback(&mut self, thread_id: ThreadId) -> bool {
-        if !self.should_prefetch_rate_limits()
+        if self.rate_limit_source() != Some(RateLimitSource::Account)
             || (self.current_model() != crate::model_catalog::LUNA_RESERVE_MODEL
                 && self.backend_banner_fallback().is_none())
         {
@@ -139,6 +139,10 @@ impl ChatWidget {
         self.session_network_proxy = session.network_proxy.clone();
         let previous_thread_id = self.thread_id;
         let needs_catalog_check = self.daybreak_refresh_pending;
+        if self.provider_usage_changed(Some(&session)) {
+            self.rate_limit_snapshots_by_limit_id.clear();
+            self.provider_usage_unavailable_for = None;
+        }
         if previous_thread_id != Some(session.thread_id) || self.cloud_picker_selection.is_some() {
             self.dismiss_stale_model_picker();
         }

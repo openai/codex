@@ -215,6 +215,24 @@ pub(crate) struct PluginRemoteSectionError {
     pub(crate) message: String,
 }
 
+/// Identifies whose limits were requested. Account limits are shared across chats,
+/// while a provider can have a different configuration in each thread.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RateLimitSource {
+    Account,
+    Provider {
+        thread_id: ThreadId,
+        provider_id: String,
+    },
+}
+
+#[derive(Debug)]
+pub(crate) enum RateLimitReadError {
+    /// The server confirmed that this thread's provider has no usage endpoint.
+    UsageUnavailable,
+    Failed(String),
+}
+
 /// Distinguishes why a rate-limit refresh was requested so the completion
 /// handler can route the result correctly.
 ///
@@ -228,7 +246,7 @@ pub(crate) struct PluginRemoteSectionError {
 /// rows before showing redemption choices.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RateLimitRefreshOrigin {
-    /// Eagerly fetched after bootstrap for `/status` data and reset availability.
+    /// Fetch ChatGPT quota and reset availability after bootstrap.
     StartupPrefetch { reset_hint_request_id: u64 },
     /// User-initiated via `/status`; the `request_id` correlates with the
     /// status card that should be updated when the fetch completes.
@@ -241,7 +259,7 @@ pub(crate) enum RateLimitRefreshOrigin {
     ResetConsume { request_id: u64 },
     /// Refresh backend recovery after an inference limit error.
     Recovery,
-    /// Background account usage read, scheduled more frequently near exhaustion.
+    /// Poll the active source, starting on attachment for providers with a usage endpoint.
     Periodic,
 }
 
@@ -982,7 +1000,8 @@ pub(crate) enum AppEvent {
         request_id: u64,
         origin: RateLimitRefreshOrigin,
         hard_stop_generation: u64,
-        result: Result<GetAccountRateLimitsResponse, String>,
+        source: RateLimitSource,
+        result: Result<GetAccountRateLimitsResponse, RateLimitReadError>,
     },
 
     /// Open the authenticated account analytics dashboard.

@@ -1891,14 +1891,14 @@ impl App {
             self.install_thread_widget(
                 started.session.thread_id,
                 init,
-                Some(&started.session.model_provider_id),
+                Some(&started.session),
                 /*retain_previous*/ true,
             );
             self.thread_views.detach();
         } else {
-            self.replace_chat_widget_for_provider(
+            self.replace_chat_widget_for_session(
                 ChatWidget::new_with_app_event(init),
-                Some(&started.session.model_provider_id),
+                Some(&started.session),
                 /*thread_id*/ None,
             );
         }

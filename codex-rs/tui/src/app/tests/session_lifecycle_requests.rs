@@ -4364,6 +4364,8 @@ pub(super) enum HistoryCapabilities {
     ThreadStartDuringLegacyShutdown,
     ConfigReadUnsupported(i64),
     ConfigReadFails,
+    LegacyRateLimits,
+    LegacyRateLimitsIgnoresThreadId,
     SuperBindingsUnsupported,
 }
 
@@ -4624,6 +4626,46 @@ pub(super) async fn start_recording_app_server_with_realtime_speech(
                                 message: "saved history unavailable".to_string(),
                             },
                         })
+                    } else if matches!(
+                        history_capabilities,
+                        HistoryCapabilities::LegacyRateLimits
+                            | HistoryCapabilities::LegacyRateLimitsIgnoresThreadId
+                    ) && request.method == "account/rateLimits/read"
+                    {
+                        if history_capabilities == HistoryCapabilities::LegacyRateLimits
+                            && params.is_some_and(serde_json::Value::is_object)
+                        {
+                            JSONRPCMessage::Error(JSONRPCError {
+                                id: request_id,
+                                error: JSONRPCErrorError {
+                                    code: -32600,
+                                    message: "Invalid request: invalid type: map, expected unit"
+                                        .into(),
+                                    data: None,
+                                },
+                            })
+                        } else {
+                            // Older ChatGPT responses can omit accountId and still include USD spend.
+                            let unit =
+                                if history_capabilities == HistoryCapabilities::LegacyRateLimits {
+                                    "credit"
+                                } else {
+                                    "usd"
+                                };
+                            let snapshot = serde_json::from_value(serde_json::json!({
+                                "limitId": "codex", "planType": "business",
+                                "individualLimit": {
+                                    "unit": unit, "used": "32", "limit": "100",
+                                    "remainingPercent": 68, "resetsAt": 2000000000
+                                }
+                            }))?;
+                            JSONRPCMessage::Response(JSONRPCResponse {
+                                id: request_id,
+                                result: serde_json::to_value(
+                                    super::rate_limits::account_rate_limits_response(snapshot),
+                                )?,
+                            })
+                        }
                     } else if let HistoryCapabilities::ConfigReadUnsupported(code) =
                         history_capabilities
                         && request.method == "config/read"

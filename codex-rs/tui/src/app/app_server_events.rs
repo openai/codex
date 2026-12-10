@@ -11,6 +11,7 @@ use super::app_server_requests::ResolvedAppServerRequest;
 use crate::app_command::AppCommand;
 use crate::app_event::AppEvent;
 use crate::app_event::RateLimitRefreshOrigin;
+use crate::app_event::RateLimitSource;
 #[cfg(any(target_os = "windows", test))]
 use crate::app_event::WindowsSandboxEnableMode;
 use crate::app_info::app_info_from_api;
@@ -683,7 +684,8 @@ impl App {
                     // The notification describes the connection account. A parked editor
                     // can receive it only if its own provider uses that account.
                     if key == selected
-                        || (widget.requires_openai_auth && widget.uses_account_quota())
+                        || (widget.requires_openai_auth
+                            && widget.quota_source() == Some(RateLimitSource::Account))
                     {
                         widget.update_account_state(
                             account_display.clone(),

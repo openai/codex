@@ -193,6 +193,7 @@ use crate::app_event::AppEvent;
 use crate::app_event::ExitMode;
 use crate::app_event::PermissionProfileSelection;
 use crate::app_event::RateLimitRefreshOrigin;
+use crate::app_event::RateLimitSource;
 use crate::app_event_sender::AppEventSender;
 use crate::auto_review_denials;
 use crate::auto_review_denials::RecentAutoReviewDenials;
@@ -619,8 +620,9 @@ pub(crate) struct ChatWidget {
     pub(crate) windows_sandbox_elevated_setup_complete: bool,
     token_info: Option<TokenUsageInfo>,
     token_usage_pending: bool,
-    // Status and polling use account usage reads; response streams may identify meters differently.
+    // ChatGPT limits are shared across chats. Gateway spend belongs to this widget's thread.
     rate_limit_snapshots_by_limit_id: BTreeMap<String, RateLimitSnapshotDisplay>,
+    pub(crate) provider_usage_unavailable_for: Option<ThreadId>,
     inherited_quota_provider: Option<String>,
     // Only StatusView owns a report. Finishing a read after dismissal can still update the cache.
     active_status: std::sync::Weak<StatusReport>,

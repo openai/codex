@@ -886,20 +886,52 @@ async fn configured_pet_load_is_deferred_until_after_construction() {
 }
 
 #[tokio::test]
-async fn prefetch_rate_limits_is_gated_on_chatgpt_auth_provider() {
+async fn rate_limit_source_requires_account_auth_or_an_attached_gateway() {
     let (mut chat, _rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
 
-    assert!(!chat.should_prefetch_rate_limits());
+    assert_eq!(chat.rate_limit_source(), None);
 
     // The server requires auth even if the local provider does not.
     chat.config.model_provider.requires_openai_auth = false;
     set_chatgpt_auth(&mut chat);
-    assert!(chat.should_prefetch_rate_limits());
+    assert_eq!(chat.rate_limit_source(), Some(RateLimitSource::Account));
 
     // Conversely, a local OpenAI provider cannot enable usage for a different server.
     chat.config.model_provider.requires_openai_auth = true;
     chat.requires_openai_auth = false;
-    assert!(!chat.should_prefetch_rate_limits());
+    assert_eq!(chat.rate_limit_source(), None);
+
+    chat.has_chatgpt_account = false;
+    chat.config.model_provider_id = "gateway".to_owned();
+    let mut provider = codex_model_provider_info::ModelProviderInfo {
+        name: "Gateway".to_owned(),
+        ..Default::default()
+    };
+    chat.config
+        .model_providers
+        .insert("gateway".to_owned(), provider.clone());
+    assert_eq!(chat.rate_limit_source(), None);
+    provider.usage_url = Some("https://gateway.example.com/v1/usage/me".into());
+    chat.config
+        .model_providers
+        .insert("gateway".to_owned(), provider);
+    assert_eq!(chat.rate_limit_source(), None);
+    let thread_id = ThreadId::new();
+    chat.thread_id = Some(thread_id);
+    let source = chat.rate_limit_source().expect("attached gateway");
+    assert_eq!(
+        source,
+        RateLimitSource::Provider {
+            thread_id,
+            provider_id: "gateway".into()
+        }
+    );
+    assert_eq!(
+        chat.rate_limit_refresh_interval(&source),
+        std::time::Duration::from_secs(/*secs*/ 60)
+    );
+    chat.read_only_history = true;
+    assert_eq!(chat.rate_limit_source(), None);
 }
 
 #[tokio::test]
@@ -1319,9 +1351,8 @@ async fn rolling_rate_limit_snapshot_preserves_prior_individual_limit() {
         .individual_limit
         .as_ref()
         .expect("rolling updates should preserve monthly limits");
-    assert_eq!(individual_limit.used, "8,000");
-    assert_eq!(individual_limit.limit, "25,000");
-    assert_eq!(individual_limit.percent_remaining, 68.0);
+    assert_eq!(individual_limit.details, "8,000 of 25,000 credits used");
+    assert_eq!(individual_limit.percent_remaining, Some(68.0));
 
     chat.on_rate_limit_snapshot(Some(snapshot(/*percent*/ 30.0)));
     let display = chat

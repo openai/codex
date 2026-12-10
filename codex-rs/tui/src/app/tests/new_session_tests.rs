@@ -126,20 +126,49 @@ async fn new_and_resumed_sessions_use_quota_for_the_active_provider() -> Result<
     std::fs::write(
         home.path().join("config.toml"),
         format!(
-            "model_provider = 'amazon-bedrock'\nmodel = 'gpt-5.5'\ncli_auth_credentials_store = 'file'\nchatgpt_base_url = {:?}\nmodel_catalog_json = {catalog_path:?}\nfeatures.apps = true\n\n[model_providers.alt]\nname = 'Alt'\nwire_api = 'responses'\nrequires_openai_auth = true\n\n[model_providers.custom]\nname = 'Custom'\nrequires_openai_auth = false\n",
-            backend.uri(),
+            r#"
+model_provider = 'amazon-bedrock'
+model = 'gpt-5.5'
+cli_auth_credentials_store = 'file'
+chatgpt_base_url = '{url}'
+model_catalog_json = {catalog_path:?}
+features.apps = true
+
+[model_providers.alt]
+name = 'Alt'
+wire_api = 'responses'
+requires_openai_auth = true
+
+[model_providers.custom]
+name = 'Custom'
+requires_openai_auth = false
+
+[model_providers.gateway]
+name = 'Gateway'
+base_url = '{url}/v1'
+usage_url = '{url}/v1/usage/me'
+experimental_bearer_token = 'fake-provider-token'
+"#,
+            url = backend.uri(),
         ),
     )?;
-    let (mut server, _requests, proxy) =
+    let (mut server, requests, proxy) =
         Box::pin(session_lifecycle_requests::start_recording_remote_app_server(&server_config))
             .await?;
+    app.chat_widget.thread_params_mode = server.thread_params_mode();
     app.bind_test_backend(server.backend_id());
     app.app_server_target = AppServerTarget::Remote {
         endpoint: crate::resolve_remote_addr("ws://127.0.0.1:4500")?,
     };
     let mut tui = crate::tui::test_support::make_test_tui()?;
     super::backend_banner_recovery_tests::mock_account_usage(/*used*/ 91)
-        .expect(/*r*/ 6)
+        // Six reset reads, one replay-only poll, and one read from the parked alt thread.
+        .expect(/*r*/ 8)
+        .mount(&backend)
+        .await;
+    wiremock::Mock::given(wiremock::matchers::path("/v1/usage/me"))
+        .respond_with(wiremock::ResponseTemplate::new(/*s*/ 404))
+        .expect(/*r*/ 1)
         .mount(&backend)
         .await;
     for (provider, saved_providers) in [
@@ -150,6 +179,7 @@ async fn new_and_resumed_sessions_use_quota_for_the_active_provider() -> Result<
             "openai",
             &[
                 ("custom", false),
+                ("gateway", false),
                 ("alt", true),
                 ("alt", true),
                 ("alt", false),
@@ -158,6 +188,7 @@ async fn new_and_resumed_sessions_use_quota_for_the_active_provider() -> Result<
         ),
         ("amazon-bedrock", &[]),
         ("custom", &[("openai", true)]),
+        ("gateway", &[("openai", true)]),
     ] {
         if app.chat_widget.config_ref().model_provider_id == "alt" {
             Box::pin(app.archive_current_thread(&mut tui, &mut server)).await?;
@@ -231,12 +262,16 @@ async fn new_and_resumed_sessions_use_quota_for_the_active_provider() -> Result<
             request_id,
             origin: RateLimitRefreshOrigin::Recovery,
             hard_stop_generation,
+            source: RateLimitSource::Account,
             result: Ok(super::rate_limits::account_rate_limits_response(snapshot)),
         };
         Box::pin(app.handle_event(&mut tui, &mut server, late_read)).await?;
         let state = serde_json::to_value(app.chat_widget.statusline_state())?;
         assert_eq!(state["account"]["rate_limits"], serde_json::json!([]));
         let chatgpt = matches!(provider, "openai" | "alt");
+        if provider == "amazon-bedrock" {
+            assert_eq!(app.rate_limit_source(), None);
+        }
         assert_eq!(
             (
                 app.chat_widget.config_ref().model_provider_id.as_str(),
@@ -285,23 +320,87 @@ async fn new_and_resumed_sessions_use_quota_for_the_active_provider() -> Result<
             }
             assert_eq!(app.chat_widget.quota_provider_id(), provider);
             assert_eq!(app.chat_widget.has_chatgpt_account(), chatgpt);
-            assert_eq!(
-                app.chat_widget.rate_limit_refresh_interval().is_some(),
-                chatgpt && shares_quota
-            );
-
-            // An explicit /usage read can complete even when automatic polling is off.
+            let expected_source = if shares_quota {
+                chatgpt.then_some(RateLimitSource::Account)
+            } else {
+                Some(RateLimitSource::Provider {
+                    thread_id: id,
+                    provider_id: provider.into(),
+                })
+            };
+            assert_eq!(app.rate_limit_source(), expected_source);
+            if !chatgpt {
+                assert_eq!(app.rate_limit_poll_deadline(), None);
+                continue;
+            }
+            if !shares_quota {
+                let request_id = uuid::Uuid::new_v4();
+                app.chat_widget.show_status(Some(request_id));
+                app.refresh_rate_limits(
+                    &server,
+                    RateLimitRefreshOrigin::StatusCommand { request_id },
+                );
+                let read =
+                    super::backend_banner_recovery_tests::next_rate_limits_loaded(&mut events)
+                        .await?;
+                assert_matches!(&read, AppEvent::RateLimitsLoaded { result: Err(_), .. });
+                Box::pin(app.handle_event(&mut tui, &mut server, read)).await?;
+                let params = recorded_params(&requests, "account/rateLimits/read");
+                assert_eq!(params.last().unwrap()["threadId"], id.to_string());
+                // Only custom reports usageUnavailable. The gateway returns HTTP 404 and the
+                // parked alt thread retains its old account route. Neither response is spend.
+                assert_eq!(
+                    app.rate_limit_poll_deadline().is_some(),
+                    matches!(provider, "gateway" | "alt"),
+                    "{provider}"
+                );
+                let card = render_bottom_popup(&app.chat_widget, /*width*/ 120);
+                assert!(!card.contains("Monthly spend"), "{card}");
+                assert!(!card.contains("chatgpt.com/settings/usage"), "{card}");
+                app.chat_widget
+                    .handle_key_event(KeyEvent::from(KeyCode::Esc));
+            }
+            // Reset credits belong to the account even when the active provider has its own quota.
             let origin = RateLimitRefreshOrigin::ResetPicker {
                 request_id: app.chat_widget.show_rate_limit_reset_loading_popup(),
             };
             app.refresh_rate_limits(&server, origin);
             let read =
                 super::backend_banner_recovery_tests::next_rate_limits_loaded(&mut events).await?;
+            assert_matches!(
+                &read,
+                AppEvent::RateLimitsLoaded {
+                    source: RateLimitSource::Account,
+                    result: Ok(_),
+                    ..
+                }
+            );
             Box::pin(app.handle_event(&mut tui, &mut server, read)).await?;
+            let params = recorded_params(&requests, "account/rateLimits/read");
+            assert_eq!(
+                params.last().unwrap()["threadId"],
+                serde_json::json!(shares_quota.then_some(id))
+            );
+            let picker = render_bottom_popup(&app.chat_widget, /*width*/ 100);
+            assert!(
+                picker.contains("1 usage limit reset available."),
+                "{picker}"
+            );
             assert_eq!(
                 app.chat_widget.usage_notice(/*width*/ 100).is_some(),
                 shares_quota
             );
+            if provider == "openai" {
+                app.ensure_thread_channel(id).mark_replay_only();
+                app.refresh_rate_limits(&server, RateLimitRefreshOrigin::Periodic);
+                let read =
+                    super::backend_banner_recovery_tests::next_rate_limits_loaded(&mut events)
+                        .await?;
+                assert_matches!(&read, AppEvent::RateLimitsLoaded { result: Ok(_), .. });
+                Box::pin(app.handle_event(&mut tui, &mut server, read)).await?;
+                let params = recorded_params(&requests, "account/rateLimits/read");
+                assert_eq!(params.last().unwrap()["threadId"], serde_json::Value::Null);
+            }
             app.chat_widget.handle_key_event(KeyCode::Esc.into());
         }
     }
@@ -517,6 +616,7 @@ async fn new_session_on_same_provider_preserves_quota_and_pending_recovery() -> 
         request_id,
         origin: RateLimitRefreshOrigin::Recovery,
         hard_stop_generation,
+        source: RateLimitSource::Account,
         result: Ok(super::rate_limits::account_rate_limits_response(snapshot)),
     };
     Box::pin(app.handle_event(&mut tui, &mut server, reply)).await?;
@@ -545,7 +645,7 @@ async fn switching_to_a_cached_side_chat_clears_the_previous_providers_quota() -
         .await?;
     app.drain_active_thread_events(&mut tui).await?;
     set_chatgpt_auth(&mut app.chat_widget);
-    assert!(app.chat_widget.rate_limit_refresh_interval().is_some());
+    assert_eq!(app.rate_limit_source(), Some(RateLimitSource::Account));
     let quota = super::rate_limits::rate_limit_snapshot(
         /*used_percent*/ 73, /*rate_limit_reached_type*/ None,
         /*spend_control_reached*/ None,
@@ -584,6 +684,7 @@ async fn switching_to_a_cached_side_chat_clears_the_previous_providers_quota() -
         AppEvent::RateLimitsLoaded {
             request_id,
             hard_stop_generation,
+            source: RateLimitSource::Account,
             origin: RateLimitRefreshOrigin::Periodic,
             result: Ok(super::rate_limits::account_rate_limits_response(quota)),
         },
@@ -592,7 +693,7 @@ async fn switching_to_a_cached_side_chat_clears_the_previous_providers_quota() -
     let state = serde_json::to_value(app.chat_widget.statusline_state())?;
     assert_eq!(state["thread"]["model"]["provider"], "amazon-bedrock");
     assert_eq!(state["account"]["rate_limits"], serde_json::json!([]));
-    assert!(app.chat_widget.rate_limit_refresh_interval().is_none());
+    assert_eq!(app.rate_limit_source(), None);
     server.shutdown().await?;
     Ok(())
 }

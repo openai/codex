@@ -1416,7 +1416,7 @@ See the Codex keymap documentation for supported actions and examples."
                 app.chat_widget.security_setup_request_id,
             );
         }
-        if app.chat_widget.should_prefetch_rate_limits() {
+        if app.rate_limit_source() == Some(RateLimitSource::Account) {
             let reset_hint_request_id = app.chat_widget.start_rate_limit_reset_startup_check();
             app.refresh_rate_limits(
                 &app_server,
@@ -1664,10 +1664,7 @@ See the Codex keymap documentation for supported actions and examples."
                         Some((size, Instant::now() + Duration::from_secs(/*secs*/ 15)));
                 }
                 last_screen_size = size;
-                let rate_limit_poll_deadline = app
-                    .chat_widget
-                    .rate_limit_refresh_interval()
-                    .and_then(|interval| app.rate_limit_refresh_state.poll_deadline(interval));
+                let rate_limit_poll_deadline = app.rate_limit_poll_deadline();
                 let cloud_owner = app
                     .visible_cloud_inventory_owner()
                     .filter(|&owner| backends.is_listening(owner));

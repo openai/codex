@@ -2,8 +2,11 @@
 
 use super::*;
 use crate::app_event::AppEvent;
+use crate::app_event::RateLimitReadError;
 use crate::app_event::RateLimitRefreshOrigin;
+use crate::app_event::RateLimitSource;
 use crate::chatwidget::tests::make_chatwidget_manual_with_sender;
+use crate::chatwidget::tests::set_chatgpt_auth;
 use crate::tui::FrameRequester;
 use chrono::TimeZone;
 use codex_app_server_protocol::RateLimitReachedType;
@@ -316,6 +319,7 @@ async fn notice_redraws_when_only_limit_blockers_change() {
 #[tokio::test]
 async fn overlapping_reads_keep_older_success_when_newer_read_fails() -> color_eyre::Result<()> {
     let mut app = crate::app::test_support::make_test_app().await;
+    set_chatgpt_auth(&mut app.chat_widget);
     let mut session = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
     let mut tui = crate::tui::test_support::make_test_tui()?;
     let low = snapshot(/*used_percent*/ 92);
@@ -348,7 +352,11 @@ async fn overlapping_reads_keep_older_success_when_newer_read_fails() -> color_e
         }
         let before = app.chat_widget.usage_notice_state.current();
         for (request_id, result, expected) in [
-            (first_id + 1, Err("transient failure".into()), before),
+            (
+                first_id + 1,
+                Err(RateLimitReadError::Failed("transient failure".into())),
+                before,
+            ),
             (first_id, Ok(update), expected),
         ] {
             app.handle_event(
@@ -358,6 +366,7 @@ async fn overlapping_reads_keep_older_success_when_newer_read_fails() -> color_e
                     request_id,
                     origin: origin(request_id),
                     hard_stop_generation: 0,
+                    source: RateLimitSource::Account,
                     result: result.map(|update| {
                         serde_json::from_value(serde_json::json!({"rateLimits": update})).unwrap()
                     }),

@@ -41,6 +41,7 @@ async fn backend_banner_fallback_applies_before_initial_and_queued_startup_promp
                 reset_hint_request_id: 0,
             },
             hard_stop_generation: generation,
+            source: RateLimitSource::Account,
             result: Ok(fallback_response()),
         },
     )

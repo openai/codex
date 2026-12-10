@@ -1,4 +1,5 @@
 use super::*;
+use crate::app_event::RateLimitReadError;
 use codex_app_server_protocol::AccountRateLimitsUpdatedNotification;
 use codex_app_server_protocol::CodexErrorInfo;
 use codex_app_server_protocol::CreditsSnapshot;
@@ -8,6 +9,8 @@ use codex_app_server_protocol::RateLimitReachedType;
 use codex_app_server_protocol::RateLimitResetCreditsSummary;
 use codex_app_server_protocol::RateLimitSnapshot;
 use codex_app_server_protocol::RateLimitWindow;
+use codex_app_server_protocol::ThreadStartParams;
+use codex_app_server_protocol::ThreadStartResponse;
 use crossterm::event::KeyCode;
 use crossterm::event::KeyEvent;
 use pretty_assertions::assert_eq;
@@ -100,6 +103,362 @@ fn deliver_usage_limit_error(app: &mut App) {
     );
 }
 
+async fn legacy_rate_limits_server(
+    config: &Config,
+    capabilities: session_lifecycle_requests::HistoryCapabilities,
+) -> Result<session_lifecycle_requests::RecordingAppServer> {
+    session_lifecycle_requests::start_recording_app_server_with_history(
+        config,
+        capabilities,
+        /*blocked_thread_list*/ None,
+        /*failed_thread_name*/ None,
+        crate::ThreadParamsMode::Remote,
+        LoaderOverrides::without_managed_config_for_tests(),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn remote_account_retries_without_params_on_legacy_server() -> Result<()> {
+    use session_lifecycle_requests::HistoryCapabilities;
+
+    let (mut app, mut events, _ops) = make_test_app_with_channels().await;
+    set_chatgpt_auth(&mut app.chat_widget);
+    let mut tui = crate::tui::test_support::make_test_tui()?;
+    for (capabilities, balance) in [
+        (
+            HistoryCapabilities::LegacyRateLimits,
+            "32 of 100 credits used",
+        ),
+        (
+            HistoryCapabilities::LegacyRateLimitsIgnoresThreadId,
+            "$32.00 of $100.00 used",
+        ),
+    ] {
+        let (mut server, requests, proxy) =
+            Box::pin(legacy_rate_limits_server(&app.config, capabilities)).await?;
+        app.refresh_rate_limits(&server, RateLimitRefreshOrigin::Periodic);
+        let loaded = backend_banner_recovery_tests::next_rate_limits_loaded(&mut events).await?;
+        assert_matches!(&loaded, AppEvent::RateLimitsLoaded { result: Ok(_), .. });
+        Box::pin(app.handle_event(&mut tui, &mut server, loaded)).await?;
+        let card = render_status_output(&mut app, &mut events);
+        assert!(card.contains(balance), "{card}");
+        let params =
+            session_lifecycle_requests::recorded_params(&requests, "account/rateLimits/read");
+        assert!(params[0].is_object());
+        assert_eq!(params[0]["threadId"], serde_json::Value::Null);
+        if capabilities == HistoryCapabilities::LegacyRateLimits {
+            assert_eq!(&params[1..], &[serde_json::Value::Null]);
+        } else {
+            assert_eq!(params.len(), 1);
+        }
+        server.shutdown().await?;
+        proxy.await??;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn provider_usage_refreshes_status_and_rejects_stale_thread_reads() -> Result<()> {
+    use super::backend_banner_recovery_tests::next_rate_limits_loaded;
+    use session_lifecycle_requests::HistoryCapabilities;
+    use wiremock::Mock;
+    use wiremock::MockServer;
+    use wiremock::ResponseTemplate;
+    use wiremock::matchers::method;
+    use wiremock::matchers::path;
+
+    let gateway = MockServer::start().await;
+    let home = tempdir()?;
+    let url = gateway.uri();
+    // A gateway can have the same ID as the primary ChatGPT limit.
+    std::fs::write(
+        home.path().join("config.toml"),
+        format!(
+            r#"
+model_provider = "codex"
+[model_providers.codex]
+name = "Gateway"
+base_url = "{url}/v1"
+usage_url = "{url}/unavailable"
+experimental_bearer_token = "fake-provider-token"
+
+[model_providers.configured]
+name = "Configured gateway"
+base_url = "{url}/v1"
+experimental_bearer_token = "fake-provider-token"
+"#
+        ),
+    )?;
+    Mock::given(method("GET"))
+        .and(path("/v1/usage/me"))
+        .respond_with(
+            ResponseTemplate::new(/*s*/ 200).set_body_json(serde_json::json!({
+                "reached": false,
+                "usage_periods": [{
+                    "period": "month", "period_start": 1793491200, "period_end": 1796083200,
+                    "current_usage_amount": {"amount": "12.34", "unit": "usd"},
+                    "effective_usage_limit": {"amount": "20.00", "unit": "usd"}
+                }]
+            })),
+        )
+        .expect(/*r*/ 4)
+        .mount(&gateway)
+        .await;
+    let (mut app, mut events, _) = make_test_app_with_channels().await;
+    app.config = ConfigBuilder::default()
+        .codex_home(home.path().into())
+        .build()
+        .await?;
+    app.app_server_target = AppServerTarget::Remote {
+        endpoint: crate::resolve_remote_addr("ws://127.0.0.1:4500")?,
+    };
+    let mut tui = crate::tui::test_support::make_test_tui()?;
+    let init = app.chatwidget_init_for_forked_or_resumed_thread(
+        &mut tui,
+        app.config.clone(),
+        /*initial_user_message*/ None,
+    );
+    app.replace_chat_widget(ChatWidget::new_with_app_event(init));
+    app.chat_widget.forget_inherited_quota_provider();
+    let (mut server, requests, proxy) =
+        Box::pin(session_lifecycle_requests::start_recording_remote_app_server(&app.config))
+            .await?;
+    app.chat_widget.thread_params_mode = server.thread_params_mode();
+
+    // Only the server sees the first thread's effective URL. Both widgets see the same definition.
+    let provider = app.chat_widget.config_ref().model_providers["codex"].clone();
+    let handle = server.request_handle();
+    let set_usage_url = |path: &str| {
+        let edit = crate::config_update::replace_config_value(
+            "model_providers.codex.usage_url",
+            format!("{url}{path}").into(),
+        );
+        crate::config_update::write_config_batch(handle.clone(), vec![edit])
+    };
+    set_usage_url("/v1/usage/me").await?;
+    // The first poll is due immediately on live attachment, never on the default gateway.
+    assert_eq!(app.rate_limit_poll_deadline(), None);
+    app.refresh_rate_limits(&server, RateLimitRefreshOrigin::Periodic);
+    let started = Box::pin(server.start_thread(&app.config)).await?;
+    let first = started.session.thread_id;
+    app.enqueue_primary_thread_session(started.session, started.turns)
+        .await?;
+    app.drain_active_thread_events(&mut tui).await?;
+    assert!(app.rate_limit_poll_deadline().unwrap() <= std::time::Instant::now());
+    app.ensure_thread_channel(first).mark_replay_only();
+    assert_eq!(app.rate_limit_poll_deadline(), None);
+    app.refresh_rate_limits(&server, RateLimitRefreshOrigin::Periodic);
+    app.ensure_thread_channel(first).mark_live();
+    let mut rolling = rate_limit_snapshot(
+        /*used_percent*/ 25, /*rate_limit_reached_type*/ None,
+        /*spend_control_reached*/ None,
+    );
+    rolling.credits = None;
+    deliver_rolling_rate_limit_snapshot(&mut app, &server, rolling.clone()).await;
+    let request_id = uuid::Uuid::new_v4();
+    app.chat_widget.show_status(Some(request_id));
+    app.refresh_rate_limits(
+        &server,
+        RateLimitRefreshOrigin::StatusCommand { request_id },
+    );
+    let loaded = next_rate_limits_loaded(&mut events).await?;
+    assert_matches!(&loaded, AppEvent::RateLimitsLoaded { result: Ok(_), .. });
+    Box::pin(app.handle_event(&mut tui, &mut server, loaded)).await?;
+    let card = render_bottom_popup(&app.chat_widget, /*width*/ 120);
+    assert!(card.contains("$12.34 of $20.00 used"), "{card}");
+    assert!(card.contains("75% left"), "{card}");
+    assert!(!card.contains("chatgpt.com/settings/usage"));
+    app.chat_widget
+        .handle_key_event(KeyEvent::from(KeyCode::Esc));
+
+    // A later rolling window must retain the monthly spend and gateway name.
+    rolling.primary.as_mut().unwrap().used_percent = 35;
+    deliver_rolling_rate_limit_snapshot(&mut app, &server, rolling).await;
+    let card = render_status_output(&mut app, &mut events);
+    assert!(card.contains("$12.34 of $20.00 used"), "{card}");
+    assert!(
+        card.contains("Gateway 5h limit") && card.contains("65% left"),
+        "{card}"
+    );
+
+    // Selecting an already loaded chat must leave the original gateway balance in its own view.
+    let first_key = app.thread_view_key(first);
+    let peer = app.thread_view_key(ThreadId::new());
+    let mut session = test_thread_session(peer.thread_id, app.config.cwd.to_path_buf());
+    session.model_provider_id = "codex".into();
+    let mut widget = super::view_routing_tests::widget(&app, &mut tui);
+    widget.handle_thread_session_quiet(session);
+    app.insert_attached_widget(peer, widget);
+    app.select_loaded_view(peer);
+    assert!(!render_status_output(&mut app, &mut events).contains("Monthly spend"));
+    app.select_loaded_view(first_key);
+    assert!(render_status_output(&mut app, &mut events).contains("$12.34 of $20.00 used"));
+
+    // The second chat resolves the same ID to another endpoint on the remote server.
+    app.refresh_rate_limits(&server, RateLimitRefreshOrigin::Periodic);
+    let late = next_rate_limits_loaded(&mut events).await?;
+    assert_matches!(&late, AppEvent::RateLimitsLoaded { result: Ok(_), .. });
+    set_usage_url("/unavailable").await?;
+    Mock::given(method("GET"))
+        .and(path("/unavailable"))
+        .respond_with(ResponseTemplate::new(/*s*/ 404))
+        .expect(/*r*/ 1)
+        .mount(&gateway)
+        .await;
+    let second = crate::tests::write_session_rollout(
+        home.path(),
+        "2026-01-02T00-00-00",
+        "2026-01-02T00:00:00Z",
+        "Second chat",
+        "codex",
+        app.config.cwd.as_path(),
+    )?;
+    let resume = AppEvent::ResumeSessionByIdOrName(second.to_string());
+    Box::pin(app.handle_event(&mut tui, &mut server, resume)).await?;
+    app.drain_active_thread_events(&mut tui).await?;
+    assert_eq!(app.active_thread_id(), Some(second));
+    assert_eq!(
+        app.chat_widget.config_ref().model_providers["codex"],
+        provider
+    );
+    assert!(!render_status_output(&mut app, &mut events).contains("Monthly spend"));
+    Box::pin(app.handle_event(&mut tui, &mut server, late)).await?;
+    assert!(app.rate_limit_poll_deadline().unwrap() <= std::time::Instant::now());
+    let request_id = uuid::Uuid::new_v4();
+    app.chat_widget.show_status(Some(request_id));
+    app.refresh_rate_limits(
+        &server,
+        RateLimitRefreshOrigin::StatusCommand { request_id },
+    );
+    let loaded = next_rate_limits_loaded(&mut events).await?;
+    assert_matches!(&loaded, AppEvent::RateLimitsLoaded { result: Err(_), .. });
+    Box::pin(app.handle_event(&mut tui, &mut server, loaded)).await?;
+    let card = render_bottom_popup(&app.chat_widget, /*width*/ 120);
+    assert!(card.contains("data not available yet"), "{card}");
+    assert!(!card.contains("Monthly spend"), "{card}");
+    assert!(
+        app.rate_limit_poll_deadline().is_some(),
+        "HTTP failures are retryable"
+    );
+    let params = session_lifecycle_requests::recorded_params(&requests, "account/rateLimits/read");
+    assert_eq!(
+        params
+            .iter()
+            .map(|p| p["threadId"].clone())
+            .collect::<Vec<_>>(),
+        [first, first, second].map(|id| serde_json::json!(id))
+    );
+    // Neither rejecting nor silently ignoring threadId may substitute the account's balance.
+    for capabilities in [
+        HistoryCapabilities::LegacyRateLimits,
+        HistoryCapabilities::LegacyRateLimitsIgnoresThreadId,
+    ] {
+        let (mut server, requests, proxy) =
+            Box::pin(legacy_rate_limits_server(&app.config, capabilities)).await?;
+        app.refresh_rate_limits(&server, RateLimitRefreshOrigin::Periodic);
+        let loaded = next_rate_limits_loaded(&mut events).await?;
+        assert_matches!(&loaded, AppEvent::RateLimitsLoaded { result: Err(_), .. });
+        Box::pin(app.handle_event(&mut tui, &mut server, loaded)).await?;
+        assert!(!render_status_output(&mut app, &mut events).contains("Monthly spend"));
+        assert_eq!(
+            session_lifecycle_requests::recorded_params(&requests, "account/rateLimits/read"),
+            vec![serde_json::json!({
+                "threadId": second,
+                "supportsLunaReserve": true,
+                "excludeResetCreditDetails": true,
+            })]
+        );
+        server.shutdown().await?;
+        proxy.await??;
+    }
+
+    // A live thread can add a whole provider or just the endpoint missing from config/read.
+    // A definitive negative answer must stay with its own thread.
+    let endpoint = format!("{url}/v1/usage/me");
+    for (provider_id, usage_url) in [
+        ("thread-only", None),
+        ("thread-only", Some(&endpoint)),
+        ("configured", None),
+        ("configured", Some(&endpoint)),
+    ] {
+        let mut provider = serde_json::json!({
+            "name": "Thread gateway",
+            "base_url": format!("{url}/v1"),
+            "experimental_bearer_token": "fake-provider-token"
+        });
+        if let Some(url) = usage_url {
+            provider["usage_url"] = serde_json::json!(url);
+        }
+        let started: ThreadStartResponse = handle
+            .request_typed(ClientRequest::ThreadStart {
+                request_id: server.next_request_id(),
+                params: ThreadStartParams {
+                    model_provider: Some(provider_id.into()),
+                    config: Some(HashMap::from([(
+                        format!("model_providers.{provider_id}"),
+                        provider,
+                    )])),
+                    ..Default::default()
+                },
+            })
+            .await?;
+        // Materialize the thread so /resume can read its history.
+        let id = ThreadId::from_string(&started.thread.id)?;
+        server.thread_inject_items(id, vec![serde_json::from_str(
+            r#"{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Saved chat"}]}"#,
+        )?]).await?;
+        let resume = AppEvent::ResumeSessionByIdOrName(id.to_string());
+        Box::pin(app.handle_event(&mut tui, &mut server, resume)).await?;
+        app.drain_active_thread_events(&mut tui).await?;
+        assert_eq!(
+            app.active_thread_id(),
+            Some(id),
+            "{}",
+            next_history_message(&mut events)
+        );
+        assert_eq!(app.chat_widget.quota_provider_id(), provider_id);
+        let config = app.chat_widget.config_ref();
+        let default = config.model_providers.get(provider_id);
+        assert_eq!(default.is_some(), provider_id == "configured");
+        assert!(default.is_none_or(|provider| provider.usage_url.is_none()));
+        assert!(
+            app.rate_limit_poll_deadline()
+                .is_some_and(|deadline| deadline <= std::time::Instant::now()),
+            "expected an immediate usage read for {provider_id}"
+        );
+        let request_id = uuid::Uuid::new_v4();
+        app.chat_widget.show_status(Some(request_id));
+        app.refresh_rate_limits(
+            &server,
+            RateLimitRefreshOrigin::StatusCommand { request_id },
+        );
+        let loaded = next_rate_limits_loaded(&mut events).await?;
+        Box::pin(app.handle_event(&mut tui, &mut server, loaded)).await?;
+        let card = render_bottom_popup(&app.chat_widget, /*width*/ 120);
+        let reads =
+            session_lifecycle_requests::recorded_params(&requests, "account/rateLimits/read");
+        assert_eq!(reads.last().unwrap()["threadId"], id.to_string());
+        assert_eq!(
+            card.contains("$12.34 of $20.00 used"),
+            usage_url.is_some(),
+            "{card}"
+        );
+        assert_eq!(
+            app.rate_limit_poll_deadline().is_some(),
+            usage_url.is_some()
+        );
+        assert_eq!(
+            app.chat_widget.rate_limit_source().is_some(),
+            usage_url.is_some()
+        );
+    }
+    gateway.verify().await;
+    server.shutdown().await?;
+    proxy.await??;
+    Ok(())
+}
+
 #[tokio::test]
 async fn backend_banner_state_survives_widget_replacement() -> Result<()> {
     for dismiss in [false, true] {
@@ -172,6 +531,7 @@ async fn accepted_rate_limit_read_updates_billing_after_its_status_card_is_gone(
         /*initial_user_message*/ None,
     );
     replacement.has_codex_backend_auth = true;
+    replacement.has_chatgpt_account = true;
     replacement.initial_plan_type = Some(PlanType::Plus);
     replacement.local_settings.tui.status_line = Some(vec!["estimated-thread-cost".into()]);
     app.replace_chat_widget(ChatWidget::new_with_app_event(replacement));
@@ -191,6 +551,7 @@ async fn accepted_rate_limit_read_updates_billing_after_its_status_card_is_gone(
             request_id,
             origin,
             hard_stop_generation,
+            source: RateLimitSource::Account,
             result: Ok(account_rate_limits_response(quota)),
         },
     ))
@@ -348,6 +709,7 @@ async fn stale_rate_limit_reads_preserve_newer_workspace_hard_stop_for_every_ori
                 request_id: 0,
                 origin,
                 hard_stop_generation: read_generation,
+                source: RateLimitSource::Account,
                 result: Ok(account_rate_limits_response(rate_limit_snapshot(
                     /*used_percent*/ 0,
                     /*rate_limit_reached_type*/ None,
@@ -432,6 +794,7 @@ async fn stale_rate_limit_read_does_not_dismiss_visible_workspace_advisory() -> 
             request_id: 0,
             origin: RateLimitRefreshOrigin::StatusCommand { request_id },
             hard_stop_generation: read_generation,
+            source: RateLimitSource::Account,
             result: Ok(account_rate_limits_response(rate_limit_snapshot(
                 /*used_percent*/ 0,
                 /*rate_limit_reached_type*/ None,
@@ -480,6 +843,7 @@ async fn post_hard_stop_rate_limit_read_clears_recovered_workspace_limit() -> Re
             request_id: 0,
             origin: RateLimitRefreshOrigin::StatusCommand { request_id },
             hard_stop_generation: read_generation,
+            source: RateLimitSource::Account,
             result: Ok(account_rate_limits_response(rate_limit_snapshot(
                 /*used_percent*/ 0,
                 /*rate_limit_reached_type*/ None,
@@ -540,7 +904,8 @@ async fn failed_rate_limit_read_preserves_visible_backend_banner() -> Result<()>
             request_id: 0,
             origin: RateLimitRefreshOrigin::StatusCommand { request_id },
             hard_stop_generation: generation,
-            result: Err("transient test failure".into()),
+            source: RateLimitSource::Account,
+            result: Err(RateLimitReadError::Failed("transient test failure".into())),
         },
     )
     .await?;
@@ -552,6 +917,7 @@ async fn failed_rate_limit_read_preserves_visible_backend_banner() -> Result<()>
 #[tokio::test]
 async fn backend_banner_reads_ignore_older_completions() -> Result<()> {
     let (mut app, _events, _ops) = make_test_app_with_channels().await;
+    set_chatgpt_auth(&mut app.chat_widget);
     let mut session = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
     let mut tui = crate::tui::test_support::make_test_tui()?;
     app.chat_widget.set_model("test-model-a");
@@ -585,7 +951,12 @@ async fn backend_banner_reads_ignore_older_completions() -> Result<()> {
             }),
             true,
         ),
-        (4, 0, Err("transient failure".into()), true),
+        (
+            4,
+            0,
+            Err(RateLimitReadError::Failed("transient failure".into())),
+            true,
+        ),
         (
             3,
             0,
@@ -607,6 +978,7 @@ async fn backend_banner_reads_ignore_older_completions() -> Result<()> {
                     request_id: uuid::Uuid::from_u128(id.into()),
                 },
                 hard_stop_generation: generation,
+                source: RateLimitSource::Account,
                 result,
             },
         )

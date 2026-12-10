@@ -77,9 +77,10 @@ fn stale_monthly_limit_marks_fresh_rolling_snapshot_stale() {
         credits: None,
         individual_limit: Some(SpendControlLimitSnapshotDisplay {
             captured_at: now - ChronoDuration::minutes(20),
-            percent_remaining: 68.0,
-            used: "8,000".to_string(),
-            limit: "25,000".to_string(),
+            percent_remaining: Some(68.0),
+            details: "8,000 of 25,000 credits used".to_string(),
+            label: "Monthly credit limit",
+            less_than_one_percent_left: false,
             resets_at: Some("later".to_string()),
         }),
     };
@@ -1050,6 +1051,77 @@ async fn status_snapshot_includes_monthly_limit() {
     }
     let sanitized = sanitize_directory(rendered_lines).join("\n");
     assert_snapshot!(sanitized);
+}
+
+#[tokio::test]
+async fn status_snapshot_provider_monthly_spend() {
+    let home = TempDir::new().expect("temp home");
+    let mut config = test_config(&home).await;
+    config.model_provider_id = "gateway".into();
+    config.model_provider.requires_openai_auth = false;
+    set_workspace_cwd(&mut config, test_path_buf("/workspace/tests").abs());
+    let now = Local
+        .with_ymd_and_hms(
+            /*year*/ 2024, /*month*/ 5, /*day*/ 6, /*hour*/ 7, /*min*/ 8,
+            /*sec*/ 9,
+        )
+        .single()
+        .unwrap();
+    let mut samples = Vec::new();
+    for (used, limit, remaining, reached, width) in [
+        ("3.35168735", "5", 33, false, 92),
+        ("0.000000001", "1.5", 100, false, 92),
+        ("99.999999999", "100.00", 0, false, 58),
+        ("0.00", "0.00", 0, true, 92),
+        ("1.005", "unlimited", 100, false, 92),
+    ] {
+        let snapshot = RateLimitSnapshot {
+            limit_id: Some("gateway".into()),
+            limit_name: Some("Gateway".into()),
+            normal_model_slug: None,
+            primary: None,
+            secondary: None,
+            credits: None,
+            individual_limit: Some(SpendControlLimitSnapshot {
+                unit: SpendControlUnit::Usd,
+                used: used.into(),
+                limit: limit.into(),
+                remaining_percent: remaining,
+                resets_at: reset_at_from(&now, /*seconds*/ 86_400),
+            }),
+            spend_control_reached: Some(reached),
+            plan_type: None,
+            rate_limit_reached_type: None,
+        };
+        let display = super::rate_limits::rate_limit_snapshot_display_for_limit(
+            &snapshot,
+            "Gateway".into(),
+            now,
+            ClockFormat::TwentyFourHour,
+        );
+        let report = new_status_output(
+            &config,
+            /*account_display*/ None,
+            /*token_info*/ None,
+            &TokenUsage::default(),
+            &None,
+            /*thread_name*/ None,
+            /*forked_from*/ None,
+            Some(&display),
+            /*quota_plan*/ None,
+            now,
+            "test-model",
+            /*collaboration_mode*/ None,
+            /*reasoning_effort_override*/ None,
+        );
+        let lines = render_lines(&report.display_lines(width));
+        let start = lines
+            .iter()
+            .position(|line| line.contains("Monthly spend"))
+            .expect("spend row");
+        samples.push(lines[start..].join("\n"));
+    }
+    assert_snapshot!(samples.join("\n\n"));
 }
 
 #[tokio::test]

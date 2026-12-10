@@ -5,6 +5,7 @@ pub(super) const WORKSPACE_NUDGE_VIEW_ID: &str = "workspace-usage-nudge";
 use crate::bottom_pane::ActionableBanner;
 use crate::model_catalog::LUNA_RESERVE_MODEL;
 use codex_app_server_protocol::CodexErrorInfo as AppServerCodexErrorInfo;
+use codex_config::config_toml::is_reserved_model_provider_id;
 use codex_model_provider_info::OPENAI_PROVIDER_ID;
 use uuid::Uuid;
 
@@ -195,6 +196,7 @@ pub(super) enum RateLimitSnapshotSource {
     AccountUsage,
     RollingUpdate,
     ProviderTurn,
+    ProviderUsage,
 }
 
 fn has_usable_workspace_credits(credits: &CreditsSnapshot) -> bool {
@@ -215,10 +217,66 @@ impl ChatWidget {
         self.inherited_quota_provider = None;
     }
 
-    /// Poll more often near exhaustion for every ChatGPT account, independently of experiments.
-    pub(crate) fn rate_limit_refresh_interval(&self) -> Option<std::time::Duration> {
-        if !self.should_prefetch_rate_limits() {
+    /// Rolling notifications follow the thread's provider even before account sign-in.
+    pub(crate) fn quota_source(&self) -> Option<RateLimitSource> {
+        if self.thread_params_mode == crate::ThreadParamsMode::Cloud {
+            return self
+                .requires_openai_auth
+                .then_some(RateLimitSource::Account);
+        }
+        let provider_id = self.quota_provider_id();
+        let provider = self.config.model_providers.get(provider_id);
+        if provider.is_some_and(codex_model_provider::provider_uses_first_party_auth_path) {
+            return Some(RateLimitSource::Account);
+        }
+        // A remote thread can supply a custom provider or just its usage_url in thread/start.
+        // Let the server resolve either override from the live thread.
+        let remote_custom = self.thread_params_mode == crate::ThreadParamsMode::Remote
+            && !is_reserved_model_provider_id(provider_id);
+        if !remote_custom && provider.is_none_or(|provider| provider.usage_url.is_none()) {
             return None;
+        }
+        Some(RateLimitSource::Provider {
+            thread_id: self.thread_id?,
+            provider_id: provider_id.to_owned(),
+        })
+    }
+
+    /// Only an authenticated ChatGPT account can fetch first-party quota.
+    pub(crate) fn rate_limit_source(&self) -> Option<RateLimitSource> {
+        self.quota_source().filter(|source| match source {
+            RateLimitSource::Account => self.requires_openai_auth && self.has_chatgpt_account,
+            RateLimitSource::Provider { thread_id, .. } => {
+                self.provider_usage_unavailable_for != Some(*thread_id)
+                    && !self.read_only_history
+                    && !self.is_read_only_view()
+            }
+        })
+    }
+
+    /// The attached thread owns cached gateway spend, even when two chats share a provider ID.
+    pub(crate) fn provider_usage_changed(&self, session: Option<&ThreadSessionState>) -> bool {
+        let Some(RateLimitSource::Provider {
+            thread_id,
+            provider_id,
+        }) = self.quota_source()
+        else {
+            return false;
+        };
+        session.is_none_or(|session| {
+            session.read_only_history
+                || session.thread_id != thread_id
+                || session.model_provider_id != provider_id
+        })
+    }
+
+    /// Provider spend uses a fixed cadence. ChatGPT polls faster near rolling window exhaustion.
+    pub(crate) fn rate_limit_refresh_interval(
+        &self,
+        source: &RateLimitSource,
+    ) -> std::time::Duration {
+        if matches!(source, RateLimitSource::Provider { .. }) {
+            return std::time::Duration::from_secs(/*secs*/ 60);
         }
         // Ignore unrelated model buckets; watch ordinary usage and the selected model's bucket.
         let used_percent = self
@@ -241,7 +299,7 @@ impl ChatWidget {
         } else {
             60
         };
-        Some(std::time::Duration::from_secs(seconds))
+        std::time::Duration::from_secs(seconds)
     }
 
     pub(crate) fn hold_rate_limit_recovery(&mut self) -> bool {
@@ -291,7 +349,7 @@ impl ChatWidget {
             self.clear_backend_banner();
         }
         // Rolling app-server notifications are sparse. Preserve metadata learned from the full read.
-        let source = if self.uses_account_quota() {
+        let source = if self.quota_source() == Some(RateLimitSource::Account) {
             RateLimitSnapshotSource::RollingUpdate
         } else {
             RateLimitSnapshotSource::ProviderTurn
@@ -426,62 +484,7 @@ impl ChatWidget {
                 self.rate_limit_switch_prompt = RateLimitSwitchPromptState::Pending;
             }
 
-            // Custom providers can also use a saved API key through the OpenAI auth
-            // path. They have no ChatGPT account read to populate /status.
-            let provider_turn = match source {
-                RateLimitSnapshotSource::ProviderTurn => true,
-                RateLimitSnapshotSource::RollingUpdate => {
-                    self.quota_provider_id() != OPENAI_PROVIDER_ID
-                        && self.status_account_display == Some(StatusAccountDisplay::ApiKey)
-                }
-                RateLimitSnapshotSource::AccountUsage => false,
-            };
-            if matches!(source, RateLimitSnapshotSource::AccountUsage) || provider_turn {
-                let limit_label = snapshot
-                    .limit_name
-                    .clone()
-                    .unwrap_or_else(|| limit_id.clone());
-                let mut display = rate_limit_snapshot_display_for_limit(
-                    &snapshot,
-                    limit_label,
-                    Local::now(),
-                    self.clock_format,
-                );
-                if provider_turn
-                    && let Some(previous) = self.rate_limit_snapshots_by_limit_id.remove(&limit_id)
-                {
-                    for (current, prior) in [
-                        (&mut display.primary, previous.primary),
-                        (&mut display.secondary, previous.secondary),
-                    ] {
-                        let Some(prior) = prior else { continue };
-                        let Some(window) = current else {
-                            // Only the omitted window retains its original age.
-                            display.captured_at = display.captured_at.min(prior.captured_at);
-                            *current = Some(prior);
-                            continue;
-                        };
-                        window.window_minutes = window.window_minutes.or(prior.window_minutes);
-                        if window.window_minutes == prior.window_minutes
-                            && window.resets_at_unix.is_none()
-                            && prior
-                                .resets_at_unix
-                                .is_some_and(|reset| reset > window.captured_at.timestamp())
-                        {
-                            window.resets_at_unix = prior.resets_at_unix;
-                            window.resets_at = prior.resets_at;
-                        }
-                    }
-                    display.credits = display.credits.or(previous.credits);
-                    display.individual_limit =
-                        display.individual_limit.or(previous.individual_limit);
-                    if snapshot.limit_name.is_none() {
-                        display.limit_name = previous.limit_name;
-                    }
-                }
-                self.rate_limit_snapshots_by_limit_id
-                    .insert(limit_id, display);
-            }
+            self.cache_rate_limit_snapshot(limit_id, &snapshot, source);
 
             if !warnings.is_empty() {
                 for mut warning in warnings {
@@ -508,20 +511,80 @@ impl ChatWidget {
         self.refresh_status_line();
     }
 
-    pub(crate) fn uses_account_quota(&self) -> bool {
-        if self.thread_params_mode == crate::ThreadParamsMode::Cloud {
-            return self.requires_openai_auth;
-        }
-        // The server authenticated the quota read, but its default provider may differ
-        // from the one serving this thread.
-        self.config
-            .model_providers
-            .get(self.quota_provider_id())
-            .is_some_and(codex_model_provider::provider_uses_first_party_auth_path)
+    /// Provider spend is independent of the ChatGPT account, its plan, and its recovery banners.
+    pub(crate) fn on_provider_usage_read(&mut self, snapshot: &RateLimitSnapshot) {
+        self.cache_rate_limit_snapshot(
+            self.quota_provider_id().to_owned(),
+            snapshot,
+            RateLimitSnapshotSource::ProviderUsage,
+        );
+        self.refresh_status_line();
     }
 
-    pub(crate) fn should_prefetch_rate_limits(&self) -> bool {
-        self.requires_openai_auth && self.has_chatgpt_account && self.uses_account_quota()
+    /// Full account reads replace the display. Gateway spend and rolling windows can arrive in
+    /// either order, so sparse updates retain the values and ages of fields they omit.
+    fn cache_rate_limit_snapshot(
+        &mut self,
+        limit_id: String,
+        snapshot: &RateLimitSnapshot,
+        source: RateLimitSnapshotSource,
+    ) {
+        // For ChatGPT, only a full account read populates /status. Custom providers using a
+        // saved API key through the OpenAI auth path have no such read.
+        if matches!(source, RateLimitSnapshotSource::RollingUpdate)
+            && (self.quota_provider_id() == OPENAI_PROVIDER_ID
+                || self.status_account_display != Some(StatusAccountDisplay::ApiKey))
+        {
+            return;
+        }
+        let limit_label = snapshot
+            .limit_name
+            .clone()
+            .unwrap_or_else(|| limit_id.clone());
+        let mut display = rate_limit_snapshot_display_for_limit(
+            snapshot,
+            limit_label,
+            Local::now(),
+            self.clock_format,
+        );
+        if !matches!(source, RateLimitSnapshotSource::AccountUsage)
+            && let Some(previous) = self.rate_limit_snapshots_by_limit_id.remove(&limit_id)
+        {
+            for (current, prior) in [
+                (&mut display.primary, previous.primary),
+                (&mut display.secondary, previous.secondary),
+            ] {
+                let Some(prior) = prior else { continue };
+                let Some(window) = current else {
+                    // Only the omitted window retains its original age.
+                    display.captured_at = display.captured_at.min(prior.captured_at);
+                    *current = Some(prior);
+                    continue;
+                };
+                window.window_minutes = window.window_minutes.or(prior.window_minutes);
+                if window.window_minutes == prior.window_minutes
+                    && window.resets_at_unix.is_none()
+                    && prior
+                        .resets_at_unix
+                        .is_some_and(|reset| reset > window.captured_at.timestamp())
+                {
+                    window.resets_at_unix = prior.resets_at_unix;
+                    window.resets_at = prior.resets_at;
+                }
+            }
+            if display.credits.is_none() && previous.credits.is_some() {
+                display.captured_at = display.captured_at.min(previous.captured_at);
+                display.credits = previous.credits;
+            }
+            if snapshot.individual_limit.is_none() {
+                display.individual_limit = previous.individual_limit;
+            }
+            if snapshot.limit_name.is_none() {
+                display.limit_name = previous.limit_name;
+            }
+        }
+        self.rate_limit_snapshots_by_limit_id
+            .insert(limit_id, display);
     }
 
     fn lower_cost_preset(&self) -> Option<ModelPreset> {

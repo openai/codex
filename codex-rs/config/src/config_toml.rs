@@ -959,6 +959,11 @@ impl ConfigToml {
     }
 }
 
+/// Whether this ID is reserved for a built-in provider, even when it allows some overrides.
+pub fn is_reserved_model_provider_id(provider_id: &str) -> bool {
+    RESERVED_MODEL_PROVIDER_IDS.contains(&provider_id)
+}
+
 pub fn validate_reserved_model_provider_ids(
     model_providers: &HashMap<String, ModelProviderInfo>,
 ) -> Result<(), String> {
@@ -976,7 +981,7 @@ pub fn validate_reserved_model_provider_ids(
             !matches!(
                 key.as_str(),
                 AMAZON_BEDROCK_PROVIDER_ID | AMAZON_BEDROCK_RUNTIME_PROVIDER_ID | GCP_PROVIDER_ID
-            ) && RESERVED_MODEL_PROVIDER_IDS.contains(&key.as_str())
+            ) && is_reserved_model_provider_id(key)
         })
         .map(|key| format!("`{key}`"))
         .collect::<Vec<_>>();
