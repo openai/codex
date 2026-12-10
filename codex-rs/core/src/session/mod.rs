@@ -318,6 +318,7 @@ use self::code_mode_warning::unsupported_code_mode_warning;
 use self::compaction_replacement::CompactedHistoryReplacement;
 pub(crate) use self::compaction_replacement::PrefixCompactionInstallation;
 pub(crate) use self::environment::ThreadEnvironmentDefaults;
+use self::handlers::StandaloneCompaction;
 #[cfg(test)]
 use self::handlers::submission_dispatch_span;
 use self::handlers::submission_loop;
@@ -3066,6 +3067,15 @@ impl Session {
             }
         };
         if !is_final(&status) {
+            return;
+        }
+        // A standalone compaction completes a turn without answering the parent.
+        if matches!(status, AgentStatus::Completed(_))
+            && turn_context
+                .extension_data
+                .get::<StandaloneCompaction>()
+                .is_some()
+        {
             return;
         }
 

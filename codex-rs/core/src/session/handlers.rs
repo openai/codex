@@ -372,6 +372,9 @@ pub async fn reload_user_config(sess: &Arc<Session>) {
     Box::pin(sess.reload_user_config_layer()).await;
 }
 
+/// Marks the turn created by `Op::Compact`. Inline compaction stays on the original turn.
+pub(super) struct StandaloneCompaction;
+
 pub async fn compact(sess: &Arc<Session>, sub_id: String) {
     let local_reset = sess.enabled(Feature::TokenBudget);
     // Reject invalid settings before interrupting. Ordinary turn construction
@@ -423,6 +426,7 @@ pub async fn compact(sess: &Arc<Session>, sub_id: String) {
         turn_context
     };
 
+    turn_context.extension_data.insert(StandaloneCompaction);
     sess.spawn_task(turn_context, Vec::new(), CompactTask).await;
 }
 

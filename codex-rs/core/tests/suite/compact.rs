@@ -394,7 +394,7 @@ fn replacement_history_from_rollout(path: &Path) -> Result<Vec<Value>> {
     replacement_history.ok_or_else(|| anyhow!("expected rollout replacement history"))
 }
 
-fn remote_v2_compaction_response() -> String {
+pub(super) fn remote_v2_compaction_response() -> String {
     responses::sse(vec![
         json!({
             "type": "response.output_item.done",

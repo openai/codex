@@ -977,6 +977,7 @@ async fn hosted_child_reports_terminal_turn_outcomes() -> anyhow::Result<()> {
             ]),
             responses::sse_failed("failed", "invalid_prompt", FAILURE),
             responses::sse_completed("silent-followup"),
+            super::compact::remote_v2_compaction_response(),
         ],
     )
     .await;
@@ -1049,13 +1050,18 @@ async fn hosted_child_reports_terminal_turn_outcomes() -> anyhow::Result<()> {
         ),
         (Some(ASSIGNING_TURN), Some(assigner)),
     );
+
+    // Both turns have no reply text. Only the follow-up should reach the parent.
+    thread.submit(Op::Compact).await?;
+    core_test_support::wait_for_successful_turn(thread).await;
+    ThreadIdle::wait(thread).await;
     assert_eq!(
-        reports.try_recv().err(),
-        Some(mpsc::error::TryRecvError::Empty)
+        reports.try_recv().map(|report| report.status),
+        Err(mpsc::error::TryRecvError::Empty)
     );
     thread.shutdown_and_wait().await?;
     let requests = responses::received_responses_requests(&server).await;
-    assert_eq!(requests.len(), 3);
+    assert_eq!(requests.len(), 4);
     assert_eq!(
         requests[2].body_json()["client_metadata"]["turn_id"],
         report.turn_id
