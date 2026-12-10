@@ -15,6 +15,7 @@ use crate::agent::host::InheritedSessionId;
 use crate::agents_md_manager::AgentsMdManager;
 use crate::agents_md_manager::SessionInstructions;
 use crate::config::ConstraintError;
+use crate::config::is_builtin_permission_profile_name;
 use crate::environment_selection::ThreadEnvironments;
 use crate::environment_selection::TurnEnvironmentSnapshot;
 use crate::guardian_review::PreserveReviewWrites;
@@ -360,7 +361,14 @@ impl SessionConfiguration {
                 .original_config_do_not_use
                 .requested_approvals_reviewer,
             permission_profile: self.materialized_permission_profile(environment_selections),
-            active_permission_profile: self.active_permission_profile(),
+            // Resume must re-resolve a named fallback's read restrictions. Built-in
+            // fallbacks have no custom rules and can retain their saved policy.
+            active_permission_profile: self.active_permission_profile().or_else(|| {
+                self.permission_profile_state
+                    .constrained_profile()
+                    .filter(|profile| !is_builtin_permission_profile_name(&profile.id))
+                    .cloned()
+            }),
             cwd: self.legacy_fallback_cwd.clone(),
             runtime_workspace_roots: Some(self.runtime_workspace_roots.clone()),
             reasoning_effort: collaboration_mode.reasoning_effort(),

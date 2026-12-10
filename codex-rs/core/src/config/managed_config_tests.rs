@@ -25,6 +25,7 @@ use codex_protocol::config_types::TrustLevel;
 use codex_protocol::models::BUILT_IN_PERMISSION_PROFILE_DANGER_FULL_ACCESS;
 use codex_protocol::models::BUILT_IN_PERMISSION_PROFILE_WORKSPACE;
 use codex_protocol::models::PermissionProfile;
+use codex_protocol::permissions::FileSystemSandboxEntry;
 use codex_protocol::protocol::AskForApproval;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_path_uri::PathConvention;
@@ -593,31 +594,97 @@ sandbox_mode = "danger-full-access"
     Ok(())
 }
 
+#[test_case::test_case(""; "unrestricted")]
+#[test_case::test_case("':workspace_roots' = 'deny'"; "child deny")]
 #[tokio::test]
-async fn named_full_access_profile_with_never_is_rejected_when_requirements_force_read_only()
--> std::io::Result<()> {
+async fn named_full_access_profile_with_never_is_rejected_when_requirements_force_read_only(
+    restriction: &str,
+) -> std::io::Result<()> {
     let codex_home = TempDir::new()?;
     std::fs::write(
         codex_home.path().join(CONFIG_TOML_FILE),
-        r#"approval_policy = "never"
+        format!(
+            r#"approval_policy = "never"
 default_permissions = "dev"
 
 [permissions.dev.filesystem]
 ":root" = "write"
-"#,
+{restriction}
+"#
+        ),
     )?;
 
-    let err =
-        load_with_enterprise_requirement(&codex_home, r#"allowed_sandbox_modes = ["read-only"]"#)
-            .await
-            .expect_err(
-                "requirements-constrained full-access profile should require sandbox approval",
-            );
+    let err = load_with_enterprise_requirement(
+        &codex_home,
+        r#"allowed_sandbox_modes = ["read-only", "workspace-write"]"#,
+    )
+    .await
+    .expect_err("requirements-constrained full-access profile should require sandbox approval");
 
     assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
     assert_eq!(
         err.to_string(),
         "`approval_policy = \"never\"` cannot be used because requirements do not allow `sandbox_mode = \"danger-full-access\"`; Codex would fall back to read-only permissions with approvals disabled. Choose an `approval_policy` based on what you need, such as `on-request`, or choose an allowed sandbox mode."
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn root_deny_preserves_workspace_write_under_requirements() -> anyhow::Result<()> {
+    let fixture = ConfigFixture::new()?;
+    fixture.write_requirements(r#"allowed_sandbox_modes = ["read-only", "workspace-write"]"#)?;
+    fixture.write_user_config(
+        r#"
+default_permissions = "dev"
+[permissions.dev.filesystem]
+":root" = "write"
+"/" = "deny"
+":workspace_roots" = "write"
+"#,
+    )?;
+    let config = fixture.load().await?;
+    let policy = config.permissions.file_system_sandbox_policy();
+    let cwd = config.cwd.as_path();
+    assert!(policy.can_write_local_path_with_cwd(cwd, cwd));
+    Ok(())
+}
+
+#[tokio::test]
+async fn read_only_fallback_preserves_drive_scope() -> anyhow::Result<()> {
+    let fixture = ConfigFixture::new()?;
+    fixture.write_requirements(r#"allowed_sandbox_modes = ["read-only", "workspace-write"]"#)?;
+    fixture.write_user_config(r#"default_permissions = ":workspace""#)?;
+    let drive = PathUri::parse("file:///C:/")?;
+    let profile = |access| {
+        let entry = FileSystemSandboxEntry::new(drive.clone().into(), access);
+        PermissionProfile::from_runtime_permissions(
+            &FileSystemSandboxPolicy::restricted(vec![entry]),
+            NetworkSandboxPolicy::Restricted,
+        )
+    };
+    let config = fixture
+        .builder()
+        .harness_overrides(ConfigOverrides {
+            permission_profile: Some(profile(FileSystemAccessMode::Write)),
+            approval_policy: Some(AskForApproval::OnRequest),
+            ..Default::default()
+        })
+        .build()
+        .await?;
+    let saved = config.permissions.effective_permission_profile();
+    assert_eq!(saved, profile(FileSystemAccessMode::Read));
+    let resumed = fixture
+        .builder()
+        .harness_overrides(ConfigOverrides {
+            persisted_permission_profile: Some(saved),
+            ..Default::default()
+        })
+        .build()
+        .await?;
+    assert_eq!(
+        resumed.permissions.effective_permission_profile(),
+        profile(FileSystemAccessMode::Read)
     );
     Ok(())
 }
@@ -2146,12 +2213,17 @@ default_permissions = "managed-standard"
 
 [allowed_permission_profiles]
 managed-standard = true
+root-write = true
 
 [permissions.managed-standard]
 extends = ":workspace"
 
 [permissions.managed-disabled]
 extends = ":workspace"
+
+[permissions.root-write.filesystem]
+":root" = "write"
+":workspace_roots" = "deny"
 "#,
     )?;
 
@@ -2191,6 +2263,11 @@ extends = ":workspace"
                 id: "managed-standard".to_string(),
                 description: None,
                 allowed: true,
+            },
+            PermissionProfileCatalogEntry {
+                id: "root-write".to_string(),
+                description: None,
+                allowed: false,
             },
         ]
     );

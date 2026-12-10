@@ -2994,7 +2994,7 @@ fn permissions_selection_from_config(
 
     config
         .permissions
-        .active_permission_profile()
+        .permission_profile_for_launch()
         .map(permission_profile_id_from_active_profile)
 }
 

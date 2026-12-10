@@ -623,17 +623,20 @@ async fn thread_resume_params_only_include_explicit_approval_overrides() {
 }
 
 #[tokio::test]
-async fn inherited_permissions_preserve_managed_validation_with_saved_never() {
+async fn named_and_legacy_permissions_preserve_managed_fallbacks() {
     let codex_home = tempdir().expect("create temp codex home");
     let cwd = tempdir().expect("create temp cwd");
-    std::fs::write(
-        codex_home.path().join("config.toml"),
-        r#"
+    let config_path = codex_home.path().join("config.toml");
+    let config_toml = r#"
+default_permissions = "dev"
 approval_policy = "on-request"
 approvals_reviewer = "auto_review"
-"#,
-    )
-    .expect("write config");
+
+[permissions.dev.filesystem]
+":root" = "write"
+":workspace_roots" = "deny"
+"#;
+    std::fs::write(&config_path, config_toml).expect("write config");
     let requirements_path = codex_home.path().join("requirements.toml");
     std::fs::write(
         &requirements_path,
@@ -667,6 +670,37 @@ allowed_sandbox_modes = ["read-only", "workspace-write"]
         sandbox_mode: None,
         ..resume_overrides
     };
+    let restricted = builder(resume_overrides.clone())
+        .build()
+        .await
+        .expect("load constrained profile");
+    // The default can change while exec waits for stdin.
+    std::fs::write(
+        &config_path,
+        config_toml.replace("\"dev\"", "\":workspace\""),
+    )
+    .unwrap();
+    let start = thread_start_params_from_config(&restricted, &ThreadSource::User);
+    let fork = inherited_thread_permissions(&restricted, &resume_overrides).unwrap();
+    assert_eq!(
+        (start.sandbox, start.permissions.as_deref()),
+        (None, Some("dev"))
+    );
+    assert_eq!(
+        (fork.sandbox, fork.permissions.as_deref()),
+        (None, Some("dev"))
+    );
+    let reloaded = builder(ConfigOverrides {
+        default_permissions: fork.permissions,
+        ..resume_overrides.clone()
+    })
+    .build()
+    .await
+    .unwrap();
+    assert_eq!(
+        reloaded.permissions.effective_permission_profile(),
+        restricted.permissions.effective_permission_profile()
+    );
     let named_config = builder(resume_overrides.clone())
         .cli_overrides(vec![(
             "default_permissions".into(),
@@ -812,20 +846,13 @@ async fn thread_lifecycle_params_include_legacy_sandbox_when_no_active_profile()
     assert_eq!(resume_params.permissions, None);
 }
 
-#[tokio::test]
-async fn session_configured_from_thread_response_uses_review_policy_from_response() {
-    let codex_home = tempdir().expect("create temp codex home");
-    let cwd = tempdir().expect("create temp cwd");
-    let config = ConfigBuilder::default()
-        .codex_home(codex_home.path().to_path_buf())
-        .fallback_cwd(Some(cwd.path().to_path_buf()))
-        .build()
-        .await
-        .expect("build config");
+#[test]
+fn session_configured_from_thread_response_uses_live_permissions_and_review_policy() {
     let response = sample_thread_start_response();
 
-    let event = session_configured_from_thread_start_response(&response, &config)
-        .expect("build bootstrap session configured event");
+    let event =
+        session_configured_from_thread_start_response(&response, PermissionProfile::read_only())
+            .expect("build bootstrap session configured event");
 
     assert_eq!(
         event.session_id.to_string(),
@@ -836,43 +863,16 @@ async fn session_configured_from_thread_response_uses_review_policy_from_respons
         "67e55044-10b1-426f-9247-bb680e5fe0c8"
     );
     assert_eq!(event.approvals_reviewer, ApprovalsReviewer::AutoReview);
+    assert_eq!(event.permission_profile, PermissionProfile::read_only());
 }
 
-#[tokio::test]
-async fn session_configured_from_thread_response_uses_permission_profile_from_config() {
-    let codex_home = tempdir().expect("create temp codex home");
-    let cwd = tempdir().expect("create temp cwd");
-    let config = ConfigBuilder::default()
-        .codex_home(codex_home.path().to_path_buf())
-        .fallback_cwd(Some(cwd.path().to_path_buf()))
-        .build()
-        .await
-        .expect("build config");
+#[test]
+fn session_configured_from_thread_response_preserves_thread_source() {
     let response = sample_thread_start_response();
 
-    let event = session_configured_from_thread_start_response(&response, &config)
-        .expect("build bootstrap session configured event");
-
-    assert_eq!(
-        event.permission_profile,
-        config.permissions.effective_permission_profile()
-    );
-}
-
-#[tokio::test]
-async fn session_configured_from_thread_response_preserves_thread_source() {
-    let codex_home = tempdir().expect("create temp codex home");
-    let cwd = tempdir().expect("create temp cwd");
-    let config = ConfigBuilder::default()
-        .codex_home(codex_home.path().to_path_buf())
-        .fallback_cwd(Some(cwd.path().to_path_buf()))
-        .build()
-        .await
-        .expect("build config");
-    let response = sample_thread_start_response();
-
-    let event = session_configured_from_thread_start_response(&response, &config)
-        .expect("build bootstrap session configured event");
+    let event =
+        session_configured_from_thread_start_response(&response, PermissionProfile::read_only())
+            .expect("build bootstrap session configured event");
 
     assert_eq!(
         event.thread_source,
@@ -880,24 +880,17 @@ async fn session_configured_from_thread_response_preserves_thread_source() {
     );
 }
 
-#[tokio::test]
-async fn session_configured_from_thread_response_preserves_parent_thread_id() {
-    let codex_home = tempdir().expect("create temp codex home");
-    let cwd = tempdir().expect("create temp cwd");
-    let config = ConfigBuilder::default()
-        .codex_home(codex_home.path().to_path_buf())
-        .fallback_cwd(Some(cwd.path().to_path_buf()))
-        .build()
-        .await
-        .expect("build config");
+#[test]
+fn session_configured_from_thread_response_preserves_parent_thread_id() {
     let parent_thread_id = ThreadId::new();
     let forked_from_id = ThreadId::new();
     let mut response = sample_thread_start_response();
     response.thread.parent_thread_id = Some(parent_thread_id.to_string());
     response.thread.forked_from_id = Some(forked_from_id.to_string());
 
-    let event = session_configured_from_thread_start_response(&response, &config)
-        .expect("build bootstrap session configured event");
+    let event =
+        session_configured_from_thread_start_response(&response, PermissionProfile::read_only())
+            .expect("build bootstrap session configured event");
 
     assert_eq!(event.parent_thread_id, Some(parent_thread_id));
     assert_eq!(event.forked_from_id, Some(forked_from_id));

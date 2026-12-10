@@ -9,8 +9,10 @@ use codex_protocol::config_types::ForcedLoginMethod;
 use codex_protocol::config_types::SandboxMode;
 use codex_protocol::config_types::ToolResultLogConfig;
 use codex_protocol::config_types::WebSearchMode;
+use codex_protocol::models::ManagedFileSystemPermissions;
 use codex_protocol::models::PermissionProfile;
 use codex_protocol::openai_models::ReasoningEffort;
+use codex_protocol::permissions::grants_root_write;
 use codex_protocol::protocol::AskForApproval;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use serde::Deserialize;
@@ -1869,6 +1871,20 @@ pub enum SandboxModeRequirement {
     ExternalSandbox,
 }
 
+impl SandboxModeRequirement {
+    pub fn for_allowlist(profile: &PermissionProfile) -> Self {
+        if let PermissionProfile::Managed {
+            file_system: ManagedFileSystemPermissions::Restricted { entries, .. },
+            ..
+        } = profile
+            && grants_root_write(entries)
+        {
+            return Self::DangerFullAccess;
+        }
+        sandbox_mode_requirement_for_permission_profile(profile)
+    }
+}
+
 impl From<SandboxMode> for SandboxModeRequirement {
     fn from(mode: SandboxMode) -> Self {
         match mode {
@@ -2537,7 +2553,7 @@ impl TryFrom<ConfigRequirementsWithSources> for ConfigRequirements {
 
                 let requirement_source_for_error = requirement_source.clone();
                 let constrained = Constrained::new(default_permission_profile, move |candidate| {
-                    let mode = sandbox_mode_requirement_for_permission_profile(candidate);
+                    let mode = SandboxModeRequirement::for_allowlist(candidate);
                     if modes.contains(&mode) {
                         Ok(())
                     } else {

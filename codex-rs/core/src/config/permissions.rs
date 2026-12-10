@@ -36,6 +36,7 @@ use codex_protocol::permissions::FileSystemSpecialPath;
 use codex_protocol::permissions::NetworkSandboxPolicy;
 use codex_protocol::permissions::project_roots_glob_pattern;
 use codex_utils_absolute_path::AbsolutePathBuf;
+use codex_utils_path_uri::PathConvention;
 use codex_utils_path_uri::PathUri;
 
 use super::ProjectConfig;
@@ -448,7 +449,28 @@ pub fn compile_permission_profile(
     };
     let mut seen = HashSet::new();
     workspace_roots.retain(|root| seen.insert(root.clone()));
-    let file_system = file_system.with_materialized_project_roots_for_path_uris(&workspace_roots);
+    let mut file_system =
+        file_system.with_materialized_project_roots_for_path_uris(&workspace_roots);
+    // MXC expands a :root deny to the cwd's UNC share, but not arbitrary shares.
+    // Drop only the shadowed write while we still know the executor's cwd.
+    if context.convention() == PathConvention::Windows
+        && file_system.entries.iter().any(|entry| {
+            entry.access == FileSystemAccessMode::Deny
+                && matches!(
+                    entry.path,
+                    FileSystemPath::Special {
+                        value: FileSystemSpecialPath::Root
+                    }
+                )
+        })
+        && let Ok(cwd) = context.resolve_path(".")
+        && cwd.to_url().host_str().is_some()
+    {
+        file_system.entries.retain(|entry| {
+            !entry.access.can_write()
+                || !matches!(&entry.path, FileSystemPath::Path { path } if path.parent().is_none() && cwd.starts_with(path))
+        });
+    }
     let permission_profile = match builtin {
         Some(PermissionProfile::Disabled) => PermissionProfile::Disabled,
         _ => PermissionProfile::from_runtime_permissions(&file_system, network),

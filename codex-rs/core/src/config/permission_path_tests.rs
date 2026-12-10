@@ -5,6 +5,7 @@ use super::super::permissions::WorkspaceWriteSettings;
 use super::super::permissions::compile_permission_profile;
 use super::relative_subpath;
 use codex_config::ConfigPathContext;
+use codex_config::SandboxModeRequirement;
 use codex_config::permissions_toml::FilesystemPermissionToml;
 use codex_config::permissions_toml::FilesystemPermissionToml::Access;
 use codex_config::permissions_toml::FilesystemPermissionsToml;
@@ -248,6 +249,42 @@ fn scoped_home_rules_resolve_and_deny_the_supplied_home() {
                 assert_invalid(facts.compile(&permissions));
             }
         }
+    }
+}
+
+#[test]
+fn root_deny_shadows_only_the_current_unc_share_root_write() {
+    let permissions: PermissionsToml = toml::from_str(
+        r#"
+        [remote.filesystem]
+        ":root" = "deny"
+        "//server/share" = "write"
+        "//server/share/project" = "write"
+        "#,
+    )
+    .unwrap();
+    for (cwd, expected) in [
+        (
+            "file://server/share/project",
+            SandboxModeRequirement::WorkspaceWrite,
+        ),
+        (
+            "file://server/other/project",
+            SandboxModeRequirement::DangerFullAccess,
+        ),
+    ] {
+        let facts = ExecutorPathFacts {
+            base_dir: PathUri::parse(cwd).unwrap(),
+            user_home_dir: None,
+        };
+        let profile = facts.compile(&permissions).unwrap().permission_profile;
+        assert_eq!(SandboxModeRequirement::for_allowlist(&profile), expected);
+        let project = PathUri::parse("file://server/share/project").unwrap();
+        assert!(
+            profile
+                .file_system_sandbox_policy()
+                .can_write_path(&project, &facts.policy_context())
+        );
     }
 }
 

@@ -2100,25 +2100,33 @@ async fn thread_resume_restores_collaboration_mode_from_legacy_turn_context() ->
     Ok(())
 }
 
+#[test_case(r#"extends = ":workspace""#; "active")]
+#[test_case(
+    r#"filesystem = { ":root" = "write", ":tmpdir" = "read" }"#;
+    "constrained to read-only"
+)]
 #[tokio::test]
-async fn cold_resume_reresolves_persisted_active_permission_profile() -> Result<()> {
+async fn cold_resume_reresolves_persisted_active_permission_profile(profile: &str) -> Result<()> {
     let server = create_mock_responses_server_repeating_assistant("Done").await;
     for history_mode in [ThreadHistoryMode::Legacy, ThreadHistoryMode::Paginated] {
         let codex_home = TempDir::new()?;
         let previous_workspace_root = TempDir::new()?;
         let profile_workspace = TempDir::new()?;
-        write_dev_permission_config(&server.uri(), codex_home.path(), ":workspace")?;
         let profile_root = serde_json::to_string(profile_workspace.path())?;
-        writeln!(
-            std::fs::OpenOptions::new()
-                .append(true)
-                .open(codex_home.path().join("config.toml"))?,
-            "\n[permissions.dev.workspace_roots]\n{profile_root} = true"
+        MockResponsesConfig::new(&server.uri())
+            .with_approval_policy("on-request")
+            .with_root_config(r#"default_permissions = ":workspace""#)
+            .with_extra_config(&format!(
+                "[permissions.dev]\n{profile}\n[permissions.dev.workspace_roots]\n{profile_root} = true"
+            ))
+            .write(codex_home.path())?;
+        std::fs::write(
+            codex_home.path().join("requirements.toml"),
+            r#"allowed_sandbox_modes = ["read-only", "workspace-write"]"#,
         )?;
         let thread_id = {
             let mut mcp = TestAppServer::builder()
                 .with_codex_home(codex_home.path())
-                .without_managed_config()
                 .build_initialized()
                 .await?;
             let thread_id = materialize_dev_permission_thread(&mut mcp, history_mode).await?;

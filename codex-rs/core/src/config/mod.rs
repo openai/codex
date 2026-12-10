@@ -505,6 +505,13 @@ impl Permissions {
         self.permission_profile_state.active_permission_profile()
     }
 
+    /// Revalidate a named selection on the embedded server even when requirements
+    /// narrowed it locally. A legacy sandbox mode cannot express its read limits.
+    pub fn permission_profile_for_launch(&self) -> Option<ActivePermissionProfile> {
+        self.active_permission_profile()
+            .or_else(|| self.permission_profile_state.constrained_profile().cloned())
+    }
+
     /// Effective filesystem sandbox policy derived from the canonical profile.
     pub fn file_system_sandbox_policy(&self) -> FileSystemSandboxPolicy {
         self.effective_permission_profile()
@@ -4165,18 +4172,6 @@ impl Config {
         if let Some(saved) = persisted_permission_profile {
             let (mut saved_file_system, saved_network) = saved.to_runtime_permissions();
             if persisted_read_only {
-                let read_only = if file_system_sandbox_policy.has_full_disk_read_access()
-                    && !matches!(permission_profile, PermissionProfile::External { .. })
-                {
-                    PermissionProfile::read_only()
-                } else {
-                    permission_profile.intersect_with_read_only().ok_or_else(|| {
-                        std::io::Error::new(
-                            std::io::ErrorKind::InvalidInput,
-                            "Could not restore the saved read-only permission profile under external enforcement. Select a permission profile explicitly to continue.",
-                        )
-                    })?
-                };
                 // Only policies with deny globs contribute a scan depth. An
                 // unbounded scan must stay unbounded; bounded scans use the larger depth.
                 let glob_scan_max_depth = [&saved_file_system, &file_system_sandbox_policy]
@@ -4192,11 +4187,22 @@ impl Config {
                         saved.zip(configured).map(|(saved, configured)| saved.max(configured))
                     })
                     .flatten();
-                let mut reads = read_only.file_system_sandbox_policy();
-                reads.preserve_deny_read_restrictions_from(&saved_file_system);
-                reads.preserve_deny_read_restrictions_from(&file_system_sandbox_policy);
-                reads.glob_scan_max_depth = glob_scan_max_depth;
-                saved_file_system = reads;
+                // Keep the saved scope (possibly just one drive) under a full-read default.
+                if !file_system_sandbox_policy.has_full_disk_read_access()
+                    || matches!(permission_profile, PermissionProfile::External { .. })
+                {
+                    let read_only = permission_profile.intersect_with_read_only().ok_or_else(|| {
+                        std::io::Error::new(
+                            std::io::ErrorKind::InvalidInput,
+                            "Could not restore the saved read-only permission profile under external enforcement. Select a permission profile explicitly to continue.",
+                        )
+                    })?;
+                    let mut reads = read_only.file_system_sandbox_policy();
+                    reads.preserve_deny_read_restrictions_from(&saved_file_system);
+                    saved_file_system = reads;
+                }
+                saved_file_system.preserve_deny_read_restrictions_from(&file_system_sandbox_policy);
+                saved_file_system.glob_scan_max_depth = glob_scan_max_depth;
             } else {
                 saved_file_system.preserve_deny_read_restrictions_from(&file_system_sandbox_policy);
             }
@@ -4679,21 +4685,22 @@ impl Config {
             &mut startup_warnings,
         )?;
         if permission_profile_was_constrained
-            && sandbox_mode_requirement_for_permission_profile(&original_permission_profile)
+            && SandboxModeRequirement::for_allowlist(&original_permission_profile)
                 == SandboxModeRequirement::DangerFullAccess
             && constrained_permission_profile.get() == &PermissionProfile::read_only()
-            && constrained_approval_policy.value() == AskForApproval::Never
         {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "`approval_policy = \"never\"` cannot be used because requirements do not allow `sandbox_mode = \"danger-full-access\"`; Codex would fall back to read-only permissions with approvals disabled. Choose an `approval_policy` based on what you need, such as `on-request`, or choose an allowed sandbox mode.",
-            ));
-        }
-        if permission_profile_was_constrained {
-            // The selected profile no longer describes the effective
-            // permissions after requirements forced a fallback.
-            active_permission_profile = None;
-            profile_workspace_roots.clear();
+            if constrained_approval_policy.value() == AskForApproval::Never {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "`approval_policy = \"never\"` cannot be used because requirements do not allow `sandbox_mode = \"danger-full-access\"`; Codex would fall back to read-only permissions with approvals disabled. Choose an `approval_policy` based on what you need, such as `on-request`, or choose an allowed sandbox mode.",
+                ));
+            }
+            // The built-in read-only profile would grant reads on every drive.
+            if !file_system_sandbox_policy.has_full_disk_read_access()
+                && let Some(read_only) = original_permission_profile.intersect_with_read_only()
+            {
+                constrained_permission_profile.set(read_only)?;
+            }
         }
         let requested_approvals_reviewer = approvals_reviewer_override.or(cfg.approvals_reviewer);
         if let Some(reviewer) = requested_approvals_reviewer {
@@ -4842,6 +4849,7 @@ impl Config {
             constrained_permission_profile.value,
             active_permission_profile,
             profile_workspace_roots,
+            permission_profile_was_constrained,
         )
         .map_err(std::io::Error::from)?;
         let otel = otel::resolve_config(cfg.otel.unwrap_or_default(), &mut startup_warnings);

@@ -1174,10 +1174,17 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
     }
 
     let mut daybreak_enabled = config.daybreak_enabled;
-    let mut resumed_workspace_roots = None;
     let mut first_turn_cwd = Some(default_cwd);
     let mut first_turn_workspace_roots = None;
-    // Resolve resume and fork through existing app-server thread lifecycle APIs.
+    // Config can change while exec waits for stdin. Use the loaded thread's permissions.
+    let AppServerClient::InProcess(embedded_client) = &client else {
+        unreachable!("local exec uses an embedded app-server");
+    };
+    let read_permissions = async |thread: &AppServerThread| -> anyhow::Result<_> {
+        let id = ThreadId::from_string(&thread.id)?;
+        Ok(embedded_client.thread_permissions(id).await?)
+    };
+    let permissions;
     let (history_mode, fallback_session_configured) = if let Some(ExecCommand::Resume(args)) =
         command.as_ref()
     {
@@ -1194,18 +1201,12 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
             )
             .await
             .map_err(anyhow::Error::msg)?;
-            let AppServerClient::InProcess(embedded_client) = &client else {
-                unreachable!("local exec uses an embedded app-server");
-            };
-            let thread_id = ThreadId::from_string(&response.thread.id)
-                .map_err(|err| anyhow::anyhow!("invalid resumed thread id: {err}"))?;
-            let permissions = embedded_client.thread_permissions(thread_id).await?;
+            permissions = read_permissions(&response.thread).await?;
             let session_configured =
                 session_configured_from_thread_resume_response(&response, permissions.profile)
                     .map_err(anyhow::Error::msg)?;
             // Resume already chose the cwd and environments, including any explicit -C.
             first_turn_cwd = None;
-            resumed_workspace_roots = Some(permissions.workspace_roots);
             if !overrides.additional_writable_roots.is_empty() {
                 let mut roots = response
                     .runtime_workspace_roots
@@ -1225,10 +1226,11 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
             let response = start_thread(&client, &mut request_ids, &config, &thread_source)
                 .await
                 .map_err(anyhow::Error::msg)?;
-            let session_configured =
-                session_configured_from_thread_start_response(&response, &config)
+            permissions = read_permissions(&response.thread).await?;
+            let event =
+                session_configured_from_thread_start_response(&response, permissions.profile)
                     .map_err(anyhow::Error::msg)?;
-            (response.thread.history_mode, session_configured)
+            (response.thread.history_mode, event)
         }
     } else if let Some(ExecCommand::Fork(args)) = command.as_ref() {
         let source_args = crate::cli::ResumeArgs {
@@ -1289,6 +1291,7 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
         )
         .await
         .map_err(anyhow::Error::msg)?;
+        permissions = read_permissions(&response.thread).await?;
         let session_configured = session_configured_from_thread_response(
             &response.thread.session_id,
             &response.thread.id,
@@ -1302,7 +1305,7 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
             response.service_tier,
             response.approval_policy.to_core(),
             response.approvals_reviewer.to_core(),
-            config.permissions.effective_permission_profile(),
+            permissions.profile,
             response.active_permission_profile.map(Into::into),
             response.cwd,
             response.reasoning_effort,
@@ -1317,9 +1320,10 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
         let response = start_thread(&client, &mut request_ids, &config, &thread_source)
             .await
             .map_err(anyhow::Error::msg)?;
-        let session_configured = session_configured_from_thread_start_response(&response, &config)
+        permissions = read_permissions(&response.thread).await?;
+        let event = session_configured_from_thread_start_response(&response, permissions.profile)
             .map_err(anyhow::Error::msg)?;
-        (response.thread.history_mode, session_configured)
+        (response.thread.history_mode, event)
     };
 
     let primary_thread_id = fallback_session_configured.thread_id;
@@ -1349,13 +1353,11 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
     // With --add-dir, report the host's effective grant after turn/start applies the additions.
     let summary_after_turn_start = !json_mode && first_turn_workspace_roots.is_some();
     if !summary_after_turn_start {
-        let workspace_roots =
-            resumed_workspace_roots.unwrap_or_else(|| config.effective_workspace_roots());
         event_processor.print_config_summary(
             &config,
             &prompt_summary,
             &session_configured,
-            &workspace_roots,
+            &permissions.workspace_roots,
         );
     }
     if !json_mode
@@ -1460,9 +1462,6 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
             .await
             .map_err(anyhow::Error::msg)?;
             if summary_after_turn_start {
-                let AppServerClient::InProcess(embedded_client) = &client else {
-                    unreachable!("local exec uses an embedded app-server");
-                };
                 let permissions = embedded_client
                     .thread_permissions(primary_thread_id)
                     .await?;
@@ -1915,7 +1914,7 @@ fn thread_config_overrides_from_config(config: &Config) -> Option<HashMap<String
 fn permissions_selection_from_config(config: &Config) -> Option<String> {
     config
         .permissions
-        .active_permission_profile()
+        .permission_profile_for_launch()
         .map(permission_profile_id_from_active_profile)
 }
 
@@ -1967,7 +1966,7 @@ where
 
 fn session_configured_from_thread_start_response(
     response: &ThreadStartResponse,
-    config: &Config,
+    permission_profile: PermissionProfile,
 ) -> Result<SessionConfiguredEvent, String> {
     session_configured_from_thread_response(
         &response.thread.session_id,
@@ -1982,7 +1981,7 @@ fn session_configured_from_thread_start_response(
         response.service_tier.clone(),
         response.approval_policy.to_core(),
         response.approvals_reviewer.to_core(),
-        config.permissions.effective_permission_profile(),
+        permission_profile,
         response.active_permission_profile.clone().map(Into::into),
         response.cwd.clone(),
         response.reasoning_effort.clone(),

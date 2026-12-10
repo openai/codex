@@ -706,6 +706,38 @@ pub fn project_roots_glob_pattern(subpath: &Path) -> String {
     format!("{PROJECT_ROOTS_GLOB_PATTERN_PREFIX}{}", subpath.display())
 }
 
+/// A deny at the same root overrides a write. Child restrictions only narrow it.
+pub fn grants_root_write(entries: &[FileSystemSandboxEntry]) -> bool {
+    let denied = |path: &FileSystemPath| {
+        entries.iter().any(|other| {
+            // MXC expands a `:root` deny to every drive. A single drive deny
+            // cannot cancel a `:root` write on the remaining drives.
+            other.access == FileSystemAccessMode::Deny
+                && (path == &other.path
+                    || matches!(
+                        (path, &other.path),
+                        (FileSystemPath::Path { path }, FileSystemPath::Special { value: FileSystemSpecialPath::Root })
+                            if path.to_url().host_str().is_none()
+                    )
+                    || cfg!(unix)
+                        && file_system_paths_share_target(path, &other.path, PathConvention::Posix))
+        })
+    };
+    entries.iter().any(|entry| {
+        if !entry.access.can_write() {
+            return false;
+        }
+        let is_root = match &entry.path {
+            FileSystemPath::Special { value } => *value == FileSystemSpecialPath::Root,
+            FileSystemPath::Path { path } => {
+                special_path_matches_path_uri(&FileSystemSpecialPath::Root, path)
+            }
+            FileSystemPath::GlobPattern { .. } => false,
+        };
+        is_root && !denied(&entry.path)
+    })
+}
+
 pub(crate) fn has_workspace_root_rules(entries: &[FileSystemSandboxEntry]) -> bool {
     entries.iter().any(|entry| match &entry.path {
         FileSystemPath::Special { value } => {
