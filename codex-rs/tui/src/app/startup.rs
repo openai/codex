@@ -90,19 +90,30 @@ pub(super) fn startup_config_cwd<'a>(
 pub(super) fn statusline_enabled(
     bootstrap: &AppServerBootstrap,
     startup_config: Option<&crate::config_update::EffectiveConfig>,
+    cli_kv_overrides: &[(String, TomlValue)],
 ) -> bool {
     let Some(response) = startup_config else {
         return false;
     };
-    bootstrap.required_statusline_enabled.unwrap_or_else(|| {
-        response
-            .config
-            .additional
+    if let Some(required) = bootstrap.required_statusline_enabled {
+        return required;
+    }
+    let feature = Feature::TuiExtensionsStatusLine;
+    match response
+        .config
+        .additional
+        .get("features")
+        .and_then(|features| features.get(feature.key()))
+    {
+        Some(value) => value.as_bool() == Some(true),
+        // A remote server or an older daemon can omit the key even when the
+        // user explicitly passed --disable for this invocation.
+        None => codex_config::build_cli_overrides_layer(cli_kv_overrides)
             .get("features")
-            .and_then(|features| features.get(Feature::TuiExtensionsStatusLine.key()))
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false)
-    })
+            .and_then(|features| features.get(feature.key()))
+            .and_then(TomlValue::as_bool)
+            .unwrap_or_else(|| feature.default_enabled()),
+    }
 }
 
 pub(super) fn prepare_fresh_startup_config(
@@ -537,7 +548,8 @@ impl App {
                 }
             },
         };
-        let statusline_feature_enabled = statusline_enabled(&bootstrap, startup_config.as_ref());
+        let statusline_feature_enabled =
+            statusline_enabled(&bootstrap, startup_config.as_ref(), &cli_kv_overrides);
         if let Some(defaults) = startup_config.as_ref() {
             super::new_session::overlay_reasoning_summary(
                 &mut config,

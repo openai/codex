@@ -52,6 +52,10 @@ If you target one TUI version, use its [TypeScript reference](references/statusl
 
 ### Enable and verify
 
-Install the provider through an installed plugin or register the stdio command on the connected app-server host. For example, run `codex mcp add my-statusline -- python3 -u /absolute/path/to/statusline.py` there, using a path and interpreter the host can access. If the workspace is on a separate executor, give the user the provider file to copy to the host and the command to run there. Enable **Custom status line** in `/experimental` on the connected app server, then restart the TUI.
+Custom providers are available by default. Codex uses the built-in footer until you select a provider. If you saved a provider during the preview, it can resume receiving snapshots after you upgrade. To stop those reads, open `/statusline`, choose **Choose a status line provider**, and select **Default status line**.
+
+To disable custom providers, set `features.tui_extensions_statusline = false` in the connected app server's configuration and restart the TUI. An administrator can enforce this setting.
+
+Install the provider through an installed plugin or register the stdio command on the connected app-server host. For example, run `codex mcp add my-statusline -- python3 -u /absolute/path/to/statusline.py` there, using a path and interpreter the host can access. If the workspace is on a separate executor, give the user the provider file to copy to the host and the command to run there.
 
 Exercise `tools/list` and `resources/read` with a representative snapshot. After adding the server, start a new conversation in its workspace to connect to it. Open `/statusline`, choose **Choose a status line provider**, and select the provider. Verify that changing threads changes the displayed inputs. If discovery fails, dismiss the provider picker before pressing F2 for inventory and server lookup warnings. If discovery completes but the provider is missing, check the entrypoint metadata in `tools/list`. After editing the Python file, restart its stdio process to load the changes.

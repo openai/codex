@@ -932,7 +932,17 @@ async fn fresh_startup_reads_destination_and_cleared_model_uses_catalog() -> Res
                 .to_string(),
         )
         .await?;
-        assert!(!statusline_enabled(&bootstrap, Some(&defaults)));
+        assert!(statusline_enabled(&bootstrap, Some(&defaults), &[]));
+        let disable = [(
+            "features.tui_extensions_statusline".to_string(),
+            TomlValue::Boolean(false),
+        )];
+        assert!(!statusline_enabled(&bootstrap, Some(&defaults), &disable));
+        assert!(!statusline_enabled(
+            &bootstrap,
+            /*startup_config*/ None,
+            &[]
+        ));
         let defaults_read = prepare_fresh_startup_config(
             &mut config,
             &server,

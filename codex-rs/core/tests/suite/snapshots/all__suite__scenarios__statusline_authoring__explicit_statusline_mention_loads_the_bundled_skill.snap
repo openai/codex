@@ -47,11 +47,11 @@ Scenario: A user requests the bundled statusline skill by name.
     description: Build and enable a custom MCP statusline for the Codex CLI. Use when someone wants a provider that displays information in the terminal footer.
     ---
 
-    <OMITTED 46 LINES; ~1452 TOKENS; hash=1032de1abeb0cee1>
+    <OMITTED 50 LINES; ~1537 TOKENS; hash=3d6e6c85525eadc0>
 
-    ### Enable and verify
+    To disable custom providers, set `features.tui_extensions_statusline = false` in the connected app serve...t the TUI. An administrator can enforce this setting. [hash=40fc745fe52a3200]
 
-    Install the provider through an installed plugin or register the stdio command on the connected app-serv...l` on the connected app server, then restart the TUI. [hash=e0f5170a5aeda287]
+    Install the provider through an installed plugin or register the stdio command on the connected app-serv...ile to copy to the host and the command to run there. [hash=c9e8ebea04389721]
 
     Exercise `tools/list` and `resources/read` with a representative snapshot. After adding the server, star... file, restart its stdio process to load the changes. [hash=303220aff844fc0c]
 

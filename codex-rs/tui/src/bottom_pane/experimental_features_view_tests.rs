@@ -54,7 +54,6 @@ fn experimental_features_display_metadata() {
         Feature::AnalyticsPlanHistory,
         Feature::LoginShellPackagePath,
         Feature::RespectSystemProxy,
-        Feature::TuiExtensionsStatusLine,
         Feature::TuiMultiBackend,
     ] {
         let stage = feature.stage();
@@ -108,6 +107,7 @@ fn experimental_features_discovery_preserves_server_order_and_accepts_new_keys()
             server_feature("future_feature"),
             server_feature("worktrees"),
             server_feature("realtime_conversation"),
+            server_feature("tui_extensions_statusline"),
             stable,
             server_feature("prevent_idle_sleep"),
         ]))

@@ -18,12 +18,6 @@ use tempfile::TempDir;
 fn test_home(cwd: &Path) -> Result<TempDir> {
     let home = tempfile::tempdir_in("/tmp")?;
     write_test_config(home.path(), cwd)?;
-    let config = home.path().join("config.toml");
-    let existing = fs::read_to_string(&config)?;
-    fs::write(
-        config,
-        format!("features.tui_extensions_statusline = true\n{existing}"),
-    )?;
     Ok(home)
 }
 
