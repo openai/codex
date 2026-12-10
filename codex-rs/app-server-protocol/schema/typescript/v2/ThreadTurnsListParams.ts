@@ -4,21 +4,17 @@
 import type { SortDirection } from "./SortDirection";
 import type { TurnItemsView } from "./TurnItemsView";
 
-export type ThreadTurnsListParams = { threadId: string,
-/**
+export type ThreadTurnsListParams = {threadId: string, /**
  * Opaque cursor to pass to the next call to continue after the last turn.
  */
-cursor?: string | null,
-/**
+cursor?: string | null, /**
  * Optional turn page size.
  */
-limit?: number | null,
-/**
+limit?: number | null, /**
  * Optional turn pagination direction; defaults to descending.
  */
-sortDirection?: SortDirection | null,
-/**
+sortDirection?: SortDirection | null, /**
  * How much item detail to include for each returned turn; defaults to summary.
  * With experimental API enabled, summary turns can also carry saved metadata.
  */
-itemsView?: TurnItemsView | null, };
+itemsView?: TurnItemsView | null};

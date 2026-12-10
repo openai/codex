@@ -136,7 +136,7 @@ pub fn generate_ts_with_options(
 
     crate::StartupGatewayOAuthChangedNotification::export_all_to(out_dir)?;
     ClientRequest::export_all_to(out_dir)?;
-    export_client_responses(out_dir)?;
+    export_client_responses(out_dir, options.experimental_api)?;
     ClientNotification::export_all_to(out_dir)?;
     crate::UserVerificationRpcError::export_all_to(out_dir)?;
     crate::ModelProviderError::export_all_to(out_dir)?;
@@ -249,7 +249,7 @@ pub fn generate_json_with_experimental(out_dir: &Path, experimental_api: bool) -
         "v2::ModelProviderError",
     )?);
     schemas.extend(export_client_param_schemas(out_dir)?);
-    schemas.extend(export_client_response_schemas(out_dir)?);
+    schemas.extend(export_client_response_schemas(out_dir, experimental_api)?);
     schemas.extend(export_server_param_schemas(out_dir)?);
     schemas.extend(export_server_response_schemas(out_dir)?);
     schemas.extend(export_client_notification_schemas(out_dir)?);

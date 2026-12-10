@@ -411,6 +411,7 @@ async fn transcript_preview_for_history_mode(
                 request_id: RequestId::String(String::from("preview-items-list")),
                 params: ThreadItemsListParams {
                     thread_id: thread_id.to_string(),
+                    defer_images: false,
                     turn_id: None,
                     cursor: None,
                     limit: Some(TRANSCRIPT_PREVIEW_ITEMS_PAGE_SIZE),

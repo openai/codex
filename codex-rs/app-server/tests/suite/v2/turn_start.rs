@@ -847,6 +847,7 @@ async fn each_scheduled_run_has_its_own_prompt_after_restart() -> Result<()> {
     let page_id = mcp
         .send_thread_turns_list_request(ThreadTurnsListParams {
             thread_id: thread.id,
+            defer_images: false,
             cursor: None,
             limit: None,
             sort_direction: None,
@@ -3634,6 +3635,7 @@ async fn run_turn_start_exec_approval_rejection_v2(
     let page_id = mcp
         .send_thread_turns_list_request(ThreadTurnsListParams {
             thread_id: thread.id,
+            defer_images: false,
             cursor: None,
             limit: None,
             sort_direction: None,

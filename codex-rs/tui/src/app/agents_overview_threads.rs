@@ -647,6 +647,7 @@ impl App {
                                                 ),
                                                 params: ThreadTurnsListParams {
                                                     thread_id: thread_id.to_string(),
+                                                    defer_images: false,
                                                     cursor: None,
                                                     limit: Some(1),
                                                     sort_direction: None,

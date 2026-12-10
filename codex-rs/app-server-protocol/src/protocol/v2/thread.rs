@@ -2004,11 +2004,15 @@ pub struct ThreadPrepareApprovedPlanResponse {
     pub prompt: String,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS, ExperimentalApi)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "v2/")]
 pub struct ThreadTurnsListParams {
     pub thread_id: String,
+    /// Replace inline images in paginated turn summaries with references. Defaults to false.
+    #[experimental("thread/turns/list.deferImages")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub defer_images: bool,
     /// Opaque cursor to pass to the next call to continue after the last turn.
     #[ts(optional = nullable)]
     pub cursor: Option<String>,
@@ -2046,11 +2050,14 @@ impl From<Turn> for ThreadTurnsListTurn {
     }
 }
 
+pub type ThreadTurnsListResponse = ThreadTurnsListPage<Vec<ThreadTurnsListTurn>>;
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]
-#[ts(export_to = "v2/")]
-pub struct ThreadTurnsListResponse {
-    pub data: Vec<ThreadTurnsListTurn>,
+#[schemars(rename = "ThreadTurnsListResponse")]
+#[ts(rename = "ThreadTurnsListResponse", export_to = "v2/", concrete(Rows = Rows))]
+pub struct ThreadTurnsListPage<Rows> {
+    pub data: Rows,
     /// Opaque cursor to pass to the next call to continue after the last turn.
     /// if None, there are no more turns to return.
     pub next_cursor: Option<String>,
@@ -2066,6 +2073,10 @@ pub struct ThreadTurnsListResponse {
 #[ts(export_to = "v2/")]
 pub struct ThreadItemsListParams {
     pub thread_id: String,
+    /// Replace eligible inline images on this page with references. Defaults to false.
+    #[experimental("thread/items/list.deferImages")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub defer_images: bool,
     /// Optional turn id to filter by. When omitted, returns items across the thread.
     #[ts(optional = nullable)]
     pub turn_id: Option<String>,
@@ -2124,11 +2135,12 @@ pub enum ThreadItemsListAnchor {
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS, ExperimentalApi)]
 #[serde(rename_all = "camelCase")]
-#[ts(export_to = "v2/")]
-pub struct ThreadItemEntry {
+#[schemars(rename = "ThreadItemEntry")]
+#[ts(export_to = "v2/", concrete(Item = ThreadItem))]
+pub struct ThreadItemEntry<Item = ThreadItem> {
     /// Turn containing this item.
     pub turn_id: String,
-    pub item: ThreadItem,
+    pub item: Item,
     /// The saved output was omitted. Fetch the complete item with `thread/items/read`.
     #[experimental("thread/items/list.outputDeferred")]
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -2168,11 +2180,14 @@ impl TryFrom<ThreadItemEntry> for ThreadItem {
     }
 }
 
+pub type ThreadItemsListResponse = ThreadItemsListPage<Vec<ThreadItemEntry>>;
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]
-#[ts(export_to = "v2/")]
-pub struct ThreadItemsListResponse {
-    pub data: Vec<ThreadItemEntry>,
+#[schemars(rename = "ThreadItemsListResponse")]
+#[ts(rename = "ThreadItemsListResponse", export_to = "v2/", concrete(Rows = Rows))]
+pub struct ThreadItemsListPage<Rows> {
+    pub data: Rows,
     /// Opaque cursor to pass to the next call to continue after the last item.
     /// if None, there are no more items to return.
     pub next_cursor: Option<String>,
@@ -2198,6 +2213,32 @@ pub struct ThreadItemsReadParams {
 #[ts(export_to = "v2/")]
 pub struct ThreadItemsReadResponse {
     pub data: Vec<ThreadItemEntry>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct ThreadImageReadParams {
+    pub thread_id: String,
+    pub turn_id: String,
+    pub item_id: String,
+    /// Image position within user content. Generated images use zero.
+    pub index: u32,
+    /// Identifies the expected image in this saved item.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub source_key: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
+#[serde(untagged)]
+#[ts(untagged)]
+#[ts(export_to = "v2/")]
+pub enum ThreadImageReadResponse {
+    /// The inline data URL from a user image.
+    Input { url: String },
+    /// The inline result from an image generation.
+    Generated { result: String },
 }
 
 /// EXPERIMENTAL - list ordinary and realtime thread history in rollout order.

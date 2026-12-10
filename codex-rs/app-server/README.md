@@ -216,6 +216,40 @@ Revisions are equality tokens, not clocks: never compare or merge them across
 threads or hosts. When concurrent responses disagree, refresh with `thread/read`.
 Refresh the list after reconnecting to recover changes missed while disconnected.
 
+# Deferred images (experimental)
+
+Clients with `experimentalApi` can set `deferImages: true` on
+`thread/items/list` or paginated `thread/turns/list` summaries. An `imageRef` can
+replace an inline `url` or `result`. Images stay inline on NFS.
+Omitting the flag or sending `false` keeps the usual inline response.
+File IDs, remote URLs and local paths stay unchanged.
+
+For example, a user image at content index 1 can appear as
+
+```json
+{
+  "type": "image",
+  "imageRef": {
+    "turnId": "T1",
+    "itemId": "I1",
+    "index": 1,
+    "width": 384,
+    "height": 256,
+    "sourceKey": "M1:0"
+  }
+}
+```
+
+Use `width` and `height`, when present, to reserve space for the image.
+The read `index` counts all content entries. For uploads, `sourceKey` combines
+`clientUserMessageId` and the zero-based image position, including file IDs,
+remote URLs and local images. Here `M1:0` identifies the first image in message
+`M1`. Generated images and messages without a client ID have a null key.
+
+On a cache miss, call `thread/images/read` with the thread ID, `turnId`, `itemId`,
+`index` and, when present, `sourceKey`. It returns the original `url` for an
+upload or `result` for a generated image (index 0).
+
 # Guardian circuit-breaker errors
 
 Set `auto_review.circuit_break_action = "strict"` to include `TooManyDenials` in

@@ -1769,6 +1769,9 @@ impl MessageProcessor {
             ClientRequest::ThreadItemsRead { params, .. } => {
                 self.thread_processor.thread_items_read(params).await
             }
+            ClientRequest::ThreadImageRead { params, .. } => {
+                self.thread_processor.thread_image_read(params).await
+            }
             ClientRequest::ThreadShellCommand { params, .. } => {
                 self.thread_processor
                     .thread_shell_command(&request_id, params)

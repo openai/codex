@@ -30,6 +30,7 @@ codex-agent-message-board-host = { workspace = true }
 codex-utils-process = { workspace = true }
 anyhow = { workspace = true }
 base64 = { workspace = true }
+image = { workspace = true, features = ["gif", "jpeg", "png", "webp"] }
 axum = { workspace = true, default-features = false, features = [
     "http1",
     "json",
@@ -101,6 +102,7 @@ codex-thread-store = { workspace = true }
 codex-tools = { workspace = true }
 codex-utils-absolute-path = { workspace = true }
 codex-utils-audio = { workspace = true }
+codex-utils-image = { workspace = true }
 codex-utils-json-to-toml = { workspace = true }
 codex-utils-path-uri = { workspace = true }
 chrono = { workspace = true }

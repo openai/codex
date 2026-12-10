@@ -87,6 +87,7 @@ impl AppServerSession {
                     request_id,
                     params: ThreadTurnsListParams {
                         thread_id: thread_id.to_string(),
+                        defer_images: false,
                         cursor: None,
                         limit: Some(READ_ONLY_HISTORY_TURN_LIMIT),
                         sort_direction: Some(SortDirection::Desc),

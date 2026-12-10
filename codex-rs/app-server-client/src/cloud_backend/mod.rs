@@ -730,6 +730,7 @@ async fn run_worker_with_prepared(
                 let login = Arc::clone(&recovery.login);
                 let params = protocol::ThreadTurnsListParams {
                     thread_id,
+                    defer_images: false,
                     cursor,
                     limit: Some(5),
                     sort_direction: Some(protocol::SortDirection::Desc),

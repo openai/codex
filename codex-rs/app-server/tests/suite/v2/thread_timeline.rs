@@ -288,6 +288,7 @@ async fn timeline_pages_mix_items_and_resolve_the_opening_realtime_session() -> 
             request_id,
             params: ThreadItemsListParams {
                 thread_id: thread_id.to_string(),
+                defer_images: false,
                 turn_id: None,
                 cursor: None,
                 limit: Some(10),

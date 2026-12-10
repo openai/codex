@@ -24,12 +24,14 @@ use super::thread_lifecycle::thread_closing_for_resume;
 use super::*;
 use crate::connection_rpc_gate::ConnectionRpcGate;
 use crate::error_code::method_not_found;
+use crate::thread_image_references as images;
 use crate::thread_sample::SampleTask;
 use crate::thread_sample::SampleThread;
 use crate::thread_sample::generate_sample;
 use crate::turn_metadata::TurnCache;
 use codex_app_server_protocol::SelectedCapabilityRoot;
 use codex_app_server_protocol::ThreadHistoryMode as ApiThreadHistoryMode;
+use codex_app_server_protocol::ThreadImageReadParams;
 use codex_app_server_protocol::ThreadItem;
 use codex_app_server_protocol::ThreadItemOutputDeferral;
 use codex_app_server_protocol::ThreadItemPayload;
@@ -1063,7 +1065,7 @@ impl ThreadRequestProcessor {
     ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
         self.thread_turns_list_response_inner(params, experimental_api_enabled)
             .await
-            .map(|response| Some(response.into()))
+            .map(Some)
     }
 
     fn local_store(&self) -> Option<&LocalThreadStore> {
@@ -1097,6 +1099,7 @@ impl ThreadRequestProcessor {
             }
         };
         let started = std::time::Instant::now();
+        let defer_images = params.defer_images;
         let result = self.thread_items_list_response_inner(params).await;
         let page = result.as_ref().ok();
         tracing::debug!(
@@ -1106,9 +1109,28 @@ impl ThreadRequestProcessor {
             has_next_page = page.map(|page| page.next_cursor.is_some()),
             duration_ms = started.elapsed().as_millis() as u64,
             success = result.is_ok(),
-            "thread/items/list finished"
+            "thread/items/list page load finished"
         );
-        result.map(|response| Some(response.into()))
+        let page = result?;
+        if defer_images
+            && page
+                .data
+                .iter()
+                .any(|entry| images::may_have_inline_image(&entry.item))
+            && self.can_defer_images().await
+        {
+            let projected = tokio::task::spawn_blocking(move || images::project_items(page))
+                .await
+                .map_err(|_| internal_error("image reference worker failed"))?;
+            return Ok(Some(projected.into()));
+        }
+        Ok(Some(page.into()))
+    }
+
+    async fn can_defer_images(&self) -> bool {
+        // Each deferred image read reloads the containing SQLite item. Keep images
+        // inline on NFS and when we cannot determine the filesystem type.
+        matches!(self.config.sqlite_config().is_nfs().await, Ok(false))
     }
 
     pub(crate) async fn thread_items_read(
@@ -1118,6 +1140,37 @@ impl ThreadRequestProcessor {
         Self::read_thread_items(self.thread_store.as_ref(), params)
             .await
             .map(|response| Some(response.into()))
+    }
+
+    pub(crate) async fn thread_image_read(
+        &self,
+        params: ThreadImageReadParams,
+    ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
+        let page = Self::read_thread_items(
+            self.thread_store.as_ref(),
+            ThreadItemsReadParams {
+                thread_id: params.thread_id,
+                turn_id: params.turn_id.clone(),
+                item_ids: vec![params.item_id.clone()],
+            },
+        )
+        .await?;
+        let item = page
+            .data
+            .into_iter()
+            .find(|entry| entry.turn_id == params.turn_id && entry.item.id() == params.item_id)
+            .ok_or_else(|| invalid_request("image is unavailable"))?;
+        let image = tokio::task::spawn_blocking(move || {
+            images::read_image(
+                item.item.payload,
+                params.index as usize,
+                params.source_key.as_deref(),
+            )
+        })
+        .await
+        .map_err(|_| internal_error("image read worker failed"))?
+        .ok_or_else(|| invalid_request("image is unavailable"))?;
+        Ok(Some(image.into()))
     }
 
     pub(crate) async fn thread_timeline_list(
@@ -3521,14 +3574,16 @@ impl ThreadRequestProcessor {
         &self,
         params: ThreadTurnsListParams,
         experimental_api_enabled: bool,
-    ) -> Result<ThreadTurnsListResponse, JSONRPCErrorError> {
+    ) -> Result<ClientResponsePayload, JSONRPCErrorError> {
         let ThreadTurnsListParams {
             thread_id,
+            defer_images,
             cursor,
             limit,
             sort_direction,
             items_view,
         } = params;
+        let items_view = items_view.unwrap_or(TurnItemsView::Summary);
         let thread_uuid = ThreadId::from_string(&thread_id)
             .map_err(|err| invalid_request(format!("invalid thread id: {err}")))?;
         match self
@@ -3541,7 +3596,7 @@ impl ThreadRequestProcessor {
             .await
         {
             Ok(thread) if thread.history_mode == ThreadHistoryMode::Paginated => {
-                return self
+                let page = self
                     .paginated_thread_turns_list_response(
                         thread_uuid,
                         cursor,
@@ -3550,7 +3605,23 @@ impl ThreadRequestProcessor {
                         items_view,
                         experimental_api_enabled,
                     )
-                    .await;
+                    .await?;
+                if defer_images
+                    && items_view == TurnItemsView::Summary
+                    && page
+                        .data
+                        .iter()
+                        .flat_map(|entry| &entry.turn.items)
+                        .any(images::may_have_inline_image)
+                    && self.can_defer_images().await
+                {
+                    let projected =
+                        tokio::task::spawn_blocking(move || images::project_summaries(page))
+                            .await
+                            .map_err(|_| internal_error("image reference worker failed"))?;
+                    return Ok(projected.into());
+                }
+                return Ok(page.into());
             }
             Ok(_) => {}
             Err(ThreadStoreError::InvalidRequest { message })
@@ -3600,9 +3671,10 @@ impl ThreadRequestProcessor {
                 cursor: cursor.as_deref(),
                 limit,
                 sort_direction: sort_direction.unwrap_or(SortDirection::Desc),
-                items_view: items_view.unwrap_or(TurnItemsView::Summary),
+                items_view,
             },
         )
+        .map(ClientResponsePayload::from)
     }
 
     async fn thread_search_occurrences_response_inner(
@@ -3670,10 +3742,9 @@ impl ThreadRequestProcessor {
         cursor: Option<String>,
         limit: Option<u32>,
         sort_direction: Option<SortDirection>,
-        items_view: Option<TurnItemsView>,
+        items_view: TurnItemsView,
         experimental_api_enabled: bool,
     ) -> Result<ThreadTurnsListResponse, JSONRPCErrorError> {
-        let items_view = items_view.unwrap_or(TurnItemsView::Summary);
         let page_size = thread_turns_page_size(limit);
         let sort_direction = match sort_direction.unwrap_or(SortDirection::Desc) {
             SortDirection::Asc => StoreSortDirection::Asc,
@@ -3800,7 +3871,7 @@ impl ThreadRequestProcessor {
                     cursor.clone(),
                     Some(THREAD_TURNS_MAX_LIMIT as u32),
                     Some(SortDirection::Asc),
-                    Some(TurnItemsView::Full),
+                    TurnItemsView::Full,
                     /*experimental_api_enabled*/ false,
                 )
                 .await?;
@@ -3827,7 +3898,7 @@ impl ThreadRequestProcessor {
             /*cursor*/ None,
             params.limit,
             params.sort_direction,
-            params.items_view,
+            params.items_view.unwrap_or(TurnItemsView::Summary),
             /*experimental_api_enabled*/ false,
         )
         .await
@@ -3904,6 +3975,7 @@ impl ThreadRequestProcessor {
             limit,
             sort_direction,
             defer_output,
+            ..
         } = params;
         let defer_output = defer_output.filter(|_| turn_id.is_some());
         let position = cursor.map(|cursor| match cursor {

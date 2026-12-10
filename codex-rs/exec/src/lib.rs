@@ -2177,6 +2177,7 @@ async fn maybe_backfill_turn_completed_items(
                     request_id: request_ids.next(),
                     params: ThreadItemsListParams {
                         thread_id: payload.thread_id.clone(),
+                        defer_images: false,
                         turn_id: Some(payload.turn.id.clone()),
                         cursor,
                         limit: None,

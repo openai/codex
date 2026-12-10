@@ -316,31 +316,39 @@ pub fn load_data_url_for_prompt_uncached(
     )
 }
 
-fn decode_data_url(
-    image_url: &str,
-    decoder: PromptImageDecoder,
-) -> Result<Vec<u8>, ImageProcessingError> {
-    let rest = image_url
-        .get(..DATA_URL_PREFIX.len())
-        .filter(|prefix| prefix.eq_ignore_ascii_case(DATA_URL_PREFIX))
-        .and_then(|_| image_url.get(DATA_URL_PREFIX.len()..))
-        .ok_or_else(|| ImageProcessingError::InvalidDataUrl {
-            reason: "missing data: prefix".to_string(),
-        })?;
-    let (metadata, encoded) =
-        rest.split_once(',')
-            .ok_or_else(|| ImageProcessingError::InvalidDataUrl {
-                reason: "missing comma separator".to_string(),
-            })?;
+/// Borrows the payload of a base64 image data URL without validating or decoding it.
+pub fn parse_base64_image_data_url(url: &str) -> Option<&str> {
+    let (metadata, payload) = parse_base64_data_url(url).ok()?;
+    metadata
+        .get(.."image/".len())?
+        .eq_ignore_ascii_case("image/")
+        .then_some(payload)
+}
+
+fn parse_base64_data_url(url: &str) -> Result<(&str, &str), &'static str> {
+    let (_, rest) = url
+        .split_at_checked(DATA_URL_PREFIX.len())
+        .filter(|(prefix, _)| prefix.eq_ignore_ascii_case(DATA_URL_PREFIX))
+        .ok_or("missing data: prefix")?;
+    let (metadata, payload) = rest.split_once(',').ok_or("missing comma separator")?;
     if !metadata
         .split(';')
         .any(|part| part.eq_ignore_ascii_case("base64"))
     {
-        return Err(ImageProcessingError::InvalidDataUrl {
-            reason: "only base64 data URLs are supported".to_string(),
-        });
+        return Err("only base64 data URLs are supported");
     }
+    Ok((metadata, payload))
+}
 
+fn decode_data_url(
+    image_url: &str,
+    decoder: PromptImageDecoder,
+) -> Result<Vec<u8>, ImageProcessingError> {
+    let (_, encoded) = parse_base64_data_url(image_url).map_err(|reason| {
+        ImageProcessingError::InvalidDataUrl {
+            reason: reason.to_string(),
+        }
+    })?;
     let (max_bytes, max_base64_bytes) = match decoder {
         PromptImageDecoder::Legacy => (MAX_PROMPT_IMAGE_INPUT_BYTES, MAX_PROMPT_IMAGE_INPUT_BYTES),
         PromptImageDecoder::Sanitizer => (

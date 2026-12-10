@@ -416,6 +416,7 @@ async fn execute_inner(
                     request_id: RequestId::String(format!("tui-dynamic-{}", Uuid::new_v4())),
                     params: ThreadTurnsListParams {
                         thread_id: arguments.thread_id.clone(),
+                        defer_images: false,
                         cursor: arguments.cursor.clone(),
                         limit: Some(turn_limit),
                         sort_direction: Some(SortDirection::Desc),
@@ -439,6 +440,7 @@ async fn execute_inner(
                                         request_id,
                                         params: ThreadItemsListParams {
                                             thread_id: thread_id.clone(),
+                                            defer_images: false,
                                             turn_id: Some(turn.id.clone()),
                                             cursor: None,
                                             limit: Some(READ_ITEMS_PER_TURN),
@@ -647,6 +649,7 @@ async fn execute_inner(
                         request_id: RequestId::String(format!("tui-dynamic-{}", Uuid::new_v4())),
                         params: ThreadTurnsListParams {
                             thread_id: thread_id.clone(),
+                            defer_images: false,
                             cursor: None,
                             limit: Some(1),
                             sort_direction: Some(SortDirection::Desc),
@@ -873,6 +876,7 @@ async fn execute_inner(
                                     )),
                                     params: ThreadTurnsListParams {
                                         thread_id: thread.id.clone(),
+                                        defer_images: false,
                                         cursor: None,
                                         limit: Some(1),
                                         sort_direction: Some(SortDirection::Desc),
@@ -915,6 +919,7 @@ async fn execute_inner(
                                             request_id,
                                             params: ThreadItemsListParams {
                                                 thread_id: thread.id.clone(),
+                                                defer_images: false,
                                                 turn_id: Some(turn.id.clone()),
                                                 cursor: None,
                                                 limit: Some(20),

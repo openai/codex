@@ -342,6 +342,7 @@ async fn thread_read_preserves_file_id_and_root_from_completed_turn(
     let page_id = mcp
         .send_thread_turns_list_request(ThreadTurnsListParams {
             thread_id: thread.id,
+            defer_images: false,
             cursor: None,
             limit: Some(1),
             sort_direction: Some(SortDirection::Asc),
@@ -448,6 +449,7 @@ async fn paginated_stored_thread_routes_projected_turns() -> Result<()> {
     let turns_list_id = mcp
         .send_thread_turns_list_request(ThreadTurnsListParams {
             thread_id: conversation_id.clone(),
+            defer_images: false,
             cursor: None,
             limit: None,
             sort_direction: None,
@@ -500,6 +502,7 @@ async fn thread_turns_list_can_page_backward_and_forward() -> Result<()> {
     let read_id = mcp
         .send_thread_turns_list_request(ThreadTurnsListParams {
             thread_id: conversation_id.clone(),
+            defer_images: false,
             cursor: None,
             limit: Some(2),
             sort_direction: Some(SortDirection::Desc),
@@ -523,6 +526,7 @@ async fn thread_turns_list_can_page_backward_and_forward() -> Result<()> {
     let read_id = mcp
         .send_thread_turns_list_request(ThreadTurnsListParams {
             thread_id: conversation_id.clone(),
+            defer_images: false,
             cursor: Some(next_cursor),
             limit: Some(10),
             sort_direction: Some(SortDirection::Desc),
@@ -538,6 +542,7 @@ async fn thread_turns_list_can_page_backward_and_forward() -> Result<()> {
     let read_id = mcp
         .send_thread_turns_list_request(ThreadTurnsListParams {
             thread_id: conversation_id,
+            defer_images: false,
             cursor: Some(backwards_cursor),
             limit: Some(10),
             sort_direction: Some(SortDirection::Asc),
@@ -1015,6 +1020,7 @@ async fn thread_turns_list_reads_store_history_without_rollout_path() -> Result<
             request_id: RequestId::Integer(1),
             params: ThreadTurnsListParams {
                 thread_id: thread_id.to_string(),
+                defer_images: false,
                 cursor: None,
                 limit: Some(10),
                 sort_direction: Some(SortDirection::Asc),
@@ -1443,6 +1449,7 @@ async fn thread_resume_initial_turns_page_matches_requested_turns_list_page() ->
     let turns_list_id = mcp
         .send_thread_turns_list_request(ThreadTurnsListParams {
             thread_id: conversation_id.clone(),
+            defer_images: false,
             cursor: None,
             limit: Some(2),
             sort_direction: Some(SortDirection::Asc),
@@ -1509,6 +1516,7 @@ async fn thread_turns_list_rejects_cursor_when_anchor_turn_is_rolled_back() -> R
     let read_id = mcp
         .send_thread_turns_list_request(ThreadTurnsListParams {
             thread_id: conversation_id.clone(),
+            defer_images: false,
             cursor: None,
             limit: Some(2),
             sort_direction: Some(SortDirection::Desc),
@@ -1529,6 +1537,7 @@ async fn thread_turns_list_rejects_cursor_when_anchor_turn_is_rolled_back() -> R
     let read_id = mcp
         .send_thread_turns_list_request(ThreadTurnsListParams {
             thread_id: conversation_id,
+            defer_images: false,
             cursor: Some(backwards_cursor),
             limit: Some(10),
             sort_direction: Some(SortDirection::Asc),
@@ -1881,6 +1890,7 @@ async fn thread_turns_list_rejects_unmaterialized_loaded_thread() -> Result<()> 
     let read_id = mcp
         .send_thread_turns_list_request(ThreadTurnsListParams {
             thread_id: thread.id,
+            defer_images: false,
             cursor: None,
             limit: None,
             sort_direction: None,
@@ -2671,6 +2681,7 @@ async fn paginated_history_lists_and_legacy_reads_use_projected_turns_and_items(
 
     let anchor_params = ThreadItemsListParams {
         thread_id: thread_id.to_string(),
+        defer_images: false,
         turn_id: Some("turn-1".to_string()),
         cursor: None,
         limit: Some(1),
@@ -2854,6 +2865,7 @@ async fn thread_items_read_validates_ids_before_history_access() -> Result<()> {
     let read_id = mcp
         .send_thread_items_list_request(ThreadItemsListParams {
             thread_id: "00000000-0000-4000-8000-000000000123".to_string(),
+            defer_images: false,
             turn_id: None,
             cursor: None,
             limit: None,
@@ -3075,6 +3087,7 @@ async fn read_single_turn_items_view(
     let read_id = mcp
         .send_thread_turns_list_request(ThreadTurnsListParams {
             thread_id: thread_id.to_string(),
+            defer_images: false,
             cursor: None,
             limit: Some(10),
             sort_direction: Some(SortDirection::Asc),
@@ -3102,6 +3115,7 @@ async fn read_turns_page(
     let request_id = mcp
         .send_thread_turns_list_request(ThreadTurnsListParams {
             thread_id: thread_id.to_string(),
+            defer_images: false,
             cursor,
             limit,
             sort_direction: Some(sort_direction),
@@ -3127,6 +3141,7 @@ async fn read_items_page(
     let request_id = mcp
         .send_thread_items_list_request(ThreadItemsListParams {
             thread_id: thread_id.to_string(),
+            defer_images: false,
             turn_id: turn_id.map(str::to_string),
             cursor: cursor.map(ThreadItemsListCursor::Opaque),
             limit,

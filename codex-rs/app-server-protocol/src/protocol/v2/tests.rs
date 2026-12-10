@@ -419,6 +419,7 @@ fn thread_resume_response_round_trips_initial_turns_page() {
 fn thread_items_list_round_trips() {
     let params = ThreadItemsListParams {
         thread_id: "thr_123".to_string(),
+        defer_images: false,
         turn_id: Some("turn_456".to_string()),
         cursor: Some(ThreadItemsListCursor::Opaque("cursor_1".to_string())),
         limit: Some(50),
@@ -501,6 +502,7 @@ fn thread_items_list_round_trips() {
 
     let params_without_turn = ThreadItemsListParams {
         thread_id: "thr_123".to_string(),
+        defer_images: false,
         turn_id: None,
         cursor: None,
         limit: None,
