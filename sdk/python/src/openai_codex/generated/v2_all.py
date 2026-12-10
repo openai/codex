@@ -14336,6 +14336,13 @@ class ThreadResumeResponse(BaseModel):
             description='Opaque cursor for hydrating paginated items backwards.\n\nPass this as `cursor` to `thread/items/list` with `sortDirection: "desc"`. The first page includes the item identified by the cursor.',
         ),
     ] = None
+    items_revision: Annotated[
+        str | None,
+        Field(
+            alias="itemsRevision",
+            description="Opaque revision of the thread's persisted items.\n\nSee `thread/turns/list` for when you can reuse item pages across resume.",
+        ),
+    ] = None
     model: str
     model_provider: Annotated[str, Field(alias="modelProvider")]
     reasoning_effort: Annotated[ReasoningEffort | None, Field(alias="reasoningEffort")] = None
@@ -14450,6 +14457,13 @@ class ThreadTurnsListResponse(BaseModel):
         ),
     ] = None
     data: list[ThreadTurnsListTurn]
+    items_revision: Annotated[
+        str | None,
+        Field(
+            alias="itemsRevision",
+            description='Opaque revision of the thread\'s persisted items. Only available with `itemsView: "notLoaded"`.\n\nTo reuse item pages across `thread/resume`, read this revision before fetching the items and again after both the item reads and resume finish. All three revisions, including the one returned by `thread/resume`, must be non-null and equal.\n\nAlways use fresh turn metadata. Only reuse items for the same range and output options.',
+        ),
+    ] = None
     next_cursor: Annotated[
         str | None,
         Field(

@@ -58,6 +58,7 @@ use crate::StoredThreadSection;
 use crate::StoredThreadSectionsPage;
 use crate::ThreadAttachmentOwnerPage;
 use crate::ThreadAttachmentPage;
+use crate::ThreadHistoryHead;
 use crate::ThreadMetadataPatch;
 use crate::ThreadOccurrenceSearchPage;
 use crate::ThreadPage;
@@ -790,6 +791,12 @@ pub trait ThreadStore: Any + Send + Sync {
         })
     }
 
+    /// Returns the latest turn and item cursors, including for archived threads.
+    /// Stores can read these together to avoid loading the underlying item payloads.
+    fn read_history_head(&self, thread_id: ThreadId) -> ThreadStoreFuture<'_, ThreadHistoryHead> {
+        Box::pin(default_read_history_head(self, thread_id))
+    }
+
     /// Lists turns within a stored thread.
     fn list_turns(&self, _params: ListTurnsParams) -> ThreadStoreFuture<'_, TurnPage> {
         Box::pin(async {
@@ -945,4 +952,41 @@ pub trait ThreadStore: Any + Send + Sync {
             Ok(())
         })
     }
+}
+
+pub(crate) async fn default_read_history_head(
+    store: &(impl ThreadStore + ?Sized),
+    thread_id: ThreadId,
+) -> ThreadStoreResult<ThreadHistoryHead> {
+    // Read the item revision before the item cursor. A matching revision on a later
+    // turn page then covers that cursor as well as any intervening item reads.
+    let turns_page = store
+        .list_turns(ListTurnsParams {
+            thread_id,
+            include_archived: true,
+            cursor: None,
+            page_size: 1,
+            sort_direction: crate::SortDirection::Desc,
+            items_view: crate::StoredTurnItemsView::NotLoaded,
+        })
+        .await?;
+    let items_page = store
+        .list_items(ListItemsParams {
+            item_ids: None,
+            thread_id,
+            turn_id: None,
+            include_archived: true,
+            position: None,
+            page_size: 1,
+            sort_direction: crate::SortDirection::Desc,
+            sort_key: crate::ItemSortKey::CreatedAtOrdinal,
+            after_updated_at_ordinal: None,
+            before_updated_at_ordinal: None,
+        })
+        .await?;
+    Ok(ThreadHistoryHead {
+        turns_backwards_cursor: turns_page.backwards_cursor,
+        items_backwards_cursor: items_page.backwards_cursor,
+        items_revision: turns_page.items_revision,
+    })
 }

@@ -357,6 +357,7 @@ fn thread_resume_response_round_trips_initial_turns_page() {
         }),
         turns_backwards_cursor: Some("turns_head".to_string()),
         items_backwards_cursor: Some("items_head".to_string()),
+        items_revision: Some("items_revision".to_string()),
     };
 
     let value = serde_json::to_value(&response).expect("serialize thread resume response");
@@ -410,9 +411,33 @@ fn thread_resume_response_round_trips_initial_turns_page() {
         value.get("itemsBackwardsCursor"),
         Some(&json!("items_head"))
     );
+    assert_eq!(value.get("itemsRevision"), Some(&json!("items_revision")));
+    let mut legacy = value.clone();
+    legacy
+        .as_object_mut()
+        .expect("serialized resume response")
+        .remove("itemsRevision");
+    assert_eq!(
+        serde_json::from_value::<ThreadResumeResponse>(legacy)
+            .expect("deserialize older resume response")
+            .items_revision,
+        None
+    );
     let decoded = serde_json::from_value::<ThreadResumeResponse>(value)
         .expect("deserialize thread resume response");
     assert_eq!(decoded, response);
+}
+
+#[test]
+fn thread_turns_list_reads_older_response_without_items_revision() {
+    let mut expected = json!({ "data": [], "nextCursor": null, "backwardsCursor": null });
+    let page = serde_json::from_value::<ThreadTurnsListResponse>(expected.clone())
+        .expect("deserialize older turns list response");
+    expected["itemsRevision"] = serde_json::Value::Null;
+    assert_eq!(
+        serde_json::to_value(page).expect("serialize turns list response"),
+        expected
+    );
 }
 
 #[test]

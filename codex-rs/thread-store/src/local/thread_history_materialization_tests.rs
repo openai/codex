@@ -777,6 +777,9 @@ async fn paginated_realtime_items_materialize_separately_in_rollout_order() {
         vec![("turn-1".to_string(), "agent-1".to_string())]
     );
 
+    let revision = items_revision(&store, thread_id)
+        .await
+        .expect("initial revision");
     sqlx::query("DELETE FROM thread_history_projection_state WHERE thread_id = ?")
         .bind(thread_id.to_string())
         .execute(&pool)
@@ -785,6 +788,12 @@ async fn paginated_realtime_items_materialize_separately_in_rollout_order() {
     super::materialize_to_sqlite(&store, thread_id, rollout_path.as_path())
         .await
         .expect("replay canonical rollout");
+    assert_ne!(
+        items_revision(&store, thread_id)
+            .await
+            .expect("rebuilt revision"),
+        revision
+    );
 
     let replayed_rows = sqlx::query_as::<_, (String, i64, i64, String)>(
         "SELECT item_id, rollout_ordinal, created_at_ms, item_type FROM thread_realtime_items WHERE thread_id = ? ORDER BY rollout_ordinal",
@@ -923,6 +932,7 @@ async fn referenced_paginated_rollout_projects_inherited_ordinal_range() {
         })
         .await
         .expect("append child history");
+    assert_eq!(items_revision(&store, child_id).await, None);
     let latest_history_base = prepare_paginated_fork(&store, child_id, ForkBoundary::Latest)
         .await
         .history_base;
@@ -1683,6 +1693,9 @@ async fn unexpected_duplicate_item_completion_does_not_poison_projection() {
         })
         .await
         .expect("append completed item");
+    let revision = items_revision(&store, thread_id)
+        .await
+        .expect("initial revision");
     let pool = codex_state::open_thread_history_db(&codex_state::SqliteConfig::new_for_testing(
         home.path().abs(),
     ))
@@ -1712,6 +1725,12 @@ async fn unexpected_duplicate_item_completion_does_not_poison_projection() {
         })
         .await
         .expect("append unexpected duplicate item completion");
+    assert_ne!(
+        items_revision(&store, thread_id)
+            .await
+            .expect("updated revision"),
+        revision
+    );
 
     let item = sqlx::query_as::<_, (i64, i64, i64, String)>(
         r#"
@@ -1734,6 +1753,60 @@ WHERE thread_id = ? AND turn_id = ? AND item_id = ?
             client_id: Some("updated".to_string()),
             content: Vec::new(),
         }
+    );
+}
+
+#[tokio::test]
+async fn item_revision_recovers_after_an_older_writer_advances_the_checkpoint() {
+    let home = TempDir::new().expect("temp dir");
+    let store = projection_store(home.path()).await;
+    let thread_id = ThreadId::default();
+    create_paginated_thread(&store, thread_id).await;
+    store
+        .append_items(AppendThreadItemsParams {
+            thread_id,
+            items: vec![turn_started("turn-1"), user_message("original")],
+        })
+        .await
+        .expect("append original items");
+    let revision = items_revision(&store, thread_id)
+        .await
+        .expect("initial revision");
+    let pool = store
+        .thread_history_db()
+        .await
+        .expect("open thread history db");
+    let (offset, _) = projection_state(pool, thread_id).await;
+
+    store
+        .append_items(AppendThreadItemsParams {
+            thread_id,
+            items: vec![user_message("added")],
+        })
+        .await
+        .expect("append another item");
+    // Simulate the columns an older writer leaves untouched when advancing the checkpoint.
+    sqlx::query("UPDATE thread_history_projection_state SET items_revision = ?, items_revision_byte_offset = ? WHERE thread_id = ?")
+        .bind(&revision)
+        .bind(offset)
+        .bind(thread_id.to_string())
+        .execute(pool)
+        .await
+        .expect("restore old revision columns");
+    assert_eq!(items_revision(&store, thread_id).await, None);
+
+    store
+        .append_items(AppendThreadItemsParams {
+            thread_id,
+            items: vec![turn_completed("turn-1")],
+        })
+        .await
+        .expect("append a turn-only update");
+    assert_ne!(
+        items_revision(&store, thread_id)
+            .await
+            .expect("recovered revision"),
+        revision
     );
 }
 
@@ -3383,6 +3456,37 @@ fn compress_rollout(path: &Path) {
     .expect("compress rollout");
     fs::write(compressed_path, compressed).expect("write compressed rollout");
     fs::remove_file(path).expect("remove plain rollout");
+}
+
+async fn items_revision(store: &LocalThreadStore, thread_id: ThreadId) -> Option<String> {
+    // These projection fixtures write the rollout directly. Register it for paginated reads.
+    let path = store
+        .live_rollout_path(thread_id)
+        .await
+        .expect("rollout path");
+    codex_rollout::state_db::reconcile_rollout(
+        store.state_db().await.as_deref(),
+        path.as_path(),
+        "test-provider",
+        /*builder*/ None,
+        &[],
+        /*archived_only*/ Some(false),
+        /*new_thread_memory_mode*/ None,
+    )
+    .await;
+    let page = store
+        .list_turns(ListTurnsParams {
+            thread_id,
+            include_archived: false,
+            cursor: None,
+            page_size: 1,
+            sort_direction: SortDirection::Desc,
+            items_view: StoredTurnItemsView::NotLoaded,
+        })
+        .await
+        .expect("list latest turn");
+    assert_eq!(page.turns.len(), 1);
+    page.items_revision
 }
 
 async fn projection_state(pool: &sqlx::SqlitePool, thread_id: ThreadId) -> (i64, i64) {

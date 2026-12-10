@@ -29,7 +29,152 @@ use crate::SearchThreadOccurrencesParams;
 use crate::SortDirection;
 use crate::StoredTurnError;
 use crate::StoredTurnStatus;
+use crate::ThreadHistoryHead;
 use crate::local::test_support::test_config;
+use crate::local::thread_history_materialization::materialize_to_sqlite;
+
+async fn assert_history_head_matches_pages(
+    store: &LocalThreadStore,
+    thread_id: ThreadId,
+) -> ThreadHistoryHead {
+    let history_head = crate::ThreadStore::read_history_head(store, thread_id)
+        .await
+        .expect("read history head");
+    let expected = crate::store::default_read_history_head(store, thread_id)
+        .await
+        .expect("read descending history pages");
+    assert_eq!(history_head, expected);
+    history_head
+}
+
+#[tokio::test]
+async fn read_history_head_tracks_turn_and_item_cursors_independently() {
+    let (home, store, thread_id) = store_with_mode(ThreadHistoryMode::Paginated).await;
+    materialize_to_sqlite(&store, thread_id, &rollout_path(home.path(), thread_id))
+        .await
+        .expect("project empty rollout");
+    let empty = assert_history_head_matches_pages(&store, thread_id).await;
+    assert_eq!(empty.turns_backwards_cursor, None);
+    assert_eq!(empty.items_backwards_cursor, None);
+    assert_eq!(empty.items_revision, None);
+
+    let db = history_db(&store).await;
+    for (turn_id, ordinal) in [("first", 1), ("latest", 4)] {
+        insert_turn(
+            db,
+            thread_id,
+            turn_id,
+            ordinal,
+            "completed",
+            /*error_json*/ None,
+            /*first_user_item_id*/ None,
+            /*final_agent_item_id*/ None,
+        )
+        .await;
+    }
+    let turns_only = assert_history_head_matches_pages(&store, thread_id).await;
+    assert!(turns_only.turns_backwards_cursor.is_some());
+    assert_eq!(turns_only.items_backwards_cursor, None);
+
+    insert_item(db, thread_id, "first", "a", /*rollout_ordinal*/ 2).await;
+    insert_item(db, thread_id, "first", "b", /*rollout_ordinal*/ 3).await;
+    let latest = assert_history_head_matches_pages(&store, thread_id).await;
+    assert_eq!(
+        latest.turns_backwards_cursor,
+        turns_only.turns_backwards_cursor
+    );
+    assert!(latest.items_backwards_cursor.is_some());
+    assert!(latest.items_revision.is_some());
+
+    // An older writer can advance the checkpoint without updating its revision.
+    sqlx::query(
+        "UPDATE thread_history_projection_state SET items_revision_byte_offset = 0 WHERE thread_id = ?",
+    )
+    .bind(thread_id.to_string())
+    .execute(db)
+    .await
+    .unwrap();
+    let stale = assert_history_head_matches_pages(&store, thread_id).await;
+    assert_eq!(
+        stale,
+        ThreadHistoryHead {
+            items_revision: None,
+            ..latest
+        }
+    );
+}
+
+#[tokio::test]
+async fn read_history_head_includes_inherited_history() {
+    let (home, store, child) = store_with_mode(ThreadHistoryMode::Paginated).await;
+    let parent = ThreadId::default();
+    let path = rollout_path(home.path(), parent);
+    write_rollout_with_end(
+        &path, parent, /*history_base*/ None, /*next_ordinal*/ 4,
+    );
+    write_rollout(
+        &rollout_path(home.path(), child),
+        child,
+        Some(history_position(
+            &path, parent, /*end_ordinal_exclusive*/ 3,
+        )),
+    );
+    let db = history_db(&store).await;
+    insert_turn(
+        db,
+        parent,
+        "inherited",
+        /*rollout_ordinal*/ 1,
+        "completed",
+        /*error_json*/ None,
+        /*first_user_item_id*/ None,
+        /*final_agent_item_id*/ None,
+    )
+    .await;
+    insert_item(
+        db,
+        parent,
+        "inherited",
+        "visible",
+        /*rollout_ordinal*/ 2,
+    )
+    .await;
+    insert_item(
+        db,
+        parent,
+        "inherited",
+        "excluded",
+        /*rollout_ordinal*/ 3,
+    )
+    .await;
+
+    let history_head = assert_history_head_matches_pages(&store, child).await;
+    assert!(history_head.turns_backwards_cursor.is_some());
+    assert!(history_head.items_backwards_cursor.is_some());
+    assert_eq!(history_head.items_revision, None);
+
+    insert_turn(
+        db,
+        child,
+        "child",
+        /*rollout_ordinal*/ 4,
+        "inProgress",
+        /*error_json*/ None,
+        /*first_user_item_id*/ None,
+        /*final_agent_item_id*/ None,
+    )
+    .await;
+    let split = assert_history_head_matches_pages(&store, child).await;
+    assert_ne!(
+        split.turns_backwards_cursor,
+        history_head.turns_backwards_cursor
+    );
+    assert_eq!(
+        split.items_backwards_cursor,
+        history_head.items_backwards_cursor
+    );
+    assert_eq!(split.items_revision, None);
+}
 
 #[tokio::test]
 async fn newest_indexed_pages_do_not_read_unused_ancestors() {

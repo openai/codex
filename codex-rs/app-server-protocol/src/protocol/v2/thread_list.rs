@@ -145,6 +145,7 @@ impl From<ThreadTurnsListResponse> for ClientResponsePayload {
     fn from(page: ThreadTurnsListResponse) -> Self {
         Self::ThreadTurnsList(ThreadTurnsListPage {
             data: ThreadListRows::Original(page.data),
+            items_revision: page.items_revision,
             next_cursor: page.next_cursor,
             backwards_cursor: page.backwards_cursor,
         })

@@ -5,6 +5,19 @@ import type { ThreadTurnsListTurn } from "./ThreadTurnsListTurn";
 
 export type ThreadTurnsListResponse = { data: Array<ThreadTurnsListTurn>,
 /**
+ * Opaque revision of the thread's persisted items. Only available with
+ * `itemsView: "notLoaded"`.
+ *
+ * To reuse item pages across `thread/resume`, read this revision before
+ * fetching the items and again after both the item reads and resume finish.
+ * All three revisions, including the one returned by `thread/resume`,
+ * must be non-null and equal.
+ *
+ * Always use fresh turn metadata. Only reuse items for the same range
+ * and output options.
+ */
+itemsRevision?: string | null,
+/**
  * Opaque cursor to pass to the next call to continue after the last turn.
  * if None, there are no more turns to return.
  */

@@ -24,6 +24,7 @@ pub(super) mod turn_sources;
 
 pub(super) use read::list_items;
 pub(super) use read::list_turns;
+pub(super) use read::read_history_head;
 pub(super) use realtime::list_timeline;
 pub(super) use realtime_stream::has_canonical_realtime_session;
 pub(super) use realtime_stream::list_realtime;
@@ -190,6 +191,7 @@ WHERE thread_id = ?
         return transaction.rollback().await.map_err(thread_history_error);
     }
 
+    let mut items_changed = false;
     let mut next_ordinal = committed_ordinal;
     for projection in projections {
         match projection {
@@ -210,6 +212,7 @@ WHERE thread_id = ?
                     sqlite_integer(projection.start_byte_offset, "rollout byte offset")?;
                 verified &= projection.verifiable && verified_end == line_start;
                 verified_end = line_end;
+                items_changed |= !projection.changes.changed_items.is_empty();
                 apply_change_set(
                     &mut transaction,
                     thread_id.as_str(),
@@ -295,9 +298,17 @@ ON CONFLICT(thread_id, item_id) DO NOTHING
 INSERT INTO thread_history_projection_state (
     thread_id,
     next_rollout_byte_offset,
-    next_rollout_ordinal
-) VALUES (?, ?, ?)
+    next_rollout_ordinal,
+    items_revision,
+    items_revision_byte_offset
+) VALUES (?1, ?2, ?3, hex(randomblob(16)), ?2)
 ON CONFLICT(thread_id) DO UPDATE SET
+    items_revision = CASE
+        WHEN ?4 OR items_revision_byte_offset IS NOT next_rollout_byte_offset
+        THEN excluded.items_revision
+        ELSE items_revision
+    END,
+    items_revision_byte_offset = excluded.next_rollout_byte_offset,
     next_rollout_byte_offset = excluded.next_rollout_byte_offset,
     next_rollout_ordinal = excluded.next_rollout_ordinal
         "#,
@@ -305,6 +316,7 @@ ON CONFLICT(thread_id) DO UPDATE SET
     .bind(thread_id.as_str())
     .bind(next_offset)
     .bind(next_ordinal)
+    .bind(items_changed)
     .execute(&mut *transaction)
     .await
     .map_err(thread_history_error)?;

@@ -745,6 +745,7 @@ fn sample_thread_resume_response() -> ClientResponsePayload {
         initial_turns_page: None,
         turns_backwards_cursor: None,
         items_backwards_cursor: None,
+        items_revision: None,
     })
 }
 

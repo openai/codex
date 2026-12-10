@@ -38,4 +38,9 @@ turnsBackwardsCursor: string | null, /**
  * Pass this as `cursor` to `thread/items/list` with
  * `sortDirection: "desc"`. The first page includes the item identified by the cursor.
  */
-itemsBackwardsCursor: string | null};
+itemsBackwardsCursor: string | null, /**
+ * Opaque revision of the thread's persisted items.
+ *
+ * See `thread/turns/list` for when you can reuse item pages across resume.
+ */
+itemsRevision?: string | null};

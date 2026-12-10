@@ -3597,6 +3597,14 @@
         "null"
       ]
     },
+    "itemsRevision": {
+      "default": null,
+      "description": "Opaque revision of the thread's persisted items.\n\nSee `thread/turns/list` for when you can reuse item pages across resume.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "model": {
       "type": "string"
     },

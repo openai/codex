@@ -265,6 +265,7 @@ pub(crate) fn project_summaries(
         .collect();
     ThreadTurnsListPage {
         data: ThreadListRows::Projected(turns),
+        items_revision: page.items_revision,
         next_cursor: page.next_cursor,
         backwards_cursor: page.backwards_cursor,
     }

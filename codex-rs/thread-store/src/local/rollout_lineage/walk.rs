@@ -99,6 +99,16 @@ impl<'a> LineageWalk<'a> {
         Ok(&self.segments)
     }
 
+    /// Whether the leaf's item revision covers the entire thread history.
+    pub(in crate::local) fn leaf_covers_history(&self) -> bool {
+        let [leaf] = self.segments.as_slice() else {
+            return false;
+        };
+        // A page can fill before we visit the parent. An attached thread can
+        // also hide its parent and start after the first history ordinal.
+        self.next.is_none() && leaf.start_ordinal == 1
+    }
+
     /// Returns the segment at the given depth from the leaf and all newer segments.
     pub(in crate::local) async fn at_depth(
         &mut self,
