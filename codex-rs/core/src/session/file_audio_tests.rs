@@ -250,6 +250,19 @@ async fn producer_bounded_audio_keeps_siblings_after_a_transcript_miss() {
 }
 
 #[tokio::test]
+async fn unreadable_tool_audio_over_budget_is_omitted_even_when_context_cost_is_capped() {
+    use serde_json::json;
+
+    let url = codex_utils_audio::audio_data_url("audio/wav", &[0; 48_000]);
+    let caption = json!({"type":"input_text","text":"caption"});
+    let parts = json!([caption, {"type":"input_audio","audio_url":url}]);
+    assert_eq!(
+        prepared_tool_output(parts, Default::default(), /*limit*/ 13_000).await,
+        json!([caption, {"type":"input_text","text":"[omitted 1 audio items ...]"}])
+    );
+}
+
+#[tokio::test]
 async fn zero_cost_invalid_audio_cannot_expand_into_unbounded_error_text() {
     use codex_history::CodexHarnessMetadata;
     use serde_json::json;
