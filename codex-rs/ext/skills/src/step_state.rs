@@ -4,6 +4,7 @@ use crate::HostSkillsSnapshot;
 use crate::aliases::SkillCatalogAliases;
 use crate::catalog::SkillAuthority;
 use crate::catalog::SkillCatalog;
+use crate::catalog::SkillCatalogEntry;
 use crate::catalog::SkillPackageId;
 use crate::catalog::SkillSourceKind;
 use crate::catalog::merge_catalogs;
@@ -11,6 +12,7 @@ use codex_extension_api::ExtensionData;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde::Serialize;
+use std::collections::HashMap;
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::OnceLock;
@@ -79,6 +81,7 @@ pub(crate) struct HostReads {
 pub(crate) struct SkillStepCatalog {
     pub(super) merged: SkillCatalog,
     pub(crate) aliases: SkillCatalogAliases,
+    pub(crate) cloud_plugin_names: HashMap<String, String>,
     /// None means no Cloud catalog was captured for this step.
     cloud_warnings: Option<Vec<String>>,
     executor_warnings: Vec<String>,
@@ -122,8 +125,26 @@ impl SkillStepCatalog {
         Self {
             merged: catalog,
             aliases,
+            cloud_plugin_names: HashMap::new(),
             cloud_warnings,
             executor_warnings,
+        }
+    }
+
+    pub(crate) fn entries_for(
+        &self,
+        authority: SkillToolAuthoritySelector,
+    ) -> impl Iterator<Item = &SkillCatalogEntry> + Clone {
+        self.merged
+            .entries
+            .iter()
+            .filter(move |entry| authority.matches(&entry.authority))
+    }
+
+    pub(crate) fn warnings_for(&self, authority: SkillToolAuthoritySelector) -> &[String] {
+        match authority {
+            SkillToolAuthoritySelector::Cloud => self.cloud_warnings.as_deref().unwrap_or_default(),
+            SkillToolAuthoritySelector::Executor => &self.executor_warnings,
         }
     }
 
@@ -132,21 +153,10 @@ impl SkillStepCatalog {
         &self,
         authority: SkillToolAuthoritySelector,
     ) -> SkillCatalog {
-        let entries = self
-            .merged
-            .entries
-            .iter()
-            .filter(|entry| authority.matches(&entry.authority))
-            .cloned()
-            .collect();
-        let warnings = match authority {
-            SkillToolAuthoritySelector::Cloud => self.cloud_warnings.clone().unwrap_or_default(),
-            SkillToolAuthoritySelector::Executor => self.executor_warnings.clone(),
-        };
         SkillCatalog {
             is_partial: self.merged.is_partial,
-            entries,
-            warnings,
+            entries: self.entries_for(authority).cloned().collect(),
+            warnings: self.warnings_for(authority).to_vec(),
         }
     }
 }

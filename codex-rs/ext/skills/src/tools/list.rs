@@ -37,6 +37,7 @@ const OVERSIZED_ENTRY_WARNING: &str =
 #[serde(deny_unknown_fields)]
 struct ListArgs {
     authority: SkillToolAuthoritySelector,
+    plugin: Option<String>,
     cursor: Option<String>,
 }
 
@@ -83,16 +84,53 @@ impl ToolExecutor for ListTool {
         Box::pin(async move {
             let args: ListArgs = parse_args(&call)?;
             let response_byte_budget = call.response_byte_budget(MAX_SKILL_RESPONSE_BYTES);
-            let catalog = self
-                .context
-                .step_state
-                .catalog
-                .select_from_catalog(args.authority);
+            let catalog = &self.context.step_state.catalog;
+            let visible = catalog
+                .entries_for(args.authority)
+                .filter(|entry| entry.is_model_visible());
+            let mut selected = PluginMatch::All;
+            if let Some(plugin) = args.plugin.as_deref() {
+                let mut prefix = PluginMatch::Missing;
+                let mut alias = PluginMatch::Missing;
+                for entry in visible.clone() {
+                    let Some(id) = plugin_identity(entry) else {
+                        continue;
+                    };
+                    if entry
+                        .name
+                        .split_once(':')
+                        .is_some_and(|(name, _)| name == plugin)
+                    {
+                        prefix.record(id);
+                    } else if matches!(prefix, PluginMatch::Missing)
+                        && args.authority == SkillToolAuthoritySelector::Cloud
+                        && entry.remote_plugin_id.is_some()
+                        && catalog
+                            .cloud_plugin_names
+                            .get(id)
+                            .is_some_and(|name| name == plugin)
+                    {
+                        alias.record(id);
+                    }
+                }
+                // A later prefix match overrides even an ambiguous display name.
+                selected = match prefix {
+                    PluginMatch::Missing => alias,
+                    _ => prefix,
+                };
+                if matches!(selected, PluginMatch::Ambiguous) {
+                    return Err(FunctionCallError::RespondToModel(
+                        "skills.list plugin name is ambiguous".to_string(),
+                    ));
+                }
+            }
             let mut omitted_oversized_entry = false;
-            let canonical_skills = catalog
-                .entries
-                .into_iter()
-                .filter(SkillCatalogEntry::is_model_visible)
+            let canonical_skills = visible
+                .filter(|entry| match selected {
+                    PluginMatch::All => true,
+                    PluginMatch::Unique(id) => plugin_identity(entry) == Some(id),
+                    PluginMatch::Missing | PluginMatch::Ambiguous => false,
+                })
                 .filter_map(|entry| {
                     let listed = listed_skill(entry);
                     omitted_oversized_entry |= listed.is_none();
@@ -140,7 +178,7 @@ impl ToolExecutor for ListTool {
             }
             skills.reverse();
             let mut provider_warnings = if args.cursor.is_none() {
-                bounded_warnings(&catalog.warnings)
+                bounded_warnings(catalog.warnings_for(args.authority))
             } else {
                 Vec::new()
             };
@@ -202,6 +240,30 @@ impl ToolExecutor for ListTool {
     }
 }
 
+enum PluginMatch<'a> {
+    All,
+    Missing,
+    Unique(&'a str),
+    Ambiguous,
+}
+
+impl<'a> PluginMatch<'a> {
+    fn record(&mut self, id: &'a str) {
+        match self {
+            Self::Missing => *self = Self::Unique(id),
+            Self::Unique(previous) if *previous != id => *self = Self::Ambiguous,
+            Self::All | Self::Unique(_) | Self::Ambiguous => {}
+        }
+    }
+}
+
+fn plugin_identity(entry: &SkillCatalogEntry) -> Option<&str> {
+    entry
+        .remote_plugin_id
+        .as_deref()
+        .or(entry.plugin_id.as_deref())
+}
+
 fn single_entry_response_is_bounded(
     skill: &ListedSkill,
     response_byte_budget: usize,
@@ -219,7 +281,7 @@ pub(crate) fn listed_name(name: &str) -> &str {
     take_bytes_at_char_boundary(name, MAX_SKILL_NAME_BYTES)
 }
 
-fn listed_skill(entry: SkillCatalogEntry) -> Option<ListedSkill> {
+fn listed_skill(entry: &SkillCatalogEntry) -> Option<ListedSkill> {
     let authority = SkillToolAuthority::from_authority(&entry.authority)?;
     if !is_bounded_handle(&entry.authority.id, MAX_HANDLE_BYTES)
         || !is_bounded_handle(&entry.id.0, MAX_HANDLE_BYTES)
@@ -230,7 +292,7 @@ fn listed_skill(entry: SkillCatalogEntry) -> Option<ListedSkill> {
 
     Some(ListedSkill {
         authority,
-        package: entry.id.0,
+        package: entry.id.0.clone(),
         name: listed_name(&entry.name).to_owned(),
         description: truncate_catalog_skill_description(&entry.description).into_owned(),
         main_resource: entry.main_prompt.as_str().to_string(),

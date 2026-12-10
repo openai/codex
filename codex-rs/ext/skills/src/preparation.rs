@@ -51,10 +51,14 @@ pub(crate) async fn prepare_catalogs(
         CatalogStatus::Disabled
     };
     let mut catalog = thread_state.prepare_step_catalog(cloud, executor, discovery_v2);
-    set_cloud_prompt_names(
-        &mut catalog.merged,
-        &input.selected_plugins.hosted_plugin_display_names,
-    );
+    catalog.cloud_plugin_names = input
+        .selected_plugins
+        .hosted_plugin_display_names
+        .iter()
+        .filter(|(_, title)| title.contains(|c: char| c.is_ascii_alphanumeric()))
+        .map(|(id, title)| (id.clone(), sanitize_slug(title)))
+        .collect();
+    set_cloud_prompt_names(&mut catalog.merged, &catalog.cloud_plugin_names);
     let tools_enabled =
         discovery_v2 || cloud_enabled || !input.ready_selected_capability_roots.is_empty();
     // A host-only step can add a V2 read tool without changing an existing V1 tool set.
@@ -84,8 +88,8 @@ pub(crate) async fn prepare_catalogs(
 
 /// Keep readable cloud labels distinct from each other and from every visible
 /// name accepted by the skill tools, including shortened names from `skills.list`.
-fn set_cloud_prompt_names(catalog: &mut SkillCatalog, display_names: &HashMap<String, String>) {
-    if display_names.is_empty() {
+fn set_cloud_prompt_names(catalog: &mut SkillCatalog, plugin_names: &HashMap<String, String>) {
+    if plugin_names.is_empty() {
         return;
     }
     let mut candidates = HashMap::new();
@@ -108,17 +112,14 @@ fn set_cloud_prompt_names(catalog: &mut SkillCatalog, display_names: &HashMap<St
         if suffix.len() != 32 || !suffix.bytes().all(|b| b.is_ascii_hexdigit()) {
             continue;
         }
-        let Some(title) = entry
+        let Some(plugin) = entry
             .remote_plugin_id
             .as_ref()
-            .and_then(|id| display_names.get(id))
+            .and_then(|id| plugin_names.get(id))
         else {
             continue;
         };
-        if !title.contains(|c: char| c.is_ascii_alphanumeric()) {
-            continue;
-        }
-        let name = format!("{}:{skill}", sanitize_slug(title));
+        let name = format!("{plugin}:{skill}");
         candidates
             .entry(name)
             .and_modify(|index| *index = None)
