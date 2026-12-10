@@ -319,7 +319,7 @@ impl NativeChild {
 
     /// Polls and caches the exit status, relinquishing the PID once it is reaped.
     /// `ECHILD` also relinquishes it to prevent later signaling of a reused PID.
-    fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+    pub(super) fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
         if self.status.is_some() {
             return Ok(self.status);
         }

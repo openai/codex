@@ -388,13 +388,13 @@ impl ManagedClientStartup {
                 .as_ref()
                 .map(McpToolCatalogCacheContext::begin_fetch);
             let refresh_start = is_codex_apps_mcp_server.then(Instant::now);
-            let mut discovery_client = None;
+            let mut stdio_client = None;
             let outcome = match async {
                 if let Err(error) = validate_mcp_server_name(&server_name) {
                     return Err(error.into());
                 }
 
-                let client = match tokio::time::timeout(
+                let mut client = match tokio::time::timeout(
                     startup_timeout,
                     make_rmcp_client(
                         ema_auth,
@@ -411,17 +411,19 @@ impl ManagedClientStartup {
                 )
                 .await
                 {
-                    Ok(result) => Arc::new(
-                        result?.with_read_only_tools(server.requires_read_only_mcp_tools()),
-                    ),
+                    Ok(result) => {
+                        result?.with_read_only_tools(server.requires_read_only_mcp_tools())
+                    }
                     Err(_) => {
                         return Err(StartupOutcomeError::from(anyhow!(
                             "MCP client startup timed out after {startup_timeout:?}"
                         )));
                     }
                 };
-                if client.protocol_mode() == McpProtocolMode::DiscoverLocalStdio {
-                    discovery_client = Some(Arc::clone(&client));
+                let needs_cleanup = client.needs_startup_cleanup();
+                let client = Arc::new(client);
+                if needs_cleanup {
+                    stdio_client = Some(Arc::clone(&client));
                 }
                 start_server_task(
                     server_name.clone(),
@@ -451,9 +453,9 @@ impl ManagedClientStartup {
             {
                 Ok(mut result) => {
                     if let Err(StartupOutcomeError::Failed { shutdown, .. }) = &mut result
-                        && let Some(client) = discovery_client
+                        && let Some(client) = stdio_client
                     {
-                        // Report the startup error now. A retry waits for the helper to exit.
+                        // Report the error now. Shutdown and retries wait for the helper to exit.
                         *shutdown = Some(
                             tokio::spawn(async move { client.shutdown_before_retry().await })
                                 .map(|joined| match joined {
@@ -468,10 +470,10 @@ impl ManagedClientStartup {
                 }
                 Err(CancelErr::Cancelled) => {
                     // A cancelled legacy replacement may still be inside the native spawn.
-                    if let Some(client) = discovery_client
+                    if let Some(client) = stdio_client
                         && let Err(error) = client.shutdown_before_retry().await
                     {
-                        warn!("failed to stop cancelled MCP discovery: {error}");
+                        warn!("failed to stop cancelled MCP stdio startup: {error}");
                     }
                     Err(StartupOutcomeError::Cancelled)
                 }

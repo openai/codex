@@ -55,6 +55,8 @@ use codex_utils_pty::ProcessMode;
 use codex_utils_pty::process_group::kill_process_group;
 #[cfg(unix)]
 use codex_utils_pty::process_group::terminate_process_group;
+#[cfg(target_os = "linux")]
+use codex_utils_pty::process_group::try_terminate_process_group_via_pidfd;
 #[cfg(unix)]
 use codex_utils_pty::process_group::wait_for_process_group_exit;
 use futures::FutureExt;
@@ -126,15 +128,15 @@ impl StdioProcessRegistration {
     }
 }
 
-type DiscoveryCleanupResult = Shared<BoxFuture<'static, Result<(), Arc<io::Error>>>>;
+type LocalProcessCleanupResult = Shared<BoxFuture<'static, Result<(), Arc<io::Error>>>>;
 
-struct DiscoveryCleanup {
+struct LocalProcessCleanup {
     process: Weak<StdioServerProcessHandle>,
-    result: OnceLock<DiscoveryCleanupResult>,
+    result: OnceLock<LocalProcessCleanupResult>,
 }
 
-impl DiscoveryCleanup {
-    fn start(&self, runtime: &Handle, reason: StdioTermination) -> &DiscoveryCleanupResult {
+impl LocalProcessCleanup {
+    fn start(&self, runtime: &Handle, reason: StdioTermination) -> &LocalProcessCleanupResult {
         self.result.get_or_init(|| {
             let process = self.process.upgrade();
             // The owner waits for this worker on shutdown. Its grace periods must also advance
@@ -142,8 +144,8 @@ impl DiscoveryCleanup {
             runtime
                 .spawn_blocking(move || {
                     process
-                        .ok_or_else(|| io::Error::other("discovery process already released"))?
-                        .terminate_discovery(reason)
+                        .ok_or_else(|| io::Error::other("MCP stdio process already released"))?
+                        .terminate_and_wait(reason)
                 })
                 .map(|joined| match joined {
                     Ok(result) => result.map_err(Arc::new),
@@ -158,14 +160,23 @@ impl DiscoveryCleanup {
 #[derive(Clone)]
 pub(super) struct StdioProcessRef {
     process: Weak<StdioServerProcessHandle>,
-    discovery_cleanup: Option<Arc<DiscoveryCleanup>>,
+    local_cleanup: Option<Arc<LocalProcessCleanup>>,
 }
 
 impl StdioProcessRef {
+    /// Claim the cleanup before releasing the transport, which can also start it on drop.
+    pub(super) fn start_local_cleanup(
+        &self,
+        reason: StdioTermination,
+    ) -> Option<impl Future<Output = io::Result<()>>> {
+        let cleanup = self.local_cleanup.as_ref()?;
+        let result = cleanup.start(&Handle::current(), reason).clone();
+        Some(async move { result.await.map_err(io::Error::other) })
+    }
+
     pub(super) async fn terminate(&self, reason: StdioTermination) -> io::Result<()> {
-        if let Some(cleanup) = &self.discovery_cleanup {
-            let result = cleanup.start(&Handle::current(), reason);
-            return result.clone().await.map_err(io::Error::other);
+        if let Some(cleanup) = self.start_local_cleanup(reason) {
+            return cleanup.await;
         }
         if let Some(process) = self.process.upgrade() {
             process.terminate().await?;
@@ -182,7 +193,7 @@ impl StdioProcessRef {
 pub struct StdioServerTransport {
     inner: StdioServerTransportInner,
     process: Arc<StdioServerProcessHandle>,
-    discovery_cleanup: Option<Arc<DiscoveryCleanup>>,
+    local_cleanup: Option<Arc<LocalProcessCleanup>>,
     protocol_mode: McpProtocolMode,
 }
 
@@ -218,8 +229,11 @@ impl Transport<RoleClient> for StdioServerTransport {
     }
 
     async fn close(&mut self) -> std::result::Result<(), Self::Error> {
-        if self.discovery_cleanup.is_none() {
+        if self.local_cleanup.is_none() {
             self.process.terminate().await?;
+        } else if cfg!(unix) {
+            // The SDK closes initialized transports, even on stdout EOF.
+            self.start_cleanup(StdioTermination::Shutdown);
         }
         match &mut self.inner {
             StdioServerTransportInner::Local(transport) => transport.close().await,
@@ -230,21 +244,28 @@ impl Transport<RoleClient> for StdioServerTransport {
 
 impl Drop for StdioServerTransport {
     fn drop(&mut self) {
-        // A client or handshake still holding this result may retry after the SDK drops a
-        // failed transport. Otherwise the process handle runs its ordinary shutdown on drop.
-        if let Some(cleanup) = &self.discovery_cleanup
-            && Arc::strong_count(cleanup) > 1
-            && !self.process.terminated.load(Ordering::Acquire)
-            && let Ok(runtime) = Handle::try_current()
-        {
-            cleanup.start(&runtime, StdioTermination::Restart);
-        }
+        // Failed handshakes skip close. Allow cleanup on stdin EOF before a retry.
+        self.start_cleanup(StdioTermination::Restart);
     }
 }
 
 impl StdioServerTransport {
+    fn start_cleanup(&self, reason: StdioTermination) {
+        if let Some(cleanup) = &self.local_cleanup
+            && Arc::strong_count(cleanup) > 1
+            && !self.process.terminated.load(Ordering::Acquire)
+            && let Ok(runtime) = Handle::try_current()
+        {
+            cleanup.start(&runtime, reason);
+        }
+    }
+
     pub(super) fn protocol_mode(&self) -> McpProtocolMode {
         self.protocol_mode
+    }
+
+    pub(super) fn has_local_cleanup(&self) -> bool {
+        self.local_cleanup.is_some()
     }
 
     /// Observes the first discovery reply or a clean EOF during local stdio startup.
@@ -261,7 +282,7 @@ impl StdioServerTransport {
     pub(super) fn process_ref(&self) -> StdioProcessRef {
         StdioProcessRef {
             process: Arc::downgrade(&self.process),
-            discovery_cleanup: self.discovery_cleanup.clone(),
+            local_cleanup: self.local_cleanup.clone(),
         }
     }
 
@@ -363,21 +384,18 @@ const RESTART_DRAIN_GRACE_PERIOD: Duration = Duration::from_millis(250);
 const STDERR_READER_DRAIN_GRACE_PERIOD: Duration = Duration::from_millis(250);
 
 #[cfg(unix)]
-enum LocalProcessTerminator {
-    ProcessGroup(u32),
-    // The SDK may drop the failed transport before the caller can decide whether to restart it.
-    DiscoveryLeader {
-        leader: Mutex<Option<Box<Child>>>,
-        runtime: Handle,
-    },
+struct LocalProcessTerminator {
+    // Reserve the group ID until the final signal or until a pidfd can address the group.
+    leader: Mutex<Option<Box<Child>>>,
+    runtime: Handle,
 }
 
 #[cfg(unix)]
 #[derive(Clone)]
-struct KillDiscoveryGroupOnDrop(Arc<Mutex<Option<Box<Child>>>>);
+struct KillProcessGroupOnDrop(Arc<Mutex<Option<Box<Child>>>>);
 
 #[cfg(unix)]
-impl KillDiscoveryGroupOnDrop {
+impl KillProcessGroupOnDrop {
     fn new(child: Box<Child>) -> Self {
         Self(Arc::new(Mutex::new(Some(child))))
     }
@@ -391,7 +409,8 @@ impl KillDiscoveryGroupOnDrop {
         if let Some(child) = leader.as_ref()
             && let Some(pid) = child.id()
         {
-            kill_process_group_and_warn(pid)?;
+            kill_process_group(pid)
+                .inspect_err(|error| warn!("Failed to kill MCP process group {pid}: {error}"))?;
         }
         leader.take();
         Ok(())
@@ -399,16 +418,10 @@ impl KillDiscoveryGroupOnDrop {
 }
 
 #[cfg(unix)]
-impl Drop for KillDiscoveryGroupOnDrop {
+impl Drop for KillProcessGroupOnDrop {
     fn drop(&mut self) {
         let _ = self.kill();
     }
-}
-
-#[cfg(unix)]
-fn kill_process_group_and_warn(pid: u32) -> io::Result<()> {
-    kill_process_group(pid)
-        .inspect_err(|error| warn!("Failed to kill MCP process group {pid}: {error}"))
 }
 
 #[cfg(windows)]
@@ -535,17 +548,18 @@ impl LocalStdioServerLauncher {
             protocol_mode
         };
         let process_id = stdio.child.id();
-        // A legacy replacement still belongs to the discovery startup that launched it.
-        let discovery_owned = (protocol_mode == McpProtocolMode::DiscoverLocalStdio
-            || replacement_slot.is_some())
-            && process_id.is_some();
+        // Wait for all Unix process groups and for discovery, including legacy replacements.
+        let wait_for_cleanup = process_id.is_some()
+            && (cfg!(unix)
+                || protocol_mode == McpProtocolMode::DiscoverLocalStdio
+                || replacement_slot.is_some());
         let (transport, stderr) =
             LocalStdioTransport::new(stdio, program_name.clone(), protocol_mode);
         #[cfg(windows)]
         let terminator = match job {
             Some((job, root)) => Some(LocalProcessTerminator::Job {
                 job,
-                discovery_root: discovery_owned.then_some(root),
+                discovery_root: wait_for_cleanup.then_some(root),
             }),
             None => process_id.and_then(|process_id| {
                 match codex_utils_pty::JobObject::open_process_handle(process_id) {
@@ -560,15 +574,9 @@ impl LocalStdioServerLauncher {
         #[cfg(unix)]
         let (transport, terminator) = {
             let mut transport = transport;
-            let terminator = process_id.map(|pid| {
-                if discovery_owned {
-                    LocalProcessTerminator::DiscoveryLeader {
-                        leader: Mutex::new(transport.take_child()),
-                        runtime: Handle::current(),
-                    }
-                } else {
-                    LocalProcessTerminator::ProcessGroup(pid)
-                }
+            let terminator = process_id.map(|_| LocalProcessTerminator {
+                leader: Mutex::new(transport.take_child()),
+                runtime: Handle::current(),
             });
             (transport, terminator)
         };
@@ -612,8 +620,9 @@ impl LocalStdioServerLauncher {
             stop_tx
         });
         let process = StdioServerProcessHandle::local(program_name, terminator, stderr_reader);
-        let discovery_cleanup = discovery_owned.then(|| {
-            Arc::new(DiscoveryCleanup {
+        // Short-lived clients must finish group escalation before the process exits.
+        let local_cleanup = wait_for_cleanup.then(|| {
+            Arc::new(LocalProcessCleanup {
                 process: Arc::downgrade(&process),
                 result: OnceLock::new(),
             })
@@ -621,7 +630,7 @@ impl LocalStdioServerLauncher {
         let transport = StdioServerTransport {
             inner: StdioServerTransportInner::Local(transport),
             process,
-            discovery_cleanup,
+            local_cleanup,
             protocol_mode,
         };
         if let Some(mut slot) = slot {
@@ -634,28 +643,37 @@ impl LocalStdioServerLauncher {
 
 impl LocalProcessTerminator {
     #[cfg(unix)]
-    fn terminate_discovery(&self, reason: StdioTermination) -> io::Result<()> {
-        let Self::DiscoveryLeader { leader, .. } = self else {
-            return Err(io::Error::other("missing Unix MCP discovery leader"));
-        };
-        let child = leader
+    fn take_leader(&self) -> Option<Box<Child>> {
+        self.leader
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take()
-            .ok_or_else(|| io::Error::other("Unix MCP discovery leader already released"))?;
-        let pid = child
-            .id()
-            .ok_or_else(|| io::Error::other("missing Unix MCP discovery leader PID"))?;
-        let cleanup = KillDiscoveryGroupOnDrop::new(child);
-        // A failed transport closed stdin. Let the helper release its endpoint before TERM,
-        // and reserve its PID through the last group signal.
+    }
+
+    #[cfg(unix)]
+    fn terminate_and_wait(&self, reason: StdioTermination) -> io::Result<()> {
+        let child = self
+            .take_leader()
+            .ok_or_else(|| io::Error::other("Unix MCP group leader already released"))?;
         let term_grace = match reason {
             StdioTermination::Restart => {
+                // Give the failed server time to release its endpoint on stdin EOF.
                 sleep(RESTART_DRAIN_GRACE_PERIOD);
                 RESTART_DRAIN_GRACE_PERIOD
             }
             StdioTermination::Shutdown => PROCESS_GROUP_TERM_GRACE_PERIOD,
         };
+        #[cfg(target_os = "linux")]
+        let mut child = child;
+        #[cfg(target_os = "linux")]
+        if try_terminate_process_group_via_pidfd(&mut child, term_grace)? {
+            return Ok(());
+        }
+
+        let pid = child
+            .id()
+            .ok_or_else(|| io::Error::other("missing Unix MCP group leader PID"))?;
+        let cleanup = KillProcessGroupOnDrop::new(child);
         if terminate_process_group(pid)? {
             // A wrapper may exit before a child handling SIGTERM has released its own endpoint.
             wait_for_process_group_exit(pid, term_grace);
@@ -667,55 +685,40 @@ impl LocalProcessTerminator {
 
     #[cfg(unix)]
     fn terminate(&self) {
-        let (process_group_id, discovery) = match self {
-            Self::ProcessGroup(pid) => (*pid, None),
-            Self::DiscoveryLeader { leader, runtime } => {
-                let Some(leader) = leader
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .take()
-                else {
-                    return;
-                };
-                let Some(pid) = leader.id() else {
-                    return;
-                };
-                (pid, Some((runtime, leader)))
-            }
+        let Some(leader) = self.take_leader() else {
+            return;
         };
-        let should_escalate = match terminate_process_group(process_group_id) {
-            Ok(exists) => exists,
+        let Some(pid) = leader.id() else {
+            return;
+        };
+        match terminate_process_group(pid) {
+            Ok(true) => {}
+            Ok(false) => return,
             Err(error) => {
-                warn!("Failed to terminate MCP process group {process_group_id}: {error}");
-                false
+                warn!("Failed to terminate MCP process group {pid}: {error}");
+                return;
             }
-        };
-        if should_escalate {
-            let discovery = discovery.map(|(runtime, leader)| {
-                let on_timeout = KillDiscoveryGroupOnDrop::new(leader);
-                let on_runtime_exit = on_timeout.clone();
-                let (finished, wait) = oneshot::channel::<()>();
-                std::mem::drop(runtime.spawn(async move {
-                    let _ = wait.await;
-                    drop(on_runtime_exit);
-                }));
-                (on_timeout, finished)
-            });
-            // A caller can leave a current-thread runtime idle for the entire grace period.
-            spawn(move || {
-                sleep(PROCESS_GROUP_TERM_GRACE_PERIOD);
-                if let Some((on_timeout, finished)) = discovery {
-                    drop(on_timeout);
-                    drop(finished);
-                } else {
-                    let _ = kill_process_group_and_warn(process_group_id);
-                }
-            });
         }
+
+        // A short-lived caller such as codex exec can exit before the grace period ends.
+        // Runtime teardown drops this task and signals the group even if the wrapper exited.
+        let on_timeout = KillProcessGroupOnDrop::new(leader);
+        let on_runtime_exit = on_timeout.clone();
+        let (finished, wait) = oneshot::channel::<()>();
+        std::mem::drop(self.runtime.spawn(async move {
+            let _ = wait.await;
+            drop(on_runtime_exit);
+        }));
+        // A caller can leave a current-thread runtime idle for the entire grace period.
+        spawn(move || {
+            sleep(PROCESS_GROUP_TERM_GRACE_PERIOD);
+            drop(on_timeout);
+            drop(finished);
+        });
     }
 
     #[cfg(windows)]
-    fn terminate_discovery(&self, _reason: StdioTermination) -> io::Result<()> {
+    fn terminate_and_wait(&self, _reason: StdioTermination) -> io::Result<()> {
         match self {
             Self::Job {
                 job,
@@ -741,7 +744,7 @@ impl LocalProcessTerminator {
     }
 
     #[cfg(not(any(unix, windows)))]
-    fn terminate_discovery(&self, _reason: StdioTermination) -> io::Result<()> {
+    fn terminate_and_wait(&self, _reason: StdioTermination) -> io::Result<()> {
         Err(io::Error::other("MCP stdio restart is unsupported"))
     }
 
@@ -782,7 +785,7 @@ impl StdioServerProcessHandle {
         true
     }
 
-    fn terminate_discovery(&self, reason: StdioTermination) -> io::Result<()> {
+    fn terminate_and_wait(&self, reason: StdioTermination) -> io::Result<()> {
         if !self.begin_termination() {
             return Err(io::Error::new(
                 io::ErrorKind::Interrupted,
@@ -790,11 +793,11 @@ impl StdioServerProcessHandle {
             ));
         }
         let StdioServerProcessKind::Local(Some(terminator)) = &self.kind else {
-            return Err(io::Error::other("missing local MCP discovery process"));
+            return Err(io::Error::other("missing local MCP stdio process"));
         };
         // Stop an uncontained replacement, but don't permit a retry on it.
         terminator
-            .terminate_discovery(reason)
+            .terminate_and_wait(reason)
             .inspect_err(|_| terminator.terminate())
     }
 
@@ -956,7 +959,7 @@ impl ExecutorStdioServerLauncher {
                 program_name,
             )),
             process,
-            discovery_cleanup: None,
+            local_cleanup: None,
             protocol_mode,
         })
     }

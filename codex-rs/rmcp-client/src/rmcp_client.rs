@@ -547,6 +547,21 @@ impl RmcpClient {
         self.protocol_mode
     }
 
+    /// Check before initialization whether a failed or cancelled handshake must
+    /// wait for the local process via [`Self::shutdown_before_retry`].
+    pub fn needs_startup_cleanup(&mut self) -> bool {
+        // Keep discovery cleanup even if a Windows launch without a job fell back to legacy.
+        if self.protocol_mode == McpProtocolMode::DiscoverLocalStdio {
+            return true;
+        }
+        matches!(
+            self.state.get_mut(),
+            ClientState::Connecting {
+                transport: Some(PendingTransport::Stdio { transport }),
+            } if transport.has_local_cleanup()
+        )
+    }
+
     /// Matches the registered HTTP route and header configuration after dispatch.
     /// A client that selected stored OAuth during session recovery no longer qualifies.
     pub fn matches_result_body_source(
@@ -1553,7 +1568,7 @@ impl RmcpClient {
         }
     }
 
-    /// Wait for a failed discovery process to release resources needed by a subsequent launch.
+    /// Wait for a failed stdio server to release resources needed by a subsequent launch.
     pub async fn shutdown_before_retry(&self) -> io::Result<()> {
         self.shutdown_for(StdioTermination::Restart).await
     }
@@ -1568,11 +1583,15 @@ impl RmcpClient {
             Some(slot) => Some(slot.lock().await.close()),
             None => None,
         };
-        if matches!(reason, StdioTermination::Restart) {
-            // Let the helper see EOF before escalating to process-group termination.
-            drop(previous_state);
-        }
         if let Some(process) = process {
+            if let Some(cleanup) = process.start_local_cleanup(reason) {
+                // Release stdin during the grace period, even if a call still holds the session.
+                if let ClientState::Ready(session) = &previous_state {
+                    session.service.cancellation_token().cancel();
+                }
+                drop(previous_state);
+                return cleanup.await;
+            }
             process.terminate(reason).await?;
         }
         Ok(())

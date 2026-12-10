@@ -51,6 +51,19 @@ impl Child {
         }
     }
 
+    /// Reap the child if it has exited, without blocking or closing stdin.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        match &mut self.inner {
+            ChildKind::Tokio(child) => child.try_wait(),
+            ChildKind::TokioReapOnly { child, .. } => child
+                .as_mut()
+                .ok_or_else(|| io::Error::other("child already transferred to reaper"))?
+                .try_wait(),
+            ChildKind::Native(child) => child.try_wait(),
+        }
+    }
+
     /// Close retained stdin and wait without giving up ownership on cancellation.
     pub async fn wait(&mut self) -> io::Result<ExitStatus> {
         self.stdin.take();
