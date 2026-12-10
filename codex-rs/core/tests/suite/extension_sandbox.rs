@@ -48,6 +48,7 @@ use codex_protocol::request_permissions::RequestPermissionProfile;
 use codex_protocol::request_permissions::RequestPermissionsResponse;
 use codex_protocol::user_input::UserInput;
 use codex_utils_absolute_path::AbsolutePathBuf;
+use codex_utils_path_uri::PathUri;
 use core_test_support::responses;
 use core_test_support::skip_if_no_network;
 use core_test_support::skip_if_sandbox;
@@ -84,13 +85,16 @@ fn image_generation_extensions(
     Arc::new(extension_builder.build())
 }
 
+#[test_case(false; "same_path")]
+#[test_case(true; "windows_path")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn image_edits_read_each_reference_from_its_named_environment() -> Result<()> {
+async fn image_edits_read_each_reference_from_its_named_environment(windows: bool) -> Result<()> {
     skip_if_no_network!(Ok(()));
     let server = responses::start_mock_server().await;
     let auth = CodexAuth::create_dummy_chatgpt_auth_for_testing();
     let test = test_codex()
         .with_extensions(image_generation_extensions(&auth, |_| None))
+        .with_history_mode(ThreadHistoryMode::Paginated)
         .with_auth(auth)
         .with_pre_build_hook(|home| {
             core_test_support::hooks::write_updating_pre_tool_use_hook(
@@ -114,14 +118,21 @@ async fn image_edits_read_each_reference_from_its_named_environment() -> Result<
         .build(&server)
         .await?;
 
-    // The path is identical on both computers, but the image bytes are not.
+    // The two computers have different image bytes, even when the paths match.
     let path = test.config.cwd.join("logo.png");
     image::RgbaImage::new(1, 1).save(path.as_path())?;
     let local_url = codex_utils_image::data_url_from_bytes("image/png", &std::fs::read(&path)?);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let url = format!("ws://{}", listener.local_addr()?);
     let (shutdown, shutdown_rx) = tokio::sync::oneshot::channel();
-    let remote_path = codex_utils_path_uri::PathUri::from_abs_path(&path).to_string();
+    let remote_cwd = if windows {
+        PathUri::parse("file:///C:/art")?
+    } else {
+        PathUri::from_abs_path(&test.config.cwd)
+    };
+    let remote_file = remote_cwd.join("logo.png")?;
+    let remote_name = remote_file.inferred_native_path_string();
+    let remote_path = remote_file.to_string();
     let executor = tokio::spawn(async move {
         let socket = super::remote_env::accept_initialized_exec_server(listener).await;
         super::remote_env::serve_instruction_file_requests(
@@ -138,7 +149,7 @@ async fn image_edits_read_each_reference_from_its_named_environment() -> Result<
         .environment_manager()
         .upsert_environment("remote".into(), url, /*connect_timeout*/ None)?;
     let local = json!({"environment_id": "local", "path": path});
-    let remote = json!({"environment_id": "remote", "path": path});
+    let remote = json!({"environment_id": "remote", "path": remote_name});
     let mut calls = vec![responses::ev_response_created("resp-1")];
     for (id, inputs, images) in [
         (
@@ -188,6 +199,8 @@ async fn image_edits_read_each_reference_from_its_named_environment() -> Result<
     let local = core_test_support::test_codex::local(test.config.cwd.clone());
     let mut remote = local.clone();
     remote.environment_id = "remote".into();
+    remote.workspace_roots = vec![remote_cwd.clone()];
+    remote.cwd = remote_cwd;
     test.submit_turn_with_environments("edit the logos", Some(vec![local, remote]))
         .await?;
     let requests = mock.requests();
@@ -211,6 +224,22 @@ async fn image_edits_read_each_reference_from_its_named_environment() -> Result<
             json!([{"type":"input_image","image_url":TINY_PNG_DATA_URL}])
         );
     }
+    test.codex.flush_rollout().await?;
+    let rollout = test.codex.rollout_path().context("rollout path")?;
+    let (items, _, _) = codex_rollout::RolloutRecorder::load_rollout_items(&rollout).await?;
+    let recorded_input =
+        items.iter().find_map(|item| {
+            let EventMsg::ItemCompleted(event) = item.event_msg()? else {
+                return None;
+            };
+            match &event.item {
+                codex_protocol::items::TurnItem::Extension(ExtensionItem::ImageGeneration(
+                    image,
+                )) if image.id == "edit" => Some(image.input_images.first()?.path.as_str()),
+                _ => None,
+            }
+        });
+    assert_eq!(recorded_input, Some(remote_name.as_str()));
     let _ = shutdown.send(());
     executor.await?;
     Ok(())

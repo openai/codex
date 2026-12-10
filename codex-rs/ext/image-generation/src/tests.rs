@@ -89,7 +89,7 @@ async fn referenced_files_record_the_exact_bytes_read_for_each_request() {
         gif: None,
         prompt: "combine the references".to_string(),
         transparent_background: false,
-        referenced_image_paths: Some(vec![second.clone(), first.clone()]),
+        referenced_image_paths: Some(vec![second.clone().into(), first.clone().into()]),
         num_last_images_to_include: None,
     };
     let png = |color| {
@@ -159,7 +159,7 @@ async fn unreadable_or_invalid_reference_does_not_build_an_edit_request() {
             gif: None,
             prompt: "edit the reference".to_string(),
             transparent_background: false,
-            referenced_image_paths: Some(vec![path]),
+            referenced_image_paths: Some(vec![path.into()]),
             num_last_images_to_include: None,
         };
         assert!(
@@ -496,9 +496,7 @@ async fn conflicting_image_selectors_return_tool_error() {
             prompt: "change the lighting".to_string(),
             transparent_background: false,
             referenced_image_paths: Some(vec![
-                "/tmp/image.png"
-                    .try_into()
-                    .expect("test path should be absolute"),
+                codex_utils_path_uri::LegacyAppPathString::from_string("/tmp/image.png"),
             ]),
             num_last_images_to_include: Some(1),
         },

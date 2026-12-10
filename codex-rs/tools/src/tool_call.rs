@@ -8,6 +8,7 @@ use codex_protocol::models::ResponseItem;
 use codex_protocol::protocol::EventMsg;
 use codex_utils_output_truncation::TruncationPolicy;
 use codex_utils_output_truncation::with_serialization_allowance;
+use codex_utils_path_uri::LegacyAppPathString;
 use codex_utils_path_uri::PathUri;
 use std::fmt;
 use std::future::Future;
@@ -116,6 +117,29 @@ impl<'call> ToolEnvironment<'call> {
     /// Borrows filesystem access with the permissions captured for this callback.
     pub fn fs(&self) -> &dyn EnvironmentAccess {
         self.file_system
+    }
+
+    /// Interpret an absolute file path using this computer's path rules, not the host's.
+    pub fn resolve_absolute_path(
+        &self,
+        path: &LegacyAppPathString,
+    ) -> Result<PathUri, FunctionCallError> {
+        let id = &self.environment_id;
+        let convention = self.cwd.infer_path_convention().ok_or_else(|| {
+            FunctionCallError::RespondToModel(format!(
+                "invalid working directory path for environment {id}"
+            ))
+        })?;
+        if path.as_str().contains('\0') {
+            return Err(FunctionCallError::RespondToModel(
+                "file path contains a null byte".into(),
+            ));
+        }
+        path.to_path_uri(convention).map_err(|_| {
+            FunctionCallError::RespondToModel(format!(
+                "provide an absolute {convention} file path for environment {id}"
+            ))
+        })
     }
 }
 
