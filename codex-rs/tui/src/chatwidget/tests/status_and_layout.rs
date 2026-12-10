@@ -1529,6 +1529,115 @@ async fn rate_limit_switch_prompt_skips_when_on_lower_cost_model() {
 }
 
 #[tokio::test]
+async fn provider_monthly_spend_warns_once_per_threshold_and_refreshes_the_notice() {
+    let (mut chat, mut events, _) = make_chatwidget_manual(/*model_override*/ None).await;
+    chat.config.model_provider_id = "gateway".into();
+    let resets_at = (chrono::Local::now() + chrono::Duration::days(/*days*/ 10)).timestamp();
+    let mut usage = RateLimitSnapshot {
+        limit_id: Some("gateway".into()),
+        limit_name: Some("Gateway".into()),
+        normal_model_slug: None,
+        primary: None,
+        secondary: None,
+        credits: None,
+        individual_limit: Some(SpendControlLimitSnapshot {
+            unit: SpendControlUnit::Usd,
+            used: "0.00".into(),
+            limit: "100.00".into(),
+            remaining_percent: 100,
+            resets_at,
+        }),
+        spend_control_reached: Some(false),
+        plan_type: None,
+        rate_limit_reached_type: None,
+    };
+    let mut transcript = Vec::new();
+    for (used, should_warn) in [
+        (69, false),
+        (70, true),
+        (80, false),
+        (85, true),
+        (85, false),
+        (90, false),
+        // The notice can disappear and return without repeating a warning for this period.
+        (69, false),
+        (90, false),
+    ] {
+        let limit = usage.individual_limit.as_mut().unwrap();
+        limit.used = format!("{used}.00");
+        limit.remaining_percent = 100 - used;
+        chat.on_provider_usage_read(&usage);
+        let warnings = drain_insert_history_transcript(&mut events);
+        assert_eq!(warnings.len(), usize::from(should_warn));
+        transcript.extend(warnings.concat());
+        let notice = chat.usage_notice(/*width*/ 88).map(|line| line.to_string());
+        if used < 70 {
+            assert_eq!(notice, None);
+        } else {
+            assert!(notice.unwrap().contains(&format!("{}% left", 100 - used)));
+        }
+    }
+    insta::assert_snapshot!(lines_to_single_string(&transcript), @"
+    ⚠ Monthly spend is at 70% ($70.00 of $100.00 used). Run /status for details.
+    ⚠ Monthly spend is at 85% ($85.00 of $100.00 used). Run /status for details.
+    ");
+    let notice = chat.usage_notice(/*width*/ 88).unwrap().to_string();
+    insta::assert_snapshot!(notice, @"⚠ monthly spend limit: 10% left · /status");
+
+    // When a more urgent rolling warning clears, the monthly notice becomes visible again.
+    let mut rolling = snapshot(/*percent*/ 96.0);
+    rolling.primary.as_mut().unwrap().window_duration_mins = Some(300);
+    chat.on_rolling_rate_limit_snapshot(rolling.clone());
+    assert!(
+        chat.usage_notice(/*width*/ 88)
+            .unwrap()
+            .to_string()
+            .contains("5h limit")
+    );
+    rolling.primary.as_mut().unwrap().used_percent = 10;
+    chat.on_rolling_rate_limit_snapshot(rolling);
+    assert_eq!(chat.usage_notice(/*width*/ 88).unwrap().to_string(), notice);
+    let _ = drain_insert_history_transcript(&mut events);
+
+    // A new period can jump across both thresholds on the first poll.
+    let limit = usage.individual_limit.as_mut().unwrap();
+    limit.resets_at += 2_592_000;
+    limit.used = "99.999".into();
+    limit.remaining_percent = 0;
+    chat.on_provider_usage_read(&usage);
+    let warnings = drain_insert_history_transcript(&mut events);
+    insta::assert_snapshot!(lines_to_single_string(&warnings.concat()), @"⚠ Monthly spend is at >99% (<$0.01 left of $100.00). Run /status for details.");
+    let compact = chat.usage_notice(/*width*/ 42).unwrap().to_string();
+    insta::assert_snapshot!(compact, @"⚠ monthly spend <1% left");
+
+    usage.spend_control_reached = Some(true);
+    chat.on_provider_usage_read(&usage);
+    assert!(chat.usage_notice(/*width*/ 88).is_none());
+    assert!(drain_insert_history_transcript(&mut events).is_empty());
+
+    usage.spend_control_reached = Some(false);
+    let limit = usage.individual_limit.as_mut().unwrap();
+    limit.limit = "120.00".into();
+    limit.remaining_percent = 17;
+    chat.on_provider_usage_read(&usage);
+    assert_eq!(drain_insert_history_transcript(&mut events).len(), 1);
+
+    let limit = usage.individual_limit.as_mut().unwrap();
+    limit.limit = "200.00".into();
+    limit.remaining_percent = 50;
+    chat.on_provider_usage_read(&usage);
+    assert!(chat.usage_notice(/*width*/ 88).is_none());
+    assert!(drain_insert_history_transcript(&mut events).is_empty());
+
+    let limit = usage.individual_limit.as_mut().unwrap();
+    limit.limit = "unlimited".into();
+    limit.remaining_percent = 100;
+    chat.on_provider_usage_read(&usage);
+    assert!(chat.usage_notice(/*width*/ 88).is_none());
+    assert!(drain_insert_history_transcript(&mut events).is_empty());
+}
+
+#[tokio::test]
 async fn custom_provider_warns_from_turn_without_rate_limit_switch_prompt() {
     let (mut chat, mut rx, _) = make_chatwidget_manual(Some("gpt-5")).await;
     chat.config.model_provider_id = "custom".into();

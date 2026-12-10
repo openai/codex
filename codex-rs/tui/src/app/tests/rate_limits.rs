@@ -159,6 +159,95 @@ async fn remote_account_retries_without_params_on_legacy_server() -> Result<()> 
 }
 
 #[tokio::test]
+async fn monthly_provider_notice_waits_for_fresh_spend_after_a_thread_switch() -> Result<()> {
+    use codex_app_server_protocol::SpendControlLimitSnapshot;
+    use codex_app_server_protocol::SpendControlUnit;
+
+    let (mut app, mut events, _) = make_test_app_with_channels().await;
+    let mut tui = crate::tui::test_support::make_test_tui()?;
+    app.config.model_provider_id = "gateway".into();
+    app.config.model_providers.insert(
+        "gateway".into(),
+        codex_model_provider_info::ModelProviderInfo {
+            name: "Gateway".into(),
+            usage_url: Some("https://gateway.example.com/v1/usage/me".into()),
+            ..Default::default()
+        },
+    );
+    let mut usage = rate_limit_snapshot(
+        /*used_percent*/ 10,
+        /*rate_limit_reached_type*/ None,
+        /*spend_control_reached*/ Some(false),
+    );
+    usage.primary = None;
+    usage.credits = None;
+    usage.limit_id = Some("gateway".into());
+    usage.individual_limit = Some(SpendControlLimitSnapshot {
+        unit: SpendControlUnit::Usd,
+        limit: "10.00".into(),
+        used: "8.90".into(),
+        remaining_percent: 11,
+        resets_at: (chrono::Local::now() + chrono::Duration::days(/*days*/ 1)).timestamp(),
+    });
+    let mut warnings = || {
+        std::iter::from_fn(|| events.try_recv().ok())
+            .filter(|event| {
+                matches!(event, AppEvent::InsertHistoryCell(cell)
+                    if lines_to_single_string(&cell.display_lines(/*width*/ 120))
+                        .contains("Monthly spend is at"))
+            })
+            .count()
+    };
+    let first = ThreadId::new();
+    let second = ThreadId::new();
+    for (id, expected_warnings) in [(first, 1), (second, 0)] {
+        let mut session = test_thread_session(id, app.config.cwd.to_path_buf());
+        session.model_provider_id = "gateway".into();
+        let init = app.chatwidget_init_for_forked_or_resumed_thread(
+            &mut tui,
+            app.config.clone(),
+            /*initial_user_message*/ None,
+        );
+        app.install_thread_widget(id, init, Some(&session), id == second);
+        app.chat_widget.handle_thread_session_quiet(session);
+        assert!(app.chat_widget.usage_notice(/*width*/ 88).is_none());
+        if id == second {
+            let limit = usage.individual_limit.as_mut().unwrap();
+            limit.used = "9.10".into();
+            limit.remaining_percent = 9;
+        }
+        app.chat_widget.on_provider_usage_read(&usage);
+        assert_eq!(warnings(), expected_warnings);
+        assert!(app.chat_widget.usage_notice(/*width*/ 88).is_some());
+    }
+    // Returning to a retained view restores its own balance, even for the same provider ID.
+    app.select_loaded_view(app.thread_view_key(first));
+    let notice = app.chat_widget.usage_notice(/*width*/ 88).unwrap();
+    assert!(notice.to_string().contains("11% left"));
+
+    let mut session = test_thread_session(ThreadId::new(), app.config.cwd.to_path_buf());
+    session.model_provider_id = "gateway".into();
+    app.chat_widget.handle_thread_session_quiet(session);
+    assert!(app.chat_widget.usage_notice(/*width*/ 88).is_none());
+    app.chat_widget.on_provider_usage_read(&usage);
+    assert_eq!(warnings(), 0);
+
+    app.chat_widget.update_account_state(
+        /*status_account_display*/ None, /*plan_type*/ None,
+        /*has_chatgpt_account*/ false, /*has_codex_backend_auth*/ false,
+    );
+    assert!(app.chat_widget.usage_notice(/*width*/ 88).is_none());
+    app.chat_widget.on_provider_usage_read(&usage);
+    assert_eq!(warnings(), 1);
+
+    usage.individual_limit.as_mut().unwrap().resets_at = chrono::Local::now().timestamp() - 1;
+    app.chat_widget.on_provider_usage_read(&usage);
+    assert!(app.chat_widget.usage_notice(/*width*/ 88).is_none());
+    assert_eq!(warnings(), 0);
+    Ok(())
+}
+
+#[tokio::test]
 async fn provider_usage_refreshes_status_and_rejects_stale_thread_reads() -> Result<()> {
     use super::backend_banner_recovery_tests::next_rate_limits_loaded;
     use session_lifecycle_requests::HistoryCapabilities;

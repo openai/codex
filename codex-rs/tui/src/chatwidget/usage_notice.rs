@@ -1,4 +1,4 @@
-//! Account quota state and composer notice, independent of one-time warning history.
+//! Quota notices for rolling windows and provider monthly spend.
 //! Sparse turns retain omitted windows. For independent providers they also confirm recovery.
 //! Details target half the composer gap; the shortest notice may use its full width.
 
@@ -16,16 +16,29 @@ use codex_app_server_protocol::RateLimitWindow;
 use codex_protocol::account::PlanType;
 use ratatui::text::Line;
 
+const SPEND_LIMIT_WARNING_THRESHOLDS: [i32; 2] = [70, 85];
+
 #[derive(Default)]
 pub(super) struct UsageNoticeState {
     primary: Option<RateLimitWindow>,
     secondary: Option<RateLimitWindow>,
+    spend_warning: Option<SpendWarning>,
+    // A retained chat keeps its own percentage and reset time when focus moves.
+    pub(super) spend_notice: Option<(i32, i64)>,
     plan_type: Option<PlanType>,
     credits: Option<CreditsSnapshot>,
     turn_only: bool,
     latest_read_id: u64,
     stale_through: Option<u64>,
     pub(super) applying_stale_read: bool,
+}
+
+/// Keep the highest warning across chats for the same provider, limit, and billing period.
+struct SpendWarning {
+    provider_id: String,
+    resets_at: i64,
+    limit: String,
+    threshold: i32,
 }
 
 impl UsageNoticeState {
@@ -35,22 +48,36 @@ impl UsageNoticeState {
         now: DateTime<Local>,
         clock_format: ClockFormat,
     ) -> Option<Line<'static>> {
-        let (window, is_secondary) = self.current()?;
-        let label = limit_label_for_window(window.window_duration_mins, is_secondary);
+        let rolling = self.current();
+        let spend_limit = self
+            .spend_notice
+            .filter(|(_, resets_at)| *resets_at > now.timestamp());
+        // Both can be active when the provider also sends rolling limits on inference turns.
+        let (label, used_percent, resets_at, turn_only) = match (spend_limit, rolling) {
+            (Some((used, reset)), ref rolling)
+                if rolling
+                    .as_ref()
+                    .is_none_or(|(window, _)| used >= window.used_percent) =>
+            {
+                ("monthly spend".to_owned(), used, Some(reset), false)
+            }
+            (_, Some((window, secondary))) => (
+                limit_label_for_window(window.window_duration_mins, secondary),
+                window.used_percent,
+                window.resets_at,
+                self.turn_only,
+            ),
+            (_, None) => return None,
+        };
         // Percentages are rounded by the protocol; 100% alone does not prove a hard stop.
-        let remaining = if window.used_percent >= 100 {
+        let remaining = if used_percent >= 100 {
             "<1%".to_string()
         } else {
-            format!("{}%", 100 - window.used_percent)
+            format!("{}%", 100 - used_percent)
         };
-        let emphasis = if window.used_percent >= 95 {
-            "only "
-        } else {
-            ""
-        };
+        let emphasis = if used_percent >= 95 { "only " } else { "" };
         let summary = format!("⚠ {label} limit: {emphasis}{remaining} left");
-        let reset = window
-            .resets_at
+        let reset = resets_at
             .and_then(|timestamp| DateTime::from_timestamp(timestamp, /*nsecs*/ 0))
             .filter(|reset| *reset > now)
             .map(|reset| {
@@ -65,7 +92,7 @@ impl UsageNoticeState {
             })
             .unwrap_or_default();
         let mut style = crate::style::warning_notice_style();
-        if window.used_percent >= 90 {
+        if used_percent >= 90 {
             style = style.bold();
         }
         let compact = Line::from(format!("⚠ {label} {remaining} left"));
@@ -73,7 +100,7 @@ impl UsageNoticeState {
         let notice_width = (usize::from(width) / 2)
             .max(compact.width())
             .min(usize::from(width)) as u16;
-        let hint = if self.turn_only { "" } else { " · /status" };
+        let hint = if turn_only { "" } else { " · /status" };
         let line = first_fitting_line(
             [
                 Line::from(format!("{summary}{reset}{hint}")),
@@ -170,6 +197,73 @@ pub(super) fn warning_threshold(plan_type: Option<PlanType>, window_minutes: Opt
 }
 
 impl ChatWidget {
+    /// Only the history of announced thresholds follows focus between chats on one provider.
+    pub(crate) fn inherit_provider_spend_warning(&mut self, previous: &mut Self) {
+        if let Some(warning) = previous.usage_notice_state.spend_warning.take() {
+            self.usage_notice_state.spend_warning = Some(warning);
+        }
+    }
+
+    pub(super) fn update_provider_spend_warning(
+        &mut self,
+        snapshot: &RateLimitSnapshot,
+        details: &str,
+    ) {
+        let now = Local::now().timestamp();
+        let Some(limit) = snapshot.individual_limit.as_ref().filter(|limit| {
+            limit.unit == codex_app_server_protocol::SpendControlUnit::Usd
+                && limit.limit != "unlimited"
+                && limit.limit.bytes().any(|b| matches!(b, b'1'..=b'9'))
+                && limit.resets_at > now
+        }) else {
+            self.usage_notice_state.spend_warning = None;
+            if self.usage_notice_state.spend_notice.take().is_some() {
+                self.request_redraw();
+            }
+            return;
+        };
+        let provider_id = self.quota_provider_id().to_owned();
+        let warning = &mut self.usage_notice_state.spend_warning;
+        if warning.as_ref().is_some_and(|state| {
+            state.provider_id != provider_id
+                || state.resets_at != limit.resets_at
+                || state.limit != limit.limit
+        }) {
+            *warning = None;
+        }
+        let used = 100 - limit.remaining_percent.clamp(/*min*/ 0, /*max*/ 100);
+        let threshold = SPEND_LIMIT_WARNING_THRESHOLDS
+            .into_iter()
+            .rfind(|threshold| used >= *threshold)
+            .filter(|_| snapshot.spend_control_reached != Some(true));
+        let notice = threshold.map(|_| (used, limit.resets_at));
+        let changed = self.usage_notice_state.spend_notice != notice;
+        self.usage_notice_state.spend_notice = notice;
+        if let Some(threshold) = threshold
+            && warning
+                .as_ref()
+                .is_none_or(|state| threshold > state.threshold)
+        {
+            *warning = Some(SpendWarning {
+                provider_id,
+                resets_at: limit.resets_at,
+                limit: limit.limit.clone(),
+                threshold,
+            });
+            let percentage = if used == 100 {
+                ">99%".to_owned()
+            } else {
+                format!("{used}%")
+            };
+            let warning =
+                format!("Monthly spend is at {percentage} ({details}). Run /status for details.");
+            self.add_to_history(crate::history_cell::new_visible_warning_event(warning));
+        }
+        if changed {
+            self.request_redraw();
+        }
+    }
+
     pub(crate) fn usage_notice(&self, width: u16) -> Option<Line<'static>> {
         if self.has_applicable_backend_banner()
             || self.codex_rate_limit_reached_type.is_some()

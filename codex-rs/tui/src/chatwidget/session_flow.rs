@@ -142,6 +142,7 @@ impl ChatWidget {
         if self.provider_usage_changed(Some(&session)) {
             self.rate_limit_snapshots_by_limit_id.clear();
             self.provider_usage_unavailable_for = None;
+            self.usage_notice_state.spend_notice = None;
         }
         if previous_thread_id != Some(session.thread_id) || self.cloud_picker_selection.is_some() {
             self.dismiss_stale_model_picker();

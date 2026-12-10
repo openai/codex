@@ -547,6 +547,11 @@ impl ChatWidget {
             Local::now(),
             self.clock_format,
         );
+        if matches!(source, RateLimitSnapshotSource::ProviderUsage)
+            && let Some(limit) = &display.individual_limit
+        {
+            self.update_provider_spend_warning(snapshot, &limit.details);
+        }
         if !matches!(source, RateLimitSnapshotSource::AccountUsage)
             && let Some(previous) = self.rate_limit_snapshots_by_limit_id.remove(&limit_id)
         {

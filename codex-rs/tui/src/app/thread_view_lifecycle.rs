@@ -451,6 +451,8 @@ impl App {
         {
             if !quota_changed {
                 chat_widget.inherit_backend_banner_state(previous);
+            } else if !provider_changed {
+                chat_widget.inherit_provider_spend_warning(previous);
             }
             chat_widget.inherit_security_setup(previous);
         }
