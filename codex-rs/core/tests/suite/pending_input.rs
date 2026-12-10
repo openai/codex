@@ -2627,6 +2627,13 @@ async fn interrupt_if_no_pending_input_checks_turn_and_queue(
     let test = test_codex()
         .with_model("gpt-5.4")
         .with_config(move |config| {
+            // Keep the steer queued behind the gated response until the interrupt checks it.
+            if matches!(case, ConditionalInterruptCase::PendingUserInput) {
+                config
+                    .features
+                    .disable(Feature::InstantInterrupt)
+                    .expect("disable instant interruption for queued user input");
+            }
             config.model_provider.base_url = Some(base_url);
             let _ = config.features.disable(Feature::EnableRequestCompression);
         })
