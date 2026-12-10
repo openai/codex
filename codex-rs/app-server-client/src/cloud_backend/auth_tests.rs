@@ -5,6 +5,17 @@
 use super::*;
 use pretty_assertions::assert_eq;
 
+pub(in crate::cloud_backend) fn preview_catalog(
+    login: super::super::idle::Login,
+    auth: CodexAuth,
+) -> CloudPluginCatalog {
+    CloudPluginCatalog {
+        login: Arc::new(login),
+        auth,
+        catalog: None,
+    }
+}
+
 #[tokio::test]
 async fn catalog_accepts_refreshed_oauth_only_for_the_original_user_and_workspace() -> Result<()> {
     let user_a =

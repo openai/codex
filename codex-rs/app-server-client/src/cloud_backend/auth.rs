@@ -53,6 +53,19 @@ impl CloudPluginCatalog {
             .ok())
     }
 
+    /// Preview clients remain bound to their original token even when the independent
+    /// plugin catalog can use refreshed credentials for the same account.
+    pub(crate) async fn bound_login_is_current(&self) -> bool {
+        if self.login.permit.check().is_err() {
+            return false;
+        }
+        let current = self.current_auth().await.is_ok_and(|auth| {
+            auth.get_token()
+                .is_ok_and(|token| token == self.login.token)
+        });
+        current && self.login.permit.check().is_ok()
+    }
+
     async fn current_auth(&self) -> io::Result<CodexAuth> {
         let changed = || io::Error::other(CloudRecoverySignInChanged);
         let auth = self
@@ -274,4 +287,4 @@ async fn connect_with_policy(
 
 #[cfg(test)]
 #[path = "auth_tests.rs"]
-mod tests;
+pub(super) mod tests;

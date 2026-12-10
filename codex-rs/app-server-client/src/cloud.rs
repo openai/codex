@@ -371,6 +371,33 @@ impl CloudRequestHandle {
         )
     }
 
+    /// Read a bounded recent transcript without occupying the conversation command queue.
+    /// This is display-only history; callers must still resume before accepting input.
+    pub async fn read_native_thread_preview(
+        &self,
+        thread_id: &str,
+    ) -> Option<color_eyre::Result<Vec<codex_app_server_protocol::ThreadItem>>> {
+        let client = self.native.as_ref()?;
+        Some(tokio::select! {
+            biased;
+            () = self.commands.closed() => Err(io::Error::other("Cloud backend closed").into()),
+            result = crate::cloud_backend::read_preview(client, self, thread_id) => result,
+        })
+    }
+
+    /// Revalidate saved credentials before displaying an already cached transcript.
+    /// Credential storage can change in another process; call from background work.
+    pub async fn preview_login_is_current(&self) -> bool {
+        let Some(plugins) = &self.plugin_catalog else {
+            return false;
+        };
+        if self.commands.is_closed() || !self.model_catalog_is_current() {
+            return false;
+        }
+        let current = plugins.bound_login_is_current().await;
+        current && !self.commands.is_closed() && self.model_catalog_is_current()
+    }
+
     /// Read the saved title even when another Cloud conversation owns the attachment.
     pub async fn read_native_thread_name(
         &self,

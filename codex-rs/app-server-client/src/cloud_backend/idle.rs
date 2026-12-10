@@ -43,12 +43,12 @@ pub(super) fn blocked_recovery(error: &cloud::Error) -> Option<&'static str> {
 const RECOVERY_FAILED: &str = "Cloud could not restore the reply stream for this conversation.";
 
 #[derive(Clone)]
-pub(super) struct Login {
+pub(crate) struct Login {
     pub(super) storage: AuthConfig,
     pub(super) mode: AuthMode,
     pub(super) token: String,
     pub(super) account: String,
-    pub(super) permit: NetworkPermit,
+    pub(crate) permit: NetworkPermit,
 }
 
 impl Login {
@@ -56,7 +56,7 @@ impl Login {
         matches!(self.mode, AuthMode::Chatgpt | AuthMode::ChatgptAuthTokens)
     }
 
-    pub(super) async fn current(&self) -> bool {
+    pub(crate) async fn current(&self) -> bool {
         if !self.supports_recovery() {
             return false;
         }
