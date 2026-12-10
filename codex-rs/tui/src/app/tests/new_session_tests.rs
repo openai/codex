@@ -1761,12 +1761,26 @@ async fn check_resumed_backend_handoff(running: bool) -> Result<()> {
         /*failed_thread_name*/ None,
     )
     .await?;
-    let (mut destination, destination_requests, destination_proxy) = start_recording_app_server(
-        &app.config,
-        /*blocked_thread_list*/ None,
-        /*failed_thread_name*/ None,
-    )
-    .await?;
+    app.chat_widget.statusline_feature_enabled = true;
+    let policy = tempdir()?;
+    let requirements = policy.path().join("requirements.toml");
+    std::fs::write(
+        &requirements,
+        "features.tui_extensions_statusline = false\n",
+    )?;
+    let (mut destination, destination_requests, destination_proxy) =
+        start_recording_app_server_with_history(
+            &app.config,
+            HistoryCapabilities::Current,
+            /*blocked_thread_list*/ None,
+            /*failed_thread_name*/ None,
+            crate::app_server_session::ThreadParamsMode::Embedded,
+            LoaderOverrides {
+                system_requirements_path: Some(requirements),
+                ..LoaderOverrides::without_managed_config_for_tests()
+            },
+        )
+        .await?;
     let destination_id = destination.backend_id();
     let resumed = destination.start_thread(&app.config).await?;
     let resumed_id = resumed.session.thread_id;
@@ -1884,6 +1898,7 @@ async fn check_resumed_backend_handoff(running: bool) -> Result<()> {
     app.resume_backend_session(&mut tui, &mut backends, target)
         .await?;
 
+    assert!(!app.chat_widget.custom_statusline_enabled());
     let resumes = recorded_params(&destination_requests, "thread/resume");
     assert_eq!(resumes.len(), 1);
     assert_ne!(resumes[0]["cwd"], serde_json::json!(source_cwd.path()));
@@ -1996,6 +2011,7 @@ async fn check_resumed_backend_handoff(running: bool) -> Result<()> {
             },
         )
         .await?;
+        assert!(app.chat_widget.custom_statusline_enabled());
         assert!(
             app.threads
                 .pending_app_server_requests

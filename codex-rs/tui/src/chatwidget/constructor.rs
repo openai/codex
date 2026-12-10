@@ -213,6 +213,7 @@ impl ChatWidget {
             remote_connection: None,
             app_server_path_convention: None,
             statusline_feature_enabled: false,
+            statusline_blocked_by_policy: false,
             statusline_read: None,
             statusline_disconnected: false,
             snapshot_local_images: false,

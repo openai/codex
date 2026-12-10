@@ -3,7 +3,6 @@
 use super::active_reconnect::drain_history;
 use super::disconnect::serve_reconnect_requests;
 use super::*;
-use crate::app::reconnect::reconnect;
 use crate::app_event::AgentsOverviewThreadRefresh;
 use crate::app_event::WindowsSandboxEnableMode;
 use crate::app_server_session::ThreadParamsMode;
@@ -346,17 +345,7 @@ async fn reconnect_daemon_command_center_after_socket_replacement_without_a_conv
                 render_bottom_popup(&app.chat_widget, /*width*/ 100)
             );
         }
-        let connected = reconnect(
-            session.backend_id(),
-            app.app_server_target.clone(),
-            app.config.clone(),
-            app.local_settings.clone(),
-            previous_thread,
-            /*remote_cwd*/ None,
-            session.thread_tool_transport(),
-            app.reconnect.presentation,
-        )
-        .await?;
+        let connected = app.prepare_reconnect(&session).await?;
         let old_event_tx = app.app_event_tx.channel();
         app.agents_overview.active_refresh = Some((Uuid::new_v4(), parked_owner));
         crate::boxed_future!(app.finish_reconnect(

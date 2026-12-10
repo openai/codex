@@ -932,7 +932,7 @@ async fn fresh_startup_reads_destination_and_cleared_model_uses_catalog() -> Res
                 .to_string(),
         )
         .await?;
-        assert!(!statusline_enabled(&defaults.config));
+        assert!(!statusline_enabled(&bootstrap, Some(&defaults)));
         let defaults_read = prepare_fresh_startup_config(
             &mut config,
             &server,

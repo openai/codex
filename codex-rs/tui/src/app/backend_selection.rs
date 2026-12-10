@@ -243,6 +243,7 @@ impl App {
         } else {
             ClipboardHandoff::ContinueEditing
         };
+        let enabled_at_startup = self.chat_widget.statusline_feature_enabled;
         let context = self.backend_preference_context.clone();
         let local_settings = self.local_settings.clone();
         let handle = destination.request_handle();
@@ -257,10 +258,15 @@ impl App {
                 }
                 None => None,
             };
-            let bootstrap = destination
+            let mut bootstrap = destination
                 .bootstrap_for_new_thread(&settings.config)
                 .await
                 .map_err(|error| format!("Failed to prepare the new conversation: {error}"))?;
+            if switching_backend {
+                bootstrap
+                    .check_managed_statusline(destination, enabled_at_startup)
+                    .await;
+            }
             Ok::<_, String>((bootstrap, saved_environment))
         };
         let Some((bootstrap, saved_environment)) = if responsive_cloud_switch {
@@ -684,6 +690,8 @@ impl App {
             return;
         };
         self.bind_backend_workspace(destination, cwd);
+        self.chat_widget.statusline_blocked_by_policy =
+            bootstrap.required_statusline_enabled == Some(false);
         self.model_catalog = Arc::new(
             ModelCatalog::new(bootstrap.available_models, bootstrap.catalog_provider)
                 .for_backend(destination.backend_id(), &mut self.provider_writes)
@@ -774,6 +782,7 @@ impl App {
             };
             let destination = backends.session_at_mut(destination_slot);
             self.cancel_cloud_inventory_refresh(destination).await;
+            let enabled_at_startup = self.chat_widget.statusline_feature_enabled;
             let warm = match self
                 .prepare_loaded_root(tui, destination, key, &settings, /*picker*/ true)
                 .await
@@ -801,10 +810,14 @@ impl App {
                 self.bind_backend_workspace(destination, self.config.cwd.to_path_buf());
                 return Ok(AppRunControl::Continue);
             }
-            let bootstrap = match self
-                .wait_for_opening_task(tui, destination.bootstrap(&settings.config))
-                .await
-            {
+            let prepare = async {
+                let mut bootstrap = destination.bootstrap(&settings.config).await?;
+                bootstrap
+                    .check_managed_statusline(destination, enabled_at_startup)
+                    .await;
+                Ok::<_, color_eyre::Report>(bootstrap)
+            };
+            let bootstrap = match self.wait_for_opening_task(tui, prepare).await {
                 Ok(bootstrap) => bootstrap,
                 Err(error) => {
                     let message = format!("Failed to prepare the conversation: {error}");

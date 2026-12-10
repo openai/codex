@@ -44,6 +44,7 @@ pub(super) async fn reconnect(
     target: AppServerTarget,
     config: Config,
     local_settings: crate::local_settings::LocalSettings,
+    statusline_enabled_at_startup: bool,
     thread_id: Option<ThreadId>,
     remote_cwd: Option<PathBuf>,
     task_tools: ThreadToolTransport,
@@ -149,7 +150,18 @@ pub(super) async fn reconnect(
         };
         let result = tokio::time::timeout_at(deadline, attempt).await;
         match result {
-            Ok(Ok(connected)) => return Ok(connected),
+            Ok(Ok(mut connected)) => {
+                // A slow policy read can disable the provider, but must never discard a
+                // resumed conversation when the shared reconnect deadline expires.
+                let check = connected.bootstrap.check_managed_statusline(
+                    &mut connected.session,
+                    statusline_enabled_at_startup,
+                );
+                if tokio::time::timeout_at(deadline, check).await.is_err() {
+                    connected.bootstrap.required_statusline_enabled = Some(false);
+                }
+                return Ok(connected);
+            }
             Ok(Err(_)) => {}
             Err(_) => break,
         }
@@ -159,6 +171,23 @@ pub(super) async fn reconnect(
 }
 
 impl App {
+    pub(super) fn prepare_reconnect(
+        &self,
+        session: &AppServerSession,
+    ) -> impl Future<Output = Result<Reconnected>> + use<> {
+        reconnect(
+            session.backend_id(),
+            self.app_server_target.clone(),
+            self.config.clone(),
+            self.local_settings.clone(),
+            self.chat_widget.statusline_feature_enabled,
+            self.reconnect_thread_id(),
+            session.remote_cwd_override().map(Path::to_path_buf),
+            session.thread_tool_transport(),
+            self.reconnect.presentation,
+        )
+    }
+
     pub(crate) fn is_offline(&self) -> bool {
         self.reconnect.offline
     }
@@ -569,6 +598,8 @@ impl App {
             .as_ref()
             .is_some_and(|connection| connection.is_managed_daemon);
         self.bind_backend_workspace(app_server, self.config.cwd.to_path_buf());
+        self.chat_widget.statusline_blocked_by_policy =
+            bootstrap.required_statusline_enabled == Some(false);
         if let Some(connection) = &mut self.chat_widget.remote_connection {
             connection.is_managed_daemon = connection.is_local_daemon && managed_daemon;
         }

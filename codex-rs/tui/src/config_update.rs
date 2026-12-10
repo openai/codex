@@ -461,6 +461,13 @@ pub(crate) async fn write_skill_enabled(
 #[path = "config_update_tests.rs"]
 mod tests;
 
+pub(crate) fn is_legacy_managed_layer(layer: &JsonValue) -> bool {
+    matches!(
+        layer["name"]["type"].as_str(),
+        Some("legacyManagedConfigTomlFromFile" | "legacyManagedConfigTomlFromMdm")
+    )
+}
+
 /// Settings and layer kinds used by the TUI; ignore server-native paths and origins.
 #[derive(serde::Deserialize)]
 pub(crate) struct EffectiveConfig {

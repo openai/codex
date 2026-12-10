@@ -1041,17 +1041,7 @@ async fn unattended_modals_survive_unfinished_terminal_input() -> Result<()> {
     crossterm::event::buffer_input(b"\x1b]10;")?;
     app.render_startup_frame(&mut tui, &app_event_rx)?;
     assert!(app.begin_reconnect());
-    let connected = super::super::reconnect::reconnect(
-        app_server.backend_id(),
-        app.app_server_target.clone(),
-        app.config.clone(),
-        app.local_settings.clone(),
-        /*thread_id*/ None,
-        /*remote_cwd*/ None,
-        app_server.thread_tool_transport(),
-        super::super::reconnect::ReconnectPresentation::Overview,
-    )
-    .await?;
+    let connected = app.prepare_reconnect(&app_server).await?;
     app.finish_reconnect(
         &mut tui,
         &mut app_server,

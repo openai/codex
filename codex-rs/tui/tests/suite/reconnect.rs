@@ -61,6 +61,7 @@ async fn automatic_reconnect_restores_draft_and_routes_new_notifications() -> Re
                     break socket;
                 }
             };
+            let mut may_read_statusline_policy = false;
             loop {
                 let frame = tokio::select! {
                     _ = &mut complete_rx, if connection == 6 && !recovered_completed => {
@@ -120,7 +121,11 @@ async fn automatic_reconnect_restores_draft_and_routes_new_notifications() -> Re
                     "model/list" => json!({"data": [], "nextCursor": null}),
                     "config/read" => {
                         let params = request.params.as_ref().unwrap();
-                        assert_eq!(params["cwd"], server_cwd.to_string_lossy().as_ref());
+                        // Only the status line policy check after a successful resume is unscoped.
+                        if !may_read_statusline_policy || params != &json!({"cwd": null}) {
+                            assert_eq!(params["cwd"], server_cwd.to_string_lossy().as_ref());
+                        }
+                        may_read_statusline_policy = false;
                         json!({"config": {"model": "gpt-5.6-terra", "model_provider": "openai",
                         "tui": {"status_line": ["thread-id"]}, "projects": {
                         server_cwd.to_string_lossy(): {"trust_level": "trusted"}
@@ -184,6 +189,7 @@ async fn automatic_reconnect_restores_draft_and_routes_new_notifications() -> Re
                     submitted_tx.take().unwrap().send(()).unwrap();
                 }
                 if connection == 6 && request.method == "thread/resume" {
+                    may_read_statusline_policy = true;
                     // Keep the recovered turn running: its output must appear without waiting
                     // for turn/completed or rebuilding the transcript.
                     socket

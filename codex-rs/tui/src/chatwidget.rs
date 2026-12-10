@@ -603,6 +603,8 @@ pub(crate) struct ChatWidget {
     pub(crate) remote_connection: Option<RemoteConnectionStatus>,
     pub(crate) app_server_path_convention: Option<PathConvention>,
     pub(crate) statusline_feature_enabled: bool,
+    /// The startup choice stays fixed, but the active server can forbid provider reads.
+    pub(crate) statusline_blocked_by_policy: bool,
     statusline_read: Option<statusline_reader::ActiveStatuslineRead>,
     pub(crate) statusline_disconnected: bool,
     /// Remote app servers cannot read image paths on the TUI host.

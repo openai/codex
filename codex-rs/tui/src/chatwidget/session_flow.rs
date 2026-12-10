@@ -108,7 +108,9 @@ impl ChatWidget {
 
     pub(crate) fn custom_statusline_enabled(&self) -> bool {
         // Provider reads use the displayed thread's MCP connection, which native Cloud lacks.
-        self.statusline_feature_enabled && self.thread_params_mode != crate::ThreadParamsMode::Cloud
+        self.statusline_feature_enabled
+            && !self.statusline_blocked_by_policy
+            && self.thread_params_mode != crate::ThreadParamsMode::Cloud
     }
 
     fn on_session_configured_with_display_and_fork_parent_title(

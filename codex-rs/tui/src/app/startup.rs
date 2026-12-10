@@ -85,13 +85,24 @@ pub(super) fn startup_config_cwd<'a>(
     }
 }
 
-pub(super) fn statusline_enabled(config: &codex_app_server_protocol::Config) -> bool {
-    config
-        .additional
-        .get("features")
-        .and_then(|features| features.get(Feature::TuiExtensionsStatusLine.key()))
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(false)
+/// Resolve once for the initial server. A missing config response (Cloud or a failed
+/// optional resume/fork read) keeps the built-in footer.
+pub(super) fn statusline_enabled(
+    bootstrap: &AppServerBootstrap,
+    startup_config: Option<&crate::config_update::EffectiveConfig>,
+) -> bool {
+    let Some(response) = startup_config else {
+        return false;
+    };
+    bootstrap.required_statusline_enabled.unwrap_or_else(|| {
+        response
+            .config
+            .additional
+            .get("features")
+            .and_then(|features| features.get(Feature::TuiExtensionsStatusLine.key()))
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false)
+    })
 }
 
 pub(super) fn prepare_fresh_startup_config(
@@ -463,9 +474,6 @@ impl App {
                 return shutdown_on_startup_error(app_server, &mut other_backends, err).await;
             }
         };
-        let statusline_feature_enabled = startup_config
-            .as_ref()
-            .is_some_and(|response| statusline_enabled(&response.config));
         let startup_defaults = match startup_config.as_ref() {
             Some(defaults) if fresh_start => prepare_fresh_startup_config(
                 &mut config,
@@ -529,6 +537,7 @@ impl App {
                 }
             },
         };
+        let statusline_feature_enabled = statusline_enabled(&bootstrap, startup_config.as_ref());
         if let Some(defaults) = startup_config.as_ref() {
             super::new_session::overlay_reasoning_summary(
                 &mut config,
@@ -1596,21 +1605,7 @@ See the Codex keymap documentation for supported actions and examples."
                     let presentation = app.reconnect.presentation;
                     let wait_for_drain =
                         app.pending_startup_thread_start && backends.is_listening(displayed_owner);
-                    let attempt = reconnect::reconnect(
-                        displayed_owner,
-                        app.app_server_target.clone(),
-                        app.config.clone(),
-                        app.local_settings.clone(),
-                        app.reconnect_thread_id(),
-                        backends
-                            .session_at(displayed_session)
-                            .remote_cwd_override()
-                            .map(Path::to_path_buf),
-                        backends
-                            .session_at(displayed_session)
-                            .thread_tool_transport(),
-                        presentation,
-                    );
+                    let attempt = app.prepare_reconnect(backends.session_at(displayed_session));
                     let future = Box::pin(async move {
                         if let reconnect::ReconnectPresentation::Startup(deadline) = presentation
                             && wait_for_drain

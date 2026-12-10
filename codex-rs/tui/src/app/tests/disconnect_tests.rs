@@ -2,7 +2,6 @@
 
 use super::*;
 use crate::app::reconnect::ReconnectPresentation;
-use crate::app::reconnect::reconnect;
 use crate::app_server_session::ThreadParamsMode;
 use crate::bottom_pane::TerminalTitleItem;
 use crate::chatwidget::tests::helpers::normalize_agent_center_snapshot;
@@ -431,7 +430,24 @@ async fn remote_disconnect_retires_voice_before_reconnecting() -> Result<()> {
 
 // Common framing/bootstrap for both transports. Returning None deliberately loses a reply.
 pub(super) async fn serve_reconnect_requests<S, F>(
+    socket: tokio_tungstenite::WebSocketStream<S>,
+    respond: impl FnMut(JSONRPCRequest) -> F,
+) -> Result<Vec<String>>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    F: std::future::Future<Output = Option<serde_json::Value>>,
+{
+    serve_reconnect_requests_with_config(
+        socket,
+        json!({"result": {"config": {}, "origins": {}, "layers": []}}),
+        respond,
+    )
+    .await
+}
+
+async fn serve_reconnect_requests_with_config<S, F>(
     mut socket: tokio_tungstenite::WebSocketStream<S>,
+    config_read: serde_json::Value,
     mut respond: impl FnMut(JSONRPCRequest) -> F,
 ) -> Result<Vec<String>>
 where
@@ -446,6 +462,12 @@ where
         };
         methods.push(request.method.clone());
         let request_id = request.id.clone();
+        if config_read.is_null() && request.method == "thread/resume" {
+            // Leave less than the policy read's two-second timeout for the stalled request.
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(/*secs*/ 119)).await;
+            tokio::time::resume();
+        }
         let response = match request.method.as_str() {
             "initialize" => Some(json!({"result": {"userAgent": "reconnect-test/2.0.0"}})),
             "account/read" => {
@@ -457,7 +479,8 @@ where
             "model/list" => Some(json!({"result": {"data": [], "nextCursor": null}})),
             "collaborationMode/list" => Some(json!({"result": {"data": []}})),
             "configRequirements/read" => Some(json!({"result": {"requirements": null}})),
-            "config/read" => Some(json!({"result": {"config": {}, "origins": {}, "layers": []}})),
+            "config/read" if config_read.is_null() => continue,
+            "config/read" => Some(config_read.clone()),
             _ => respond(request).await,
         };
         let Some(mut response) = response else {
@@ -471,6 +494,101 @@ where
     }
     Ok(methods)
 }
+
+#[tokio::test]
+async fn reconnect_rechecks_managed_statusline_before_resuming_a_saved_provider() -> Result<()> {
+    use codex_config::types::StatusLineProviderId;
+    use codex_config::types::StatusLineSelection;
+
+    let disabled = |origin: &str| {
+        json!({"result": {
+            "config": {"features": {"tui_extensions_statusline": false}},
+            "origins": {"features.tui_extensions_statusline": {"name": {"type": origin}}}
+        }})
+    };
+    let unavailable = json!({"error": {"code": -32603, "message": "config unavailable"}});
+    for (enabled_at_startup, config, allowed) in [
+        (false, disabled("user"), false),
+        (true, disabled("user"), true),
+        (true, disabled("legacyManagedConfigTomlFromFile"), false),
+        (true, disabled("legacyManagedConfigTomlFromMdm"), false),
+        (true, unavailable, false),
+        (true, serde_json::Value::Null, false),
+    ] {
+        let (mut app, mut events, _) = make_test_app_with_channels().await;
+        let mut session = crate::start_embedded_app_server_for_picker(&app.config).await?;
+        let mut tui = crate::tui::test_support::make_test_tui()?;
+        let id = ThreadId::new();
+        app.config.model = Some("gpt-test".into());
+        app.bind_thread_view(Some(id));
+        app.primary_thread_id = Some(id);
+        app.local_settings.tui.status_line_provider =
+            Some(Box::new(StatusLineSelection::Mcp(StatusLineProviderId {
+                server: "fixture".into(),
+                tool: "line".into(),
+            })));
+        app.chat_widget.local_settings.tui.status_line_provider =
+            app.local_settings.tui.status_line_provider.clone();
+        app.chat_widget.statusline_feature_enabled = enabled_at_startup;
+        app.configure_test_thread(id);
+
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        app.app_server_target = AppServerTarget::Remote {
+            endpoint: crate::resolve_remote_addr(&format!("ws://{}", listener.local_addr()?))?,
+        };
+        assert!(app.begin_reconnect());
+        let cwd = app.config.cwd.clone();
+        // Changing model providers would trigger an unrelated account config read.
+        let provider = app.chat_widget.quota_provider_id().to_owned();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await?;
+            let thread = json!({
+                "id": id, "sessionId": id, "preview": "saved", "ephemeral": false,
+                "modelProvider": provider, "createdAt": 1, "updatedAt": 2,
+                "status": {"type": "idle"}, "cwd": cwd, "cliVersion": "0.0.0", "source": "cli", "turns": []
+            });
+            serve_reconnect_requests_with_config(
+                tokio_tungstenite::accept_async(stream).await?,
+                config,
+                |request| std::future::ready(Some(match request.method.as_str() {
+                    "thread/resume" => json!({"result": {
+                        "thread": thread, "model": "gpt-test", "modelProvider": provider, "cwd": cwd,
+                        "approvalPolicy": "never", "approvalsReviewer": "user",
+                        "sandbox": {"type": "readOnly"}, "reasoningEffort": null
+                    }}),
+                    "thread/read" => json!({"result": {"thread": thread}}),
+                    "thread/list" | "thread/loaded/list" => json!({"result": {"data": [], "nextCursor": null}}),
+                    "thread/goal/get" => json!({"result": {"goal": null}}),
+                    method => panic!("unexpected reconnect request: {method}"),
+                })),
+            ).await
+        });
+        let connected = app.prepare_reconnect(&session).await?;
+        crate::boxed_future!(app.finish_reconnect(
+            &mut tui,
+            &mut session,
+            &mut events,
+            connected,
+            CODEX_CLI_VERSION,
+        ))
+        .await?;
+        assert!(app.chat_widget.configured_statusline_provider().is_some());
+        assert_eq!(
+            std::iter::from_fn(|| events.try_recv().ok())
+                .any(|event| matches!(event, AppEvent::StatuslineRead(_))),
+            allowed
+        );
+        session.shutdown().await?;
+        let methods = server.await??;
+        let reads = methods
+            .iter()
+            .filter(|method| *method == "config/read")
+            .count();
+        assert_eq!(reads, usize::from(enabled_at_startup));
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn lost_initial_thread_reply_keeps_startup_draft_offline() -> Result<()> {
     for disconnect_first in [false, true] {
@@ -560,9 +678,8 @@ async fn rejected_initial_thread_start_reconnects_and_submits_prompt_once() -> R
         app.config.model = Some("gpt-retry".into());
         app.chat_widget.initial_user_message = Some("startup prompt".into());
         let listener = TcpListener::bind("127.0.0.1:0").await?;
-        let endpoint = crate::resolve_remote_addr(&format!("ws://{}", listener.local_addr()?))?;
         app.app_server_target = AppServerTarget::Remote {
-            endpoint: endpoint.clone(),
+            endpoint: crate::resolve_remote_addr(&format!("ws://{}", listener.local_addr()?))?,
         };
         let thread_id = ThreadId::new();
         let cwd = app.config.cwd.clone();
@@ -648,17 +765,7 @@ async fn rejected_initial_thread_start_reconnects_and_submits_prompt_once() -> R
         let mut launch_choices = crate::app_server_session::StartupLaunchChoices::default();
         launch_choices.model = Some("gpt-retry".into());
         launch_choices.effort = Some(json!("high"));
-        let connected = reconnect(
-            app_server.backend_id(),
-            AppServerTarget::Remote { endpoint },
-            app.config.clone(),
-            app.local_settings.clone(),
-            /*thread_id*/ None,
-            /*remote_cwd*/ None,
-            crate::dynamic_tools_mcp::ThreadToolTransport::Dynamic,
-            app.reconnect.presentation,
-        )
-        .await?;
+        let connected = app.prepare_reconnect(&app_server).await?;
         app.finish_reconnect(
             &mut tui,
             &mut app_server,

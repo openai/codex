@@ -378,6 +378,7 @@ impl App {
         let id = key.thread_id;
         let previous = self.thread_views.current_key();
         let same_backend = self.thread_views.selected_backend_id() == key.backend_id;
+        let enabled_at_startup = self.chat_widget.statusline_feature_enabled;
         let retain_previous = self.reset_thread_event_state_for(Some(key)).await;
         self.threads.parked_stores.remove(&key);
         let channel = self.ensure_thread_channel(id);
@@ -393,6 +394,8 @@ impl App {
             view.chat_widget
                 .refresh_retained_model_catalog(Arc::clone(&self.model_catalog));
         } else {
+            view.chat_widget.statusline_blocked_by_policy =
+                server.loaded_statusline_blocked(enabled_at_startup).await;
             self.model_catalog = view.chat_widget.model_catalog();
         }
         self.feedback_audience = root.feedback_audience;

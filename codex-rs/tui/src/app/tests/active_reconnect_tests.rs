@@ -350,17 +350,8 @@ async fn reconnect_restores_history_permissions_and_resumes_unsent_input() -> Re
             .creating_worktree = true;
         let old_sender = app.app_event_tx.clone();
         let backend_id = session.backend_id();
-        let connected = reconnect(
-            session.backend_id(),
-            app.app_server_target.clone(),
-            app.config.clone(),
-            app.local_settings.clone(),
-            Some(id),
-            /*remote_cwd*/ None,
-            transport,
-            ReconnectPresentation::Conversation,
-        )
-        .await?;
+        session = session.with_thread_tool_transport(transport);
+        let connected = app.prepare_reconnect(&session).await?;
         let paused = call_mcp().send().await?.text().await?;
         assert!(
             paused.contains("TUI is reconnecting; tool was not sent"),
@@ -703,17 +694,7 @@ async fn reconnect_reconciles_offscreen_pending_profile_before_restoring_permiss
         .await?;
     }
     assert!(render_bottom_popup(&app.chat_widget, /*width*/ 80).contains("› /config"));
-    let connected = reconnect(
-        session.backend_id(),
-        app.app_server_target.clone(),
-        app.config.clone(),
-        app.local_settings.clone(),
-        Some(displayed),
-        /*remote_cwd*/ None,
-        session.thread_tool_transport(),
-        ReconnectPresentation::Conversation,
-    )
-    .await?;
+    let connected = app.prepare_reconnect(&session).await?;
     app.finish_reconnect(
         &mut tui,
         &mut session,
@@ -796,6 +777,7 @@ async fn reconnect_exhaustion_and_unknown_initial_thread_stay_offline() -> Resul
             app.app_server_target.clone(),
             app.config.clone(),
             app.local_settings.clone(),
+            app.chat_widget.statusline_feature_enabled,
             id,
             /*remote_cwd*/ None,
             crate::dynamic_tools_mcp::ThreadToolTransport::Dynamic,
@@ -907,6 +889,7 @@ async fn reconnect_allows_slow_hydration_but_bounds_a_stalled_server() -> Result
             },
             app.config.clone(),
             app.local_settings.clone(),
+            app.chat_widget.statusline_feature_enabled,
             Some(id),
             /*remote_cwd*/ None,
             crate::dynamic_tools_mcp::ThreadToolTransport::Dynamic,

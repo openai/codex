@@ -14,6 +14,7 @@ async fn start_feature_server(
         user_config_path: Some(selected.clone()),
         user_config_profile: Some("work".parse()?),
         managed_config_path: Some(managed.to_path_buf()),
+        system_requirements_path: Some(home.join("requirements.toml")),
         ignore_project_config: true,
         ..LoaderOverrides::without_managed_config_for_tests()
     };
@@ -162,6 +163,70 @@ async fn experimental_features_use_selected_server_profile_and_preserve_task_set
 }
 
 #[tokio::test]
+async fn statusline_honors_server_requirements_over_conflicting_settings() -> Result<()> {
+    let (app, _events, _ops) = make_test_app_with_channels().await;
+    for required in [false, true] {
+        let home = tempfile::tempdir()?;
+        let selected = AbsolutePathBuf::from_absolute_path(home.path().join("work.config.toml"))?;
+        let managed = home.path().join("managed.toml");
+        std::fs::write(&managed, "")?;
+        std::fs::write(
+            &selected,
+            format!("features.tui_extensions_statusline = {}", !required),
+        )?;
+        std::fs::write(
+            home.path().join("requirements.toml"),
+            format!("features.tui_extensions_statusline = {required}"),
+        )?;
+        let (mut server, _started) = start_feature_server(home.path(), &selected, &managed).await?;
+        let bootstrap = server.bootstrap(&app.config).await?;
+        let defaults = crate::config_update::read_effective_config_with_optional_layers(
+            &server.request_handle(),
+            app.config.cwd.display().to_string(),
+            /*include_layers*/ false,
+        )
+        .await?;
+        assert_eq!(statusline_enabled(&bootstrap, Some(&defaults)), required);
+        assert_eq!(
+            server
+                .loaded_statusline_blocked(/*enabled_at_startup*/ true)
+                .await,
+            !required
+        );
+        server.shutdown().await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn statusline_distinguishes_managed_config_from_an_identical_user_setting() -> Result<()> {
+    let (app, _events, _ops) = make_test_app_with_channels().await;
+    let home = tempfile::tempdir()?;
+    let selected = AbsolutePathBuf::from_absolute_path(home.path().join("work.config.toml"))?;
+    let managed = home.path().join("managed.toml");
+    let disabled = "features.tui_extensions_statusline = false\n";
+    std::fs::write(&selected, disabled)?;
+    std::fs::write(&managed, "")?;
+    let (mut server, _started) = start_feature_server(home.path(), &selected, &managed).await?;
+    for (contents, expected) in [("", None), (disabled, Some(false)), ("", None)] {
+        std::fs::write(&managed, contents)?;
+        let mut bootstrap = server.bootstrap(&app.config).await?;
+        bootstrap
+            .check_managed_statusline(&mut server, /*enabled_at_startup*/ true)
+            .await;
+        assert_eq!(bootstrap.required_statusline_enabled, expected);
+        assert_eq!(
+            server
+                .loaded_statusline_blocked(/*enabled_at_startup*/ true)
+                .await,
+            expected == Some(false)
+        );
+    }
+    server.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn statusline_uses_the_startup_flag_until_restart() -> Result<()> {
     let home = tempfile::tempdir()?;
     let selected = AbsolutePathBuf::from_absolute_path(home.path().join("work.config.toml"))?;
@@ -171,6 +236,7 @@ async fn statusline_uses_the_startup_flag_until_restart() -> Result<()> {
     let (mut server, started) = start_feature_server(home.path(), &selected, &managed).await?;
     let thread = started.session.thread_id;
     let (mut app, _events, _ops) = make_test_app_with_channels().await;
+    let bootstrap = server.bootstrap(&app.config).await?;
     let cwd = app.config.cwd.display().to_string();
     let read_flag = async |server: &AppServerSession| -> Result<bool> {
         let defaults = crate::config_update::read_effective_config_with_layers(
@@ -178,7 +244,7 @@ async fn statusline_uses_the_startup_flag_until_restart() -> Result<()> {
             cwd.clone(),
         )
         .await?;
-        Ok(statusline_enabled(&defaults.config))
+        Ok(statusline_enabled(&bootstrap, Some(&defaults)))
     };
     app.chat_widget.statusline_feature_enabled = read_flag(&server).await?;
     assert!(app.chat_widget.statusline_feature_enabled);

@@ -26,6 +26,7 @@ mod side_chat_history;
 use side_chat_history::side_context_checkpoint;
 mod launch_overrides;
 mod startup_launch;
+mod statusline;
 mod thread_list;
 pub(crate) mod user_message_submission;
 mod web_search;
@@ -392,6 +393,7 @@ pub(crate) struct AppServerBootstrap {
     pub(crate) available_models: Vec<ModelPreset>,
     pub(crate) collaboration_modes: Vec<codex_protocol::config_types::CollaborationModeMask>,
     pub(crate) allowed_approval_policies: Option<Vec<AskForApproval>>,
+    pub(crate) required_statusline_enabled: Option<bool>,
 }
 
 #[derive(Debug)]
@@ -1171,12 +1173,12 @@ impl AppServerSession {
                 )
                 .await;
         }
+        let requirements = requirements.and_then(|response| response.requirements);
         let allowed_approval_policies = requirements
             .as_ref()
-            .and_then(|response| response.requirements.as_ref())
             .and_then(|requirements| requirements.allowed_approval_policies.clone());
+        let required_statusline_enabled = statusline::required(requirements.as_ref());
         self.managed_new_thread_defaults = requirements
-            .and_then(|response| response.requirements)
             .and_then(|requirements| requirements.models)
             .and_then(|models| models.new_thread);
         let default_model = (self.thread_params_mode.settings_owner()
@@ -1220,6 +1222,7 @@ impl AppServerSession {
             available_models,
             collaboration_modes,
             allowed_approval_policies,
+            required_statusline_enabled,
         })
     }
 

@@ -186,10 +186,7 @@ pub(super) async fn compatibility_warning(
         .unwrap_or_default();
         for layer in layers.iter().filter(|layer| {
             layer["disabledReason"].is_null()
-                && matches!(
-                    layer["name"]["type"].as_str(),
-                    Some("legacyManagedConfigTomlFromFile" | "legacyManagedConfigTomlFromMdm")
-                )
+                && crate::config_update::is_legacy_managed_layer(layer)
         }) {
             requested.retain(|name, _| layer["config"]["features"].get(name).is_none());
         }

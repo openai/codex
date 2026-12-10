@@ -410,11 +410,12 @@ impl App {
         if !replacing || chat_widget.last_terminal_title.is_none() {
             chat_widget.last_terminal_title = previous_terminal_title;
         }
+        chat_widget.statusline_feature_enabled = previous.statusline_feature_enabled;
         if same_backend {
             chat_widget.config_panel_tui = previous.config_panel_tui.clone();
             chat_widget.config_panel_tui.mouse_scroll_speed =
                 chat_widget.local_settings.tui.mouse_scroll_speed;
-            chat_widget.statusline_feature_enabled = previous.statusline_feature_enabled;
+            chat_widget.statusline_blocked_by_policy = previous.statusline_blocked_by_policy;
             chat_widget.remote_connection = previous.remote_connection.clone();
             chat_widget.snapshot_local_images = self.app_server_target.uses_remote_workspace();
             chat_widget.thread_params_mode = previous.thread_params_mode;
