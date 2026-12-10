@@ -1663,10 +1663,10 @@ impl Session {
                 &crate::config::legacy_multi_agent_disabled_sources(&config.config_layer_stack),
             );
 
-            let default_shell = session_configuration
-                .user_shell_override
-                .clone()
-                .unwrap_or_else(shell::default_user_shell);
+            let default_shell = match session_configuration.user_shell_override.clone() {
+                Some(shell) => shell,
+                None => tokio::task::spawn_blocking(shell::default_user_shell).await?,
+            };
             let credential_broker_available = (config.features.enabled(Feature::NetworkProxy)
                 || config.features.enabled(Feature::CredentialMasking))
                 && config
