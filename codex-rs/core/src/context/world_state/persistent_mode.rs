@@ -7,9 +7,13 @@ use super::WorldStateHash;
 use super::WorldStateSection;
 use super::WorldStateUpdate;
 use crate::context::ContextualUserFragment;
+use codex_context_fragments::AnnotatedContent;
+use codex_context_fragments::message_from_parts;
 use codex_protocol::models::ContentItem;
 use codex_protocol::models::ContentItemKind;
+use codex_protocol::models::ContentItemMetadata;
 use codex_protocol::models::input_text;
+use codex_protocol::openai_models::PersistentTurnBudget;
 use serde::Deserialize;
 use serde::Serialize;
 
@@ -113,6 +117,100 @@ impl WorldStateSection for PersistentModeState {
         (
             Some(current),
             vec![WorldStateUpdate::fragment(Self { instructions })],
+        )
+    }
+}
+
+/// A fresh context needs the full budget. Within a turn only the deadline normally changes.
+#[derive(Default)]
+pub(crate) enum PersistentTurnBudgetState {
+    #[default]
+    Inactive,
+    Active {
+        turn_id: String,
+        instructions: String,
+        deadline_message: String,
+    },
+}
+
+#[derive(Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct PersistentTurnBudgetSnapshot {
+    instructions: Option<WorldStateHash>,
+    // Older snapshots have one hash for the whole message. Send full context on upgrade.
+    deadline: Option<WorldStateHash>,
+}
+
+impl PersistentTurnBudgetState {
+    pub(crate) fn new(turn_id: &str, budget: &PersistentTurnBudget, deadline: &str) -> Self {
+        Self::Active {
+            turn_id: turn_id.to_owned(),
+            instructions: budget.instructions.to_string(),
+            deadline_message: budget.deadline_template.replace("{{ deadline }}", deadline),
+        }
+    }
+}
+
+impl WorldStateSection for PersistentTurnBudgetState {
+    const ID: &'static str = "persistent_turn_budget";
+    type Snapshot = PersistentTurnBudgetSnapshot;
+
+    fn render_diff(
+        &self,
+        previous: PreviousSectionState<'_, Self::Snapshot>,
+    ) -> SectionTransition<Self::Snapshot> {
+        let (current, text) = match self {
+            Self::Inactive => {
+                let current = PersistentTurnBudgetSnapshot::default();
+                if matches!(previous, PreviousSectionState::Absent)
+                    || matches!(previous, PreviousSectionState::Known(old) if old == &current)
+                {
+                    return (None, vec![]);
+                }
+                (
+                    current,
+                    "The previous reasoning budget and deadline no longer apply.".to_owned(),
+                )
+            }
+            Self::Active {
+                turn_id,
+                instructions,
+                deadline_message,
+            } => {
+                // Consecutive turns may start within the same clock second.
+                let current = PersistentTurnBudgetSnapshot {
+                    instructions: Some(WorldStateHash::from_json(&serde_json::json!([
+                        turn_id,
+                        instructions
+                    ]))),
+                    deadline: Some(WorldStateHash::from_text(deadline_message)),
+                };
+                let text = match previous {
+                    PreviousSectionState::Known(old) if old == &current => return (None, vec![]),
+                    PreviousSectionState::Known(old)
+                        if old.instructions == current.instructions =>
+                    {
+                        format!(
+                            "<developer_instructions>{deadline_message} This replaces the previous task deadline.</developer_instructions>"
+                        )
+                    }
+                    _ => format!(
+                        "<developer_instructions>{instructions}</developer_instructions>\n\n{deadline_message}"
+                    ),
+                };
+                (current, text)
+            }
+        };
+        let part = AnnotatedContent::text(
+            text,
+            ContentItemKind("persistent_mode.turn_budget".into()),
+            ContentItemMetadata::harness(),
+        );
+        (
+            Some(current),
+            vec![WorldStateUpdate::item(message_from_parts(
+                "developer",
+                vec![part],
+            ))],
         )
     }
 }

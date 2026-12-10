@@ -338,6 +338,7 @@ impl Session {
             .turn_timing_state
             .mark_turn_started(started_at)
             .await;
+        self.capture_persistent_clock_start(&turn_context);
         turn_context
             .turn_metadata_state
             .set_turn_started_at_unix_ms(turn_started_at_unix_ms);

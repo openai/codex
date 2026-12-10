@@ -1,0 +1,80 @@
+---
+source: core/tests/suite/scenarios.rs
+expression: "context_snapshot::format_request_history_snapshot(\"Persistent renews the deadline at 12 and 24 hours without user input. The next turn starts its own budget at the same clock time.\",\n&requests, &ContextSnapshotOptions::default().rewrite_known_segments(),)"
+---
+Scenario: Persistent renews the deadline at 12 and 24 hours without user input. The next turn starts its own budget at the same clock time.
+
+## Window 1
+-- request 1 (turn) --
+00:additional_tools/developer (4; hash=db7496de3eef848a):
+        - namespace/functions; hash=0fd0b8b78d51899b
+          - function/exec_command
+          - function/write_stdin
+          - function/request_user_input_async
+          - custom/apply_patch
+          - function/view_image
+          - function/list_agent_models
+        - namespace/clock: Tools for reading and waiting on time.; hash=a80435c7a3a3943f
+          - function/curr_time
+          - function/sleep
+        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=0fedd908bc854590
+          - function/followup_task
+          - function/interrupt_agent
+          - function/list_agents
+          - function/send_message
+          - function/spawn_agent
+          - function/wait_agent
+        - tool_search: # Tool discovery  Searches over deferred tool metadata with BM25 and exposes matching tools for t...; args=[limit, query]; hash=b573ed69c0b0e6c7
+01:message/developer:
+    <MODEL_INSTRUCTIONS>
+02:message/developer[3]:
+    [01] <PERMISSIONS_INSTRUCTIONS>
+    [02] <persistent_mode>
+        Track the requested duration.
+        </persistent_mode>
+    [03] <tools>
+        Deferred tool namespaces:
+        - message_user: Ask the user questions.
+        </tools>
+03:message/developer:
+    <MULTI_AGENT_ROLE>
+04:message/developer:
+    <MULTI_AGENT_MODE>
+05:message/developer:
+    <developer_instructions>Check the clock before reporting completion.</developer_instructions>
+
+    Finish by 2026-06-18 17:34:15 UTC.
+06:message/user:
+    Wait a full day and tell me when it has elapsed.
+07:message/developer:
+    <current_time_reminder>It is 2026-06-17 17:34:15 UTC.</current_time_reminder>
+08:configuration_update:reasoning={"effort":"disabled"}
+-- request 2 (turn) --
+09:function_call/clock.sleep:{"duration_ms":43199000}
+10:function_call_output:Wall time: <DURATION> seconds
+    Sleep completed.
+11:message/developer:
+    <current_time_reminder>It is 2026-06-18 05:34:14 UTC.</current_time_reminder>
+-- request 3 (turn) --
+12:function_call/clock.sleep:{"duration_ms":1000}
+13:function_call_output:Wall time: <DURATION> seconds
+    Sleep completed.
+14:message/developer:
+    <developer_instructions>Finish by 2026-06-19 05:34:15 UTC. This replaces the previous task deadline.</developer_instructions>
+-- request 4 (turn) --
+15:function_call/clock.sleep:{"duration_ms":43200000}
+16:function_call_output:Wall time: <DURATION> seconds
+    Sleep completed.
+17:message/developer:
+    <current_time_reminder>It is 2026-06-18 17:34:15 UTC.</current_time_reminder>
+18:message/developer:
+    <developer_instructions>Finish by 2026-06-19 17:34:15 UTC. This replaces the previous task deadline.</developer_instructions>
+-- request 5 (turn) --
+19:message/assistant:
+    The full day has elapsed.
+20:message/developer:
+    <developer_instructions>Check the clock before reporting completion.</developer_instructions>
+
+    Finish by 2026-06-19 17:34:15 UTC.
+21:message/user:
+    When did the wait finish?

@@ -27,11 +27,13 @@ use crate::context::world_state::NamespaceFormat;
 use crate::context::world_state::PermissionDescription;
 use crate::context::world_state::PermissionsState;
 use crate::context::world_state::PersistentModeState;
+use crate::context::world_state::PersistentTurnBudgetState;
 use crate::context::world_state::PluginsInstructionsState;
 use crate::context::world_state::RealtimeState;
 use crate::context::world_state::ToolsState;
 use crate::context::world_state::TopLevelToolsState;
 use crate::context::world_state::WorldState;
+use crate::context::world_state::WorldStateSection;
 use crate::context::world_state::format_agent_paths;
 use crate::tools::handlers::list_agent_models::agent_model_listing;
 use crate::tools::handlers::multi_agents_spec::MULTI_AGENT_V1_NAMESPACE;
@@ -636,6 +638,23 @@ impl Session {
                     .additional_developer_instructions
                     .as_ref(),
             ));
+        }
+        // A child can see the root's budget through forked history.
+        if !turn_context.root_capabilities_restricted {
+            if let Some(budget) = step_context.persistent_turn_budget()
+                && let Some(deadline) = self.persistent_deadline(turn_context, budget).await?
+            {
+                world_state.add_section(PersistentTurnBudgetState::new(
+                    &turn_context.sub_id,
+                    budget,
+                    &deadline,
+                ));
+            } else if previous_world_state
+                .as_ref()
+                .is_some_and(|previous| previous.state.contains_key(PersistentTurnBudgetState::ID))
+            {
+                world_state.add_section(PersistentTurnBudgetState::default());
+            }
         }
         Ok(world_state)
     }
