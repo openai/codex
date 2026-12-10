@@ -34,6 +34,12 @@ pub(super) fn critical_path(
         duration_ms: duration_to_u64_ms(end.saturating_duration_since(start)),
         inference_ms: duration_to_u64_ms(totals.sampling.saturating_add(totals.compaction)),
         sampling_ms: duration_to_u64_ms(totals.sampling),
+        sampling_engine_ttft_ms: totals
+            .sampling_engine
+            .map(|timing| duration_to_u64_ms(timing.ttft)),
+        sampling_engine_generation_ms: totals
+            .sampling_engine
+            .map(|timing| duration_to_u64_ms(timing.generation)),
         compaction_ms: duration_to_u64_ms(totals.compaction),
         auto_review_ms: duration_to_u64_ms(totals.auto_review),
         auto_review_overhead_ms: totals.auto_review_overhead.map(duration_to_u64_ms),

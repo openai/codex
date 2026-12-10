@@ -1654,6 +1654,7 @@ mod tests {
                 usage_metadata: None,
                 reasoning_removals: None,
                 end_turn: Some(true),
+                engine_timing: None,
             })
         };
         // Neither response produces a usable summary. Both consumed tokens.
@@ -1800,6 +1801,7 @@ mod tests {
                 usage_metadata: None,
                 reasoning_removals: None,
                 end_turn: Some(true),
+                engine_timing: None,
             }),
             hook_output: crate::client_common::SamplingCharge {
                 hooks: codex_hooks::ModelRequestHookOutcome {
@@ -1879,6 +1881,7 @@ mod tests {
                 }),
                 reasoning_removals: None,
                 end_turn: Some(true),
+                engine_timing: None,
             }),
         ]);
 

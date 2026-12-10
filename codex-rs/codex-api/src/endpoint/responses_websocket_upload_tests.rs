@@ -10,6 +10,8 @@ use super::WsSendOutcome;
 use super::WsStream;
 use super::request_frames;
 use super::run_websocket_response_stream;
+use crate::ResponseEngineDurations;
+use crate::ResponseEngineTiming;
 use crate::common::ResponseEvent;
 use crate::common::ResponseInterrupt;
 use crate::error::ApiError;
@@ -250,6 +252,82 @@ async fn large_request_answers_ping_before_upload_completes() {
     .await
     .expect("peer should receive the Pong and complete the upload before the deadline");
     assert_matches!(result, Ok(ResponseEvent::Completed { response_id, .. }) if response_id == "resp_test");
+}
+
+#[tokio::test(start_paused = true)]
+async fn websocket_completion_only_carries_one_matching_measurement() {
+    let timing = ResponseEngineTiming {
+        response_id: "resp_test".into(),
+        completed: Some(ResponseEngineDurations {
+            ttft: Duration::from_millis(20),
+            generation: Duration::from_millis(60),
+        }),
+        pre_visible: None,
+    };
+    for (timing_response_ids, expected) in [
+        (&["resp_test"][..], Some(timing)),
+        (&["resp_other"][..], None),
+        (&["resp_test", "resp_test"][..], None),
+    ] {
+        let (mut client, mut server) = backpressured_websockets(/*capacity*/ 1024).await;
+        let serve_request = async {
+            assert_matches!(server.next().await, Some(Ok(Message::Text(_))));
+            server.send(Message::text(CREATED)).await.unwrap();
+            for response_id in timing_response_ids {
+                server
+                    .send(Message::text(
+                        serde_json::json!({
+                            "type": "responsesapi.websocket_timing",
+                            "timing_metrics": {
+                                "response_id": response_id,
+                                "critical_path": {
+                                    "scope": "response",
+                                    "num_engine_calls": 1,
+                                    "engine_iapi_total_ms": 80,
+                                    "sampling_and_stream_total_ms": 60,
+                                },
+                            },
+                        })
+                        .to_string(),
+                    ))
+                    .await
+                    .unwrap();
+            }
+            server
+                .send(Message::text(COMPLETED_WITH_USAGE))
+                .await
+                .unwrap();
+        };
+        let (tx, mut events) = mpsc::channel(8);
+        let mut completion = None;
+        let timing_log_context = ResponsesWebsocketTimingLogContext::default();
+        let stream = run_websocket_response_stream(
+            &mut client,
+            tx,
+            WsRequestText {
+                text: r#"{"type":"response.create"}"#.into(),
+                private: false,
+            },
+            TIMEOUT,
+            /*telemetry*/ None,
+            /*turn_state*/ None,
+            &timing_log_context,
+            std::future::pending(),
+            &mut completion,
+        );
+        let (result, ()) =
+            tokio::time::timeout(TIMEOUT, async { tokio::join!(stream, serve_request) })
+                .await
+                .expect("peer should send timing and complete the response");
+        result.unwrap();
+
+        assert_matches!(events.try_recv(), Ok(Ok(ResponseEvent::Created { .. })));
+        assert_matches!(
+            events.try_recv(),
+            Ok(Ok(ResponseEvent::Completed { engine_timing, .. })) if engine_timing == expected
+        );
+        assert!(events.try_recv().is_err());
+    }
 }
 
 #[tokio::test(start_paused = true)]

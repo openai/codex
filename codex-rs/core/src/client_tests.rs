@@ -1959,6 +1959,7 @@ async fn response_stream_records_last_model_feedback_ids() {
             usage_metadata: None,
             reasoning_removals: None,
             end_turn: Some(true),
+            engine_timing: None,
         }),
     ]);
     let mut stream = super::map_response_events(
@@ -3003,6 +3004,7 @@ async fn intercepted_output_reaches_trace_and_websocket_bookkeeping() -> anyhow:
             usage_metadata: None,
             reasoning_removals: None,
             end_turn: None,
+            engine_timing: None,
         }))
         .await?;
     drop(tx_event);

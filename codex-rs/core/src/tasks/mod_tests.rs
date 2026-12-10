@@ -856,6 +856,8 @@ async fn turn_critical_path_metrics_count_each_capture_once() {
         duration_ms: 60,
         inference_ms: 31,
         sampling_ms: 31,
+        sampling_engine_ttft_ms: None,
+        sampling_engine_generation_ms: None,
         compaction_ms: 0,
         auto_review_ms: 2,
         auto_review_overhead_ms: None,

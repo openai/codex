@@ -19,6 +19,7 @@ fn live_invocation_projects_its_branch_before_join() {
         snapshot.durations(start, cutoff),
         PathDurations {
             sampling: Duration::from_millis(20),
+            sampling_engine: None,
             tools: Duration::from_millis(10),
             ..PathDurations::default()
         }
@@ -64,6 +65,7 @@ fn parallel_winner_retains_its_review_and_shared_initial_path() {
         completed.path.unwrap().durations(start, completed.ended_at),
         PathDurations {
             sampling: Duration::from_secs(1),
+            sampling_engine: None,
             auto_review: Duration::from_secs(3),
             auto_review_overhead: None,
             tools: completed.ended_at.duration_since(start) - Duration::from_secs(4),

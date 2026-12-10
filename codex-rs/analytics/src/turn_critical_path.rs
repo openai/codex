@@ -51,6 +51,9 @@ pub struct TurnCriticalPathDurations {
     pub duration_ms: u64,
     pub inference_ms: u64,
     pub sampling_ms: u64,
+    /// Engine subcomponents of intact sampling intervals; not additional leaf categories.
+    pub sampling_engine_ttft_ms: Option<u64>,
+    pub sampling_engine_generation_ms: Option<u64>,
     pub compaction_ms: u64,
     pub auto_review_ms: u64,
     /// Portion of auto_review_ms outside observed Guardian turn execution; not additive.
@@ -67,6 +70,8 @@ pub(crate) struct CriticalPathEventParams {
     critical_path_duration_ms: Option<u64>,
     critical_path_inference_ms: Option<u64>,
     critical_path_sampling_ms: Option<u64>,
+    critical_path_sampling_engine_ttft_ms: Option<u64>,
+    critical_path_sampling_engine_generation_ms: Option<u64>,
     critical_path_compaction_ms: Option<u64>,
     critical_path_auto_review_ms: Option<u64>,
     critical_path_auto_review_overhead_ms: Option<u64>,
@@ -86,6 +91,10 @@ impl From<TurnCriticalPath> for CriticalPathEventParams {
             critical_path_duration_ms: durations.map(|value| value.duration_ms),
             critical_path_inference_ms: durations.map(|value| value.inference_ms),
             critical_path_sampling_ms: durations.map(|value| value.sampling_ms),
+            critical_path_sampling_engine_ttft_ms: durations
+                .and_then(|value| value.sampling_engine_ttft_ms),
+            critical_path_sampling_engine_generation_ms: durations
+                .and_then(|value| value.sampling_engine_generation_ms),
             critical_path_compaction_ms: durations.map(|value| value.compaction_ms),
             critical_path_auto_review_ms: durations.map(|value| value.auto_review_ms),
             critical_path_auto_review_overhead_ms: durations

@@ -1669,6 +1669,13 @@ async fn responses_websocket_includes_timing_metrics_header_when_runtime_metrics
         serde_json::json!({
             "type": "responsesapi.websocket_timing",
             "timing_metrics": {
+                "response_id": "resp-1",
+                "critical_path": {"scope": "response", "num_engine_calls": 1,
+                    "coverage": "missing_harness_boundary",
+                    "engine_iapi_total_ms": 80, "sampling_and_stream_total_ms": 60},
+                "pre_visible_inference": {"version": 1, "complete": true,
+                    "boundary": "first_output_text_or_refusal", "num_engine_calls": 1,
+                    "engine_service_ttft_ms": 100, "engine_service_sampling_ms": 700},
                 "responses_duration_excl_engine_and_client_tool_time_ms": 120,
                 "engine_service_total_ms": 450,
                 "engine_iapi_ttft_total_ms": 310,
@@ -1687,7 +1694,50 @@ async fn responses_websocket_includes_timing_metrics_header_when_runtime_metrics
     let mut client_session = harness.client.new_session();
     let prompt = prompt_with_input(vec![message_item("hello")]);
 
-    stream_until_complete(&mut client_session, &harness, &prompt).await;
+    let responses_metadata = turn_metadata(&harness, /*turn_id*/ None);
+    let mut stream = client_session
+        .stream(
+            &prompt,
+            &harness.model_info,
+            &harness.session_telemetry,
+            harness.effort.clone(),
+            harness.summary,
+            /*service_tier*/ None,
+            &responses_metadata,
+            &codex_rollout_trace::InferenceTraceContext::disabled(),
+        )
+        .await
+        .expect("stream");
+    let (response_id, engine_timing) = loop {
+        if let ResponseEvent::Completed {
+            response_id,
+            engine_timing,
+            ..
+        } = stream.next().await.expect("completion").expect("event")
+        {
+            break (response_id, engine_timing);
+        }
+    };
+    assert_eq!(response_id, "resp-1");
+    assert_eq!(
+        engine_timing,
+        Some(codex_api::ResponseEngineTiming {
+            response_id: "resp-1".into(),
+            completed: Some(codex_api::ResponseEngineDurations {
+                ttft: Duration::from_millis(20),
+                generation: Duration::from_millis(60),
+            }),
+            pre_visible: Some(codex_protocol::protocol::EngineTiming {
+                version: 1,
+                complete: true,
+                boundary:
+                    codex_protocol::protocol::InferenceTimingBoundary::FirstOutputTextOrRefusal,
+                num_engine_calls: 1,
+                engine_service_ttft_ms: Some(100.0),
+                engine_service_sampling_ms: Some(700.0),
+            }),
+        })
+    );
     tokio::time::sleep(Duration::from_millis(10)).await;
 
     let handshake = server.single_handshake();
@@ -1695,7 +1745,6 @@ async fn responses_websocket_includes_timing_metrics_header_when_runtime_metrics
         handshake.header(X_RESPONSESAPI_INCLUDE_TIMING_METRICS_HEADER),
         Some("true".to_string())
     );
-
     let summary = harness
         .session_telemetry
         .runtime_metrics_summary()

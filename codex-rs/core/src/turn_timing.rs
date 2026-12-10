@@ -22,6 +22,8 @@ use crate::session::turn_context::TurnContext;
 use crate::stream_events_utils::raw_assistant_output_text_from_item;
 use codex_direct_tool_timing::ToolBatchTiming;
 use codex_utils_critical_path::CriticalPath;
+use codex_utils_critical_path::EngineTiming;
+use codex_utils_critical_path::SamplingExecution;
 use codex_utils_critical_path::WorkKind;
 
 // Reuse the finalized analytics counters instead of counting sampled child spans.
@@ -121,6 +123,7 @@ struct TurnProfileState {
     last_milestone_at: Option<Instant>,
     active_phase: Option<TurnProfilePhase>,
     seen_sampling: bool,
+    sampling_execution: Option<SamplingExecution>,
     world_state_waits: WorldStateWaits,
     before_first_sampling: Duration,
     sampling: Duration,
@@ -147,6 +150,8 @@ pub(crate) struct TurnProfileTimingGuard {
     phase: TurnProfilePhase,
     active: bool,
     tool_batch: Option<ToolBatchTiming>,
+    engine_timing: Option<EngineTiming>,
+    resampled: bool,
 }
 
 impl TurnTimingState {
@@ -283,6 +288,8 @@ impl TurnTimingState {
             phase: TurnProfilePhase::Sampling,
             active,
             tool_batch: None,
+            engine_timing: None,
+            resampled: false,
         }
     }
 
@@ -304,6 +311,8 @@ impl TurnTimingState {
             phase: TurnProfilePhase::Compaction,
             active,
             tool_batch: None,
+            engine_timing: None,
+            resampled: false,
         }
     }
 
@@ -317,6 +326,8 @@ impl TurnTimingState {
             phase: TurnProfilePhase::ToolBlocking,
             active,
             tool_batch: batch,
+            engine_timing: None,
+            resampled: false,
         }
     }
 
@@ -346,6 +357,19 @@ impl TurnTimingState {
     }
 }
 
+impl TurnProfileTimingGuard {
+    pub(crate) fn mark_resampled(&mut self) {
+        self.resampled = true;
+    }
+
+    pub(crate) fn set_engine_timing(&mut self, timing: Option<codex_api::ResponseEngineDurations>) {
+        self.engine_timing = timing.map(|timing| EngineTiming {
+            ttft: timing.ttft,
+            generation: timing.generation,
+        });
+    }
+}
+
 impl Drop for TurnProfileTimingGuard {
     fn drop(&mut self) {
         if self.active {
@@ -356,7 +380,14 @@ impl Drop for TurnProfileTimingGuard {
             if let Some(batch) = &self.tool_batch {
                 state.tool_dependency = batch.completed().and_then(|work| work.path);
             }
-            state.end_phase(Instant::now(), self.phase);
+            let now = Instant::now();
+            if matches!(self.phase, TurnProfilePhase::Sampling)
+                && let Some(execution) = &state.sampling_execution
+            {
+                // A matched response covers only part of an interval that was resampled.
+                execution.complete(now, self.engine_timing.filter(|_| !self.resampled));
+            }
+            state.end_phase(now, self.phase);
         }
     }
 }
@@ -407,6 +438,7 @@ impl TurnProfileState {
         };
         self.seen_sampling = true;
         self.active_phase = Some(TurnProfilePhase::Sampling);
+        self.sampling_execution = self.capture_enabled.then(|| SamplingExecution::new(now));
         self.sampling_request_count = self.sampling_request_count.saturating_add(1);
         Some((
             is_first_sampling_request,
@@ -479,7 +511,10 @@ impl TurnProfileState {
 
     fn extend_path(&self, path: CriticalPath, previous: Instant, now: Instant) -> CriticalPath {
         match self.active_phase {
-            Some(TurnProfilePhase::Sampling) => path.work(previous, now, WorkKind::Sampling),
+            Some(TurnProfilePhase::Sampling) => match &self.sampling_execution {
+                Some(execution) => path.sampling(previous, now, execution.clone()),
+                None => path.work(previous, now, WorkKind::Sampling),
+            },
             Some(TurnProfilePhase::Compaction) => path.work(previous, now, WorkKind::Compaction),
             Some(TurnProfilePhase::ToolBlocking) => {
                 let dependency = self

@@ -194,6 +194,8 @@ fn turn_event_serializes_expected_shape() {
                 "critical_path_duration_ms": null,
                 "critical_path_inference_ms": null,
                 "critical_path_sampling_ms": null,
+                "critical_path_sampling_engine_ttft_ms": null,
+                "critical_path_sampling_engine_generation_ms": null,
                 "critical_path_compaction_ms": null,
                 "critical_path_auto_review_ms": null,
                 "critical_path_auto_review_overhead_ms": null,
@@ -1233,6 +1235,8 @@ async fn critical_path_payload_preserves_capture_status_and_emits_once() {
                     duration_ms: 1234,
                     inference_ms: 700,
                     sampling_ms: 500,
+                    sampling_engine_ttft_ms: Some(100),
+                    sampling_engine_generation_ms: Some(300),
                     compaction_ms: 200,
                     auto_review_ms: 200,
                     auto_review_overhead_ms: Some(40),
@@ -1249,6 +1253,8 @@ async fn critical_path_payload_preserves_capture_status_and_emits_once() {
                     duration_ms: 1234,
                     inference_ms: 1234,
                     sampling_ms: 1234,
+                    sampling_engine_ttft_ms: None,
+                    sampling_engine_generation_ms: None,
                     compaction_ms: 0,
                     auto_review_ms: 0,
                     auto_review_overhead_ms: Some(0),
@@ -1276,6 +1282,13 @@ async fn critical_path_payload_preserves_capture_status_and_emits_once() {
             let expected_review_overhead = match &critical_path {
                 TurnCriticalPath::Complete(value) => value.auto_review_overhead_ms,
                 _ => None,
+            };
+            let expected_engine = match &critical_path {
+                TurnCriticalPath::Complete(value) => (
+                    value.sampling_engine_ttft_ms,
+                    value.sampling_engine_generation_ms,
+                ),
+                _ => (None, None),
             };
             profile.critical_path = critical_path;
             reducer
@@ -1327,6 +1340,14 @@ async fn critical_path_payload_preserves_capture_status_and_emits_once() {
             assert_eq!(
                 params.get("critical_path_auto_review_overhead_ms"),
                 Some(&json!(expected_review_overhead))
+            );
+            assert_eq!(
+                params.get("critical_path_sampling_engine_ttft_ms"),
+                Some(&json!(expected_engine.0))
+            );
+            assert_eq!(
+                params.get("critical_path_sampling_engine_generation_ms"),
+                Some(&json!(expected_engine.1))
             );
             assert_eq!(params["tool_blocking_ms"], json!(250));
             assert_eq!(params["duration_ms"], json!(1234));

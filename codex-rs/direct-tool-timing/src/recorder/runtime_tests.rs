@@ -91,6 +91,7 @@ async fn lock_handoff_publishes_review_history_before_admitting_waiter(admission
         completed.path.unwrap().durations(start, completed.ended_at),
         PathDurations {
             sampling: Duration::from_secs(1),
+            sampling_engine: None,
             auto_review: Duration::from_secs(3),
             auto_review_overhead: None,
             tools: completed.ended_at.duration_since(start) - Duration::from_secs(4),

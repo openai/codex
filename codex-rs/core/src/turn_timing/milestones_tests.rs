@@ -33,6 +33,8 @@ fn breakdown(sampling_ms: u64, tools_ms: u64) -> TurnCriticalPath {
         duration_ms: sampling_ms + tools_ms,
         inference_ms: sampling_ms,
         sampling_ms,
+        sampling_engine_ttft_ms: None,
+        sampling_engine_generation_ms: None,
         compaction_ms: 0,
         auto_review_ms: 0,
         auto_review_overhead_ms: Some(0),

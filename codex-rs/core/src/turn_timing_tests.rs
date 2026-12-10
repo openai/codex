@@ -343,6 +343,8 @@ fn turn_profile_counts_compaction_as_an_exclusive_phase() {
                     duration_ms: 1100,
                     inference_ms: 800,
                     sampling_ms: 300,
+                    sampling_engine_ttft_ms: None,
+                    sampling_engine_generation_ms: None,
                     compaction_ms: 500,
                     auto_review_ms: 0,
                     auto_review_overhead_ms: Some(0),
@@ -391,6 +393,8 @@ async fn turn_profile_and_duration_share_a_completion_instant() {
             duration_ms: duration_ms.unwrap() as u64,
             inference_ms: 0,
             sampling_ms: 0,
+            sampling_engine_ttft_ms: Some(0),
+            sampling_engine_generation_ms: Some(0),
             compaction_ms: 0,
             auto_review_ms: 0,
             auto_review_overhead_ms: Some(0),
@@ -472,6 +476,7 @@ fn capture_preserves_phases_and_freezes_missing_dependencies() {
             .durations(started_at, time_after_turn_start(60)),
         PathDurations {
             sampling: Duration::from_millis(10),
+            sampling_engine: None,
             unknown: Duration::from_millis(30),
             auto_review_overhead: None,
             overhead: Duration::from_millis(20),
@@ -484,6 +489,8 @@ fn capture_preserves_phases_and_freezes_missing_dependencies() {
             duration_ms: 60,
             inference_ms: 10,
             sampling_ms: 10,
+            sampling_engine_ttft_ms: None,
+            sampling_engine_generation_ms: None,
             compaction_ms: 0,
             auto_review_ms: 0,
             auto_review_overhead_ms: None,
@@ -614,6 +621,8 @@ fn critical_path_report_retains_fractional_millisecond_rounding_and_compaction()
             duration_ms: 1,
             inference_ms: 1,
             sampling_ms: 0,
+            sampling_engine_ttft_ms: None,
+            sampling_engine_generation_ms: None,
             compaction_ms: 1,
             auto_review_ms: 0,
             auto_review_overhead_ms: Some(0),
@@ -652,4 +661,56 @@ async fn review_execution_uses_frozen_profile_window(capture_enabled: bool) {
     );
     assert_eq!(totals.auto_review, review_end.duration_since(review_start));
     assert_eq!(first.1, Some(end.duration_since(start).as_millis() as i64));
+}
+
+#[tokio::test]
+async fn sampling_guard_maps_optional_engine_timing_and_freezes_profile() {
+    let durations = |(ttft, generation)| codex_api::ResponseEngineDurations {
+        ttft: Duration::from_millis(ttft),
+        generation: Duration::from_millis(generation),
+    };
+    for (first_measurement, last_measurement, expected) in [
+        (None, None, (None, None)),
+        (None, Some((0, 0)), (Some(0), Some(0))),
+        (None, Some((17, 31)), (Some(17), Some(31))),
+        (Some((11, 22)), Some((17, 31)), (None, None)),
+    ] {
+        let timing = Arc::new(TurnTimingState::default());
+        let start = Instant::now() - Duration::from_secs(1);
+        timing.mark_turn_started(start).await;
+        timing.enable_critical_path();
+        assert!(timing.profile_state().begin_sampling(start).is_some());
+        let mut guard = super::TurnProfileTimingGuard {
+            timing: Arc::clone(&timing),
+            phase: TurnProfilePhase::Sampling,
+            active: true,
+            tool_batch: None,
+            engine_timing: None,
+            resampled: false,
+        };
+        if let Some(first_measurement) = first_measurement {
+            guard.set_engine_timing(Some(durations(first_measurement)));
+            guard.mark_resampled();
+        }
+        guard.set_engine_timing(last_measurement.map(durations));
+        drop(guard);
+        let end = Instant::now();
+        let profile = timing.profile_state().complete(end);
+        let codex_analytics::TurnCriticalPath::Complete(path) = &profile.critical_path else {
+            panic!("expected complete sampling path");
+        };
+        assert_eq!(
+            (
+                path.sampling_engine_ttft_ms,
+                path.sampling_engine_generation_ms
+            ),
+            expected,
+        );
+        assert_eq!(
+            timing
+                .profile_state()
+                .complete(end + Duration::from_secs(1)),
+            profile
+        );
+    }
 }

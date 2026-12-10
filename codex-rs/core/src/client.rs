@@ -3280,6 +3280,7 @@ where
                     usage_metadata,
                     reasoning_removals,
                     end_turn,
+                    engine_timing,
                 }) => {
                     feedback_tags!(last_model_response_id = &response_id);
                     if let Some(usage) = &token_usage {
@@ -3304,6 +3305,7 @@ where
                         usage_metadata,
                         reasoning_removals,
                         end_turn,
+                        engine_timing,
                     })
                 }
                 Ok(mut event) => {

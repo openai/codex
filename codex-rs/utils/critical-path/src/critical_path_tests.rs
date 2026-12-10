@@ -44,6 +44,7 @@ fn join_replaces_overlapping_work_with_the_full_winning_branch() {
         critical_path.durations(time_after_turn_start(0), time_after_turn_start(700)),
         PathDurations {
             sampling: Duration::from_millis(100),
+            sampling_engine: None,
             tools: Duration::from_millis(600),
             ..PathDurations::default()
         }
@@ -91,6 +92,7 @@ fn nested_serial_dependencies_preserve_exclusive_categories() {
         critical_path.durations(time_after_turn_start(0), time_after_turn_start(600)),
         PathDurations {
             sampling: Duration::from_millis(100),
+            sampling_engine: None,
             compaction: Duration::from_millis(100),
             auto_review: Duration::from_millis(200),
             auto_review_overhead: None,
@@ -133,6 +135,7 @@ fn path_retention_exhaustion_marks_unknown_instead_of_claiming_zero() {
         critical_path.durations(turn_start, turn_end),
         PathDurations {
             unknown: turn_end.duration_since(turn_start),
+            sampling_engine: None,
             auto_review_overhead: None,
             ..Default::default()
         }
@@ -180,6 +183,7 @@ fn reviewed_branch_wins_even_when_some_review_overlapped_parent_inference() {
         critical_path.durations(time_after_turn_start(0), time_after_turn_start(400)),
         PathDurations {
             sampling: Duration::from_millis(100),
+            sampling_engine: None,
             auto_review: Duration::from_millis(200),
             auto_review_overhead: None,
             tools: Duration::from_millis(100),
@@ -208,6 +212,7 @@ fn durations_clip_work_to_the_window_and_attribute_gaps_to_overhead() {
         critical_path.durations(time_after_turn_start(0), time_after_turn_start(100)),
         PathDurations {
             sampling: Duration::from_millis(20),
+            sampling_engine: None,
             auto_review: Duration::from_millis(40),
             auto_review_overhead: None,
             overhead: Duration::from_millis(40),
@@ -218,6 +223,7 @@ fn durations_clip_work_to_the_window_and_attribute_gaps_to_overhead() {
         critical_path.durations(time_after_turn_start(20), time_after_turn_start(80)),
         PathDurations {
             sampling: Duration::from_millis(10),
+            sampling_engine: None,
             auto_review: Duration::from_millis(30),
             auto_review_overhead: None,
             overhead: Duration::from_millis(20),
@@ -246,6 +252,7 @@ fn overlapping_work_only_attributes_time_after_the_existing_path() {
         critical_path.durations(time_after_turn_start(0), time_after_turn_start(20)),
         PathDurations {
             sampling: Duration::from_millis(10),
+            sampling_engine: None,
             tools: Duration::from_millis(10),
             ..PathDurations::default()
         }
@@ -366,6 +373,7 @@ fn human_wait_is_retained_only_on_the_selected_parallel_path() {
         path.durations(start, time_after_turn_start(600)),
         PathDurations {
             sampling: Duration::from_millis(100),
+            sampling_engine: None,
             auto_review: Duration::from_millis(100),
             auto_review_overhead: None,
             user_wait: Duration::from_millis(300),
@@ -612,4 +620,77 @@ fn incomplete_attempt_does_not_label_unobserved_execution_as_overhead() {
             completed.then_some(Duration::ZERO)
         );
     }
+}
+
+#[test]
+fn engine_split_follows_only_intact_selected_sampling() {
+    let start = Instant::now();
+    let end = start + Duration::from_millis(100);
+    let execution = SamplingExecution::new(start);
+    let path = CriticalPath::default().sampling(start, end, execution.clone());
+    assert_eq!(path.durations(start, end).sampling_engine, None);
+    let timing = EngineTiming {
+        ttft: Duration::from_millis(20),
+        generation: Duration::from_millis(60),
+    };
+    execution.complete(end, Some(timing));
+    assert_eq!(path.durations(start, end).sampling_engine, Some(timing));
+    assert_eq!(
+        path.durations(start + Duration::from_millis(1), end)
+            .sampling_engine,
+        None
+    );
+    let tool_end = end + Duration::from_millis(50);
+    let tools = CriticalPath::default().work(start, tool_end, WorkKind::Tools);
+    let joined = path.clone().join(end, tool_end, tools);
+    assert_eq!(joined.durations(start, tool_end).sampling, Duration::ZERO);
+    assert_eq!(
+        joined.durations(start, tool_end).sampling_engine,
+        Some(EngineTiming::default())
+    );
+    // A selected shared prefix contributes once, even when both branches inherited it.
+    let tools = path.clone().work(end, tool_end, WorkKind::Tools);
+    let joined = path.join(end, tool_end, tools);
+    assert_eq!(
+        joined.durations(start, tool_end).sampling_engine,
+        Some(timing)
+    );
+}
+
+#[test]
+fn engine_split_is_null_when_any_selected_request_is_missing_or_too_large() {
+    let start = Instant::now();
+    let mid = start + Duration::from_millis(100);
+    let end = mid + Duration::from_millis(100);
+    let first = SamplingExecution::new(start);
+    first.complete(
+        mid,
+        Some(EngineTiming {
+            ttft: Duration::from_millis(20),
+            generation: Duration::from_millis(60),
+        }),
+    );
+    let second = SamplingExecution::new(mid);
+    second.complete(end, /*timing*/ None);
+    let path = CriticalPath::default()
+        .sampling(start, mid, first)
+        .sampling(mid, end, second);
+    let totals = path.durations(start, end);
+    assert_eq!(totals.sampling, Duration::from_millis(200));
+    assert_eq!(totals.sampling_engine, None);
+    let excessive = SamplingExecution::new(start);
+    excessive.complete(
+        mid,
+        Some(EngineTiming {
+            ttft: Duration::from_millis(101),
+            generation: Duration::ZERO,
+        }),
+    );
+    assert_eq!(
+        CriticalPath::default()
+            .sampling(start, mid, excessive)
+            .durations(start, mid)
+            .sampling_engine,
+        None
+    );
 }

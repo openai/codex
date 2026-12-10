@@ -220,6 +220,8 @@ pub enum ResponseEvent {
     ServerReasoningIncluded(bool),
     Completed {
         response_id: String,
+        /// Engine measurements matched to this response by the stream reader.
+        engine_timing: Option<crate::ResponseEngineTiming>,
         token_usage: Option<TokenUsage>,
         usage_metadata: Option<ResponseUsageMetadata>,
         /// Reported reasoning removals by bounded reason. Missing or non-array

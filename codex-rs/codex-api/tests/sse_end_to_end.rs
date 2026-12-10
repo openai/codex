@@ -172,12 +172,14 @@ async fn responses_stream_parses_items_and_completed_end_to_end() -> Result<()> 
     match &events[2] {
         ResponseEvent::Completed {
             response_id,
+            engine_timing,
             token_usage,
             usage_metadata,
             reasoning_removals: _,
             end_turn,
         } => {
             assert_eq!(response_id, "resp1");
+            assert!(engine_timing.is_none());
             assert_eq!(
                 usage_metadata,
                 &Some(codex_protocol::ResponseUsageMetadata {
