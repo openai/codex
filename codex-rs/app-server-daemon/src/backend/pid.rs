@@ -34,7 +34,7 @@ const STOP_FORCE_TIMEOUT: Duration = Duration::from_secs(10);
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 const STDERR_LOG_TAIL_BYTES: u64 = 4096;
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 #[cfg_attr(not(any(unix, windows)), allow(dead_code))]
 pub(crate) struct PidBackend {
     pub(super) feature_overrides: BTreeMap<String, bool>,
@@ -273,21 +273,31 @@ impl PidBackend {
         }
     }
 
+    async fn read_pid_contents(&self) -> Result<Option<String>> {
+        match fs::read_to_string(&self.pid_file).await {
+            Ok(contents) => Ok(Some(contents)),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(err)
+                .with_context(|| format!("failed to read pid file {}", self.pid_file.display())),
+        }
+    }
+
     async fn read_pid_file_state(&self) -> Result<PidFileState> {
-        let contents = match fs::read_to_string(&self.pid_file).await {
-            Ok(contents) => contents,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                return if reservation_lock_is_active(&self.lock_file).await? {
-                    Ok(PidFileState::Starting)
-                } else {
-                    Ok(PidFileState::Missing)
-                };
+        let contents = match self.read_pid_contents().await? {
+            Some(contents) => contents,
+            None if reservation_lock_is_active(&self.lock_file).await? => {
+                return Ok(PidFileState::Starting);
             }
-            Err(err) => {
-                return Err(err).with_context(|| {
-                    format!("failed to read pid file {}", self.pid_file.display())
-                });
-            }
+            // Windows reserves a launch without creating a PID file. Publication
+            // may have finished before the lock probe. Reread after releasing it
+            // so another reader won't mistake the probe for a pending launch.
+            #[cfg(windows)]
+            None => match self.read_pid_contents().await? {
+                Some(contents) => contents,
+                None => return Ok(PidFileState::Missing),
+            },
+            #[cfg(not(windows))]
+            None => return Ok(PidFileState::Missing),
         };
         if contents.trim().is_empty() {
             match inspect_empty_pid_reservation(&self.pid_file, &self.lock_file).await? {
@@ -306,16 +316,8 @@ impl PidBackend {
     }
 
     async fn read_pid_file_state_with_lock_held(&self) -> Result<PidFileState> {
-        let contents = match fs::read_to_string(&self.pid_file).await {
-            Ok(contents) => contents,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(PidFileState::Missing);
-            }
-            Err(err) => {
-                return Err(err).with_context(|| {
-                    format!("failed to read pid file {}", self.pid_file.display())
-                });
-            }
+        let Some(contents) = self.read_pid_contents().await? else {
+            return Ok(PidFileState::Missing);
         };
         if contents.trim().is_empty() {
             let _ = fs::remove_file(&self.pid_file).await;

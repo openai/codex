@@ -850,7 +850,8 @@ async fn managed_children_launch_in_workdir_without_changing_private_state_direc
     let backends = [
         PidBackend::new(
             codex_bin.clone(),
-            state_dir.join("app-server.pid"),
+            // Exceed MAX_PATH for publication without lengthening the child's cwd.
+            state_dir.join(format!("{}.pid", "a".repeat(230))),
             /*remote_control_enabled*/ false,
         ),
         PidBackend::new_update_loop(
@@ -881,6 +882,80 @@ async fn managed_children_launch_in_workdir_without_changing_private_state_direc
             .await
             .expect("remove marker before next child launch");
     }
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn fresh_launch_preserves_pid_file_created_before_publication() -> anyhow::Result<()> {
+    use crate::telemetry::StartFailure;
+
+    if is_elevated_test_process()? {
+        return Ok(());
+    }
+    let temp = TempDir::new()?;
+    let backend = PidBackend::new(
+        temp.path().join("codex.cmd"),
+        temp.path().join("state/app-server.pid"),
+        /*remote_control_enabled*/ false,
+    );
+    // The launcher waits for the help probe after reserving startup and before spawning.
+    tokio::fs::write(
+        &backend.codex_bin,
+        "@echo off\r\n\
+         if \"%~3\"==\"--help\" (\r\n\
+             >\"%~dp0state\\app-server.pid\" echo marker\r\n\
+             exit /b 1\r\n\
+         )\r\n\
+         for /l %%i in (1,1,10000000) do @rem\r\n",
+    )
+    .await?;
+
+    let err = backend.start().await.expect_err("PID file already exists");
+    assert!(
+        matches!(
+            err.downcast_ref::<StartFailure>(),
+            Some(StartFailure::Backend("pid_publish", _))
+        ),
+        "{err:#}"
+    );
+    assert_eq!(tokio::fs::read(&backend.pid_file).await?, b"marker\r\n");
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn missing_pid_read_observes_publication_before_lock_probe() -> anyhow::Result<()> {
+    let temp = TempDir::new()?;
+    let backend = PidBackend::new(
+        temp.path().join("codex.exe"),
+        temp.path().join("daemon.pid"),
+        /*remote_control_enabled*/ false,
+    );
+    let record = PidRecord {
+        pid: 42,
+        process_start_time: "published".into(),
+        process_identity: None,
+        executable_identity: None,
+    };
+    tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(/*val*/ 1)
+        .build()?
+        .block_on(async {
+            let lock = backend.acquire_reservation_lock().await?;
+            let mut read = Box::pin(backend.read_pid_file_state());
+            // Hold the sole blocking worker so the initial poll only queues the
+            // read. Drain it before publishing, then resume the reader's lock probe.
+            let (release, wait) = std::sync::mpsc::channel();
+            let blocker = tokio::task::spawn_blocking(move || wait.recv());
+            assert!(futures::poll!(&mut read).is_pending());
+            release.send(())?;
+            blocker.await??;
+            tokio::task::spawn_blocking(|| ()).await?;
+            std::fs::write(&backend.pid_file, serde_json::to_vec(&record)?)?;
+            drop(lock);
+            assert_eq!(read.await?, PidFileState::Running(record));
+            Ok(())
+        })
 }
 
 #[cfg(windows)]
