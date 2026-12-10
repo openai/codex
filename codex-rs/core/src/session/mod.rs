@@ -4844,6 +4844,13 @@ impl Session {
                 self.host_skills_for_step(&turn_context, &environments)
                     .await,
             );
+            if turn_context
+                .config
+                .features
+                .enabled(Feature::HostSkillsRead)
+            {
+                extension_data.insert(self.host_skill_reads(&turn_context, &environments));
+            }
             if settings.model_info.compress_skill_paths.unwrap_or_else(|| {
                 turn_context
                     .config

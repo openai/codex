@@ -473,6 +473,8 @@ pub enum Feature {
     OmitSkillDescriptions,
     /// Show only the root alias for host skills with a predictable relative path.
     CompressSkillPaths,
+    /// Resolve skill names and bundled resources across host, Cloud, and executor.
+    HostSkillsRead,
     /// Removed compatibility flag for shadow skill ranking.
     SkillSearch,
     /// Append skill additions and edits within a cumulative context budget.
@@ -2355,6 +2357,12 @@ pub const FEATURES: &[FeatureSpec] = &[
     FeatureSpec {
         id: Feature::CompressSkillPaths,
         key: "compress_skill_paths",
+        stage: Stage::UnderDevelopment,
+        default_enabled: false,
+    },
+    FeatureSpec {
+        id: Feature::HostSkillsRead,
+        key: "host_skills_read",
         stage: Stage::UnderDevelopment,
         default_enabled: false,
     },

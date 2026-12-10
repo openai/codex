@@ -422,6 +422,19 @@ impl EnvironmentManager {
         self.local_environment.as_ref().map(Arc::clone)
     }
 
+    /// Host-owned files use the host's sandbox helpers even with no local executor selected.
+    /// Callers must still supply the sandbox context for the operation.
+    pub fn host_filesystem(&self) -> Arc<dyn ExecutorFileSystem> {
+        if let Some(local) = &self.local_environment {
+            return local.get_filesystem();
+        }
+        match &self.local_runtime_paths {
+            Some(paths) => Arc::new(LocalFileSystem::with_runtime_paths(paths.clone())),
+            // Without helpers, LocalFileSystem rejects reads that require a sandbox.
+            None => Arc::clone(&crate::LOCAL_FS),
+        }
+    }
+
     /// Whether the host configured a local runtime at startup. A local app can
     /// retain this runtime even when it exposes only remote executors.
     pub fn has_local_runtime(&self) -> bool {

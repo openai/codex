@@ -8,6 +8,7 @@ use codex_exec_server::EnvironmentAccess;
 use codex_exec_server::EnvironmentAccessExt;
 use codex_exec_server::EnvironmentAccessKey;
 use codex_exec_server::FileSystemEnvironmentAccessor;
+use codex_exec_server::GetMetadataOptions;
 use codex_exec_server::LOCAL_FS;
 use codex_exec_server::ReadFileOptions;
 use codex_protocol::protocol::SkillScope;
@@ -154,7 +155,63 @@ impl SkillLoadOutcome {
         accessors: &[&dyn EnvironmentAccess],
     ) -> io::Result<String> {
         let host = FileSystemEnvironmentAccessor::unrestricted(&LOCAL_FS);
-        let access: &dyn EnvironmentAccess = match skill.scope {
+        self.access_for_skill(skill, accessors, &host)?
+            .read_file_text(&skill.path_to_skills_md, ReadFileOptions::default())
+            .await
+    }
+
+    pub(crate) async fn read_package_file(
+        &self,
+        skill: &SkillMetadata,
+        accessors: &[&dyn EnvironmentAccess],
+        host: &dyn EnvironmentAccess,
+        relative: &str,
+    ) -> io::Result<String> {
+        use crate::provider::MAX_SKILL_RESOURCE_CONTENT_BYTES;
+
+        let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "invalid skill resource");
+        let root = skill.path_to_skills_md.parent().ok_or_else(invalid)?;
+        if !crate::catalog::SkillResourceId::valid_relative_path(relative) {
+            return Err(invalid());
+        }
+        let path = root.join(relative).map_err(|_| invalid())?;
+        if !path.starts_with(&root) {
+            return Err(invalid());
+        }
+        let access = self.access_for_skill(skill, accessors, host)?;
+        let metadata = access
+            .get_metadata(
+                &path,
+                GetMetadataOptions {
+                    follow_symlinks: false,
+                },
+            )
+            .await?;
+        if !metadata.is_file || metadata.size > MAX_SKILL_RESOURCE_CONTENT_BYTES as u64 {
+            return Err(invalid());
+        }
+        // Enforce no-follow on the open itself, including ancestor directories.
+        let contents = access
+            .read_file_text(
+                &path,
+                ReadFileOptions {
+                    follow_symlinks: false,
+                },
+            )
+            .await?;
+        if contents.len() > MAX_SKILL_RESOURCE_CONTENT_BYTES {
+            return Err(invalid());
+        }
+        Ok(contents)
+    }
+
+    fn access_for_skill<'a>(
+        &self,
+        skill: &SkillMetadata,
+        accessors: &[&'a dyn EnvironmentAccess],
+        host: &'a dyn EnvironmentAccess,
+    ) -> io::Result<&'a dyn EnvironmentAccess> {
+        match skill.scope {
             SkillScope::Repo => self
                 .file_system_for_skill(skill)
                 .and_then(|source| {
@@ -168,12 +225,9 @@ impl SkillLoadOutcome {
                         io::ErrorKind::PermissionDenied,
                         "skill discovery filesystem is unavailable for this callback",
                     )
-                })?,
-            SkillScope::User | SkillScope::System | SkillScope::Admin => &host,
-        };
-        access
-            .read_file_text(&skill.path_to_skills_md, ReadFileOptions::default())
-            .await
+                }),
+            SkillScope::User | SkillScope::System | SkillScope::Admin => Ok(host),
+        }
     }
 }
 

@@ -91,7 +91,7 @@ impl ToolExecutor for InstallationsTool {
                 }
                 let matches = self
                     .context
-                    .matching_packages(&args.package)
+                    .matching_packages(&args.package, /*reads*/ None, /*source*/ None)
                     .inspect_err(|_| outcome = "ambiguous_name")?;
                 let (entry, _) = matches.first().ok_or_else(|| {
                     outcome = if args.package.alias_source().is_some()

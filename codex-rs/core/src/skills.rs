@@ -3,12 +3,14 @@ use crate::environment_selection::TurnEnvironmentSnapshot;
 use crate::session::session::Session;
 use crate::session::turn_context::TurnContext;
 use crate::session::turn_context::TurnEnvironment;
+use crate::tools::sandboxing::configured_windows_sandbox_selection;
 use codex_analytics::InvocationType;
 use codex_analytics::SkillInvocation;
 use codex_analytics::SkillInvocationLocation;
 use codex_analytics::TrackEventsContext;
 use codex_analytics::build_track_events_context;
 use codex_core_plugins::PluginsManager;
+use codex_exec_server::FileSystemSandboxContext;
 use codex_extension_api::SkillInvocationInput;
 use codex_extension_api::SkillInvocationKind;
 use codex_file_system::EnvironmentAccess;
@@ -19,6 +21,7 @@ use codex_otel::sanitize_metric_tag_value;
 use codex_protocol::protocol::SkillScope;
 use codex_skills::SkillMetadata;
 use codex_skills_extension::HostSkillsLoadInput;
+use codex_skills_extension::HostSkillsRead;
 use codex_skills_extension::HostSkillsSnapshot;
 use codex_skills_extension::InjectedHostSkillPrompts;
 use codex_skills_extension::detect_implicit_skill_invocation;
@@ -89,7 +92,52 @@ pub(crate) struct HostSkillDiscovery {
     pub(crate) snapshot: Arc<HostSkillsSnapshot>,
 }
 
+fn fallback_host_skill_sandbox(turn: &TurnContext, cwd: PathUri) -> FileSystemSandboxContext {
+    let mut sandbox = FileSystemSandboxContext::from_permission_profile(
+        turn.config.permissions.effective_permission_profile(),
+        cwd,
+    );
+    sandbox.windows_sandbox_selection = configured_windows_sandbox_selection(
+        turn.config.effective_local_windows_sandbox_type(),
+        turn.windows_sandbox_level,
+        &sandbox.cwd,
+    );
+    sandbox
+}
+
 impl Session {
+    pub(crate) fn host_skill_reads(
+        self: &Arc<Self>,
+        turn: &Arc<TurnContext>,
+        environments: &TurnEnvironmentSnapshot,
+    ) -> HostSkillsRead {
+        let sandbox = if let Some(local) = environments.local() {
+            let grants = turn.granted_permissions(&local.selection.environment_id);
+            local.sandbox_context(grants)
+        } else {
+            fallback_host_skill_sandbox(turn, PathUri::from_abs_path(&turn.config.cwd))
+        };
+        let session = Arc::downgrade(self);
+        let turn = Arc::clone(turn);
+        HostSkillsRead {
+            file_system: self
+                .services
+                .turn_environments
+                .environment_manager()
+                .host_filesystem(),
+            sandbox,
+            on_invocation: Box::new(move |invocation| {
+                let session = session.upgrade();
+                let turn = Arc::clone(&turn);
+                Box::pin(async move {
+                    if let Some(session) = session {
+                        emit_implicit_skill_invocation(&session, &turn, invocation).await;
+                    }
+                })
+            }),
+        }
+    }
+
     #[tracing::instrument(name = "skills.host.snapshot_for_step", skip_all)]
     pub(crate) async fn host_skills_for_step(
         &self,
@@ -257,6 +305,14 @@ pub(crate) async fn maybe_emit_implicit_skill_invocation(
     ) else {
         return;
     };
+    emit_implicit_skill_invocation(sess, turn_context, invocation).await;
+}
+
+async fn emit_implicit_skill_invocation(
+    sess: &Session,
+    turn_context: &TurnContext,
+    invocation: SkillInvocation,
+) {
     let skill_name = invocation.skill_name.clone();
     let (skill_resource, seen_key) = match &invocation.location {
         SkillInvocationLocation::Host { path, scope } => {
@@ -342,3 +398,7 @@ pub(crate) async fn maybe_emit_implicit_skill_invocation(
             vec![invocation],
         );
 }
+
+#[cfg(test)]
+#[path = "skills_tests.rs"]
+mod tests;

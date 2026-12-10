@@ -193,6 +193,9 @@ impl<'a> CatalogRenderingContext<'a> {
             })
         {
             skill.prompt_visible = true;
+            if let Some(reads) = &self.step_state.host_reads {
+                reads.settings.get_or_init(|| skill.id.clone());
+            }
         }
         let total_limit = self.metadata_budget.limit();
         let default_cloud_limit = total_limit - total_limit / FILESYSTEM_BUDGET_DIVISOR;

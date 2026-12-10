@@ -12,6 +12,7 @@ use crate::sources::SkillProviders;
 use crate::state::SkillsSessionState;
 use crate::state::SkillsThreadState;
 use crate::step_state::CatalogStatus;
+use crate::step_state::HostReads;
 use crate::step_state::SkillsStepState;
 use crate::tools::listed_name;
 use codex_extension_api::StepPreparationInput;
@@ -54,11 +55,26 @@ pub(crate) async fn prepare_catalogs(
         &mut catalog.merged,
         &input.selected_plugins.hosted_plugin_display_names,
     );
+    let tools_enabled =
+        discovery_v2 || cloud_enabled || !input.ready_selected_capability_roots.is_empty();
+    // A host-only step can add a V2 read tool without changing an existing V1 tool set.
+    let host_only = !tools_enabled
+        && host_catalog
+            .as_ref()
+            .is_some_and(|host| host.entries.iter().any(|entry| entry.enabled));
+    let host_reads = input
+        .step_store
+        .get::<crate::HostSkillsRead>()
+        .filter(|_| discovery_v2 || host_only)
+        .map(|runtime| HostReads {
+            runtime,
+            snapshot: HostSkillsSnapshot::for_step(input.step_store, input.turn_store),
+            settings: std::sync::OnceLock::new(),
+        });
     SkillsStepState {
+        host_reads,
         discovery_v2,
-        tools_enabled: cloud_enabled
-            || !input.ready_selected_capability_roots.is_empty()
-            || discovery_v2,
+        tools_enabled,
         catalog,
         host_catalog,
         cloud_status,

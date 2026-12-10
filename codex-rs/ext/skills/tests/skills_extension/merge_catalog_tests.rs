@@ -19,8 +19,22 @@ mod source_telemetry_tests;
 #[path = "tool_metrics_tests.rs"]
 mod tool_metrics_tests;
 
+#[path = "host_read_tests.rs"]
+mod host_read_tests;
+
 #[path = "name_resolution_tests.rs"]
 mod name_resolution_tests;
+
+fn host_skills_read() -> std::io::Result<codex_skills_extension::HostSkillsRead> {
+    Ok(codex_skills_extension::HostSkillsRead {
+        file_system: Arc::clone(&LOCAL_FS),
+        sandbox: codex_exec_server::FileSystemSandboxContext::from_permission_profile(
+            codex_protocol::models::PermissionProfile::read_only(),
+            PathUri::from_host_native_path(std::env::temp_dir())?,
+        ),
+        on_invocation: Box::new(|_| Box::pin(std::future::ready(()))),
+    })
+}
 
 fn cloud_skill(name: &str) -> SkillCatalogEntry {
     let package = format!("skill://Plugin_123/{name}");
@@ -87,6 +101,7 @@ impl MergeHarness {
         config: TestConfig,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let providers = SkillProviders::new()
+            .with_host_provider(Arc::new(HostSkillProvider::new()))
             .with_executor_provider(Arc::new(executor))
             .with_cloud_provider(Arc::new(cloud));
         let mut builder = ExtensionRegistryBuilder::new();

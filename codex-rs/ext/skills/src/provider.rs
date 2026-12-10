@@ -60,6 +60,8 @@ pub enum SkillReadContext<'a> {
     Host {
         host_snapshot: Option<Arc<HostSkillsSnapshot>>,
         accessors: Vec<&'a dyn EnvironmentAccess>,
+        /// Model reads carry permission-bound host access. Explicit injections use the native path.
+        package_access: Option<&'a dyn EnvironmentAccess>,
     },
     Executor {
         fs: &'a dyn EnvironmentAccess,

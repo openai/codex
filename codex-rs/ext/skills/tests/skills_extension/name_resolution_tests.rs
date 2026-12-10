@@ -302,3 +302,126 @@ async fn ambiguous_skill_names_require_a_package_locator() -> TestResult {
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn relative_reads_follow_the_selected_installation_without_rendering() -> TestResult {
+    let cloud = cloud_skill("work").with_alias_root("skill://Plugin_123");
+    let installed = installed_skill("local", "work")?;
+    let harness = MergeHarness::new(
+        provider(vec![installed.clone()]),
+        provider(vec![cloud.clone()]),
+        default_config(),
+    )
+    .await?;
+    harness
+        .turn_store
+        .insert(selected_plugins(&[None, Some("env-1:local")], &[]));
+    harness.step_store.insert(host_skills_read()?);
+    let tools = harness.tools(&harness.step_store).await;
+    let read = |args| call_tool(&tools, "read", args);
+    for (package, source, entry) in [
+        ("deploy:work", Value::Null, &cloud),
+        ("c0/work", Value::Null, &cloud),
+        (
+            "deploy:work",
+            json!({"kind":"executor","environment_id":"env-1"}),
+            &installed,
+        ),
+        (installed.id.0.as_str(), Value::Null, &installed),
+    ] {
+        let expected = format!("{}/references/guide.md", entry.id.0);
+        for resource in ["references/guide.md", expected.as_str()] {
+            let output =
+                read(json!({"package": package, "source": source, "resource": resource})).await?;
+            assert_eq!(output["resource"], expected);
+            assert_eq!(output["installations"].as_array().unwrap().len(), 2);
+            assert!(output.get("skill_root").is_none());
+        }
+    }
+    let full_id = format!("{}/references/faq#cli.md", installed.id.0);
+    let output = read(json!({"package": installed.id.0, "resource": full_id})).await?;
+    assert_eq!(output["resource"], full_id);
+    for resource in [
+        "skill://other/work/example.md",
+        "../example",
+        "skill://Plugin_123/work/../example",
+    ] {
+        assert!(matches!(
+            read(json!({"package": "deploy:work", "resource": resource})).await,
+            Err(FunctionCallError::RespondToModel(_))
+        ));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn unrelated_same_name_packages_offer_their_existing_locators() -> TestResult {
+    let cloud = cloud_skill("work");
+    let local =
+        installed_skill("local", "work")?.with_remote_plugin_id(/*remote_plugin_id*/ None);
+    let directory = tempfile::tempdir()?;
+    let path = dunce::canonicalize(directory.path())?.join("SKILL.md");
+    std::fs::write(&path, "Host work")?;
+    let mut host = SkillLoadOutcome::default();
+    host.skills.push(SkillMetadata {
+        name: cloud.name.clone(),
+        description: "Host work".into(),
+        short_description: None,
+        interface: None,
+        dependencies: None,
+        policy: None,
+        path_to_skills_md: PathUri::from_host_native_path(path)?,
+        scope: SkillScope::User,
+        plugin_id: None,
+        remote_plugin_id: None,
+    });
+    let mut selection = selected_plugins(&[None], &[]);
+    selection.plugins.push(SelectedPluginIdentity {
+        selected_root_id: Some("env-1:local".to_string()),
+        plugin_id: PluginIdentity::Local {
+            plugin_id: "local".to_string(),
+        },
+    });
+    let harness = MergeHarness::new(
+        provider(vec![local.clone()]),
+        provider(vec![cloud.clone()]),
+        default_config(),
+    )
+    .await?;
+    harness.turn_store.insert(selection);
+    harness
+        .step_store
+        .insert(HostSkillsSnapshot::new(Arc::new(host)));
+    harness.step_store.insert(host_skills_read()?);
+    let tools = harness.tools(&harness.step_store).await;
+    let read = |package: &str| call_tool(&tools, "read", json!({"package": package}));
+    let Err(FunctionCallError::RespondToModel(message)) = read("deploy:work").await else {
+        panic!("expected an ambiguous name");
+    };
+    let host = message
+        .split_whitespace()
+        .find(|name| name.starts_with("deploy:work@"))
+        .ok_or("missing host choice")?;
+    assert_eq!(read(host).await?["contents"], "Host work");
+    for (entry, source) in [
+        (cloud, json!({"kind": "cloud"})),
+        (
+            local,
+            json!({"kind": "executor", "environment_id": "env-1"}),
+        ),
+    ] {
+        assert!(message.contains(&entry.id.0), "{message}");
+        let output = read(&entry.id.0).await?;
+        assert_eq!(output["resource"], entry.main_prompt.as_str());
+        assert_eq!(
+            call_tool(
+                &tools,
+                "read",
+                json!({"package": "deploy:work", "source": source})
+            )
+            .await?,
+            output
+        );
+    }
+    Ok(())
+}

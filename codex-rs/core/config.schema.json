@@ -1168,6 +1168,9 @@
             "hooks": {
               "type": "boolean"
             },
+            "host_skills_read": {
+              "type": "boolean"
+            },
             "image_detail_original": {
               "type": "boolean"
             },
@@ -8782,6 +8785,9 @@
           "type": "boolean"
         },
         "hooks": {
+          "type": "boolean"
+        },
+        "host_skills_read": {
           "type": "boolean"
         },
         "image_detail_original": {

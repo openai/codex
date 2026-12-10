@@ -23,13 +23,21 @@ impl SkillCatalogEntry {
         source: &SkillSourceLocation,
         invocation_type: InvocationType,
     ) -> SkillInvocation {
-        SkillInvocation {
-            skill_name: self.name.clone(),
-            location: SkillInvocationLocation::Resource {
+        let location = if source.authority.kind == SkillSourceKind::Host
+            && let Some(scope) = self.analytics_scope
+            && let Ok(path) = PathUri::from_host_native_path(source.main_prompt.as_str())
+        {
+            SkillInvocationLocation::Host { path, scope }
+        } else {
+            SkillInvocationLocation::Resource {
                 id: self.main_prompt.as_str().to_owned(),
                 skill_id: self.canonical_skill_id.clone(),
                 scope: self.analytics_scope,
-            },
+            }
+        };
+        SkillInvocation {
+            skill_name: self.name.clone(),
+            location,
             plugin_id: source.plugin_id.clone(),
             remote_plugin_id: self.remote_plugin_id.clone(),
             invocation_type,

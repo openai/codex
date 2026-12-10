@@ -504,6 +504,7 @@ impl<C> SkillsExtension<C> {
             SkillSourceKind::Custom(_) => SkillReadContext::Custom { mcp_resources },
             SkillSourceKind::Host => SkillReadContext::Host {
                 host_snapshot,
+                package_access: None,
                 accessors: input
                     .environments
                     .iter()
