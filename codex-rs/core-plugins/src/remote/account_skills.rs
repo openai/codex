@@ -1,8 +1,9 @@
-//! Reads uploaded skill references from the authenticated Plugin Service catalog.
+//! Reads Cloud skill references from the authenticated Plugin Service catalog.
 
 use super::RemotePluginCatalogError;
 use super::RemotePluginServiceConfig;
 use super::ensure_chatgpt_auth;
+use super::is_valid_remote_plugin_id;
 use super::send_and_decode;
 use codex_config::types::McpServerTransportConfig;
 use codex_login::CodexAuth;
@@ -22,10 +23,11 @@ pub struct AccountSkill {
     pub uri: String,
     pub name: String,
     pub description: Option<String>,
+    pub plugin_name: Option<String>,
 }
 
-pub fn is_account_skill_uri(uri: &str) -> bool {
-    uri.starts_with("skill://user/")
+pub fn is_cloud_skill_uri(uri: &str) -> bool {
+    uri.starts_with("skill://")
         && uri.len() <= 1024
         && !uri.chars().any(|ch| {
             ch.is_whitespace() || ch.is_control() || matches!(ch, '<' | '>' | '(' | ')' | '\\')
@@ -34,10 +36,28 @@ pub fn is_account_skill_uri(uri: &str) -> bool {
             url.as_str() == uri
                 && url.query().is_none()
                 && url.fragment().is_none()
-                && url.path_segments().is_some_and(|mut segments| {
-                    segments.next().is_some_and(|id| !id.is_empty())
-                        && segments.next().is_some_and(|name| !name.is_empty())
-                        && segments.next().is_none()
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.port().is_none()
+                && url.host_str().is_some_and(|host| {
+                    let count = if host == "user" {
+                        2
+                    } else if is_valid_remote_plugin_id(host)
+                        && ["plugin_", "Plugin_", "plugins_", "plugins~Plugin_"]
+                            .into_iter()
+                            .any(|prefix| {
+                                host.strip_prefix(prefix).is_some_and(|id| !id.is_empty())
+                            })
+                    {
+                        1
+                    } else {
+                        return false;
+                    };
+                    url.path_segments().is_some_and(|mut segments| {
+                        (0..count)
+                            .all(|_| segments.next().is_some_and(|segment| !segment.is_empty()))
+                            && segments.next().is_none()
+                    })
                 })
         })
 }
@@ -56,8 +76,10 @@ struct ResourcePage {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Resource {
     uri: String,
+    mime_type: Option<String>,
     description: Option<String>,
     #[serde(rename = "_meta")]
     meta: Option<ResourceMetadata>,
@@ -66,9 +88,11 @@ struct Resource {
 #[derive(Deserialize)]
 struct ResourceMetadata {
     skill_name: Option<String>,
+    plugin_id: Option<String>,
+    plugin_name: Option<String>,
 }
 
-/// Lists account-owned skills without reading their contents or installing bundles.
+/// Lists available Cloud skills without fetching their bundles.
 pub async fn fetch_cloud_account_skills(
     config: &RemotePluginServiceConfig,
     auth: &CodexAuth,
@@ -120,14 +144,42 @@ pub async fn fetch_cloud_account_skills(
                 ));
             }
             for resource in response.result.resources {
-                if let Some(name) = resource.meta.and_then(|meta| meta.skill_name)
-                    && is_account_skill_uri(&resource.uri)
-                    && seen_uris.insert(resource.uri.clone())
-                {
+                let Some(meta) = resource.meta else {
+                    continue;
+                };
+                let Some(name) = meta.skill_name else {
+                    continue;
+                };
+                if !is_cloud_skill_uri(&resource.uri) {
+                    continue;
+                }
+                let plugin_name = if resource.uri.starts_with("skill://user/") {
+                    None
+                } else {
+                    let Some((authority, _)) = resource
+                        .uri
+                        .strip_prefix("skill://")
+                        .and_then(|path| path.split_once('/'))
+                    else {
+                        continue;
+                    };
+                    if resource.mime_type.as_deref() != Some("mcp/skill")
+                        || meta.plugin_id.as_deref().is_some_and(|id| id != authority)
+                    {
+                        continue;
+                    }
+                    Some(
+                        meta.plugin_name
+                            .filter(|name| !name.trim().is_empty())
+                            .unwrap_or_else(|| authority.to_string()),
+                    )
+                };
+                if seen_uris.insert(resource.uri.clone()) {
                     skills.push(AccountSkill {
                         uri: resource.uri,
                         name,
                         description: resource.description,
+                        plugin_name,
                     });
                 }
             }

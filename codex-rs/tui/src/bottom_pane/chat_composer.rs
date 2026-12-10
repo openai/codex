@@ -42,7 +42,7 @@
 //!
 //! By default, `@` lists plugins, filesystem entries, and skills. Skills are hidden when their
 //! owning plugin is listed. `$` lists individual skills and apps, but not plugins.
-//! In Cloud threads, uploaded account skills use the same `$` picker with hosted skill URIs.
+//! Cloud threads use the same `$` picker for uploaded and plugin skills with hosted skill URIs.
 //! Disabling `mentions_v2` restores file-only `@` search and adds plugins back to `$`.
 //! Confirmed `$` selections and dispatched slash commands rank future matches within each
 //! tier using separate rolling usage windows.
@@ -962,8 +962,14 @@ impl ChatComposer {
         &mut self,
         mut skills: Vec<codex_core_plugins::remote::AccountSkill>,
     ) {
-        skills
-            .retain(|skill| !skill.name.is_empty() && skill.name.bytes().all(is_mention_name_char));
+        skills.retain(|skill| {
+            !skill.name.trim().is_empty()
+                && (skill.name.bytes().all(is_mention_name_char)
+                    || skill.plugin_name.is_some()
+                        && skill.name.chars().count() <= 64
+                        && !skill.name.contains(['<', '>'])
+                        && !skill.name.chars().any(char::is_control))
+        });
         let mut counts = HashMap::new();
         for skill in &skills {
             *counts.entry(skill.name.clone()).or_insert(0usize) += 1;
@@ -3021,7 +3027,7 @@ impl ChatComposer {
 
         let inserted_space = self.advance_past_completion_separator();
         let is_skill = path.is_some_and(|path| {
-            path.starts_with("skill://user/")
+            codex_core_plugins::remote::is_cloud_skill_uri(path)
                 || self
                     .skills
                     .as_deref()
@@ -4417,18 +4423,8 @@ impl ChatComposer {
         let mut mentions: Vec<_> = self
             .cloud_account_skills
             .iter()
-            .map(|skill| {
-                let name = &skill.name;
-                MentionItem {
-                    display_name: name.clone(),
-                    description: skill.description.clone(),
-                    insert_text: format!("${name}"),
-                    search_terms: vec![name.clone()],
-                    path: Some(skill.uri.clone()),
-                    category_tag: Some("[Cloud skill]".to_string()),
-                    sort_rank: 1,
-                }
-            })
+            .filter(|skill| skill.plugin_name.is_none() || self.plugins_command_enabled)
+            .map(MentionItem::from)
             .collect();
         if let Some(skills) = self.skills.as_ref() {
             for skill in skills {

@@ -111,7 +111,7 @@ impl DraftState {
                     .map(|element| element.range);
             }
             let hosted_skill = binding.sigil == '$'
-                && codex_core_plugins::remote::is_account_skill_uri(&binding.path);
+                && codex_core_plugins::remote::is_cloud_skill_uri(&binding.path);
             if range.is_none() && !task_mention && !hosted_skill {
                 range = find_next_mention_token_range(text.as_str(), token.as_str(), scan_from);
             }

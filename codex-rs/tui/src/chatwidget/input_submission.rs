@@ -242,7 +242,7 @@ impl ChatWidget {
             && user_message
                 .mention_bindings
                 .iter()
-                .any(|binding| codex_core_plugins::remote::is_account_skill_uri(&binding.path))
+                .any(|binding| codex_core_plugins::remote::is_cloud_skill_uri(&binding.path))
         {
             self.add_error_message("Remove the Cloud skill or send this prompt in Cloud.".into());
             self.restore_user_message_to_composer(user_message_for_restore(

@@ -65,7 +65,7 @@ mod search;
 
 pub use account_skills::AccountSkill;
 pub use account_skills::fetch_cloud_account_skills;
-pub use account_skills::is_account_skill_uri;
+pub use account_skills::is_cloud_skill_uri;
 mod share;
 
 #[cfg(test)]

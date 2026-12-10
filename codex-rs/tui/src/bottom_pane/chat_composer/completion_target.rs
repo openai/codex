@@ -327,7 +327,7 @@ pub(super) fn dollar_query_kind(query: &str) -> DollarQueryKind {
     let name_end = query
         .as_bytes()
         .iter()
-        .take_while(|byte| is_mention_name_char(**byte) || **byte == b':')
+        .take_while(|byte| !byte.is_ascii() || is_mention_name_char(**byte) || **byte == b':')
         .count();
     let name = &query[..name_end];
     let is_shell_var =

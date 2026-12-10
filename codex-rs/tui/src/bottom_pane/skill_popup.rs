@@ -36,6 +36,26 @@ pub(crate) struct MentionItem {
     pub(crate) sort_rank: u8,
 }
 
+impl From<&codex_core_plugins::remote::AccountSkill> for MentionItem {
+    fn from(skill: &codex_core_plugins::remote::AccountSkill) -> Self {
+        let name = &skill.name;
+        let alias = crate::mention_codec::cloud_skill_mention_name(name);
+        let (search_terms, category_tag) = match &skill.plugin_name {
+            Some(plugin) => (vec![alias.clone(), plugin.clone()], format!("[{plugin}]")),
+            None => (vec![name.clone()], "[Cloud skill]".to_string()),
+        };
+        MentionItem {
+            display_name: name.clone(),
+            description: skill.description.clone(),
+            insert_text: format!("${alias}"),
+            search_terms,
+            path: Some(skill.uri.clone()),
+            category_tag: Some(category_tag),
+            sort_rank: 1,
+        }
+    }
+}
+
 /// The best fuzzy match for a mention and the display-name positions that can be highlighted.
 ///
 /// `display_name_indices` is absent when only an alternate search term matched.

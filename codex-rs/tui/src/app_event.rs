@@ -1443,7 +1443,7 @@ pub(crate) enum AppEvent {
         result: Result<SkillsListResponse, String>,
     },
 
-    /// Uploaded skill inventory for the native Cloud account.
+    /// Skill inventory for the native Cloud account.
     CloudAccountSkillsLoaded {
         backend: crate::backend_id::BackendId,
         request_id: Uuid,

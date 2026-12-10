@@ -661,7 +661,7 @@ impl MentionProjection {
         };
         if !items.iter().any(|item| {
         matches!(item, UserInput::Text { text, .. }
-            if text.contains("app://") || text.contains("skill://user/") || plugins_enabled && text.contains("plugin://"))
+            if text.contains("app://") || text.contains("skill://") || plugins_enabled && text.contains("plugin://"))
     }) {
         return None;
     }
@@ -791,6 +791,22 @@ pub(crate) fn recalled_mentions(items: &[UserInput]) -> (Vec<MentionBinding>, Ve
         })
     };
     let mut mention_bindings = Vec::new();
+    for &(offset, text, text_elements) in &text_parts {
+        for element in text_elements {
+            let start = element.byte_range.start;
+            if offset + start >= request_start
+                && let Some(placeholder) = element.placeholder()
+                && let Some(binding) = crate::mention_codec::linked_mention_element(
+                    text,
+                    start..element.byte_range.end,
+                    placeholder,
+                )
+            {
+                mention_bindings.push((offset + start, binding));
+            }
+        }
+    }
+    let linked_count = mention_bindings.len();
     for item in items {
         let binding = match item {
             UserInput::Skill { name, path } => Some(MentionBinding {
@@ -843,6 +859,15 @@ pub(crate) fn recalled_mentions(items: &[UserInput]) -> (Vec<MentionBinding>, Ve
             | UserInput::LocalAudio { .. } => None,
         };
         let Some(binding) = binding else { continue };
+        if binding.sigil == TOOL_MENTION_SIGIL
+            && codex_core_plugins::remote::is_cloud_skill_uri(&binding.path)
+            && selected_position(binding.sigil, &binding.mention, &claimed).is_none()
+            && mention_bindings[..linked_count]
+                .iter()
+                .any(|(_, linked)| linked.path == binding.path)
+        {
+            continue;
+        }
         if let Some(position) = native_position(binding.sigil, &binding.mention, &claimed) {
             if selected_position(binding.sigil, &binding.mention, &claimed).is_none() {
                 let end = position + binding.sigil.len_utf8() + binding.mention.len();
@@ -855,21 +880,6 @@ pub(crate) fn recalled_mentions(items: &[UserInput]) -> (Vec<MentionBinding>, Ve
             mention_bindings.push((position, binding));
         } else if !crate::mention_codec::is_cloud_plugin_mention_path(&binding.path) {
             mention_bindings.push((usize::MAX, binding));
-        }
-    }
-    for (offset, text, text_elements) in text_parts {
-        for element in text_elements {
-            let start = element.byte_range.start;
-            if offset + start >= request_start
-                && let Some(placeholder) = element.placeholder()
-                && let Some(binding) = crate::mention_codec::linked_mention_element(
-                    text,
-                    start..element.byte_range.end,
-                    placeholder,
-                )
-            {
-                mention_bindings.push((offset + start, binding));
-            }
         }
     }
     mention_bindings.sort_by_key(|(position, _)| *position);

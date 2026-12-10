@@ -655,7 +655,7 @@ impl InProcessAppServerRequestHandle {
 }
 
 impl AppServerRequestHandle {
-    /// Lists uploaded skills using the account bound to this native Cloud connection.
+    /// Lists uploaded and installed-plugin skills using the account bound to this native Cloud connection.
     /// A missing inventory means discovery failed but the account was reverified.
     pub async fn cloud_account_skills(
         &self,
