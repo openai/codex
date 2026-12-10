@@ -49,6 +49,7 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::MutexGuard;
 use std::sync::OnceLock;
 use std::sync::RwLock;
 use tokio_util::sync::CancellationToken;
@@ -65,6 +66,9 @@ pub(crate) struct ConfigManager {
     codex_home: PathBuf,
     cli_overrides: Arc<RwLock<Vec<(String, TomlValue)>>>,
     runtime_feature_enablement: Arc<RwLock<BTreeMap<String, bool>>>,
+    user_config_reload: Arc<Mutex<UserConfigReload>>,
+    /// Serialize policy publication and its retry decision across config and account changes.
+    pub(crate) guardian_refresh: Arc<tokio::sync::Semaphore>,
     loader_overrides: LoaderOverrides,
     strict_config: bool,
     device_url: Arc<OnceLock<Option<String>>>,
@@ -78,6 +82,16 @@ pub(crate) struct ConfigManager {
     network_policy_snapshot: Arc<RwLock<Option<Arc<ApplicationPolicySnapshot>>>>,
     /// Captured before config loading so a reload also revokes pending startups.
     mcp_ema_cancellation: Arc<Mutex<EmaCancellationRoots>>,
+}
+
+/// Progress of the latest user config reload on the global config queue.
+#[derive(Default)]
+pub(crate) struct UserConfigReload {
+    /// Advance before a full reload so in-flight starts retain the previous generation.
+    pub(crate) generation: u64,
+    /// A cancelled reload must be retried even if all threads have already published.
+    pub(crate) completed: bool,
+    pub(crate) guardian_refresh_pending: bool,
 }
 
 #[derive(Default)]
@@ -126,6 +140,8 @@ impl ConfigManager {
             codex_home,
             cli_overrides: Arc::new(RwLock::new(cli_overrides)),
             runtime_feature_enablement: Arc::new(RwLock::new(BTreeMap::new())),
+            user_config_reload: Arc::default(),
+            guardian_refresh: Arc::new(tokio::sync::Semaphore::new(/*permits*/ 1)),
             loader_overrides,
             strict_config,
             device_url: Arc::default(),
@@ -223,14 +239,23 @@ impl ConfigManager {
             .unwrap_or_default()
     }
 
-    pub(crate) fn extend_runtime_feature_enablement<I>(&self, enablement: I) -> Result<(), ()>
+    pub(crate) fn user_config_reload(&self) -> MutexGuard<'_, UserConfigReload> {
+        self.user_config_reload
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(crate) fn extend_runtime_feature_enablement<I>(&self, enablement: I) -> Result<bool, ()>
     where
         I: IntoIterator<Item = (String, bool)>,
     {
         let mut runtime_feature_enablement =
             self.runtime_feature_enablement.write().map_err(|_| ())?;
-        runtime_feature_enablement.extend(enablement);
-        Ok(())
+        let mut changed = false;
+        for (name, enabled) in enablement {
+            changed |= runtime_feature_enablement.insert(name, enabled) != Some(enabled);
+        }
+        Ok(changed)
     }
 
     pub(crate) async fn update_managed_config_loader(
@@ -337,6 +362,7 @@ impl ConfigManager {
         &self,
         provider_id: Option<&str>,
     ) -> std::io::Result<Config> {
+        let generation = self.user_config_reload().generation;
         let mcp_ema_cancellation = self.capture_mcp_ema_cancellation();
         let policy_load = self.refresh_application_network_policy().await?;
         let mut config = ConfigBuilder::default()
@@ -362,7 +388,7 @@ impl ConfigManager {
         self.check_application_policy_load(&policy_load)?;
         self.apply_network_policy(&mut config);
         self.apply_runtime_feature_enablement(&mut config);
-        self.apply_process_settings(&mut config);
+        self.apply_process_settings(&mut config, generation);
         config.config_layer_stack = config
             .config_layer_stack
             .with_mcp_ema_cancellation(mcp_ema_cancellation);
@@ -374,6 +400,7 @@ impl ConfigManager {
         session_layers: &ConfigLayerStack,
         cwd: &Path,
     ) -> std::io::Result<Config> {
+        let generation = self.user_config_reload().generation;
         let mcp_ema_cancellation = self.capture_mcp_ema_cancellation();
         let codex_home = AbsolutePathBuf::from_absolute_path(&self.codex_home)?;
         let layers = self
@@ -388,7 +415,7 @@ impl ConfigManager {
         .await?;
         self.apply_network_policy(&mut config);
         self.apply_runtime_feature_enablement(&mut config);
-        self.apply_process_settings(&mut config);
+        self.apply_process_settings(&mut config, generation);
         config.config_layer_stack = config
             .config_layer_stack
             .with_mcp_ema_cancellation(mcp_ema_cancellation);
@@ -401,6 +428,7 @@ impl ConfigManager {
         session_layers: &ConfigLayerStack,
         cwd: &Path,
     ) -> std::io::Result<Config> {
+        let generation = self.user_config_reload().generation;
         let mcp_ema_cancellation = self.capture_mcp_ema_cancellation();
         let mut manager = self.clone();
         manager.thread_config_loader = Arc::new(codex_config::NoopThreadConfigLoader);
@@ -417,7 +445,7 @@ impl ConfigManager {
         .await?;
         self.apply_network_policy(&mut config);
         self.apply_runtime_feature_enablement(&mut config);
-        self.apply_process_settings(&mut config);
+        self.apply_process_settings(&mut config, generation);
         config.config_layer_stack = config
             .config_layer_stack
             .with_mcp_ema_cancellation(mcp_ema_cancellation);
@@ -586,6 +614,7 @@ impl ConfigManager {
     }
 
     pub(crate) async fn load_default_config(&self) -> std::io::Result<Config> {
+        let generation = self.user_config_reload().generation;
         let mcp_ema_cancellation = self.capture_mcp_ema_cancellation();
         let mut loader_overrides = self.loader_overrides.clone();
         loader_overrides.ignore_user_config = true;
@@ -602,7 +631,7 @@ impl ConfigManager {
             .await?;
         self.apply_network_policy(&mut config);
         self.apply_runtime_feature_enablement(&mut config);
-        self.apply_process_settings(&mut config);
+        self.apply_process_settings(&mut config, generation);
         config.config_layer_stack = config
             .config_layer_stack
             .with_mcp_ema_cancellation(mcp_ema_cancellation);
@@ -823,6 +852,7 @@ impl ConfigManager {
             &ConfigLayerStack,
         ) -> std::io::Result<()>,
     ) -> std::io::Result<Config> {
+        let generation = self.user_config_reload().generation;
         let mcp_ema_cancellation = self.capture_mcp_ema_cancellation();
         let policy_load = self.refresh_application_network_policy().await?;
         let mut request_overrides = request_overrides.unwrap_or_default();
@@ -858,7 +888,7 @@ impl ConfigManager {
         self.check_application_policy_load(&policy_load)?;
         self.apply_network_policy(&mut config);
         self.apply_runtime_feature_enablement(&mut config);
-        self.apply_process_settings(&mut config);
+        self.apply_process_settings(&mut config, generation);
         config.config_layer_stack = config
             .config_layer_stack
             .with_mcp_ema_cancellation(mcp_ema_cancellation);
@@ -898,7 +928,7 @@ impl ConfigManager {
         Ok(layers)
     }
 
-    fn apply_runtime_feature_enablement(&self, config: &mut Config) {
+    pub(crate) fn apply_runtime_feature_enablement(&self, config: &mut Config) {
         apply_runtime_feature_enablement(config, &self.current_runtime_feature_enablement());
     }
 
@@ -925,7 +955,8 @@ impl ConfigManager {
         );
     }
 
-    fn apply_process_settings(&self, config: &mut Config) {
+    fn apply_process_settings(&self, config: &mut Config, generation: u64) {
+        config.config_layer_stack.user_config_generation = generation;
         config.codex_self_exe = self.arg0_paths.codex_self_exe.clone();
         config.codex_linux_sandbox_exe = self.arg0_paths.codex_linux_sandbox_exe.clone();
         config.mcp_launch_cwds = Arc::clone(&self.mcp_launch_cwds);

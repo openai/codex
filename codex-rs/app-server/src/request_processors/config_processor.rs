@@ -7,8 +7,6 @@ use crate::error_code::internal_error;
 use crate::error_code::invalid_request;
 use crate::model_catalog::ModelCatalog;
 use crate::otel_config::map_otel_requirements_to_api;
-use crate::outgoing_message::ConnectionRequestId;
-use crate::outgoing_message::OutgoingMessageSender;
 use codex_analytics::AnalyticsEventsClient;
 use codex_app_server_protocol::AllowDenyRequirement;
 use codex_app_server_protocol::AutoReviewRequirements;
@@ -54,6 +52,7 @@ use codex_config::MatcherGroup as CoreMatcherGroup;
 use codex_config::ResidencyRequirement as CoreResidencyRequirement;
 use codex_config::SandboxModeRequirement as CoreSandboxModeRequirement;
 use codex_core::ThreadManager;
+use codex_core::ThreadRegistration;
 use codex_features::Feature;
 use codex_features::canonical_feature_for_key;
 use codex_features::feature_for_key;
@@ -89,7 +88,6 @@ const SUPPORTED_EXPERIMENTAL_FEATURE_ENABLEMENT: &[&str] = &[
 
 #[derive(Clone)]
 pub(crate) struct ConfigRequestProcessor {
-    outgoing: Arc<OutgoingMessageSender>,
     config_manager: ConfigManager,
     thread_manager: Arc<ThreadManager>,
     model_catalog: Arc<ModelCatalog>,
@@ -98,14 +96,12 @@ pub(crate) struct ConfigRequestProcessor {
 
 impl ConfigRequestProcessor {
     pub(crate) fn new(
-        outgoing: Arc<OutgoingMessageSender>,
         config_manager: ConfigManager,
         thread_manager: Arc<ThreadManager>,
         model_catalog: Arc<ModelCatalog>,
         analytics_events_client: AnalyticsEventsClient,
     ) -> Self {
         Self {
-            outgoing,
             config_manager,
             thread_manager,
             model_catalog,
@@ -203,26 +199,6 @@ impl ConfigRequestProcessor {
             }
         }
         Ok(ClientResponsePayload::ConfigBatchWrite(response))
-    }
-
-    pub(crate) async fn experimental_feature_enablement_set(
-        &self,
-        request_id: ConnectionRequestId,
-        params: ExperimentalFeatureEnablementSetParams,
-    ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
-        let response = self
-            .handle_config_mutation_result(self.set_experimental_feature_enablement(params).await)
-            .await?;
-        if !response.enablement.is_empty() {
-            reload_user_config(&self.config_manager, &self.thread_manager).await;
-        }
-        self.outgoing
-            .send_response_as(
-                request_id,
-                ClientResponsePayload::ExperimentalFeatureEnablementSet(response),
-            )
-            .await;
-        Ok(None)
     }
 
     pub(crate) async fn model_provider_list(
@@ -346,7 +322,7 @@ impl ConfigRequestProcessor {
         Ok(response)
     }
 
-    async fn set_experimental_feature_enablement(
+    pub(crate) async fn set_experimental_feature_enablement(
         &self,
         params: ExperimentalFeatureEnablementSetParams,
     ) -> Result<ExperimentalFeatureEnablementSetResponse, JSONRPCErrorError> {
@@ -369,19 +345,18 @@ impl ConfigRequestProcessor {
             return Ok(ExperimentalFeatureEnablementSetResponse { enablement });
         }
 
+        // Validate the non-project config before storing overrides so a rejected write can be retried.
+        let mut config = Box::new(self.load_latest_config(/*fallback_cwd*/ None).await?);
         // Most runtime features are read later from config. Background migration is a one-shot
         // process-scoped task, so start it when runtime enablement first changes it to on.
         let feature = Feature::BackgroundPaginatedRolloutMigration;
         let should_start_background_rollout_migration = enablement
             .get(BACKGROUND_PAGINATED_ROLLOUT_MIGRATION_FEATURE)
             .is_some_and(|enabled| *enabled)
-            && !self
-                .load_latest_config(/*fallback_cwd*/ None)
-                .await?
-                .features
-                .enabled(feature);
+            && !config.features.enabled(feature);
 
-        self.config_manager
+        let changed = self
+            .config_manager
             .extend_runtime_feature_enablement(
                 enablement
                     .iter()
@@ -389,7 +364,10 @@ impl ConfigRequestProcessor {
             )
             .map_err(|_| internal_error("failed to update feature enablement"))?;
 
-        let config = self.load_latest_config(/*fallback_cwd*/ None).await?;
+        if changed {
+            self.config_manager
+                .apply_runtime_feature_enablement(&mut config);
+        }
         self.thread_manager.set_api_key_model_discovery_enabled(
             config.features.enabled(Feature::ApiKeyModelDiscovery),
         );
@@ -399,6 +377,13 @@ impl ConfigRequestProcessor {
         if should_start_background_rollout_migration && config.features.enabled(feature) {
             self.thread_manager.start_background_rollout_migration();
         }
+        let scope = if changed {
+            self.handle_config_mutation().await;
+            ReloadScope::All
+        } else {
+            ReloadScope::Unapplied
+        };
+        reload_config(&self.config_manager, &self.thread_manager, scope).await;
 
         Ok(ExperimentalFeatureEnablementSetResponse { enablement })
     }
@@ -424,23 +409,101 @@ impl ConfigRequestProcessor {
     }
 }
 
+pub(super) enum ReloadScope {
+    All,
+    Unapplied,
+}
+
 pub(super) async fn reload_user_config(
     config_manager: &ConfigManager,
     thread_manager: &ThreadManager,
 ) {
-    // Publish local layers first so Guardian resolves their new policy fallbacks.
-    Box::pin(reload_user_config_inner(config_manager, thread_manager)).await;
-    // Guardian still refreshes when unrelated configuration could not load.
-    refresh_guardian_policy(thread_manager).await;
+    reload_config(config_manager, thread_manager, ReloadScope::All).await;
 }
 
-pub(super) async fn refresh_guardian_policy(thread_manager: &ThreadManager) {
-    if let Err(error) = Box::pin(thread_manager.refresh_guardian_policy()).await {
-        tracing::warn!(kind = ?error.kind(), "failed to refresh Guardian policy");
+async fn reload_config(
+    config_manager: &ConfigManager,
+    thread_manager: &ThreadManager,
+    scope: ReloadScope,
+) {
+    // The global config queue serializes user reloads. An interrupted publication
+    // leaves the reload incomplete, so the next sync retries it in full.
+    let (generation, scope) = {
+        let mut state = config_manager.user_config_reload();
+        let scope = if state.completed {
+            scope
+        } else {
+            ReloadScope::All
+        };
+        if matches!(scope, ReloadScope::All) {
+            state.generation += 1;
+        }
+        state.completed = false;
+        (state.generation, scope)
+    };
+    let reload = reload_thread_configs(config_manager, thread_manager, generation, scope);
+    let guardian_scope = Box::pin(reload).await;
+    // Publish local layers first so Guardian resolves their new policy fallbacks.
+    refresh_guardian_policy(config_manager, thread_manager, guardian_scope).await;
+    config_manager.user_config_reload().completed = true;
+}
+
+pub(super) async fn refresh_guardian_policy(
+    config_manager: &ConfigManager,
+    thread_manager: &ThreadManager,
+    scope: ReloadScope,
+) {
+    let Ok(_permit) = config_manager.guardian_refresh.acquire().await else {
+        return;
+    };
+    {
+        let mut state = config_manager.user_config_reload();
+        if matches!(scope, ReloadScope::Unapplied) && !state.guardian_refresh_pending {
+            return;
+        }
+        // Leave the retry pending on cancellation as well as on an explicit failure.
+        state.guardian_refresh_pending = true;
+    }
+    match Box::pin(thread_manager.refresh_guardian_policy()).await {
+        Ok(()) => config_manager.user_config_reload().guardian_refresh_pending = false,
+        Err(error) => tracing::warn!(kind = ?error.kind(), "failed to refresh Guardian policy"),
     }
 }
 
-async fn reload_user_config_inner(config_manager: &ConfigManager, thread_manager: &ThreadManager) {
+async fn reload_thread_configs(
+    config_manager: &ConfigManager,
+    thread_manager: &ThreadManager,
+    generation: u64,
+    scope: ReloadScope,
+) -> ReloadScope {
+    if matches!(scope, ReloadScope::Unapplied) {
+        // A late start or MCP-only refresh can have current feature defaults
+        // while still using the user layer from before the last full reload.
+        let mut needs_retry = false;
+        for thread_id in thread_manager.list_thread_ids().await {
+            let Ok(thread) = thread_manager.get_thread(thread_id).await else {
+                continue;
+            };
+            let current = thread.config().await;
+            // Reading config can outlive the registered runtime. Only a live
+            // retry target should cause us to revoke unrelated EMA startups.
+            if current.config_layer_stack.user_config_generation != generation
+                && matches!(
+                    thread_manager.thread_registration(thread_id, &thread).await,
+                    ThreadRegistration::Current
+                )
+            {
+                needs_retry = true;
+                break;
+            }
+        }
+        if !needs_retry {
+            return ReloadScope::Unapplied;
+        }
+    }
+
+    // Fence pending EMA startups before taking the publication snapshot. A clean
+    // duplicate above leaves both pending startups and existing sessions alone.
     config_manager.revoke_mcp_ema_startups();
     if let Err(err) = config_manager.load_config_layers(/*cwd*/ None).await {
         tracing::warn!("failed to rebuild user config for runtime refresh: {err}");
@@ -449,15 +512,21 @@ async fn reload_user_config_inner(config_manager: &ConfigManager, thread_manager
                 thread.disable_mcp_enterprise_auth().await;
             }
         }
-        return;
+        return ReloadScope::All;
     }
-    let thread_ids = thread_manager.list_thread_ids().await;
-    for thread_id in thread_ids {
+
+    'threads: for thread_id in thread_manager.list_thread_ids().await {
         let Ok(thread) = thread_manager.get_thread(thread_id).await else {
             continue;
         };
         for attempt in 0..4 {
             let current_config = thread.config().await;
+            // Revalidate EMA parents so future forks inherit the new startup fence.
+            if current_config.config_layer_stack.user_config_generation == generation
+                && current_config.mcp_enterprise_managed_auth.is_none()
+            {
+                continue 'threads;
+            }
             let next_config = match config_manager
                 .load_latest_config_with_session_layers(
                     &current_config.config_layer_stack,
@@ -489,7 +558,7 @@ async fn reload_user_config_inner(config_manager: &ConfigManager, thread_manager
             match outcome {
                 codex_core::ConfigRefreshOutcome::Published => {
                     if !promote_mcp {
-                        break;
+                        continue 'threads;
                     }
                 }
                 codex_core::ConfigRefreshOutcome::Stale => {}
@@ -504,6 +573,8 @@ async fn reload_user_config_inner(config_manager: &ConfigManager, thread_manager
             }
         }
     }
+    // Guardian can load managed policy even if a project's local config is invalid.
+    ReloadScope::All
 }
 
 pub(crate) fn map_requirements_to_api(
@@ -1018,7 +1089,10 @@ fn config_write_error(code: ConfigWriteErrorCode, message: impl Into<String>) ->
 
 #[cfg(test)]
 mod tests {
+    use super::ReloadScope;
     use super::map_requirements_to_api;
+    use super::refresh_guardian_policy;
+    use super::reload_config;
     use super::reload_user_config;
     use crate::config_manager::ConfigManager;
     use codex_app_server_protocol::AllowDenyRequirement;
@@ -1058,6 +1132,141 @@ mod tests {
     use pretty_assertions::assert_eq;
     use std::collections::BTreeMap;
     use std::sync::Arc;
+
+    #[tokio::test]
+    async fn repeated_feature_sync_finishes_user_reload_after_mcp_refresh() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        let manager = ConfigManager::without_managed_config_for_tests(home.path().to_path_buf());
+        let initial = manager.load_non_project_config().await?;
+        let threads = Arc::new(
+            codex_core::test_support::thread_manager_with_models_provider(
+                CodexAuth::from_api_key("dummy"),
+                initial.model_provider.clone(),
+            )
+            .with_guardian_policy_loader(Arc::new(manager.clone())),
+        );
+        let feature = codex_features::Feature::Mcp20260728;
+        let enabled = !initial.features.enabled(feature);
+        manager
+            .extend_runtime_feature_enablement([(feature.key().to_string(), enabled)])
+            .unwrap();
+        std::fs::write(
+            home.path().join("config.toml"),
+            "[auto_review]\npolicy = 'new user fallback'",
+        )?;
+        reload_user_config(&manager, &threads).await;
+
+        // The late start missed the user reload, but MCP picks up the new defaults.
+        let thread = threads
+            .start_thread(codex_core::StartThreadOptions::new(initial))
+            .await?
+            .thread;
+        crate::mcp_refresh::reload_mcp_config(&threads, &manager).await?;
+        let defaults = BTreeMap::from([(feature, enabled)]);
+        let after_mcp = thread.config().await;
+        assert_eq!(after_mcp.runtime_feature_defaults, defaults);
+        assert_eq!(after_mcp.guardian_policy_config, None);
+
+        reload_config(&manager, &threads, ReloadScope::Unapplied).await;
+        assert_eq!(
+            thread.config().await.guardian_policy_config.as_deref(),
+            Some("new user fallback")
+        );
+        // Once published, the user layer stays put on a duplicate sync.
+        std::fs::write(home.path().join("config.toml"), "")?;
+        reload_config(&manager, &threads, ReloadScope::Unapplied).await;
+        assert_eq!(
+            thread.config().await.guardian_policy_config.as_deref(),
+            Some("new user fallback")
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn repeated_feature_sync_catches_up_a_late_start_then_retries_only_policy()
+    -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        let manager = ConfigManager::without_managed_config_for_tests(home.path().to_path_buf());
+        let user_config = home.path().join("config.toml");
+        let opt_out = "[features]\nmcp_2026_07_28 = false";
+        std::fs::write(&user_config, opt_out)?;
+        let mut initial = manager.load_non_project_config().await?;
+        // Only Guardian reads this requirements file, so local reloads can still succeed.
+        let policy = home.path().join("requirements.toml");
+        let loader = ConfigManager::new_for_tests(
+            home.path().to_path_buf(),
+            Vec::new(),
+            LoaderOverrides::with_managed_config_path_for_tests(
+                home.path().join("managed_config.toml"),
+            ),
+            CloudConfigBundleLoader::default(),
+        );
+        let threads = codex_core::test_support::thread_manager_with_models_provider(
+            CodexAuth::from_api_key("dummy"),
+            initial.model_provider.clone(),
+        )
+        .with_guardian_policy_loader(Arc::new(loader));
+
+        // Startup read the opt-out before the sync but picks up defaults afterwards.
+        let feature = codex_features::Feature::Mcp20260728;
+        std::fs::write(&user_config, "")?;
+        manager
+            .extend_runtime_feature_enablement([(feature.key().to_string(), true)])
+            .unwrap();
+        reload_user_config(&manager, &threads).await;
+        manager.apply_runtime_feature_enablement(&mut initial);
+        assert_eq!(
+            initial.runtime_feature_defaults,
+            BTreeMap::from([(feature, true)])
+        );
+        let thread = threads
+            .start_thread(codex_core::StartThreadOptions::new(initial))
+            .await?
+            .thread;
+        let retry = || reload_config(&manager, &threads, ReloadScope::Unapplied);
+
+        // A failed local retry must still publish managed Guardian changes.
+        let pending = manager.load_non_project_config().await?.config_layer_stack;
+        std::fs::write(&user_config, "model_provider = 'missing-provider'")?;
+        std::fs::write(&policy, "guardian_policy_config = 'managed'")?;
+        retry().await;
+        assert!(pending.mcp_ema_cancellation().is_cancelled());
+        let before = thread.config().await;
+        assert_eq!(before.guardian_policy_config.as_deref(), Some("managed"));
+        assert!(!before.features.enabled(feature));
+        std::fs::write(&user_config, "")?;
+        std::fs::write(&policy, "[")?;
+        retry().await;
+        let local = thread.config().await;
+        assert!(local.features.enabled(feature));
+        assert_eq!(
+            local.guardian_policy_revision,
+            before.guardian_policy_revision
+        );
+
+        // A redundant local reload would pick up the unrelated user edit too.
+        let fresh = manager.load_non_project_config().await?.config_layer_stack;
+        std::fs::write(&policy, "guardian_policy_config = 'recovered'")?;
+        std::fs::write(user_config, opt_out)?;
+        retry().await;
+        assert!(!fresh.mcp_ema_cancellation().is_cancelled());
+        let config = thread.config().await;
+        assert_eq!(config.guardian_policy_config.as_deref(), Some("recovered"));
+        assert!(config.features.enabled(feature));
+
+        // A successful account refresh consumes any earlier policy retry.
+        std::fs::write(&policy, "[")?;
+        refresh_guardian_policy(&manager, &threads, ReloadScope::All).await;
+        std::fs::write(&policy, "guardian_policy_config = 'account'")?;
+        refresh_guardian_policy(&manager, &threads, ReloadScope::All).await;
+        std::fs::write(&policy, "guardian_policy_config = 'later'")?;
+        retry().await;
+        assert_eq!(
+            thread.config().await.guardian_policy_config.as_deref(),
+            Some("account")
+        );
+        Ok(())
+    }
 
     #[tokio::test]
     async fn reload_user_config_preserves_promoted_mcp_allowlist_denial() -> anyhow::Result<()> {

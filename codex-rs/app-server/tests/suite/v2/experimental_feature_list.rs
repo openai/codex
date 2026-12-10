@@ -4,9 +4,12 @@ use anyhow::Result;
 use app_test_support::MockResponsesConfig;
 use app_test_support::TestAppServer;
 use app_test_support::create_mock_responses_server_repeating_assistant;
+use codex_app_server_protocol::ConfigBatchWriteParams;
+use codex_app_server_protocol::ConfigEdit;
 use codex_app_server_protocol::ConfigReadParams;
 use codex_app_server_protocol::ConfigReadResponse;
 use codex_app_server_protocol::ConfigRequirementsReadResponse;
+use codex_app_server_protocol::ConfigWriteResponse;
 use codex_app_server_protocol::ExperimentalFeature;
 use codex_app_server_protocol::ExperimentalFeatureEnablementSetParams;
 use codex_app_server_protocol::ExperimentalFeatureEnablementSetResponse;
@@ -14,19 +17,30 @@ use codex_app_server_protocol::ExperimentalFeatureListParams;
 use codex_app_server_protocol::ExperimentalFeatureListResponse;
 use codex_app_server_protocol::ExperimentalFeatureStage;
 use codex_app_server_protocol::JSONRPCError;
+use codex_app_server_protocol::McpServerToolCallParams;
+use codex_app_server_protocol::MergeStrategy;
 use codex_app_server_protocol::RequestId;
 use codex_app_server_protocol::ThreadStartParams;
 use codex_app_server_protocol::ThreadStartResponse;
+use codex_app_server_protocol::WriteStatus;
 use codex_config::LoaderOverrides;
 use codex_core::config::ConfigBuilder;
+use codex_core::config::set_project_trust_level;
 use codex_features::FEATURES;
 use codex_features::Stage;
+use codex_protocol::config_types::TrustLevel;
 use pretty_assertions::assert_eq;
+use rmcp::model::ProtocolVersion;
 use serde::de::DeserializeOwned;
 use serde_json::json;
 use std::collections::BTreeMap;
 use tempfile::TempDir;
 use tokio::time::timeout;
+
+use super::mcp_tool::PROTOCOL_ERROR_MESSAGE;
+use super::mcp_tool::TEST_SERVER_NAME;
+use super::mcp_tool::TEST_TOOL_NAME;
+use super::mcp_tool::start_mcp_server;
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -438,6 +452,139 @@ async fn experimental_feature_enablement_set_allows_remote_control() -> Result<(
     );
 
     Ok(())
+}
+
+#[tokio::test]
+async fn experimental_feature_enablement_set_rejected_write_can_be_retried() -> Result<()> {
+    let home = TempDir::new()?;
+    let mut app = TestAppServer::builder()
+        .with_codex_home(home.path())
+        .without_auto_env()
+        .build_initialized()
+        .await?;
+    let mentions = |enabled| BTreeMap::from([("mentions_v2".to_string(), enabled)]);
+    set_experimental_feature_enablement(&mut app, mentions(false)).await?;
+    let path = home.path().join("config.toml");
+    std::fs::write(&path, "[")?;
+    let id = app
+        .send_experimental_feature_enablement_set_request(ExperimentalFeatureEnablementSetParams {
+            enablement: mentions(true),
+        })
+        .await?;
+    let error = timeout(
+        DEFAULT_TIMEOUT,
+        app.read_stream_until_error_message(RequestId::Integer(id)),
+    )
+    .await??;
+    assert_eq!(error.error.code, -32603);
+
+    std::fs::write(&path, "")?;
+    let config = read_config(&mut app, /*cwd*/ None).await?.config;
+    assert_eq!(config.additional["features"]["mentions_v2"], json!(false));
+    set_experimental_feature_enablement(&mut app, mentions(true)).await?;
+    let config = read_config(&mut app, /*cwd*/ None).await?.config;
+    assert_eq!(config.additional["features"]["mentions_v2"], json!(true));
+    Ok(())
+}
+
+#[test_case::test_case(false; "feature retry")]
+#[test_case::test_case(true; "intervening batch reload")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn experimental_feature_enablement_set_retries_only_failed_threads(
+    repair_via_batch: bool,
+) -> Result<()> {
+    let home = TempDir::new()?;
+    let affected = TempDir::new()?;
+    let healthy = TempDir::new()?;
+    let server = create_mock_responses_server_repeating_assistant("ok").await;
+    let (url, handle) = start_mcp_server(/*sensitive_action*/ None).await?;
+    MockResponsesConfig::new(&server.uri())
+        .with_extra_config(&format!(
+            "[mcp_servers.{TEST_SERVER_NAME}]\nurl = '{url}/mcp'"
+        ))
+        .write(home.path())?;
+    for project in [&affected, &healthy] {
+        std::fs::create_dir(project.path().join(".git"))?;
+        std::fs::create_dir(project.path().join(".codex"))?;
+        set_project_trust_level(home.path(), project.path(), TrustLevel::Trusted)?;
+    }
+    let mut app = TestAppServer::builder()
+        .with_codex_home(home.path())
+        .build_initialized()
+        .await?;
+    let protocol = |enabled| BTreeMap::from([("mcp_2026_07_28".to_string(), enabled)]);
+    set_experimental_feature_enablement(&mut app, protocol(false)).await?;
+    let start = |project: &TempDir| ThreadStartParams {
+        cwd: Some(project.path().display().to_string()),
+        ..Default::default()
+    };
+    let affected_id = app.start_thread(start(&affected)).await?.thread.id;
+    let healthy_id = app.start_thread(start(&healthy)).await?.thread.id;
+    let affected_path = affected.path().join(".codex/config.toml");
+    std::fs::write(&affected_path, "[")?;
+    let legacy = ProtocolVersion::V_2025_06_18;
+    let modern = ProtocolVersion::V_2026_07_28;
+    let partial = set_experimental_feature_enablement(&mut app, protocol(true)).await?;
+    assert_eq!(partial.enablement, protocol(true));
+    assert_eq!(thread_protocol(&mut app, &affected_id).await?, legacy);
+    assert_eq!(thread_protocol(&mut app, &healthy_id).await?, modern);
+
+    let disable = "[features]\nmcp_2026_07_28 = false\n";
+    std::fs::write(&affected_path, "")?;
+    if repair_via_batch {
+        let id = app
+            .send_config_batch_write_request(ConfigBatchWriteParams {
+                edits: vec![ConfigEdit {
+                    key_path: "features.mentions_v2".to_string(),
+                    value: json!(false),
+                    merge_strategy: MergeStrategy::Upsert,
+                }],
+                file_path: None,
+                expected_version: None,
+                reload_user_config: true,
+            })
+            .await?;
+        let written: ConfigWriteResponse = read_response(&mut app, id).await?;
+        assert_eq!(written.status, WriteStatus::Ok);
+    } else {
+        // A redundant reload would pick up the explicit opt-out in the healthy project.
+        std::fs::write(healthy.path().join(".codex/config.toml"), disable)?;
+        set_experimental_feature_enablement(&mut app, protocol(true)).await?;
+    }
+    assert_eq!(thread_protocol(&mut app, &affected_id).await?, modern);
+    assert_eq!(thread_protocol(&mut app, &healthy_id).await?, modern);
+
+    // Once repaired, the thread should also skip the next duplicate.
+    std::fs::write(&affected_path, disable)?;
+    let duplicate = set_experimental_feature_enablement(&mut app, protocol(true)).await?;
+    assert_eq!(duplicate.enablement, protocol(true));
+    assert_eq!(thread_protocol(&mut app, &affected_id).await?, modern);
+    handle.abort();
+    Ok(())
+}
+
+// Feature listing re-reads files. Probe the negotiated protocol of the live thread instead.
+async fn thread_protocol(app: &mut TestAppServer, thread_id: &str) -> Result<ProtocolVersion> {
+    let id = app
+        .send_mcp_server_tool_call_request(McpServerToolCallParams {
+            thread_id: thread_id.to_string(),
+            environment_id: None,
+            server: TEST_SERVER_NAME.to_string(),
+            tool: TEST_TOOL_NAME.to_string(),
+            arguments: Some(json!({"message": PROTOCOL_ERROR_MESSAGE})),
+            meta: None,
+        })
+        .await?;
+    let error = timeout(
+        DEFAULT_TIMEOUT,
+        app.read_stream_until_error_message(RequestId::Integer(id)),
+    )
+    .await??;
+    let data = error
+        .error
+        .data
+        .expect("the fixture reports the negotiated protocol");
+    Ok(serde_json::from_value(data["protocolVersion"].clone())?)
 }
 
 #[tokio::test]
