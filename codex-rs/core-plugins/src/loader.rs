@@ -904,13 +904,11 @@ async fn load_plugin(
         } => {
             loaded_plugin.manifest_name = Some(manifest.display_name().to_string());
             loaded_plugin.manifest_description = manifest.description.clone();
-            loaded_plugin.skill_roots =
-                plugin_skill_roots(&plugin_root, manifest_paths, loaded_manifest.format);
             let plugin_identity = PluginIdentity {
                 plugin_id: loaded_plugin_id.as_key(),
                 remote_plugin_id: loaded_plugin.remote_plugin_id.clone(),
             };
-            let resolved_skills = load_plugin_skill_inventory(
+            let mut inventory = load_plugin_skill_inventory(
                 &plugin_root,
                 &plugin_identity,
                 &manifest,
@@ -919,8 +917,9 @@ async fn load_plugin(
                 *plugin_skill_snapshots,
                 *skill_root_loader,
             )
-            .await
-            .resolve(skill_config_rules);
+            .await;
+            loaded_plugin.skill_roots = std::mem::take(&mut inventory.roots);
+            let resolved_skills = inventory.resolve(skill_config_rules);
             let has_enabled_skills = resolved_skills.has_enabled_skills();
             loaded_plugin.disabled_skill_paths = resolved_skills.disabled_skill_paths;
             loaded_plugin.has_enabled_skills = has_enabled_skills;
@@ -993,6 +992,7 @@ fn apply_plugin_mcp_server_policy(config: &mut McpServerConfig, policy: &PluginM
 }
 
 pub(crate) struct PluginSkillInventory {
+    pub(crate) roots: Vec<AbsolutePathBuf>,
     skills: Vec<SkillMetadata>,
     had_errors: bool,
 }
@@ -1058,10 +1058,11 @@ pub(crate) async fn load_plugin_skill_inventory(
         PluginManifestFormat::Legacy => SkillDiscoveryMode::Recursive,
         PluginManifestFormat::AgentPlugin => SkillDiscoveryMode::DirectChildren,
     };
-    let roots = plugin_skill_roots(plugin_root, &manifest.paths, manifest_format)
-        .into_iter()
+    let roots = plugin_skill_roots(plugin_root, &manifest.paths, manifest_format);
+    let skill_roots = roots
+        .iter()
         .map(|path| PluginSkillRoot {
-            path,
+            path: path.clone(),
             plugin_identity: plugin_identity.clone(),
             plugin_namespace: manifest.name.clone(),
             plugin_root: plugin_root.clone(),
@@ -1070,13 +1071,14 @@ pub(crate) async fn load_plugin_skill_inventory(
         .collect();
     let outcome = skill_root_loader
         .load_roots(SkillRootLoadRequest {
-            roots,
+            roots: skill_roots,
             restriction_product,
             snapshots: plugin_skill_snapshots.cloned(),
         })
         .await;
 
     PluginSkillInventory {
+        roots,
         skills: outcome.skills,
         had_errors: !outcome.errors.is_empty(),
     }

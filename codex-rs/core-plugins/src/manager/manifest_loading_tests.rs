@@ -306,7 +306,7 @@ async fn load_plugin_skills_dedupes_overlapping_manifest_roots() {
         interface: None,
     };
     let plugin_id = PluginId::parse("sample@test").expect("plugin id should parse");
-    let resolved = load_plugin_skill_inventory(
+    let inventory = load_plugin_skill_inventory(
         &plugin_root,
         &PluginIdentity {
             plugin_id: plugin_id.as_key(),
@@ -318,8 +318,16 @@ async fn load_plugin_skills_dedupes_overlapping_manifest_roots() {
         /*plugin_skill_snapshots*/ None,
         test_skill_root_loader().as_ref(),
     )
-    .await
-    .resolve(&SkillConfigRules::default());
+    .await;
+    assert_eq!(
+        inventory.roots,
+        vec![
+            plugin_root.join("skills"),
+            plugin_root.join("skills/abc"),
+            plugin_root.join("skills/edk"),
+        ]
+    );
+    let resolved = inventory.resolve(&SkillConfigRules::default());
 
     let skill_paths = resolved
         .skills
