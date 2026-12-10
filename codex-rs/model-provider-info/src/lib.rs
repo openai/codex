@@ -366,14 +366,8 @@ other non-default provider fields are not supported"
         }
         if let Some(url) = &self.usage_url {
             codex_http_client::validate_endpoint_url(url, "usage_url")?;
-            if self.requires_openai_auth
-                || self.aws.is_some()
-                || self.is_amazon_bedrock()
-                || self.is_gcp()
-            {
-                return Err(
-                    "usage_url requires a custom provider with its own authentication".into(),
-                );
+            if uses_builtin_auth(&self.name) {
+                return Err("usage_url requires a custom provider".into());
             }
         }
         if let Some(gateway) = &self.gateway_oauth {

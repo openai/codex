@@ -1223,6 +1223,7 @@ base_url = "https://new.example/team"
 name = "Gateway"
 base_url = "https://new.example/team/v1"
 model_catalog_url = "https://new.example/team/v1/models"
+usage_url = "https://new.example/team/v1/usage/me"
 wire_api = "responses"
 requires_openai_auth = false
 [model_providers.gateway.gateway_oauth]
@@ -1298,6 +1299,10 @@ name = "X-Gateway-Authorization"
         let providers = requirements.model_providers.unwrap();
         let provider = &providers["gateway"];
         assert_eq!(provider.requires_openai_auth, requires_openai_auth);
+        assert_eq!(
+            provider.usage_url.as_deref().map(String::as_str),
+            Some("https://gateway.example/v1/usage/me")
+        );
         assert_eq!(
             provider.gateway_oauth.as_ref().unwrap().delivery(),
             &codex_model_provider_info::GatewayOAuthDelivery::Header {

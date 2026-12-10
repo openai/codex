@@ -165,6 +165,8 @@ fn usage_url_follows_the_gateway_credential_origin_policy() {
     let mut custom = provider("delivery = { kind = 'header', name = 'x-gateway-auth' }");
     custom.usage_url = info.usage_url;
     assert_eq!(custom.validate(), Ok(()));
+    custom.requires_openai_auth = true;
+    assert_eq!(custom.validate(), Ok(()));
     custom.usage_url = Some("http://usage.example.test/insecure".into());
     assert!(
         custom
@@ -175,18 +177,19 @@ fn usage_url_follows_the_gateway_credential_origin_policy() {
 }
 
 #[test]
-fn usage_url_rejects_builtin_provider_credentials() {
+fn usage_url_rejects_builtin_providers() {
     for mut info in [
-        ModelProviderInfo {
-            name: "Gateway".into(),
-            requires_openai_auth: true,
-            ..Default::default()
-        },
+        ModelProviderInfo::create_openai_provider(/*base_url*/ None),
         ModelProviderInfo::create_gcp_provider(),
         ModelProviderInfo::create_amazon_bedrock_provider(/*aws*/ None),
+        ModelProviderInfo::create_amazon_bedrock_runtime_provider(/*aws*/ None),
     ] {
         info.base_url = Some("https://gateway.example.test/v1".into());
-        info.usage_url = Some("https://usage.example.test/v1/usage/me".into());
-        assert!(info.validate().unwrap_err().contains("own authentication"));
+        info.usage_url = Some("https://gateway.example.test/v1/usage/me".into());
+        assert!(
+            info.validate()
+                .unwrap_err()
+                .contains("requires a custom provider")
+        );
     }
 }

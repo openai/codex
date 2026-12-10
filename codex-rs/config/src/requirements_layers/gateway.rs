@@ -75,6 +75,7 @@ impl GatewayRequirementsToml {
             name: name.to_owned(),
             base_url: Some(format!("{root}/v1")),
             model_catalog_url: Some(format!("{root}/v1/models").into()),
+            usage_url: Some(format!("{root}/v1/usage/me").into()),
             wire_api: WireApi::Responses,
             requires_openai_auth: self.requires_openai_auth,
             gateway_oauth: auth.cloned().map(|auth| {

@@ -1047,15 +1047,23 @@ current non-project configuration. Pass `threadId` to select a loaded thread's
 provider, including any thread-specific provider definition. The returned
 limits are shared by the provider account across threads.
 
-A provider with `usage_url` uses its own credentials and skips ChatGPT usage
-and reset credits. Provider errors never fall back to a different account.
-A first-party thread reads ChatGPT account limits.
+For managed `[gateway]` configurations, Codex derives `<base_url>/v1/usage/me`.
+Custom providers with `requires_openai_auth = true` use the OpenAI API key
+or ChatGPT login for usage, alongside any configured gateway OAuth credentials.
+Only configure a trusted `usage_url` because it receives those credentials.
+Built-in OpenAI, GCP, and Bedrock providers do not support `usage_url`.
 
-If the thread's provider has neither `usage_url` nor first-party authentication, the
-request fails with code `-32600` and `error.data.reason` set to
-`"usageUnavailable"`. Clients can hide usage for that thread and should not
-retry without `threadId`, which could return a different account's limits.
-Unknown threads and gateway request failures do not carry this reason. Omitting
+A provider with `usage_url` skips ChatGPT usage and reset credits. Provider
+errors never fall back to a different account. A first-party thread reads
+ChatGPT account limits.
+
+The request fails with code `-32600` and `error.data.reason` set to
+`"usageUnavailable"` if the managed gateway's derived usage endpoint returns
+HTTP 404 or if the thread's provider has neither `usage_url` nor first-party
+authentication. Clients can hide usage and should not retry a thread request
+without `threadId`, which could return a different account's limits.
+Unknown threads, explicitly configured usage URLs returning HTTP 404, and
+other gateway failures do not carry this reason. Omitting
 `threadId` or passing `null` preserves the existing account backend behavior
 when the default provider has no `usage_url`.
 

@@ -756,6 +756,90 @@ async fn login_with_api_key(mcp: &mut TestAppServer, api_key: &str) -> Result<()
     Ok(())
 }
 
+#[tokio::test]
+async fn provider_usage_for_managed_gateway_uses_api_key_and_reports_missing_endpoint() -> Result<()>
+{
+    let home = TempDir::new()?;
+    let gateway = MockServer::start().await;
+    let root = gateway.uri();
+    std::fs::write(
+        home.path().join("requirements.toml"),
+        format!("[gateway]\nbase_url = '{root}/team/'\nrequires_openai_auth = true"),
+    )?;
+    let bundle = codex_config::test_support::CloudConfigBundleFixture::enterprise_config(
+        "model = 'gpt-5.5'",
+    )
+    .into_bundle();
+    Mock::given(method("GET"))
+        .and(path("/team/codex/config/bundle"))
+        .respond_with(ResponseTemplate::new(/*s*/ 200).set_body_json(bundle))
+        .mount(&gateway)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/team/v1/usage/me"))
+        .and(header("authorization", "Bearer sk-test-key"))
+        .respond_with(ResponseTemplate::new(/*s*/ 200).set_body_json(json!({
+            "reached": false,
+            "usage_periods": [{
+                "period": "month", "period_start": 1793491200, "period_end": 1796083200,
+                "current_usage_amount": {"amount": "12.00", "unit": "usd"},
+                "effective_usage_limit": null
+            }]
+        })))
+        .up_to_n_times(/*n*/ 1)
+        .expect(/*r*/ 1)
+        .mount(&gateway)
+        .await;
+    let mut app = TestAppServer::builder()
+        .with_codex_home(home.path())
+        .with_env_overrides(app_test_support::CLEARED_OPENAI_AUTH_ENV)
+        .build_initialized_with_timeout(DEFAULT_READ_TIMEOUT)
+        .await?;
+    let request = app.send_get_account_rate_limits_request().await?;
+    let error = app
+        .read_stream_until_error_message(RequestId::Integer(request))
+        .await?;
+    assert!(
+        error
+            .error
+            .message
+            .contains("Sign in to your primary account"),
+        "{}",
+        error.error.message
+    );
+    assert!(
+        gateway
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .all(|req| req.url.path() != "/team/v1/usage/me")
+    );
+
+    login_with_api_key(&mut app, "sk-test-key").await?;
+    let request = app.send_get_account_rate_limits_request().await?;
+    let response: GetAccountRateLimitsResponse = app.read_response(request).await?;
+    assert_eq!(response.rate_limits.limit_id.as_deref(), Some("gateway"));
+    assert_eq!(response.rate_limits.individual_limit.unwrap().used, "12.00");
+
+    Mock::given(method("GET"))
+        .and(path("/team/v1/usage/me"))
+        .respond_with(ResponseTemplate::new(/*s*/ 404))
+        .expect(/*r*/ 1)
+        .mount(&gateway)
+        .await;
+    let request = app.send_get_account_rate_limits_request().await?;
+    let error = app
+        .read_stream_until_error_message(RequestId::Integer(request))
+        .await?;
+    assert_eq!(error.error.code, INVALID_REQUEST_ERROR_CODE);
+    assert_eq!(
+        error.error.data,
+        Some(json!({"reason": "usageUnavailable"}))
+    );
+    Ok(())
+}
+
 fn write_chatgpt_base_url(codex_home: &Path, base_url: &str) -> std::io::Result<()> {
     let config_toml = codex_home.join("config.toml");
     std::fs::write(config_toml, format!("chatgpt_base_url = \"{base_url}\"\n"))
@@ -1331,8 +1415,8 @@ async fn provider_usage_takes_precedence_over_chatgpt_and_never_falls_back() -> 
         format!(
             r#"
 chatgpt_base_url = "{backend}"
-model_provider = "custom"
-[model_providers.custom]
+model_provider = "gateway"
+[model_providers.gateway]
 name = "Gateway"
 base_url = "{gateway}/v1"
 usage_url = "{gateway}/{endpoint}?key=private-query"
@@ -1366,12 +1450,14 @@ query_params = {{ tenant = "sample" }}
             .mount(&provider)
             .await;
     }
-    Mock::given(method("GET"))
-        .and(path("/broken"))
-        .respond_with(ResponseTemplate::new(/*s*/ 403).set_body_string("private-response-body"))
-        .expect(/*r*/ 1)
-        .mount(&provider)
-        .await;
+    for (endpoint, status) in [("broken", 403), ("v1/usage/me", 404)] {
+        Mock::given(method("GET"))
+            .and(path(format!("/{endpoint}")))
+            .respond_with(ResponseTemplate::new(status).set_body_string("private-response-body"))
+            .expect(/*r*/ 1)
+            .mount(&provider)
+            .await;
+    }
     Mock::given(method("GET"))
         .and(path("/redirect"))
         .respond_with(
@@ -1404,7 +1490,7 @@ query_params = {{ tenant = "sample" }}
         assert_eq!(response.rate_limits.primary, None);
         assert_eq!(response.account_id, None);
     }
-    for endpoint in ["broken", "redirect"] {
+    for endpoint in ["broken", "v1/usage/me", "redirect"] {
         std::fs::write(&config_path, config(endpoint))?;
         let request = app.send_get_account_rate_limits_request().await?;
         let error: JSONRPCError = timeout(
@@ -1418,6 +1504,8 @@ query_params = {{ tenant = "sample" }}
         assert!(!error.error.message.contains("gateway-token"));
         if endpoint == "broken" {
             assert!(error.error.message.contains("403"));
+        } else if endpoint == "v1/usage/me" {
+            assert!(error.error.message.contains("404"));
         }
     }
     assert!(other.received_requests().await.unwrap().is_empty());

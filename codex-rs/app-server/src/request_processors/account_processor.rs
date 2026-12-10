@@ -1229,12 +1229,7 @@ impl AccountRequestProcessor {
                 return usage::read(&config, Arc::clone(&self.auth_manager)).await;
             }
             if !provider_uses_first_party_auth_path(&config.model_provider) {
-                let mut error = invalid_request(format!(
-                    "usage is unavailable for model provider `{}`",
-                    config.model_provider_id
-                ));
-                error.data = Some(serde_json::json!({ "reason": "usageUnavailable" }));
-                return Err(error);
+                return Err(usage::unavailable(&config.model_provider_id));
             }
         }
 

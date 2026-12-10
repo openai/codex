@@ -5,7 +5,9 @@ use super::*;
 use base64::Engine;
 use codex_api::Compression;
 use codex_api::ResponsesClient;
+use codex_http_client::DestinationPolicy;
 use codex_http_client::HttpClientFactory;
+use codex_http_client::NetworkPolicyController;
 use codex_http_client::OutboundProxyPolicy;
 use codex_login::CodexAuth;
 use codex_model_provider_info::GatewayOAuthConfig;
@@ -62,6 +64,64 @@ fn runtime(server: &MockServer, credentials: &Arc<AuthManager>) -> Arc<RuntimeAu
         },
         format!("{}/agent/register", server.uri()).parse().unwrap(),
     ))
+}
+
+#[tokio::test]
+async fn usage_rejects_a_login_revoked_during_gateway_refresh() {
+    let server = MockServer::start().await;
+    let base = server.uri();
+    let mut info = gateway_info(&base, &format!("{base}/models"));
+    info.usage_url = Some(format!("{base}/usage").into());
+    let Some(GatewayOAuthConfig::OAuth(oauth)) = &mut info.gateway_oauth else {
+        unreachable!()
+    };
+    oauth.token_url = format!("{base}/token");
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(ResponseTemplate::new(/*s*/ 200).set_body_json(json!({
+            "access_token": "refreshed", "expires_in": 3600
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let home = tempfile::tempdir().unwrap();
+    let controller = NetworkPolicyController::default();
+    let policy = controller.policy();
+    assert!(controller.publish(policy.revision(), DestinationPolicy::Unrestricted));
+    let factory = HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault)
+        .with_network_policy(policy.clone());
+    let owner = AuthManager::from_api_key(
+        "primary-key",
+        codex_login::AuthRuntimeConfig {
+            codex_home: home.path().to_path_buf(),
+            auth_route_config: codex_login::AuthRouteConfig::from_http_client_factory(
+                factory.clone(),
+            ),
+        },
+    );
+    let _gateway = crate::test_support::seed_gateway_auth(
+        &info,
+        &owner,
+        json!({"access_token": "expired", "refresh_token": "refresh", "expires_at": 0}),
+    );
+    let mut events = codex_login::subscribe_gateway_auth_status(&owner.runtime_config());
+    let usage = crate::read_provider_usage(&info, owner, factory);
+    tokio::pin!(usage);
+    // The refresh task publishes success before returning the token to the usage read.
+    let event = tokio::select! {
+        biased;
+        event = events.recv() => event.unwrap(),
+        _ = &mut usage => panic!("usage finished before gateway refresh"),
+    };
+    assert_eq!(event.status, codex_login::GatewayAuthStatus::Succeeded);
+
+    // Simulate an account switch where the new account also permits this destination.
+    policy.invalidate();
+    assert!(controller.publish(policy.revision(), DestinationPolicy::Unrestricted));
+    assert!(usage.await.is_err());
+    // Only the refresh request reached the gateway.
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
 }
 
 #[tokio::test]
