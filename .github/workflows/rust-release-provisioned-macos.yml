@@ -201,6 +201,11 @@ jobs:
             --app-server-archive "$CODEX_REPO_ROOT/app-server/codex-app-server-package-$TARGET$ARTIFACT_SUFFIX.tar.gz" \
             --symbols-archive "$CODEX_REPO_ROOT/symbols/codex-symbols-$TARGET$ARTIFACT_SUFFIX.tar.gz" \
             test_codex_package.py -k 'not debug_symbols'
+      # Only the DNS probe is best-effort. Neither upload is replayed.
+      - name: Wait for artifact service DNS after package tests
+        uses: ./.github/actions/wait-for-artifact-dns
+        timeout-minutes: 3
+        continue-on-error: true
       - name: Retain verified candidate only after package tests pass
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
         with:

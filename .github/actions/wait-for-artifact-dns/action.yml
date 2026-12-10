@@ -1,0 +1,5 @@
+name: Wait for artifact service DNS
+description: Allow transient DNS failures to clear before the first artifact upload.
+runs:
+  using: node24
+  main: index.cjs
