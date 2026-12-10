@@ -8,29 +8,31 @@ use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_cargo_bin::cargo_bin;
 use codex_utils_cargo_bin::write_executable;
 use pretty_assertions::assert_eq;
-use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 
 #[test]
 fn child_workdir_does_not_probe_or_launch_writable_parent_bwrap() {
-    // Bazel can mount the default temp directory noexec.
-    let temp = tempfile::tempdir_in(std::env::current_dir().expect("current directory"))
-        .or_else(|_| tempfile::tempdir())
-        .expect("create fixture");
+    let temp = bwrap_tempdir();
     let workspace = temp.path().join("workspace");
     let cwd = workspace.join("service");
     let bin = workspace.join("bin");
     let marker = temp.path().join("outside-workspace");
     std::fs::create_dir_all(&cwd).expect("create cwd");
     std::fs::create_dir_all(&bin).expect("create bin");
-    let fake_bwrap = bin.join("bwrap");
-    std::fs::write(
+    let fake_bwrap = temp.path().join("bwrap");
+    write_executable(
         &fake_bwrap,
-        "#!/bin/sh\n: > \"$BWRAP_PROBE_MARKER\"\nprintf '%s\\n' '--as-pid-1 --perms --argv0 --ro-bind-fd'\n",
+        r#"#!/bin/bash
+: > "$BWRAP_PROBE_MARKER"
+if [[ $1 == --help ]]; then echo '--as-pid-1 --perms --argv0 --ro-bind-fd'; exit 0; fi
+for arg in "$@"; do
+    if [[ $arg == --launcher-statm-fd=* && /proc/self/fd/${arg#*=} -ef /proc/$PPID/statm ]]; then
+        echo 'cleanup supervisor'
+    fi
+done
+"#,
     )
     .expect("write fake bwrap");
-    std::fs::set_permissions(&fake_bwrap, std::fs::Permissions::from_mode(0o755))
-        .expect("make fake bwrap executable");
     let policy = PermissionProfile::read_only()
         .file_system_sandbox_policy()
         .with_additional_writable_roots(
@@ -41,7 +43,7 @@ fn child_workdir_does_not_probe_or_launch_writable_parent_bwrap() {
         PermissionProfile::from_runtime_permissions(&policy, NetworkSandboxPolicy::Restricted);
     let profile_json = serde_json::to_string(&profile).expect("serialize profile");
     let trusted_path = std::env::var_os("PATH").expect("PATH is set");
-    let run = |search_path: &std::ffi::OsStr, script: &str| {
+    let launch = |search_path: &std::ffi::OsStr, args: &[&str]| {
         Command::new(cargo_bin("codex-linux-sandbox").expect("resolve sandbox binary"))
             .arg("--sandbox-policy-cwd")
             .arg(&workspace)
@@ -49,13 +51,20 @@ fn child_workdir_does_not_probe_or_launch_writable_parent_bwrap() {
             .arg(&cwd)
             .arg("--permission-profile")
             .arg(&profile_json)
-            .args(["--", "/bin/sh", "-c", script])
+            .args(args)
             .current_dir(&cwd)
             .env("PATH", search_path)
             .env("BWRAP_PROBE_MARKER", &marker)
             .output()
             .expect("run sandbox")
     };
+    // A trusted bwrap must receive the cleanup supervisor's handle, even without procfs.
+    let control = launch(temp.path().as_os_str(), &["--no-proc", "--", "/bin/true"]);
+    assert_eq!(control.stdout, b"cleanup supervisor\n", "{control:?}");
+    std::fs::remove_file(&marker).expect("clear probe marker");
+    std::fs::rename(&fake_bwrap, bin.join("bwrap")).expect("move bwrap into workspace");
+
+    let run = |path: &std::ffi::OsStr, script: &str| launch(path, &["--", "/bin/sh", "-c", script]);
     let baseline = run(&trusted_path, "printf sandboxed");
     let stderr = String::from_utf8_lossy(&baseline.stderr);
     if !baseline.status.success()
@@ -93,16 +102,20 @@ fn child_workdir_does_not_probe_or_launch_writable_parent_bwrap() {
     assert_eq!(output.stdout, b"sandboxed");
 }
 
-#[test]
-fn managed_network_does_not_probe_writable_bwrap() {
+fn bwrap_tempdir() -> tempfile::TempDir {
     // The positive control must be outside a checkout. Bazel runfiles already
     // meet that requirement and can be executable even when TMPDIR is noexec.
-    let temp = if std::env::var_os("TEST_SRCDIR").is_some() {
-        tempfile::tempdir_in(std::env::current_dir().unwrap())
+    if std::env::var_os("TEST_SRCDIR").is_some() {
+        tempfile::tempdir_in(std::env::current_dir().expect("current directory"))
     } else {
         tempfile::tempdir()
     }
-    .unwrap();
+    .expect("create bwrap test directory")
+}
+
+#[test]
+fn managed_network_does_not_probe_writable_bwrap() {
+    let temp = bwrap_tempdir();
     let bin = temp.path().join("bin");
     let cwd = temp.path().join("cwd");
     std::fs::create_dir(&bin).unwrap();

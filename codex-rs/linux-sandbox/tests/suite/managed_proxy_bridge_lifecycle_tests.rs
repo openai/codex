@@ -1,7 +1,9 @@
-//! Verify bridge task lifetime and mount cleanup with live proxy connections.
+//! Verify sandbox supervisor, mount cleanup, and proxy bridge lifetimes.
 
 use super::*;
 use pretty_assertions::assert_eq;
+use rustix::process;
+use rustix::process::WaitIdOptions;
 use std::fs;
 use std::io;
 use std::os::unix::process::ExitStatusExt;
@@ -46,6 +48,7 @@ while :; do
     case $reply in
         next) ;;
         socks) proxy=${ALL_PROXY#*://} ;;
+        hold) printf R >&"$fd"; read -r _ ;;
         *) exit "$reply" ;;
     esac
 done
@@ -66,6 +69,7 @@ done
                 format!("socks5://{}", socks_listener.local_addr()?),
             )
             .process_group(/*pgroup*/ 0)
+            .stdin(Stdio::piped())
             .kill_on_drop(true)
             .args(["--", "bash", "-c", script])
             .spawn()?;
@@ -91,6 +95,8 @@ done
 
     async fn finish(mut self, action: Finish) -> io::Result<()> {
         let pid = self.pid();
+        // Keep the workload blocked on stdin even when wait_with_output closes its pipes.
+        let _stdin = self.child.stdin.take().unwrap();
         let stream = self.upstreams.last_mut().unwrap();
         let expected = match action {
             Finish::Exit(code) => {
@@ -102,6 +108,8 @@ done
                 (None, Some(libc::SIGKILL))
             }
             Finish::KillLauncher => {
+                stream.write_all(b"hold\n").await?;
+                assert_eq!(stream.read_u8().await?, b'R');
                 self.child.start_kill()?;
                 (None, Some(libc::SIGKILL))
             }
@@ -137,6 +145,81 @@ fn host_bridge_tasks(launcher: i32) -> io::Result<Vec<i32>> {
         }
     }
     Ok(tasks)
+}
+
+#[tokio::test]
+async fn inner_stage_checks_supervisors_and_stops_with_bubblewrap() -> io::Result<()> {
+    let profile = PermissionProfile::read_only();
+    let policy = profile.file_system_sandbox_policy();
+    let system = codex_sandboxing::find_system_bwrap_in_path(&policy, &std::env::current_dir()?);
+    let supported = system.filter(|path| {
+        let Ok(help) = std::process::Command::new(path).arg("--help").output() else {
+            return false;
+        };
+        String::from_utf8_lossy(&help.stdout).contains("--as-pid-1")
+            || String::from_utf8_lossy(&help.stderr).contains("--as-pid-1")
+    });
+    let Some(bwrap) = supported.or_else(|| cargo_bin("bwrap").ok()) else {
+        eprintln!("skipping launcher test: no bubblewrap with --as-pid-1");
+        return Ok(());
+    };
+    // Omit --die-with-parent so only the inner helper can arrange cleanup.
+    let script = r#"
+        exec {launcher_fd}</proc/self/statm {supervisor_fd}<"$SUPERVISOR_STATM"
+        exec "$BWRAP" --unshare-user --unshare-pid --as-pid-1 --cap-drop ALL \
+            --ro-bind / / -- "$HELPER" --sandbox-policy-cwd / --permission-profile "$PROFILE" \
+            --apply-seccomp-then-exec \
+            --launcher-statm-fd="$launcher_fd" --launcher-statm-fd="$supervisor_fd" \
+            -- sh -ec 'printf R; read -r _'
+    "#;
+    let mut launch = Command::new("bash");
+    launch
+        .args(["-ec", script])
+        .env("BWRAP", bwrap)
+        .env("HELPER", cargo_bin("codex-linux-sandbox").unwrap())
+        .env("PROFILE", serde_json::to_string(&profile)?)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true);
+
+    // Keep the exited supervisor's proc entry readable until the startup check.
+    let mut exited = std::process::Command::new("true").spawn()?;
+    process::waitid(
+        process::WaitId::Pid(process::Pid::from_child(&exited)),
+        WaitIdOptions::EXITED | WaitIdOptions::NOWAIT,
+    )?;
+    let dead = format!("/proc/{}/statm", exited.id());
+    let stopped = launch.env("SUPERVISOR_STATM", dead).output().await;
+    exited.wait()?;
+    let stopped = stopped?;
+    let stderr = String::from_utf8_lossy(&stopped.stderr);
+    if stderr.starts_with("bwrap: No permissions to create new namespace")
+        || (stderr.starts_with("bwrap:") && is_managed_proxy_permission_error(&stderr))
+    {
+        eprintln!("skipping launcher test: {stderr}");
+        return Ok(());
+    }
+    let killed = 128 + libc::SIGKILL;
+    assert_eq!(stopped.status.code(), Some(killed), "{stopped:?}");
+    assert!(stopped.stdout.is_empty(), "{stopped:?}");
+    assert!(stderr.is_empty(), "{stopped:?}");
+
+    let error = launch.env("SUPERVISOR_STATM", "/dev/null").output().await?;
+    assert_eq!(error.status.code(), Some(1), "{error:?}");
+    assert!(error.stdout.is_empty(), "{error:?}");
+    let diagnostic = "failed to read launcher statm:";
+    let stderr = String::from_utf8_lossy(&error.stderr);
+    assert!(stderr.starts_with(diagnostic), "{error:?}");
+
+    let live = format!("/proc/{}/statm", std::process::id());
+    let mut child = launch.env("SUPERVISOR_STATM", live).spawn()?;
+    let mut stdout = child.stdout.take().unwrap();
+    assert_eq!(timeout(OPERATION_TIMEOUT, stdout.read_u8()).await??, b'R');
+    child.start_kill()?;
+    // Stdin is still open, so EOF proves the command stopped with Bubblewrap.
+    assert_eq!(timeout(OPERATION_TIMEOUT, stdout.read(&mut [0])).await??, 0);
+    child.wait().await?;
+    Ok(())
 }
 
 #[tokio::test]
