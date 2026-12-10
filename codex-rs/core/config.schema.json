@@ -1405,6 +1405,9 @@
             "retain_client_tool_outputs": {
               "type": "boolean"
             },
+            "reuse_executor_config_for_mcp": {
+              "type": "boolean"
+            },
             "rollout_budget": {
               "$ref": "#/definitions/FeatureToml_for_RolloutBudgetConfigToml"
             },
@@ -9013,6 +9016,9 @@
           "type": "boolean"
         },
         "retain_client_tool_outputs": {
+          "type": "boolean"
+        },
+        "reuse_executor_config_for_mcp": {
           "type": "boolean"
         },
         "rollout_budget": {

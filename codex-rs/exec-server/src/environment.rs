@@ -1,7 +1,9 @@
 mod connect_options;
 mod discovery_recovery;
 mod discovery_v2;
+mod executor_config;
 pub use discovery_v2::supports_capability_discovery_v2;
+pub use executor_config::ExecutorPolicyInputs;
 
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -116,6 +118,17 @@ pub struct EnvironmentManager {
 pub struct EnvironmentReadyInfo {
     /// Ordered capability roots selected for this environment.
     pub selected_capability_roots: Vec<SelectedCapabilityRoot>,
+}
+
+impl EnvironmentReadyInfo {
+    /// A new Ready report can supersede a read even when it repeats the same roots.
+    pub fn same_report(previous: Option<&Arc<Self>>, current: Option<&Arc<Self>>) -> bool {
+        match (previous, current) {
+            (None, None) => true,
+            (Some(previous), Some(current)) => Arc::ptr_eq(previous, current),
+            _ => false,
+        }
+    }
 }
 
 /// Maximum capability roots accepted from environment ready information.
@@ -714,6 +727,7 @@ pub struct Environment {
     skills: ScopedSkillsConfig,
     remote_client: Option<LazyRemoteExecServerClient>,
     ready_info: Arc<ArcSwapOption<EnvironmentReadyInfo>>,
+    executor_config: Arc<executor_config::ExecutorConfigCache>,
     // No sender means an ordinary environment. A provisioned environment retains a sender whose
     // value is None while Pending, Some(Ok(())) when Ready, or Some(Err(error)) when Failed.
     provisioning_status_tx: Option<watch::Sender<Option<Result<(), String>>>>,
@@ -732,6 +746,7 @@ impl Environment {
             remote_client: None,
             skills: ScopedSkillsConfig::default(),
             ready_info: Arc::new(ArcSwapOption::empty()),
+            executor_config: Default::default(),
             provisioning_status_tx: None,
             startup_task: Arc::new(Mutex::new(None)),
             exec_backend: Arc::new(LocalProcess::default()),
@@ -813,6 +828,7 @@ impl Environment {
             remote_client: None,
             skills: ScopedSkillsConfig::default(),
             ready_info: Arc::new(ArcSwapOption::empty()),
+            executor_config: Default::default(),
             provisioning_status_tx: None,
             startup_task: Arc::new(Mutex::new(None)),
             exec_backend: Arc::new(LocalProcess::with_local_runtime_paths(
@@ -849,6 +865,7 @@ impl Environment {
             remote_client: Some(client.clone()),
             skills,
             ready_info: Arc::new(ArcSwapOption::empty()),
+            executor_config: Default::default(),
             provisioning_status_tx: None,
             startup_task: Arc::new(Mutex::new(None)),
             exec_backend,

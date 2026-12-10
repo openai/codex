@@ -923,6 +923,22 @@ impl ThreadEnvironments {
             .collect()
     }
 
+    /// A turn can temporarily select different executors from the thread defaults.
+    pub(crate) fn invalidate_mcp_inputs(&self) {
+        let reloaded_at = tokio::time::Instant::now();
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let configured = self
+            .configured
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        for selected in state.environments.iter().chain(&configured.environments) {
+            selected
+                .attachment
+                .environment
+                .invalidate_mcp_inputs(reloaded_at);
+        }
+    }
+
     /// Returns installed owner configuration without treating pending attachments as ready.
     pub(crate) fn default_config_for(
         selections: &[TurnEnvironmentSelection],

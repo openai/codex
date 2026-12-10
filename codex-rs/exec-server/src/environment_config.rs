@@ -1,4 +1,6 @@
 use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::Weak;
 
 use codex_config::CONFIG_TOML_FILE;
 use codex_config::ConfigLayerSource;
@@ -21,8 +23,12 @@ use codex_file_system::ExecutorFileSystem;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_home_dir::find_codex_home;
 use codex_utils_path_uri::PathUri;
+use tokio::sync::watch;
+use tokio::time::Instant;
 
 use crate::Environment;
+use crate::EnvironmentConnectionState;
+use crate::EnvironmentReadyInfo;
 use crate::ExecServerError;
 
 #[derive(Debug, thiserror::Error)]
@@ -94,13 +100,86 @@ fn include_startup_preference(
     }
 }
 
+/// A reconnect can reuse the same registration and end up back in Connected.
+pub struct ExecutorConfigConnection {
+    registration: Option<String>,
+    state: watch::Receiver<EnvironmentConnectionState>,
+}
+
+impl ExecutorConfigConnection {
+    pub fn capture(environment: &Environment) -> Option<Self> {
+        let mut state = environment.subscribe_connection_state()?;
+        if *state.borrow_and_update() != EnvironmentConnectionState::Connected {
+            return None;
+        }
+        Some(Self {
+            registration: environment.cached_executor_registration_id(),
+            state,
+        })
+    }
+
+    pub fn is_unchanged(&self, environment: &Environment) -> bool {
+        self.registration == environment.cached_executor_registration_id() && {
+            let state = self.state.borrow();
+            *state == EnvironmentConnectionState::Connected
+                && self.state.has_changed().is_ok_and(|changed| !changed)
+        }
+    }
+}
+
+/// The executor and directory observed before an attachment reads capabilities or config.
+pub(crate) struct ExecutorConfigRead {
+    pub(crate) started_at: Instant,
+    environment: Weak<Environment>,
+    cwd: PathUri,
+    connection: Option<ExecutorConfigConnection>,
+    ready_info: Option<Arc<EnvironmentReadyInfo>>,
+}
+
+impl ExecutorConfigRead {
+    pub(crate) fn is_valid_for(&self, environment: &Environment, cwd: &PathUri) -> bool {
+        std::ptr::eq(self.environment.as_ptr(), environment)
+            && self.cwd == *cwd
+            && EnvironmentReadyInfo::same_report(
+                self.ready_info.as_ref(),
+                environment.last_ready_info().as_ref(),
+            )
+            && self
+                .connection
+                .as_ref()
+                .is_some_and(|connection| connection.is_unchanged(environment))
+    }
+}
+
 impl Environment {
-    /// Reads executor-owned HTTP MCP servers, allowing the full timeout after `timeout_start`.
+    pub(crate) fn begin_config_read(self: &Arc<Self>, cwd: &PathUri) -> Arc<ExecutorConfigRead> {
+        Arc::new(ExecutorConfigRead {
+            started_at: Instant::now(),
+            environment: Arc::downgrade(self),
+            cwd: cwd.clone(),
+            connection: ExecutorConfigConnection::capture(self),
+            ready_info: self.last_ready_info(),
+        })
+    }
+
+    /// Reuse a completed read when available. A miss gets the full RPC timeout after `timeout_start`.
     pub async fn discover_http_mcp_servers(
         &self,
         cwd: PathUri,
+        reuse_cached_inputs: bool,
         timeout_start: impl Future<Output = ()>,
     ) -> Result<Vec<(String, McpServerConfig)>, ExecServerError> {
+        // An unusable combined response must not prevent an MCP-only read.
+        if reuse_cached_inputs
+            && let Some(inputs) = self.cached_mcp_inputs(&cwd)
+            && let Ok(servers) = Self::resolve_http_mcp_servers(
+                &inputs.config,
+                inputs.info.capabilities.http_header_env_vars,
+            )
+        {
+            return Ok(servers);
+        }
+
         let request = async {
             let capabilities = self.info().await?.capabilities;
             if !capabilities.environment_config_read {
@@ -119,22 +198,45 @@ impl Environment {
         let Some(response) = response else {
             return Ok(Vec::new());
         };
-        let requirements = compose_requirements_for_hostname(
-            response.requirements.layers.into_iter().map(|layer| {
-                RequirementsLayerEntry::from_toml(RequirementSource::Unknown, layer.toml)
-            }),
-            response.hostname.as_deref(),
-        )
-        .map_err(|error| {
-            ExecServerError::Protocol(format!("invalid executor-local MCP requirements: {error}"))
-        })?
-        .and_then(|requirements| requirements.mcp_servers);
+        Self::resolve_http_mcp_servers(&response, http_header_env_vars)
+    }
+
+    fn resolve_http_mcp_servers(
+        response: &EnvironmentConfigReadResponse,
+        http_header_env_vars: bool,
+    ) -> Result<Vec<(String, McpServerConfig)>, ExecServerError> {
+        // Combined reads also contain policy fields. Compose only the MCP requirements,
+        // preserving an explicitly empty allowlist.
+        let mut requirements = Vec::new();
+        for layer in &response.requirements.layers {
+            let mut table = toml::from_str::<toml::Table>(&layer.toml).map_err(|error| {
+                ExecServerError::Protocol(format!(
+                    "invalid executor-local MCP requirements: {error}"
+                ))
+            })?;
+            table.retain(|key, _| key == "mcp_servers");
+            if !table.is_empty() {
+                requirements.push(RequirementsLayerEntry::from_toml_value(
+                    RequirementSource::Unknown,
+                    toml::Value::Table(table),
+                ));
+            }
+        }
+        let requirements =
+            compose_requirements_for_hostname(requirements, response.hostname.as_deref())
+                .map_err(|error| {
+                    ExecServerError::Protocol(format!(
+                        "invalid executor-local MCP requirements: {error}"
+                    ))
+                })?
+                .and_then(|requirements| requirements.mcp_servers);
         let mut merged = toml::Value::Table(toml::map::Map::new());
-        for layer in response.config.layers {
-            let config = toml::from_str::<toml::Value>(&layer.toml).map_err(|error| {
+        for layer in &response.config.layers {
+            let mut config = toml::from_str::<toml::Table>(&layer.toml).map_err(|error| {
                 ExecServerError::Protocol(format!("invalid executor-local MCP config: {error}"))
             })?;
-            codex_config::merge_toml_values(&mut merged, &config);
+            config.retain(|key, _| key == "mcp_servers");
+            codex_config::merge_toml_values(&mut merged, &toml::Value::Table(config));
         }
         let mut servers = merged
             .get("mcp_servers")

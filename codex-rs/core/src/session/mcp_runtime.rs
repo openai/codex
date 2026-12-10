@@ -263,7 +263,11 @@ impl Session {
             }
             let environment_id = selected.selection.environment_id.as_str();
             let discovery = environment
-                .discover_http_mcp_servers(selected.cwd().clone(), timeout_start.clone())
+                .discover_http_mcp_servers(
+                    selected.cwd().clone(),
+                    self.enabled(Feature::ReuseExecutorConfigForMcp),
+                    timeout_start.clone(),
+                )
                 .await;
             let outcome = if discovery.is_ok() {
                 "success"

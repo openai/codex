@@ -474,6 +474,10 @@ impl Session {
     }
 
     pub(super) fn mark_mcp_runtime_dirty(&self, reason: McpRefreshReason) {
+        // Invalidate before a refresh worker can consume the reload.
+        if reason == McpRefreshReason::McpConfigReloaded {
+            self.services.turn_environments.invalidate_mcp_inputs();
+        }
         self.mcp_refresh.invalidate(reason);
         self.services.mcp_runtime.invalidate_apps_tool_refresh();
     }

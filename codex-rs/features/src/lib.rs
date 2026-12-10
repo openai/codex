@@ -241,6 +241,8 @@ pub enum Feature {
     CwdRelativeTurnDiffs,
     /// Enable runtime metrics snapshots via a manual reader.
     RuntimeMetrics,
+    /// Reuse completed executor config reads during MCP discovery.
+    ReuseExecutorConfigForMcp,
     /// Record the causes consumed by successful MCP runtime refreshes.
     McpRefreshReasonTelemetry,
     /// Capture internal direct-tool dependency paths for turn attribution.
@@ -1615,6 +1617,12 @@ pub const FEATURES: &[FeatureSpec] = &[
     FeatureSpec {
         id: Feature::RuntimeMetrics,
         key: "runtime_metrics",
+        stage: Stage::UnderDevelopment,
+        default_enabled: false,
+    },
+    FeatureSpec {
+        id: Feature::ReuseExecutorConfigForMcp,
+        key: "reuse_executor_config_for_mcp",
         stage: Stage::UnderDevelopment,
         default_enabled: false,
     },
