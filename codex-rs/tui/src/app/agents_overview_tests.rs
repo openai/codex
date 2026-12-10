@@ -2170,7 +2170,7 @@ async fn overview_model_grouping_shows_details_and_preserves_selection() {
     let selected = ThreadId::from_u128(/*value*/ 1);
     let mut view = app.agents_overview_view(threads, Some(selected));
     for _ in 0..3 {
-        view.handle_key_event(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::NONE));
+        view.handle_key_event(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL));
     }
     assert_eq!(
         app.agents_overview.view_state.lock().unwrap().grouping,
@@ -3214,7 +3214,7 @@ async fn cancelling_resume_picker_preserves_command_center_state() -> Result<()>
         let view = app.agents_overview_view(threads.into(), Some(selected));
         app.chat_widget.show_bottom_pane_view(Box::new(view));
         for key in [
-            KeyEvent::new(KeyCode::Char('g'), KeyModifiers::NONE),
+            KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL),
             KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE),
             KeyEvent::new(KeyCode::Char('S'), KeyModifiers::NONE),
             KeyCode::Esc.into(),
@@ -4334,7 +4334,7 @@ async fn overview_grouping_persists_across_config_reloads() -> Result<()> {
         ),
     ] {
         let mut view = app.agents_overview_view(Vec::new(), /*selected_thread_id*/ None);
-        view.handle_key_event(KeyCode::Char('g').into());
+        view.handle_key_event(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL));
         drop(view);
         assert_eq!(
             app.agents_overview.view_state.lock().unwrap().grouping,
@@ -4419,7 +4419,7 @@ async fn command_center_new_actions_use_selection_and_leave_metadata_text_alone(
         assert!(
             matches!(rx.try_recv(), Ok(AppEvent::NewAgentsOverviewWorktree { backend_id: Some(id), cwd: Some(cwd) }) if id == owner && cwd.as_path() == target.cwd.as_path())
         );
-        view.handle_key_event(KeyCode::Char('g').into());
+        view.handle_key_event(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL));
         if grouping_index == 0 {
             assert!(rx.try_recv().is_err());
         } else {

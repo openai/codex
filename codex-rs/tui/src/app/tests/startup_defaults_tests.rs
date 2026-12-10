@@ -121,7 +121,7 @@ async fn agents_overview_startup_restores_saved_grouping() -> Result<()> {
     })
     .await??;
     drop(run);
-    insta::assert_snapshot!(grouping_header, @"Agent command center  Group: Status  g");
+    insta::assert_snapshot!(grouping_header, @"Agent command center  Group: Status  ⌃g");
     stop_interrupted_startup_recorder(proxy).await
 }
 

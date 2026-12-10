@@ -2,7 +2,7 @@
 source: tui/src/app/agents_overview_discovery_tests.rs
 expression: rendered
 ---
-  Agent command center  Group: Status  g
+  Agent command center  Group: Status  ⌃g
    All 3   Needs you 0   Working 0   Ready 0   Inactive 3
   ────────────────────────────────────────────────────────────────────────────
       Tasks                                                 Status    Updated

@@ -3,7 +3,7 @@ source: tui/src/app/daemon_menu_tests.rs
 assertion_line: 125
 expression: "render_bottom_popup(&app.chat_widget,\nwidth).replace(r\"C:\\cli-build\\bin\\codex\", \"/x/cli-build/bin/codex\")"
 ---
-  Agent command center  Group: Project  g
+  Agent command center  Group: Project  ⌃g
    All 0   Needs you 0   Working 0   Ready 0   Inactive 0                          tab/⇧tab filter
   ────────────────────────────────────────────────────────────────────────────────────────────────
   No tasks yet                                            │

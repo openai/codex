@@ -28,6 +28,7 @@ use crate::key_hint::KeyBindingListExt;
 use crate::key_hint::ShortcutHint;
 use crate::key_hint::is_plain_text_key_event;
 use crate::keymap::AgentsKeymap;
+use crate::keymap::KeymapActionId;
 use crate::keymap::KeymapContext;
 use crate::keymap::KeymapContextSet;
 use crate::keymap::ListAction;
@@ -392,6 +393,28 @@ impl AgentsOverviewView {
             center_shortcut_keys,
             worktrees_enabled,
         };
+        // Add Command Center aliases to this view's list, respecting remaps and chord prefixes.
+        let workspace = KeymapContextSet::default().with_command_center_navigation();
+        let keymap = &view.editor_keymap;
+        for (action, bindings, ch) in [
+            ("jump_top", &mut view.keymap.jump_top, 'g'),
+            ("jump_bottom", &mut view.keymap.jump_bottom, 'G'),
+        ] {
+            let id = KeymapActionId {
+                context: KeymapContext::List,
+                action,
+            };
+            let key = KeyCode::Char(ch).into();
+            if keymap.chords.configured_specs(id).is_none()
+                && !view.center_shortcut_keys.is_pressed(key)
+                && !keymap.has_single_binding(key, workspace)
+                && !keymap.app.select_transcript.is_pressed(key)
+            {
+                let binding = crate::key_hint::KeyBinding::from_event(key);
+                bindings.insert(0, binding);
+                view.center_shortcut_keys.push(binding);
+            }
+        }
         if selected_thread_id.is_none() && view.state().show_more_selected {
             view.selected = usize::MAX;
         }

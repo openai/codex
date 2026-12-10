@@ -11,14 +11,14 @@ expression: "screen(&view, width, height)"
   Navigate                 Tasks                      View
   ↑      Up                n          New             tab/⇧tab  Filter
   ↓      Down              w          New worktree    /         Search
-  enter  Open              o          Resume          g         Group
+  enter  Open              o          Resume          ⌃g        Group
   pgup   Page up           f          Fork
   pgdn   Page down         r          Rename
-  ⇧↓     Next group        x          Stop
-  ⇧↑     Previous group    a          Archive
-  ⌃c     Quit              h          Hide
-                           backspace  Delete
-
+  g      First item        x          Stop
+  ⇧g     Last item         a          Archive
+  ⇧↓     Next group        h          Hide
+  ⇧↑     Previous group    backspace  Delete
+  ⌃c     Quit
 
 
 

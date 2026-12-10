@@ -52,6 +52,8 @@ impl AgentsOverviewView {
             (ListAction::Accept, "Open"),
             (ListAction::PageUp, "Page up"),
             (ListAction::PageDown, "Page down"),
+            (ListAction::JumpTop, "First item"),
+            (ListAction::JumpBottom, "Last item"),
         ] {
             navigate.push(self.center_list_hint(action), label);
         }

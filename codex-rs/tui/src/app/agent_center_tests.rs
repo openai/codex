@@ -216,7 +216,7 @@ async fn dot_row_shares_task_columns_before_the_pinned_group() {
 }
 
 #[tokio::test]
-async fn live_center_home_and_end_preserve_selection_across_refreshes() {
+async fn live_center_jumps_preserve_selection_across_refreshes() {
     let mut app = make_test_app().await;
     let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
     app.app_event_tx = AppEventSender::new(tx);
@@ -230,7 +230,7 @@ async fn live_center_home_and_end_preserve_selection_across_refreshes() {
     state.lock().unwrap().has_more = true;
     let view = || app.agents_overview_view(vec![thread.clone()], /*selected_thread_id*/ None);
     let mut center = view();
-    center.handle_key_event(KeyCode::End.into());
+    center.handle_key_event(KeyCode::Char('G').into());
     assert!(screen(&view(), /*width*/ 88, /*height*/ 14).contains("›   Show more"));
     let mut center = view();
     center.handle_key_event(KeyCode::Home.into());
@@ -968,6 +968,11 @@ async fn live_center_pages_full_task_rows_and_restores_the_first_heading() {
         assert_eq!(selected(&view), expected);
     }
 
+    view.handle_key_event(KeyCode::Char('g').into());
+    assert_eq!(selected(&view), ids[0]);
+    view.handle_key_event(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::SHIFT));
+    assert_eq!(selected(&view), ids[29]);
+
     // Three visible lines fit one complete title and detail pair.
     view.handle_key_event(KeyCode::Home.into());
     screen(&view, /*width*/ 40, /*height*/ 9);
@@ -1247,7 +1252,7 @@ async fn live_center_navigation_and_complete_hints() {
     for (name, width, height) in [
         ("live_center_help_three_columns", 100, 24),
         ("live_center_help_two_columns", 60, 24),
-        ("live_center_help_one_column", 40, 32),
+        ("live_center_help_one_column", 40, 34),
         ("live_center_navigation_and_complete_hints", 40, 24),
     ] {
         insta::assert_snapshot!(name, screen(&view, width, height));
@@ -1257,7 +1262,7 @@ async fn live_center_navigation_and_complete_hints() {
     assert_ne!(screen(&view, /*width*/ 40, /*height*/ 24), top);
     view.handle_key_event(KeyCode::PageDown.into());
     let bottom = screen(&view, /*width*/ 40, /*height*/ 24);
-    assert!(bottom.contains("/         Search") && bottom.contains("g         Group"));
+    assert!(bottom.contains("/         Search") && bottom.contains("⌃g        Group"));
     assert_eq!(first_open_end, bottom);
     assert!(!view.scroll_mouse(WHEEL_DOWN));
     assert!(view.scroll_mouse(MouseEvent {
@@ -1370,10 +1375,14 @@ async fn live_center_hints_follow_configured_bindings() {
     let mut app = make_test_app_with_chat().await;
     let config: TuiKeymap = toml::from_str(
         r#"
+[global]
+open_external_editor = 'ctrl-g'
+focus_pane_right = 'g'
 [list]
 move_up = 'k'
 move_down = 'j'
 page_up = []
+jump_bottom = 'f8'
 [agents]
 archive = []
 rename = 'z r'
@@ -1381,7 +1390,7 @@ toggle_pin = 'z p'
 "#,
     )
     .unwrap();
-    app.keymap = RuntimeKeymap::from_config(&config).unwrap();
+    app.keymap = RuntimeKeymap::for_session(&config, /*workspace*/ true).unwrap();
     app.agents_overview.pins_by_backend =
         [(crate::backend_id::BackendId::new(), Some(Vec::new()))].into();
     let view = app.agents_overview_view(Vec::new(), /*selected_thread_id*/ None);

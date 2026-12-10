@@ -1710,12 +1710,19 @@ impl RuntimeKeymap {
         ] {
             if configured.is_none() {
                 bindings.retain(|binding| {
+                    let grouping = defaults.agents.toggle_grouping.contains(binding);
+                    let mut contexts =
+                        KeymapContextSet::new(KeymapContext::Agents).with(KeymapContext::List);
+                    if workspace && grouping {
+                        contexts = contexts.with_command_center_navigation();
+                    }
                     !configured_context_binding_is_used(&keymap.agents, *binding)
                         && !configured_context_binding_is_used(&keymap.list, *binding)
-                        && !configured_context_binding_is_used(&keymap.global, *binding)
+                        // Grouping and the external editor never share focus.
+                        && (!configured_context_binding_is_used(&keymap.global, *binding)
+                            || (grouping && app.open_external_editor.contains(binding)))
                         && !chords.bindings.iter().any(|chord| {
-                            chord.action.context.overlaps(KeymapContext::Agents)
-                                && chord.chord.prefix == *binding
+                            chord.chord.prefix == *binding && contexts.contains_action(chord.action)
                         })
                 });
             }
@@ -2372,7 +2379,7 @@ impl RuntimeKeymapData {
                 delete: default_bindings![plain(KeyCode::Backspace)],
                 hide: default_bindings![plain(KeyCode::Char('h'))],
                 toggle_pin: default_bindings![plain(KeyCode::Char('p'))],
-                toggle_grouping: default_bindings![plain(KeyCode::Char('g'))],
+                toggle_grouping: default_bindings![ctrl(KeyCode::Char('g'))],
                 chord_hints: Arc::default(),
             },
             approval: ApprovalKeymap {
@@ -4531,6 +4538,21 @@ mod tests {
             keymap.agents.stop = Some(one(binding));
             assert!(RuntimeKeymap::from_config(&keymap).is_ok());
         }
+    }
+
+    #[test]
+    fn grouping_yields_to_a_workspace_chord_only_when_active() {
+        let keymap =
+            toml::from_str("[global]\nopen_external_editor = []\nfocus_main_composer = 'ctrl-g c'")
+                .unwrap();
+        let workspace = RuntimeKeymap::for_session(&keymap, /*workspace*/ true).unwrap();
+        assert!(workspace.agents.toggle_grouping.is_empty());
+
+        let classic = RuntimeKeymap::for_session(&keymap, /*workspace*/ false).unwrap();
+        assert_eq!(
+            classic.agents.toggle_grouping,
+            RuntimeKeymap::defaults().agents.toggle_grouping
+        );
     }
 
     #[test]

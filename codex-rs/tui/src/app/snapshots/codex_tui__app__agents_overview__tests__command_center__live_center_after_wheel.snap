@@ -2,7 +2,7 @@
 source: tui/src/app/agent_center_tests.rs
 expression: "format!(\"{next_page}\\n\\n{short_page}\")"
 ---
-  Agent command center  Group: Project  g
+  Agent command center  Group: Project  ⌃g
    All 5   Needs you 0   Working 0           ›
   ────────────────────────────────────────────
   ↑   Tasks
@@ -13,7 +13,7 @@ expression: "format!(\"{next_page}\\n\\n{short_page}\")"
   ↓
   enter show selection · ? help · ↑/↓ move
 
-  Agent command center  Group: Project  g
+  Agent command center  Group: Project  ⌃g
    All 5   Needs you 0   Working 0           ›
   ────────────────────────────────────────────
   ↑   Tasks

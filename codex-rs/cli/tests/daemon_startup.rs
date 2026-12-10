@@ -697,6 +697,8 @@ model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "respo
                         )
                         .replace(&*workspace_path.to_string_lossy(), "[WORKSPACE]")
                         .replace(&*home.path().to_string_lossy(), "[CODEX_HOME]")
+                        .replace("⌃g", "^g")
+                        .replace("ctrl+g", "^g")
                         .replace("     tab/⇧tab filter", "tab/shift+tab filter");
                         let transition = transition.lines().map(str::trim_end).collect::<Vec<_>>().join("\n");
                         let snapshot = codex_utils_cargo_bin::find_resource!(

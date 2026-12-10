@@ -10,13 +10,13 @@ expression: "screen(&view, 100, 24)"
   Navigate                 Tasks                      View
   k      Up                n          New             tab/⇧tab  Filter
   j      Down              w          New worktree    /         Search
-  enter  Open              o          Resume          g         Group
+  enter  Open              o          Resume          ⌃g        Group
   pgdn   Page down         f          Fork
-  ⇧j     Next group        z r        Rename
-  ⇧k     Previous group    x          Stop
-  ⌃c     Quit              h          Hide
-                           backspace  Delete
-                           z p        Pin/unpin
+  home   First item        z r        Rename
+  f8     Last item         x          Stop
+  ⇧j     Next group        h          Hide
+  ⇧k     Previous group    backspace  Delete
+  ⌃c     Quit              z p        Pin/unpin
 
 
 

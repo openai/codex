@@ -205,6 +205,10 @@ impl KeymapContextSet {
         }
     }
 
+    pub(crate) const fn with_command_center_navigation(self) -> Self {
+        self.with_pane_directions().with_main_composer_focus()
+    }
+
     pub(crate) const fn with_pane_directions(self) -> Self {
         Self(self.0 | PANE_DIRECTION)
     }

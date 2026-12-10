@@ -13,6 +13,8 @@ expression: "screen(&view, width, height)"
   enter  Open
   pgup   Page up
   pgdn   Page down
+  g      First item
+  ⇧g     Last item
   ⇧↓     Next group
   ⇧↑     Previous group
   ⌃c     Quit
@@ -31,6 +33,6 @@ expression: "screen(&view, width, height)"
   View
   tab/⇧tab  Filter
   /         Search
-  g         Group
+  ⌃g        Group
 
   esc back

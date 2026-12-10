@@ -318,7 +318,7 @@ impl App {
                 .as_ref()
                 .is_some_and(|view| !view.owns_nested_input())
         {
-            return contexts.with_pane_directions().with_main_composer_focus();
+            return contexts.with_command_center_navigation();
         }
         if self.workspace_center_owns_input() {
             return contexts;
