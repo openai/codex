@@ -152,6 +152,86 @@ async fn embedded_registration_respects_account_update_opt_out(
     Ok(())
 }
 
+async fn signed_out_processor(
+    home: &tempfile::TempDir,
+) -> anyhow::Result<(
+    Arc<super::MessageProcessor>,
+    mpsc::Receiver<OutgoingEnvelope>,
+)> {
+    let mut config = load_default_config_for_test(home).await;
+    // A signed-out processor would otherwise fetch the plugin marketplace on startup.
+    config.features.disable(Feature::Plugins)?;
+    let config = Arc::new(config);
+    let auth =
+        AuthManager::shared_from_config(config.as_ref(), /*enable_codex_api_key_env*/ false)
+            .await?;
+    Ok(build_test_processor(config, auth).await)
+}
+
+#[test_case(ConnectionOrigin::RemoteControl, "codex_chatgpt_ios_remote", true; "ios")]
+#[test_case(ConnectionOrigin::RemoteControl, "codex_chatgpt_android_remote", true; "android")]
+#[test_case(ConnectionOrigin::RemoteControl, "Codex Desktop", false; "desktop")]
+#[test_case(ConnectionOrigin::Stdio, "codex_chatgpt_ios_remote", false; "local")]
+#[tokio::test]
+async fn mobile_remote_control_skips_mcp_startup_updates(
+    origin: ConnectionOrigin,
+    client_name: &str,
+    muted: bool,
+) -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    let (processor, mut outgoing) = signed_out_processor(&home).await?;
+    let session = Arc::new(ConnectionSessionState::new(origin));
+    let request = serde_json::from_value(json!({
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "clientInfo": { "name": client_name, "version": "1" },
+            "capabilities": { "optOutNotificationMethods": ["account/updated"] }
+        }
+    }))?;
+    let _activation = processor
+        .process_request(
+            TEST_CONNECTION_ID,
+            request,
+            &AppServerTransport::Stdio,
+            Arc::clone(&session),
+        )
+        .await
+        .expect("initialize should activate the connection");
+    let _: InitializeResponse = read_response(&mut outgoing, /*request_id*/ 1).await;
+    assert!(session.opts_out("account/updated"));
+    assert!(!session.opts_out("item/mcpToolCall/progress"));
+    let (writer, received) = mpsc::channel(/*buffer*/ 1);
+    let mut connections = HashMap::from([(
+        TEST_CONNECTION_ID,
+        OutboundConnectionState::new(
+            writer,
+            Arc::clone(&session.routing),
+            /*disconnect_sender*/ None,
+        ),
+    )]);
+    let notification = serde_json::from_value(json!({
+        "method": "mcpServer/startupStatus/updated",
+        "params": { "threadId": "thread", "name": "test", "status": "starting" }
+    }))?;
+    route_outgoing_envelope(
+        &mut connections,
+        OutgoingEnvelope::ToConnection {
+            connection_id: TEST_CONNECTION_ID,
+            message: OutgoingMessage::AppServerNotification(ServerNotificationEnvelope {
+                notification,
+                emitted_at_ms: None,
+            }),
+            write_complete_tx: None,
+        },
+    )
+    .await;
+    assert_eq!(received.is_empty(), muted);
+    processor.shutdown_threads().await;
+    processor.drain_background_tasks().await;
+    Ok(())
+}
+
 #[test_case("remoteControl/status/changed", false; "muted")]
 #[test_case("remoteControl/*", true; "only exact methods are muted")]
 #[tokio::test]
@@ -160,14 +240,7 @@ async fn json_registration_filters_targets_before_joining_broadcasts(
     receives_status: bool,
 ) -> anyhow::Result<()> {
     let home = tempfile::tempdir()?;
-    let mut config = load_default_config_for_test(&home).await;
-    // A signed-out processor would otherwise fetch the plugin marketplace on startup.
-    config.features.disable(Feature::Plugins)?;
-    let config = Arc::new(config);
-    let auth =
-        AuthManager::shared_from_config(config.as_ref(), /*enable_codex_api_key_env*/ false)
-            .await?;
-    let (processor, mut outgoing) = build_test_processor(config, auth).await;
+    let (processor, mut outgoing) = signed_out_processor(&home).await?;
     let session = Arc::new(ConnectionSessionState::new(ConnectionOrigin::Stdio));
     let (writer, mut joining) = mpsc::channel(/*buffer*/ 2);
     let (other, existing) = mpsc::channel(/*buffer*/ 2);

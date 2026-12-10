@@ -78,9 +78,6 @@ impl InitializeRequestProcessor {
             extensions,
             capabilities.mcp_server_openai_form_elicitation,
         );
-        let opt_out_notification_methods = capabilities
-            .opt_out_notification_methods
-            .unwrap_or_default();
         let ClientInfo {
             name,
             title: _title,
@@ -122,9 +119,17 @@ impl InitializeRequestProcessor {
         let user_agent_suffix = format!("{name}; {version}");
         let mutates_global_identity = !NON_ORIGINATING_CLIENT_NAMES.contains(&name.as_str());
         let codex_home = self.config.codex_home.clone();
+        let mut opt_out_notification_methods: HashSet<_> = capabilities
+            .opt_out_notification_methods
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+        if session.origin == ConnectionOrigin::RemoteControl && is_chatgpt_mobile_client(&name) {
+            opt_out_notification_methods.insert("mcpServer/startupStatus/updated".to_owned());
+        }
         let policy = Arc::new(DeliveryPolicy::new(
             experimental_api_enabled,
-            opt_out_notification_methods.into_iter().collect(),
+            opt_out_notification_methods,
         ));
         if session
             .initialize(InitializedConnectionSessionState {

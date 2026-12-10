@@ -9,11 +9,9 @@ use serde_json::Value as JsonValue;
 // image-generation payloads. Keep this response-only so persisted rollout
 // history, model resume history, and other APIs stay unchanged.
 const REDACTED_PAYLOAD: &str = "[redacted]";
-const CHATGPT_REMOTE_CLIENT_NAMES: &[&str] =
-    &["codex_chatgpt_android_remote", "codex_chatgpt_ios_remote"];
 
 pub(super) fn should_redact_thread_resume_payloads(client_name: Option<&str>) -> bool {
-    client_name.is_some_and(|client_name| CHATGPT_REMOTE_CLIENT_NAMES.contains(&client_name))
+    client_name.is_some_and(super::is_chatgpt_mobile_client)
 }
 
 pub(super) fn redact_thread_resume_payloads(turns: &mut [Turn]) {

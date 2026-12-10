@@ -772,6 +772,9 @@ server's startup attempt, even when notifications arrive together. It is null
 when there is no new measurement, including for reused connections, `starting`
 and `cancelled`. Older servers omit the field.
 
+Remote control skips these notifications for the ChatGPT iOS and Android
+clients. They can still request `mcpServerStatus/list`.
+
 # MCP server status
 
 For HTTP servers, `mcpServerStatus/list` returns the full configured endpoint in
