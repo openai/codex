@@ -49,6 +49,8 @@ use crate::tools::handlers::shell_spec::PERMISSIONS_NAMESPACE;
 use crate::tools::handlers::shell_spec::REQUEST_PERMISSIONS_TOOL_NAME;
 use crate::tools::handlers::unified_exec::preparation::ExecCommandLifetime;
 use crate::tools::handlers::unified_exec::preparation::ParsedExecCommand;
+use crate::tools::prepare_native_review_request;
+use crate::tools::registry::NativeReview;
 use crate::tools::registry::PreToolUseError;
 use crate::tools::registry::apply_pre_tool_use;
 use crate::tools::sandboxing::ExecApprovalRequirement;
@@ -56,6 +58,7 @@ use crate::tools::sandboxing::ToolCtx;
 
 enum ReviewPreparation<'a> {
     Mcp(&'a ToolInfo),
+    NativeToolCall,
     ApprovalAction,
 }
 
@@ -107,7 +110,7 @@ pub(crate) async fn review_tool_call(
         }
         _ => {
             return Err(CodexErr::InvalidRequest(
-                "expected a completed plaintext exec_command, apply_patch, request_permissions, or MCP call with a nonempty call ID".into(),
+                "expected a completed plaintext exec_command, apply_patch, request_permissions, native agent, or MCP call with a nonempty call ID".into(),
             ));
         }
     };
@@ -141,7 +144,7 @@ pub(crate) async fn review_tool_call(
             .map_err(tool_error)?
             .ok_or_else(|| {
                 CodexErr::InvalidRequest(
-                    "expected an exec_command, apply_patch, request_permissions, or MCP call"
+                    "expected an exec_command, apply_patch, request_permissions, native agent, or MCP call"
                         .into(),
                 )
             })?;
@@ -154,6 +157,8 @@ pub(crate) async fn review_tool_call(
             })?;
         let preparation = if let Some(info) = tool.runtime.mcp_tool_info() {
             ReviewPreparation::Mcp(info)
+        } else if tool.native_review == NativeReview::Required {
+            ReviewPreparation::NativeToolCall
         } else if is_supported_builtin {
             ReviewPreparation::ApprovalAction
         } else {
@@ -201,6 +206,10 @@ pub(crate) async fn review_tool_call(
                     mcp_tool_call::recorded::prepare_review_request(&invocation, tool_info)
                         .await
                         .map_err(tool_error)?;
+                (review_context(step), None, request)
+            }
+            ReviewPreparation::NativeToolCall => {
+                let request = prepare_native_review_request(&invocation).map_err(tool_error)?;
                 (review_context(step), None, request)
             }
             ReviewPreparation::ApprovalAction => {
