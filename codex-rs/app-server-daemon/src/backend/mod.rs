@@ -45,9 +45,15 @@ pub(crate) fn pid_update_loop_backend(paths: BackendPaths) -> PidBackend {
     )
 }
 
-pub(crate) async fn append_stderr_log_tail_context(pid_file: &Path, context: &mut String) {
+pub(crate) async fn append_stderr_log_tail_context(
+    pid_file: &Path,
+    context: &mut String,
+) -> &'static str {
     match pid::read_stderr_log_tail(pid_file).await {
-        Ok(Some(tail)) => tail.append_to_context(context),
+        Ok(Some(tail)) => {
+            tail.append_to_context(context);
+            return tail.child_failure;
+        }
         Ok(None) => {}
         Err(err) => {
             context.push_str(&format!(
@@ -55,4 +61,5 @@ pub(crate) async fn append_stderr_log_tail_context(pid_file: &Path, context: &mu
             ));
         }
     }
+    "unknown"
 }

@@ -758,22 +758,17 @@ impl Daemon {
                 Err(err) => break (err, false),
             }
         };
-        let context = self.app_server_not_ready_context().await;
-        Err(err).context(if exited_before_ready {
-            StartFailure::EarlyChildExit("readiness", context)
-        } else {
-            StartFailure::ReadinessTimeout(context)
-        })
-    }
-
-    async fn app_server_not_ready_context(&self) -> String {
         let mut context = format!(
             "app server did not become ready on {}",
             self.socket_path.display()
         );
         self.append_daemon_app_server_context(&mut context).await;
-        backend::append_stderr_log_tail_context(&self.pid_file, &mut context).await;
-        context
+        let failure = backend::append_stderr_log_tail_context(&self.pid_file, &mut context).await;
+        Err(err).context(if exited_before_ready {
+            StartFailure::EarlyChildExit("readiness", failure, context)
+        } else {
+            StartFailure::ReadinessTimeout(context)
+        })
     }
 
     async fn append_daemon_app_server_context(&self, context: &mut String) {
@@ -1595,7 +1590,10 @@ mod tests {
             managed_codex_bin: temp_dir.path().join("missing-codex"),
         };
         let stderr_log = daemon.pid_file.with_extension("stderr.log");
-        tokio::fs::write(&stderr_log, "unexpected argument")
+        // Keep the fatal header outside the displayed 4 KiB tail.
+        let cause = "x".repeat(4097);
+        let stderr = format!("Error: File exists\n\nCaused by:\n    {cause}\nunexpected argument");
+        tokio::fs::write(&stderr_log, stderr)
             .await
             .expect("write stderr log");
 
@@ -1627,9 +1625,12 @@ mod tests {
                 stderr_log.display()
             )
         );
-        assert_eq!(
-            super::StartError::from(error).failure_reason(),
-            "early_child_exit"
+        let failure = super::StartError::from(error);
+        assert_eq!(failure.failure_reason(), "early_child_exit");
+        assert!(
+            failure
+                .failure_tags()
+                .contains(&("child_failure", "already_exists"))
         );
     }
 }

@@ -775,6 +775,7 @@ async fn read_stderr_log_tail_returns_recent_complete_lines() {
         Some(PidLogTail {
             path: log_file,
             contents: "recent error\nusage".to_string(),
+            child_failure: "unknown",
         })
     );
 }

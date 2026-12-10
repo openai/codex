@@ -32,7 +32,9 @@ use crate::settings::DEFAULT_SHUTDOWN_GRACE_SECONDS;
 const STOP_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const STOP_FORCE_TIMEOUT: Duration = Duration::from_secs(10);
 const START_TIMEOUT: Duration = Duration::from_secs(10);
-const STDERR_LOG_TAIL_BYTES: u64 = 4096;
+const STDERR_LOG_TAIL_BYTES: usize = 4096;
+// The fatal header can precede a long cause chain or backtrace. Only display the usual tail.
+const STDERR_DIAGNOSTIC_BYTES: u64 = 64 * 1024;
 
 #[derive(Debug, Clone)]
 #[cfg_attr(not(any(unix, windows)), allow(dead_code))]
@@ -61,10 +63,14 @@ struct PidRecord {
 pub(crate) struct PidLogTail {
     pub(crate) path: PathBuf,
     pub(crate) contents: String,
+    pub(super) child_failure: &'static str,
 }
 
 impl PidLogTail {
     pub(crate) fn append_to_context(&self, context: &mut String) {
+        if self.contents.is_empty() {
+            return;
+        }
         context.push_str(&format!(
             "\n\nManaged app-server stderr ({}):",
             self.path.display()
@@ -479,18 +485,7 @@ pub(crate) async fn wait_for_process_exit(pid_file: &Path) {
 
 pub(crate) async fn read_stderr_log_tail(pid_file: &Path) -> Result<Option<PidLogTail>> {
     let path = stderr_log_file_for_pid_file(pid_file);
-    let Some(contents) = read_log_tail(&path, STDERR_LOG_TAIL_BYTES).await? else {
-        return Ok(None);
-    };
-    Ok(Some(PidLogTail { path, contents }))
-}
-
-fn stderr_log_file_for_pid_file(pid_file: &Path) -> PathBuf {
-    pid_file.with_extension("stderr.log")
-}
-
-async fn read_log_tail(path: &Path, byte_limit: u64) -> Result<Option<String>> {
-    let mut file = match fs::File::open(path).await {
+    let mut file = match fs::File::open(&path).await {
         Ok(file) => file,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(err) => {
@@ -507,24 +502,35 @@ async fn read_log_tail(path: &Path, byte_limit: u64) -> Result<Option<String>> {
         return Ok(None);
     }
 
-    let start = len.saturating_sub(byte_limit);
+    let start = len.saturating_sub(STDERR_DIAGNOSTIC_BYTES);
     file.seek(SeekFrom::Start(start))
         .await
         .with_context(|| format!("failed to seek stderr log {}", path.display()))?;
     let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)
+    file.take(STDERR_DIAGNOSTIC_BYTES)
+        .read_to_end(&mut bytes)
         .await
         .with_context(|| format!("failed to read stderr log {}", path.display()))?;
-    if start > 0
-        && let Some(newline_index) = bytes.iter().position(|byte| *byte == b'\n')
-    {
-        bytes.drain(..=newline_index);
-    }
-    let contents = String::from_utf8_lossy(&bytes).trim_end().to_string();
-    if contents.is_empty() {
-        return Ok(None);
-    }
-    Ok(Some(contents))
+    let complete_lines = |offset: usize| {
+        let tail = &bytes[offset..];
+        if (start > 0 || offset > 0)
+            && let Some(newline) = tail.iter().position(|byte| *byte == b'\n')
+        {
+            return &tail[newline + 1..];
+        }
+        tail
+    };
+    let diagnostic = complete_lines(0);
+    let tail = complete_lines(bytes.len().saturating_sub(STDERR_LOG_TAIL_BYTES));
+    Ok(Some(PidLogTail {
+        path,
+        contents: String::from_utf8_lossy(tail).trim_end().to_string(),
+        child_failure: crate::telemetry::child_failure(&String::from_utf8_lossy(diagnostic)),
+    }))
+}
+
+fn stderr_log_file_for_pid_file(pid_file: &Path) -> PathBuf {
+    pid_file.with_extension("stderr.log")
 }
 
 #[cfg(unix)]

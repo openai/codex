@@ -296,12 +296,14 @@ impl PidBackend {
                 }
                 let mut context =
                     format!("failed to record pid-managed app-server process {pid} startup");
-                super::super::append_stderr_log_tail_context(&self.pid_file, &mut context).await;
+                let failure =
+                    super::super::append_stderr_log_tail_context(&self.pid_file, &mut context)
+                        .await;
                 if reserved_empty_file {
                     let _ = fs::remove_file(&self.pid_file).await;
                 }
                 return if exited {
-                    Err(err).context(StartFailure::EarlyChildExit(stage, context))
+                    Err(err).context(StartFailure::EarlyChildExit(stage, failure, context))
                 } else {
                     Err(err).context(StartFailure::Backend(stage, context))
                 };
