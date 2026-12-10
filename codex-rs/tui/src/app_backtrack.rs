@@ -434,9 +434,17 @@ impl App {
             );
             let thread_view = self.thread_views.current();
             let active_key = thread_view.chat_widget.active_cell_transcript_key();
+            // Input can arrive before a resize notification. Only batch scrolls against
+            // the last painted viewport if the terminal still has the same dimensions.
+            let size = tui.prepare_draw_size()?;
+            if size == tui.terminal.last_known_screen_size
+                && t.can_scroll_without_refresh(&event, active_key)
+            {
+                t.handle_event(tui, event)?;
+                return Ok(());
+            }
             let chat_widget = &thread_view.chat_widget;
             let detailed = t.is_detailed();
-            let size = tui.prepare_draw_size()?;
             t.sync_search_live_tail(size.width.max(/*other*/ 1), active_key, |width| {
                 chat_widget.active_cell_transcript_hyperlink_lines(width)
             });

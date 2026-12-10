@@ -219,6 +219,31 @@ impl TranscriptView {
             && self.live_key.map(|(_, key)| key) == live_key
     }
 
+    /// Downward scrolling uses the body height to decide when to resume following.
+    pub(crate) fn prompt_header_height_changed(&self, cells: &[Arc<dyn HistoryCell>]) -> bool {
+        let Position::Reading(anchor) = self.position else {
+            return false;
+        };
+        if self.suppressed_prompt_header.is_some() {
+            return true;
+        }
+        if self
+            .visible
+            .first()
+            .is_some_and(|row| row.key == anchor.key)
+        {
+            return false;
+        }
+        let pinned = self.prompt_header_target.is_some();
+        let height = self.area.height + u16::from(pinned);
+        let snapshot = self.snapshot_cells();
+        let cells = snapshot.as_deref().unwrap_or(cells);
+        height >= 4
+            && pinned
+                != prompt_header::line(cells, anchor.index, self.area.width, self.detailed)
+                    .is_some()
+    }
+
     /// Rows left after the last render, including all startup notices and live entries.
     /// Callers can paint temporary UI here without changing selection or saved history.
     pub(crate) fn remaining_area(&self) -> Rect {

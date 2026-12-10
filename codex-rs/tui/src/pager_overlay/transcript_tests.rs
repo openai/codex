@@ -228,6 +228,18 @@ async fn activity_hint_uses_the_configured_pager_jump_binding() -> Result<()> {
             .parts();
         overlay.handle_event(&mut tui, TuiEvent::Key(KeyEvent::new(code, modifiers)))?;
         assert_eq!(overlay.is_scrolled_to_bottom(), binding.is_some());
+
+        // The resume picker forwards wheel input without drawing after the jump.
+        overlay.handle_event(
+            &mut tui,
+            TuiEvent::Mouse(crossterm::event::MouseEvent {
+                kind: crossterm::event::MouseEventKind::ScrollUp,
+                column: 0,
+                row: 0,
+                modifiers: KeyModifiers::NONE,
+            }),
+        )?;
+        assert!(!overlay.is_scrolled_to_bottom());
     }
     assert_snapshot!(snapshots.join("\n"), @"
     default: New activity · end latest
@@ -712,7 +724,7 @@ fn transcript_overlay_live_tail_preserves_semantic_web_links() {
 }
 
 #[test]
-fn transcript_overlay_sync_live_tail_is_noop_for_identical_key() {
+fn transcript_overlay_reuses_identical_live_keys_only_when_cacheable() {
     let mut overlay = transcript_overlay(vec![Arc::new(TestCell {
         lines: vec![Line::from("alpha")],
     })]);
@@ -735,6 +747,23 @@ fn transcript_overlay_sync_live_tail_is_noop_for_identical_key() {
     });
 
     assert_eq!(calls.get(), 1);
+
+    let area = Rect::new(
+        /*x*/ 0, /*y*/ 0, /*width*/ 40, /*height*/ 10,
+    );
+    let up = TuiEvent::Key(KeyCode::Up.into());
+    overlay.render(area, &mut Buffer::empty(area));
+    assert!(overlay.can_scroll_without_refresh(&up, Some(key)));
+
+    let mutable = ActiveCellTranscriptKey {
+        cacheable: false,
+        ..key
+    };
+    overlay.sync_live_tail(area.width, Some(mutable), |_| {
+        Some(vec![HyperlinkLine::from("changing tail")])
+    });
+    overlay.render(area, &mut Buffer::empty(area));
+    assert!(!overlay.can_scroll_without_refresh(&up, Some(mutable)));
 }
 
 #[test]

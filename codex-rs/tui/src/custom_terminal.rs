@@ -274,7 +274,7 @@ where
         terminal
     }
 
-    #[cfg(all(test, unix))]
+    #[cfg(test)]
     pub(crate) fn set_screen_size_for_test(&mut self, size: Size) {
         self.screen_size_override = Some(size);
     }
