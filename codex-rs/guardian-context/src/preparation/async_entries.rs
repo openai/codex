@@ -56,7 +56,7 @@ pub(super) fn apply(
         ContextSection::PreviousReviews(reviews) => {
             let maximum = cap(ElasticSection::PreviousReviews);
             reviews.retain(|review| {
-                let keep = fits(&input_text(review.fragment.clone()), maximum);
+                let keep = crate::PreviousReviews::fits_entry(&review.fragment, maximum);
                 if !keep {
                     record_omission("previous_reviews", review.fragment.len());
                 }

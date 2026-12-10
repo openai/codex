@@ -132,9 +132,9 @@ impl ThreadLifecycleContributor<Config> for GuardianV2Extension {
             input.thread_store.insert(guardian_config);
 
             // Preserve the answer path selected by the host for this thread.
-            input
-                .thread_store
-                .get_or_init(GuardianReviewEvidence::default);
+            input.thread_store.get_or_init(|| {
+                GuardianReviewEvidence::new(input.config.guardian_async_context_budgeting())
+            });
             input
                 .thread_store
                 .insert(TrustedSkillRoots::from_config(input.config));

@@ -31,8 +31,6 @@ use codex_guardian_context::ContextTarget;
 use codex_guardian_context::PlannedAction;
 use codex_guardian_context::PlannedActionKind;
 use codex_guardian_context::PreviousReviews;
-use codex_guardian_context::ReviewEvidence;
-use codex_guardian_context::render_review_evidence;
 use codex_history::RolloutItem;
 use codex_prompts::ResolvedModelMessages;
 use codex_protocol::models::ContentItem;
@@ -234,6 +232,11 @@ impl Classification {
             },
             reason: None,
         };
+        let budgeting = if guardian_config.transcript.elastic.is_some() {
+            ContextBudgeting::Elastic
+        } else {
+            ContextBudgeting::Fixed
+        };
         let review_fragments = sync_reviews
             .iter()
             .filter(|review| {
@@ -243,12 +246,7 @@ impl Classification {
                     && review.root_review_context_revision == root_review_context_revision
             })
             .map(|review| {
-                let rendered = render_review_evidence(ReviewEvidence {
-                    correlation: &review.correlation,
-                    decision: &review.decision,
-                    action: &review.action,
-                    rationale: review.rationale.as_deref(),
-                });
+                let rendered = review.render(budgeting);
                 truncations.extend(rendered.truncations);
                 codex_guardian_context::PreviousReview {
                     id: review.delivery_id.clone(),
@@ -260,12 +258,7 @@ impl Classification {
             })
             .collect::<Vec<_>>();
         let transcript =
-            PreviousReviews::try_from_fragments(review_fragments).and_then(|reviews| {
-                let budgeting = if guardian_config.transcript.elastic.is_some() {
-                    ContextBudgeting::Elastic
-                } else {
-                    ContextBudgeting::Fixed
-                };
+            PreviousReviews::for_budgeting(review_fragments, budgeting).and_then(|reviews| {
                 let retained = history
                     .retained_context()
                     .map(|context| budgeting.retained_message_view(context));

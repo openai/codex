@@ -2,7 +2,7 @@
 //! Preparation owns request selection; composition adds framing, message boundaries
 //! and placement without selecting or shortening synchronous evidence.
 //! Each content item keeps its selection policy until transport conversion.
-//! Long text splits losslessly only after admission, preserving whole-entry selection.
+//! Long text can span many transport parts. Selection always keeps whole entries.
 //! Action-specific attestations follow the transcript so they do not invalidate
 //! the reusable history prefix when previous decisions or tool evidence change.
 //! Async retained context initially follows the transcript. Independent snapshot
@@ -68,6 +68,7 @@ pub struct CollectedContext {
 pub(crate) enum SectionDelivery {
     UserContent(Vec<Budgeted<SectionContent>>),
     Message(Budgeted<Box<ResponseItemEnvelope>>),
+    DeveloperEntries(crate::developer::DeveloperMessage),
 }
 
 impl SectionDelivery {
@@ -341,9 +342,7 @@ impl CollectedContext {
                 ContextSection::PreviousReviews(reviews) => (
                     6,
                     "previous_reviews",
-                    SectionDelivery::Message(Budgeted::required(Box::new(
-                        reviews.into_annotated_message(),
-                    ))),
+                    SectionDelivery::DeveloperEntries(reviews.into_developer_message()),
                 ),
                 ContextSection::TrustedTool(tool) => (
                     7,
@@ -744,7 +743,16 @@ impl ComposedContext {
         let mut metadata = CodexHarnessMetadata::default();
         for section in self.sections {
             section.extend_delivery_metadata(&mut metadata);
+            if !matches!(&section.delivery, SectionDelivery::UserContent(_))
+                && !user_content.is_empty()
+            {
+                messages.push(delivered_message(
+                    std::mem::take(&mut user_content),
+                    std::mem::take(&mut metadata),
+                ));
+            }
             match section.delivery {
+                SectionDelivery::DeveloperEntries(group) => messages.push(group.into_message()),
                 SectionDelivery::UserContent(content) => {
                     for item in content {
                         match item.content.into_content_item() {
@@ -760,12 +768,6 @@ impl ComposedContext {
                     }
                 }
                 SectionDelivery::Message(message) => {
-                    if !user_content.is_empty() {
-                        messages.push(delivered_message(
-                            std::mem::take(&mut user_content),
-                            std::mem::take(&mut metadata),
-                        ));
-                    }
                     let output = crate::native_tool_call::evidence_output(&message.content.item);
                     messages.push(*message.content);
                     if let Some(output) = output {
@@ -835,11 +837,15 @@ pub(super) fn bounded_text_parts(text: &str) -> impl Iterator<Item = &str> {
 }
 
 pub(super) fn user_message(content: Vec<ContentItem>) -> ResponseItem {
+    content_message("user", content)
+}
+
+pub(super) fn content_message(role: &str, content: Vec<ContentItem>) -> ResponseItem {
     ResponseItem::Message {
         status: None,
         encrypted_content: None,
         id: None,
-        role: "user".to_owned(),
+        role: role.to_owned(),
         content,
         phase: None,
         internal_chat_message_metadata_passthrough: None,

@@ -88,6 +88,7 @@ pub(crate) use enforcement::Retention;
 mod budget;
 mod composition;
 mod cursor;
+mod developer;
 pub use budget::DEFAULT_MAX_INPUT_TOKENS;
 pub use budget::ElasticBudgetConfig;
 pub use budget::ElasticSection;

@@ -4,6 +4,7 @@ use super::*;
 use crate::ContextPresentation;
 use crate::ContextProfile;
 use crate::ElasticSectionLimits;
+use crate::MAX_PREVIOUS_REVIEWS;
 use crate::PreviousReview;
 use crate::PreviousReviews;
 use crate::RequestBudget;
@@ -13,6 +14,82 @@ use crate::TrustedToolSource;
 use codex_protocol::ResponseItemId;
 use codex_protocol::models::ResponseItem;
 use pretty_assertions::assert_eq;
+
+#[test]
+fn elastic_reviews_keep_the_newest_fitting_suffix() -> Result<(), Box<dyn std::error::Error>> {
+    let prefix =
+        "x".repeat(TruncationPolicy::Tokens(crate::MAX_TEXT_PART_ESTIMATED_TOKENS).byte_budget());
+    let review = |id: &str, fragment| PreviousReview {
+        id: ResponseItemId::from_server(id.to_owned()),
+        fragment,
+    };
+    let mut pending = (0..MAX_PREVIOUS_REVIEWS)
+        .map(|i| review(&format!("r{i}"), format!("Read \"{i}\".\n")))
+        .collect::<Vec<_>>();
+    pending.push(review("newest", format!("{prefix} end")));
+    let delivered = review("sent", "Already seen".to_owned());
+    let reviews =
+        |entries| PreviousReviews::for_budgeting(entries, crate::ContextBudgeting::Elastic);
+    let history = [reviews(vec![delivered.clone()])?.into_annotated_message()];
+    // Only the final entry exceeds the cap, by one token with developer framing.
+    let mut candidates = pending.clone();
+    candidates.extend([delivered, review("over", format!("{prefix} endxxxx"))]);
+    let input = CollectedContext {
+        sections: vec![ContextSection::PreviousReviews(reviews(candidates)?)],
+    };
+    // Reuse only the trusted intro. Build expected text parts and delivery IDs independently.
+    let expected = |entries: &[PreviousReview]| {
+        let mut message = history[0].clone();
+        let ResponseItem::Message { content, .. } = &mut message.item else {
+            unreachable!()
+        };
+        content.truncate(1);
+        let (_, older) = entries.split_last().unwrap();
+        content.extend(older.iter().map(|review| input_text(&review.fragment)));
+        content.extend([input_text(&prefix), input_text(" end")]);
+        message.metadata.as_mut().unwrap().guardian_review_ids =
+            entries.iter().map(|entry| entry.id.clone()).collect();
+        message
+    };
+    let last = expected(&pending[MAX_PREVIOUS_REVIEWS..]);
+    let all = expected(&pending);
+    let cap = crate::estimate_input_tokens(&last.item);
+    let total = crate::estimate_input_tokens(&all.item);
+    let oldest = reviews(vec![pending[0].clone()])?.into_annotated_message();
+    let split = vec![expected(&pending[1..]), oldest];
+    for (ceiling, batches) in [(cap, vec![last]), (total, vec![all]), (total - 1, split)] {
+        let limits = ElasticSectionLimits::new(cap, cap)?.with_max_total_section_tokens(ceiling)?;
+        let mut config = ElasticBudgetConfig::default();
+        let group = ElasticSection::PreviousReviews;
+        config.sections.insert(group, limits);
+        let profile = ContextProfile::asynchronous();
+        let mut history = history.to_vec();
+        let mut mode = ContextPresentation::Async;
+        for wanted in batches {
+            let budget = RequestBudget {
+                max_input_tokens: crate::DEFAULT_MAX_INPUT_TOKENS,
+                existing_context_tokens: 0,
+            };
+            let policy = Some(&config);
+            let offset = 0;
+            let prepared =
+                crate::prepare_async_context(&input, &profile, offset, mode, &history, policy)?;
+            let sent = prepared
+                .prepare_elastic_entries(&config)?
+                .prepare_delivery(&history)?
+                .enforce_budget(budget, "Evidence omitted.".into())?;
+            assert!(!sent.truncations.is_empty());
+            let sent = sent.into_annotated_messages()
+                .into_iter()
+                .filter(|message| matches!(&message.item, ResponseItem::Message { role, .. } if role == "developer"))
+                .collect::<Vec<_>>();
+            assert_eq!(sent, [wanted]);
+            history.extend(sent);
+            mode = ContextPresentation::AsyncDelta;
+        }
+    }
+    Ok(())
+}
 
 #[test]
 fn classifier_entry_caps_preserve_whole_evidence_and_only_sent_review_ids() {

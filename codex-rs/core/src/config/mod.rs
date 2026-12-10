@@ -88,6 +88,7 @@ use codex_features::RuntimeAuthMode;
 use codex_features::SleepToolMode;
 use codex_features::TokenBudgetConfigToml;
 use codex_git_utils::resolve_root_git_project_for_trust;
+use codex_guardian_context::ElasticBudgetConfig;
 use codex_http_client::HttpClientFactory;
 use codex_http_client::OutboundProxyPolicy;
 use codex_login::AuthManagerConfig;
@@ -1802,6 +1803,13 @@ impl Config {
         } else {
             codex_guardian_context::ContextBudgeting::Fixed
         }
+    }
+
+    /// Host-selected Guardian providers use classifier defaults and skip local budget overrides.
+    pub fn guardian_async_context_budgeting(&self) -> Option<&ElasticBudgetConfig> {
+        self.guardian_async_elastic_budget
+            .as_ref()
+            .filter(|_| self.guardian_model_provider.is_none())
     }
 
     /// Resolves recorder limits from the Sync Elastic retained-instruction entry budget.

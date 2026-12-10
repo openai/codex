@@ -36,7 +36,7 @@ impl ContextualUserFragment for GuardianReviewEvidenceFragment {
     }
 
     fn type_markers() -> (&'static str, &'static str) {
-        ("<guardian_sync_review>", "</guardian_sync_review>")
+        codex_guardian_context::PreviousReviews::FRAGMENT_MARKERS
     }
 
     fn body(&self) -> ContentItem {

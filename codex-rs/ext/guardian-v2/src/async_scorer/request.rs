@@ -132,14 +132,9 @@ pub(super) struct PreparedRequest {
 }
 
 impl PreparedRequest {
-    pub(super) fn has_elastic_truncation(&self, evidence: &CollectedTranscript) -> bool {
-        evidence.elastic.is_some() && !self.truncations.is_empty()
-    }
-
     /// Hard admission has already checked the conservative full-request estimate.
     pub(super) fn fits_reset_limit(
         &self,
-        evidence: &CollectedTranscript,
         limit: usize,
         reported_prefix: Option<usize>,
         fresh_tokens: Option<usize>,
@@ -162,15 +157,8 @@ impl PreparedRequest {
         let Some(prefix) = reported_prefix else {
             return false;
         };
-        // Fixed windows evict in batches. Replaying the full transcript can recover
-        // entries the delta dropped before the cursor advances past them.
         let projected = prefix.saturating_add(new_tokens);
         projected <= fresh.saturating_add(OVERSIZED_FRESH_GROWTH_TOKENS)
             && projected <= self.max_input_tokens.saturating_sub(INPUT_TOKEN_MARGIN)
-            && !self.has_elastic_truncation(evidence)
-            && !self
-                .truncations
-                .iter()
-                .any(TruncationObservation::is_omitted_transcript_entry)
     }
 }

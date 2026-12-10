@@ -37,13 +37,6 @@ const MIN_RECENT_TOOL_ENTRIES: usize = 5;
 const TRANSCRIPT_MESSAGE: &str = "transcript_message";
 const TRANSCRIPT_TOOL: &str = "transcript_tool";
 
-impl TruncationObservation {
-    /// Whether the fixed transcript window omitted a whole message or tool entry.
-    pub fn is_omitted_transcript_entry(&self) -> bool {
-        self.retained_bytes == 0 && matches!(self.component, TRANSCRIPT_MESSAGE | TRANSCRIPT_TOOL)
-    }
-}
-
 /// Request-local policy resolved from the consumer's model and configuration.
 /// Registry scope follows `target`; fixed preparation applies its legacy caps and retention.
 #[derive(Clone, Debug, Eq, PartialEq)]

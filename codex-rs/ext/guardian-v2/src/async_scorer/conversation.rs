@@ -58,7 +58,7 @@ pub(super) struct ConversationBackend {
 struct CompletedConversation {
     index: usize,
     key: ReuseKey,
-    /// Reported usage of the first request, if eligible for growth.
+    /// Reported usage of the first completed request anchors the growth allowance.
     fresh_tokens: Option<usize>,
     state: ConversationState<RetainedHistory>,
 }
@@ -92,7 +92,6 @@ pub(super) struct PreparedConversation {
     sampling: LunaSamplingRequest,
     key: ReuseKey,
     fresh_tokens: Option<usize>,
-    elastic_truncation: bool,
     state: ConversationState<RetainedHistory>,
     thread: Arc<CodexThread>,
     ready: oneshot::Sender<Result<SampledScore, LunaSamplerError>>,
@@ -303,7 +302,6 @@ impl Reservation {
             .prepare_retained(&request.evidence, &mut state, request.max_input_tokens)
             .filter(|review_request| {
                 review_request.fits_reset_limit(
-                    &request.evidence,
                     request.reset_token_limit,
                     reported_prefix,
                     fresh_tokens,
@@ -333,15 +331,12 @@ impl Reservation {
             review_request.existing_context_tokens,
             review_request.input_tokens,
         );
-        let elastic_truncation = review_request.has_elastic_truncation(&request.evidence);
-        drop(request.evidence);
         Some(PreparedConversation {
             reservation: self,
             request: review_request,
             sampling: request.sampling,
             key,
             fresh_tokens,
-            elastic_truncation,
             state,
             thread: request.thread,
             ready: request.ready,
@@ -411,8 +406,7 @@ impl PreparedConversation {
             truncations.extend(pending_truncations);
             truncations.emit(self.metrics.as_deref());
             let fresh_tokens = if self.state.completed_review_count() == 0 {
-                // The cursor advances past omitted entries. A rebuild might recover them.
-                history.reported_tokens.filter(|_| !self.elastic_truncation)
+                history.reported_tokens
             } else {
                 self.fresh_tokens
             };

@@ -839,7 +839,7 @@ fn transcript_original_requires_complete_source_proof_and_survives_budgeting() {
             .filter(|section| section.id == "conversation_transcript")
             .flat_map(|section| match &section.delivery {
                 SectionDelivery::UserContent(items) => items.as_slice(),
-                SectionDelivery::Message(_) => &[],
+                SectionDelivery::Message(_) | SectionDelivery::DeveloperEntries(_) => &[],
             })
             .filter_map(|item| item.source.as_ref().map(|source| &source.id))
             .collect::<Vec<_>>();

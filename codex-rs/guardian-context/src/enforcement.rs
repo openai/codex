@@ -251,7 +251,7 @@ impl ComposedContext {
             .enumerate()
             .filter_map(|(index, section)| match &section.delivery {
                 SectionDelivery::Message(message) => Some((index, message)),
-                SectionDelivery::UserContent(_) => None,
+                SectionDelivery::UserContent(_) | SectionDelivery::DeveloperEntries(_) => None,
             })
             .collect::<Vec<_>>();
         pending.sort_by_key(|(_, message)| {
