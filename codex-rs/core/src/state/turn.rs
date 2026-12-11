@@ -40,6 +40,8 @@ pub(crate) struct ActiveTurn {
     pub(crate) turn_id: Option<String>,
     /// Set only after execution admission succeeds; retained through finishing.
     pub(crate) admitted: bool,
+    /// This turn was reserved to wake on agent mail already recorded in history.
+    pub(crate) from_recorded_mail: bool,
     pub(crate) task: Option<RunningTask>,
     pub(crate) sampling_interrupt: Option<SamplingInterrupt>,
     /// Present when input admission is closed; cancelled when the final batch is recorded.
@@ -76,6 +78,7 @@ impl Default for ActiveTurn {
         Self {
             turn_id: None,
             admitted: false,
+            from_recorded_mail: false,
             task: None,
             sampling_interrupt: None,
             finishing: None,

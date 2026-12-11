@@ -44,6 +44,7 @@ use crate::session::turn_context::TurnContext;
 use crate::state::ActiveTurn;
 use crate::state::RunningTask;
 use crate::state::TaskKind;
+use crate::state::TurnState;
 use crate::turn_diff_tracker::TurnDiffTracker;
 use crate::turn_milestones::TurnMilestoneWatches;
 use codex_analytics::IncompleteReason;
@@ -309,16 +310,39 @@ impl Session {
         self.start_task(turn_context, input, task).await
     }
 
-    #[expect(
-        clippy::await_holding_invalid_type,
-        reason = "register the turn and its pending input atomically with the suspension fence"
-    )]
     pub(crate) async fn start_task<T: SessionTask>(
         self: &Arc<Self>,
         turn_context: Arc<TurnContext>,
         input: Vec<TurnInput>,
         task: T,
     ) -> TurnInputSubmission {
+        self.register_task(turn_context, input, task, /*reservation*/ None)
+            .await
+    }
+
+    #[expect(
+        clippy::await_holding_invalid_type,
+        reason = "register the turn and its pending input atomically with the suspension fence"
+    )]
+    pub(crate) async fn register_task<T: SessionTask>(
+        self: &Arc<Self>,
+        turn_context: Arc<TurnContext>,
+        input: Vec<TurnInput>,
+        task: T,
+        reservation: Option<&Arc<Mutex<TurnState>>>,
+    ) -> TurnInputSubmission {
+        let superseded = |active: Option<&ActiveTurn>| {
+            reservation.is_some_and(|state| {
+                active.is_none_or(|turn| !Arc::ptr_eq(&turn.turn_state, state))
+            })
+        };
+        // Context construction can outlive the wake. Don't apply its plugin selection
+        // to a replacement turn. Setup can also yield, so check again at registration.
+        if reservation.is_some() && superseded(self.active_turn.lock().await.as_ref()) {
+            return TurnInputSubmission::NotSubmitted {
+                reason: NotSubmittedReason::Superseded,
+            };
+        }
         self.activate_plugin_selection(&turn_context).await;
         // Inherited or recovered roots are applied before task start. Otherwise this
         // task owns its turn, including background work. Later mail cannot change it.
@@ -352,6 +376,11 @@ impl Session {
             if self.turn_starts_closed() {
                 return TurnInputSubmission::NotSubmitted {
                     reason: NotSubmittedReason::ServerDraining,
+                };
+            }
+            if superseded(active.as_ref()) {
+                return TurnInputSubmission::NotSubmitted {
+                    reason: NotSubmittedReason::Superseded,
                 };
             }
             let turn = active.get_or_insert_with(ActiveTurn::default);
@@ -666,19 +695,13 @@ impl Session {
             );
         self.maybe_emit_model_warnings_for_turn(turn_context.as_ref())
             .await;
-        // Context construction can outlive an interrupt or replacement. Do not let
-        // start_task recreate a turn whose reservation is no longer ours.
-        if self
-            .active_turn
-            .lock()
-            .await
-            .as_ref()
-            .is_none_or(|turn| !Arc::ptr_eq(&turn.turn_state, &turn_state))
-        {
-            return;
-        }
-        self.start_task(turn_context, Vec::new(), RegularTask::new())
-            .await;
+        self.register_task(
+            turn_context,
+            Vec::new(),
+            RegularTask::new(),
+            Some(&turn_state),
+        )
+        .await;
     }
 
     pub(crate) fn interrupt_task(

@@ -1338,7 +1338,7 @@ impl CodexThread {
     }
 
     /// Inject Responses items with persisted retention policies. After the durable checkpoint,
-    /// plaintext mail can wake native roots and hosted roots parked in durable sleep.
+    /// plaintext agent mail follows the same wake policy for native and hosted roots.
     pub async fn inject_response_items_with_retention(
         &self,
         items: Vec<impl Into<InjectedResponseItem>>,

@@ -521,6 +521,7 @@ enum MailDelivery {
     Native,
     Injected,
     HostedInjected,
+    HostedIdle,
     Persisted,
 }
 
@@ -531,10 +532,11 @@ enum MailDelivery {
 #[test_case(false, Some("automation"), Some("original-parent"), true, MailDelivery::Native; "settings_while_asleep")]
 #[test_case(false, Some("automation"), None, false, MailDelivery::Injected; "injected_live_root")]
 #[test_case(false, Some("automation"), None, false, MailDelivery::HostedInjected; "hosted_injected_live_root")]
+#[test_case(false, Some("automation"), None, false, MailDelivery::HostedIdle; "hosted_injected_idle_root")]
 #[test_case(true, Some("automation"), Some("original-parent"), false, MailDelivery::Injected; "injected_reloaded_root")]
 #[test_case(true, Some("automation"), Some("original-parent"), false, MailDelivery::Persisted; "persisted_reloaded_root")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn queue_only_agent_mail_wakes_sleeping_root_with_previous_turn_context(
+async fn queue_only_agent_mail_wakes_root_with_previous_turn_context(
     reload: bool,
     trigger: Option<&str>,
     parent: Option<&str>,
@@ -555,8 +557,14 @@ async fn queue_only_agent_mail_wakes_sleeping_root_with_previous_turn_context(
     .await;
     let mut extensions =
         codex_extension_api::ExtensionRegistryBuilder::<codex_core::config::Config>::new();
-    extensions.thread_lifecycle_contributor(Arc::new(SleepingRootExtension));
-    let hosted = matches!(delivery, MailDelivery::HostedInjected);
+    let wake_on_mail = matches!(delivery, MailDelivery::HostedIdle);
+    if !wake_on_mail {
+        extensions.thread_lifecycle_contributor(Arc::new(SleepingRootExtension));
+    }
+    let hosted = matches!(
+        delivery,
+        MailDelivery::HostedInjected | MailDelivery::HostedIdle
+    );
     if hosted {
         extensions.thread_lifecycle_contributor(Arc::new(super::agent_control::HostRuntime));
     }
@@ -572,8 +580,8 @@ async fn queue_only_agent_mail_wakes_sleeping_root_with_previous_turn_context(
                     .expect("enable multi-agent V2");
                 config
                     .features
-                    .disable(Feature::WakeOnAgentMessages)
-                    .expect("wake only for sleep");
+                    .set_enabled(Feature::WakeOnAgentMessages, wake_on_mail)
+                    .expect("configure root wake");
             }
         })
         .with_extensions(Arc::new(extensions.build()));
@@ -637,7 +645,7 @@ async fn queue_only_agent_mail_wakes_sleeping_root_with_previous_turn_context(
             .to_model_input_item(),
         ];
         match delivery {
-            MailDelivery::Injected | MailDelivery::HostedInjected => {
+            MailDelivery::Injected | MailDelivery::HostedInjected | MailDelivery::HostedIdle => {
                 test.codex.inject_response_items(items).await?
             }
             MailDelivery::Persisted => {

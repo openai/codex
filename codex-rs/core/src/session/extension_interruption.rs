@@ -93,6 +93,7 @@ impl Session {
                 prompts: turn.prompts.clone(),
                 turn_id: turn.turn_id.clone(),
                 admitted: turn.admitted,
+                from_recorded_mail: turn.from_recorded_mail,
                 task: None,
                 sampling_interrupt: None,
                 turn_state: Arc::clone(&turn.turn_state),

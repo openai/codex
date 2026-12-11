@@ -1867,7 +1867,11 @@ fn add_collaboration_tools(context: &CoreToolPlanContext<'_>, registry: &mut Too
                     multi_agent_v2_handler(
                         SendMessageHandlerV2,
                         tool_namespace,
-                        description("send_message"),
+                        description("send_message").or_else(|| {
+                            turn_context.config.features.enabled(Feature::WakeOnAgentMessages).then_some(
+                                "Send a message to an existing agent. The message is delivered promptly and can wake an idle root if configured. Use followup_task to start a turn on an idle worker.",
+                            )
+                        }),
                         model_messages.multi_agent_tool_parameters_override("send_message"),
                     ),
                     exposure,
