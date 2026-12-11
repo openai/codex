@@ -19,3 +19,10 @@ Only the guard may call the inherent `Type::deserialize`, which accepts position
 
 The visual fixtures live in `../../tests/fixtures/ui_tree/`. The [fixture guide](README.md) explains the format and regeneration workflow. Each case keeps the input, named variants, expected cells, and visual digests together. Run
 `just test -p codex-tui --lib ui_tree::visual_fixture_tests`.
+
+## Layout verification
+
+- Observe each renderer independently under equivalent authored constraints. Normalize physical input lengths only. Never feed terminal allocations, wraps or positions into React.
+- Use a flat list of facts keyed by numeric authored child path, local line (absent first), fixed kind order and source range or ordinal. Keep one allocation per item and a separate fact for each wrapped line. Order by identity, never screen position. Match source across wraps before comparing line and position.
+- Distinguish allocated space, content, clipping and visible paint. Check terminal placement and ownership against the final buffer and browser boxes against rendered DOM ranges before comparing platforms. Account for overlap, whole graphemes and overflow markers. Empty space alone cannot prove an allocation.
+- Inconsistent local evidence fails capture. Missing or ambiguous evidence is an explicit coverage limit. Record executed assertions and exact cross-platform differences independently of snapshot regeneration. A lost check requires review. Exercise allocation-only and paint-only mutations.

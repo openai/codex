@@ -1,8 +1,10 @@
-"""Compare the visible screen in reading order without assigning cells to nodes."""
+"""Compare painted text and independently observed row allocations with React."""
 
 from dataclasses import dataclass
 from itertools import groupby
+from math import ceil, floor
 
+from layout_facts import Fact, ordered, row_children
 from layout_profile import CELL_WIDTH, LINE_HEIGHT
 
 
@@ -100,6 +102,30 @@ def gaps(glyphs):
         previous = glyph
 
 
+def compare_slots(nodes, case, assertions, differences, limits):
+    # Measure relative to the parent's content edge. Adjacent boxes may have
+    # identical labels, so pairing by text or by paint order is insufficient.
+    slots = case["slots"]
+    for path in sorted(set(row_children(case.get("input"))) - slots.keys()):
+        limits.append([path, "row-slot", "no unique terminal slot"])
+    for fact in ordered(Fact(path, "slot", value) for path, value in slots.items()):
+        path = fact.path
+        start, width = fact.value
+        parent = path.rsplit("/", 1)[0]
+        if path not in nodes or parent not in nodes:
+            limits.append([path, "row-slot", "missing browser box"])
+            continue
+        x, _, pixels, _ = nodes[path]["box"]
+        origin = nodes[parent]["content"][0]
+        for rule, expected, actual in (
+            ("slot-start", (x - origin) / CELL_WIDTH, start),
+            ("slot-width", pixels / CELL_WIDTH, width),
+        ):
+            assertions.append([path, rule])
+            if not floor(expected) <= actual <= ceil(expected):
+                differences.append([path, rule, expected, actual])
+
+
 def compare(nodes, case):
     differences, assertions, limits = [], [], []
     if "0" not in nodes:
@@ -108,6 +134,7 @@ def compare(nodes, case):
         limits.append(
             ["0", "ownership", "painted cells do not identify their layout node"]
         )
+    compare_slots(nodes, case, assertions, differences, limits)
     web = sorted(browser_glyphs(nodes, limits), key=lambda g: (g.row, g.column))
     terminal = list(terminal_glyphs(case))
     a, b = ([g for g in side if not g.text.isspace()] for side in (web, terminal))

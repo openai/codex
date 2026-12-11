@@ -59,6 +59,8 @@ struct Probe {
 
 #[derive(Default)]
 pub(super) struct LayoutPass {
+    #[cfg(test)]
+    pub(super) trace: RefCell<super::trace::Trace>,
     heights: RefCell<HashMap<Probe, (usize, usize)>>,
 }
 

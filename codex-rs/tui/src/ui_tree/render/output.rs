@@ -12,7 +12,7 @@ use ratatui::style::Style;
 use syntect::highlighting::Theme;
 
 #[derive(Debug, Default)]
-pub(super) struct LayoutTree {
+pub(in crate::ui_tree) struct LayoutTree {
     pub(super) size: Size,
     lines: Vec<LineBox>,
 }
@@ -98,7 +98,7 @@ impl LayoutTree {
         self.line(y).overflow = Some((x as u16, paint));
     }
 
-    pub(super) fn paint(
+    pub(in crate::ui_tree) fn paint(
         &self,
         area: Rect,
         theme: &Theme,

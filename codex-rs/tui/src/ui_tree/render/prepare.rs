@@ -91,6 +91,16 @@ impl Flow {
 }
 
 impl PreparedNode {
+    pub(super) fn sizing(&self, _available: usize) -> super::allocate::Item {
+        super::allocate::Item {
+            basis: self.widths.preferred,
+            minimum: self.widths.minimum,
+            grow: u64::from(matches!(self.kind, NodeKind::Spacer)),
+            inset: 0,
+            proportional: false,
+        }
+    }
+
     pub(super) fn from_node(node: UiNode, paint: Paint) -> Option<Self> {
         let container = matches!(
             node,

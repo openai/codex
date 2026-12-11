@@ -34,6 +34,7 @@ def sample(rows):
     case = dict(
         id="example--default",
         input="sample",
+        slots={},
         width=width,
         height=len(rows),
         actual=cells,
@@ -42,6 +43,23 @@ def sample(rows):
 
 
 class FixtureLayoutTest(unittest.TestCase):
+    def test_unpainted_allocation_is_independent_of_snapshot_cells(self):
+        nodes, case = sample(["X   X"])
+        nodes["0"]["content"] = [16, 0, 40, 20]
+        nodes["0/1"] = dict(box=[24, 0, 24, 20], glyphs=[])
+        case["slots"] = {"0/1": [1, 3]}
+        case["expected"] = deepcopy(case["actual"])
+        self.assertFalse(compare(nodes, case)["differences"])
+        for slot, rule in [([0, 3], "slot-start"), ([1, 2], "slot-width")]:
+            case["slots"]["0/1"] = slot
+            result = compare(nodes, case)
+            self.assertEqual([d[:2] for d in result["differences"]], [["0/1", rule]])
+        case["slots"].clear()
+        self.assertNotIn(["0/1", "slot-width"], compare(nodes, case)["assertions"])
+        del case["slots"]
+        with self.assertRaises(KeyError):
+            compare(nodes, case)
+
     def test_reaccepting_terminal_cells_cannot_mask_regressions(self):
         nodes, original = sample(["A N.", "  ok", "    "])
         self.assertFalse(compare(nodes, original)["differences"])

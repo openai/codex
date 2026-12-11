@@ -97,3 +97,16 @@ License 1.1 with its copyright notice.
 [fixtures]: ../../tests/fixtures/ui_tree
 [font]: ../../tools/ui_tree/vendor/unifont
 [source]: https://unifoundry.com/pub/unifont/unifont-16.0.04/font-builds/unifont-16.0.04.hex.gz
+
+### Row allocation evidence
+
+The test build records each row child's start and width during final placement.
+The same layout paints the captured cells. The verifier matches children by
+authored path and compares the start relative to the parent content box and
+the width against Chromium. A fractional browser coordinate permits either
+adjacent cell. An integral coordinate must match exactly.
+
+An allocation does not establish which child painted a glyph. The separate
+ownership limitation still applies. When preparation drops or combines
+children, the trace skips ambiguous paths. Removing a previously measured
+slot loses its two assertions and fails verification.

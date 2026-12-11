@@ -407,6 +407,7 @@ fn render_fixtures() {
                     &variant,
                     &expected,
                     &expected,
+                    &BTreeMap::new(),
                 );
                 continue;
             }
@@ -643,7 +644,8 @@ fn check(
     let tree = parsed.clone().prepare();
     let area = Rect::new(0, 0, width, height);
     let mut actual = Buffer::empty(area);
-    tree.render(area, &theme, &mut actual, /*plain_style*/ None);
+    let (layout, slots) = tree.traced_layout(area.as_size(), input);
+    layout.paint(area, &theme, &mut actual, /*plain_style*/ None);
 
     let snapshot = snapshot(&actual);
     if let Some(directory) = output {
@@ -654,7 +656,7 @@ fn check(
         } else {
             expected_buffer(id, area, variant)
         };
-        write_capture(directory, id, input, variant, &expected, &actual);
+        write_capture(directory, id, input, variant, &expected, &actual, &slots);
     }
 
     assert_render_reuse(&parsed, &actual, &theme, id);
@@ -745,6 +747,7 @@ fn write_capture(
     variant: &Variant,
     expected: &Buffer,
     actual: &Buffer,
+    slots: &BTreeMap<String, [usize; 2]>,
 ) {
     let (width, height) = variant.viewport;
     let difference = expected
@@ -753,6 +756,7 @@ fn write_capture(
         .zip(&actual.content)
         .position(|(want, got)| want != got);
     let capture = json!({
+        "slots": slots,
         "id": id, "digest": variant.blake3, "input": input, "width": width, "height": height,
         "expected": review_cells(expected), "actual": review_cells(actual), "difference": difference,
     });

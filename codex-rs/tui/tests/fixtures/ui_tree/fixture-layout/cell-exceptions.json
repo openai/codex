@@ -1,6 +1,8 @@
 {
   "profile": "cell",
   "inputs": {
+    "allocated-spacer-columns--default": "39eaf5cc9c5b12d382af9d3a13961ced286119f01bba820e54db694bf36bd3f2",
+    "allocated-spacer-columns--tight": "24621c6b75b98f845c550922ddc14f3c648cb789f42e7dcddb05c760dce5c765",
     "authored-line-breaks--default": "bcaf1de2b0929571d7af3e5ff10c4bc3646535f1c4598632791c008b436c76d2",
     "background-gap--default": "2ddb92d29c2ff082614ad82c36dc473b5ec51b0895d822ff2d32029330549506",
     "badge-danger-color--default": "f7ffec5a758f6009eb03a87dc5d684edae2a0d861f101b894c34cde76e6126df",
@@ -144,6 +146,8 @@
       "category": "coverage",
       "reason": "Record comparisons for which a flat terminal buffer or a browser range provides insufficient evidence.",
       "observations": [
+        ["allocated-spacer-columns--default",["0"],"ownership","painted cells do not identify their layout node"],
+        ["allocated-spacer-columns--tight",["0"],"ownership","painted cells do not identify their layout node"],
         ["authored-line-breaks--default",["0"],"ownership","painted cells do not identify their layout node"],
         ["authored-line-breaks--default",["0"],"whitespace","different visible graphemes prevent pairing separators"],
         ["authored-line-breaks--default",["0/1"],"structure","anonymous text has no independent DOM rectangle"],
@@ -408,6 +412,101 @@
         ["wrapped-trailing-spacer--default",["0"],"structure","anonymous text has no independent DOM rectangle"],
         ["wrapped-trailing-spacer--fits-with-spacer",["0"],"ownership","painted cells do not identify their layout node"],
         ["wrapped-trailing-spacer--fits-with-spacer",["0"],"structure","anonymous text has no independent DOM rectangle"]
+      ]
+    },
+    {
+      "category": "coverage",
+      "reason": "The listed rules lack comparable evidence at these authored paths.",
+      "observations": [
+        ["capped-stretch-row--default",["0/0/0/0","0/0/0/1"],"row-slot","no unique terminal slot"],
+        ["local-clamp-and-viewport-overflow--both-markers",["0/0/0/0/0","0/0/0/0/1"],"row-slot","no unique terminal slot"],
+        ["local-clamp-and-viewport-overflow--default",["0/0/0/0/0","0/0/0/0/1"],"row-slot","no unique terminal slot"],
+        ["local-clamp-and-viewport-overflow--fits",["0/0/0/0/0","0/0/0/0/1"],"row-slot","no unique terminal slot"],
+        ["markerless-icon-list--default",["0/0/0/0","0/0/0/1"],"row-slot","no unique terminal slot"],
+        ["markerless-icon-list--one-short",["0/0/0/0","0/0/0/1"],"row-slot","no unique terminal slot"]
+      ]
+    },
+    {
+      "category": "renderer-bug",
+      "reason": "React shows all three lines of the nested row. The terminal applies the outer two-line clamp, keeping End below the visible lines and marking the second line with an ellipsis.",
+      "observations": [
+        ["capped-stretch-row--default","0","ink-columns",[0,2,3,4,11,0,0,2,3,4],[0,2,3,4,11,0,1]],
+        ["capped-stretch-row--default","0","line-membership",[[0,"ATop!"],[1,"B"],[2,"CEnd"]],[[0,"ATop!"],[1,"B…"]]],
+        ["capped-stretch-row--default","0","line-starts",[0,0,0],[0,0]],
+        ["capped-stretch-row--default","0","visible-text","ATop!BCEnd","ATop!B…"]
+      ]
+    },
+    {
+      "category": "renderer-bug",
+      "reason": "The final badge starts more than one cell beyond its fractional React position after rounding earlier badges.",
+      "observations": [
+        ["box-wrap-badges--all-fit","0/3","slot-start",22.98046875,24],
+        ["row-wrap-badges--all-fit","0/3","slot-start",25.98046875,27]
+      ]
+    },
+    {
+      "category": "renderer-bug",
+      "reason": "The terminal honors the outer one-line clamp. React exposes a second line of the nested text when height allows.",
+      "observations": [
+        ["nested-measure-clamps--tall","0","ink-columns",[0,1,2,3,4,0,1,2,3],[0,1,2,3,4,5]],
+        ["nested-measure-clamps--tall","0","line-membership",[[0,"alpha"],[1,"beta"]],[[0,"alpha…"]]],
+        ["nested-measure-clamps--tall","0","line-starts",[0,0],[0]],
+        ["nested-measure-clamps--tall","0","visible-text","alphabeta","alpha…"]
+      ]
+    },
+    {
+      "category": "renderer-bug",
+      "reason": "The terminal reserves sibling minima and fills the row in order. React shrinks the children proportionally.",
+      "observations": [
+        ["bounded-row-child--default","0/0","slot-width",3.30078125,7],
+        ["bounded-row-child--default","0/1","slot-start",4.30078125,8],
+        ["bounded-row-child--default","0/1","slot-width",29.69921875,26],
+        ["code-row--default","0/1","slot-width",8.025390625,7]
+      ]
+    },
+    {
+      "category": "terminal-policy",
+      "reason": "The terminal marks truncation with a visible ellipsis in the single available row.",
+      "observations": [
+        ["nested-measure-clamps--default","0","ink-columns",[0,1,2,3,4],[0,1,2,3,4,5]],
+        ["nested-measure-clamps--default","0","line-membership",[[0,"alpha"]],[[0,"alpha…"]]],
+        ["nested-measure-clamps--default","0","visible-text","alpha","alpha…"]
+      ]
+    },
+    {
+      "category": "terminal-policy",
+      "reason": "The terminal uses a one-cell symbol for a two-cell browser icon. Subsequent items shift and can fit on a different band.",
+      "observations": [
+        ["icon-and-stacked-labels--default","0/0","slot-width",2.0,1],
+        ["icon-and-stacked-labels--default","0/1","slot-start",4.0,3],
+        ["icon-and-stacked-labels--exact-fit","0/0","slot-width",2.0,1],
+        ["icon-and-stacked-labels--exact-fit","0/1","slot-start",4.0,3],
+        ["icon-and-stacked-labels--exact-fit","0/1","slot-width",19.0,20],
+        ["icon-and-stacked-labels--one-short","0/0","slot-width",2.0,1],
+        ["icon-and-stacked-labels--one-short","0/1","slot-start",4.0,3],
+        ["icon-and-stacked-labels--one-short","0/1","slot-width",18.0,19],
+        ["icon-label-row--default","0/0","slot-width",2.0,1],
+        ["icon-label-row--default","0/1","slot-start",3.0,2],
+        ["icon-label-row--exact-fit","0/0","slot-width",2.0,1],
+        ["icon-label-row--exact-fit","0/1","slot-start",3.0,2],
+        ["icon-label-row--exact-fit","0/1","slot-width",12.0,13],
+        ["icon-label-row--one-short","0/0","slot-width",2.0,1],
+        ["icon-label-row--one-short","0/1","slot-start",3.0,2],
+        ["icon-label-row--one-short","0/1","slot-width",11.0,12],
+        ["semantic-icon-row--default","0/0","slot-width",2.0,1],
+        ["semantic-icon-row--default","0/1","slot-start",4.0,3],
+        ["semantic-icon-row--default","0/1","slot-width",2.0,1],
+        ["semantic-icon-row--default","0/2","slot-start",0.0,6],
+        ["semantic-icon-row--default","0/2","slot-width",2.0,1],
+        ["semantic-icon-row--exact-fit","0/0","slot-width",2.0,1],
+        ["semantic-icon-row--exact-fit","0/1","slot-start",4.0,3],
+        ["semantic-icon-row--exact-fit","0/1","slot-width",2.0,1],
+        ["semantic-icon-row--exact-fit","0/2","slot-start",0.0,6],
+        ["semantic-icon-row--exact-fit","0/2","slot-width",2.0,1],
+        ["semantic-icon-row--one-short","0/0","slot-width",2.0,1],
+        ["semantic-icon-row--one-short","0/1","slot-start",4.0,3],
+        ["semantic-icon-row--one-short","0/1","slot-width",2.0,1],
+        ["semantic-icon-row--one-short","0/2","slot-width",2.0,1]
       ]
     },
     {
@@ -680,35 +779,6 @@
         ["wrapped-bullet-items--narrower","0","line-membership",[[0,"509BC:TheRoman"],[1,"Republicbegins,"],[2,"introducingelected"],[3,"officialsandasenate."],[4,"133–31BC:Reform"],[5,"crisesleadtoaseries"],[6,"ofcivilwars."],[7,"27BC:Augustusbecomes"],[8,"thefirstRoman"],[9,"emperor."]],[[0,"•509BC:TheRoman"],[1,"Republicbegins,"],[2,"introducingelected"],[3,"officialsandasenate."],[4,"•133–31BC:Reformcrises"],[5,"leadtoaseriesof"],[6,"civilwars."],[7,"•27BC:Augustusbecomes"],[8,"thefirstRomanemperor."]],"c2d9a63111d5ab88a627b3ad"],
         ["wrapped-bullet-items--narrower","0","line-starts",[4,4,4,4,4,4,4,4,4,4],[1,3,3,3,1,3,3,1,3],"c1d06e79d8f439d4a10ad9d4"],
         ["wrapped-bullet-items--narrower","0","visible-text","509BC:TheRomanRepublicbegins,introducingelectedofficialsandasenate.133–31BC:Reformcrisesleadtoaseriesofcivilwars.27BC:AugustusbecomesthefirstRomanemperor.","•509BC:TheRomanRepublicbegins,introducingelectedofficialsandasenate.•133–31BC:Reformcrisesleadtoaseriesofcivilwars.•27BC:AugustusbecomesthefirstRomanemperor.","4666e2885712d379e3fedfbe"]
-      ]
-    },
-    {
-      "category": "terminal-policy",
-      "reason": "The terminal marks truncation with a visible ellipsis in the single available row.",
-      "observations": [
-        ["nested-measure-clamps--default","0","ink-columns",[0,1,2,3,4],[0,1,2,3,4,5]],
-        ["nested-measure-clamps--default","0","line-membership",[[0,"alpha"]],[[0,"alpha…"]]],
-        ["nested-measure-clamps--default","0","visible-text","alpha","alpha…"]
-      ]
-    },
-    {
-      "category": "renderer-bug",
-      "reason": "The terminal honors the outer one-line clamp. React exposes a second line of the nested text when height allows.",
-      "observations": [
-        ["nested-measure-clamps--tall","0","ink-columns",[0,1,2,3,4,0,1,2,3],[0,1,2,3,4,5]],
-        ["nested-measure-clamps--tall","0","line-membership",[[0,"alpha"],[1,"beta"]],[[0,"alpha…"]]],
-        ["nested-measure-clamps--tall","0","line-starts",[0,0],[0]],
-        ["nested-measure-clamps--tall","0","visible-text","alphabeta","alpha…"]
-      ]
-    },
-    {
-      "category": "renderer-bug",
-      "reason": "React shows all three lines of the nested row. The terminal applies the outer two-line clamp, keeping End below the visible lines and marking the second line with an ellipsis.",
-      "observations": [
-        ["capped-stretch-row--default","0","ink-columns",[0,2,3,4,11,0,0,2,3,4],[0,2,3,4,11,0,1]],
-        ["capped-stretch-row--default","0","line-membership",[[0,"ATop!"],[1,"B"],[2,"CEnd"]],[[0,"ATop!"],[1,"B…"]]],
-        ["capped-stretch-row--default","0","line-starts",[0,0,0],[0,0]],
-        ["capped-stretch-row--default","0","visible-text","ATop!BCEnd","ATop!B…"]
       ]
     }
   ]

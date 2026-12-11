@@ -1,11 +1,14 @@
 //! Lay out prepared text, rows, and columns within a terminal viewport.
 
+mod allocate;
 mod cache;
 mod constraints;
 mod flex;
 mod output;
 mod prepare;
 mod text;
+#[cfg(test)]
+mod trace;
 
 use self::constraints::Constraints;
 use self::constraints::Height;
@@ -42,8 +45,12 @@ impl UiTree {
 
 impl PreparedUiTree {
     fn layout(&self, bounds: Size) -> LayoutTree {
+        self.layout_with_pass(bounds, &LayoutPass::default())
+    }
+
+    fn layout_with_pass(&self, bounds: Size, pass: &LayoutPass) -> LayoutTree {
         let mut result = LayoutTree::default();
-        result.size = layout(self.root.as_deref(), bounds, &mut result);
+        result.size = layout(self.root.as_deref(), bounds, &mut result, pass);
         #[cfg(test)]
         result.check_geometry(bounds);
         result
@@ -200,7 +207,12 @@ struct Row<'a> {
     last_paint: Option<Cow<'a, Paint>>,
 }
 
-fn layout(root: Option<&PreparedNode>, bounds: Size, result: &mut LayoutTree) -> Size {
+fn layout(
+    root: Option<&PreparedNode>,
+    bounds: Size,
+    result: &mut LayoutTree,
+    pass: &LayoutPass,
+) -> Size {
     let Some(root) = root else {
         return Size::default();
     };
@@ -210,9 +222,8 @@ fn layout(root: Option<&PreparedNode>, bounds: Size, result: &mut LayoutTree) ->
         return Size::default();
     }
     let mut rows = Vec::<Row>::new();
-    let pass = LayoutPass::default();
     let available = Constraints {
-        pass: &pass,
+        pass,
         cells: width,
         visible: width,
         in_aligned_row: false,
