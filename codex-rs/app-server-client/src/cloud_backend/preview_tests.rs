@@ -6,7 +6,7 @@ use codex_app_server_protocol::RequestId;
 use codex_app_server_protocol::ThreadReadParams;
 use pretty_assertions::assert_eq;
 
-async fn saved_preview_catalog(
+pub(in crate::cloud_backend) async fn saved_preview_catalog(
     home: &std::path::Path,
     endpoint: &str,
 ) -> color_eyre::Result<super::super::CloudPluginCatalog> {

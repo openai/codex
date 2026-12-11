@@ -1,8 +1,9 @@
-//! Keeps running native replies subscribed while another thread is displayed.
+//! Keeps visible conversations and running native replies subscribed while another thread is displayed.
 //! The worker finishes checking an outgoing burst of ready events one frame per poll.
 //! Only the foreground attachment participates in command admission and idle recovery.
 
 use super::*;
+use cloud::InventoryChange;
 use std::task::Context;
 use std::task::Poll;
 
@@ -38,7 +39,8 @@ impl Attachment {
         event: &cloud::Event,
         follow_starts: bool,
     ) -> Option<cloud::ThreadStatus> {
-        if let Some(cloud::InventoryChange::SettingsUpdated(id)) = event.inventory_change()
+        if let Some(InventoryChange::SettingsUpdated(id) | InventoryChange::Archived(id)) =
+            event.inventory_change()
             && id == self.thread_id
         {
             self.settings_changed_at = Some(tokio::time::Instant::now());
@@ -110,7 +112,7 @@ impl Replies {
             .active
             .as_ref()
             .is_some_and(|active| active.thread_id == id)
-            && self.poll_outgoing_turn(output)
+            && (self.poll_outgoing_turn(output) || self.visible.borrow().contains(id))
             && self
                 .active
                 .as_ref()
@@ -184,6 +186,11 @@ impl Replies {
     }
 
     pub(super) fn park_outgoing(&mut self, checking: bool) {
+        let checking = checking
+            || self
+                .active
+                .as_ref()
+                .is_some_and(|a| self.visible.borrow().contains(&a.thread_id));
         if let Some(attachment) = self
             .active
             .take_if(|active| checking || active.turn.is_some())
@@ -210,10 +217,14 @@ impl Replies {
             return;
         }
         let selected = matches!(&requests.loaded, Some(saved) if saved.thread.id == id);
-        if selected && !self.poll_ready_turn_events(output) {
+        let visible = self.visible.borrow().contains(id);
+        if selected {
+            let busy = self.poll_ready_turn_events(output);
             let active = self.active.as_ref();
             if active.is_some_and(|a| a.thread_id == id && a.settings_changed_at.is_none()) {
-                if response.send(Ok(Ok(Value::Bool(true)))).is_ok() {
+                if busy && visible {
+                    let _ = response.send(Ok(Ok(Value::Null)));
+                } else if response.send(Ok(Ok(Value::Bool(!busy)))).is_ok() && !busy {
                     self.probe_suspended = false;
                 }
                 return;
@@ -221,9 +232,14 @@ impl Replies {
         }
         let parked = self.connected_parked(id, output).filter(|&(index, quiet)| {
             let reply = &self.parked[index];
-            let current = quiet && reply.attachment.settings_changed_at.is_none();
-            current && reply.settings.is_some() && reply.attachment.turn.is_some()
+            reply.attachment.settings_changed_at.is_none()
+                && reply.settings.is_some()
+                && (visible || (quiet && reply.attachment.turn.is_some()))
         });
+        if let Some((_, false)) = parked {
+            let _ = response.send(Ok(Ok(Value::Null)));
+            return;
+        }
         // Transfer write admission and settings only if the caller accepts.
         if response.send(Ok(Ok(Value::Bool(parked.is_some())))).is_ok()
             && let Some((index, _)) = parked
@@ -278,6 +294,7 @@ impl Replies {
             return;
         };
         self.prepare_replacement(id, output);
+        let quiet = reply.attachment.turn.is_none();
         self.set_active(Some(reply.attachment));
         self.restored_turn = reply.restored_turn;
         self.latest_status = reply.status;
@@ -285,9 +302,24 @@ impl Replies {
             recovery.observed_idle = Some(
                 self.latest_status
                     .as_ref()
-                    .is_some_and(|(_, status)| *status == cloud::ThreadStatus::Idle),
+                    .map_or(quiet, |(_, status)| *status == cloud::ThreadStatus::Idle),
             );
         }
+    }
+
+    // An archive can arrive on another stream before the parked task sees it.
+    fn observe_inventory(&mut self, event: &cloud::Event) -> Option<InventoryChange> {
+        let change = event.inventory_change()?;
+        if let InventoryChange::Archived(id) = &change
+            && let Some(reply) = self
+                .parked
+                .iter_mut()
+                .find(|r| r.attachment.thread_id == *id)
+        {
+            reply.attachment.settings_changed_at = Some(tokio::time::Instant::now());
+            reply.settings = None;
+        }
+        Some(change)
     }
 
     pub(super) fn forward_active(
@@ -295,6 +327,7 @@ impl Replies {
         event: cloud::Event,
         output: &mpsc::UnboundedSender<AppServerEvent>,
     ) {
+        let change = self.observe_inventory(&event);
         let Some(active) = &mut self.active else {
             return;
         };
@@ -323,6 +356,12 @@ impl Replies {
                     return;
                 }
             }
+        }
+        if self.visible.borrow().contains(id)
+            && matches!(change, Some(InventoryChange::SettingsUpdated(root)) if root == id)
+        {
+            let id = id.to_owned();
+            return self.notify_released(id, output);
         }
         forward(
             id,
@@ -353,6 +392,11 @@ impl Replies {
             )
         {
             active.turn.get_or_insert(RunningTurn { turn_id: None });
+            if self.latest_status.is_none()
+                && let Some(recovery) = &mut self.idle
+            {
+                recovery.observe_busy();
+            }
         }
         self.park_loaded(requests.loaded.replace(settings));
     }
@@ -384,8 +428,8 @@ impl Replies {
             let next =
                 std::pin::pin!(tokio::task::unconstrained(reply.attachment.stream.next())).poll(cx);
             let Poll::Ready(next) = next else {
-                reply.checking = false;
-                if reply.attachment.turn.is_none() {
+                reply.checking = self.visible.borrow().contains(&reply.attachment.thread_id);
+                if !reply.checking && reply.attachment.turn.is_none() {
                     budget.made_progress();
                     if let Some(retired) = self.parked.remove(index) {
                         self.notify_released(retired.attachment.thread_id, output);
@@ -407,14 +451,31 @@ impl Replies {
         next: Option<Result<cloud::Event, cloud::Error>>,
         output: &mpsc::UnboundedSender<AppServerEvent>,
     ) {
+        let change = match &next {
+            Some(Ok(event)) => self.observe_inventory(event),
+            _ => None,
+        };
         let Some(mut reply) = self.parked.remove(index) else {
             return;
         };
         if let Some(Ok(event)) = next {
+            let visible = self.visible.borrow().contains(&reply.attachment.thread_id);
+            reply.checking |= visible;
             let status = reply.attachment.observe_turn(&event, reply.checking);
             let id = &reply.attachment.thread_id;
-            // Account-wide inventory notifications already arrive through the displayed stream.
-            if matches!(&event, cloud::Event::Transcript(t) if t.thread_id == *id)
+            let lifecycle = match change {
+                Some(InventoryChange::Archived(root) | InventoryChange::Unarchived(root)) => {
+                    root == *id
+                }
+                Some(InventoryChange::SettingsUpdated(root)) if visible && root == *id => {
+                    self.notify_released(id.clone(), output);
+                    false
+                }
+                _ => false,
+            };
+            // Normally the active stream carries account-wide lifecycle events.
+            if (lifecycle && self.active.is_none())
+                || matches!(&event, cloud::Event::Transcript(t) if t.thread_id == *id)
                 || matches!(&event, cloud::Event::ServerRequest(_))
                 || status.is_some()
             {

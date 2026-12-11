@@ -1312,6 +1312,38 @@ async fn retained_native_reply_continues_across_selection_until_its_turn_finishe
     assert!(!replies.retain_for_navigation("t", &output, oneshot::channel().0));
     assert!(is_release_for(&client.next_event().await.unwrap(), "t"));
     replies.admit_turn("other", &output)?;
+
+    // Repeat with both rows visible. Now the idle stream survives completion as well.
+    let (delta, done) = native_reply_events().await?;
+    let visible = replies.visible.clone();
+    visible.send_replace(["t".into(), "other".into()].into());
+    let (input, receiver) = futures::channel::mpsc::unbounded();
+    replies.install_replacement("t", (receiver.boxed(), None), &output);
+    assert!(replies.retain_for_navigation("t", &output, oneshot::channel().0));
+    // No foreground stream is carrying inventory yet.
+    let archive = b"\x22\x05\x12\x03\x0a\x01t";
+    input.unbounded_send(Ok(cloud::Event::Notification(archive.as_slice().into())))?;
+    replies.next_event(&output).await;
+    assert!(
+        matches!(client.next_event().now_or_never(), Some(Some(AppServerEvent::CloudInventoryChanged(Some(n))))
+        if matches!(n.as_ref(), protocol::ServerNotification::ThreadArchived(t) if t.thread_id == "t"))
+    );
+    replies.install_replacement("foreground", (stream::pending().boxed(), None), &output);
+    input.unbounded_send(Ok(cloud::Event::Transcript(delta)))?;
+    input.unbounded_send(Ok(done))?;
+    while replies.next_event(&output).now_or_never().is_some() {}
+    assert_eq!(replies.parked.len(), 2);
+    while let Some(Some(event)) = client.next_event().now_or_never() {
+        assert!(!is_release_for(&event, "t"));
+    }
+
+    visible.send_replace(["t".into()].into());
+    replies.next_event(&output).await;
+    assert!(is_release_for(&client.next_event().await.unwrap(), "other"));
+    drop(input);
+    replies.next_event(&output).await;
+    assert!(is_release_for(&client.next_event().await.unwrap(), "t"));
+    assert!(replies.parked.is_empty());
     Ok(())
 }
 
@@ -1399,6 +1431,25 @@ async fn prepared_resume_classifies_only_the_requested_archived_thread() -> Resu
 }
 
 #[tokio::test]
+async fn busy_selection_stops_after_one_inline_or_32_background_batches() -> Result<()> {
+    let (client, mut commands, _) = CloudClient::channel(/*capacity*/ 1);
+    let handle = client.request_handle();
+    let worker = async move {
+        for _ in 0..33 {
+            let command = commands.recv().await.unwrap();
+            command.response.send(Ok(Ok(Value::Null))).unwrap();
+        }
+    };
+    let select = async {
+        assert!(!handle.select_loaded_thread("busy".into()).await?);
+        handle.select_visible_thread("busy".into()).await
+    };
+    let (selected, ()) = tokio::join!(select, worker);
+    assert!(!selected?);
+    Ok(())
+}
+
+#[tokio::test]
 async fn selecting_a_parked_cloud_thread_restores_command_admission() -> Result<()> {
     use crate::CloudUserMessageReceipt::Started;
 
@@ -1436,7 +1487,12 @@ async fn selecting_a_parked_cloud_thread_restores_command_admission() -> Result<
     });
     let policy = codex_http_client::OutboundProxyPolicy::ReqwestDefault;
     let http = codex_http_client::HttpClientFactory::new(policy);
-    let auth = cloud::Credentials::new("synthetic-bearer", "synthetic-account")?;
+    let home = tempfile::tempdir()?;
+    let auth_path = home.path().join("auth.json");
+    let login = preview::tests::saved_preview_catalog(home.path(), &endpoint)
+        .await?
+        .login;
+    let auth = cloud::Credentials::new(&login.token, &login.account)?;
     let mut requests = requests::Requests {
         client: Arc::new(cloud::Client::new(&http, &endpoint, auth)?),
         account: serde_json::from_value(serde_json::json!({"requiresOpenaiAuth": true}))?,
@@ -1444,9 +1500,15 @@ async fn selecting_a_parked_cloud_thread_restores_command_admission() -> Result<
         loaded: None,
         warned_partial_history: None,
     };
-    let (client, commands, output) = CloudClient::channel(/*capacity*/ 1);
+    let (mut client, commands, output) = CloudClient::channel(/*capacity*/ 1);
     let handle = client.request_handle();
-    let mut replies = Replies::default();
+    let rpc = Arc::clone(&requests.client);
+    let mut replies = Replies {
+        visible: handle.visible.clone().unwrap(),
+        stream_losses: client.stream_losses.clone(),
+        idle: Some(idle::Recovery::new(handle.reconnect.clone(), rpc, login)),
+        ..Default::default()
+    };
     let saved: protocol::ThreadResumeResponse =
         serde_json::from_value(serde_json::to_value(requests.client.activate("b").await?)?)?;
     assert_eq!(paths.try_recv()?, "UpdateConfig");
@@ -1489,6 +1551,19 @@ async fn selecting_a_parked_cloud_thread_restores_command_admission() -> Result<
     };
     let ids = |n| std::iter::repeat_n(b'x', n).chain(std::iter::once(b'b'));
     let select = async {
+        let resume = protocol::ThreadResumeParams {
+            thread_id: "b".into(),
+            exclude_turns: true,
+            ..Default::default()
+        };
+        let id = protocol::RequestId::Integer(1);
+        handle.set_visible_threads(["b".into()].into());
+        assert!(handle.select_loaded_thread("a".into()).await?);
+        // A busy but continuously observed stream needs no history read.
+        for _ in 0..PREPARED_EVENT_LIMIT * 2 {
+            b.unbounded_send(Ok(updated(b'x')))?;
+        }
+        assert!(handle.select_visible_thread("b".into()).await?);
         assert!(handle.select_loaded_thread("a".into()).await?);
         assert!(!handle.select_loaded_thread("missing".into()).await?);
         let submit = |id: &str| {
@@ -1505,14 +1580,22 @@ async fn selecting_a_parked_cloud_thread_restores_command_admission() -> Result<
         }
         assert!(!handle.select_loaded_thread("a".into()).await?);
         assert!(!handle.select_loaded_thread("b".into()).await?);
+        assert!(is_release_for(&client.next_event().await.unwrap(), "b"));
         drop(b);
         assert!(!handle.select_loaded_thread("b".into()).await?);
-        let resume = protocol::ThreadResumeParams {
-            thread_id: "b".into(),
-            exclude_turns: true,
-            ..Default::default()
+        let sign_in_changed = |err| {
+            matches!(err, crate::TypedRequestError::Transport { source, .. }
+            if matches!(source.get_ref(), Some(cause) if cause.is::<CloudRecoverySignInChanged>()))
         };
-        let id = protocol::RequestId::Integer(1);
+        let signed_out = home.path().join("signed-out");
+        std::fs::rename(&auth_path, &signed_out)?;
+        let attempt = handle.select_loaded_thread("b".into()).await;
+        assert!(attempt.is_err_and(sign_in_changed));
+        let resume_attempt = handle.prepare_thread_resume(id.clone(), resume.clone());
+        assert!(resume_attempt.await.is_err_and(sign_in_changed));
+        assert!(matches!(submit("b").await,
+            Err(crate::TypedRequestError::Server { source, .. }) if source.code == -32602));
+        std::fs::rename(signed_out, &auth_path)?;
         let (_, prepared) = handle.prepare_thread_resume(id, resume).await?;
         assert!(!prepared.commit_prepared_resume().await?);
         assert!(matches!(submit("b").await?, Started(_)));
@@ -1523,6 +1606,10 @@ async fn selecting_a_parked_cloud_thread_restores_command_admission() -> Result<
     tokio::join!(select, worker).0?;
     assert_eq!(requests.loaded.as_ref().unwrap().model, "m");
     assert_eq!(replies.parked[0].settings.as_ref().unwrap().model, "a");
+    // B learns about A's archive before A's stream reports it.
+    let archive = cloud::Event::Notification(b"\x22\x05\x12\x03\x0a\x01a".as_slice().into());
+    replies.forward_active(archive, &output);
+    assert!(replies.parked[0].settings.is_none());
     for count in [1, PREPARED_EVENT_LIMIT] {
         let frames = stream::iter(ids(count).map(move |id| Ok(updated(id)))).boxed();
         replies.install(
@@ -1531,12 +1618,31 @@ async fn selecting_a_parked_cloud_thread_restores_command_admission() -> Result<
         replies.active.as_mut().unwrap().settings_changed_at = None;
         let (ack, received) = oneshot::channel();
         replies.select_loaded_thread("b", &mut requests, &output, ack);
-        assert_eq!(received.await??.unwrap(), false);
+        let mut result = received.await??.unwrap();
+        if count == PREPARED_EVENT_LIMIT {
+            assert!(result.is_null());
+            let (ack, received) = oneshot::channel();
+            replies.select_loaded_thread("b", &mut requests, &output, ack);
+            result = received.await??.unwrap();
+        }
+        assert_eq!(result, false);
         assert!(!replies.poll_outgoing_turn(&output));
         assert!(replies.admit_turn("b", &output).is_err());
     }
     server.abort();
     let calls = std::iter::from_fn(|| paths.try_recv().ok()).collect::<Vec<_>>();
+    // A quiet attachment can still resume into an active turn.
+    replies.install_replacement("q", (stream::pending().boxed(), None), &output);
+    replies.park_outgoing(/*checking*/ true);
+    replies.promote_parked("q", &output);
+    let mut resumed = saved;
+    resumed.thread.id = "q".into();
+    resumed.thread.status = protocol::ThreadStatus::Active {
+        active_flags: vec![],
+    };
+    replies.set_loaded(&mut requests, Box::new(resumed));
+    assert_eq!(replies.idle.as_ref().unwrap().observed_idle, Some(false));
+
     let expected = ["AddUserMessage", "UpdateConfig", "Attach", "AddUserMessage"];
     assert_eq!(calls, expected);
     Ok(())

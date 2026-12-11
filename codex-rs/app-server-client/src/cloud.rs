@@ -17,6 +17,7 @@ use codex_app_server_protocol::ThreadSetNameParams;
 use codex_app_server_protocol::Turn;
 use codex_app_server_protocol::TurnStartParams;
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::io;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -147,6 +148,7 @@ pub struct PreparedResumeEnded;
 #[derive(Clone)]
 pub struct CloudRequestHandle {
     pub(super) reconnect: tokio::sync::watch::Sender<IdleReconnect>,
+    pub(super) visible: Option<tokio::sync::watch::Sender<HashSet<String>>>,
     pub(super) attached: Arc<AtomicBool>,
     commands: mpsc::Sender<CloudCommand>,
     native: Option<Arc<codex_cloud_client::Client>>,
@@ -234,6 +236,10 @@ impl CloudClient {
         mpsc::Receiver<CloudCommand>,
         mpsc::UnboundedSender<AppServerEvent>,
     ) {
+        let automatic = native.is_none()
+            || plugin_catalog
+                .as_ref()
+                .is_some_and(CloudPluginCatalog::supports_recovery);
         let (commands, receiver) = mpsc::channel(capacity.max(1));
         let (events, event_receiver) = mpsc::unbounded_channel();
         (
@@ -243,6 +249,7 @@ impl CloudClient {
                     commands,
                     reconnect: Default::default(),
                     attached: Default::default(),
+                    visible: automatic.then(Default::default),
                     native: native.map(Arc::new),
                     prepared_turns: None,
                     title_client: title_client.map(Arc::new),
@@ -585,6 +592,15 @@ impl CloudRequestHandle {
         crate::decode_typed_response("cloud/submitUserMessage", response)
     }
 
+    /// Keep these conversations subscribed across navigation and idle turns.
+    /// Returns false if the serving login cannot be rechecked for an automatic attach.
+    pub fn set_visible_threads(&self, ids: HashSet<String>) -> bool {
+        if let Some(visible) = &self.visible {
+            visible.send_replace(ids);
+        }
+        self.visible.is_some()
+    }
+
     /// Returns the activation snapshot and a handle restricted to this resume's history.
     /// Dropping the scoped handle without committing discards the new attachment.
     pub async fn prepare_thread_resume(
@@ -611,6 +627,7 @@ impl CloudRequestHandle {
                 commands,
                 reconnect: self.reconnect.clone(),
                 attached: self.attached.clone(),
+                visible: None,
                 native: None,
                 prepared_turns,
                 title_client: None,
@@ -628,6 +645,21 @@ impl CloudRequestHandle {
 
     /// Makes a loaded stream writable. A miss leaves the foreground attachment in place.
     pub async fn select_loaded_thread(&self, thread_id: String) -> Result<bool, TypedRequestError> {
+        Ok(self.select_batch(thread_id).await? == Some(true))
+    }
+
+    /// Select without reloading after a busy batch. Call only while the UI can handle input.
+    pub async fn select_visible_thread(&self, id: String) -> Result<bool, TypedRequestError> {
+        // An unbroken stream of events must not prevent command admission forever.
+        for _ in 0..32 {
+            if let Some(selected) = self.select_batch(id.clone()).await? {
+                return Ok(selected);
+            }
+        }
+        Ok(false)
+    }
+
+    async fn select_batch(&self, thread_id: String) -> Result<Option<bool>, TypedRequestError> {
         let select = CloudOperation::SelectLoadedThread(thread_id);
         crate::decode_typed_response("select loaded Cloud thread", self.send(select).await)
     }

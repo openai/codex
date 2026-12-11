@@ -55,6 +55,10 @@ impl CloudPluginCatalog {
             .ok())
     }
 
+    pub(crate) fn supports_recovery(&self) -> bool {
+        self.login.supports_recovery()
+    }
+
     /// Preview clients remain bound to their original token even when the independent
     /// plugin catalog can use refreshed credentials for the same account.
     pub(crate) async fn bound_login_is_current(&self) -> bool {

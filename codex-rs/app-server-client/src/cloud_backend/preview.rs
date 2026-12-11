@@ -63,4 +63,4 @@ pub(crate) async fn read_preview(
 
 #[cfg(test)]
 #[path = "preview_tests.rs"]
-mod tests;
+pub(super) mod tests;

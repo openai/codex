@@ -1,4 +1,4 @@
-//! Adapts native Cloud requests, the foreground reply stream and other running turns.
+//! Adapts native Cloud requests, the foreground reply stream and subscribed background threads.
 //! A replacement becomes active only after its native attachment opens successfully.
 //! Loaded-thread queries report reply attachments, not retained resume metadata.
 
@@ -16,6 +16,7 @@ mod requests;
 pub(crate) use requests::list_turns;
 pub(crate) use requests::use_paginated_history;
 mod thread_title;
+mod visible;
 
 use crate::AppServerClient;
 use crate::AppServerEvent;
@@ -105,6 +106,7 @@ enum RestoredTurn {
 
 #[derive(Default)]
 struct Replies {
+    visible: tokio::sync::watch::Sender<std::collections::HashSet<String>>,
     settings_read_at: Option<tokio::time::Instant>,
     catching_up: bool,
     restored_turn: Option<RestoredTurn>,
@@ -548,6 +550,7 @@ fn start_worker(
     let handle = app_client.request_handle();
     let mut replies = Replies {
         attached: handle.attached,
+        visible: handle.visible.unwrap_or_default(),
         idle: Some(idle::Recovery::new(handle.reconnect, client, login)),
         stream_losses: app_client.stream_losses.clone(),
         ..Default::default()
@@ -574,8 +577,24 @@ async fn run_worker_with_prepared(
     output: &mpsc::UnboundedSender<AppServerEvent>,
     mut prepared: Option<PreparedResume>,
 ) {
+    let mut visibility = replies.visible.subscribe();
+    let mut previous = std::collections::HashSet::new();
+    visibility.mark_changed();
     loop {
         let mut command = tokio::select! {
+            _ = visibility.changed() => {
+                let visible = visibility.borrow_and_update();
+                // A manual resume can predate its Attach. Invalidate that view as
+                // soon as it becomes visible so selection has fresh settings.
+                for stream in replies.active.iter().chain(replies.parked.iter().map(|reply| &reply.attachment)) {
+                    let id = &stream.thread_id;
+                    if visible.contains(id) && !previous.contains(id) && stream.settings_changed_at.is_some() {
+                        replies.notify_released(id.clone(), output);
+                    }
+                }
+                previous.clone_from(&visible);
+                continue;
+            }
             _ = output.closed() => return,
             () = replies.next_event(output) => continue,
             command = commands.recv() => match command { Some(command) => command, None => return },
@@ -606,6 +625,15 @@ async fn run_worker_with_prepared(
         // A queued start that nobody owns must leave the existing recovery alone.
         if is_thread_start && command.response.is_closed() {
             continue;
+        }
+        // A picker miss can fall through to a fresh resume on the same pinned client.
+        if (selects_attachment && !is_thread_start)
+            || matches!(command.operation, CloudOperation::SelectLoadedThread(_))
+        {
+            let Some(allowed) = replies.authorize(requests, command.response, output).await else {
+                continue;
+            };
+            command.response = allowed;
         }
         // A deliberate selection owns the next attachment, even if its handshake fails.
         let canceled = if selects_attachment {
@@ -1039,6 +1067,12 @@ async fn advance_prepared_resume(
         let id = &candidate.settings.thread.id;
         match operation {
             CloudOperation::CommitPreparedResume => {
+                let Some(response) = replies.authorize(requests, response, output).await else {
+                    if let Some(id) = candidate.canceled_recovery {
+                        replies.report_loss(&id, /*reason*/ None, output);
+                    }
+                    return None;
+                };
                 let ready = match candidate.opened {
                     Some((mut stream, first)) => check_prepared_stream(&mut stream, first.as_ref())
                         .map(|()| Some((stream, first)))
