@@ -34,11 +34,13 @@ use super::RequestTaskResult;
 use crate::ExecServerRuntimeOptions;
 use crate::connection::JsonRpcConnectionEvent;
 use crate::discover_v2::capability_manager::CapabilityManager;
+use crate::protocol::EXEC_WRITE_METHOD;
 use crate::protocol::FS_OPEN_METHOD;
 use crate::protocol::FS_WRITE_BLOCK_METHOD;
 use crate::protocol::FS_WRITE_FILE_METHOD;
 use crate::protocol::FsOpenMode;
 use crate::protocol::WireFsOpenParams;
+use crate::protocol::WriteParams;
 use crate::rpc::RpcNotificationSender;
 use crate::rpc::RpcRouter;
 use crate::rpc::RpcServerOutboundMessage;
@@ -496,8 +498,6 @@ async fn concurrent_dispatch_orders_file_mutations_without_blocking_reads(positi
     });
     router.request(FS_OPEN_METHOD, |_, _: WireFsOpenParams| async { Ok(()) });
     router.request(FS_WRITE_FILE_METHOD, |_, _: ()| async { Ok(()) });
-    let mut fixture = dispatcher_fixture(router, "2".parse().expect("concurrent mode"));
-    fixture.dispatcher.initialized = true;
     let open = |mode: FsOpenMode| {
         Some(if positional {
             serde_json::json!(["h", "file:///tmp/file", mode, null])
@@ -505,12 +505,52 @@ async fn concurrent_dispatch_orders_file_mutations_without_blocking_reads(positi
             serde_json::json!({"handleId": "h", "path": "file:///tmp/file", "mode": mode})
         })
     };
-    for (id, method, params) in [
+    let requests = [
         (1, FS_WRITE_BLOCK_METHOD, None),
         (2, FS_OPEN_METHOD, open(FsOpenMode::Replace)),
         (3, FS_WRITE_FILE_METHOD, None),
         (4, FS_OPEN_METHOD, open(FsOpenMode::Read)),
-    ] {
+    ];
+    assert_write_order(router, release, requests).await;
+}
+
+/// A full stdin pipe must hold back later chunks for that process only.
+#[tokio::test]
+async fn concurrent_dispatch_orders_stdin_writes_per_process() {
+    let mut router = RpcRouter::new();
+    let release = Arc::new(Notify::new());
+    let gate = Arc::clone(&release);
+    router.request(EXEC_WRITE_METHOD, move |_, params: WriteParams| {
+        let gate = Arc::clone(&gate);
+        async move {
+            if params.write_id == "first" {
+                gate.notified().await;
+            }
+            Ok(())
+        }
+    });
+    let requests = [
+        (
+            1,
+            serde_json::json!({"processId": "a", "chunk": "YQ==", "writeId": "first"}),
+        ),
+        (2, serde_json::json!(["a", "Yg==", "second"])),
+        (3, serde_json::json!(["a", "Yw==", "third"])),
+        (4, serde_json::json!(["b", "ZA==", "independent"])),
+    ]
+    .map(|(id, params)| (id, EXEC_WRITE_METHOD, Some(params)));
+    assert_write_order(router, release, requests).await;
+}
+
+// With two slots, the independent fourth request must pass three ordered writes.
+async fn assert_write_order(
+    router: RpcRouter<ExecServerHandler>,
+    release: Arc<Notify>,
+    requests: [(i64, &str, Option<serde_json::Value>); 4],
+) {
+    let mut fixture = dispatcher_fixture(router, "2".parse().expect("concurrent mode"));
+    fixture.dispatcher.initialized = true;
+    for (id, method, params) in requests {
         let request = JSONRPCRequest {
             id: RequestId::Integer(id),
             method: method.to_string(),
@@ -538,6 +578,15 @@ async fn concurrent_dispatch_orders_file_mutations_without_blocking_reads(positi
             release.notify_one();
         }
     }
+
+    while fixture.dispatcher.has_tasks() {
+        assert!(matches!(
+            fixture.dispatcher.join_next().await,
+            RequestTaskResult::Completed
+        ));
+    }
+    let lanes = fixture.dispatcher.lanes.expect("concurrent lanes");
+    assert!(lanes.last_write.is_empty());
 }
 
 /// A synthetic receipt timestamp makes the pre-dispatch boundary deterministic for every result.

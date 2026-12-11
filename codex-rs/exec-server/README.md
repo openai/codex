@@ -375,6 +375,7 @@ Response:
 Behavior notes:
 
 - Writes to an unknown `processId` are rejected.
+- On one connection, writes to the same process run in arrival order, even with concurrent dispatch.
 - Writes to a non-PTY process are rejected unless it started with `pipeStdin`.
 
 ### `process/terminate`
