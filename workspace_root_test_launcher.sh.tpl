@@ -124,7 +124,7 @@ run_selected_libtest() {
   local list_output
   local test_list
   list_output="$(run_test_bin --list --format terse)"
-  test_list="$(printf '%s\n' "${list_output}" | grep ': test$' | sed 's/: test$//' | LC_ALL=C sort || true)"
+  test_list="$(printf '%s\n' "${list_output}" | __LIST_FILTER__)"
 
   if [[ -n "${partition_cases}" ]]; then
     # Check the complete list before sharding. An exact name belongs to one
@@ -150,7 +150,7 @@ run_selected_libtest() {
     ' <<< "${test_list}")"
   fi
 
-  if [[ -z "${test_list}" ]]; then
+__BATCH_SHARD_FILTER__  if [[ -z "${test_list}" ]]; then
     exit 0
   fi
 

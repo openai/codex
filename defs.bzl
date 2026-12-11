@@ -47,6 +47,44 @@ MACOS_WEBRTC_RUSTC_LINK_FLAGS = select({
     "//conditions:default": [],
 })
 
+# Small suites retain their existing launcher bytes and cached results.
+# Large suites hash all names at once instead of forking a shell per case.
+# Both paths share the same partition validation, skip filters and execution.
+_BATCH_SHARD_FILTER = r"""  if [[ "${has_shards}" == "1" ]]; then
+    # Hash after validating the partition and before the existing skip filters.
+    test_list="$(LC_ALL=C awk -v total="${TOTAL_SHARDS}" -v shard="${SHARD_INDEX}" '
+      BEGIN {
+        if (total !~ /^[1-9][0-9]*$/ || shard !~ /^(0|[1-9][0-9]*)$/ || shard + 0 >= total + 0) {
+          print "Invalid libtest shard index or count" > "/dev/stderr"
+          exit 1
+        }
+        # Portable awk has no bitwise operations. Tabulate XOR of
+        # nibbles, building each entry from the shorter bit strings.
+        for (x = 0; x < 16; x++)
+          for (y = 0; y < 16; y++)
+            xors[x * 16 + y] = 2 * xors[int(x / 2) * 16 + int(y / 2)] + (x + y) % 2
+        for (x = 1; x < 256; x++) ord[sprintf("%c", x)] = x
+      }
+      function shard_index(name,    hash, i, byte, low, mixed) {
+        hash = 2166136261
+        for (i = 1; i <= length(name); i++) {
+          byte = ord[substr(name, i, 1)]
+          low = hash % 256
+          mixed = 16 * xors[int(low / 16) * 16 + int(byte / 16)] + xors[(low % 16) * 16 + byte % 16]
+          # FNV-1a: multiply by 2^24 + 403 modulo 2^32. Only
+          # the low byte contributes to the shifted term. Splitting
+          # the product keeps it exact in double precision.
+          hash = ((hash - low + mixed) * 403 + mixed * 16777216) % 4294967296
+        }
+        return hash % total
+      }
+      length($0) && shard_index($0) == shard { print }
+    ' <<< "${test_list}")"
+    has_shards=0
+  fi
+
+"""
+
 def _workspace_root_test_impl(ctx):
     is_windows = ctx.target_platform_has_constraint(ctx.attr._windows_constraint[platform_common.ConstraintValueInfo])
     launcher = ctx.actions.declare_file(ctx.label.name + ".bat" if is_windows else ctx.label.name)
@@ -55,6 +93,10 @@ def _workspace_root_test_impl(ctx):
     launcher_template = ctx.file._windows_launcher_template if is_windows else ctx.file._bash_launcher_template
     runfile_env_exports = _windows_runfile_env_exports(ctx) if is_windows else _bash_runfile_env_exports(ctx)
     workspace_root_setup = _windows_workspace_root_setup(ctx) if is_windows else _bash_workspace_root_setup(ctx)
+
+    # Suites that launch the stamped CLI already get a new key each revision.
+    # Keep the launcher byte-identical for suites that can reuse cached results.
+    batch = not is_windows and ctx.attr.shard_count >= 8 and "CARGO_BIN_EXE_codex" in ctx.attr.runfile_env.values()
     ctx.actions.expand_template(
         template = launcher_template,
         output = launcher,
@@ -62,6 +104,8 @@ def _workspace_root_test_impl(ctx):
         substitutions = {
             "__RUNFILE_ENV_EXPORTS__": runfile_env_exports,
             "__TEST_BIN__": test_bin.short_path,
+            "__LIST_FILTER__": "sed -n 's/: test$//p' | LC_ALL=C sort" if batch else "grep ': test$' | sed 's/: test$//' | LC_ALL=C sort || true",
+            "__BATCH_SHARD_FILTER__": _BATCH_SHARD_FILTER if batch else "",
             "__WORKSPACE_ROOT_SETUP__": workspace_root_setup,
             "__WORKSPACE_ROOT_MARKER__": workspace_root_marker.short_path,
         },
