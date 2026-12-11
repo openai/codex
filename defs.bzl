@@ -166,6 +166,11 @@ def _workspace_root_test_impl(ctx):
     if ctx.attr.test_threads:
         env["RUST_TEST_THREADS"] = str(ctx.attr.test_threads)
 
+    # Keep Windows PR exclusions out of unrelated test action cache keys.
+    inherited_env = ctx.attr.env_inherit
+    if is_windows and ctx.label.name in ("core-all-test", "tui-unit-tests"):
+        inherited_env = inherited_env + ["CODEX_BAZEL_TEST_SKIP_FILTERS"]
+
     return [
         DefaultInfo(
             executable = launcher,
@@ -174,7 +179,7 @@ def _workspace_root_test_impl(ctx):
         ),
         RunEnvironmentInfo(
             environment = env,
-            inherited_environment = ctx.attr.env_inherit,
+            inherited_environment = inherited_env,
         ),
     ]
 
