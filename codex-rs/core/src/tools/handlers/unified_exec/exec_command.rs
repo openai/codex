@@ -44,6 +44,7 @@ use codex_utils_path_uri::PathUri;
 use codex_utils_string::truncate_middle_chars;
 use serde_json::Value;
 
+use super::super::shell_spec::ShellToolContext;
 use super::super::shell_spec::create_exec_command_tool;
 use super::ExecCommandArgs;
 use super::ExecCommandWorkdirArgs;
@@ -140,15 +141,9 @@ impl ExecCommandHandler {
             lifetime: ExecCommandLifetime::OneShot,
         }
     }
-}
 
-impl ToolExecutor<ToolInvocation> for ExecCommandHandler {
-    fn tool_name(&self) -> ToolName {
-        ToolName::plain("exec_command")
-    }
-
-    fn spec(&self) -> ToolSpec {
-        let spec = create_exec_command_tool(self.options);
+    fn spec_for(&self, context: ShellToolContext) -> ToolSpec {
+        let spec = create_exec_command_tool(self.options, context);
         let mut spec = match self.lifetime {
             ExecCommandLifetime::Interactive => spec,
             ExecCommandLifetime::OneShot => one_shot_exec_command_spec(spec),
@@ -162,6 +157,16 @@ impl ToolExecutor<ToolInvocation> for ExecCommandHandler {
                 .remove("tty");
         }
         spec
+    }
+}
+
+impl ToolExecutor<ToolInvocation> for ExecCommandHandler {
+    fn tool_name(&self) -> ToolName {
+        ToolName::plain("exec_command")
+    }
+
+    fn spec(&self) -> ToolSpec {
+        self.spec_for(ShellToolContext::Direct)
     }
 
     fn supports_parallel_tool_calls(&self) -> bool {
@@ -387,6 +392,10 @@ fn one_shot_exec_command_spec(spec: ToolSpec) -> ToolSpec {
 }
 
 impl CoreToolRuntime for ExecCommandHandler {
+    fn code_mode_spec(&self) -> Option<ToolSpec> {
+        Some(self.spec_for(ShellToolContext::CodeMode))
+    }
+
     fn telemetry_tags(&self, invocation: &ToolInvocation) -> ToolTelemetryTags {
         let (key, mode) = shell_snapshot_mode_tag(&invocation.session);
         vec![(key, mode.to_string())]

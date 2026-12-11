@@ -336,6 +336,20 @@ fn accept_default_tool_description_rollouts(released: &mut Value, current: &Valu
     if old.matches(OLD_LOGIN).count() == 1 {
         updated = updated.replace(OLD_LOGIN, new_login);
     }
+    // #21289 changes only the max_output_tokens comment on both nested shell tools.
+    const OLD_LIMIT: &str = "  // Output token budget. Defaults to 10000 tokens; larger requests may be capped by policy.\n  max_output_tokens?: number;";
+    const NEW_LIMIT: &str = "  // Output token budget. If omitted, return all captured output up to policy limits.\n  max_output_tokens?: number;";
+    let shell_tools = ["exec_command", "write_stdin"];
+    if updated.matches(OLD_LIMIT).count() == shell_tools.len()
+        && shell_tools.iter().all(|name| {
+            updated
+                .split_once(&format!("declare const tools: {{ {name}(args: {{\n"))
+                .and_then(|(_, rest)| rest.split_once("\n}):"))
+                .is_some_and(|(args, _)| args.contains(OLD_LIMIT))
+        })
+    {
+        updated = updated.replace(OLD_LIMIT, NEW_LIMIT);
+    }
     // Default goal deferral removes all three fenced declarations from exec.
     let goals = [
         "### `create_goal`\n",

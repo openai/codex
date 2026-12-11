@@ -75,8 +75,8 @@ Settings: relative to window 1
   text: {"format":{"name":"codex_output_schema","schema":{"additionalProperties":false,"properties":{"outcome":{"enum":["allow","deny"],"type":"string"},"rationale":{"type":"string"},"risk_level":{"enum":["low","medium","high","critical"],"type":"string"},"user_authorization":{"enum":["unknown","low","medium","high"],"type":"string"}},"required":["outcome"],"type":"object"},"strict":false,"type":"json_schema"},"verbosity":"low"}
   tools: <removed>
 -- request 4 (turn) --
-00:additional_tools/developer (1; hash=9f62235e861a5510):
-        - namespace/functions; hash=f711ae279f056368
+00:additional_tools/developer (1; hash=017a12feebb07c4e):
+        - namespace/functions; hash=4b61629f2c55589e
           - custom/exec
           - function/wait
 01:message/developer:

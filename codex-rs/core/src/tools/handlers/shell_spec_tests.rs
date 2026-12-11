@@ -8,12 +8,15 @@ fn windows_shell_guidance_description() -> String {
 
 #[test]
 fn exec_command_tool_matches_expected_spec() {
-    let tool = create_exec_command_tool(ExecCommandHandlerOptions {
-        include_windows_shell_guidance: cfg!(windows),
-        has_powershell: crate::shell::default_user_shell().shell_type
-            == crate::shell::ShellType::PowerShell,
-        ..Default::default()
-    });
+    let tool = create_exec_command_tool(
+        ExecCommandHandlerOptions {
+            include_windows_shell_guidance: cfg!(windows),
+            has_powershell: crate::shell::default_user_shell().shell_type
+                == crate::shell::ShellType::PowerShell,
+            ..Default::default()
+        },
+        ShellToolContext::Direct,
+    );
 
     let description = if cfg!(windows) {
         format!(
@@ -106,10 +109,13 @@ fn login_description_follows_the_reported_shell() {
             "Login-shell startup. In PowerShell, false skips profiles. Keep them enabled for profile-defined commands, even unattended. Omit to inherit.",
         ),
     ] {
-        let ToolSpec::Function(tool) = create_exec_command_tool(ExecCommandHandlerOptions {
-            has_powershell,
-            ..Default::default()
-        }) else {
+        let ToolSpec::Function(tool) = create_exec_command_tool(
+            ExecCommandHandlerOptions {
+                has_powershell,
+                ..Default::default()
+            },
+            ShellToolContext::Direct,
+        ) else {
             panic!("expected a function tool")
         };
         let schema = serde_json::to_value(tool.parameters).unwrap();
@@ -119,7 +125,7 @@ fn login_description_follows_the_reported_shell() {
 
 #[test]
 fn write_stdin_tool_matches_expected_spec() {
-    let tool = create_write_stdin_tool();
+    let tool = create_write_stdin_tool(ShellToolContext::Direct);
 
     let properties = BTreeMap::from([
         (

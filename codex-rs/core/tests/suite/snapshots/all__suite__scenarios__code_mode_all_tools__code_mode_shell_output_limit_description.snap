@@ -1,0 +1,10 @@
+---
+source: core/tests/suite/scenarios_code_mode_all_tools_tests.rs
+expression: "limits.join(\"\\n\")"
+---
+exec_command
+  // Output token budget. If omitted, return all captured output up to policy limits.
+  max_output_tokens?: number;
+write_stdin
+  // Output token budget. If omitted, return all captured output up to policy limits.
+  max_output_tokens?: number;

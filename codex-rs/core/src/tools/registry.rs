@@ -88,6 +88,11 @@ pub(crate) trait CoreToolRuntime: ToolExecutor<ToolInvocation> {
         None
     }
 
+    /// Return a separate spec only when the JavaScript binding differs from the direct tool.
+    fn code_mode_spec(&self) -> Option<ToolSpec> {
+        None
+    }
+
     /// Returns lazily cached, augmented Code Mode definitions owned by this runtime.
     /// Input and output schemas must be cleared after rendering their declarations.
     /// Return None when the requested schema options differ from the cached options.
@@ -438,13 +443,24 @@ pub(crate) struct RegisteredTool {
 }
 
 impl RegisteredTool {
-    /// Direct declarations and Code Mode read this spec; execution uses the runtime.
+    /// Direct declarations and Code Mode without an override use this spec.
     pub(crate) fn spec(&self) -> Arc<ToolSpec> {
         self.model_spec
             .as_ref()
             .or_else(|| self.runtime.immutable_spec())
             .cloned()
             .unwrap_or_else(|| Arc::new(self.runtime.spec()))
+    }
+
+    pub(crate) fn code_mode_spec_override(&self) -> Option<ToolSpec> {
+        let mut spec = self.runtime.code_mode_spec()?;
+        // Keep the same per-step description prefix on both declarations.
+        if let Some(ToolSpec::Function(direct)) = self.model_spec.as_deref()
+            && let ToolSpec::Function(nested) = &mut spec
+        {
+            nested.description.clone_from(&direct.description);
+        }
+        Some(spec)
     }
 
     /// Runtime caches describe the original spec, so cannot serve an overridden one.

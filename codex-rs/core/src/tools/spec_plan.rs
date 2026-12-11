@@ -813,7 +813,6 @@ fn build_model_visible_specs(
                 })
         });
     for tool in registry.entries() {
-        let exposure = tool.exposure;
         let tool_name = tool.runtime.tool_name();
         let is_required_model_search = needs_model_search
             && tool_name == ToolName::plain(TOOL_SEARCH_TOOL_NAME)
@@ -830,7 +829,7 @@ fn build_model_visible_specs(
         specs.push(spec_for_model_request(
             turn_context,
             model_info,
-            exposure,
+            tool,
             &tool_name,
             code_mode_tool_names,
             spec,
@@ -848,14 +847,14 @@ fn build_model_visible_specs(
 fn spec_for_model_request(
     turn_context: &TurnContext,
     model_info: &ModelInfo,
-    exposure: ToolExposure,
+    tool: &RegisteredTool,
     tool_name: &ToolName,
     code_mode_tool_names: &BTreeMap<String, ToolName>,
-    spec: ToolSpec,
+    mut spec: ToolSpec,
 ) -> ToolSpec {
     let tool_mode = effective_tool_mode(turn_context, model_info);
     if matches!(tool_mode, ToolMode::CodeMode | ToolMode::CodeModeOnly)
-        && exposure.is_available_in_code_mode()
+        && tool.exposure.is_available_in_code_mode()
         && !is_excluded_from_code_mode(turn_context, tool_name)
         && codex_code_mode::is_code_mode_nested_tool(spec.name())
         && code_mode_tool_names
@@ -864,10 +863,17 @@ fn spec_for_model_request(
             ))
             .is_some_and(|winner| winner == tool_name)
     {
-        codex_tools::augment_tool_spec_for_code_mode(
-            spec,
-            code_mode_schema_options(&turn_context.config),
-        )
+        let options = code_mode_schema_options(&turn_context.config);
+        // Mixed mode embeds the JavaScript declaration in the direct tool's description.
+        if let ToolSpec::Function(direct) = &mut spec
+            && let Some(nested) = tool.code_mode_spec_override()
+            && let ToolSpec::Function(augmented) =
+                codex_tools::augment_tool_spec_for_code_mode(nested, options)
+        {
+            direct.description = augmented.description;
+            return spec;
+        }
+        codex_tools::augment_tool_spec_for_code_mode(spec, options)
     } else {
         spec
     }
@@ -1141,7 +1147,10 @@ fn code_mode_tools<'a>(
             return None;
         }
 
-        let spec = tool.spec();
+        let spec = tool
+            .code_mode_spec_override()
+            .map(Arc::new)
+            .unwrap_or_else(|| tool.spec());
         // Derive the name without serializing and augmenting every tool schema.
         let code_mode_name = match spec.as_ref() {
             ToolSpec::Function(_) | ToolSpec::Freeform(_) => {

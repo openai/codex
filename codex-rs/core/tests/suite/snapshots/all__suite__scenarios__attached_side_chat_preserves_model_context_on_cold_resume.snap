@@ -6,8 +6,8 @@ Scenario: A side chat receives the parent turn as reference, adds its own turn, 
 
 ## Window 1
 -- request 1 (turn) --
-00:additional_tools/developer (3; hash=8ca66568be8108a5):
-        - namespace/functions; hash=9ddca5e8a8f1647a
+00:additional_tools/developer (3; hash=201f29b5f1f92e3f):
+        - namespace/functions; hash=7611e06869d676cc
           - custom/exec
           - function/wait
           - function/request_user_input_async
@@ -96,8 +96,8 @@ Scenario: A side chat receives the parent turn as reference, adds its own turn, 
 
 ## Window 2 (after request 1: settings changed (prompt_cache_key))
 -- request 2 (turn) --
-00:additional_tools/developer (3; hash=8ca66568be8108a5):
-        - namespace/functions; hash=9ddca5e8a8f1647a
+00:additional_tools/developer (3; hash=201f29b5f1f92e3f):
+        - namespace/functions; hash=7611e06869d676cc
           - custom/exec
           - function/wait
           - function/request_user_input_async
