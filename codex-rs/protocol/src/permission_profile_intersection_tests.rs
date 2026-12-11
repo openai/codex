@@ -510,6 +510,153 @@ fn resume_keeps_metadata_link_entries_without_sealing_siblings() {
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn resume_protects_a_project_target_when_tmpdir_is_bound_at_launch() {
+    use std::os::unix::fs::symlink;
+
+    let temp = TempDir::new().unwrap();
+    let root = canonical(&temp);
+    let project = root.join("project");
+    let scratch = root.join("scratch");
+    let target = scratch.join("settings");
+    let current = scratch.join("current");
+    let source = project.join(".codex");
+    std::fs::create_dir(&project).unwrap();
+    std::fs::create_dir(&scratch).unwrap();
+    symlink("settings", &current).unwrap();
+
+    let grant = special(Tmpdir, Write);
+    let bind = |profile: &PermissionProfile, binding: &AbsolutePathBuf| {
+        let mut policy = profile.file_system_sandbox_policy();
+        let tmp = policy.entries.iter_mut().find(|e| **e == grant).unwrap();
+        tmp.path = binding.clone().into();
+        let resolved = policy
+            .resolve_for_linux_mounts(&project, Some(binding))
+            .unwrap();
+        let grants = resolved.writable_roots;
+        if binding == &root {
+            return grants.into_iter().find(|r| &r.root == binding).unwrap();
+        }
+        if binding == &scratch {
+            // Only scratch may be writable, even if the runner's TMPDIR covers the project.
+            assert!(!resolved.has_full_disk_write_access);
+            assert!(grants.iter().all(|grant| !grant.is_path_writable(&project)));
+        }
+        let root = grants.into_iter().find(|r| r.root == scratch).unwrap();
+        assert!(root.read_only_subpaths.contains(&target));
+        assert!(root.is_path_writable(&scratch.join("sibling")));
+        root
+    };
+
+    let child = managed(vec![root_read(), grant.clone()]);
+    let parent = rooted(&project, Write, [grant.clone()]);
+    let temp_only = managed(vec![grant.clone()]);
+    let policy = intersection(&parent, &temp_only, &project).file_system_sandbox_policy();
+    let reads = policy.get_readable_roots_with_cwd(&project);
+    assert!(!reads.contains(&project));
+    let gitdir = root.join("admin");
+    std::fs::create_dir(&gitdir).unwrap();
+    let gitfile = project.join(".git");
+    std::fs::write(&gitfile, "gitdir: ../admin").unwrap();
+    let limited = managed(vec![
+        root_read(),
+        grant.clone(),
+        entry(&root.join("secret"), Deny),
+        entry(&project.join(".aws"), Deny),
+    ]);
+    for saved in [&child, &limited, &temp_only] {
+        let reduced = intersection(&parent, saved, &project);
+        let no_temp = intersection(&reduced, &managed(vec![root_read()]), &project);
+        let policy = no_temp.file_system_sandbox_policy();
+        assert!(!policy.can_write_local_path_with_cwd(&gitfile, &project));
+        let ancestor = bind(&intersection(&reduced, saved, &project), &root);
+        assert!(!ancestor.is_path_writable(&source));
+        assert!(!ancestor.is_path_writable(&gitfile));
+        if cfg!(target_os = "linux") {
+            assert!(!ancestor.is_path_writable(&gitdir.join("config")));
+        }
+        assert!(ancestor.is_path_writable(&project.join("sibling")));
+    }
+    std::fs::remove_file(gitfile).unwrap();
+
+    // The executor binds TMPDIR only after resume. Keep the dangling target on both resumes.
+    symlink(&target, &source).unwrap();
+    let bounded = intersection(&workspace(&project, Restricted), &child, &project);
+    for profile in [&bounded, &intersection(&bounded, &child, &project)] {
+        bind(profile, &scratch);
+    }
+
+    // Binding TMPDIR to the dropped project must not hide its inherited link.
+    std::fs::remove_file(&source).unwrap();
+    symlink(&current, &source).unwrap();
+    let temp_with_reads = child;
+    let parent = rooted(&project, Write, [entry(&scratch, Write), grant.clone()]);
+    let child = rooted(&scratch, Write, [grant.clone()]);
+    let bounded = intersection(&parent, &child, &project);
+    let temp_only = intersection(&bounded, &temp_with_reads, &project);
+    bind(&intersection(&temp_only, &child, &project), &scratch);
+    let scratch_grant = bind(&bounded, &project);
+    assert!(scratch_grant.read_only_subpaths.contains(&current));
+}
+
+#[cfg(unix)]
+#[test]
+fn shared_slash_tmp_compares_physical_grants_and_keeps_temp_provenance() {
+    let temp = TempDir::new().unwrap();
+    let root = canonical(&temp);
+    let scratch = root.join("scratch");
+    let alias = root.join("tmp");
+    let settings = scratch.join("settings");
+    std::fs::create_dir_all(&settings).unwrap();
+    std::os::unix::fs::symlink(&scratch, &alias).unwrap();
+    let grant = special(FileSystemSpecialPath::SlashTmp, Write);
+    let entries = vec![root_read(), grant.clone(), entry(&settings, Read)];
+    let mut policy = FileSystemSandboxPolicy::restricted(entries);
+    // Supply the physical root of a symlinked /tmp.
+    let literal = entry(&alias.canonicalize().unwrap(), Write);
+    super::bind_slash_tmp(&mut policy, &grant.path, &literal.path);
+    assert_eq!(
+        [&scratch, &settings, &scratch.join("sibling")]
+            .map(|p| policy.resolve_access_for_local_path_with_cwd(p, &root)),
+        [Write, Read, Write]
+    );
+    let left = rooted(&root, Write, [grant.clone()]);
+    let right = managed(vec![root_read(), grant.clone()]);
+    let resumed = intersection(&left, &right, &root).file_system_sandbox_policy();
+    assert!(resumed.entries.contains(&grant));
+
+    // Dropping the write must not make a helper installed there trustworthy.
+    let read_only = managed(vec![root_read()]);
+    let revoked = intersection(&right, &read_only, &root).file_system_sandbox_policy();
+    let tmp = absolute(Path::new("/tmp")).canonicalize().unwrap();
+    assert!(revoked.entries.iter().any(|entry| {
+        entry
+            .inherited_metadata_source()
+            .is_some_and(|source| source.parent().as_ref() == Some(&tmp))
+    }));
+    assert!(!revoked.can_write_local_path_with_cwd(&tmp.join("bin"), &root));
+
+    // The temp boundary is significant even if both profiles already grant /.
+    let broad = vec![
+        special(FileSystemSpecialPath::Root, Write),
+        grant.clone(),
+        entry(Path::new("/etc"), Read),
+    ];
+    let mut narrower = broad.clone();
+    narrower.push(entry(&settings, Read));
+    let common =
+        intersection(&managed(broad), &managed(narrower), &root).file_system_sandbox_policy();
+    assert!(common.entries.contains(&grant));
+    assert!(!common.can_write_local_path_with_cwd(&settings, &root));
+    assert!(
+        common
+            .entries
+            .iter()
+            .any(|entry| { entry.inherited_metadata_source() == Some(&tmp.join(".git")) })
+    );
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn macos_system_path_aliases_share_the_same_physical_permissions() {

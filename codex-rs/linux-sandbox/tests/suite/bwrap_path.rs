@@ -137,6 +137,7 @@ fn managed_network_does_not_probe_writable_bwrap() {
             .current_dir(&cwd)
             .env_clear()
             .env("PATH", &bin)
+            .env("TMPDIR", temp.path())
             .env("HTTP_PROXY", "http://127.0.0.1:9")
             .env("BWRAP_PROBE_MARKER", marker)
             .output()
@@ -235,6 +236,18 @@ fn managed_network_does_not_probe_writable_bwrap() {
     let output = run(&cwd_profile, &trusted_marker);
     assert!(trusted_marker.exists(), "trusted probe blocked: {output:?}");
 
+    let ambient = PermissionProfile::workspace_write_with(
+        &[],
+        NetworkSandboxPolicy::Restricted,
+        /*exclude_tmpdir_env_var*/ false,
+        /*exclude_slash_tmp*/ true,
+    );
+    let output = run(&ambient, &marker);
+    assert!(
+        !marker.exists(),
+        "unresolved temporary bwrap was probed: {output:?}"
+    );
+
     // The repository can point .codex at its own bin directory before the sandbox starts.
     std::fs::remove_file(temp.path().join(".codex")).unwrap();
     std::os::unix::fs::symlink(&bin, temp.path().join(".codex")).unwrap();
@@ -242,5 +255,10 @@ fn managed_network_does_not_probe_writable_bwrap() {
     assert!(
         !marker.exists(),
         "repository metadata authorized its own bwrap: {output:?}"
+    );
+    let output = run(&ambient, &marker);
+    assert!(
+        !marker.exists(),
+        "temporary metadata authorized its own bwrap: {output:?}"
     );
 }

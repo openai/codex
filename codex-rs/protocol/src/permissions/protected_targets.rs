@@ -16,6 +16,31 @@ pub(crate) enum Protection {
     Entry,
 }
 
+/// Keep a failed temp grant read-only even under a broader scratch grant.
+/// Linux also cannot pin a symlink inode while its parent stays writable.
+pub(super) fn protect_ambient_metadata(
+    root: &mut WritableRoot,
+    projection: FileSystemPolicyProjection,
+) {
+    let resolved = protect_metadata_symlink_targets(
+        std::slice::from_mut(root),
+        projection,
+        |_| true,
+        std::iter::empty(),
+    );
+    let cannot_mount = projection == FileSystemPolicyProjection::LinuxMounts
+        && root.read_only_subpaths.iter().any(|path| {
+            path.as_path()
+                .ancestors()
+                .take_while(|ancestor| *ancestor != root.root.as_path())
+                .any(Path::is_symlink)
+        });
+    if resolved.is_err() || cannot_mount {
+        root.read_only_subpaths = vec![root.root.clone()];
+        root.protected_metadata_names.clear();
+    }
+}
+
 pub(super) fn protect_metadata_symlink_targets(
     roots: &mut [WritableRoot],
     projection: FileSystemPolicyProjection,

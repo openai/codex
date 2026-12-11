@@ -1416,6 +1416,22 @@ fn tmpdir_special_path_preserves_symlinked_tmpdir() {
             .read_only_subpaths
             .contains(&expected_codex)
     );
+
+    // Seatbelt must also exclude this root from wider process scratch grants
+    // if a metadata link cannot be resolved.
+    fs::remove_dir(&codex_dir).unwrap();
+    let mut link = codex_dir;
+    for i in 0..41 {
+        let next = real_tmpdir.join(format!("hop-{i}"));
+        symlink_dir(&next, &link).unwrap();
+        link = next;
+    }
+    let resolved = policy
+        .resolve_for_enforcement(cwd.path(), FileSystemPolicyProjection::PreserveMutableRoots)
+        .unwrap();
+    assert_eq!(resolved.writable_roots.len(), 1);
+    let grant = &resolved.writable_roots[0];
+    assert!(grant.read_only_subpaths.contains(&grant.root));
 }
 
 #[test]

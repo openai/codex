@@ -189,3 +189,131 @@ async fn root_metadata_symlinks_cannot_reopen_approved_denials() {
     ), "{output:?}");
     assert!(output.stdout.is_empty(), "{output:?}");
 }
+
+#[test_case::test_case("workspace", "shared", false; "sibling_roots")]
+#[test_case::test_case("shared/workspace", "shared", false; "workspace_under_tmpdir")]
+#[test_case::test_case("workspace", "workspace/shared", false; "tmpdir_under_workspace")]
+#[test_case::test_case("workspace", "shared", true; "shared_gitfile")]
+#[test_case::test_case("shared/workspace", "shared", true; "shared_gitfile_nested_workspace")]
+#[tokio::test]
+async fn shared_tmpdir_metadata_cannot_restrict_the_workspace(
+    workspace_path: &str,
+    scratch_path: &str,
+    gitfile: bool,
+) {
+    use codex_protocol::permissions::FileSystemPath;
+    use codex_protocol::permissions::FileSystemSpecialPath;
+
+    if should_skip_bwrap_tests().await {
+        return;
+    }
+    let fixture = tempfile::tempdir().unwrap();
+    let workspace = AbsolutePathBuf::try_from(fixture.path().join(workspace_path)).unwrap();
+    let scratch = AbsolutePathBuf::try_from(fixture.path().join(scratch_path)).unwrap();
+    let target = workspace.join("target");
+    fs::create_dir_all(&target).unwrap();
+    fs::create_dir_all(&scratch).unwrap();
+    if gitfile {
+        let gitdir = format!("gitdir: {}\n", target.display());
+        fs::write(scratch.join(".git"), gitdir).unwrap();
+    } else {
+        std::os::unix::fs::symlink(&workspace, scratch.join(".git")).unwrap();
+    }
+
+    let write = |path| FileSystemSandboxEntry::new(path, FileSystemAccessMode::Write);
+    let ambient = write(FileSystemPath::Special {
+        value: FileSystemSpecialPath::Tmpdir,
+    });
+    let explicit = write(scratch.clone().into());
+    let alias: codex_protocol::permissions::RawFileSystemPath =
+        serde_json::from_value(serde_json::json!({
+            "type": "path", "path": format!("{}/", scratch.as_path().display()),
+        }))
+        .unwrap();
+    let alias = write(FileSystemPath::try_from(alias).unwrap());
+    let tmpdir = Some(scratch.as_path().to_str().unwrap());
+    // Without a TMPDIR grant the layouts are equivalent. Check unset and empty once.
+    let check_unbound = !gitfile && workspace_path == "workspace" && scratch_path == "shared";
+    let mut cases = vec![
+        ("ambient", vec![&ambient], tmpdir, true),
+        ("explicit", vec![&explicit], tmpdir, false),
+        ("explicit-first", vec![&explicit, &ambient], tmpdir, false),
+        ("ambient-first", vec![&ambient, &explicit], tmpdir, false),
+        ("literal-alias", vec![&ambient, &alias], tmpdir, false),
+        ("missing", vec![&ambient], None, true),
+        ("empty", vec![&ambient], Some(""), true),
+    ];
+    let link = workspace.join("tmp");
+    if workspace.starts_with(&scratch) {
+        std::os::unix::fs::symlink(&scratch, &link).unwrap();
+        cases.push(("via-link", vec![&ambient], link.as_path().to_str(), true));
+        if gitfile {
+            cases.push(("literal-tilde", vec![&ambient], tmpdir, true));
+        }
+    }
+    for (name, temp_rules, env_value, writable) in cases {
+        if gitfile && name == "via-link" {
+            fs::create_dir(scratch.join("admin")).unwrap();
+            fs::write(scratch.join(".git"), "gitdir: admin\n").unwrap();
+        }
+        if env_value.is_none_or(str::is_empty) && !check_unbound {
+            continue;
+        }
+        let mut policy = FileSystemSandboxPolicy::read_only();
+        policy.entries.push(write(workspace.clone().into()));
+        policy.entries.extend(temp_rules.into_iter().cloned());
+        let profile =
+            PermissionProfile::from_runtime_permissions(&policy, NetworkSandboxPolicy::Enabled);
+        let mut env = super::create_env_from_core_vars();
+        env.remove("TMPDIR");
+        if name == "literal-tilde" {
+            let admin = scratch.as_path().join("~/admin");
+            fs::create_dir_all(&admin).unwrap();
+            fs::write(
+                scratch.join(".git"),
+                format!("gitdir: {}\n", admin.display()),
+            )
+            .unwrap();
+            env.insert("HOME".to_owned(), workspace.display().to_string());
+        }
+        if let Some(value) = env_value {
+            env.insert("TMPDIR".to_owned(), value.to_owned());
+        }
+        let script = r#"
+            set -eu
+            printf allowed > "$1"
+            if [ -n "${TMPDIR:-}" ]; then
+                if rm -f "$TMPDIR/.git" 2>/dev/null; then exit 21; fi
+                if test -f "$TMPDIR/.git"; then printf allowed > "$TMPDIR/sibling"; fi
+                admin="$TMPDIR/admin"
+                if [ "$1" = literal-tilde ]; then admin="$TMPDIR/~/admin"; fi
+                if test -d "$admin" && (printf bad > "$admin/config") 2>/dev/null; then exit 22; fi
+            fi
+            (printf allowed > "target/$1") 2>/dev/null || :
+        "#;
+        let output = super::run_cmd_result_with_permission_profile_for_cwd(
+            &["/bin/sh", "-c", script, "sh", name],
+            workspace.clone(),
+            profile,
+            env,
+            super::LONG_TIMEOUT_MS,
+            /*use_legacy_landlock*/ false,
+        )
+        .await;
+        if !gitfile && !writable {
+            // Bubblewrap cannot pin a protected symlink while its parent remains writable.
+            let output = super::expect_denied(output, name);
+            let link = scratch.join(".git");
+            let link = link.display();
+            assert!(output.stderr.text.contains(&format!(
+                "cannot enforce sandbox read-only path {link} because it crosses writable symlink {link}"
+            )), "{name}: {}", output.stderr.text);
+            assert!(!workspace.join(name).exists());
+            continue;
+        }
+        let output = output.unwrap();
+        assert_eq!(output.exit_code, 0, "{name}: {}", output.stderr.text);
+        assert!(workspace.join(name).exists(), "{name}");
+        assert_eq!(target.join(name).exists(), writable, "{name}");
+    }
+}

@@ -3,6 +3,7 @@ use std::path::Path;
 
 use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_absolute_path::canonicalize_preserving_symlinks;
+use codex_utils_path_uri::PathUri;
 use thiserror::Error;
 
 use crate::models::PermissionProfile;
@@ -169,6 +170,25 @@ pub fn intersect_effective_permission_profiles(
         .map_err(PermissionIntersectionError::UnsupportedPath)?;
     let requested_denies = ReadDenyMatcher::try_new_for_local_paths(&requested_policy, cwd)
         .map_err(PermissionIntersectionError::UnsupportedPath)?;
+    let slash_tmp = FileSystemSandboxEntry::new(
+        FileSystemPath::Special {
+            value: FileSystemSpecialPath::SlashTmp,
+        },
+        FileSystemAccessMode::Write,
+    );
+    let shared_tmp = [&authority_policy, &requested_policy].map(|p| p.entries.contains(&slash_tmp));
+    let tmp_root = if cfg!(unix) && shared_tmp.contains(&true) {
+        Some(slash_tmp_root()?)
+    } else {
+        None
+    };
+    let literal_tmp = tmp_root.as_ref().map(|path| {
+        FileSystemSandboxEntry::new(
+            PathUri::from_abs_path(path).into(),
+            FileSystemAccessMode::Write,
+        )
+    });
+    let mut explicit_tmp = false;
     let unrestricted_reads = authority_policy.has_full_disk_read_access()
         && requested_policy.has_full_disk_read_access();
     let mut paths = Vec::new();
@@ -189,6 +209,12 @@ pub fn intersect_effective_permission_profiles(
             .map(|plan| plan.writable_roots.as_slice())
             .unwrap_or_default();
         let full_read = policy.has_full_disk_read_access();
+        // Record the physical root before collecting protected names. They also
+        // tell host helper lookup which paths were writable before resume.
+        if let Some(tmp) = &literal_tmp {
+            explicit_tmp |= policy.entries.contains(tmp);
+            bind_slash_tmp(policy, &slash_tmp.path, &tmp.path);
+        }
         for entry in &policy.entries {
             if entry.access == FileSystemAccessMode::Deny && !denies.contains(entry) {
                 denies.push(entry.clone());
@@ -347,7 +373,11 @@ pub fn intersect_effective_permission_profiles(
                 }
             }
         }
+        // A shared temp root still owns metadata even under a broader write.
+        let keep_tmp =
+            shared_tmp == [true, true] && access.can_write() && tmp_root.as_ref() == Some(&path);
         if access == current
+            && !keep_tmp
             && !required_restriction
             && (!optional_metadata
                 || access == FileSystemAccessMode::Deny
@@ -355,7 +385,9 @@ pub fn intersect_effective_permission_profiles(
         {
             continue;
         }
-        if access.can_write() {
+        // A redundant temp grant cannot protect metadata through the broader
+        // grant. Keep the inherited boundary, including for host helper lookup.
+        if access.can_write() && access != current {
             retained_writes.insert(path.clone());
         }
         let path = if path.as_path().parent().is_none()
@@ -379,6 +411,22 @@ pub fn intersect_effective_permission_profiles(
             intersection.entries.push(entry);
         }
     }
+    // Rebinding an indirect /tmp on a later launch would move the write
+    // without moving its read-only descendants. Keep that grant physical.
+    if shared_tmp == [true, true]
+        && let Some(tmp) = literal_tmp
+        && tmp_root.is_some_and(|root| {
+            root.as_path() == Path::new("/tmp")
+                || cfg!(target_os = "macos") && root.as_path() == Path::new("/private/tmp")
+        })
+        && let Some(index) = intersection.entries.iter().position(|entry| entry == &tmp)
+    {
+        if explicit_tmp {
+            intersection.entries.push(slash_tmp);
+        } else {
+            intersection.entries[index] = slash_tmp;
+        }
+    }
     if shared_defaults {
         intersection.entries.push(minimal);
     }
@@ -397,6 +445,18 @@ pub fn intersect_effective_permission_profiles(
         &intersection,
         network,
     ))
+}
+
+fn bind_slash_tmp(
+    policy: &mut FileSystemSandboxPolicy,
+    symbolic: &FileSystemPath,
+    literal: &FileSystemPath,
+) {
+    for entry in &mut policy.entries {
+        if &entry.path == symbolic {
+            entry.path = literal.clone();
+        }
+    }
 }
 
 fn is_metadata_name(path: &AbsolutePathBuf) -> bool {
@@ -460,7 +520,7 @@ fn normalize_policy(
                     Some(
                         AbsolutePathBuf::from_absolute_path_checked(preserved)
                             .ok()?
-                            .join(suffix),
+                            .join_literal(suffix),
                     )
                 });
                 if !entry.access.can_write() && logical.as_ref() != Some(&physical) {
@@ -485,13 +545,8 @@ fn normalize_policy(
             FileSystemPath::Special {
                 value: FileSystemSpecialPath::SlashTmp,
             } => {
-                if cfg!(unix) {
-                    entry.path = physical_path(
-                        &AbsolutePathBuf::from_absolute_path_checked("/tmp").map_err(|error| {
-                            PermissionIntersectionError::UnsupportedPath(error.to_string())
-                        })?,
-                    )?
-                    .into();
+                if cfg!(unix) && !entry.access.can_write() {
+                    entry.path = slash_tmp_root()?.into();
                 }
             }
             FileSystemPath::Special {
@@ -534,12 +589,19 @@ fn entry_path(
     }
 }
 
+// Bind grants and restrictions alike, even when /tmp is absent during resume.
+fn slash_tmp_root() -> Result<AbsolutePathBuf, PermissionIntersectionError> {
+    let tmp = AbsolutePathBuf::from_absolute_path_checked("/tmp")
+        .map_err(|error| PermissionIntersectionError::UnsupportedPath(error.to_string()))?;
+    physical_path(&tmp)
+}
+
 fn physical_path(path: &AbsolutePathBuf) -> Result<AbsolutePathBuf, PermissionIntersectionError> {
     for ancestor in path.ancestors() {
         if let Ok(physical) = ancestor.canonicalize()
             && let Ok(suffix) = path.as_path().strip_prefix(ancestor.as_path())
         {
-            return Ok(physical.join(suffix));
+            return Ok(physical.join_literal(suffix));
         }
     }
     Err(PermissionIntersectionError::UnsupportedPath(

@@ -22,6 +22,7 @@ use strum_macros::Display;
 use tracing::error;
 use ts_rs::TS;
 
+use self::protected_targets::protect_ambient_metadata;
 use self::protected_targets::protect_metadata_symlink_targets;
 use crate::models::PermissionProfile;
 use crate::protocol::NetworkAccess;
@@ -1792,12 +1793,24 @@ impl FileSystemSandboxPolicy {
         let resolved_gitdir_entries: Vec<ResolvedFileSystemEntry> = if include_resolved_gitdirs {
             prepared_entries
                 .iter()
-                .filter(|entry| {
-                    entry.entry.access.can_write()
-                        && (!protect_metadata_targets || !entry.entry.ambient_temp_root)
-                })
                 .filter_map(|entry| {
-                    let dot_git = entry.effective_path.join(PROTECTED_METADATA_GIT_PATH_NAME);
+                    let dot_git = if entry.entry.access.can_write()
+                        && (!protect_metadata_targets || !entry.entry.ambient_temp_root)
+                    {
+                        entry.effective_path.join(PROTECTED_METADATA_GIT_PATH_NAME)
+                    } else if protect_metadata_targets
+                        && entry.entry.optional_read
+                        && entry
+                            .entry
+                            .path
+                            .file_name()
+                            .is_some_and(|name| name == PROTECTED_METADATA_GIT_PATH_NAME)
+                    {
+                        // Resume can retain a gitfile after dropping its checkout.
+                        entry.entry.path.clone()
+                    } else {
+                        return None;
+                    };
                     is_git_pointer_file(&dot_git)
                         .then(|| resolve_gitdir_from_file(&dot_git))
                         .flatten()
@@ -1876,7 +1889,7 @@ impl FileSystemSandboxPolicy {
                 && cfg!(any(target_os = "linux", target_os = "macos"))
                 && !metadata_roots.contains(&root);
             let protect_missing_dot_codex = effective_cwd.as_ref() == Some(&root);
-            let (protected_metadata_names, mut read_only_subpaths) = if projection
+            let (protected_metadata_names, read_only_subpaths) = if projection
                 == FileSystemPolicyProjection::PreSandboxExecutable
             {
                 (Vec::new(), Vec::new())
@@ -1895,6 +1908,48 @@ impl FileSystemSandboxPolicy {
                         .collect();
                 (names, subpaths)
             };
+            let mut writable_root = WritableRoot {
+                root: root.clone(),
+                read_only_subpaths,
+                protected_entries: Default::default(),
+                protected_metadata_names,
+            };
+            if ambient {
+                protect_ambient_metadata(&mut writable_root, projection);
+                // Seatbelt emits global rename denials and Linux reapplies carveouts on
+                // nested binds. Neither can let temp metadata pin an independent project.
+                // Do this before adding explicit restrictions or project-derived exclusions.
+                let physical_root = root.canonicalize().unwrap_or_else(|_| root.clone());
+                let nested_projects = metadata_roots
+                    .iter()
+                    .filter_map(|project| {
+                        let physical = project
+                            .canonicalize()
+                            .unwrap_or_else(|_| (*project).clone());
+                        (physical != physical_root && physical.starts_with(&physical_root))
+                            .then_some(physical)
+                    })
+                    .collect::<Vec<_>>();
+                let outside_project = |path: &AbsolutePathBuf| {
+                    // Compare in the same namespace as the projects. A TMPDIR link
+                    // inside a workspace can point back to its parent.
+                    let rebased = path
+                        .strip_prefix(&root)
+                        .ok()
+                        .map(|suffix| physical_root.join_literal(suffix));
+                    let path = rebased.as_ref().unwrap_or(path);
+                    !nested_projects
+                        .iter()
+                        .any(|project| path.starts_with(project.as_path()))
+                };
+                writable_root.protected_entries.retain(outside_project);
+                writable_root.read_only_subpaths.retain(|path| {
+                    outside_project(path)
+                        && !path
+                            .canonicalize()
+                            .is_ok_and(|physical| !outside_project(&physical))
+                });
+            }
             // Narrower explicit non-write entries carve out broader writable roots.
             // More specific write entries still remain writable because they appear
             // as separate WritableRoot values and are checked independently.
@@ -1902,7 +1957,7 @@ impl FileSystemSandboxPolicy {
             // so downstream sandboxes can still mask the symlink inode itself.
             // Example: if `<root>/.codex -> <root>/decoy`, bwrap must still see
             // `<root>/.codex`, not only the resolved `<root>/decoy`.
-            read_only_subpaths.extend(
+            writable_root.read_only_subpaths.extend(
                 prepared_entries
                     .iter()
                     .filter(|entry| !entry.entry.access.can_write())
@@ -1933,7 +1988,7 @@ impl FileSystemSandboxPolicy {
                                     if suffix.as_os_str().is_empty() {
                                         return None;
                                     }
-                                    Some(root.join(suffix))
+                                    Some(root.join_literal(suffix))
                                 })
                             }
                         } else {
@@ -1953,18 +2008,12 @@ impl FileSystemSandboxPolicy {
                         Some(effective_path.clone())
                     }),
             );
-            WritableRoot {
-                protected_metadata_names,
-                root,
-                protected_entries: Default::default(),
-                // Preserve literal in-root protected paths like `.git` and
-                // `.codex` so downstream sandboxes can still detect and mask
-                // the symlink itself instead of only its resolved target.
-                read_only_subpaths: dedup_absolute_paths(
-                    read_only_subpaths,
-                    /*normalize_effective_paths*/ false,
-                ),
-            }
+            // Preserve literal in-root metadata paths so mount backends can detect symlinks.
+            writable_root.read_only_subpaths = dedup_absolute_paths(
+                writable_root.read_only_subpaths,
+                /*normalize_effective_paths*/ false,
+            );
+            writable_root
         })
         .collect();
         // Windows ACL setup can create missing deny targets. Keep its existing carveouts
