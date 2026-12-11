@@ -1149,7 +1149,7 @@ pub(super) enum RepositoryGrant {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn repository_skill_discovery_uses_session_grants() -> Result<()> {
-    repository_skill_grant_history(RepositoryGrant::Session)
+    repository_skill_grant_history(RepositoryGrant::Session, Default::default())
         .await
         .map(drop)
 }
@@ -1157,13 +1157,14 @@ async fn repository_skill_discovery_uses_session_grants() -> Result<()> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn repository_skill_grant_excludes_a_parent_after_a_nested_repository_is_created()
 -> Result<()> {
-    repository_skill_grant_history(RepositoryGrant::NewNestedRepository)
+    repository_skill_grant_history(RepositoryGrant::NewNestedRepository, Default::default())
         .await
         .map(drop)
 }
 
 pub(super) async fn repository_skill_grant_history(
     case: RepositoryGrant,
+    layout: codex_config::SkillCatalogLayout,
 ) -> Result<Option<(Vec<responses::ResponsesRequest>, PathUri)>> {
     skip_if_no_network!(Ok(None));
     skip_if_target_windows!(
@@ -1179,12 +1180,15 @@ pub(super) async fn repository_skill_grant_history(
     let harness = TestCodexHarness::with_auto_env_builder(
         super::current_time_reminder::test_codex_with_fixed_clock()
             .with_extensions(extensions)
-            .with_model_info_override("gpt-5.5", |model| {
-                model.include_skills_usage_instructions = false
+            .with_model_info_override("gpt-5.5", move |model| {
+                model.include_skills_usage_instructions = false;
+                model.skill_catalog_layout = Some(layout);
             })
             .with_config(move |config| {
                 configure_catalog_test(config);
-                if scope == PermissionGrantScope::Turn {
+                if scope == PermissionGrantScope::Turn
+                    && layout == codex_config::SkillCatalogLayout::Legacy
+                {
                     config
                         .features
                         .enable(Feature::SkillCatalogDeltas)
@@ -1315,7 +1319,11 @@ pub(super) async fn repository_skill_grant_history(
             request
                 .message_input_texts("developer")
                 .join("\n")
-                .contains("- approved-skill:")
+                .contains(if layout == codex_config::SkillCatalogLayout::Legacy {
+                    "- approved-skill:"
+                } else {
+                    "- approved-skill ["
+                })
         })
         .collect::<Vec<_>>();
     // Earlier catalog entries remain in the request history after access expires.
@@ -3168,10 +3176,15 @@ async fn production_turn_host_paths_follow_code_mode_exposure(
     Ok(())
 }
 
-#[test_case(false; "control")]
-#[test_case(true; "pathless")]
+#[test_case(false, None; "control")]
+#[test_case(true, None; "pathless")]
+#[test_case(true, Some(codex_config::SkillCatalogLayout::Descriptions); "pathless descriptions")]
+#[test_case(true, Some(codex_config::SkillCatalogLayout::DescriptionsAndNames); "pathless descriptions and names")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn production_turn_reads_host_skill_by_name(pathless: bool) -> Result<()> {
+async fn production_turn_reads_host_skill_by_name(
+    pathless: bool,
+    layout: Option<codex_config::SkillCatalogLayout>,
+) -> Result<()> {
     let server = responses::start_mock_server().await;
     let response = responses::mount_sse_sequence(
         &server,
@@ -3223,6 +3236,7 @@ async fn production_turn_reads_host_skill_by_name(pathless: bool) -> Result<()> 
         .with_extensions(Arc::new(extensions.build()))
         .with_config(move |config| {
             configure_host_reads(config);
+            config.skill_catalog_layout = layout;
             if pathless {
                 config
                     .features
@@ -3241,10 +3255,18 @@ async fn production_turn_reads_host_skill_by_name(pathless: bool) -> Result<()> 
     let developer = requests[0].message_input_texts("developer");
     let catalog = catalog_text(&developer, "host");
     if pathless {
-        assert_eq!(
-            skill_lines(catalog, "host"),
-            vec!["- host-demo: Demo skill.", "- host-other: Other skill."]
-        );
+        if layout.is_some() {
+            assert!(
+                catalog.contains("### Available plugins and skills"),
+                "{catalog}"
+            );
+            assert!(catalog.contains("[skills.read host-demo]"), "{catalog}");
+        } else {
+            assert_eq!(
+                skill_lines(catalog, "host"),
+                vec!["- host-demo: Demo skill.", "- host-other: Other skill."]
+            );
+        }
         assert!(catalog.contains("skills.read"), "{catalog}");
         assert!(!catalog.contains("### Skill roots"), "{catalog}");
         assert!(!catalog.contains("host-demo/SKILL.md"), "{catalog}");
@@ -3773,8 +3795,13 @@ async fn production_turn_warns_and_omits_unreadable_host_skill() -> Result<()> {
     Ok(())
 }
 
+#[test_case(codex_config::SkillCatalogLayout::Legacy; "legacy")]
+#[test_case(codex_config::SkillCatalogLayout::Descriptions; "descriptions")]
+#[test_case(codex_config::SkillCatalogLayout::DescriptionsAndNames; "descriptions and names")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn production_turn_keeps_full_snapshot_host_skill_prompt() -> Result<()> {
+async fn production_turn_keeps_full_snapshot_host_skill_prompt(
+    layout: codex_config::SkillCatalogLayout,
+) -> Result<()> {
     let server = responses::start_mock_server().await;
     let response = mount_sse_once(
         &server,
@@ -3790,12 +3817,21 @@ async fn production_turn_keeps_full_snapshot_host_skill_prompt() -> Result<()> {
         "x".repeat(8_000)
     );
     std::fs::write(skill_dir.join("SKILL.md"), &skill_contents)?;
+    for directory in ["first", "second"] {
+        let dir = codex_home.path().join("skills").join(directory);
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(
+            dir.join("SKILL.md"),
+            "---\nname: ambiguous\ndescription: Duplicate name.\n---\n\n# Ambiguous body\n",
+        )?;
+    }
     let (extensions, _) =
         catalog_extensions(SkillCatalog::default(), /*include_host_provider*/ true);
     let mut builder = test_codex()
         .with_home(Arc::clone(&codex_home))
         .with_extensions(extensions)
-        .with_config(|config| {
+        .with_config(move |config| {
+            config.skill_catalog_layout = Some(layout);
             configure_catalog_test(config);
             config
                 .features
@@ -3804,13 +3840,14 @@ async fn production_turn_keeps_full_snapshot_host_skill_prompt() -> Result<()> {
         });
     let test = builder.build_with_auto_env(&server).await?;
 
-    test.submit_turn("Use $long-host.").await?;
+    test.submit_turn("Use $long-host and $ambiguous.").await?;
     let user_text = response
         .single_request()
         .message_input_texts("user")
         .join("\n");
 
     assert!(user_text.contains(&skill_contents));
+    assert!(!user_text.contains("# Ambiguous body"));
     assert_eq!(
         user_text.matches("<skill>\n<name>long-host</name>").count(),
         1
@@ -4378,8 +4415,13 @@ async fn production_turn_omits_host_skills_before_executor_skills_under_extreme_
     Ok(())
 }
 
+#[test_case(codex_config::SkillCatalogLayout::Legacy; "legacy")]
+#[test_case(codex_config::SkillCatalogLayout::Descriptions; "descriptions")]
+#[test_case(codex_config::SkillCatalogLayout::DescriptionsAndNames; "descriptions and names")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn production_turn_fairly_shortens_extension_catalog_descriptions() -> Result<()> {
+async fn production_turn_fairly_shortens_extension_catalog_descriptions(
+    layout: codex_config::SkillCatalogLayout,
+) -> Result<()> {
     let server = responses::start_mock_server().await;
     let response = mount_sse_once(
         &server,
@@ -4428,11 +4470,14 @@ async fn production_turn_fairly_shortens_extension_catalog_descriptions() -> Res
     );
     let mut builder = test_codex()
         .with_extensions(Arc::new(extensions.build()))
+        .with_model("gpt-5.5")
         .with_model_info_override("gpt-5.5", |model_info| {
+            model_info.skill_catalog_layout = Some(codex_config::SkillCatalogLayout::Descriptions);
             model_info.context_window = Some(100_000);
             model_info.max_context_window = None;
         })
-        .with_config(|config| {
+        .with_config(move |config| {
+            config.skill_catalog_layout = Some(layout);
             config.include_skill_instructions = true;
         });
     let test = builder.build_with_auto_env(&server).await?;
@@ -4447,9 +4492,22 @@ async fn production_turn_fairly_shortens_extension_catalog_descriptions() -> Res
                 "production request should include the extension skill catalog, got {developer_texts:?}"
             )
         });
+    assert_eq!(
+        developer_texts
+            .iter()
+            .filter(|text| text.contains("skill://test/"))
+            .count(),
+        1
+    );
     let description_lengths = catalog_text
         .lines()
         .filter_map(|line| {
+            if layout != codex_config::SkillCatalogLayout::Legacy {
+                let (_, text) = line
+                    .strip_prefix("- skill-")?
+                    .split_once(" [custom resource skill://test/")?;
+                return Some(text.split_once("/SKILL.md] - ")?.1.chars().count());
+            }
             line.strip_prefix("- skill-")
                 .and_then(|line| line.split_once(": "))
                 .and_then(|(_, line)| line.split_once(" (custom resource:"))

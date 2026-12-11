@@ -1,0 +1,17 @@
+---
+source: core/tests/suite/scenarios_skill_catalog_dedup.rs
+expression: rows
+---
+initial:
+- outline [r0/outline/SKILL.md] - Outline a draft.
+- writing [cloud, executor] (plugin, 2 skills) - Prepare drafts for publication.
+
+update:
+- copyedit [r0/copyedit/SKILL.md] - Edit for clarity.
+
+resume:
+- copyedit [r0/copyedit/SKILL.md] - Edit for clarity.
+
+compacted:
+- copyedit [r0/copyedit/SKILL.md] - Edit for clarity.
+- writing [cloud, executor] (plugin, 2 skills) - Prepare drafts for publication.

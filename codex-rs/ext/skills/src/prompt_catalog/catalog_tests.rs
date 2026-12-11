@@ -53,6 +53,49 @@ fn layouts_differ_only_in_whether_they_show_plugin_children() {
 }
 
 #[test]
+fn pathless_plugin_routes_only_show_skill_names_in_the_names_layout() {
+    let mut step = super::entries_tests::fixture(/*mask*/ 1);
+    let host = step.host_catalog.as_mut().unwrap();
+    host.entries[1].name = "notes:save".into();
+    host.entries[1].prompt_visible = true;
+    let access = CatalogAccess {
+        pathless_host: Some(host.clone()),
+        ..Default::default()
+    };
+    for (layout, expected) in [
+        (
+            SkillCatalogLayout::Descriptions,
+            "- notes [host] (plugin, 2 skills) - Organize notes.",
+        ),
+        (
+            SkillCatalogLayout::DescriptionsAndNames,
+            "- notes [skills.read notes:find, skills.read notes:save] (plugin, 2 skills) - Organize notes. | find, save",
+        ),
+    ] {
+        step.catalog_layout = layout;
+        let entries = catalog_entries(
+            &super::entries_tests::notes_metadata(),
+            &step,
+            &BTreeMap::new(),
+            &access,
+        );
+        let body = budget::render(
+            &entries,
+            layout,
+            SkillMetadataBudget::Tokens(1000),
+            /*include_usage*/ false,
+        )
+        .body
+        .unwrap();
+        let rows = body
+            .lines()
+            .filter(|line| line.starts_with("- "))
+            .collect::<Vec<_>>();
+        assert_eq!(rows, [expected, "- search [skills.read search]"]);
+    }
+}
+
+#[test]
 fn both_layouts_only_omit_descriptions_for_standalone_skills() {
     let mut step = super::entries_tests::fixture(/*mask*/ 7);
     for omit_descriptions in [false, true] {
@@ -214,6 +257,7 @@ fn grouped_updates_only_emit_visible_changes_within_the_remaining_window_budget(
                 })
                 .collect();
             let step = SkillsStepState {
+                catalog_layout: Default::default(),
                 discovery_v2: false,
                 tools_enabled: true,
                 host_catalog: None,

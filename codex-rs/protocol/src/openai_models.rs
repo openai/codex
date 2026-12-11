@@ -420,6 +420,22 @@ const fn is_true(value: &bool) -> bool {
     *value
 }
 
+/// How skills are presented in the model-visible catalog.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, JsonSchema, PartialEq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillCatalogLayout {
+    #[default]
+    Legacy,
+    Descriptions,
+    DescriptionsAndNames,
+}
+
+impl SkillCatalogLayout {
+    pub fn is_grouped(self) -> bool {
+        self != Self::Legacy
+    }
+}
+
 /// Model metadata returned by the Codex backend `/models` endpoint.
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq, TS, JsonSchema)]
 pub struct ModelInfo {
@@ -450,6 +466,9 @@ pub struct ModelInfo {
     pub upgrade: Option<ModelInfoUpgrade>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_messages: Option<ModelMessages>,
+    /// Default layout when the client has not explicitly selected one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skill_catalog_layout: Option<SkillCatalogLayout>,
     #[serde(default)]
     pub include_skills_usage_instructions: bool,
     #[serde(default)]
@@ -1275,6 +1294,7 @@ mod tests {
             availability_nux: None,
             upgrade: None,
             model_messages: spec,
+            skill_catalog_layout: None,
             include_skills_usage_instructions: false,
             include_plugin_usage_instructions: false,
             include_apps_usage_instructions: false,
@@ -2054,6 +2074,7 @@ mod tests {
             model.input_modalities,
             vec![InputModality::Text, InputModality::Image]
         );
+        assert_eq!(model.skill_catalog_layout, None);
         assert!(!model.include_skills_usage_instructions);
         assert!(!model.include_plugin_usage_instructions);
         assert!(model.include_apps_usage_instructions);
@@ -2070,6 +2091,28 @@ mod tests {
         assert_eq!(model.auto_review_model_override, None);
         assert_eq!(model.tool_mode, None);
         assert_eq!(model.multi_agent_reasoning_effort, None);
+    }
+
+    #[test]
+    fn model_info_round_trips_skill_catalog_layout() {
+        let mut json = serde_json::to_value(test_model(/*spec*/ None)).unwrap();
+        assert!(json.get("skill_catalog_layout").is_none());
+        for (value, layout) in [
+            ("legacy", SkillCatalogLayout::Legacy),
+            ("descriptions", SkillCatalogLayout::Descriptions),
+            (
+                "descriptions_and_names",
+                SkillCatalogLayout::DescriptionsAndNames,
+            ),
+        ] {
+            json["skill_catalog_layout"] = serde_json::json!(value);
+            let model: ModelInfo = serde_json::from_value(json.clone()).unwrap();
+            assert_eq!(model.skill_catalog_layout, Some(layout));
+            assert_eq!(
+                serde_json::to_value(model).unwrap()["skill_catalog_layout"],
+                value
+            );
+        }
     }
 
     #[test]

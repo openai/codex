@@ -52,8 +52,8 @@ Settings:
 -- request 2 (turn) --
 05:message/developer:
     This is an incremental tools update. Previously declared tools remain available for direct calls unless ...here, its latest definition replaces the earlier one. [hash=bceb65fad1afdf9c]
-06:additional_tools/developer (2; hash=cc567445b5a749d2):
-        - namespace/functions; hash=ef976cbfe455c6be
+06:additional_tools/developer (2; hash=bc883cbf7286cee2):
+        - namespace/functions; hash=2fcf8452da655456
           - function/exec_command
           - function/write_stdin
           - function/list_mcp_resources

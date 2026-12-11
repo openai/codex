@@ -140,6 +140,7 @@ async fn models_client_hits_models_endpoint() {
             available_access_programs: None,
             upgrade: None,
             model_messages: None,
+            skill_catalog_layout: None,
             include_skills_usage_instructions: false,
             include_plugin_usage_instructions: false,
             include_apps_usage_instructions: false,

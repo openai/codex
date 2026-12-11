@@ -17,6 +17,7 @@ pub(crate) struct PrefixCompactionInstallation<'a> {
     pub(crate) prefix: CompactionPrefix,
     pub(crate) prefix_context: Vec<ResponseItem>,
     pub(crate) initial_context: Vec<ResponseItemEnvelope>,
+    pub(crate) window_prefix_ids: Vec<&'static str>,
     pub(crate) reset_world_state_sections: Vec<&'static str>,
     pub(crate) model_info: &'a ModelInfo,
     pub(crate) compaction_response_id: String,
@@ -52,7 +53,15 @@ impl<'a> PrefixCompactionInstallation<'a> {
         let suffix = &current[self.prefix.len..];
         let initial_context = self.initial_context;
         // The unchanged suffix already contains updates through this baseline.
-        if let Some(previous) = state.history.world_state_baseline() {
+        let previous = state.history.world_state_baseline();
+        // A retained suffix may use short paths assigned by the old prefix. If the
+        // rebuilt prefix changed their meaning we cannot safely splice the two.
+        if self.window_prefix_ids.iter().any(|id| {
+            world_state_baseline.section(id) != previous.and_then(|baseline| baseline.section(id))
+        }) {
+            return None;
+        }
+        if let Some(previous) = previous {
             world_state_baseline = previous.clone();
         }
         if suffix.iter().any(|envelope| {

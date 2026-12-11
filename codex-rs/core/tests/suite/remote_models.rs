@@ -849,6 +849,7 @@ async fn remote_models_remote_model_uses_unified_exec() -> Result<()> {
         available_access_programs: None,
         upgrade: None,
         model_messages: None,
+        skill_catalog_layout: None,
         include_skills_usage_instructions: false,
         include_plugin_usage_instructions: false,
         include_apps_usage_instructions: false,
@@ -1131,6 +1132,7 @@ async fn remote_models_apply_legacy_instructions(auth: CodexAuth) -> Result<()> 
             instructions_template: Some(remote_instructions.into()),
             ..Default::default()
         }),
+        skill_catalog_layout: None,
         include_skills_usage_instructions: false,
         include_plugin_usage_instructions: false,
         include_apps_usage_instructions: false,
@@ -1721,6 +1723,7 @@ fn test_remote_model_with_policy(
         available_access_programs: None,
         upgrade: None,
         model_messages: None,
+        skill_catalog_layout: None,
         include_skills_usage_instructions: false,
         include_plugin_usage_instructions: false,
         include_apps_usage_instructions: false,

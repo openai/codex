@@ -3426,7 +3426,7 @@ fn test_entry(
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct TestConfig {
     include_instructions: bool,
-    catalog_layout: codex_config::SkillCatalogLayout,
+    catalog_layout: Option<codex_config::SkillCatalogLayout>,
     catalog_deltas_enabled: bool,
     omit_descriptions: bool,
     bundled_skills_enabled: bool,

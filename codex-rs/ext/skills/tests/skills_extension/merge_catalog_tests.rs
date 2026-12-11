@@ -318,7 +318,7 @@ fn selected_plugins(roots: &[Option<&str>], disabled: &[&str]) -> SelectedPlugin
 #[tokio::test]
 async fn grouped_v2_catalog_routes_through_the_cloud_package_to_an_executor() -> TestResult {
     let mut config = default_config();
-    config.catalog_layout = codex_config::SkillCatalogLayout::DescriptionsAndNames;
+    config.catalog_layout = Some(codex_config::SkillCatalogLayout::DescriptionsAndNames);
     let cloud = cloud_skill("work");
     let installed = installed_skill("matching", "work")?;
     let harness = MergeHarness::new(

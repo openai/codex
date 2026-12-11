@@ -19,6 +19,7 @@ use std::sync::OnceLock;
 
 /// Step consumers share the same policy-checked catalogs.
 pub(crate) struct SkillsStepState {
+    pub(crate) catalog_layout: codex_config::SkillCatalogLayout,
     pub(crate) discovery_v2: bool,
     pub(crate) tools_enabled: bool,
     pub(crate) catalog: SkillStepCatalog,

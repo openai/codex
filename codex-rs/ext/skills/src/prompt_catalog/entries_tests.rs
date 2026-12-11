@@ -72,6 +72,7 @@ pub(super) fn fixture_for_discovery(mask: u32, discovery_v2: bool) -> SkillsStep
         }
     }
     SkillsStepState {
+        catalog_layout: Default::default(),
         discovery_v2,
         tools_enabled: mask & 6 != 0,
         host_catalog: Some(host),

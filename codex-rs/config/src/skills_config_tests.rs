@@ -246,3 +246,35 @@ fn later_path_rule_reenables_one_skill_disabled_by_name() {
         [PathUri::from_abs_path(&second_path)].into_iter().collect()
     );
 }
+
+#[test]
+fn catalog_layout_can_override_a_grouped_lower_layer_with_legacy() {
+    use super::SkillCatalogLayout;
+
+    let home = tempfile::tempdir().unwrap();
+    let layout = |stack: &ConfigLayerStack| {
+        let skills: super::SkillsConfig = stack.effective_config()["skills"]
+            .clone()
+            .try_into()
+            .unwrap();
+        skills.catalog_layout.unwrap_or_default()
+    };
+    assert_eq!(
+        layout(&stack(
+            &home,
+            "[skills]\ncatalog_layout = 'descriptions'",
+            ""
+        )),
+        SkillCatalogLayout::Descriptions,
+    );
+    let user = "[skills]\ncatalog_layout = 'descriptions_and_names'";
+    assert_eq!(
+        layout(&stack(&home, user, "")),
+        SkillCatalogLayout::DescriptionsAndNames,
+    );
+    assert_eq!(
+        layout(&stack(&home, user, "[skills]\ncatalog_layout = 'legacy'")),
+        SkillCatalogLayout::Legacy,
+    );
+    assert!(toml::from_str::<super::SkillsConfig>("catalog_layout = 'typo'").is_err());
+}

@@ -4951,6 +4951,12 @@ impl Session {
             extension_data.insert(Arc::clone(&dynamic_tools));
             // Standalone and hosted search must use the same turn-scoped permission mode.
             extension_data.insert(turn_context.config.web_search_mode.value());
+            if let Some(catalog) = turn_context
+                .extension_data
+                .get::<codex_utils_plugins::PluginIndex>()
+            {
+                extension_data.insert_arc(catalog);
+            }
             if turn_context.config.use_search_mcp == Some(true) {
                 extension_data.insert(codex_api::SearchMcpSettings {
                     allowed_domains: turn_context
@@ -4990,6 +4996,9 @@ impl Session {
                         .config
                         .features
                         .enabled(Feature::SkillCatalogDeltas)
+                        || turn_context
+                            .config
+                            .uses_grouped_skill_catalog(&settings.model_info)
                     {
                         extension_data.insert(grants);
                     }

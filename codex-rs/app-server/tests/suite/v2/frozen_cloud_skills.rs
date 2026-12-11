@@ -12,19 +12,35 @@ use core_test_support::responses;
 use pretty_assertions::assert_eq;
 use serde_json::json;
 
+#[test_case::test_case(false; "legacy")]
+#[test_case::test_case(true; "bounded_descriptions")]
 #[tokio::test]
-async fn frozen_cloud_catalog_and_read_use_native_skills_interface() -> Result<()> {
+async fn frozen_cloud_catalog_and_read_use_native_skills_interface(grouped: bool) -> Result<()> {
     let server = responses::start_mock_server().await;
+    let package = if grouped {
+        "skill://demo/work"
+    } else {
+        "c0/work"
+    };
     let responses = responses::mount_sse_sequence(
         &server,
         vec![
+            responses::sse(vec![
+                responses::ev_function_call_with_namespace(
+                    "list",
+                    "skills",
+                    "list",
+                    r#"{"authority":{"kind":"cloud"}}"#,
+                ),
+                responses::ev_completed("list-skills"),
+            ]),
             responses::sse(vec![
                 responses::ev_response_created("read-skill"),
                 responses::ev_function_call_with_namespace(
                     "read",
                     "skills",
                     "read",
-                    &json!({"package": "c0/work"}).to_string(),
+                    &json!({"package": package}).to_string(),
                 ),
                 responses::ev_completed("read-skill"),
             ]),
@@ -42,12 +58,14 @@ async fn frozen_cloud_catalog_and_read_use_native_skills_interface() -> Result<(
         &snapshot,
         json!({"skills": [{
             "package": "skill://demo/work", "name": "demo:work",
+            "remote_plugin_id": "demo-id", "plugin_description": "Review a draft.",
             "description": "Do the work.", "alias_root": "skill://demo",
             "main_resource": "skill://demo/work/SKILL.md",
             "resources": {"skill://demo/work/SKILL.md": "# Work\nExact frozen contents.\n"}
         }]})
         .to_string(),
     )?;
+    let layout = if grouped { "descriptions" } else { "legacy" };
     std::fs::write(
         home.path().join("config.toml"),
         format!(
@@ -57,6 +75,7 @@ model_provider = "mock_provider"
 approval_policy = "never"
 sandbox_mode = "read-only"
 [skills]
+catalog_layout = "{layout}"
 include_instructions = true
 [skills.bundled]
 enabled = false
@@ -105,12 +124,24 @@ stream_max_retries = 0
     })
     .await?;
     let requests = responses.requests();
-    assert_eq!(requests.len(), 2);
+    assert_eq!(requests.len(), 3);
     let catalog = requests[0].message_input_texts("developer").join("\n");
-    assert!(catalog.contains("- `c0` = `skill://demo`"));
-    assert!(catalog.contains("(cloud package: c0/work)"));
-    let result: serde_json::Value = serde_json::from_str(
+    if grouped {
+        assert!(catalog.contains("- demo [cloud] (plugin, 1 skill) - Review a draft.\n"));
+        assert!(!catalog.contains("demo:work"));
+    } else {
+        assert!(catalog.contains("- `c0` = `skill://demo`"));
+        assert!(catalog.contains("(cloud package: c0/work)"));
+    }
+    let listed: serde_json::Value = serde_json::from_str(
         &requests[1]
+            .function_call_output_text("list")
+            .expect("native list output"),
+    )?;
+    assert_eq!(listed["skills"][0]["name"], "demo:work");
+    assert_eq!(listed["skills"][0]["package"], "skill://demo/work");
+    let result: serde_json::Value = serde_json::from_str(
+        &requests[2]
             .function_call_output_text("read")
             .expect("native read output"),
     )?;

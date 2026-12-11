@@ -115,6 +115,7 @@ fn test_model_info(
         available_access_programs: None,
         upgrade: None,
         model_messages: None,
+        skill_catalog_layout: None,
         include_skills_usage_instructions: false,
         include_plugin_usage_instructions: false,
         include_apps_usage_instructions: false,

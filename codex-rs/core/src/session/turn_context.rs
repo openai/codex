@@ -1469,7 +1469,11 @@ impl Session {
                 )
             }
         };
-        let plugins_input = per_turn_config.plugins_config_input();
+        let plugins_input = per_turn_config.plugins_config_input().with_skill_catalog(
+            (per_turn_config.include_skill_instructions
+                && per_turn_config.uses_grouped_skill_catalog(&model_info))
+            .then(|| per_turn_config.cwd.clone()),
+        );
         let plugin_outcome = self
             .services
             .plugins_manager
@@ -1569,6 +1573,11 @@ impl Session {
             overridden_direct_only_tool_namespaces;
         turn_context.code_mode_available = self.services.code_mode_service.is_available();
         turn_context.extension_data.insert(trusted_plugin_roots);
+        if !plugin_outcome.skill_catalog.plugins.is_empty() {
+            turn_context
+                .extension_data
+                .insert_arc(Arc::clone(&plugin_outcome.skill_catalog));
+        }
         turn_context.active_host_plugin_identities = Some(
             plugin_outcome
                 .plugins()

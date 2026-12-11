@@ -38,6 +38,7 @@ fn detect_executor_skill(command: &str, environments: &[&str]) -> Option<SkillIn
     );
     let step_store = ExtensionData::new("step");
     step_store.insert(crate::step_state::SkillsStepState {
+        catalog_layout: Default::default(),
         discovery_v2: false,
         tools_enabled: true,
         catalog: step_catalog,

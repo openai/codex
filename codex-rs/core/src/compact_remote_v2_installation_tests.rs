@@ -20,6 +20,7 @@ use tokio_util::sync::CancellationToken;
 #[derive(Clone, Copy)]
 enum HistoryChange {
     Replacement,
+    ChangedPrefix,
     Account,
 }
 
@@ -50,6 +51,8 @@ impl AgentSessionReader for FailingRosterRead {
 #[test_case(HistoryChange::Replacement, CompactionFallback::Skip; "replacement optional")]
 #[test_case(HistoryChange::Account, CompactionFallback::Skip; "account optional")]
 #[test_case(HistoryChange::Replacement, CompactionFallback::Foreground; "replacement required")]
+#[test_case(HistoryChange::ChangedPrefix, CompactionFallback::Skip; "changed window prefix optional")]
+#[test_case(HistoryChange::ChangedPrefix, CompactionFallback::Foreground; "changed window prefix required")]
 #[test_case(HistoryChange::Account, CompactionFallback::Foreground; "account required")]
 #[tokio::test]
 async fn prepared_prefix_rejection_respects_caller_intent(
@@ -102,7 +105,7 @@ async fn prepared_prefix_rejection_respects_caller_intent(
         generation: history.history_version(),
         len: history.annotated_items().len(),
         auth_owner: match change {
-            HistoryChange::Replacement => auth,
+            HistoryChange::Replacement | HistoryChange::ChangedPrefix => auth,
             HistoryChange::Account => Some(
                 codex_login::AuthManager::from_auth_for_testing_with_home(
                     CodexAuth::from_api_key("other-account"),
@@ -127,6 +130,16 @@ async fn prepared_prefix_rejection_respects_caller_intent(
             .unwrap(),
         );
         cutoff_world_state.host_roster_reader = Some(roster.clone());
+    }
+    if matches!(change, HistoryChange::ChangedPrefix) {
+        // The live baseline has no such mapping; a new prefix must not introduce it
+        // while keeping the live baseline and suffix.
+        cutoff_world_state.add_extension_section(
+            codex_extension_api::WorldStateSectionContribution::new("roots", |_| {
+                (Some(serde_json::json!({"r0": "/other-root"})), None)
+            })
+            .with_window_prefix(),
+        );
     }
     let candidate = BackgroundCompactionCandidate {
         prefix: prefix.clone(),

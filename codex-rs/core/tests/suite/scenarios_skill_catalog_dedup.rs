@@ -34,6 +34,199 @@ use super::super::skills_extension::CatalogSkillProvider;
 use super::super::skills_extension::RepositoryGrant;
 use super::super::skills_extension::repository_skill_grant_history;
 
+#[test_case::test_case("local"; "local")]
+#[test_case::test_case("remote"; "remote")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn grouped_skill_catalog_updates_survive_resume_and_rebuild_at_compaction(
+    compaction: &str,
+) -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let server = responses::start_mock_server().await;
+    let home = Arc::new(tempfile::tempdir()?);
+    let local = compaction == "local";
+    // The local case uses the model default. The remote case overrides it in config.
+    if !local {
+        std::fs::write(
+            home.path().join("config.toml"),
+            "[skills]\ncatalog_layout = \"descriptions\"\n",
+        )?;
+    }
+    let old = home.path().join("skills/outline");
+    std::fs::create_dir_all(&old)?;
+    std::fs::write(
+        old.join("SKILL.md"),
+        "---\nname: outline\ndescription: Outline a draft.\n---\n",
+    )?;
+    let provider = |kind: SkillSourceKind, source: &str| {
+        let entries = ["review", "publish"]
+            .into_iter()
+            .map(|name| {
+                let id = format!("skill://{source}/{name}");
+                let mut skill = SkillCatalogEntry::new(
+                    SkillPackageId(id.clone()),
+                    SkillAuthority::new(kind.clone(), source),
+                    format!("writing:{name}"),
+                    "Review the draft.",
+                    SkillResourceId::new(format!("{id}/SKILL.md")),
+                )
+                .with_remote_plugin_id(Some("writing-id".to_owned()));
+                skill.plugin_description = Some("Prepare drafts for publication.".into());
+                skill
+            })
+            .collect();
+        Arc::new(CatalogSkillProvider {
+            catalog: SkillCatalog {
+                entries,
+                ..Default::default()
+            },
+        })
+    };
+    let mut extensions = ExtensionRegistryBuilder::new();
+    install_with_providers(
+        &mut extensions,
+        SkillProviders::new()
+            .with_host_provider(Arc::new(HostSkillProvider::new()))
+            .with_cloud_provider(provider(SkillSourceKind::Cloud, "cloud"))
+            .with_executor_provider(provider(SkillSourceKind::Executor, "executor")),
+        |config: &Config| SkillsExtensionConfig {
+            include_instructions: true,
+            omit_descriptions: false,
+            max_context_tokens: config.skill_max_context_tokens,
+            bundled_skills_enabled: false,
+            cloud_skill_enabled: true,
+            catalog_layout: config.skill_catalog_layout,
+            catalog_deltas_enabled: config.features.enabled(Feature::SkillCatalogDeltas),
+        },
+    );
+    let extensions = Arc::new(extensions.build());
+    let builder = || {
+        test_codex()
+            .with_home(Arc::clone(&home))
+            .with_exec_server_url("none")
+            .with_extensions(Arc::clone(&extensions))
+            .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
+            .with_model("gpt-6-astra")
+            .with_config(move |config| {
+                super::configure_scenario_catalog(config);
+                config.workspace_roots = vec![config.cwd.clone()];
+                config.cloud_skill_enabled = true;
+                config
+                    .features
+                    .enable(Feature::ExecutorCapabilityDiscovery)
+                    .expect("enable discovery");
+                if local {
+                    config.model_provider.name = "Local compaction test".to_owned();
+                }
+            })
+            .with_model_info_override("gpt-6-astra", |model| {
+                model.skill_catalog_layout =
+                    Some(codex_config::SkillCatalogLayout::DescriptionsAndNames);
+            })
+    };
+    let replies = (0..5).map(|i| {
+        let event = if i == 3 && !local {
+            json!({
+                "type": "response.output_item.done",
+                "item": {"type": "compaction", "encrypted_content": "CATALOG_CHECKPOINT"}
+            })
+        } else {
+            responses::ev_assistant_message(&format!("message-{i}"), "Draft reviewed.")
+        };
+        responses::sse(vec![
+            event,
+            responses::ev_completed(&format!("response-{i}")),
+        ])
+    });
+    let mock = responses::mount_sse_sequence(&server, replies.collect()).await;
+    let test = builder().build_with_auto_env(&server).await?;
+    test.submit_turn("Inspect the skills.").await?;
+    std::fs::remove_dir_all(old)?;
+    let new = home.path().join("skills/copyedit");
+    std::fs::create_dir_all(&new)?;
+    std::fs::write(
+        new.join("SKILL.md"),
+        "---\nname: copyedit\ndescription: Edit for clarity.\n---\n",
+    )?;
+    test.thread_manager.skills_service().clear_cache();
+    test.submit_turn("Continue editing.").await?;
+    let resumed = builder().restart_with_auto_env(&server, &test).await?;
+    resumed.submit_turn("Resume editing.").await?;
+    resumed.codex.submit(Op::Compact).await?;
+    wait_for_event(&resumed.codex, |event| {
+        assert!(!matches!(event, EventMsg::Error(_)), "{event:?}");
+        matches!(event, EventMsg::TurnComplete(_))
+    })
+    .await;
+    resumed.submit_turn("Continue after compaction.").await?;
+    let requests = mock.requests();
+    assert_eq!(requests.len(), 5);
+    for i in [0, 1, 2, 4] {
+        let texts = requests[i].message_input_texts("developer");
+        let catalogs: Vec<_> = texts
+            .iter()
+            .filter(|text| text.starts_with("<skills_instructions>"))
+            .collect();
+        let after_install = matches!(i, 1 | 2);
+        assert_eq!(
+            catalogs.len(),
+            if after_install { 2 } else { 1 },
+            "request {i}: {catalogs:?}"
+        );
+        if after_install {
+            let update = catalogs[1];
+            assert!(
+                update.contains("## Added or updated plugins and skills"),
+                "{update}"
+            );
+            assert!(
+                update.contains("- copyedit [r0/copyedit/SKILL.md] - Edit for clarity."),
+                "{update}"
+            );
+            assert!(
+                !update.contains("outline") && !update.contains("writing"),
+                "{update}"
+            );
+        }
+        let block = catalogs[0];
+        assert_eq!(
+            block
+                .matches("- writing [cloud, executor] (plugin, 2 skills)")
+                .count(),
+            1,
+            "{block}"
+        );
+        assert_eq!(block.contains("publish, review"), local, "{block}");
+        assert_eq!(block.contains("- outline ["), i < 4, "{block}");
+        assert_eq!(block.contains("- copyedit ["), i == 4, "{block}");
+    }
+    // Snapshot the fixture's model-visible rows, leaving unrelated bundled skills out.
+    let mut rows = String::new();
+    for (request, phase) in [
+        (0, "initial"),
+        (1, "update"),
+        (2, "resume"),
+        (4, "compacted"),
+    ] {
+        let texts = requests[request].message_input_texts("developer");
+        let latest = texts
+            .iter()
+            .rev()
+            .find(|text| text.starts_with("<skills_instructions>"))
+            .expect("the grouped catalog is present in this request");
+        rows.push_str(&format!("\n{phase}:\n"));
+        for line in latest.lines().filter(|line| {
+            ["- outline [", "- copyedit [", "- writing ["]
+                .iter()
+                .any(|prefix| line.starts_with(prefix))
+        }) {
+            rows.push_str(line);
+            rows.push('\n');
+        }
+    }
+    insta::assert_snapshot!(format!("window_skill_catalog_{compaction}"), rows);
+    Ok(())
+}
+
 #[test_case::test_case(false; "descriptions")]
 #[test_case::test_case(true; "omit_descriptions")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -480,10 +673,13 @@ async fn skill_catalog_deltas_survive_resume_and_rebuild_after_compaction() -> R
     Ok(())
 }
 
+#[test_case::test_case(codex_config::SkillCatalogLayout::Legacy; "legacy")]
+#[test_case::test_case(codex_config::SkillCatalogLayout::Descriptions; "descriptions")]
+#[test_case::test_case(codex_config::SkillCatalogLayout::DescriptionsAndNames; "descriptions and names")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn repository_skill_turn_grant() -> Result<()> {
+async fn repository_skill_turn_grant(layout: codex_config::SkillCatalogLayout) -> Result<()> {
     let Some((requests, skill_root)) =
-        repository_skill_grant_history(RepositoryGrant::Turn).await?
+        repository_skill_grant_history(RepositoryGrant::Turn, layout).await?
     else {
         return Ok(());
     };
@@ -505,6 +701,22 @@ async fn repository_skill_turn_grant() -> Result<()> {
                 text.contains("Some previously unavailable skills are available again.")
             })
     );
+    if layout != codex_config::SkillCatalogLayout::Legacy {
+        let history = requests[3].message_input_texts("developer").join("\n");
+        assert_eq!(
+            history
+                .matches("Some previously listed skills are no longer available.")
+                .count(),
+            1
+        );
+        assert_eq!(
+            history
+                .matches("Some previously unavailable skills are available again.")
+                .count(),
+            1
+        );
+        return Ok(());
+    }
     // Normalize the executor's temporary path before long tool arguments are clipped and hashed.
     let skill_root = serde_json::to_string(&skill_root.inferred_native_path_string())?;
     let mut bodies = requests

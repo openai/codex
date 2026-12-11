@@ -15,7 +15,9 @@ use crate::step_state::CatalogStatus;
 use crate::step_state::HostReads;
 use crate::step_state::SkillsStepState;
 use crate::tools::listed_name;
+use codex_config::SkillCatalogLayout;
 use codex_extension_api::StepPreparationInput;
+use codex_protocol::openai_models::ModelInfo;
 use codex_utils_plugins::mcp_connector::sanitize_slug;
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -26,13 +28,24 @@ pub(crate) async fn prepare_catalogs(
     input: &StepPreparationInput<'_>,
 ) -> SkillsStepState {
     let config = thread_state.config();
+    let catalog_layout = config
+        .catalog_layout
+        .or_else(|| input.step_store.get::<ModelInfo>()?.skill_catalog_layout)
+        .unwrap_or_default();
     let cloud_enabled = config.cloud_skill_enabled && thread_state.cloud_skills_available();
     let discovery_v2 = input.executor_capability_discovery_v2.is_some();
     let mut cloud = cloud_enabled
         .then(|| thread_state.available_cloud_catalog())
         .flatten();
     let (mut executor, host_catalog) = futures::join!(
-        discover_executor_catalog(thread_state, providers, input, &config, cloud_enabled),
+        discover_executor_catalog(
+            thread_state,
+            providers,
+            input,
+            &config,
+            catalog_layout,
+            cloud_enabled
+        ),
         discover_host_catalog(providers, input, &config),
     );
     if discovery_v2 {
@@ -51,7 +64,7 @@ pub(crate) async fn prepare_catalogs(
         CatalogStatus::Disabled
     };
     let mut catalog = thread_state.prepare_step_catalog(cloud, executor, discovery_v2);
-    if config.catalog_layout.is_grouped() {
+    if catalog_layout.is_grouped() {
         // The grouped window and explicit mentions must see the same custom provider snapshot.
         let custom = providers
             .list_for_turn(SkillListQuery {
@@ -97,6 +110,7 @@ pub(crate) async fn prepare_catalogs(
             settings: std::sync::OnceLock::new(),
         });
     SkillsStepState {
+        catalog_layout,
         host_reads,
         discovery_v2,
         tools_enabled,
@@ -159,14 +173,14 @@ async fn discover_executor_catalog(
     providers: &SkillProviders,
     input: &StepPreparationInput<'_>,
     config: &SkillsExtensionConfig,
+    catalog_layout: SkillCatalogLayout,
     cloud_enabled: bool,
 ) -> SkillCatalog {
     let query = SkillListQuery {
         turn_id: Some(input.turn_id.to_string()),
         executor_roots: input.ready_selected_capability_roots.to_vec(),
         host_snapshot: None,
-        include_plugin_descriptions: config.include_instructions
-            && config.catalog_layout.is_grouped(),
+        include_plugin_descriptions: config.include_instructions && catalog_layout.is_grouped(),
         include_host_skills: false,
         include_bundled_skills: config.bundled_skills_enabled,
         include_cloud_skills: cloud_enabled,
