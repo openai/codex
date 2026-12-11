@@ -275,6 +275,7 @@ async fn visible_directory_refreshes_after_account_switch_in_either_event_order(
 }
 
 async fn mock_shared_dot(http: &MockServer) -> String {
+    super::tests::mock_dot_account(http).await;
     let shared = json!({"id":"shared", "display_name":"Shared Dot", "scope":"shared"});
     let room = Uuid::new_v4().to_string();
     for (endpoint, data) in [
@@ -285,7 +286,7 @@ async fn mock_shared_dot(http: &MockServer) -> String {
             format!("/messaging/rooms/{room}"),
             json!({
                 "id":room, "aeon_id":"shared",
-                "members":[
+                "membership_status":"active", "members":[
                     {"account_user_id":"viewer","aeon_id":null},
                     {"account_user_id":"dot-member","aeon_id":"shared"}
                 ]
@@ -345,6 +346,63 @@ async fn park_shared_dot(
     app.bind_thread_view(Some(thread));
     app.chat_widget.apply_external_edit("Coding draft".into());
     Ok(server)
+}
+
+#[tokio::test]
+async fn queued_cached_dot_open_survives_personal_token_rotation() -> Result<()> {
+    queued_dot_result_survives_rotation(/*discover*/ false).await
+}
+
+#[tokio::test]
+async fn queued_dot_directory_survives_personal_token_rotation() -> Result<()> {
+    queued_dot_result_survives_rotation(/*discover*/ true).await
+}
+
+async fn queued_dot_result_survives_rotation(discover: bool) -> Result<()> {
+    let http = MockServer::start().await;
+    let key = mock_shared_dot(&http).await;
+    let mut app = crate::app::test_support::make_test_app().await;
+    let mut tui = crate::tui::test_support::make_test_tui()?;
+    let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+    app.app_event_tx = AppEventSender::new(tx);
+    let mut server = park_shared_dot(&mut app, &mut tui, &http, &key).await?;
+    let room = app.threads.dots.room.as_ref().unwrap();
+    room.client
+        .snapshot(&room.profile, /*since*/ None)
+        .await
+        .expect("verify personal viewer");
+    let draft = room.input.clone();
+    let event = if discover {
+        app.discover_dot_for_agents(&server);
+        next_directory_event(&mut events, |e| matches!(e, Event::Discovered(_, Some(_)))).await
+    } else {
+        assert!(app.cycle_dot(&mut tui, &mut server).await?);
+        next_directory_event(
+            &mut events,
+            |e| matches!(e, Event::Loaded(_, Ok(Some(room))) if room.initial.is_none()),
+        )
+        .await
+    };
+    // Rotate after the worker finishes but before the queued result checks the login.
+    super::tests::seed_dot_membership(&app, "account", /*membership*/ None);
+    Box::pin(app.handle_dot(&mut tui, &mut server, event)).await?;
+    let room = app
+        .threads
+        .dots
+        .room
+        .as_ref()
+        .expect("preserve parked room");
+    if discover {
+        assert_eq!(room.input, draft);
+        assert!(!app.threads.dots.rows().is_empty());
+    } else {
+        let presented =
+            next_directory_event(&mut events, |e| matches!(e, Event::PresentHistory(..))).await;
+        Box::pin(app.handle_dot(&mut tui, &mut server, presented)).await?;
+        assert_eq!(app.chat_widget.composer_text_with_pending(), "Dot draft");
+    }
+    server.shutdown().await?;
+    Ok(())
 }
 
 #[tokio::test]

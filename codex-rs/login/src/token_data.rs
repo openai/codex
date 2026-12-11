@@ -181,7 +181,8 @@ pub fn parse_jwt_expiration(jwt: &str) -> Result<Option<DateTime<Utc>>, IdTokenI
 // Keep membership parsing separate from ordinary auth claims: a malformed optional
 // membership must disable local verification without breaking an otherwise valid login.
 // Both paths share decode_jwt_payload for the JWT envelope.
-pub(crate) fn parse_chatgpt_account_user_id(
+/// Reads the membership claim only when the access token identifies the selected account.
+pub fn parse_chatgpt_account_user_id(
     jwt: &str,
     account_id: &str,
 ) -> Result<Option<String>, IdTokenInfoError> {

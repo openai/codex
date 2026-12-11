@@ -2,6 +2,13 @@
 use super::*;
 
 impl State {
+    pub(super) async fn check_queued_login(&self, client: &mut Client) -> anyhow::Result<()> {
+        for room in self.room.iter().chain(self.parked.values()) {
+            client.reuse_viewer(&room.client);
+        }
+        client.check_login().await
+    }
+
     pub(super) fn close_room(&mut self, id: &str) {
         let Some(room) = self
             .room
@@ -167,10 +174,7 @@ impl App {
             let handle = server.request_handle();
             let config = self.config.clone();
             tokio::spawn(async move {
-                if !Client::connect(&config, &handle)
-                    .await
-                    .is_ok_and(|c| c.same_login(&client))
-                {
+                if client.recheck_login(&config, &handle).await.is_err() {
                     tx.send(AppEvent::Dot(Event::IdentityChanged(generation)));
                 }
             });

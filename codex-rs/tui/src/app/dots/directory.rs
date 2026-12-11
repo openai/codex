@@ -151,8 +151,8 @@ impl App {
             self.repaint_agents_overview();
             return Ok(());
         };
-        let (client, catalog) = *result;
-        if let Err(error) = client.check_login().await {
+        let (mut client, catalog) = *result;
+        if let Err(error) = self.threads.dots.check_queued_login(&mut client).await {
             self.threads.dots.directory = Default::default();
             // A newer room open can belong to the current login. It verifies its own result.
             if let Some(opening) = &mut self.chat_widget.opening_dot {
