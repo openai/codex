@@ -672,7 +672,8 @@ pub(crate) async fn apply_bespoke_event_handling(
             let (pending_request_id, rx) = outgoing
                 .send_request(ServerRequestPayload::FileChangeRequestApproval(params))
                 .await;
-            tokio::spawn(async move {
+            let responses = thread_state.lock().await.response_tasks.clone();
+            responses.spawn(async move {
                 on_file_change_request_approval_response(
                     item_id,
                     event.turn_id,
@@ -794,7 +795,8 @@ pub(crate) async fn apply_bespoke_event_handling(
             } else {
                 Some(permission_guard)
             };
-            tokio::spawn(async move {
+            let responses = thread_state.lock().await.response_tasks.clone();
+            responses.spawn(async move {
                 on_command_execution_request_approval_response(
                     event_turn_id,
                     approval_id.unwrap_or(call_id),
@@ -856,7 +858,8 @@ pub(crate) async fn apply_bespoke_event_handling(
             let (pending_request_id, rx) = outgoing
                 .send_request(ServerRequestPayload::ToolRequestUserInput(params))
                 .await;
-            tokio::spawn(async move {
+            let responses = thread_state.lock().await.response_tasks.clone();
+            responses.spawn(async move {
                 on_request_user_input_response(
                     outgoing,
                     reply,
@@ -923,7 +926,8 @@ pub(crate) async fn apply_bespoke_event_handling(
             let (pending_request_id, rx) = outgoing
                 .send_request(ServerRequestPayload::McpServerElicitationRequest(params))
                 .await;
-            tokio::spawn(async move {
+            let responses = thread_state.lock().await.response_tasks.clone();
+            responses.spawn(async move {
                 on_mcp_server_elicitation_response(
                     request.server_name,
                     request.id,
@@ -973,7 +977,8 @@ pub(crate) async fn apply_bespoke_event_handling(
                 receiver: rx,
                 request_permissions_guard: permission_guard,
             };
-            tokio::spawn(async move {
+            let responses = thread_state.lock().await.response_tasks.clone();
+            responses.spawn(async move {
                 on_request_permissions_response(pending_response, thread_state).await;
             });
         }

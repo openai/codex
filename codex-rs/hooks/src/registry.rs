@@ -388,6 +388,11 @@ impl Hooks {
             .min_by_key(|mode| matches!(mode, HookExecutionMode::Async))
     }
 
+    /// Includes queued hooks and hooks that have not yet published their results.
+    pub fn has_pending_async_tasks(&self) -> bool {
+        self.engine.command_runtime.has_pending_tasks()
+    }
+
     /// Run a hook task independently of the turn, but abort and join it at session shutdown.
     pub fn schedule_async_task(&self, task: impl Future<Output = ()> + Send + 'static) {
         self.engine.command_runtime.schedule_async_task(task);

@@ -189,6 +189,12 @@ impl CommandHookRuntime {
         });
     }
 
+    pub(crate) fn has_pending_tasks(&self) -> bool {
+        let mut state = self.lock_state();
+        while state.tasks.try_join_next().is_some() {}
+        !state.tasks.is_empty()
+    }
+
     pub(crate) async fn shutdown(&self) {
         let mut tasks = {
             let mut state = self.lock_state();

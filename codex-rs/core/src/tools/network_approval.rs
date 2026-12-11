@@ -658,6 +658,20 @@ impl NetworkApprovalService {
         (created, true)
     }
 
+    /// Idle eviction must preserve host decisions, including a policy being committed.
+    pub(crate) fn can_discard_session_policy(&self) -> bool {
+        let Ok(_commit_permit) = self.session_policy_commit.try_acquire() else {
+            return false;
+        };
+        self.session_approved_hosts
+            .try_lock()
+            .is_ok_and(|hosts| hosts.is_empty())
+            && self
+                .session_denied_hosts
+                .try_lock()
+                .is_ok_and(|hosts| hosts.is_empty())
+    }
+
     async fn session_host_decision(&self, key: &HostApprovalKey) -> Option<NetworkDecision> {
         let Ok(_commit_permit) = self.session_policy_commit.acquire().await else {
             return Some(NetworkDecision::deny(REASON_NOT_ALLOWED));

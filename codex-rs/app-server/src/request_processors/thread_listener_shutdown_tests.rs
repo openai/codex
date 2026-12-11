@@ -92,6 +92,56 @@ pub(super) async fn test_processor(
     Ok((processor, outgoing_rx))
 }
 
+#[tokio::test(start_paused = true)]
+async fn subscription_grace_restarts_when_the_last_observer_leaves() -> Result<()> {
+    let manager = ThreadStateManager::new();
+    let (parent, child) = (ThreadId::new(), ThreadId::new());
+    let owner = ConnectionId(1);
+    let observer = ConnectionId(2);
+    for id in [owner, observer] {
+        manager
+            .connection_initialized(id, ConnectionCapabilities::default())
+            .await;
+    }
+    assert!(manager.try_add_connection_to_thread(parent, owner).await);
+    let state = manager.created_listener_state(child).await;
+    let (_, subscribers, _) = manager
+        .subscribe_and_install_listener(
+            child,
+            &state,
+            &[owner, observer],
+            SubscriptionRetention::InheritFromAncestors(&[parent]),
+            |_| anyhow::Ok(()),
+        )
+        .await?
+        .expect("install child");
+    let (_status, status) = watch::channel(ThreadStatus::Idle);
+    let delay = Duration::from_secs(/*secs*/ 60);
+    let mut unload = UnloadingState::new(delay, subscribers, status);
+    assert!(unload.unloading_target().is_none());
+
+    manager.remove_connection(owner).await;
+    assert!(
+        matches!(unload.unloading_target(), Some((target, ThreadEvictionPolicy::PreserveSessionState)) if target == Instant::now() + delay)
+    );
+    tokio::time::advance(Duration::from_secs(/*secs*/ 59)).await;
+    manager.remove_connection(observer).await;
+    tokio::time::advance(Duration::from_secs(/*secs*/ 1)).await;
+    assert!(unload.due_policy().is_none());
+    tokio::time::advance(Duration::from_secs(/*secs*/ 59)).await;
+    assert!(matches!(
+        unload.due_policy(),
+        Some(ThreadEvictionPolicy::Standard)
+    ));
+
+    manager
+        .connection_initialized(observer, ConnectionCapabilities::default())
+        .await;
+    assert!(manager.try_add_connection_to_thread(child, observer).await);
+    assert!(unload.unloading_target().is_none());
+    Ok(())
+}
+
 #[tokio::test]
 async fn cancelled_command_approval_reaches_the_current_subscriber() -> Result<()> {
     use codex_app_server_protocol::ServerRequest;

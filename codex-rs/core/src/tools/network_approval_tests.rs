@@ -416,11 +416,13 @@ async fn session_approved_hosts_are_scoped_by_environment() {
         environment_id: "remote".to_string(),
         ..local_key.clone()
     };
+    assert!(service.can_discard_session_policy());
     service
         .session_approved_hosts
         .lock()
         .await
         .insert(local_key);
+    assert!(!service.can_discard_session_policy());
 
     assert!(
         !service
@@ -429,6 +431,9 @@ async fn session_approved_hosts_are_scoped_by_environment() {
             .await
             .contains(&remote_key)
     );
+    service.session_approved_hosts.lock().await.clear();
+    service.session_denied_hosts.lock().await.insert(remote_key);
+    assert!(!service.can_discard_session_policy());
 }
 
 #[tokio::test]
@@ -523,6 +528,7 @@ async fn session_policy_readers_wait_for_commit_and_replace_stale_grants() {
     }
 
     let permit = source.session_policy_commit.acquire().await.unwrap();
+    assert!(!source.can_discard_session_policy());
     let decision = source.session_host_decision(&key);
     let snapshot = source.sync_session_approved_hosts_to(&target);
     tokio::pin!(decision, snapshot);

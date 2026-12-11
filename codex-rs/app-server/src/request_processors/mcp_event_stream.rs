@@ -84,6 +84,7 @@ impl McpEventStreams {
                         "MCP event subscription authentication changed during startup",
                     )),
                     result = async {
+                        let (thread, guard) = processor.load_thread(&params.thread_id).await?;
                         if !processor
                             .thread_state_manager
                             .subscribed_connection_ids(thread_id)
@@ -94,7 +95,6 @@ impl McpEventStreams {
                                 "connection is not subscribed to thread '{thread_id}'"
                             )));
                         }
-                        let (_, thread) = processor.load_thread(&params.thread_id).await?;
                         let stream = thread
                             .start_mcp_event_stream(
                                 &params.name,
@@ -106,11 +106,11 @@ impl McpEventStreams {
                                 "failed to start MCP event stream for '{}': {error:#}",
                                 params.server
                             )))?;
-                        Ok((stream, thread))
+                        Ok((stream, thread, guard))
                     } => result,
                 };
                 match opened {
-                    Ok((stream, thread)) => {
+                    Ok((stream, thread, _guard)) => {
                         forward_events(
                             connection_id,
                             &params,

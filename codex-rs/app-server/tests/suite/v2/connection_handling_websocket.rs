@@ -44,6 +44,7 @@ use std::net::SocketAddr;
 use std::path::Path;
 use std::process::Stdio;
 use tempfile::TempDir;
+use test_case::test_case;
 use time::OffsetDateTime;
 use tokio::io::AsyncBufReadExt;
 use tokio::io::BufReader;
@@ -556,8 +557,14 @@ async fn websocket_disconnect_keeps_last_subscribed_thread_loaded_until_idle_tim
     Ok(())
 }
 
+#[test_case(false, false; "release_child")]
+#[test_case(true, false; "release_parent_only")]
+#[test_case(false, true; "client_pause")]
 #[tokio::test]
-async fn idle_child_unloads_while_message_board_stays_connected() -> Result<()> {
+async fn idle_child_unloads_while_observer_and_message_board_stay_connected(
+    release_parent: bool,
+    pause_child: bool,
+) -> Result<()> {
     let done = app_test_support::create_final_assistant_message_sse_response("Ready.")?;
     let server = create_mock_responses_server_sequence_unchecked(vec![
         sse(vec![
@@ -574,7 +581,15 @@ async fn idle_child_unloads_while_message_board_stays_connected() -> Result<()> 
     ])
     .await;
     let codex_home = TempDir::new()?;
+    let (url, calls, mcp_server) = super::mcp_resource::start_resource_apps_mcp_server().await?;
+    calls
+        .tools_enabled
+        .store(/*val*/ true, std::sync::atomic::Ordering::Relaxed);
+    let (started, finish) = calls.read_gate.get_or_init(Default::default);
     MockResponsesConfig::new(&server.uri())
+        .with_extra_config(&format!(
+            "[mcp_servers.fixture]\nurl = \"{url}/api/codex/ps/mcp\""
+        ))
         .enable_feature(Feature::MultiAgentV2)
         .disable_feature(Feature::CodeMode)
         .disable_feature(Feature::CodeModeOnly)
@@ -588,6 +603,18 @@ async fn idle_child_unloads_while_message_board_stays_connected() -> Result<()> 
     let mut board = connect_websocket(address).await?;
     send_initialize_request(&mut board, /*id*/ 1, MESSAGE_BOARD_CLIENT_NAME).await?;
     read_response_for_id(&mut board, /*id*/ 1).await?;
+    let mut observer = connect_websocket(address).await?;
+    send_request(
+        &mut observer,
+        "initialize",
+        /*id*/ 1,
+        Some(json!({
+            "clientInfo": {"name":"ws_child_observer","version":"1"},
+            "capabilities": {"experimentalApi":true}
+        })),
+    )
+    .await?;
+    read_response_for_id(&mut observer, /*id*/ 1).await?;
 
     send_request(
         &mut owner,
@@ -606,21 +633,100 @@ async fn idle_child_unloads_while_message_board_stays_connected() -> Result<()> 
         }
     }
     let child = child.context("child turn must complete")?;
+    let completed = read_notification_for_method(&mut observer, "turn/completed").await?;
+    let params = completed
+        .params
+        .context("observer received child completion")?;
+    assert_eq!(params["threadId"], child);
+    assert_eq!(params["turn"]["status"], "completed");
+    if pause_child {
+        send_request(
+            &mut observer,
+            "thread/increment_elicitation",
+            /*id*/ 2,
+            Some(json!({"threadId": child})),
+        )
+        .await?;
+        let reply = read_response_for_id(&mut observer, /*id*/ 2).await?;
+        assert_eq!(reply.result, json!({"count": 1, "paused": true}));
+    } else {
+        // Hold a real resource read across the idle deadline. The observer should
+        // receive its response even if the parent finishes unloading first.
+        send_request(
+        &mut observer, "mcpServer/resource/read", /*id*/ 2,
+        Some(json!({"threadId": child, "server": "fixture", "uri": super::mcp_resource::TEST_RESOURCE_URI})),
+    ).await?;
+        timeout(
+            super::mcp_resource::DEFAULT_READ_TIMEOUT,
+            started.notified(),
+        )
+        .await?;
+    }
+    let release = if release_parent { &parent } else { &child };
     send_request(
         &mut owner,
         "thread/unsubscribe",
         /*id*/ 4,
-        Some(json!({"threadId": child})),
+        Some(json!({"threadId": release})),
     )
     .await?;
-    let (reply, closed) =
-        read_response_and_notification_for_method(&mut owner, /*id*/ 4, "thread/closed")
-            .await
-            .context("idle child should unload with the board still connected")?;
+    let reply = read_response_for_id(&mut owner, /*id*/ 4).await?;
     assert_eq!(reply.result, json!({"status": "unsubscribed"}));
+    if release_parent {
+        let closed = read_notification_for_method(&mut observer, "thread/closed").await?;
+        assert_eq!(closed.params, Some(json!({"threadId": parent})));
+        assert_loaded_threads(&mut board, /*id*/ 2, &[child.as_str()]).await?;
+    }
+    let closed = if pause_child {
+        // Nothing else is holding the runtime. The pause must outlive an idle retry.
+        assert!(
+            timeout(
+                Duration::from_millis(/*millis*/ 1200),
+                read_notification_for_method(&mut observer, "thread/closed")
+            )
+            .await
+            .is_err()
+        );
+        send_request(
+            &mut observer,
+            "thread/decrement_elicitation",
+            /*id*/ 3,
+            Some(json!({"threadId": child})),
+        )
+        .await?;
+        let (reply, closed) = read_response_and_notification_for_method(
+            &mut observer,
+            /*id*/ 3,
+            "thread/closed",
+        )
+        .await?;
+        assert_eq!(reply.result, json!({"count": 0, "paused": false}));
+        closed
+    } else {
+        finish.notify_one();
+        let (read, closed) = read_response_and_notification_for_method(
+            &mut observer,
+            /*id*/ 2,
+            "thread/closed",
+        )
+        .await?;
+        let response: codex_app_server_protocol::McpResourceReadResponse = to_response(read)?;
+        assert_eq!(
+            response,
+            super::mcp_resource::expected_resource_read_response()
+        );
+        closed
+    };
     assert_eq!(closed.params, Some(json!({"threadId": child})));
+    let expected = if release_parent {
+        vec![]
+    } else {
+        vec![parent.as_str()]
+    };
+    wait_for_loaded_threads(&mut observer, /*first_id*/ 4, &expected).await?;
     // Query over the original board socket to rule out a disconnect causing the unload.
-    assert_loaded_threads(&mut board, /*id*/ 2, &[&parent]).await?;
+    assert_loaded_threads(&mut board, /*id*/ 3, &expected).await?;
+    mcp_server.abort();
     process.kill().await?;
     Ok(())
 }

@@ -1959,6 +1959,13 @@ impl CodexThread {
     }
 
     pub async fn increment_out_of_band_elicitation_count(&self) -> CodexResult<i64> {
+        // Publish the pause before idle eviction can inspect this runtime.
+        let _pin = self
+            .session
+            .services
+            .local_agent_runtime
+            .pin_v2_residency(self)
+            .await?;
         let mut elicitations = self.out_of_band_elicitations.lock().await;
         let incremented = elicitations.count.checked_add(1).ok_or_else(|| {
             CodexErr::Fatal("out-of-band elicitation count overflowed".to_string())

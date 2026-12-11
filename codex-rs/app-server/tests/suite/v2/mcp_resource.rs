@@ -127,7 +127,7 @@ mod caller_metadata;
 mod plugin_metadata_refresh;
 
 pub(super) const DEFAULT_READ_TIMEOUT: Duration = Duration::from_secs(10);
-const TEST_RESOURCE_URI: &str = "test://codex/resource";
+pub(super) const TEST_RESOURCE_URI: &str = "test://codex/resource";
 pub(super) const TEST_WIDGET_RESOURCE_URI: &str = "ui://widget/checkout-session.html";
 const TEST_BLOB_RESOURCE_URI: &str = "test://codex/resource.bin";
 const TEST_RESOURCE_BLOB: &str = "YmluYXJ5LXJlc291cmNl";
@@ -1439,7 +1439,7 @@ pub(super) async fn start_resource_apps_mcp_server()
     Ok((apps_server_url, calls, apps_server_handle))
 }
 
-fn expected_resource_read_response() -> McpResourceReadResponse {
+pub(super) fn expected_resource_read_response() -> McpResourceReadResponse {
     McpResourceReadResponse {
         contents: vec![
             McpResourceContent::Text {
@@ -1461,6 +1461,7 @@ fn expected_resource_read_response() -> McpResourceReadResponse {
 
 #[derive(Debug, Default)]
 pub(super) struct ResourceAppsMcpCalls {
+    pub(super) read_gate: std::sync::OnceLock<(Notify, Notify)>,
     pub(super) read_metadata: Mutex<Vec<serde_json::Map<String, serde_json::Value>>>,
     list_resources: AtomicUsize,
     main_prompt_reads: AtomicUsize,
@@ -1613,6 +1614,10 @@ impl ServerHandler for ResourceAppsMcpServer {
             .lock()
             .expect("read metadata lock")
             .push(context.meta.0.0.clone());
+        if let Some((started, finish)) = self.calls.read_gate.get() {
+            started.notify_one();
+            finish.notified().await;
+        }
         let uri = request.uri;
         if uri == TEST_ERROR_RESOURCE_URI {
             return Err(rmcp::ErrorData::new(

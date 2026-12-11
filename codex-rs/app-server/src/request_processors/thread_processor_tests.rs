@@ -1580,51 +1580,47 @@ mod thread_processor_behavior_tests {
     }
 
     #[tokio::test]
-    async fn adding_connection_to_thread_updates_has_connections_watcher() -> Result<()> {
+    async fn nested_child_inherits_each_open_ancestor_and_preserves_explicit_resume() -> Result<()>
+    {
+        use crate::thread_state::SubscriptionRetention;
+        use crate::thread_state::SubscriptionState;
+
         let manager = ThreadStateManager::new();
-        let thread_id = ThreadId::from_string("ad7f0408-99b8-4f6e-a46f-bd0eec433370")?;
-        let connection_a = ConnectionId(1);
-        let connection_b = ConnectionId(2);
-
+        let (root, parent, child) = (ThreadId::new(), ThreadId::new(), ThreadId::new());
+        let client = ConnectionId(1);
         manager
-            .connection_initialized(connection_a, ConnectionCapabilities::default())
+            .connection_initialized(client, ConnectionCapabilities::default())
             .await;
+        let ancestors = [parent, root];
+        for id in ancestors {
+            assert!(manager.try_add_connection_to_thread(id, client).await);
+        }
+        let attach = async || {
+            let state = manager.created_listener_state(child).await;
+            let inherit = SubscriptionRetention::InheritFromAncestors(&ancestors);
+            manager
+                .subscribe_and_install_listener(child, &state, &[client], inherit, |_| {
+                    anyhow::Ok(())
+                })
+                .await
+        };
+        let (_, retained, _) = attach().await?.expect("install child");
         manager
-            .connection_initialized(connection_b, ConnectionCapabilities::default())
+            .unsubscribe_connection_from_thread(parent, client)
             .await;
-        assert!(
-            manager
-                .try_add_connection_to_thread(thread_id, connection_a)
-                .await,
-            "connection_a should be live"
-        );
-        let mut has_connections = manager
-            .subscribe_to_has_connections(thread_id)
-            .await
-            .expect("thread should have a has-connections watcher");
-        assert!(*has_connections.borrow());
+        assert_eq!(retained.borrow().0, SubscriptionState::Owned);
 
-        assert!(
-            manager
-                .unsubscribe_connection_from_thread(thread_id, connection_a)
-                .await
-        );
-        tokio::time::timeout(Duration::from_secs(1), has_connections.changed())
-            .await
-            .expect("timed out waiting for no-subscriber update")
-            .expect("has-connections watcher should remain open");
-        assert!(!*has_connections.borrow());
-
-        assert!(
-            manager
-                .try_add_connection_to_thread(thread_id, connection_b)
-                .await
-        );
-        tokio::time::timeout(Duration::from_secs(1), has_connections.changed())
-            .await
-            .expect("timed out waiting for subscriber update")
-            .expect("has-connections watcher should remain open");
-        assert!(*has_connections.borrow());
+        // A late creation callback must preserve the explicit child subscription.
+        assert!(manager.try_add_connection_to_thread(child, client).await);
+        attach().await?.expect("late creation");
+        manager
+            .unsubscribe_connection_from_thread(root, client)
+            .await;
+        assert_eq!(retained.borrow().0, SubscriptionState::Owned);
+        manager
+            .unsubscribe_connection_from_thread(child, client)
+            .await;
+        assert_eq!(retained.borrow().0, SubscriptionState::Unsubscribed);
         Ok(())
     }
 
