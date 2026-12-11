@@ -252,7 +252,11 @@ impl Session {
                 model_messages.incremental_tools(),
                 definitions,
                 Some(Arc::clone(&extension_metrics)),
-            )?;
+            )?
+            .with_tool_router(
+                Arc::clone(&step_context.tool_router),
+                turn_context.code_mode_available,
+            );
             if let Some(entries) = step_context.tool_router.exec_definitions() {
                 top_level = top_level.with_incremental_exec_tools(Some(entries));
             }

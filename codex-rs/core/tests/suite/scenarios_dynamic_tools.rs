@@ -1,6 +1,8 @@
 //! Dynamic tool replacement takes effect between model requests, including after restart.
 
 use super::*;
+use codex_protocol::dynamic_tools::DynamicToolNamespaceSpec;
+use codex_protocol::dynamic_tools::DynamicToolNamespaceTool;
 use core_test_support::responses;
 use pretty_assertions::assert_eq;
 
@@ -193,6 +195,178 @@ async fn dynamic_tools_update_preserves_pending_calls_and_survives_resume() -> R
             .include_request_settings(),
     ));
     test.codex.shutdown_and_wait().await?;
+    Ok(())
+}
+
+#[test_case::test_case(None; "bundled")]
+#[test_case::test_case(Some("Find in ALL_TOOLS:"); "catalog")]
+#[test_case::test_case(Some(""); "empty_exec_header")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn direct_tools_move_to_deferred_discovery(exec_header: Option<&'static str>) -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    skip_if_wine_exec!(Ok(()), "requires a Windows test_stdio_server binary");
+    let server = start_mock_server().await;
+    let echo: McpServerConfig = serde_json::from_value(json!({
+        "command": super::super::rmcp_client::remote_aware_stdio_server_bin()?,
+        "environment_id": super::super::rmcp_client::remote_aware_environment_id(),
+        "enabled_tools": ["echo"],
+    }))?;
+    let mock = responses::mount_sse_sequence(
+        &server,
+        ["direct", "deferred", "removed", "unchanged", "restored"]
+            .map(responses::sse_completed)
+            .to_vec(),
+    )
+    .await;
+    let test = test_codex()
+        .with_model_info_override("gpt-5.5", move |model| {
+            model.use_responses_lite = true;
+            model.supports_search_tool = true;
+            model.tool_mode = Some(ToolMode::CodeMode);
+            if let Some(exec_header) = exec_header {
+                model
+                    .model_messages
+                    .get_or_insert_default()
+                    .tools
+                    .get_or_insert_default()
+                    .incremental_tools = Some(
+                    serde_json::from_value(json!({
+                        "deferred_tools_exec_header": exec_header,
+                        "deferred_tools_search_header": "Available through tool_search:"
+                    }))
+                    .expect("decode the catalog's deferred tool headers"),
+                );
+            }
+        })
+        .with_config(move |config| {
+            config.allow_persistent_dynamic_tool_updates = true;
+            config.code_mode.excluded_tool_namespaces = vec!["tickets".into()];
+            config
+                .features
+                .disable(Feature::ModelCatalogLookup)
+                .expect("keep list_agent_models out of the functions namespace updates");
+            config
+                .features
+                .enable(Feature::NonPrefixedMcpToolNames)
+                .expect("allow echo in the functions namespace");
+            config.non_prefixed_mcp_tool_servers = Some(vec!["functions".into()]);
+            config
+                .mcp_servers
+                .set(HashMap::from([("functions".into(), echo)]))
+                .expect("configure the echo MCP fixture");
+        })
+        .build_with_auto_env(&server)
+        .await?;
+    wait_for_mcp_server(&test.codex, "functions").await?;
+    let namespace = |name: &str, members: &[&str]| {
+        DynamicToolSpec::Namespace(DynamicToolNamespaceSpec {
+            name: name.into(),
+            description: format!("Manage {name}."),
+            tools: members
+                .iter()
+                .map(|member| {
+                    DynamicToolNamespaceTool::Function(DynamicToolFunctionSpec {
+                        name: (*member).into(),
+                        description: format!("Check {member}."),
+                        input_schema: json!({"type": "object", "properties": {}}),
+                        output_schema: None,
+                        defer_loading: *member == "status",
+                    })
+                })
+                .collect(),
+        })
+    };
+    test.codex
+        .replace_dynamic_tools(vec![
+            namespace("builds", &["status", "cancel"]),
+            namespace("tickets", &["status", "close"]),
+        ])
+        .await?;
+    let direct = codex_core::TurnStartOptions {
+        direct_only_tool_namespaces: Some(vec![
+            "functions".into(),
+            "message_user".into(),
+            "builds".into(),
+            "tickets".into(),
+        ]),
+        ..Default::default()
+    };
+    test.codex
+        .start_or_steer_turn(
+            TurnInputRequest::user_input(vec![text("Check the available tools.")])
+                .on_start(direct.clone()),
+        )
+        .await?;
+    core_test_support::wait_for_successful_turn(&test.codex).await;
+    test.codex
+        .replace_dynamic_tools(vec![
+            namespace("builds", &["status", "cancel"]),
+            namespace("tickets", &["status"]),
+        ])
+        .await?;
+    test.submit_text_turn("Continue with the updated tools.")
+        .await?;
+    test.codex
+        .replace_dynamic_tools(vec![
+            namespace("builds", &["status"]),
+            namespace("tickets", &["status"]),
+        ])
+        .await?;
+    test.submit_text_turn("Check which build tools remain.")
+        .await?;
+    test.submit_text_turn("Continue with the same tools.")
+        .await?;
+    test.codex
+        .start_or_steer_turn(
+            TurnInputRequest::user_input(vec![text("Use the directly listed tools again.")])
+                .on_start(direct),
+        )
+        .await?;
+    core_test_support::wait_for_successful_turn(&test.codex).await;
+    let requests = mock.requests();
+    for pair in requests.windows(2) {
+        assert!(pair[1].input().starts_with(&pair[0].input()));
+    }
+    if let Some(exec_header) = exec_header {
+        let notices = requests[1].message_input_texts("developer");
+        let notice = notices
+            .iter()
+            .find(|text| text.contains("- tickets.close"))
+            .expect("mixed tool update");
+        if exec_header.is_empty() {
+            insta::assert_snapshot!(notice, @r"
+        The following tools are no longer available. Do not call them:
+        - tickets.close
+
+        Available through tool_search:
+        - tickets.status
+        ");
+        } else {
+            insta::assert_snapshot!(notice, @r"
+        The following tools are no longer available. Do not call them:
+        - tickets.close
+
+        Find in ALL_TOOLS:
+        - builds.status → builds__status
+        - functions.echo → echo
+        - message_user.request_user_input → message_user__request_user_input
+
+        Available through tool_search:
+        - tickets.status
+        ");
+        }
+        return Ok(());
+    }
+    insta::assert_snapshot!(
+        "direct_tools_move_to_deferred_discovery",
+        context_snapshot::format_request_history_snapshot(
+            "Four tools become deferred and tickets.close disappears. Removing builds.cancel one turn later leaves builds.status deferred. Restoring direct exposure redeclares the four tools.",
+            &requests,
+            &ContextSnapshotOptions::default()
+                .rewrite_known_segments()
+                .include_request_settings(),
+        )
+    );
     Ok(())
 }
 

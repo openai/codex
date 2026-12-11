@@ -240,12 +240,17 @@ impl ToolRouter {
         self.model_visible_specs
             .iter()
             .any(|spec| matches!(spec, ToolSpec::ToolSearch { .. }))
-            && self.registry.entries().any(|tool| {
-                tool.exposure.is_deferred()
-                    && tool.runtime.tool_name().with_default_namespace() == name
+            && self.deferred_tools().any(|tool| {
+                tool.runtime.tool_name().with_default_namespace() == name
                     && (tool.runtime.immutable_spec().is_some()
                         || tool.runtime.search_info().is_some())
             })
+    }
+
+    pub(crate) fn deferred_tools(&self) -> impl Iterator<Item = &RegisteredTool> {
+        self.registry
+            .entries()
+            .filter(|tool| tool.exposure.is_deferred())
     }
 
     pub(crate) fn deferred_tool_namespaces(&self) -> BTreeMap<String, String> {
