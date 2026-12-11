@@ -216,7 +216,7 @@ impl App {
                             )),
                         }
                     }
-                    self.chat_widget.sync_service_tier_commands();
+                    self.chat_widget.sync_model_commands();
                     self.chat_widget.refresh_status_surfaces();
                     self.chat_widget.add_info_message(message, /*hint*/ None);
                     if let Some(tier) = dropped_tier {
@@ -305,11 +305,20 @@ impl App {
             || (self.chat_widget.current_collaboration_mode().model() == model
                 && (ultra || clear_default_ultra))
         {
-            self.chat_widget.set_reasoning_effort(effort.clone());
+            let default_effort = if in_plan_mode && effort == Some(ReasoningEffort::Persistent) {
+                self.config.model_reasoning_effort.clone()
+            } else {
+                effort.clone()
+            };
+            self.chat_widget.set_reasoning_effort(default_effort);
         }
         if in_plan_mode || ultra || clear_plan_ultra {
-            self.chat_widget
-                .set_plan_mode_reasoning_effort(effort.clone());
+            let plan_effort = if !in_plan_mode && effort == Some(ReasoningEffort::Persistent) {
+                self.config.plan_mode_reasoning_effort.clone()
+            } else {
+                effort.clone()
+            };
+            self.chat_widget.set_plan_mode_reasoning_effort(plan_effort);
         }
         if let Some(service_tier) = service_tier.as_ref() {
             self.chat_widget

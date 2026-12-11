@@ -101,6 +101,8 @@ async fn slash_commands_without_side_flag_are_rejected_for_side_threads() {
     chat.handle_key_event(KeyEvent::from(KeyCode::Enter));
     assert_eq!(chat.bottom_pane.composer_text(), "/fork");
     assert_eq!(chat.bottom_pane.remote_image_urls(), images);
+    chat.dispatch_command(SlashCommand::Persistent);
+    assert_eq!(chat.bottom_pane.remote_image_urls(), images);
 }
 
 #[tokio::test]

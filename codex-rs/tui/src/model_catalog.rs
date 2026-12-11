@@ -15,6 +15,14 @@ pub(crate) type ProviderWrite = Arc<Mutex<bool>>;
 pub(crate) const LUNA_RESERVE_MODEL: &str = "gpt-reserve";
 pub(crate) const LUNA_MODEL: &str = "gpt-6-luna";
 
+pub(crate) fn supports_persistent(model: &ModelPreset) -> bool {
+    model.show_in_picker
+        && model.model != LUNA_RESERVE_MODEL
+        && model.supported_reasoning_efforts.iter().any(|option| {
+            option.effort == codex_protocol::openai_models::ReasoningEffort::Persistent
+        })
+}
+
 pub(crate) fn model_display_name(model: &str) -> &str {
     if model.eq_ignore_ascii_case(LUNA_RESERVE_MODEL) {
         "Luna Reserve"

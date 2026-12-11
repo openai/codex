@@ -28,7 +28,7 @@ pub(super) async fn startup_list(
     launch_provider: Option<String>,
 ) -> Result<StartupModels, TypedRequestError> {
     if mode == ThreadParamsMode::Cloud {
-        // Cloud supplies the model on activation. Discover choices on picker demand.
+        // Cloud supplies the model on activation. Discover choices after activation.
         return Ok(StartupModels::default());
     }
     // Bind the list to the ID from this bootstrap, even if the default changes mid-request.

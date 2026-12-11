@@ -191,13 +191,6 @@
 //! their original image paths, mention targets, and collapsed-paste contents. Pasted objects receive
 //! fresh identities and labels, including in Replace mode, where Backspace removes them atomically.
 //!
-//! The numeric auto-submit path used by the slash popup performs the same pending-paste expansion
-//! and attachment pruning, and clears pending paste state on success.
-//! Slash commands with arguments (like `/plan` and `/review`) reuse the same preparation path so
-//! pasted content and text elements are preserved when extracting args.
-//! Commands requiring dispatch validation retain their draft and defer busy-state checks to
-//! `ChatWidget`, which has the thread state needed to accept or reject the command.
-//!
 //! # Parent-Owned Thread Mode
 //!
 //! Parent-owned subagent threads keep the draft editable while blocking agent-directed submission.
@@ -479,7 +472,6 @@ use self::history_search::HistorySearchSession;
 use self::popup_state::ActivePopup;
 use self::popup_state::DismissedToken;
 use self::popup_state::PopupState;
-use self::slash_input::SlashInput;
 use self::slash_input::SlashValidation;
 use self::slash_input::SubmissionValidation;
 use crate::app_event::AppEvent;
@@ -719,6 +711,7 @@ pub(crate) struct ChatComposer {
     model_speeds: crate::slash_command_settings::ModelSpeeds,
     mentions_v2_enabled: bool,
     goal_command_enabled: bool,
+    persistent_command_description: Option<&'static str>,
     pets_command_enabled: bool,
     voice_command_enabled: bool,
     worktrees_enabled: bool,
@@ -773,15 +766,6 @@ pub(crate) struct ComposerDraftSnapshot {
 }
 
 impl ChatComposer {
-    fn slash_input(&self) -> SlashInput<'_> {
-        SlashInput::new(
-            self.slash_commands_enabled(),
-            self.draft.is_bash_mode,
-            self.builtin_command_flags(),
-            &self.service_tier_commands,
-        )
-    }
-
     /// Construct a composer with explicit feature gating.
     ///
     /// This enables reuse in contexts like request-user-input where we want
@@ -890,6 +874,7 @@ impl ChatComposer {
             model_speeds: HashMap::new(),
             mentions_v2_enabled: false,
             goal_command_enabled: false,
+            persistent_command_description: None,
             pets_command_enabled: false,
             voice_command_enabled: false,
             worktrees_enabled: false,
@@ -1110,10 +1095,6 @@ impl ChatComposer {
             composer.service_tier_commands = commands;
             composer.model_speeds = speeds;
         });
-    }
-
-    pub fn set_goal_command_enabled(&mut self, enabled: bool) {
-        self.update_slash_command_catalog(|composer| composer.goal_command_enabled = enabled);
     }
 
     pub fn set_voice_command_enabled(&mut self, enabled: bool) {
@@ -3381,7 +3362,8 @@ impl ChatComposer {
                 let action = if text.starts_with('!') && !visible_shell_command {
                     QueuedInputAction::Literal
                 } else {
-                    slash_input::queued_input_action(&text, defer_slash_validation)
+                    self.slash_input()
+                        .queued_input_action(&text, defer_slash_validation)
                 };
                 let (text, text_elements, pending_pastes) = if action == QueuedInputAction::Literal
                 {

@@ -53,6 +53,7 @@ pub(crate) struct BuiltinCommandFlags {
     pub(crate) service_tier_commands_enabled: bool,
     pub(crate) daybreak_command_description: Option<&'static str>,
     pub(crate) goal_command_enabled: bool,
+    pub(crate) persistent_command_description: Option<&'static str>,
     pub(crate) pets_command_enabled: bool,
     pub(crate) dots_enabled: bool,
     pub(crate) voice_command_enabled: bool,
@@ -71,6 +72,9 @@ pub(crate) fn builtins_for_input(flags: BuiltinCommandFlags) -> Vec<(&'static st
         .filter(|(_, cmd)| flags.plugins_command_enabled || *cmd != SlashCommand::Plugins)
         .filter(|(_, cmd)| flags.token_activity_command_enabled || *cmd != SlashCommand::Usage)
         .filter(|(_, cmd)| flags.goal_command_enabled || *cmd != SlashCommand::Goal)
+        .filter(|(_, cmd)| {
+            flags.persistent_command_description.is_some() || *cmd != SlashCommand::Persistent
+        })
         .filter(|(_, cmd)| flags.pets_command_enabled || *cmd != SlashCommand::Pets)
         .filter(|(_, cmd)| flags.dots_enabled || *cmd != SlashCommand::Dot)
         .filter(|(_, cmd)| flags.worktrees_enabled || *cmd != SlashCommand::Worktree)
@@ -194,6 +198,7 @@ mod tests {
             service_tier_commands_enabled: true,
             daybreak_command_description: Some(""),
             goal_command_enabled: true,
+            persistent_command_description: Some("enable persistent mode"),
             pets_command_enabled: true,
             dots_enabled: true,
             voice_command_enabled: true,
@@ -303,6 +308,7 @@ mod tests {
     fn goal_command_is_hidden_when_disabled() {
         let mut flags = all_enabled_flags();
         flags.goal_command_enabled = false;
+        flags.persistent_command_description = None;
         assert_eq!(find_builtin_command("goal", flags), None);
     }
 

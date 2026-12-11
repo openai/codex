@@ -7,7 +7,45 @@ use super::model_popups::MODEL_OPTIONS_VIEW_ID;
 use super::model_popups::MODEL_SELECTION_VIEW_ID;
 use super::*;
 
+const PERSISTENT_MODEL_VIEW_ID: &str = "persistent-models";
+
 impl ChatWidget {
+    pub(super) fn open_persistent_model_picker(&mut self) {
+        let (model_ids, items): (Vec<_>, Vec<_>) = self
+            .persistent_models()
+            .map(|model| {
+                let item = SelectionItem {
+                    name: model.display_name.clone(),
+                    actions: vec![self.select_session_model_action(
+                        model.model.clone(),
+                        Some(ReasoningEffortConfig::Persistent),
+                    )],
+                    dismiss_on_select: true,
+                    ..Default::default()
+                };
+                (model.model.clone(), item)
+            })
+            .unzip();
+        if items.is_empty() || self.restrict_model_picker_to_luna_reserve() {
+            if self
+                .bottom_pane
+                .dismiss_view_by_id(PERSISTENT_MODEL_VIEW_ID)
+            {
+                self.on_modal_or_popup_closed();
+            }
+            return;
+        }
+        self.show_model_selection_view(
+            model_ids,
+            SelectionViewParams {
+                view_id: Some(PERSISTENT_MODEL_VIEW_ID),
+                header: self.model_menu_header("Select a Model for Persistent Mode", ""),
+                items,
+                ..SelectionViewParams::picker()
+            },
+        );
+    }
+
     pub(crate) fn model_picker_unavailable(&self) -> Option<String> {
         match self.model_catalog.provider_write.try_lock() {
             Ok(changed) => changed.then(|| "The model list may be out of date. Restart the app server and TUI to refresh /model.".into()),
@@ -39,6 +77,7 @@ impl ChatWidget {
         self.cloud_picker_selection = None;
         let had_popup = !self.no_modal_or_popup_active();
         for id in [
+            PERSISTENT_MODEL_VIEW_ID,
             MODEL_LOADING_VIEW_ID,
             MODEL_OPTIONS_VIEW_ID,
             ALL_MODELS_SELECTION_VIEW_ID,
@@ -82,7 +121,7 @@ impl ChatWidget {
 
     pub(crate) fn clear_account_models(&mut self) {
         Arc::make_mut(&mut self.model_catalog).clear_models();
-        self.sync_service_tier_commands();
+        self.sync_model_commands();
     }
 
     pub(super) fn refresh_account_scoped_models(&mut self) {
@@ -101,13 +140,17 @@ impl ChatWidget {
     }
 
     fn model_popup_view_id(&self) -> Option<&'static str> {
-        [MODEL_SELECTION_VIEW_ID, ALL_MODELS_SELECTION_VIEW_ID]
-            .into_iter()
-            .find(|view_id| {
-                self.bottom_pane
-                    .selected_index_for_present_view(view_id)
-                    .is_some()
-            })
+        [
+            MODEL_SELECTION_VIEW_ID,
+            ALL_MODELS_SELECTION_VIEW_ID,
+            PERSISTENT_MODEL_VIEW_ID,
+        ]
+        .into_iter()
+        .find(|view_id| {
+            self.bottom_pane
+                .selected_index_for_present_view(view_id)
+                .is_some()
+        })
     }
 
     pub(crate) fn model_popup_request_is_current(&self, request_id: uuid::Uuid) -> bool {
@@ -173,6 +216,7 @@ impl ChatWidget {
             Some(MODEL_SELECTION_VIEW_ID) => self.open_model_popup_with_presets(
                 self.model_catalog.try_list_models().unwrap_or_default(),
             ),
+            Some(PERSISTENT_MODEL_VIEW_ID) => self.open_persistent_model_picker(),
             Some(ALL_MODELS_SELECTION_VIEW_ID) => self.open_all_models_popup(),
             _ => {}
         }

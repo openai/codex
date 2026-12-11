@@ -109,6 +109,7 @@ impl ChatWidget {
             // Inline commands still follow so their output (including usage errors) is visible.
             InputResult::Command(
                 SlashCommand::Model
+                | SlashCommand::Persistent
                 | SlashCommand::Presets
                 | SlashCommand::Keymap
                 | SlashCommand::Memories
@@ -178,7 +179,13 @@ impl ChatWidget {
                 action,
                 pending_pastes,
             } => {
-                let user_message = self.user_message_from_submission(text, text_elements);
+                // Queue just the settings command. Images belong to the next draft.
+                let user_message =
+                    if action == QueuedInputAction::ParseSlash && text == "/persistent" {
+                        UserMessage::from(text)
+                    } else {
+                        self.user_message_from_submission(text, text_elements)
+                    };
                 if self.queue_user_message_with_options(user_message, action, pending_pastes) {
                     self.app_event_tx.send(AppEvent::FollowTranscript);
                 }

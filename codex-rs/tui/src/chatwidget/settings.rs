@@ -562,7 +562,7 @@ impl ChatWidget {
             .set_daybreak_command_description(self.daybreak_command_description());
         // Keep composer paste affordances aligned with the currently effective model.
         self.sync_image_paste_enabled();
-        self.sync_service_tier_commands();
+        self.sync_model_commands();
         self.refresh_terminal_title();
         let effort = self.effective_reasoning_effort();
         self.bottom_pane
@@ -712,7 +712,7 @@ impl ChatWidget {
         self.set_effective_collaboration_mode(settings.collaboration_mode);
         self.refresh_effective_service_tier();
         self.refresh_status_surfaces();
-        self.sync_service_tier_commands();
+        self.sync_model_commands();
         if cwd_changed {
             #[cfg(target_os = "windows")]
             if self.windows_sandbox_local_server

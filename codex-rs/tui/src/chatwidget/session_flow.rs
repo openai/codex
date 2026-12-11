@@ -145,6 +145,9 @@ impl ChatWidget {
             self.provider_usage_unavailable_for = None;
             self.usage_notice_state.spend_notice = None;
         }
+        if previous_thread_id != Some(session.thread_id) {
+            self.effort_before_persistent.clear();
+        }
         if previous_thread_id != Some(session.thread_id) || self.cloud_picker_selection.is_some() {
             self.dismiss_stale_model_picker();
         }
@@ -182,13 +185,14 @@ impl ChatWidget {
             if previous_thread_id.is_some() {
                 self.dismiss_getting_started();
             }
-            if self.model_popup_request_id.is_none()
-                && (previous_thread_id.is_some()
-                    || cwd_changed
-                    || provider_changed
-                    || needs_catalog_check)
-                && self.daybreak_uses_api_key_auth()
-            {
+            let refresh_provider = (previous_thread_id.is_some()
+                || cwd_changed
+                || provider_changed
+                || needs_catalog_check)
+                && self.daybreak_uses_api_key_auth();
+            let load_cloud_models = self.thread_params_mode == crate::ThreadParamsMode::Cloud
+                && self.model_catalog.models().is_empty();
+            if self.model_popup_request_id.is_none() && (refresh_provider || load_cloud_models) {
                 self.refresh_account_scoped_models();
             }
             self.backend_banner_notice_model = None;
@@ -303,7 +307,7 @@ impl ChatWidget {
         if previous_thread_id != self.thread_id {
             self.schedule_backend_banner_fallback(session.thread_id);
         }
-        self.sync_service_tier_commands();
+        self.sync_model_commands();
         self.sync_worktrees_enabled();
         self.sync_plugins_command_enabled();
         self.sync_goal_command_enabled();

@@ -1,0 +1,10 @@
+---
+source: tui/src/chatwidget/tests/slash_commands.rs
+expression: "render_bottom_popup(&chat, 80)"
+---
+  Select a Model for Persistent Mode
+
+
+› 1. Other
+
+  enter select · esc back

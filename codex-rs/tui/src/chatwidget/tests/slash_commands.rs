@@ -261,6 +261,31 @@ async fn queued_and_offline_dispatches_rank_the_next_slash_menu() {
 }
 
 #[tokio::test]
+async fn queued_persistent_command_keeps_draft_images() {
+    let (mut chat, mut rx, _ops) = make_chatwidget_manual(Some("gpt-5.5")).await;
+    chat.thread_id = Some(ThreadId::new());
+    let model = persistent_model(&chat);
+    set_test_model_catalog(&mut chat, vec![model]);
+    chat.sync_model_commands();
+    handle_turn_started(&mut chat, "turn-1");
+    let image = "https://example.com/draft.png".to_string();
+    chat.set_remote_image_urls(vec![image.clone()]);
+    queue_composer_text_with_tab(&mut chat, "/persistent");
+    assert_eq!(chat.input_queue.queued_user_messages.len(), 1);
+    complete_turn_with_message(&mut chat, "turn-1", Some("done"));
+    assert_eq!(chat.remote_image_urls(), vec![image]);
+    assert!(
+        std::iter::from_fn(|| rx.try_recv().ok()).any(|event| matches!(
+            event,
+            AppEvent::SelectSessionModel {
+                effort: Some(ReasoningEffortConfig::Persistent),
+                ..
+            }
+        ))
+    );
+}
+
+#[tokio::test]
 async fn queued_slash_compact_dispatches_after_active_turn() {
     let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
     chat.thread_id = Some(ThreadId::new());
@@ -888,12 +913,129 @@ async fn goal_slash_command_emits_attached_images() {
     assert_no_submit_op(&mut op_rx);
 }
 
+fn persistent_model(chat: &ChatWidget) -> ModelPreset {
+    let mut model = get_available_model(chat, "gpt-5.5");
+    model
+        .supported_reasoning_efforts
+        .push(ReasoningEffortPreset {
+            effort: ReasoningEffortConfig::Persistent,
+            description: "Continue working".into(),
+        });
+    model
+}
+
+#[tokio::test]
+async fn persistent_commands_use_the_current_model_or_offer_only_eligible_models() {
+    let command = "/persistent";
+    for current_supports_persistent in [false, true] {
+        let (mut chat, mut rx, mut op_rx) = make_chatwidget_manual(Some("gpt-5.5")).await;
+        chat.thread_id = Some(ThreadId::new());
+        let current = get_available_model(&chat, "gpt-5.5");
+        let mut eligible = persistent_model(&chat);
+        let mut hidden = eligible.clone();
+        hidden.model = "hidden".into();
+        hidden.display_name = "Hidden".into();
+        hidden.show_in_picker = false;
+        let mut models = vec![hidden];
+        if !current_supports_persistent {
+            models.push(current);
+            eligible.model = "other".into();
+            eligible.display_name = "Other".into();
+        }
+        let expected = eligible.model.clone();
+        models.push(eligible);
+        let request_id = uuid::Uuid::new_v4();
+        chat.model_popup_request_id = Some(request_id);
+        assert!(chat.on_models_loaded(request_id, Ok(models)));
+        chat.bottom_pane
+            .set_composer_text(command.into(), Vec::new(), Vec::new());
+        if current_supports_persistent {
+            let menu = normalize_snapshot_paths(render_bottom_popup(&chat, /*width*/ 80));
+            assert_chatwidget_snapshot!("persistent_command", menu);
+        }
+        chat.handle_key_event(KeyCode::Enter.into());
+        if !current_supports_persistent {
+            assert_chatwidget_snapshot!(
+                "persistent_model_picker",
+                render_bottom_popup(&chat, /*width*/ 80)
+            );
+            chat.handle_key_event(KeyCode::Enter.into());
+        }
+        assert!(chat.no_modal_or_popup_active());
+        let selections: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+            .filter_map(|event| match event {
+                AppEvent::SelectSessionModel {
+                    model,
+                    effort,
+                    service_tier,
+                } => Some((model, effort, service_tier)),
+                AppEvent::OpenThreadGoalMenu { .. } => panic!("unexpected goal menu"),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            selections,
+            vec![(expected, Some(ReasoningEffortConfig::Persistent), None)]
+        );
+        assert_no_submit_op(&mut op_rx);
+    }
+}
+
+#[tokio::test]
+async fn persistent_toggle_restores_supported_effort() {
+    for prior in [ReasoningEffortConfig::High, ReasoningEffortConfig::Ultra] {
+        let (mut chat, mut rx, _ops) = make_chatwidget_manual(Some("gpt-5.5")).await;
+        chat.thread_id = Some(ThreadId::new());
+        let mut model = persistent_model(&chat);
+        model.default_reasoning_effort = ReasoningEffortConfig::Medium;
+        model
+            .supported_reasoning_efforts
+            .retain(|choice| choice.effort != ReasoningEffortConfig::Ultra);
+        set_test_model_catalog(&mut chat, vec![model]);
+        chat.set_reasoning_effort(Some(prior.clone()));
+        chat.set_reasoning_effort(Some(ReasoningEffortConfig::Persistent));
+        chat.bottom_pane
+            .set_composer_text("/persistent".into(), Vec::new(), Vec::new());
+        if prior == ReasoningEffortConfig::High {
+            let menu = normalize_snapshot_paths(render_bottom_popup(&chat, /*width*/ 80));
+            assert_chatwidget_snapshot!("disable_persistent_command", menu);
+        }
+        let image = "https://example.com/draft.png".to_string();
+        chat.set_remote_image_urls(vec![image.clone()]);
+        chat.handle_key_event(KeyCode::Enter.into());
+        assert_eq!(chat.remote_image_urls(), vec![image]);
+        let selections: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+            .filter_map(|event| match event {
+                AppEvent::SelectSessionModel { model, effort, .. } => Some((model, effort)),
+                _ => None,
+            })
+            .collect();
+        let expected = if prior == ReasoningEffortConfig::High {
+            prior
+        } else {
+            ReasoningEffortConfig::Medium
+        };
+        assert_eq!(selections, vec![("gpt-5.5".to_string(), Some(expected))]);
+    }
+}
+
 #[tokio::test]
 async fn bare_goal_slash_command_drains_pending_submission_state() {
     let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
     chat.set_feature_enabled(Feature::Goals, /*enabled*/ true);
     let thread_id = ThreadId::new();
     chat.thread_id = Some(thread_id);
+    let mut hidden = persistent_model(&chat);
+    hidden.show_in_picker = false;
+    set_test_model_catalog(&mut chat, vec![hidden]);
+    chat.sync_model_commands();
+    assert_eq!(
+        crate::bottom_pane::slash_commands::find_builtin_command(
+            "persistent",
+            chat.builtin_command_flags()
+        ),
+        None
+    );
     let remote_url = "https://example.com/goal-menu.png".to_string();
     let local_image = PathBuf::from("/tmp/goal-menu-local.png");
     chat.set_remote_image_urls(vec![remote_url]);

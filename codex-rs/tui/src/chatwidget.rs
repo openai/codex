@@ -577,6 +577,8 @@ pub(crate) struct ChatWidget {
     current_collaboration_mode: CollaborationMode,
     /// The currently active collaboration mask, if any.
     active_collaboration_mask: Option<CollaborationModeMask>,
+    /// Chat-local return choices for the independent Plan and Default effort selectors.
+    effort_before_persistent: HashMap<ModeKind, ReasoningEffortConfig>,
     has_chatgpt_account: bool,
     pub(crate) requires_openai_auth: bool,
     has_codex_backend_auth: bool,

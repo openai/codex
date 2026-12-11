@@ -453,7 +453,7 @@ impl App {
             && self.current_displayed_thread_id() == Some(destination_thread)
         {
             destination.move_staged_cloud_settings(source.thread_id, destination_thread);
-            self.chat_widget.sync_service_tier_commands();
+            self.chat_widget.sync_model_commands();
             self.chat_widget.refresh_status_surfaces();
         }
         if !backends.session_at_mut(slot).uses_remote_workspace()
