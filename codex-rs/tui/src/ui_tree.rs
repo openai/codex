@@ -8,6 +8,8 @@ mod theme;
 pub(crate) mod typescript;
 
 pub(crate) use render::PreparedUiTree;
+#[cfg(test)]
+pub(crate) use render::counted_layout;
 pub(crate) use render::sanitize_leaf;
 use theme::Color;
 use theme::TextWeight;

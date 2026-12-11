@@ -18,7 +18,6 @@ use ratatui::text::Span;
 use std::borrow::Cow;
 use std::cell::Ref;
 use std::cell::RefCell;
-use std::sync::Arc;
 use unicode_segmentation::UnicodeSegmentation;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -34,7 +33,7 @@ pub(crate) struct StatusLine(StatusContent);
 #[derive(Clone, Debug, PartialEq)]
 enum StatusContent {
     Native(CachedLayout<Box<HyperlinkLine>, Option<Vec<HyperlinkLine>>>),
-    Extension(CachedLayout<Arc<PreparedUiTree>, u16>),
+    Extension(PreparedUiTree),
 }
 
 #[derive(Debug)]
@@ -84,9 +83,7 @@ impl<C: PartialEq, L> PartialEq for CachedLayout<C, L> {
 
 impl From<UiTree> for StatusLine {
     fn from(tree: UiTree) -> Self {
-        Self(StatusContent::Extension(CachedLayout::new(Arc::new(
-            tree.prepare(),
-        ))))
+        Self(StatusContent::Extension(tree.prepare()))
     }
 }
 
@@ -126,9 +123,7 @@ impl StatusLine {
                 || u16::from(native.content.width() > 0),
                 |rows| rows.len().max(1).min(usize::from(bounds.height)) as u16,
             ),
-            StatusContent::Extension(extension) => {
-                *extension.get(bounds, |tree| tree.measure(bounds).height)
-            }
+            StatusContent::Extension(extension) => extension.measure(bounds).height,
         }
     }
 
@@ -157,7 +152,7 @@ impl StatusLine {
             StatusContent::Extension(extension) => {
                 let plain_style =
                     (focus == StatusLineFocus::Unfocused).then(|| Style::reset().dim());
-                with_syntax_theme(|theme| extension.content.render(area, theme, buf, plain_style));
+                with_syntax_theme(|theme| extension.render(area, theme, buf, plain_style));
             }
         }
     }

@@ -25,7 +25,7 @@ pub(crate) fn counted<T>(run: impl FnOnce() -> T) -> (T, usize) {
 // measure-then-render test starts a fresh pass each time and misses stale hits.
 impl PreparedUiTree {
     pub(crate) fn probes_match_fresh(&self, bounds: Size) -> bool {
-        let Some(root) = self.0.as_ref() else {
+        let Some(root) = self.root.as_deref() else {
             return true;
         };
         let shared = LayoutPass::default();

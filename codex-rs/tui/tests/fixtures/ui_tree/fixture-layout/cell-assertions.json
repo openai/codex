@@ -96,6 +96,8 @@
         "plain-text--default": ["0"],
         "preserved-indentation--default": ["0"],
         "preserved-indentation--one-short": ["0"],
+        "retained-styled-lines--default": ["0"],
+        "retained-styled-lines--wrapped": ["0"],
         "row-justify-between--default": ["0"],
         "row-justify-between--minimum-gap": ["0"],
         "spacer-between-labels--default": ["0"],

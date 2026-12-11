@@ -202,3 +202,32 @@ fn extension_statusline_resize_and_measurement_agree_with_fresh_paint() {
         }
     }
 }
+
+#[test]
+fn extension_uses_measured_geometry_across_paint_focus_and_origin_changes() {
+    use crate::ui_tree::counted_layout;
+
+    let content: UiTree = serde_json::json!({"type":"bold","children":["ready"]})
+        .to_string()
+        .parse()
+        .unwrap();
+    let line = StatusLine::from(content);
+    let (height, cold) = counted_layout(|| line.height(Size::new(80, 4)));
+    assert_eq!(height, 1);
+    assert!(cold > 0);
+    let mut buf = Buffer::empty(Rect::new(0, 0, 90, 4));
+    let (_, visits) = counted_layout(|| {
+        line.render(Rect::new(1, 0, 80, 1), &mut buf, StatusLineFocus::Focused);
+        line.render(Rect::new(4, 1, 80, 1), &mut buf, StatusLineFocus::Unfocused);
+    });
+    assert_eq!(visits, 0);
+    assert_eq!(buf[(1, 0)].symbol(), "r");
+    assert_eq!(buf[(4, 1)].symbol(), "r");
+    assert_ne!(buf[(1, 0)].modifier, buf[(4, 1)].modifier);
+    let (_, resized) = counted_layout(|| line.height(Size::new(3, 4)));
+    assert!(resized > 0);
+    let (_, restored) = counted_layout(|| line.height(Size::new(80, 4)));
+    assert!(restored > 0);
+    let (_, reuse) = counted_layout(|| line.height(Size::new(80, 4)));
+    assert_eq!(reuse, 0);
+}

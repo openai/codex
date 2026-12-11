@@ -994,9 +994,11 @@ fn nested_clamps_repaint_after_a_resize_and_theme_change() {
                         before, fresh,
                         "depth {depth}, {area:?}: theme changes paint"
                     );
+                    let (repaint, visits) =
+                        super::counted_layout(|| render(&reused, area, &second_theme));
+                    assert_eq!(visits, 0, "theme change repeated layout");
                     assert_eq!(
-                        render(&reused, area, &second_theme),
-                        fresh,
+                        repaint, fresh,
                         "depth {depth}, {area:?}: repaint after theme change"
                     );
                     let alternate = Rect::new(0, 0, width + 2, height + 1);
@@ -1082,13 +1084,41 @@ fn assert_render_reuse(tree: &UiTree, fresh: &Buffer, theme: &Theme, case: &str)
     let area = fresh.area;
     let alternate = Rect::new(0, 0, area.width + 2, area.height + 1);
 
-    for measure_area in [area, alternate] {
+    for measure_area in [
+        area,
+        Rect::new(0, 0, area.width, alternate.height),
+        alternate,
+    ] {
         let measured = tree.clone().prepare();
-        measured.measure(measure_area.as_size());
+        let size = measured.measure(measure_area.as_size());
         assert_eq!(
             &render(&measured, area),
             fresh,
             "{case}, measure at {measure_area:?}, render at {area:?}"
+        );
+        let (_, visits) = super::counted_layout(|| {
+            assert_eq!(measured.measure(measure_area.as_size()), size);
+            assert_eq!(&render(&measured, area), fresh);
+        });
+        assert_eq!(visits, 0, "{case}: identical frame repeated layout");
+    }
+    if fresh
+        .content
+        .iter()
+        .any(|cell| osc8_hyperlink_parts(cell.symbol()).is_some())
+    {
+        let reused = tree.clone().prepare();
+        let mut plain = render(&reused, area);
+        let (_, visits) = super::counted_layout(|| {
+            reused.render(area, theme, &mut plain, Some(Style::reset()));
+        });
+        assert_eq!(visits, 0, "{case}: plain paint repeated layout");
+        assert!(
+            plain
+                .content
+                .iter()
+                .all(|cell| osc8_hyperlink_parts(cell.symbol()).is_none()),
+            "{case}: plain repaint retained a hyperlink"
         );
     }
     let resized = tree.clone().prepare();
