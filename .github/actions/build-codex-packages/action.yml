@@ -124,6 +124,7 @@ runs:
       env:
         TARGET: ${{ inputs.target }}
         CODEX_PACKAGE_VERSION: ${{ inputs.package-version }}
+        FAST_COMPRESSION: ${{ inputs.build-mode == 'debug' && github.event_name == 'pull_request' }}
         PACKAGE_SOURCE_ROOT: ${{ steps.package_setup.outputs.source_root }}
       run: |
         set -euo pipefail
@@ -143,6 +144,10 @@ runs:
           --package-version "$CODEX_PACKAGE_VERSION"
           --force
         )
+        # PR smoke packages are unpacked locally and never shipped.
+        if [[ "$FAST_COMPRESSION" == "true" ]]; then
+          package_args+=(--fast-compression)
+        fi
         if [[ "$RUNNER_OS" == "Linux" ]]; then
           package_args+=(--bwrap-bin "${release_dir}/bwrap")
         fi

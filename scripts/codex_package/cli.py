@@ -93,6 +93,11 @@ def create_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--fast-compression",
+        action="store_true",
+        help="Use level 1 for gzip and zstd tar archives consumed by smoke tests.",
+    )
+    parser.add_argument(
         "--force",
         action="store_true",
         help="Replace an existing package directory or archive output.",
@@ -265,7 +270,12 @@ def assemble_package(args: argparse.Namespace) -> Path:
 def archive_package(package_dir: Path, args: argparse.Namespace) -> None:
     for archive_output in args.archive_output:
         archive_path = archive_output.resolve()
-        write_archive(package_dir, archive_path, force=args.force)
+        write_archive(
+            package_dir,
+            archive_path,
+            force=args.force,
+            fast_compression=args.fast_compression,
+        )
         print(f"Built Codex package archive at {archive_path}")
 
     print(f"Built Codex package directory at {package_dir}")

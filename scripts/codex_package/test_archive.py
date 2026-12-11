@@ -1,13 +1,42 @@
 #!/usr/bin/env python3
 
+import gzip
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from codex_package.archive import resolve_zstd_command
+from codex_package.archive import resolve_zstd_command, write_archive
+
+
+class TarArchiveTest(unittest.TestCase):
+    def test_fast_compression_preserves_the_tar_stream(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            package = root / "package"
+            package.mkdir()
+            executable = package / "codex"
+            executable.write_bytes(b"example" * 1000)
+            executable.chmod(0o755)
+            for suffix in (".tar.gz", ".tar.zst"):
+                with self.subTest(suffix=suffix):
+                    streams = []
+                    for fast in (False, True):
+                        output = root / f"package-{fast}{suffix}"
+                        write_archive(
+                            package, output, force=False, fast_compression=fast
+                        )
+                        streams.append(
+                            gzip.decompress(output.read_bytes())
+                            if suffix == ".tar.gz"
+                            else subprocess.check_output(
+                                [*resolve_zstd_command(), "-dc", str(output)]
+                            )
+                        )
+                    self.assertEqual(streams[0], streams[1])
 
 
 class ResolveZstdCommandTest(unittest.TestCase):

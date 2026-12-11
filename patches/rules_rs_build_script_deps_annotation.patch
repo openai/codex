@@ -1,4 +1,5 @@
-# What: restore explicit build-script dependency annotations used by Codex.
+# Restore build-script dependency annotations and use the annotated V8
+# build script to limit checkout to the Rust crate's Bazel inputs.
 # Scope: rules_rs crate-universe annotation plumbing only.
 
 diff --git a/rs/extensions.bzl b/rs/extensions.bzl
@@ -13,7 +14,18 @@ diff --git a/rs/extensions.bzl b/rs/extensions.bzl
              build_script_deps_select = feature_resolutions.build_deps,
              build_script_data = annotation.build_script_data,
              build_script_data_select = annotation.build_script_data_select,
-@@ -996,9 +996,9 @@ _annotation = tag_class(
+@@ -855,2 +855,10 @@
+         attrs["patches"] = list(attrs["patches"])
++        # For this pin, v8/ and third_party/ are separate Bazel packages.
++        # Keep every other submodule in the Rust hub's original input set.
++        if (not attrs["use_git"] and
++            attrs["commit"] == "90a65f887a0c0f048f3784afbcb320b373c8a2e0" and
++            any([p.name == "rusty_v8_prebuilt_out_dir.patch" for p in attrs["patches"]])):
++            attrs["init_submodules"] = False
++            attrs["recursive_init_submodules"] = False
++            attrs["selected_submodules"] = ["build", "buildtools", "tools/clang", "tools/win"]
+         git_cargo_workspace_repository(
+@@ -996,9 +1004,9 @@ _annotation = tag_class(
          # "build_script_data_glob": attr.string_list(
          #     doc = "A list of glob patterns to add to a crate's `cargo_build_script::data` attribute",
          # ),
@@ -57,3 +69,18 @@ diff --git a/rs/private/repository_utils.bzl b/rs/private/repository_utils.bzl
      "build_script_deps_select": _label_list_dict(),
      "build_script_data": attr.label_list(),
      "build_script_data_select": _label_list_dict(),
+diff --git a/rs/private/git_cargo_workspace_repository.bzl b/rs/private/git_cargo_workspace_repository.bzl
+--- a/rs/private/git_cargo_workspace_repository.bzl
++++ b/rs/private/git_cargo_workspace_repository.bzl
+@@ -87,1 +87,7 @@
+         git_repo(rctx, rctx.path("."))
++        if rctx.attr.selected_submodules:
++            result = rctx.execute(
++                ["git", "submodule", "update", "--init", "--checkout", "--recursive", "--depth", "1", "--"] + rctx.attr.selected_submodules,
++            )
++            if result.return_code != 0:
++                fail("Cannot fetch required submodules: " + result.stderr)
+@@ -105,2 +111,3 @@
+         "use_git": attr.bool(),
++        "selected_submodules": attr.string_list(),
+         "remote": attr.string(mandatory = True),
