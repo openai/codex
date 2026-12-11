@@ -2,6 +2,7 @@
 
 use std::hash::Hash;
 
+use serde::Deserialize;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -37,10 +38,37 @@ impl ModelIdKey {
             key: key.to_string(),
         })
     }
+
+    /// Look up a saved name without creating a namespace or changing its order.
+    pub fn lookup(&self, maps: &[ModelIdMap]) -> Result<Option<ModelFacingId>, RestoreError> {
+        match maps.iter().find(|map| map.initial.salt() == self.kind) {
+            Some(map) => map.lookup(&self.key),
+            None => Ok(None),
+        }
+    }
+
+    /// Assign inside the caller's storage transaction. The seed is needed
+    /// only on the first write to a namespace. Later IDs follow insertion order.
+    pub fn get_or_assign(
+        self,
+        maps: &mut Vec<ModelIdMap>,
+        seed: impl FnOnce() -> u64,
+    ) -> Result<ModelFacingId, RestoreError> {
+        let map = match maps.iter().position(|map| map.initial.salt() == self.kind) {
+            Some(index) => &mut maps[index],
+            None => maps.push_mut(ModelIdMap::new(seed(), self.kind)),
+        };
+        if let Some(id) = map.lookup(&self.key)? {
+            return Ok(id);
+        }
+        let id = map.initial.id_at(map.keys.len() as u64)?;
+        map.keys.push(self.key);
+        Ok(id)
+    }
 }
 
 /// A namespace needs only its initial generator state and the external keys in allocation order.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelIdMap {
     pub initial: ModelFacingIdGeneratorState,
     pub keys: Vec<String>,

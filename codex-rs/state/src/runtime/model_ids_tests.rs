@@ -47,6 +47,8 @@ async fn a_fork_inherits_every_namespace_and_assigns_independently() -> Result<(
         store.get_or_assign(parent.session_id(), key).await?;
     }
     let inherited = store.snapshot(parent.session_id()).await?;
+    let saved = serde_json::to_string(&inherited)?;
+    assert_eq!(serde_json::from_str::<Vec<ModelIdMap>>(&saved)?, inherited);
     let home = tempfile::tempdir()?;
     let config = SqliteConfig::new_for_testing(home.path().abs());
     let destination = StateRuntime::init(config, "test".into()).await?;
