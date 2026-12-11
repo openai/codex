@@ -108,6 +108,7 @@ pub(crate) struct StartupConfig {
 
 /// Local auth authority and the cloud-backed configuration loaded with it.
 pub(crate) struct CloudStartupConfig {
+    pub(crate) auth: Arc<AuthManager>,
     pub(crate) bootstrap: Config,
     pub(crate) config: std::io::Result<Config>,
 }
@@ -287,12 +288,9 @@ impl ConfigManager {
             self.revoke_mcp_ema();
             return;
         }
-        let device_url = self.device_url.get_or_init(|| {
-            configured_discovery_url(&config.config_layer_stack).map(str::to_owned)
-        });
         let loader = managed_config_bundle_loader(
             auth_manager,
-            device_url.clone(),
+            self.device_discovery_url(config),
             self.codex_home.clone(),
             config
                 .http_client_factory()
@@ -308,6 +306,12 @@ impl ConfigManager {
             warn!("failed to update cloud config bundle loader");
         }
         self.revoke_mcp_ema();
+    }
+
+    fn device_discovery_url(&self, config: &Config) -> Option<String> {
+        self.device_url
+            .get_or_init(|| configured_discovery_url(&config.config_layer_stack).map(str::to_owned))
+            .clone()
     }
 
     pub(crate) fn clear_chatgpt_config_loader(&self) {
@@ -350,6 +354,47 @@ impl ConfigManager {
         .await
     }
 
+    /// Resolve the selected user's enterprise credential without changing the active policy.
+    pub(crate) async fn load_account_logout_config(
+        &self,
+        manager: &Arc<AuthManager>,
+        inactive: Option<codex_login::CodexAuth>,
+        config: &Config,
+    ) -> std::io::Result<Config> {
+        let Some(auth) = inactive else {
+            self.update_managed_config_loader(Arc::clone(manager), config)
+                .await;
+            return self.load_latest_config(/*fallback_cwd*/ None).await;
+        };
+        let current = self.current_managed_config_loader();
+        let loader = if current.config_server().is_some() {
+            current
+        } else {
+            codex_cloud_config::saved_account_config_bundle_loader(
+                auth,
+                self.device_discovery_url(config),
+                config
+                    .http_client_factory()
+                    .with_network_policy(self.local_network_policy.policy()),
+            )
+        };
+        self.non_project_config_builder()
+            .cloud_config_bundle(loader)
+            .build()
+            .await
+    }
+
+    fn non_project_config_builder(&self) -> ConfigBuilder {
+        ConfigBuilder::default()
+            .codex_home(self.codex_home.clone())
+            .cli_overrides(self.current_cli_overrides())
+            .loader_overrides(self.loader_overrides.clone())
+            .strict_config(self.strict_config)
+            .fallback_cwd(Some(self.codex_home.clone()))
+            .thread_config_loader(Arc::clone(&self.thread_config_loader))
+            .without_project_context()
+    }
+
     /// Loads system, user, and runtime settings without discovering a project
     /// from the app-server process's working directory.
     pub(crate) async fn load_non_project_config(&self) -> std::io::Result<Config> {
@@ -365,15 +410,9 @@ impl ConfigManager {
         let generation = self.user_config_reload().generation;
         let mcp_ema_cancellation = self.capture_mcp_ema_cancellation();
         let policy_load = self.refresh_application_network_policy().await?;
-        let mut config = ConfigBuilder::default()
-            .codex_home(self.codex_home.clone())
-            .cli_overrides(self.current_cli_overrides())
-            .loader_overrides(self.loader_overrides.clone())
-            .strict_config(self.strict_config)
-            .fallback_cwd(Some(self.codex_home.clone()))
+        let mut config = self
+            .non_project_config_builder()
             .cloud_config_bundle(policy_load.cloud_config.clone())
-            .thread_config_loader(Arc::clone(&self.thread_config_loader))
-            .without_project_context()
             .harness_overrides(ConfigOverrides {
                 model_provider: provider_id.map(str::to_owned),
                 ..Default::default()
@@ -563,10 +602,14 @@ impl ConfigManager {
             AuthManager::shared_from_config(&bootstrap, /*enable_codex_api_key_env*/ false)
                 .await
                 .map_err(std::io::Error::other)?;
-        self.update_managed_config_loader_with_resolution(auth, &bootstrap, previous)
+        self.update_managed_config_loader_with_resolution(Arc::clone(&auth), &bootstrap, previous)
             .await;
         let config = self.load_latest_config(cwd).await;
-        Ok(CloudStartupConfig { bootstrap, config })
+        Ok(CloudStartupConfig {
+            bootstrap,
+            config,
+            auth,
+        })
     }
 
     /// Keep workspace-defined providers available during startup. Only the discovery

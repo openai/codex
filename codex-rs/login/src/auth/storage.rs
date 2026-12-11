@@ -18,6 +18,14 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use tracing::warn;
 
+mod saved_sessions;
+pub(super) use saved_sessions::AuthDocument;
+pub(super) use saved_sessions::DocumentEdit;
+pub use saved_sessions::SavedSessionMetadata;
+pub use saved_sessions::SavedWorkspace;
+pub(super) use saved_sessions::missing_login;
+pub(super) use saved_sessions::replace_grant;
+
 #[path = "storage_error.rs"]
 mod storage_error;
 
@@ -26,6 +34,8 @@ mod storage_file;
 
 #[path = "storage_commit.rs"]
 mod storage_commit;
+pub(super) use storage_commit::CommittedStorage;
+pub use storage_commit::SavedAccountPolicy;
 
 #[path = "storage_telemetry.rs"]
 mod storage_telemetry;
@@ -213,15 +223,57 @@ pub(super) trait AuthStorageBackend: Debug + Send + Sync {
     }
 
     fn load(&self) -> std::io::Result<Option<AuthDotJson>>;
+    fn load_active(&self, enabled: bool) -> std::io::Result<Option<AuthDotJson>> {
+        if enabled {
+            Ok(self.load_document()?.map(|doc| doc.active.auth))
+        } else {
+            self.load()
+        }
+    }
     /// An unavailable keyring cannot authorize using an older fallback record.
     fn load_account_grant(&self) -> std::io::Result<Option<AuthDotJson>> {
         self.load()
     }
     fn save(&self, auth: &AuthDotJson) -> std::io::Result<()>;
-    /// Commits only while the selected credential document remains unchanged.
-    fn compare_and_save(&self, expected: &AuthDotJson, auth: &AuthDotJson) -> std::io::Result<()> {
-        // An unavailable keyring cannot prove that a fallback is still current.
-        // Do not overwrite a recovered secure-store generation we could not read.
+    fn load_document(&self) -> std::io::Result<Option<AuthDocument>> {
+        Ok(self.load()?.map(AuthDocument::single))
+    }
+    fn save_linked(&self, _document: &AuthDocument) -> std::io::Result<()> {
+        Err(std::io::Error::other(
+            "Saved accounts require persistent storage",
+        ))
+    }
+    fn write_back(&self, doc: &AuthDocument) -> std::io::Result<()> {
+        if doc.other_sessions.is_empty() {
+            self.save(&doc.active.auth)
+        } else {
+            self.save_linked(doc)
+        }
+    }
+    fn edit_document(&self, edit: &mut DocumentEdit<'_>) -> std::io::Result<()> {
+        let mut document = self.load_document()?;
+        edit(&mut document)?;
+        match document {
+            Some(document) => self.write_back(&document),
+            None => self.delete().map(|_| ()),
+        }
+    }
+    fn load_sessions(&self, enabled: bool) -> std::io::Result<Option<AuthDocument>> {
+        if enabled {
+            self.load_document()
+        } else {
+            Ok(self.load_account_grant()?.map(AuthDocument::single))
+        }
+    }
+    fn compare_and_save(
+        &self,
+        expected: &AuthDotJson,
+        auth: &AuthDotJson,
+        preserve_sessions: bool,
+    ) -> std::io::Result<()> {
+        if preserve_sessions {
+            return self.edit_document(&mut |document| replace_grant(document, expected, auth));
+        }
         if self.load_account_grant()?.as_ref() != Some(expected) {
             return Err(std::io::Error::other(
                 "Credentials changed before refresh commit.",
@@ -229,7 +281,47 @@ pub(super) trait AuthStorageBackend: Debug + Send + Sync {
         }
         self.save(auth)
     }
-    fn delete(&self) -> std::io::Result<bool>;
+    fn delete_for_logout(&self, grants: Option<&mut Vec<AuthDotJson>>) -> std::io::Result<bool>;
+    fn delete(&self) -> std::io::Result<bool> {
+        self.delete_for_logout(/*grants*/ None)
+    }
+}
+
+// Each physical store contributes grants only after its own deletion succeeds.
+// Decode credentials separately so damaged session metadata cannot prevent revocation.
+fn remove_record(
+    grants: Option<&mut Vec<AuthDotJson>>,
+    read: impl FnOnce() -> std::io::Result<Option<serde_json::Value>>,
+    delete: impl FnOnce() -> std::io::Result<bool>,
+) -> std::io::Result<bool> {
+    let Some(grants) = grants else {
+        return delete();
+    };
+    let record = read().unwrap_or_else(|_| {
+        tracing::warn!("Could not read stored grants for logout revocation");
+        None
+    });
+    let removed = delete()?;
+    if removed && let Some(mut record) = record {
+        let others = record
+            .as_object_mut()
+            .and_then(|obj| obj.remove("other_sessions"));
+        let root = serde_json::from_value::<AuthDotJson>(record);
+        if let Ok(auth) = root {
+            if auth.resolved_mode() != AuthMode::Chatgpt {
+                return Ok(removed);
+            }
+            super::revoke::collect_logout_grant(grants, &auth);
+        }
+        if let Some(serde_json::Value::Array(others)) = others {
+            for login in others {
+                if let Ok(auth) = serde_json::from_value(login) {
+                    super::revoke::collect_logout_grant(grants, &auth);
+                }
+            }
+        }
+    }
+    Ok(removed)
 }
 
 #[derive(Clone, Debug)]
@@ -243,27 +335,27 @@ impl FileAuthStorage {
     }
 
     /// Attempt to read and parse the `auth.json` file in the given `CODEX_HOME` directory.
-    /// Returns the full AuthDotJson structure.
-    pub(super) fn try_read_auth_json(&self, auth_file: &Path) -> std::io::Result<AuthDotJson> {
+    fn read_record<T: serde::de::DeserializeOwned>(&self, auth_file: &Path) -> std::io::Result<T> {
         let mut file = File::open(auth_file)?;
         let mut contents = String::new();
         file.read_to_string(&mut contents)?;
-        let auth_dot_json: AuthDotJson = serde_json::from_str(&contents).map_err(|err| {
-            storage_error::with_context("failed to deserialize CLI auth from file", err)
+        let auth_dot_json: T = serde_json::from_str(&contents).map_err(|err| {
+            storage_error::invalid_json("failed to deserialize CLI auth from file", err)
         })?;
 
         Ok(auth_dot_json)
     }
 }
 
-impl AuthStorageBackend for FileAuthStorage {
-    fn persistent_home(&self) -> Option<&Path> {
-        Some(&self.codex_home)
+impl FileAuthStorage {
+    #[cfg(test)]
+    pub(super) fn try_read_auth_json(&self, path: &Path) -> std::io::Result<AuthDotJson> {
+        self.read_record(path)
     }
 
-    fn load(&self) -> std::io::Result<Option<AuthDotJson>> {
+    fn read<T: serde::de::DeserializeOwned>(&self) -> std::io::Result<Option<T>> {
         let auth_file = get_auth_file(&self.codex_home);
-        let auth_dot_json = match self.try_read_auth_json(&auth_file) {
+        let auth_dot_json = match self.read_record(&auth_file) {
             Ok(auth) => auth,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(err) => return Err(err),
@@ -271,7 +363,7 @@ impl AuthStorageBackend for FileAuthStorage {
         Ok(Some(auth_dot_json))
     }
 
-    fn save(&self, auth_dot_json: &AuthDotJson) -> std::io::Result<()> {
+    fn write(&self, auth_dot_json: &impl Serialize) -> std::io::Result<()> {
         let auth_file = storage_file::resolve_auth_file(get_auth_file(&self.codex_home))?;
         let parent = auth_file
             .parent()
@@ -293,9 +385,35 @@ impl AuthStorageBackend for FileAuthStorage {
         path.disable_cleanup(/*disable_cleanup*/ true);
         Ok(())
     }
+}
 
-    fn delete(&self) -> std::io::Result<bool> {
-        delete_file_if_exists(&self.codex_home)
+impl AuthStorageBackend for FileAuthStorage {
+    fn persistent_home(&self) -> Option<&Path> {
+        Some(&self.codex_home)
+    }
+
+    fn load(&self) -> std::io::Result<Option<AuthDotJson>> {
+        self.read()
+    }
+
+    fn load_document(&self) -> std::io::Result<Option<AuthDocument>> {
+        self.read()
+    }
+
+    fn save(&self, auth: &AuthDotJson) -> std::io::Result<()> {
+        self.write(auth)
+    }
+
+    fn save_linked(&self, document: &AuthDocument) -> std::io::Result<()> {
+        self.write(document)
+    }
+
+    fn delete_for_logout(&self, grants: Option<&mut Vec<AuthDotJson>>) -> std::io::Result<bool> {
+        remove_record(
+            grants,
+            || self.read(),
+            || delete_file_if_exists(&self.codex_home),
+        )
     }
 }
 
@@ -340,7 +458,10 @@ impl DirectKeyringAuthStorage {
         }
     }
 
-    fn load_from_keyring(&self, key: &str) -> std::io::Result<Option<AuthDotJson>> {
+    fn load_from_keyring<T: serde::de::DeserializeOwned>(
+        &self,
+        key: &str,
+    ) -> std::io::Result<Option<T>> {
         match self
             .keyring_store
             .load(KEYRING_SERVICE, key)
@@ -349,7 +470,7 @@ impl DirectKeyringAuthStorage {
                 storage_error::with_context("failed to load CLI auth from keyring", error)
             })? {
             Some(serialized) => serde_json::from_str(&serialized).map(Some).map_err(|err| {
-                storage_error::with_context("failed to deserialize CLI auth from keyring", err)
+                storage_error::invalid_json("failed to deserialize CLI auth from keyring", err)
             }),
             None => Ok(None),
         }
@@ -370,17 +491,13 @@ impl DirectKeyringAuthStorage {
     }
 }
 
-impl AuthStorageBackend for DirectKeyringAuthStorage {
-    fn persistent_home(&self) -> Option<&Path> {
-        Some(&self.codex_home)
-    }
-
-    fn load(&self) -> std::io::Result<Option<AuthDotJson>> {
+impl DirectKeyringAuthStorage {
+    fn read<T: serde::de::DeserializeOwned>(&self) -> std::io::Result<Option<T>> {
         let key = compute_store_key(&self.codex_home)?;
         self.load_from_keyring(&key)
     }
 
-    fn save(&self, auth: &AuthDotJson) -> std::io::Result<()> {
+    fn write(&self, auth: &impl Serialize) -> std::io::Result<()> {
         let key = compute_store_key(&self.codex_home)?;
         // Simpler error mapping per style: prefer method reference over closure
         let serialized = serde_json::to_string(auth).map_err(std::io::Error::other)?;
@@ -398,17 +515,48 @@ impl AuthStorageBackend for DirectKeyringAuthStorage {
         drop(telemetry);
         Ok(())
     }
+}
 
-    fn delete(&self) -> std::io::Result<bool> {
+impl AuthStorageBackend for DirectKeyringAuthStorage {
+    fn persistent_home(&self) -> Option<&Path> {
+        Some(&self.codex_home)
+    }
+
+    fn load(&self) -> std::io::Result<Option<AuthDotJson>> {
+        self.read()
+    }
+
+    fn load_document(&self) -> std::io::Result<Option<AuthDocument>> {
+        self.read()
+    }
+
+    fn save(&self, auth: &AuthDotJson) -> std::io::Result<()> {
+        self.write(auth)
+    }
+
+    fn save_linked(&self, document: &AuthDocument) -> std::io::Result<()> {
+        self.write(document)
+    }
+
+    fn delete_for_logout(
+        &self,
+        mut grants: Option<&mut Vec<AuthDotJson>>,
+    ) -> std::io::Result<bool> {
         let key = compute_store_key(&self.codex_home)?;
-        let keyring_removed = self
-            .keyring_store
-            .delete(KEYRING_SERVICE, &key)
-            .map_err(std::io::Error::from)
-            .map_err(|error| {
-                storage_error::with_context("failed to delete auth from keyring", error)
-            })?;
-        let file_removed = delete_file_if_exists(&self.codex_home)?;
+        let keyring_removed = remove_record(
+            grants.as_deref_mut(),
+            || self.read(),
+            || {
+                self.keyring_store
+                    .delete(KEYRING_SERVICE, &key)
+                    .map_err(std::io::Error::from)
+                    .map_err(|error| {
+                        storage_error::with_context("failed to delete auth from keyring", error)
+                    })
+            },
+        )?;
+        let file_removed =
+            FileAuthStorage::new(self.codex_home.clone()).delete_for_logout(grants)?;
         Ok(keyring_removed || file_removed)
     }
 }
@@ -452,12 +600,8 @@ impl SecretsKeyringAuthStorage {
     }
 }
 
-impl AuthStorageBackend for SecretsKeyringAuthStorage {
-    fn persistent_home(&self) -> Option<&Path> {
-        Some(&self.codex_home)
-    }
-
-    fn load(&self) -> std::io::Result<Option<AuthDotJson>> {
+impl SecretsKeyringAuthStorage {
+    fn read<T: serde::de::DeserializeOwned>(&self) -> std::io::Result<Option<T>> {
         match self
             .secrets_manager
             .get(&SecretScope::Global, &CODEX_AUTH_SECRET_NAME)
@@ -468,7 +612,7 @@ impl AuthStorageBackend for SecretsKeyringAuthStorage {
                 )
             })? {
             Some(serialized) => serde_json::from_str(&serialized).map(Some).map_err(|err| {
-                storage_error::with_context(
+                storage_error::invalid_json(
                     "failed to deserialize CLI auth from encrypted auth storage",
                     err,
                 )
@@ -477,7 +621,7 @@ impl AuthStorageBackend for SecretsKeyringAuthStorage {
         }
     }
 
-    fn save(&self, auth: &AuthDotJson) -> std::io::Result<()> {
+    fn write(&self, auth: &impl Serialize) -> std::io::Result<()> {
         let serialized = serde_json::to_string(auth).map_err(std::io::Error::other)?;
         self.secrets_manager
             .set(&SecretScope::Global, &CODEX_AUTH_SECRET_NAME, &serialized)
@@ -504,20 +648,49 @@ impl AuthStorageBackend for SecretsKeyringAuthStorage {
         drop(telemetry);
         Ok(())
     }
+}
 
-    fn delete(&self) -> std::io::Result<bool> {
-        let keyring_removed = self
-            .secrets_manager
-            .delete(&SecretScope::Global, &CODEX_AUTH_SECRET_NAME)
-            .map_err(|error| {
-                storage_error::with_context(
-                    "failed to delete auth from encrypted auth storage",
-                    error,
-                )
-            })?;
-        let file_removed = delete_file_if_exists(&self.codex_home)?;
-        let direct_removed = self.direct_storage.delete()?;
-        Ok(keyring_removed || file_removed || direct_removed)
+impl AuthStorageBackend for SecretsKeyringAuthStorage {
+    fn persistent_home(&self) -> Option<&Path> {
+        Some(&self.codex_home)
+    }
+
+    fn load(&self) -> std::io::Result<Option<AuthDotJson>> {
+        self.read()
+    }
+
+    fn load_document(&self) -> std::io::Result<Option<AuthDocument>> {
+        self.read()
+    }
+
+    fn save(&self, auth: &AuthDotJson) -> std::io::Result<()> {
+        self.write(auth)
+    }
+
+    fn save_linked(&self, document: &AuthDocument) -> std::io::Result<()> {
+        self.write(document)
+    }
+
+    fn delete_for_logout(
+        &self,
+        mut grants: Option<&mut Vec<AuthDotJson>>,
+    ) -> std::io::Result<bool> {
+        let keyring_removed = remove_record(
+            grants.as_deref_mut(),
+            || self.read(),
+            || {
+                self.secrets_manager
+                    .delete(&SecretScope::Global, &CODEX_AUTH_SECRET_NAME)
+                    .map_err(|error| {
+                        storage_error::with_context(
+                            "failed to delete auth from encrypted auth storage",
+                            error,
+                        )
+                    })
+            },
+        )?;
+        let direct_removed = self.direct_storage.delete_for_logout(grants)?;
+        Ok(keyring_removed || direct_removed)
     }
 }
 
@@ -559,62 +732,10 @@ impl AuthStorageBackend for AutoAuthStorage {
         }
     }
 
-    fn compare_and_save(&self, expected: &AuthDotJson, auth: &AuthDotJson) -> std::io::Result<()> {
-        let keyring_auth = self.keyring_storage.load();
-        let current = match keyring_auth {
-            Ok(Some(current)) => Some(current),
-            Ok(None) => self.file_storage.load()?,
-            Err(ref error) => {
-                // Preserve refreshed fallback tokens without writing to a keyring
-                // whose current generation we could not read, even if it recovers.
-                let mut telemetry = storage_telemetry::telemetry(
-                    AuthCredentialsStoreMode::Auto,
-                    self.keyring_backend_kind,
-                    Operation::Save,
-                );
-                telemetry.record_load_attempt(
-                    storage_telemetry::keyring_store(self.keyring_backend_kind),
-                    &keyring_auth,
-                );
-                telemetry.record_secure_error(error);
-                let result = self.file_storage.compare_and_save(expected, auth);
-                telemetry.record_save_attempt(Store::File, &result);
-                return result;
-            }
-        };
-        if current.as_ref() != Some(expected) {
-            return Err(std::io::Error::other(
-                "Credentials changed before refresh commit.",
-            ));
-        }
-        self.save(auth)
-    }
-
-    fn load(&self) -> std::io::Result<Option<AuthDotJson>> {
-        let mut telemetry = storage_telemetry::telemetry(
-            AuthCredentialsStoreMode::Auto,
-            self.keyring_backend_kind,
-            Operation::Load,
-        );
-        let result = self.keyring_storage.load();
-        telemetry.record_load_attempt(
-            storage_telemetry::keyring_store(self.keyring_backend_kind),
-            &result,
-        );
-        match result {
-            Ok(Some(auth)) => Ok(Some(auth)),
-            Ok(None) => {
-                let result = self.file_storage.load();
-                telemetry.record_load_attempt(Store::File, &result);
-                result
-            }
-            Err(err) => {
-                warn!("failed to load CLI auth from keyring, falling back to file storage: {err}");
-                telemetry.record_secure_error(&err);
-                let result = self.file_storage.load();
-                telemetry.record_load_attempt(Store::File, &result);
-                result
-            }
+    fn load_document(&self) -> std::io::Result<Option<AuthDocument>> {
+        match self.keyring_storage.load_document()? {
+            Some(auth) => Ok(Some(auth)),
+            None => self.file_storage.load_document(),
         }
     }
 
@@ -641,14 +762,116 @@ impl AuthStorageBackend for AutoAuthStorage {
         }
     }
 
-    fn delete(&self) -> std::io::Result<bool> {
+    fn compare_and_save(
+        &self,
+        expected: &AuthDotJson,
+        auth: &AuthDotJson,
+        preserve_sessions: bool,
+    ) -> std::io::Result<()> {
+        let keyring_auth = self.keyring_storage.load_sessions(preserve_sessions);
+        let from_keyring = matches!(&keyring_auth, Ok(Some(_)));
+        let current = match keyring_auth {
+            Ok(Some(current)) => Some(current),
+            Ok(None) => self.file_storage.load_sessions(preserve_sessions)?,
+            Err(ref error) => {
+                // Preserve refreshed fallback tokens without writing to a keyring
+                // whose current generation we could not read, even if it recovers.
+                let mut telemetry = storage_telemetry::telemetry(
+                    AuthCredentialsStoreMode::Auto,
+                    self.keyring_backend_kind,
+                    Operation::Save,
+                );
+                telemetry.record_load_attempt(
+                    storage_telemetry::keyring_store(self.keyring_backend_kind),
+                    &keyring_auth,
+                );
+                telemetry.record_secure_error(error);
+                let result = self
+                    .file_storage
+                    .compare_and_save(expected, auth, preserve_sessions);
+                telemetry.record_save_attempt(Store::File, &result);
+                return result;
+            }
+        };
+        let mut current = current;
+        replace_grant(&mut current, expected, auth)?;
+        let document = current.as_ref().ok_or_else(missing_login)?;
+        if document.other_sessions.is_empty() {
+            self.save(auth)
+        } else if from_keyring {
+            self.keyring_storage.save_linked(document)
+        } else {
+            self.file_storage.save_linked(document)
+        }
+    }
+
+    fn edit_document(&self, edit: &mut DocumentEdit<'_>) -> std::io::Result<()> {
+        // If the secure store owns the record, a failed write there cannot be
+        // reported as success: its old document would still mask a file fallback.
+        let (owner, mut document): (&dyn AuthStorageBackend, _) =
+            match self.keyring_storage.load_document()? {
+                Some(doc) => (self.keyring_storage.as_ref(), Some(doc)),
+                None => (
+                    self.file_storage.as_ref(),
+                    self.file_storage.load_document()?,
+                ),
+            };
+        edit(&mut document)?;
+        match document {
+            Some(document) => owner.write_back(&document),
+            None => self.delete().map(|_| ()),
+        }
+    }
+
+    fn load(&self) -> std::io::Result<Option<AuthDotJson>> {
+        self.load_active(/*enabled*/ false)
+    }
+
+    fn load_active(&self, enabled: bool) -> std::io::Result<Option<AuthDotJson>> {
+        let mut telemetry = storage_telemetry::telemetry(
+            AuthCredentialsStoreMode::Auto,
+            self.keyring_backend_kind,
+            Operation::Load,
+        );
+        let result = self.keyring_storage.load_active(enabled);
+        telemetry.record_load_attempt(
+            storage_telemetry::keyring_store(self.keyring_backend_kind),
+            &result,
+        );
+        match result {
+            Ok(Some(auth)) => Ok(Some(auth)),
+            Ok(None) => {
+                let result = self.file_storage.load_active(enabled);
+                telemetry.record_load_attempt(Store::File, &result);
+                result
+            }
+            Err(err) => {
+                warn!("failed to load CLI auth from keyring, falling back to file storage: {err}");
+                telemetry.record_secure_error(&err);
+                let result = self.file_storage.load_active(enabled);
+                telemetry.record_load_attempt(Store::File, &result);
+                result
+            }
+        }
+    }
+
+    fn save_linked(&self, document: &AuthDocument) -> std::io::Result<()> {
+        // Never move a second credential to a different store on a keyring error.
+        if self.keyring_storage.load_document()?.is_some() {
+            self.keyring_storage.save_linked(document)
+        } else {
+            self.file_storage.save_linked(document)
+        }
+    }
+
+    fn delete_for_logout(&self, grants: Option<&mut Vec<AuthDotJson>>) -> std::io::Result<bool> {
         // Keyring storage will delete from disk as well
         let mut telemetry = storage_telemetry::telemetry(
             AuthCredentialsStoreMode::Auto,
             self.keyring_backend_kind,
             Operation::Delete,
         );
-        let result = self.keyring_storage.delete();
+        let result = self.keyring_storage.delete_for_logout(grants);
         telemetry.record_delete_attempt(Store::Multiple, &result);
         result
     }
@@ -692,8 +915,16 @@ impl AuthStorageBackend for EphemeralAuthStorage {
         })
     }
 
-    fn delete(&self) -> std::io::Result<bool> {
-        self.with_store(|store, key| Ok(store.remove(&key).is_some()))
+    fn delete_for_logout(&self, grants: Option<&mut Vec<AuthDotJson>>) -> std::io::Result<bool> {
+        self.with_store(|store, key| {
+            let Some(auth) = store.remove(&key) else {
+                return Ok(false);
+            };
+            if let Some(grants) = grants {
+                super::revoke::collect_logout_grant(grants, &auth);
+            }
+            Ok(true)
+        })
     }
 }
 
@@ -701,7 +932,7 @@ pub(super) fn create_auth_storage(
     codex_home: PathBuf,
     mode: AuthCredentialsStoreMode,
     keyring_backend_kind: AuthKeyringBackendKind,
-) -> Arc<dyn AuthStorageBackend> {
+) -> Arc<CommittedStorage> {
     let keyring_store: Arc<dyn KeyringStore> = Arc::new(DefaultKeyringStore);
     create_auth_storage_with_store(codex_home, mode, keyring_store, keyring_backend_kind)
 }
@@ -711,7 +942,7 @@ fn create_auth_storage_with_store(
     mode: AuthCredentialsStoreMode,
     keyring_store: Arc<dyn KeyringStore>,
     keyring_backend_kind: AuthKeyringBackendKind,
-) -> Arc<dyn AuthStorageBackend> {
+) -> Arc<CommittedStorage> {
     let commit_home = codex_home.clone();
     let storage: Arc<dyn AuthStorageBackend> = match mode {
         AuthCredentialsStoreMode::File => Arc::new(FileAuthStorage::new(codex_home)),

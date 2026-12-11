@@ -7881,7 +7881,12 @@ class AccountSessionWorkspace(BaseModel):
         populate_by_name=True,
     )
     account_id: Annotated[str, Field(alias="accountId")]
+    can_access_with_session: Annotated[bool | None, Field(alias="canAccessWithSession")] = None
     image_url: Annotated[str | None, Field(alias="imageUrl")] = None
+    is_deactivated: Annotated[bool | None, Field(alias="isDeactivated")] = False
+    is_fedramp_compliant_workspace: Annotated[
+        bool | None, Field(alias="isFedrampCompliantWorkspace")
+    ] = False
     kind: AccountSessionWorkspaceKind | None = None
     name: str | None = None
 

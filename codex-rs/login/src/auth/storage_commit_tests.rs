@@ -94,6 +94,7 @@ fn commits_respect_another_process_lock() -> anyhow::Result<()> {
     if let Some(home) = std::env::var_os(CHILD_HOME) {
         let home = PathBuf::from(home);
         let storage = CommittedStorage {
+            saved_accounts: Default::default(),
             inner: Arc::new(FileAuthStorage::new(home.clone())),
             home,
             mode: AuthCredentialsStoreMode::File,
@@ -158,6 +159,7 @@ fn keyring_logout_coordinates_with_refresh_through_chained_symlinks() -> anyhow:
     if let Some(home) = std::env::var_os(CHILD_HOME) {
         let home = PathBuf::from(home);
         let storage = CommittedStorage {
+            saved_accounts: Default::default(),
             inner: Arc::new(FileAuthStorage::new(home.clone())),
             home,
             mode: AuthCredentialsStoreMode::File,

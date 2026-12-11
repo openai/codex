@@ -907,6 +907,9 @@
             "catalog_apps_instructions": {
               "type": "boolean"
             },
+            "chatgpt_account_switching": {
+              "type": "boolean"
+            },
             "chronicle": {
               "type": "boolean"
             },
@@ -8567,6 +8570,9 @@
           "type": "boolean"
         },
         "catalog_apps_instructions": {
+          "type": "boolean"
+        },
+        "chatgpt_account_switching": {
           "type": "boolean"
         },
         "chronicle": {

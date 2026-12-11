@@ -129,6 +129,8 @@ pub enum Feature {
     CodexHooks,
     /// Store CLI auth in the encrypted local secrets backend when keyring storage is selected.
     SecretAuthStorage,
+    /// Allow managing multiple saved ChatGPT logins.
+    ChatgptAccountSwitching,
 
     /// Automatically start the shared local daemon for eligible interactive launches.
     DaemonAutoStart,
@@ -1341,6 +1343,12 @@ pub const FEATURES: &[FeatureSpec] = &[
         key: "sleep_tool",
         stage: Stage::Stable,
         default_enabled: true,
+    },
+    FeatureSpec {
+        id: Feature::ChatgptAccountSwitching,
+        key: "chatgpt_account_switching",
+        stage: Stage::UnderDevelopment,
+        default_enabled: false,
     },
     FeatureSpec {
         id: Feature::SecretAuthStorage,

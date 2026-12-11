@@ -19,6 +19,19 @@ impl std::fmt::Debug for CredentialStorageError {
     }
 }
 
+// Only a credential we actually read and failed to decode can be replaced by explicit sign-in.
+#[derive(Debug, thiserror::Error)]
+#[error(transparent)]
+struct InvalidCredentialJson(std::io::Error);
+
+pub(super) fn is_invalid_json(error: &std::io::Error) -> bool {
+    matches!(error.get_ref(), Some(source) if source.is::<InvalidCredentialJson>())
+}
+
+pub(super) fn invalid_json(context: &'static str, error: serde_json::Error) -> std::io::Error {
+    std::io::Error::other(InvalidCredentialJson(with_context(context, error)))
+}
+
 pub(super) fn with_context(
     context: &'static str,
     source: impl Into<anyhow::Error>,

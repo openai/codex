@@ -108,7 +108,9 @@ mod command_exec;
 mod config_layer;
 mod plugin_mcp_launch;
 mod startup_config;
+pub use request_processors::account_processor::LogoutOutcome;
 pub use startup_config::StartupConfigArgs;
+pub use startup_config::logout_cli_account;
 pub use startup_config::print_startup_config;
 
 mod config_manager;
@@ -604,6 +606,14 @@ pub async fn run_main_with_transport_options(
         AuthManager::shared_from_config(&config, /*enable_codex_api_key_env*/ false)
             .await
             .map_err(std::io::Error::other)?;
+    if config
+        .features
+        .enabled(codex_features::Feature::ChatgptAccountSwitching)
+    {
+        auth_manager
+            .saved_account_policy()
+            .set_enabled(/*enabled*/ true);
+    }
     config_manager
         .update_managed_config_loader(auth_manager.clone(), &config)
         .await;

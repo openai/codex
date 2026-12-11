@@ -11,11 +11,13 @@ pub use codex_backend_openapi_models::models::RateLimitStatusPayload;
 pub use codex_backend_openapi_models::models::RateLimitWindowSnapshot;
 pub use codex_backend_openapi_models::models::SpendControlLimitDetails;
 
+use codex_protocol::auth::PlanType as AuthPlanType;
 use codex_protocol::protocol::RateLimitSnapshot;
 use serde::Deserialize;
 use serde::de::Deserializer;
 use serde_json::Value;
 use std::collections::HashMap;
+use std::collections::HashSet;
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct RateLimitResetCreditsSummary {
@@ -141,6 +143,7 @@ pub enum CodexWorkspaceMessageType {
 
 #[derive(Clone, Debug)]
 pub struct AccountsCheckResponse {
+    pub inventory_complete: bool,
     pub accounts: Vec<AccountEntry>,
     pub account_ordering: Vec<String>,
     pub default_account_id: Option<String>,
@@ -148,6 +151,10 @@ pub struct AccountsCheckResponse {
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct AccountEntry {
+    #[serde(default, alias = "enableAccountSwitching")]
+    pub enable_account_switching: Option<bool>,
+    #[serde(default)]
+    pub self_serve_business_account_switching_enabled: Option<bool>,
     pub id: String,
     pub can_access_with_session: Option<bool>,
     pub sso_connection_name: Option<String>,
@@ -156,8 +163,8 @@ pub struct AccountEntry {
     #[serde(default)]
     pub is_fedramp_compliant_workspace: bool,
     /// Current subscription reported by the accounts endpoint, independent of token claims.
-    #[serde(default)]
-    pub plan_type: Option<codex_protocol::account::PlanType>,
+    #[serde(default, deserialize_with = "deserialize_workspace_sku")]
+    pub plan_type: Option<AuthPlanType>,
     pub workspace_backend_origin: Option<String>,
     pub account_routing_override: Option<String>,
     #[serde(default)]
@@ -166,6 +173,26 @@ pub struct AccountEntry {
     pub profile_picture_url: Option<String>,
     #[serde(default)]
     pub structure: String,
+}
+
+// Missing or malformed SKU metadata cannot grant cross-user access, but does not
+// invalidate the other workspace metadata needed for same-user switching.
+fn deserialize_workspace_sku<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<AuthPlanType>, D::Error> {
+    Ok(AuthPlanType::deserialize(deserializer).ok())
+}
+
+impl AccountEntry {
+    /// Some accounts/check responses identify a government workspace only by its origin.
+    pub fn is_government_workspace(&self) -> bool {
+        self.is_fedramp_compliant_workspace
+            || self.workspace_backend_origin.as_deref() == Some("https://gov.chatgpt.com")
+    }
+
+    pub(crate) fn analytics_plan_type(self) -> Option<codex_protocol::account::PlanType> {
+        self.plan_type.map(Into::into)
+    }
 }
 
 #[derive(Deserialize)]
@@ -200,13 +227,19 @@ struct ChatGptAccountEntry {
 
 #[derive(Deserialize)]
 struct ChatGptAccountInfo {
+    #[serde(default, alias = "enableAccountSwitching")]
+    enable_account_switching: Option<bool>,
+    #[serde(default)]
+    self_serve_business_account_switching_enabled: Option<bool>,
     account_id: Option<String>,
+    workspace_backend_origin: Option<String>,
+    account_routing_override: Option<String>,
     #[serde(default)]
     is_deactivated: bool,
     #[serde(default)]
     is_fedramp_compliant_workspace: bool,
-    #[serde(default)]
-    plan_type: Option<codex_protocol::account::PlanType>,
+    #[serde(default, deserialize_with = "deserialize_workspace_sku")]
+    plan_type: Option<AuthPlanType>,
     #[serde(default)]
     name: Option<String>,
     #[serde(default)]
@@ -221,6 +254,28 @@ impl<'de> Deserialize<'de> for AccountsCheckResponse {
         D: Deserializer<'de>,
     {
         let raw = RawAccountsCheckResponse::deserialize(deserializer)?;
+        // The legacy map may include a duplicate "default" entry. Real members
+        // omitted from ordering would otherwise disappear before policy sees them.
+        let inventory_complete = match &raw.accounts {
+            RawAccounts::List(_) => true,
+            RawAccounts::Map(accounts) => {
+                let ordered: HashSet<_> = raw.account_ordering.iter().map(String::as_str).collect();
+                ordered.len() == raw.account_ordering.len()
+                    && accounts.iter().all(|(key, entry)| {
+                        let Some(id) = entry.account.account_id.as_deref() else {
+                            return false;
+                        };
+                        (key == "default" || key == id)
+                            && id != "default"
+                            && accounts.contains_key(id)
+                            && ordered.contains(id)
+                    })
+                    && raw
+                        .account_ordering
+                        .iter()
+                        .all(|id| id != "default" && accounts.contains_key(id))
+            }
+        };
         let accounts = match raw.accounts {
             RawAccounts::List(accounts) => accounts,
             RawAccounts::Map(mut accounts) => raw
@@ -230,14 +285,17 @@ impl<'de> Deserialize<'de> for AccountsCheckResponse {
                     let entry = accounts.remove(account_id)?;
                     let account = entry.account;
                     Some(AccountEntry {
+                        enable_account_switching: account.enable_account_switching,
+                        self_serve_business_account_switching_enabled: account
+                            .self_serve_business_account_switching_enabled,
                         id: account.account_id?,
                         can_access_with_session: entry.can_access_with_session,
                         sso_connection_name: entry.sso_connection_name,
                         is_deactivated: account.is_deactivated,
                         is_fedramp_compliant_workspace: account.is_fedramp_compliant_workspace,
                         plan_type: account.plan_type,
-                        workspace_backend_origin: None,
-                        account_routing_override: None,
+                        workspace_backend_origin: account.workspace_backend_origin,
+                        account_routing_override: account.account_routing_override,
                         name: account.name,
                         profile_picture_url: account.profile_picture_url,
                         structure: account.structure,
@@ -246,6 +304,7 @@ impl<'de> Deserialize<'de> for AccountsCheckResponse {
                 .collect(),
         };
         Ok(Self {
+            inventory_complete,
             accounts,
             account_ordering: raw.account_ordering,
             default_account_id: raw.default_account_id,

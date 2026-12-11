@@ -23,6 +23,7 @@ use tempfile::TempDir;
 use wiremock::Mock;
 use wiremock::MockServer;
 use wiremock::ResponseTemplate;
+use wiremock::matchers::body_json;
 use wiremock::matchers::method;
 use wiremock::matchers::path;
 
@@ -176,18 +177,25 @@ async fn logout_with_revoke_removes_auth_when_revoke_fails() -> Result<()> {
 
 #[serial_test::serial(auth_env)]
 #[tokio::test]
-async fn auth_manager_logout_with_revoke_uses_cached_auth() -> Result<()> {
+async fn auth_manager_logout_with_revoke_revokes_cached_and_stored_auth() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
     let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(path("/oauth/revoke"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "message": "success"
-        })))
-        .expect(1)
-        .mount(&server)
-        .await;
+    let stored_token = "newer-disk-refresh-token";
+    let hidden_token = "inactive-refresh-token";
+    for token in [REFRESH_TOKEN, stored_token, hidden_token] {
+        Mock::given(method("POST"))
+            .and(path("/oauth/revoke"))
+            .and(body_json(json!({
+                "token": token,
+                "token_type_hint": "refresh_token",
+                "client_id": CLIENT_ID,
+            })))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
     let _env_guard = EnvGuard::set(
         REVOKE_TOKEN_URL_OVERRIDE_ENV_VAR,
         format!("{}/oauth/revoke", server.uri()),
@@ -210,11 +218,12 @@ async fn auth_manager_logout_with_revoke_uses_cached_auth() -> Result<()> {
         codex_login::test_support::transport_default_auth_route_config(),
     )
     .await;
-    save_auth(
-        codex_home.path(),
-        &chatgpt_auth_with_refresh_token("newer-disk-refresh-token"),
-        AuthCredentialsStoreMode::File,
-        AuthKeyringBackendKind::default(),
+    // A disabled gate hides the inactive login but full logout must still revoke it.
+    let mut stored = serde_json::to_value(chatgpt_auth_with_refresh_token(stored_token))?;
+    stored["other_sessions"] = json!([chatgpt_auth_with_refresh_token(hidden_token)]);
+    std::fs::write(
+        codex_home.path().join("auth.json"),
+        serde_json::to_vec(&stored)?,
     )?;
 
     let removed = manager.logout_with_revoke().await?;
@@ -223,20 +232,13 @@ async fn auth_manager_logout_with_revoke_uses_cached_auth() -> Result<()> {
     assert!(manager.auth_cached().is_none());
     assert!(!codex_home.path().join("auth.json").exists());
 
-    let requests = server
-        .received_requests()
-        .await
-        .context("failed to fetch revoke requests")?;
-    assert_eq!(requests.len(), 1);
     assert_eq!(
-        requests[0]
-            .body_json::<Value>()
-            .context("revoke request should be JSON")?,
-        json!({
-            "token": REFRESH_TOKEN,
-            "token_type_hint": "refresh_token",
-            "client_id": CLIENT_ID,
-        })
+        server
+            .received_requests()
+            .await
+            .context("failed to fetch revoke requests")?
+            .len(),
+        3
     );
     server.verify().await;
     Ok(())

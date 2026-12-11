@@ -82,6 +82,7 @@ const SUPPORTED_EXPERIMENTAL_FEATURE_ENABLEMENT: &[&str] = &[
     "realtime_frames_local",
     "remote_control",
     "remote_plugin",
+    "chatgpt_account_switching",
     "tool_suggest",
     "windows_sandbox_service",
 ];
@@ -345,6 +346,14 @@ impl ConfigRequestProcessor {
             return Ok(ExperimentalFeatureEnablementSetResponse { enablement });
         }
 
+        // Bind the update before loading config so a slow request cannot enable a later login.
+        let saved_accounts = enablement.get("chatgpt_account_switching").map(|enabled| {
+            (
+                self.thread_manager.auth_manager().saved_account_policy(),
+                *enabled,
+            )
+        });
+
         // Validate the non-project config before storing overrides so a rejected write can be retried.
         let mut config = Box::new(self.load_latest_config(/*fallback_cwd*/ None).await?);
         // Most runtime features are read later from config. Background migration is a one-shot
@@ -367,6 +376,11 @@ impl ConfigRequestProcessor {
         if changed {
             self.config_manager
                 .apply_runtime_feature_enablement(&mut config);
+        }
+        if let Some((policy, requested)) = saved_accounts {
+            policy.set_enabled(
+                requested && config.features.enabled(Feature::ChatgptAccountSwitching),
+            );
         }
         self.thread_manager.set_api_key_model_discovery_enabled(
             config.features.enabled(Feature::ApiKeyModelDiscovery),

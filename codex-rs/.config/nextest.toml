@@ -76,6 +76,12 @@ filter = '(package(codex-app-server) | (package(=codex-plugin-archive-verificati
 test-group = 'app_server_integration'
 
 [[profile.local.overrides]]
+# Account browser logins share the loopback callback port across nextest processes.
+# In-process serial attributes cannot protect that port between separate test binaries.
+filter = 'package(codex-app-server) & kind(test) & (test(suite::v2::account::) | test(suite::v2::account_system_proxy::))'
+test-group = 'app_server_integration'
+
+[[profile.local.overrides]]
 # Use up to four app-server subprocesses locally. The global nextest pool still
 # limits this to the machine's logical CPU count.
 filter = '(package(codex-app-server) | (package(=codex-plugin-archive-verification) & binary(=app_server))) & kind(test)'

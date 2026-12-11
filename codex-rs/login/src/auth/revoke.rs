@@ -65,6 +65,19 @@ pub(super) async fn revoke_auth_tokens(
     revoke_oauth_token(&client, endpoint.as_str(), token, kind, REVOKE_HTTP_TIMEOUT).await
 }
 
+/// Collect only distinct OAuth grants for the credentials removed during full logout.
+pub(super) fn collect_logout_grant(grants: &mut Vec<AuthDotJson>, auth: &AuthDotJson) {
+    let Some(token) = revocable_token(auth) else {
+        return;
+    };
+    if !grants
+        .iter()
+        .any(|grant| revocable_token(grant) == Some(token))
+    {
+        grants.push(auth.clone());
+    }
+}
+
 fn revocable_token(auth_dot_json: &AuthDotJson) -> Option<(&str, RevokeTokenKind)> {
     let tokens = managed_chatgpt_tokens(auth_dot_json)?;
     if !tokens.refresh_token.is_empty() {

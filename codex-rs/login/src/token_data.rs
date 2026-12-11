@@ -33,6 +33,23 @@ pub struct TokenData {
     pub account_id: Option<String>,
 }
 
+impl TokenData {
+    /// Stable across refreshes and workspace changes, including logins that predate login_owner_id.
+    pub(crate) fn managed_session_id(&self) -> Option<&str> {
+        let user_id = self
+            .id_token
+            .chatgpt_user_id
+            .as_deref()
+            .filter(|id| !id.is_empty())?;
+        Some(
+            self.login_owner_id
+                .as_deref()
+                .filter(|id| !id.is_empty())
+                .unwrap_or(user_id),
+        )
+    }
+}
+
 #[derive(Deserialize, Serialize, Clone, Debug, PartialEq, Eq)]
 pub struct AccountOAuthProvenance {
     pub issuer: String,

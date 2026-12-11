@@ -306,7 +306,11 @@ fn auto_auth_storage_load_falls_back_when_keyring_errors() -> anyhow::Result<()>
     assert_eq!(storage.file_storage.load()?, Some(expected.clone()));
     mock_keyring.set_error(&key, KeyringError::Invalid("error".into(), "load".into()));
     let refreshed_fallback = auth_with_prefix("refreshed-fallback");
-    storage.compare_and_save(&expected, &refreshed_fallback)?;
+    storage.compare_and_save(
+        &expected,
+        &refreshed_fallback,
+        /*preserve_sessions*/ false,
+    )?;
     // Recovery must not promote the fallback over an unread keyring generation.
     assert_eq!(storage.load()?, Some(encrypted));
     assert_eq!(storage.file_storage.load()?, Some(refreshed_fallback));
@@ -316,7 +320,11 @@ fn auto_auth_storage_load_falls_back_when_keyring_errors() -> anyhow::Result<()>
     let mut previous = auth_with_prefix("same-login");
     previous.auth_mode = Some(AuthMode::Chatgpt);
     previous.openai_api_key = None;
-    let backend: Arc<dyn AuthStorageBackend> = Arc::new(storage.clone());
+    let backend = storage_commit::wrap(
+        Arc::new(storage.clone()),
+        codex_home.path().to_path_buf(),
+        AuthCredentialsStoreMode::Auto,
+    );
     for recover_before_persist in [false, true] {
         seed_secrets_backend_with_auth(&mock_keyring, codex_home.path(), &previous)?;
         let mut cached = previous.clone();

@@ -137,6 +137,8 @@ async fn workspace_switch_rejects_stale_agent_identity_and_rolls_back_conditiona
 -> anyhow::Result<()> {
     let server = MockServer::start().await;
     let (_home, manager, snapshot) = session(&server).await?;
+    let other = add_second_login(&manager, snapshot.clone())?;
+    manager.saved_account_policy().clear();
     let original_auth = manager.auth_cached().unwrap();
     Mock::given(method("POST"))
         .respond_with(
@@ -175,7 +177,10 @@ async fn workspace_switch_rejects_stale_agent_identity_and_rolls_back_conditiona
         manager.auth_cached().unwrap().get_current_auth_json(),
         selected
     );
+    assert!(!manager.supports_saved_accounts());
     manager.rollback_workspace_switch(switched).await?;
+    manager.saved_account_policy().set_enabled(/*enabled*/ true);
+    assert_eq!(manager.saved_document()?.1.login("login-2")?.auth, other);
     assert_eq!(
         manager.auth_cached().unwrap().get_current_auth_json(),
         Some(snapshot)
@@ -359,5 +364,147 @@ async fn workspace_sso_only_commits_for_the_requesting_login_and_workspace() -> 
     manager.logout().await?;
     assert!(login.save(result("team", "user-1")?).is_err());
     assert!(login.storage.load_account_grant()?.is_none());
+    Ok(())
+}
+
+struct NoMemberships;
+
+impl SavedAccountWorkspaceLoader for NoMemberships {
+    fn load<'a>(&'a self, _: &'a str, _: &'a str) -> ExternalAuthFuture<'a, Vec<SavedWorkspace>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+}
+
+fn second_login(mut auth: AuthDotJson) -> anyhow::Result<AuthDotJson> {
+    let tokens = auth.tokens.as_mut().unwrap();
+    tokens.login_owner_id = Some("login-2".into());
+    tokens.access_token = token("personal", "user-2", "plus");
+    tokens.id_token = parse_chatgpt_jwt_claims(&tokens.access_token)?;
+    Ok(auth)
+}
+
+fn add_second_login(manager: &AuthManager, primary: AuthDotJson) -> anyhow::Result<AuthDotJson> {
+    manager.saved_account_policy().set_enabled(/*enabled*/ true);
+    let secondary = second_login(primary)?;
+    let (storage, _) = manager.saved_document()?;
+    storage.edit_sessions(&mut |doc| doc.as_mut().unwrap().add(secondary.clone(), vec![]))?;
+    Ok(secondary)
+}
+
+#[tokio::test]
+#[serial(codex_auth_env)]
+async fn pending_add_follows_only_its_own_legacy_rotation() -> anyhow::Result<()> {
+    let backend = MockServer::start().await;
+    let (_home, manager, mut original) = session(&backend).await?;
+    manager.saved_account_policy().set_enabled(/*enabled*/ true);
+    let (storage, _) = manager.saved_document()?;
+    original.tokens.as_mut().unwrap().login_owner_id = None;
+    storage.save(&original)?;
+    manager.reload().await;
+    let secondary = second_login(original.clone())?;
+    let mut rotated = original.clone();
+    rotated.tokens.as_mut().unwrap().refresh_token = "rotated".into();
+
+    let pending = manager.add_account_login(Arc::new(NoMemberships)).await?;
+    storage.save(&rotated)?;
+    assert_eq!(
+        pending.save(secondary.clone(), vec![]).unwrap_err().kind(),
+        io::ErrorKind::Interrupted
+    );
+
+    // The cache still holds the original grant when a new request starts.
+    let pending = manager.add_account_login(Arc::new(NoMemberships)).await?;
+    assert_eq!(
+        pending.source_auth().get_current_auth_json().as_ref(),
+        Some(&rotated)
+    );
+    storage.compare_and_save(&rotated, &original)?;
+    pending.save(secondary.clone(), vec![])?;
+    let doc = storage.sessions()?.unwrap();
+    assert_eq!(doc.active.auth, original);
+    assert_eq!(doc.other_sessions[0].auth, secondary);
+    Ok(())
+}
+
+#[tokio::test]
+#[serial(codex_auth_env)]
+async fn api_key_login_replaces_two_saved_chatgpt_accounts() -> anyhow::Result<()> {
+    let backend = MockServer::start().await;
+    let (home, manager, primary) = session(&backend).await?;
+    add_second_login(&manager, primary)?;
+
+    login_with_api_key(
+        home.path(),
+        "test-api-key",
+        AuthCredentialsStoreMode::File,
+        AuthKeyringBackendKind::default(),
+    )?;
+    manager.reload().await;
+    let expected: AuthDotJson = serde_json::from_value(json!({
+        "auth_mode": "apikey", "OPENAI_API_KEY": "test-api-key"
+    }))?;
+    let auth = manager.auth_cached().unwrap();
+    assert_eq!(
+        (auth.auth_mode(), auth.api_key()),
+        (AuthMode::ApiKey, Some("test-api-key"))
+    );
+    let path = home.path().join("auth.json");
+    let before = std::fs::read(&path)?;
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&before)?,
+        serde_json::to_value(expected)?
+    );
+    assert!(!manager.supports_saved_accounts());
+    manager.refresh_token_from_authority().await?;
+    assert_eq!(std::fs::read(path)?, before);
+    Ok(())
+}
+
+#[tokio::test]
+#[serial(codex_auth_env)]
+async fn external_tokens_for_the_same_user_invalidate_pending_add() -> anyhow::Result<()> {
+    let server = MockServer::start().await;
+    let (home, manager, primary) = session(&server).await?;
+    manager.saved_account_policy().set_enabled(/*enabled*/ true);
+    let pending = manager.add_account_login(Arc::new(NoMemberships)).await?;
+    let path = home.path().join("auth.json");
+    let before = std::fs::read(&path)?;
+    manager.commit_external_auth(CodexAuth::from_external_chatgpt_tokens(
+        &token("personal", "user-1", "plus"),
+        "personal",
+        Some("plus"),
+    )?)?;
+    manager.saved_account_policy().set_enabled(/*enabled*/ true);
+    assert!(!manager.supports_saved_accounts());
+    let other = second_login(primary)?;
+    assert_eq!(
+        pending.save(other, vec![]).unwrap_err().kind(),
+        io::ErrorKind::Unsupported
+    );
+    assert_eq!(std::fs::read(path)?, before);
+    Ok(())
+}
+
+#[tokio::test]
+#[serial(codex_auth_env)]
+async fn add_callback_cannot_link_after_same_users_explicit_reauthentication() -> anyhow::Result<()>
+{
+    let server = MockServer::start().await;
+    let (home, manager, mut credentials) = session(&server).await?;
+    manager.saved_account_policy().set_enabled(/*enabled*/ true);
+    let storage = create_auth_storage(
+        home.path().into(),
+        AuthCredentialsStoreMode::File,
+        AuthKeyringBackendKind::default(),
+    );
+    let pending = manager.add_account_login(Arc::new(NoMemberships)).await?;
+    credentials.tokens.as_mut().unwrap().login_owner_id = Some("new-oauth-owner".into());
+    storage.save(&credentials)?;
+    let error = pending.save(credentials.clone(), vec![]).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+    let persisted = storage.sessions()?.unwrap();
+    assert_eq!(persisted.active.id(), Some("new-oauth-owner"));
+    assert_eq!(persisted.active.auth, credentials);
+    assert!(persisted.other_sessions.is_empty());
     Ok(())
 }

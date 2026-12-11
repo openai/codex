@@ -1500,6 +1500,13 @@ client_request_definitions! {
         response: v2::CancelLoginAccountResponse,
     },
 
+    #[experimental("accountSession/add")]
+    AccountSessionsAdd => "accountSession/add" {
+        params: v2::AccountSessionsAddParams,
+        serialization: global("account-auth"),
+        response: v2::AccountSessionsAddResponse,
+    },
+
     #[experimental("accountSession/list")]
     AccountSessionsList => "accountSession/list" {
         params: v2::AccountSessionsListParams,

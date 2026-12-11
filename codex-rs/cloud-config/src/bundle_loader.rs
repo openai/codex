@@ -121,6 +121,41 @@ pub async fn managed_config_bundle_loader(
     chatgpt_config_bundle_loader(auth_manager, chatgpt_base_url, codex_home, factory)
 }
 
+/// One policy read bound to a specific saved login. It does not publish that login,
+/// replace the active policy, or start another background refresh worker.
+pub fn saved_account_config_bundle_loader(
+    auth: codex_login::CodexAuth,
+    base_url: Option<String>,
+    factory: HttpClientFactory,
+) -> CloudConfigBundleLoader {
+    use crate::backend::BundleClient;
+    use codex_config::CloudConfigBundleLoadError;
+    use codex_config::CloudConfigBundleLoadErrorCode;
+    CloudConfigBundleLoader::new(async move {
+        if !crate::chatgpt::managed_config_eligible(&auth) {
+            return Ok(None);
+        }
+        let client = BackendBundleClient::new(base_url, factory);
+        tokio::time::timeout(CLOUD_CONFIG_BUNDLE_TIMEOUT, client.get_bundle(&auth))
+            .await
+            .map_err(|_| {
+                CloudConfigBundleLoadError::new(
+                    CloudConfigBundleLoadErrorCode::Timeout,
+                    /*status_code*/ None,
+                    "Saved account policy request timed out",
+                )
+            })?
+            .map(Some)
+            .map_err(|_| {
+                CloudConfigBundleLoadError::new(
+                    CloudConfigBundleLoadErrorCode::RequestFailed,
+                    /*status_code*/ None,
+                    "Could not read the saved account's policy",
+                )
+            })
+    })
+}
+
 pub async fn managed_config_bundle_loader_for_storage(
     auth_config: AuthConfig,
     requirements: &ConfigRequirementsToml,

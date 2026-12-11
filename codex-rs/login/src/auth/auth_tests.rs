@@ -1,4 +1,5 @@
 use super::*;
+use crate::auth::storage::AuthStorageBackend;
 use crate::auth::storage::FileAuthStorage;
 use crate::auth::storage::get_auth_file;
 use crate::token_data::IdTokenInfo;
@@ -558,6 +559,7 @@ async fn stored_agent_identity_jwt_keeps_auth_json_unchanged() -> anyhow::Result
     .await?
     .expect("auth should load");
 
+    assert_single_login_only(&AuthManager::from_auth_for_testing(auth.clone()));
     let CodexAuth::AgentIdentity(agent_identity_auth) = auth else {
         panic!("stored JWT should load as agent identity auth");
     };
@@ -2026,6 +2028,7 @@ async fn external_auth_provider_can_install_headers() {
         .await
         .expect("external auth should install");
 
+    assert_single_login_only(&manager);
     assert!(!manager.reload_with_cached_auth().await.unwrap());
     assert_eq!(manager.auth_cached(), Some(auth));
     assert!(
@@ -2727,6 +2730,7 @@ async fn personal_access_token_does_not_offer_unauthorized_recovery() {
         .await,
     );
 
+    assert_single_login_only(&manager);
     let recovery = manager.unauthorized_recovery();
 
     assert!(!recovery.has_next());
@@ -3237,6 +3241,12 @@ async fn enforce_login_restrictions_blocks_env_api_key_when_chatgpt_required() {
     );
 }
 
+fn assert_single_login_only(manager: &AuthManager) {
+    manager.saved_account_policy().set_enabled(/*enabled*/ true);
+    assert!(!manager.supports_saved_accounts());
+    assert!(manager.saved_accounts().is_err());
+}
+
 fn agent_identity_record(account_id: &str) -> AgentIdentityAuthRecord {
     let key_material =
         codex_agent_identity::generate_agent_key_material().expect("generate agent key material");
@@ -3602,4 +3612,43 @@ async fn missing_plan_type_maps_to_unknown() {
     .expect("auth available");
 
     pretty_assertions::assert_eq!(auth.account_plan_type(), Some(AccountPlanType::Unknown));
+}
+
+#[tokio::test]
+#[serial(codex_auth_env)]
+async fn failed_logout_keeps_external_identity_selected() {
+    let home = tempdir().unwrap();
+    let _access_token_guard = remove_access_token_env_var();
+    let config = build_config(
+        home.path(),
+        /*forced_login_method*/ None,
+        /*forced_chatgpt_workspace_id*/ None,
+    )
+    .await;
+    let manager =
+        AuthManager::shared_from_auth_config(config, /*enable_codex_api_key_env*/ false)
+            .await
+            .unwrap();
+    std::fs::write(
+        home.path().join("auth.json"),
+        r#"{"OPENAI_API_KEY":"stored"}"#,
+    )
+    .unwrap();
+    std::fs::create_dir(home.path().join("auth.json.lock")).unwrap();
+    manager
+        .set_external_auth(Arc::new(StaticExternalAuth(CodexAuth::from_api_key(
+            "selected",
+        ))))
+        .await
+        .unwrap();
+    for revoke in [false, true] {
+        let result = if revoke {
+            manager.logout_with_revoke().await
+        } else {
+            manager.logout().await
+        };
+        assert!(result.is_err());
+        assert!(manager.has_external_auth());
+        assert_eq!(manager.auth_cached().unwrap().api_key(), Some("selected"));
+    }
 }

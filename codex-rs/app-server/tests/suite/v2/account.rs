@@ -1453,6 +1453,8 @@ async fn login_amazon_bedrock_replaces_primary_auth_and_persists_provider(
         }
     );
 
+    workspace_switching::assert_single_login_only(&mut mcp, codex_home.path()).await?;
+
     if managed_access_keys {
         let mut expected_logout_config = expected_config;
         let expected_logout_config_root = expected_logout_config
@@ -1917,7 +1919,7 @@ async fn logout_managed_bedrock_preserves_changed_provider_without_experimental_
 }
 
 #[tokio::test]
-async fn managed_bedrock_login_requires_experimental_api() -> Result<()> {
+async fn experimental_login_and_saved_accounts_require_experimental_api() -> Result<()> {
     let codex_home = TempDir::new()?;
     create_config_toml(codex_home.path(), CreateConfigTomlParams::default())?;
     let mut mcp = TestAppServer::builder()
@@ -1952,6 +1954,41 @@ async fn managed_bedrock_login_requires_experimental_api() -> Result<()> {
         error.error.message,
         "account/login/start.amazonBedrock requires experimentalApi capability"
     );
+    assert_eq!(load_file_auth(codex_home.path())?, None);
+
+    // The same non-experimental client can still sign in and log out normally.
+    let login_id = mcp
+        .send_login_account_api_key_request("test-api-key")
+        .await?;
+    assert_eq!(
+        mcp.read_response::<LoginAccountResponse>(login_id).await?,
+        LoginAccountResponse::ApiKey {}
+    );
+    let signed_in = load_file_auth(codex_home.path())?;
+    assert!(signed_in.is_some());
+    for (method, params) in [
+        (
+            "accountSession/list",
+            json!({"refreshWorkspaceMetadata": true}),
+        ),
+        ("accountSession/add", json!({"switchToAddedAccount": false})),
+        (
+            "accountSession/switch",
+            json!({"sessionId": "login-a", "accountId": "workspace-a", "allowBrowserLogin": false}),
+        ),
+    ] {
+        let id = mcp.send_request(method, Some(params)).await?;
+        let error = mcp
+            .read_stream_until_error_message(RequestId::Integer(id))
+            .await?;
+        assert_eq!(
+            error.error.message,
+            format!("{method} requires experimentalApi capability")
+        );
+        assert_eq!(load_file_auth(codex_home.path())?, signed_in);
+    }
+    let logout_id = mcp.send_request("account/logout", /*params*/ None).await?;
+    let _: LogoutAccountResponse = mcp.read_response(logout_id).await?;
     assert_eq!(load_file_auth(codex_home.path())?, None);
     Ok(())
 }

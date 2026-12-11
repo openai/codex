@@ -128,7 +128,7 @@ impl AnalyticsSession {
                 .accounts
                 .into_iter()
                 .find(|account| account.id == session.account.id)
-                .and_then(|account| account.plan_type)
+                .and_then(crate::AccountEntry::analytics_plan_type)
                 .ok_or("Couldn't load account plan. Press R to retry Analytics.")?,
         );
         Ok(session)
