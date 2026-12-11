@@ -17,7 +17,7 @@ const MAX_OUTPUT_BYTES: usize = MAX_FILE_BYTES + MAX_MATCHES * MIN_PLACEHOLDER_B
 
 /// Selects the credential spans to replace in a UTF-8 file.
 pub enum CredentialFileExtraction<'a> {
-    /// Replace the whole nonempty file with one placeholder.
+    /// Replace a single credential, preserving all trailing CR and LF bytes in the file.
     WholeFile,
     /// Replace each nonempty group 1 capture in all matches of the pattern.
     /// Capture the exact bytes the client uses as the credential, without quoting or escaping.
@@ -46,8 +46,14 @@ pub(super) fn mask_credential_file(
     let text = std::str::from_utf8(contents)
         .map_err(|_| anyhow::anyhow!("credential file is not UTF-8"))?;
     let ranges = match extraction {
-        CredentialFileExtraction::WholeFile if text.is_empty() => Vec::new(),
-        CredentialFileExtraction::WholeFile => std::iter::once(0..text.len()).collect(),
+        CredentialFileExtraction::WholeFile => {
+            // Keep line terminators in the original buffer for line-oriented readers.
+            let end = text.trim_end_matches(['\r', '\n']).len();
+            if end == 0 {
+                return Ok(None);
+            }
+            std::iter::once(0..end).collect()
+        }
         CredentialFileExtraction::CaptureGroup1(pattern) => {
             ensure!(
                 pattern.len() <= MAX_PATTERN_BYTES,

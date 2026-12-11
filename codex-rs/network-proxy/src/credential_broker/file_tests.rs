@@ -118,7 +118,12 @@ fn redeems_exact_authorization_fields_on_a_live_file_registration() -> Result<()
         headers.insert(AUTHORIZATION, rejected.parse()?);
         assert!(files.selected_authorization(route, &headers).is_none());
     }
-    for (token, accepted) in [("aZ09-._~+/==", true), ("==", false), ("in=fix", false)] {
+    for (token, accepted) in [
+        ("aZ09-._~+/==", true),
+        ("==", false),
+        ("in=fix", false),
+        ("token\nextra", false),
+    ] {
         let masked = files
             .prepare(
                 token.as_bytes(),
@@ -180,21 +185,26 @@ fn masks_capture_groups_and_preserves_surrounding_text() -> Result<()> {
 
 #[test]
 fn masks_whole_file_and_skips_empty_or_unmatched_input() -> Result<()> {
-    let mut reported = Vec::new();
-    let masked = mask_credential_file(
-        b"synthetic-token\n",
-        CredentialFileExtraction::WholeFile,
-        |real, dummy| reported.push((real.to_owned(), dummy.to_owned())),
-    )?
-    .expect("whole file");
-    assert_eq!(reported.len(), 1);
-    assert_eq!(reported[0].0, "synthetic-token\n");
-    assert_eq!(masked.as_slice(), reported[0].1.as_bytes());
-    assert_ne!(masked.as_slice(), b"synthetic-token\n");
+    let token = " synthetic-token ";
+    for ending in ["", "\n", "\n\n", "\r", "\r\n", "\r\n\r\n"] {
+        let mut reported = Vec::new();
+        let masked = mask_credential_file(
+            format!("{token}{ending}").as_bytes(),
+            CredentialFileExtraction::WholeFile,
+            |real, dummy| reported.push((real.to_owned(), dummy.to_owned())),
+        )?
+        .expect("whole file");
+        assert_eq!(reported.len(), 1);
+        let (real, placeholder) = &reported[0];
+        assert_eq!(real, token);
+        assert_ne!(placeholder, token);
+        assert_eq!(String::from_utf8(masked)?, format!("{placeholder}{ending}"));
+    }
 
     let mut count = 0;
     for (contents, extraction) in [
         (b"".as_slice(), CredentialFileExtraction::WholeFile),
+        (b"\r\n\n".as_slice(), CredentialFileExtraction::WholeFile),
         (
             b"no match".as_slice(),
             CredentialFileExtraction::CaptureGroup1(r"secret=(\S+)"),
@@ -265,7 +275,8 @@ fn bounds_file_size_pattern_and_matches_before_reporting() -> Result<()> {
     let too_many_distinct = (0..=MAX_CREDENTIALS)
         .map(|index| format!("secret={index}\n"))
         .collect::<String>();
-    let too_large = vec![b'x'; MAX_FILE_BYTES + 1];
+    let mut too_large = largest;
+    too_large.push(b'\n');
     for (contents, extraction) in [
         (too_large.as_slice(), CredentialFileExtraction::WholeFile),
         (
