@@ -11,15 +11,18 @@ use codex_model_provider_info::ModelProviderInfo;
 use codex_models_manager::manager::SharedModelsManager;
 use codex_models_manager::manager::StaticModelsManager;
 use codex_protocol::account::ProviderAccount;
+use codex_protocol::config_types::ServiceTier;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::EnvVarError;
 use codex_protocol::error::Result;
+use codex_protocol::openai_models::InputModality;
 use codex_protocol::openai_models::ModelsResponse;
 
 use crate::ProviderCapabilities;
 use crate::RemoteCompactionSupport;
 use crate::auth::auth_manager_for_provider;
 use crate::auth::resolve_provider_auth;
+use crate::capabilities::remove_persistent_effort;
 use crate::provider::ModelProvider;
 use crate::provider::ModelProviderFuture;
 use crate::provider::ProviderAccountResult;
@@ -165,11 +168,26 @@ impl ModelProvider for GcpModelProvider {
                     | "gpt-6.1-terra"
                     | "gpt-6.2-astra"
                     | "gpt-6.2-sol"
+                    | "gpt-6.3-astra"
             )
         });
-        // Vertex disables the standalone apply_patch tool.
+        // Vertex does not support Fast, advertised as `fast` or `priority`.
+        let is_fast = |tier: &str| ServiceTier::from_request_value(tier) == Some(ServiceTier::Fast);
         for model in &mut model_catalog.models {
+            remove_persistent_effort(model);
+            model.additional_speed_tiers.retain(|tier| !is_fast(tier));
+            model.service_tiers.retain(|tier| !is_fast(&tier.id));
+            if model.default_service_tier.as_deref().is_some_and(is_fast) {
+                model.default_service_tier = None;
+            }
+            // Vertex disables the standalone apply_patch tool.
             model.apply_patch_tool_type = None;
+            if model.slug == "gpt-6.3-astra" {
+                // Vertex launches with text and image input.
+                model
+                    .input_modalities
+                    .retain(|modality| *modality != InputModality::Audio);
+            }
         }
         Arc::new(StaticModelsManager::new(
             self.auth_manager.clone(),

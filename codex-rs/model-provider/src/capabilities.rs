@@ -3,6 +3,18 @@
 use codex_api::is_azure_responses_provider;
 use codex_model_provider_info::ModelProviderInfo;
 use codex_model_provider_info::RemoteCompactionSupport;
+use codex_protocol::openai_models::ModelInfo;
+use codex_protocol::openai_models::ReasoningEffort;
+
+/// Bedrock and Vertex don't support the `disabled` reasoning effort used by Persistent.
+pub(crate) fn remove_persistent_effort(model: &mut ModelInfo) {
+    model
+        .supported_reasoning_levels
+        .retain(|level| level.effort != ReasoningEffort::Persistent);
+    if model.default_reasoning_level == Some(ReasoningEffort::Persistent) {
+        model.default_reasoning_level = None;
+    }
+}
 
 /// Optional provider-backed features that Codex may expose at runtime.
 ///

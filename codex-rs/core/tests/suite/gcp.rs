@@ -95,6 +95,7 @@ async fn vertex_credential_file_is_retained_when_refreshing_after_401() -> Resul
 #[test_case("gpt-6-luna", true; "luna")]
 #[test_case("gpt-6.1-sol", true; "sol")]
 #[test_case("gpt-6.1-terra", true; "terra")]
+#[test_case("gpt-6.3-astra", true; "astra_63")]
 #[test_case("gpt-6.2-astra", true; "astra_62")]
 #[test_case("gpt-6.2-sol", true; "sol_62")]
 #[test_case("gpt-6.1-sol", false; "sol_without_incremental_tools")]
