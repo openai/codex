@@ -4,6 +4,8 @@ use super::*;
 #[cfg(unix)]
 use crate::app::tests::test_thread_session;
 #[cfg(unix)]
+use futures::FutureExt;
+#[cfg(unix)]
 use pretty_assertions::assert_eq;
 
 const TOKEN: &str = "test-pane-token-0123456789";
@@ -172,9 +174,9 @@ async fn background_side_grants_withdraw_and_recheck_the_parent_record() -> colo
             .clone_from(server);
         store.lock().await.session = Some(side.clone());
         let mut output = Vec::new();
-        reporter.update_from_app(&app, &mut output);
+        reporter.update_from_app(&app, &mut output).await;
         reporter.check_save().await.unwrap();
-        reporter.update_from_app(&app, &mut output);
+        reporter.update_from_app(&app, &mut output).await;
         let frame = std::str::from_utf8(&output)?;
         if action.is_empty() {
             assert!(frame.is_empty());
@@ -185,8 +187,16 @@ async fn background_side_grants_withdraw_and_recheck_the_parent_record() -> colo
     }
     assert_eq!(app.current_displayed_thread_id(), Some(id));
     let mut output = Vec::new();
+    let mut update = Box::pin(reporter.update_from_app(&app, &mut output));
+    {
+        let _busy = app.root_channel().unwrap().store.try_lock().unwrap();
+        assert!(update.as_mut().now_or_never().is_none());
+    }
+    update.await;
+    assert!(output.is_empty());
+
     app.ensure_thread_channel(child).mark_replay_only();
-    reporter.update_from_app(&app, &mut output);
+    reporter.update_from_app(&app, &mut output).await;
     assert!(std::str::from_utf8(&output)?.contains(":clear=1:"));
     assert_eq!(reporter.check_save().await, None);
     Ok(())

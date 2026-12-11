@@ -408,10 +408,9 @@ impl App {
             view.chat_widget.config_ref().clone()
         };
         Self::sync_session_permissions(&mut self.config, &prepared.session);
-        self.primary_session_configured = Some(prepared.session);
         self.adopt_runtime_overrides(prepared.runtime);
         self.switch_resident_view(tui, key, retain_previous);
-        self.reconcile_local_permissions();
+        self.reconcile_local_permissions().await;
         self.refresh_server_version_overview_notice(CODEX_CLI_VERSION);
         let notify = &self.local_settings.tui.notification_settings;
         tui.set_notification_settings(notify.method, notify.condition);

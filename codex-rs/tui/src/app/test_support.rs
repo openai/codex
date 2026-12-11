@@ -232,7 +232,6 @@ pub(crate) async fn make_test_app() -> Box<App> {
         sidebar_press: None,
         primary_thread_id: None,
         last_subagent_backfill_attempt: None,
-        primary_session_configured: None,
         pending_primary_events: VecDeque::new(),
         dynamic_tool_status_updates: tokio::sync::broadcast::channel(/*capacity*/ 64).0,
         pending_startup_thread_start: false,

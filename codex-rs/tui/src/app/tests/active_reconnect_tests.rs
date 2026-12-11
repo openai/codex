@@ -621,7 +621,6 @@ async fn reconnect_reconciles_offscreen_pending_profile_before_restoring_permiss
             .await
             .set_session(session.clone(), Vec::new());
         if id == primary {
-            app.primary_session_configured = Some(session);
             app.upsert_agent_picker_thread(
                 id, /*agent_nickname*/ None, /*agent_role*/ None,
                 /*is_closed*/ false,

@@ -25,7 +25,7 @@ pub(super) fn reserve_response() -> GetAccountRateLimitsResponse {
     .unwrap()
 }
 
-pub(super) fn configure_reserve_catalog(app: &mut App) {
+pub(super) async fn configure_reserve_catalog(app: &mut App) {
     let mut models = app.model_catalog.try_list_models().unwrap();
     let mut reserve = models
         .iter()
@@ -52,7 +52,8 @@ pub(super) fn configure_reserve_catalog(app: &mut App) {
     init.has_chatgpt_account = true;
     init.has_codex_backend_auth = true;
     app.replace_chat_widget(ChatWidget::new_with_app_event(init));
-    app.configure_test_session(app.primary_session_configured.clone().unwrap());
+    let session = app.root_session().await.unwrap();
+    app.configure_test_session(session);
     app.chat_widget.set_model("gpt-5.5");
 }
 
@@ -61,12 +62,12 @@ async fn luna_reserve_recovery_survives_task_reconstruction() -> Result<()> {
     let (mut app, _events, _ops) = make_test_app_with_channels().await;
     let (mut server, requests, proxy) =
         backend_banner_fallback_tests::start_fallback_thread(&mut app).await?;
-    configure_reserve_catalog(&mut app);
+    configure_reserve_catalog(&mut app).await;
     app.chat_widget
         .set_reasoning_effort(Some(ReasoningEffortConfig::High));
     app.chat_widget.update_backend_banner(&reserve_response());
     app.apply_backend_banner_fallback(&mut server).await;
-    let mut resumed = app.primary_session_configured.clone().unwrap();
+    let mut resumed = app.root_session().await.unwrap();
     resumed.model = "gpt-reserve".into();
     resumed.collaboration_mode = Some(Box::new(app.chat_widget.effective_collaboration_mode()));
     let mut tui = crate::tui::test_support::make_test_tui()?;
@@ -119,7 +120,7 @@ async fn luna_reserve_entry_dispatches_an_already_queued_turn_with_accepted_sett
         let (mut app, mut events, _ops) = make_test_app_with_channels().await;
         let (mut server, requests, proxy) =
             backend_banner_fallback_tests::start_fallback_thread(&mut app).await?;
-        configure_reserve_catalog(&mut app);
+        configure_reserve_catalog(&mut app).await;
         app.chat_widget
             .set_feature_enabled(Feature::FastMode, /*enabled*/ true);
         app.chat_widget.set_service_tier(Some("fast".into()));
@@ -185,7 +186,7 @@ async fn luna_reserve_recovery_restores_task_and_pending_turn_after_fresh_backen
         let (mut app, mut events, _ops) = make_test_app_with_channels().await;
         let (mut server, requests, proxy) =
             backend_banner_fallback_tests::start_fallback_thread(&mut app).await?;
-        configure_reserve_catalog(&mut app);
+        configure_reserve_catalog(&mut app).await;
         app.chat_widget
             .set_feature_enabled(Feature::FastMode, /*enabled*/ false);
         app.chat_widget
@@ -311,7 +312,7 @@ async fn luna_reserve_recovery_requires_permission_and_no_remaining_blocker() ->
     let (mut app, _events, _ops) = make_test_app_with_channels().await;
     let (mut server, requests, proxy) =
         backend_banner_fallback_tests::start_fallback_thread(&mut app).await?;
-    configure_reserve_catalog(&mut app);
+    configure_reserve_catalog(&mut app).await;
     app.chat_widget.update_backend_banner(&reserve_response());
     app.apply_backend_banner_fallback(&mut server).await;
     requests.lock().unwrap().clear();
@@ -358,7 +359,7 @@ async fn luna_reserve_recovery_does_not_override_manual_choice_or_account_change
         let (mut app, _events, _ops) = make_test_app_with_channels().await;
         let (mut server, requests, proxy) =
             backend_banner_fallback_tests::start_fallback_thread(&mut app).await?;
-        configure_reserve_catalog(&mut app);
+        configure_reserve_catalog(&mut app).await;
         app.chat_widget.update_backend_banner(&reserve_response());
         app.apply_backend_banner_fallback(&mut server).await;
         requests.lock().unwrap().clear();

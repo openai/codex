@@ -1333,7 +1333,7 @@ impl App {
             }
         }
         let inferred_session = if let ServerNotification::ThreadStarted(started) = &notification
-            && self.primary_session_configured.is_some()
+            && self.primary_thread_id.is_some()
         {
             self.upsert_agent_picker_thread(
                 thread_id,
@@ -1475,7 +1475,7 @@ impl App {
             } else if self.primary_thread_id == Some(thread_id)
                 && !self.chat_widget.is_read_only_view()
             {
-                self.reconcile_local_permissions();
+                self.reconcile_local_permissions().await;
             }
             notification = None;
         }
@@ -1558,7 +1558,7 @@ impl App {
         thread_id: ThreadId,
         notification: &ThreadStartedNotification,
     ) -> Option<ThreadSessionState> {
-        let mut session = self.primary_session_configured.clone()?;
+        let mut session = self.root_session().await?;
         session.read_only_history = false;
         session.thread_settings_confirmed = false;
         session.confirmed_permissions = None;
@@ -1704,7 +1704,7 @@ impl App {
 
     // A live blank skips thread/resume, and a subscribed thread may ignore its
     // overrides. A delayed settings notification can also supersede them after attach.
-    pub(super) fn reconcile_local_permissions(&mut self) {
+    pub(super) async fn reconcile_local_permissions(&mut self) {
         if self.app_server_target.uses_remote_workspace()
             || (self.runtime_permission_profile_override.is_none()
                 && self.runtime_approval_policy_override.is_none()
@@ -1743,8 +1743,8 @@ impl App {
             self.runtime_permission_profile_override = None;
         }
         // Keep App's own constraints when saving the next backend snapshot.
-        if let Some(session) = &self.primary_session_configured {
-            Self::sync_session_permissions(&mut self.config, session);
+        if let Some(session) = self.root_session().await {
+            Self::sync_session_permissions(&mut self.config, &session);
         }
     }
 
@@ -1788,7 +1788,6 @@ impl App {
         }
         self.threads.overview.hidden_threads.remove(&thread_id);
         self.threads.overview.threads.entry(thread_id).or_default();
-        self.primary_session_configured = Some(session.clone());
         self.upsert_agent_picker_thread(
             thread_id, /*agent_nickname*/ None, /*agent_role*/ None,
             /*is_closed*/ false,

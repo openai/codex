@@ -1344,7 +1344,7 @@ async fn known_thread_started_preserves_session_without_reading_unmaterialized_r
     let temp_dir = tempfile::tempdir().expect("temp dir");
     let thread_id = ThreadId::new();
     let session = test_thread_session(thread_id, temp_dir.path().to_path_buf());
-    app.primary_session_configured = Some(session.clone());
+    app.primary_thread_id = Some(thread_id);
     app.threads.thread_event_channels.insert(
         thread_id,
         ThreadEventChannel::new_with_session(

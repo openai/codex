@@ -152,10 +152,10 @@ impl Reporter {
         self.eligible = false;
     }
 
-    pub(super) fn update_from_app(&mut self, app: &super::App, writer: &mut impl Write) {
+    pub(super) async fn update_from_app(&mut self, app: &super::App, writer: &mut impl Write) {
         let mut grants = Vec::new();
-        let parent = app.terminal_resume_candidate().and_then(|parent| {
-            grants.push(WriteAccess::for_session(parent)?);
+        let parent = app.terminal_resume_candidate().await.and_then(|parent| {
+            grants.push(WriteAccess::for_session(&parent)?);
             // A side chat can have wider write access than its parent.
             for id in app.threads.side_threads.keys() {
                 let channel = app.threads.thread_event_channels.get(id)?;
@@ -171,7 +171,11 @@ impl Reporter {
             self.grants = grants;
             self.invalidate();
         }
-        self.update(parent, app.chat_widget.has_persistable_activity(), writer);
+        self.update(
+            parent.as_deref(),
+            app.chat_widget.has_persistable_activity(),
+            writer,
+        );
     }
 
     fn update(

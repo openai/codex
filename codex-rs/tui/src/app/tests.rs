@@ -2982,7 +2982,7 @@ fn selected_and_resumed_threads_use_server_capability_for_v1_and_v2_children() -
             );
             let composer = normalize_snapshot_paths(render_bottom_popup(&app.chat_widget, /*width*/ 80));
             let exit = app
-                .exit_info(ExitReason::UserRequested)
+                .exit_info(ExitReason::UserRequested).await
                 .format_exit_messages(/*color_enabled*/ false)
                 .join("\n")
                 .replace(&root_thread_id.to_string(), "ROOT_ID")
@@ -3114,7 +3114,7 @@ fn selected_and_resumed_threads_use_server_capability_for_v1_and_v2_children() -
         )
         .await?;
         while app_event_rx.try_recv().is_ok() {}
-        assert_eq!(app.exit_info(ExitReason::UserRequested).resume_hint, None);
+        assert_eq!(app.exit_info(ExitReason::UserRequested).await.resume_hint, None);
         app.chat_widget
             .restore_user_message_to_composer("direct resume stays view-only".into());
         let draft = app.chat_widget.composer_text_with_pending();
@@ -7539,7 +7539,6 @@ async fn inactive_thread_started_notification_initializes_replay_session() -> Re
 
     app.primary_thread_id = Some(main_thread_id);
     app.bind_thread_view(Some(main_thread_id));
-    app.primary_session_configured = Some(primary_session.clone());
     app.threads.thread_event_channels.insert(
         main_thread_id,
         ThreadEventChannel::new_with_session(
@@ -7666,7 +7665,6 @@ async fn inactive_thread_started_notification_preserves_primary_model_when_path_
 
     app.primary_thread_id = Some(main_thread_id);
     app.bind_thread_view(Some(main_thread_id));
-    app.primary_session_configured = Some(primary_session.clone());
     app.threads.thread_event_channels.insert(
         main_thread_id,
         ThreadEventChannel::new_with_session(
@@ -7798,7 +7796,15 @@ async fn thread_read_session_state_does_not_reuse_primary_permission_profile() {
         .await;
     assert!(cold_session.read_only_history);
 
-    app.primary_session_configured = Some(primary_session);
+    app.enqueue_primary_thread_session(primary_session, Vec::new())
+        .await
+        .unwrap();
+    app.chat_widget
+        .set_permission_profile_with_active_profile(
+            PermissionProfile::read_only(),
+            /*active_permission_profile*/ None,
+        )
+        .unwrap();
     let session = app
         .session_state_for_thread_read(read_thread_id, &thread, thread.cwd.to_inferred_path_uri())
         .await;
@@ -9239,7 +9245,6 @@ async fn make_test_app() -> Box<App> {
         sidebar_press: None,
         primary_thread_id: None,
         last_subagent_backfill_attempt: None,
-        primary_session_configured: None,
         pending_primary_events: VecDeque::new(),
         dynamic_tool_status_updates: tokio::sync::broadcast::channel(/*capacity*/ 64).0,
         pending_startup_thread_start: false,
@@ -9355,7 +9360,6 @@ pub(super) async fn make_test_app_with_channels() -> (
             sidebar_press: None,
             primary_thread_id: None,
             last_subagent_backfill_attempt: None,
-            primary_session_configured: None,
             pending_primary_events: VecDeque::new(),
             dynamic_tool_status_updates: tokio::sync::broadcast::channel(/*capacity*/ 64).0,
             pending_startup_thread_start: false,
@@ -12534,6 +12538,7 @@ async fn override_turn_context_sends_thread_settings_update() {
             crate::start_embedded_app_server_for_picker(app.chat_widget.config_ref())
                 .await
                 .expect("embedded app server");
+        app.bind_test_backend(app_server.backend_id());
         let started = app_server
             .start_thread(app.chat_widget.config_ref())
             .await
@@ -12575,10 +12580,7 @@ async fn override_turn_context_sends_thread_settings_update() {
 
         assert_eq!(handled, true);
         assert_eq!(
-            app.primary_session_configured
-                .as_ref()
-                .expect("primary session")
-                .model,
+            app.root_session().await.expect("primary session").model,
             initial_model,
             "thread/settings/update response is only an ack; cached state changes on notification"
         );
@@ -12620,8 +12622,8 @@ async fn override_turn_context_sends_thread_settings_update() {
         )
         .await;
         let updated_session = app
-            .primary_session_configured
-            .as_ref()
+            .root_session()
+            .await
             .expect("primary session should be updated from notification");
         assert_eq!(updated_session.model, initial_model);
         assert_eq!(updated_session.reasoning_effort, initial_effort);
@@ -13117,7 +13119,6 @@ async fn inactive_thread_settings_notification_updates_cached_collaboration_mode
 
     app.primary_thread_id = Some(primary_thread_id);
     app.bind_thread_view(Some(primary_thread_id));
-    app.primary_session_configured = Some(primary_session.clone());
     app.threads.thread_event_channels.insert(
         primary_thread_id,
         ThreadEventChannel::new_with_session(

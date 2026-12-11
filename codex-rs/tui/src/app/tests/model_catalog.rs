@@ -78,7 +78,6 @@ async fn model_picker_refresh_updates_app_catalog_from_app_server() -> Result<()
     session.model = "gpt-5.5".to_string();
     app.primary_thread_id = Some(thread_id);
     app.bind_thread_view(Some(thread_id));
-    app.primary_session_configured = Some(session.clone());
     app.threads.thread_event_channels.insert(
         thread_id,
         ThreadEventChannel::new_with_session(/*capacity*/ 4, session.clone(), Vec::new()),
@@ -148,10 +147,7 @@ async fn model_picker_refresh_updates_app_catalog_from_app_server() -> Result<()
     session.service_tier = fast.map(str::to_string);
     let channel = &app.threads.thread_event_channels[&thread_id];
     let cached = channel.store.lock().await.session.clone();
-    assert_eq!(
-        (&app.primary_session_configured, &cached),
-        (&Some(session.clone()), &Some(session.clone()))
-    );
+    assert_eq!(cached.as_ref(), Some(&session));
     app.chat_widget.handle_thread_session(test_thread_session(
         ThreadId::new(),
         test_path_buf("/tmp/other"),

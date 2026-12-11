@@ -49,7 +49,6 @@ async fn reconnect_daemon_command_center_after_socket_replacement_without_a_conv
             let mut session = test_thread_session(id, app.config.cwd.to_path_buf());
             session.approval_policy = AskForApproval::OnRequest;
             session.permission_profile = PermissionProfile::read_only();
-            app.primary_session_configured = Some(session.clone());
             app.chat_widget.handle_thread_session(session.clone());
             app.ensure_thread_channel(id)
                 .store
@@ -608,14 +607,7 @@ async fn reconnect_daemon_command_center_after_socket_replacement_without_a_conv
             ))
             .await?;
             assert!(!app.thread_unavailable(id));
-            assert_eq!(
-                app.primary_session_configured,
-                app.threads.thread_event_channels[&id]
-                    .store
-                    .lock()
-                    .await
-                    .session
-            );
+            assert_eq!(app.root_session().await.unwrap().thread_id, id);
             assert!(!app.threads.agent_navigation.get(&id).unwrap().is_closed);
             app.threads.agent_navigation.mark_running(id);
             assert!(app.threads.agent_navigation.get(&id).unwrap().is_running);

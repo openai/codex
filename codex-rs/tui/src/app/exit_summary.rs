@@ -24,28 +24,36 @@ pub struct DisconnectInfo {
 
 impl App {
     /// Restore the displayed local conversation, including when its sidebar has focus.
-    pub(super) fn terminal_resume_candidate(&self) -> Option<&ThreadSessionState> {
-        let session = self.primary_session_configured.as_ref()?;
+    pub(super) async fn terminal_resume_candidate(
+        &self,
+    ) -> Option<tokio::sync::MappedMutexGuard<'_, ThreadSessionState>> {
         let id = self.sidebar_parent()?;
         if self.app_server_target.uses_remote_workspace()
             || self.is_offline()
-            || id != session.thread_id
             || self.should_attach_live_thread_for_selection(id)
             || self.threads.agent_navigation.is_parent_owned(id)
             || self.chat_widget.thread_id() != self.current_displayed_thread_id()
-            || session.read_only_history
             || (self.chat_widget.thread_id() == Some(id) && self.chat_widget.is_read_only_view())
             || self.threads.overview.removed_threads.contains(&id)
             || self.threads.overview.pending_archives.contains_key(&id)
-            || session
-                .default_environment_cwd
-                .as_ref()
-                .is_some_and(|cwd| !cwd.is_server_local)
         {
             return None;
         }
-        session.rollout_path.as_ref()?;
-        Some(session)
+        // A worker can briefly hold the store. Contention must not withdraw
+        // a verified resume record or discard a pending save check.
+        let store = self.root_channel()?.store.lock().await;
+        tokio::sync::MutexGuard::try_map(store, |store| {
+            store.session.as_mut().filter(|session| {
+                session.thread_id == id
+                    && !session.read_only_history
+                    && session.rollout_path.is_some()
+                    && session
+                        .default_environment_cwd
+                        .as_ref()
+                        .is_none_or(|cwd| cwd.is_server_local)
+            })
+        })
+        .ok()
     }
 
     pub(super) async fn finish_pending_archives(
@@ -68,34 +76,23 @@ impl App {
         warnings
     }
 
-    pub(super) fn exit_info(&self, exit_reason: ExitReason) -> AppExitInfo {
+    pub(super) async fn exit_info(&self, exit_reason: ExitReason) -> AppExitInfo {
         let displayed_thread_id = self.chat_widget.thread_id();
         let displayed = displayed_thread_id.or(self.primary_thread_id);
         let (thread_id, thread_name, rollout_path) =
             if matches!(self.app_server_target, AppServerTarget::Embedded)
                 && displayed.is_some_and(|id| self.threads.agent_navigation.is_parent_owned(id))
             {
-                // The thread store sees renames after startup. Fall back to the initial session
-                // if the store is busy during shutdown.
-                let store = self
-                    .primary_thread_id
-                    .and_then(|id| self.threads.thread_event_channels.get(&id))
-                    .and_then(|channel| channel.store.try_lock().ok());
-                let primary = store
-                    .as_ref()
-                    .and_then(|store| store.session.as_ref())
-                    .or(self.primary_session_configured.as_ref())
-                    .filter(|session| {
-                        !self
-                            .threads
-                            .agent_navigation
-                            .is_parent_owned(session.thread_id)
-                    });
-                (
-                    self.primary_thread_id.or(displayed),
-                    primary.and_then(|session| session.thread_name.clone()),
-                    primary.and_then(|session| session.rollout_path.clone()),
-                )
+                let root = self.root_session().await.filter(|session| {
+                    !self
+                        .threads
+                        .agent_navigation
+                        .is_parent_owned(session.thread_id)
+                });
+                let (name, path) = root
+                    .map(|session| (session.thread_name, session.rollout_path))
+                    .unwrap_or_default();
+                (self.primary_thread_id.or(displayed), name, path)
             } else {
                 (
                     displayed,

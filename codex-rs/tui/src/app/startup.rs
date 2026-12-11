@@ -1240,7 +1240,6 @@ See the Codex keymap documentation for supported actions and examples."
             sidebar_press: None,
             primary_thread_id: None,
             last_subagent_backfill_attempt: None,
-            primary_session_configured: None,
             pending_primary_events: VecDeque::new(),
             dynamic_tool_status_updates,
             pending_startup_thread_start,
@@ -1650,7 +1649,7 @@ See the Codex keymap documentation for supported actions and examples."
                         && has_pending_app_events))
                     .then_some(displayed_owner);
                 let initial_session_header_pending = waiting_for_initial_session_header
-                    && app.primary_session_configured.is_some()
+                    && app.primary_thread_id.is_some()
                     && has_pending_app_events;
                 let block_terminal_input_for_pending_startup_events =
                     (!matches!(app.app_server_target, AppServerTarget::Embedded)
@@ -1684,7 +1683,7 @@ See the Codex keymap documentation for supported actions and examples."
                 }
                 tui_events.coalesce_divider_drags = app.divider_drag.is_some();
                 if let Some(reporter) = &mut tui.terminal_resume {
-                    reporter.update_from_app(&app, &mut std::io::stdout());
+                    reporter.update_from_app(&app, &mut std::io::stdout()).await;
                 }
                 let draw_only = app.defer_input_for_editor();
                 // Sample after queued work and event handlers have applied their state changes.
@@ -2188,7 +2187,7 @@ See the Codex keymap documentation for supported actions and examples."
                 return Err(err.wrap_err(archive_warnings.join("\n")));
             }
         };
-        let mut info = app.exit_info(exit_reason);
+        let mut info = app.exit_info(exit_reason).await;
         info.archive_warnings = archive_warnings;
         // Once raw mode is disabled, a second Ctrl+C becomes a console event.
         // Subscribe before that handoff and keep the listener through the final write.

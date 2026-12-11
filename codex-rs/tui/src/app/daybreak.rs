@@ -84,11 +84,6 @@ impl App {
             }
         }
         self.chat_widget.set_daybreak_enabled(enabled);
-        if self.primary_thread_id == Some(thread_id)
-            && let Some(session) = self.primary_session_configured.as_mut()
-        {
-            session.daybreak_enabled = enabled;
-        }
         if let Some(channel) = self.threads.thread_event_channels.get(&thread_id) {
             let mut store = channel.store.lock().await;
             if let Some(session) = store.session.as_mut() {

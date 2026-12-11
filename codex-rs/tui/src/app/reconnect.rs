@@ -803,7 +803,6 @@ impl App {
                     &started.turns,
                     super::sidebar_subagents::OutcomeReplay::Reconnect,
                 );
-                self.primary_session_configured = Some(started.session.clone());
             }
             if started.blocks_direct_input {
                 self.threads.agent_navigation.mark_parent_owned(id);
@@ -845,7 +844,6 @@ impl App {
         } else {
             self.thread_views.detach();
             self.primary_thread_id = None;
-            self.primary_session_configured = None;
             self.park_dot();
             let init = self.chatwidget_init_for_forked_or_resumed_thread(
                 tui,

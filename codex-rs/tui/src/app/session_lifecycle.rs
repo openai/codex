@@ -966,12 +966,6 @@ impl App {
             }
             store.recap_progress()
         };
-        if !is_replay_only
-            && self.primary_thread_id == Some(thread_id)
-            && let Some(session) = &snapshot.session
-        {
-            self.primary_session_configured = Some(session.clone());
-        }
         snapshot.input_state = snapshot.input_state.or(self
             .threads
             .input_states
@@ -1251,7 +1245,6 @@ impl App {
         self.retain_views_for_reset(destination.is_some());
         self.primary_thread_id = None;
         self.last_subagent_backfill_attempt = None;
-        self.primary_session_configured = None;
         self.pending_primary_events.clear();
         self.reconnect.startup_cloud_losses.clear();
         if voice_owner.is_none() {
@@ -2419,7 +2412,7 @@ impl App {
                     }
                 }
                 if switched_backend && view.is_interactive() {
-                    self.reconcile_local_permissions();
+                    self.reconcile_local_permissions().await;
                 }
                 view.apply(self, resumed_thread_id);
                 self.finish_selected_search(resumed_thread_id);

@@ -87,9 +87,9 @@ pub(super) async fn resume_displayed_thread(
     let target = SessionTarget {
         backend_id: app_server.backend_id(),
         path: app
-            .primary_session_configured
-            .as_ref()
-            .and_then(|session| session.rollout_path.clone()),
+            .root_session()
+            .await
+            .and_then(|session| session.rollout_path),
         thread_id,
         cwd: None,
         history_mode: None,

@@ -1138,9 +1138,6 @@ impl App {
                     .store.lock().await.session.clone()
                     .ok_or_else(|| color_eyre::eyre::eyre!("reverted thread has no session"))?;
                 session.rollout_path = reverted.thread.path.clone();
-                if self.primary_thread_id == Some(thread_id) {
-                    self.primary_session_configured = Some(session.clone());
-                }
                 self.threads.thread_event_channels.remove(&thread_id);
                 self.thread_views.detach();
                 self.recap.reset_for_new_thread(Instant::now());

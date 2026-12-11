@@ -4260,6 +4260,7 @@ async fn returning_from_side_chat_reads_parent_only_when_reattaching() -> Result
         /*failed_thread_name*/ None,
     )
     .await?;
+    app.bind_test_backend(server.backend_id());
     let started = server.start_thread(&app.config).await?;
     let parent = started.session.thread_id;
     app.enqueue_primary_thread_session(started.session, started.turns)
@@ -4279,10 +4280,13 @@ async fn returning_from_side_chat_reads_parent_only_when_reattaching() -> Result
         app.select_agent_thread(&mut tui, &mut server, child)
             .await?;
         assert_eq!(app.current_displayed_thread_id(), Some(child));
-        assert_eq!(app.terminal_resume_candidate().unwrap().thread_id, parent);
+        assert_eq!(
+            app.terminal_resume_candidate().await.unwrap().thread_id,
+            parent
+        );
         if needs_reattach {
             app.ensure_thread_channel(parent).mark_replay_only();
-            assert!(app.terminal_resume_candidate().is_none());
+            assert!(app.terminal_resume_candidate().await.is_none());
             server
                 .thread_set_name(parent, "Saved parent".to_string())
                 .await?;
@@ -4297,9 +4301,17 @@ async fn returning_from_side_chat_reads_parent_only_when_reattaching() -> Result
         app.select_agent_thread(&mut tui, &mut server, parent)
             .await?;
         assert_eq!(app.current_displayed_thread_id(), Some(parent));
-        let channel = &app.threads.thread_event_channels[&parent];
-        let live = channel.store.lock().await;
-        assert_eq!(app.terminal_resume_candidate(), live.session.as_ref());
+        if needs_reattach {
+            let session = app.terminal_resume_candidate().await.unwrap();
+            assert_eq!(session.thread_name.as_deref(), Some("Saved parent"));
+            assert_eq!(
+                session
+                    .active_permission_profile
+                    .as_ref()
+                    .map(|p| p.id.as_str()),
+                Some(":workspace")
+            );
+        }
         let reads = recorded_params(&requests, "thread/read");
         assert_eq!(
             reads
@@ -5185,8 +5197,8 @@ async fn approve_for_me_updates_only_the_initially_resumed_thread() -> Result<()
         /*new_thread_name*/ None,
     )
     .await;
-    let fresh = app.primary_session_configured.as_ref().unwrap();
-    assert_eq!(permissions(fresh), defaults);
+    let fresh = app.root_session().await.unwrap();
+    assert_eq!(permissions(&fresh), defaults);
     let other = create_history_rollout(&app.config, ThreadHistoryMode::Legacy, "other")?;
     let other = server
         .resume_thread(&local, app.config.clone(), other, model.clone())
@@ -5300,7 +5312,7 @@ async fn read_only_history_hides_the_statusline_until_interactive_resume() -> Re
     app.enqueue_primary_thread_session(view.session, view.turns)
         .await?;
     assert!(app.chat_widget.statusline_state().is_none());
-    assert!(app.terminal_resume_candidate().is_none());
+    assert!(app.terminal_resume_candidate().await.is_none());
     let footer = render_bottom_popup(&app.chat_widget, /*width*/ 100);
     insta::assert_snapshot!(footer, @r"
     › Ask Codex to do anything
@@ -5331,8 +5343,10 @@ async fn read_only_history_hides_the_statusline_until_interactive_resume() -> Re
     app.enqueue_primary_thread_session(live.session, live.turns)
         .await?;
     assert!(app.chat_widget.statusline_state().is_some());
-    let resumed = app.terminal_resume_candidate().unwrap();
-    assert_eq!(resumed.thread_id, thread_id);
+    assert_eq!(
+        app.terminal_resume_candidate().await.unwrap().thread_id,
+        thread_id
+    );
     let footer = render_bottom_popup(&app.chat_widget, /*width*/ 100);
     assert!(footer.contains(&thread_id.to_string()), "{footer}");
     app.chat_widget
@@ -9466,7 +9480,7 @@ async fn change_directory_scenario() -> Result<()> {
     let base = meta.meta.history_base;
     assert!(copied.contains("saved history") || base.is_some_and(|h| h.thread_id == original));
     assert_eq!(app.config.cwd, trusted.clone().abs());
-    let configured = app.primary_session_configured.as_ref().expect("session");
+    let configured = app.root_session().await.expect("session");
     let source = codex_utils_path_uri::PathUri::from_abs_path(&agents.abs());
     assert!(configured.instruction_source_paths.contains(&source));
     assert_eq!(configured.approvals_reviewer, ApprovalsReviewer::AutoReview);

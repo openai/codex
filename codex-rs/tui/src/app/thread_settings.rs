@@ -234,12 +234,6 @@ impl App {
         if let Some(blank) = self.threads.overview.blank_sessions.get_mut(&thread_id) {
             apply_thread_settings_to_session(&mut blank.session, settings, &cwd);
         }
-        if self.primary_thread_id == Some(thread_id)
-            && let Some(session) = self.primary_session_configured.as_mut()
-        {
-            apply_thread_settings_to_session(session, settings, &cwd);
-        }
-
         if let Some(channel) = self.threads.thread_event_channels.get(&thread_id) {
             let mut store = channel.store.lock().await;
             if let Some(session) = store.session.as_mut() {
