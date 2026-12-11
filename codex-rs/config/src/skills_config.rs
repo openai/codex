@@ -36,6 +36,22 @@ pub struct ScopedSkillsConfig {
     pub required: Vec<String>,
 }
 
+/// How skills are presented in the model-visible catalog.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillCatalogLayout {
+    #[default]
+    Legacy,
+    Descriptions,
+    DescriptionsAndNames,
+}
+
+impl SkillCatalogLayout {
+    pub fn is_grouped(self) -> bool {
+        self != Self::Legacy
+    }
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq, JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct SkillsConfig {

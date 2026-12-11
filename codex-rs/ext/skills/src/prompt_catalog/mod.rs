@@ -1,10 +1,15 @@
 //! Projects policy-checked skills into the entries shown in a grouped skills catalog.
 
+mod budget;
 #[cfg(test)]
 mod entries_tests;
 mod visible;
 use visible::VisibleSkillCatalog;
+#[cfg(test)]
+#[path = "catalog_tests.rs"]
+mod tests;
 
+use codex_config::SkillCatalogLayout;
 use codex_utils_plugins::PluginIndex;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -96,6 +101,7 @@ fn catalog_entries(
                 );
             }
         }
+        entry.bound_routes();
         entries.push(entry);
     }
     for primary in catalog.standalone_skills {
@@ -146,14 +152,60 @@ struct Entry {
     description: String,
     // Each printable route owns only the children that can be read through it.
     routes: BTreeMap<String, BTreeSet<String>>,
+    omitted_children: usize,
     prioritized: bool,
     roots: BTreeMap<String, String>,
     access: BTreeMap<String, bool>,
 }
 
+fn plugin_label(count: usize) -> String {
+    match count {
+        0 => String::new(),
+        1 => " (plugin, 1 skill)".to_owned(),
+        _ => format!(" (plugin, {count} skills)"),
+    }
+}
+
 impl Entry {
     fn children(&self) -> BTreeSet<&str> {
         self.routes.values().flatten().map(String::as_str).collect()
+    }
+
+    // A private sibling rules out directory discovery. Prefer the shortest complete
+    // routes, including shared routes, over losing the entire plugin to a long list.
+    fn bound_routes(&mut self) {
+        if self.routes.len() < 2 {
+            return;
+        }
+        let count = self.children().len();
+        let header = format!("- {} []{}\n", self.name, plugin_label(count));
+        let capacity = codex_utils_string::approx_bytes_for_tokens(ENTRY_TOKENS);
+        let route_bytes = self.routes.keys().map(|r| r.len() + 2).sum::<usize>() - 2;
+        if header.len() + route_bytes <= capacity {
+            return;
+        }
+        let mut routes = std::mem::take(&mut self.routes)
+            .into_iter()
+            .collect::<Vec<_>>();
+        routes.sort_by_key(|(path, _)| path.len());
+        let mut used = header.len();
+        for (route, skills) in routes {
+            let extra = route.len() + if self.routes.is_empty() { 0 } else { 2 };
+            if used + extra > capacity && !self.routes.is_empty() {
+                break;
+            }
+            used += extra;
+            self.routes.insert(route, skills);
+        }
+        self.omitted_children = count - self.children().len();
+        self.roots.retain(|alias, _| {
+            self.routes.keys().any(|path| {
+                path == alias
+                    || path
+                        .strip_prefix(alias.as_str())
+                        .is_some_and(|rest| rest.starts_with('/'))
+            })
+        });
     }
 
     fn add_route(&mut self, route: String, child: Option<&str>) {
