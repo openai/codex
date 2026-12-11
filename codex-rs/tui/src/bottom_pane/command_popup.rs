@@ -251,6 +251,11 @@ impl CommandPopup {
                     CommandItem::Builtin(SlashCommand::Feedback) if self.disconnected => {
                         "show the current thread ID"
                     }
+                    CommandItem::Builtin(SlashCommand::Goal)
+                        if self.persistent_command_description.is_some() =>
+                    {
+                        "use persistent mode for long-running tasks"
+                    }
                     CommandItem::Builtin(SlashCommand::Persistent) => self
                         .persistent_command_description
                         .unwrap_or(item.description()),

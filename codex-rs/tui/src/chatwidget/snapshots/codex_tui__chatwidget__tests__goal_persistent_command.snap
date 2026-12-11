@@ -1,0 +1,9 @@
+---
+source: tui/src/chatwidget/tests/slash_commands.rs
+expression: menu
+---
+› /goal  use persistent mode for long-running tasks
+
+› /goal
+
+  GPT-5.5 default · /tmp/project

@@ -9365,6 +9365,7 @@ async fn thread_goal_pause_and_resume_without_a_goal_explain_how_to_create_one()
     let thread_id = server.start_thread(&app.config).await?.session.thread_id;
     app.activate_thread_channel(thread_id).await;
 
+    crate::chatwidget::tests::helpers::enable_traditional_goals(&mut app.chat_widget);
     for status in [ThreadGoalStatus::Paused, ThreadGoalStatus::Active] {
         app.set_thread_goal_status(&mut server, thread_id, status)
             .await;
@@ -9372,6 +9373,21 @@ async fn thread_goal_pause_and_resume_without_a_goal_explain_how_to_create_one()
             insta::assert_snapshot!(next_history_message(&mut events), @"■ No goal is set. Use `/goal <objective>` to create one.");
         }
     }
+    let mut model = crate::test_support::TEST_MODEL_PRESETS[0].clone();
+    model.show_in_picker = true;
+    model
+        .supported_reasoning_efforts
+        .push(codex_protocol::openai_models::ReasoningEffortPreset {
+            effort: ReasoningEffortConfig::Persistent,
+            description: "Continue working".into(),
+        });
+    app.bind_thread_view(Some(thread_id));
+    app.chat_widget.set_model(&model.model);
+    crate::chatwidget::tests::helpers::set_test_model_catalog(&mut app.chat_widget, vec![model]);
+    app.set_thread_goal_status(&mut server, thread_id, ThreadGoalStatus::Paused)
+        .await;
+    insta::assert_snapshot!(next_history_message(&mut events), @"■ No goal is currently set.");
+    insta::assert_snapshot!(next_history_message(&mut events), @"• Use /goal to enable persistent mode, then send your task.");
     server.shutdown().await?;
     Ok(())
 }

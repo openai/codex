@@ -22,6 +22,7 @@ use std::path::PathBuf;
 use crate::app_event::AppEvent;
 use crate::app_event_sender::AppEventSender;
 use crate::bottom_pane::MentionBinding;
+use crate::bottom_pane::QueuedInputAction;
 use crate::mention_codec::decode_history_mentions_with_at_mentions;
 use codex_message_history::HistoryBatchCursor;
 use codex_protocol::ThreadId;
@@ -53,6 +54,23 @@ pub(crate) struct HistoryEntry {
 }
 
 impl HistoryEntry {
+    // History has no command flag. Preserve the leading-space escape for model prompts
+    // even if the next model interprets /goal differently.
+    pub(super) fn for_action(mut self, action: QueuedInputAction) -> Self {
+        if matches!(
+            action,
+            QueuedInputAction::Literal | QueuedInputAction::Plain
+        ) && super::slash_commands::is_goal_prompt(&self.text)
+        {
+            self.text.insert(0, ' ');
+            for element in &mut self.text_elements {
+                element.byte_range.start += 1;
+                element.byte_range.end += 1;
+            }
+        }
+        self
+    }
+
     /// Creates a text-only history entry and decodes persisted mention bindings.
     ///
     /// Persistent history does not store attachments or original element metadata; selected task
@@ -322,6 +340,7 @@ impl ChatComposerHistory {
     }
 
     pub fn record_replayed_submission(&mut self, entry: HistoryEntry) {
+        let entry = entry.for_action(QueuedInputAction::Literal);
         if self.record_local_submission_inner(entry.clone()) {
             self.replay_seeded_history.push(entry);
         }

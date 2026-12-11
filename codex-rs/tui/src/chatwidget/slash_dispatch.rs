@@ -22,6 +22,7 @@ use crate::goal_files::GoalDraft;
 enum SlashCommandDispatchSource {
     Live,
     Queued,
+    QueuedPersistent,
 }
 
 struct PreparedSlashCommandArgs {
@@ -83,7 +84,7 @@ impl ChatWidget {
     /// rule as normal text.
     pub(super) fn handle_slash_command_dispatch(&mut self, cmd: SlashCommand) {
         self.dispatch_command(cmd);
-        if cmd == SlashCommand::Goal {
+        if cmd == SlashCommand::Goal && !self.persistent_mode_available() {
             self.bottom_pane.drain_pending_submission_state();
         }
         self.bottom_pane.record_pending_slash_command_history();
@@ -458,7 +459,13 @@ impl ChatWidget {
             SlashCommand::Plan => {
                 self.apply_plan_slash_command();
             }
-            SlashCommand::Persistent => self.toggle_persistent_mode(),
+            SlashCommand::Persistent => self.handle_persistent_command(cmd),
+            SlashCommand::Goal
+                if source != SlashCommandDispatchSource::Queued
+                    && self.persistent_mode_available() =>
+            {
+                self.handle_persistent_command(cmd);
+            }
             SlashCommand::Goal => {
                 if !self.config.features.enabled(Feature::Goals) {
                     return;
@@ -1245,6 +1252,15 @@ impl ChatWidget {
         &mut self,
         queued_message: QueuedUserMessage,
     ) -> QueueDrain {
+        let source = if queued_message.action == QueuedInputAction::PersistentCommand {
+            if !self.persistent_mode_available() {
+                self.add_error_message("Persistent mode is no longer available.".into());
+                return QueueDrain::Continue;
+            }
+            SlashCommandDispatchSource::QueuedPersistent
+        } else {
+            SlashCommandDispatchSource::Queued
+        };
         let QueuedUserMessage {
             user_message,
             pending_pastes,
@@ -1280,9 +1296,12 @@ impl ChatWidget {
         }
 
         let service_tier_commands = self.current_model_service_tier_commands();
-        let Some(command) =
-            find_slash_command(name, self.builtin_command_flags(), &service_tier_commands)
-        else {
+        let mut flags = self.builtin_command_flags();
+        if source == SlashCommandDispatchSource::Queued {
+            // A catalog refresh must not turn a legacy command into a persistent alias.
+            flags.persistent_command_description = None;
+        }
+        let Some(command) = find_slash_command(name, flags, &service_tier_commands) else {
             self.add_info_message(
                 format!(
                     r#"Unrecognized command '/{name}'. Type "/" for a list of supported commands."#
@@ -1295,7 +1314,7 @@ impl ChatWidget {
         if rest.is_empty() {
             return match command {
                 SlashCommandItem::Builtin(cmd) => {
-                    self.dispatch_command_from_source(cmd, SlashCommandDispatchSource::Queued);
+                    self.dispatch_command_from_source(cmd, source);
                     self.queued_command_drain_result(cmd)
                 }
                 SlashCommandItem::ServiceTier(command) => {
@@ -1305,6 +1324,8 @@ impl ChatWidget {
             };
         }
 
+        // Literal prompts were separated at enqueue time. Keep queued goal
+        // objectives as commands even if the model catalog has since changed.
         if !command.supports_inline_args() {
             self.submit_user_message(UserMessage {
                 text,
@@ -1430,6 +1451,10 @@ impl ChatWidget {
                     QueueDrain::Continue
                 }
             }
+            // Rejected mode commands won't open settings to restart the queue.
+            SlashCommand::Goal | SlashCommand::Persistent if self.active_side_conversation => {
+                QueueDrain::Continue
+            }
             SlashCommand::Feedback
             | SlashCommand::Warnings
             | SlashCommand::Export
@@ -1482,7 +1507,9 @@ impl ChatWidget {
             "'/{}' is unavailable in side conversations. {SIDE_SLASH_COMMAND_UNAVAILABLE_HINT}",
             cmd.command()
         ));
-        if !cmd.requires_dispatch_validation() && cmd != SlashCommand::Persistent {
+        if !cmd.requires_dispatch_validation()
+            && !matches!(cmd, SlashCommand::Persistent | SlashCommand::Goal)
+        {
             self.bottom_pane.drain_pending_submission_state();
         }
         false

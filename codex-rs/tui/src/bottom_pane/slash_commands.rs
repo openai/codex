@@ -5,6 +5,8 @@
 //! and ensures they stay in sync.
 use std::str::FromStr;
 
+use super::QueuedInputAction;
+use super::prompt_args::parse_slash_name;
 use crate::slash_command::SlashCommand;
 use crate::slash_command::built_in_slash_commands;
 
@@ -21,7 +23,21 @@ pub(crate) enum SlashCommandItem {
     ServiceTier(ServiceTierCommand),
 }
 
+pub(crate) const GOAL_CONTROLS: &[&str] = &["clear", "edit", "pause", "resume"];
+
 impl SlashCommandItem {
+    pub(crate) fn accepts_args(&self, args: &str, flags: BuiltinCommandFlags) -> bool {
+        if matches!(self, Self::Builtin(SlashCommand::Goal))
+            && flags.persistent_command_description.is_some()
+        {
+            return flags.goal_command_enabled
+                && GOAL_CONTROLS
+                    .iter()
+                    .any(|control| args.trim().eq_ignore_ascii_case(control));
+        }
+        self.supports_inline_args()
+    }
+
     pub(crate) fn command(&self) -> &str {
         match self {
             Self::Builtin(cmd) => cmd.command(),
@@ -71,7 +87,11 @@ pub(crate) fn builtins_for_input(flags: BuiltinCommandFlags) -> Vec<(&'static st
         .filter(|(_, cmd)| flags.connectors_enabled || *cmd != SlashCommand::Apps)
         .filter(|(_, cmd)| flags.plugins_command_enabled || *cmd != SlashCommand::Plugins)
         .filter(|(_, cmd)| flags.token_activity_command_enabled || *cmd != SlashCommand::Usage)
-        .filter(|(_, cmd)| flags.goal_command_enabled || *cmd != SlashCommand::Goal)
+        .filter(|(_, cmd)| {
+            flags.goal_command_enabled
+                || flags.persistent_command_description.is_some()
+                || *cmd != SlashCommand::Goal
+        })
         .filter(|(_, cmd)| {
             flags.persistent_command_description.is_some() || *cmd != SlashCommand::Persistent
         })
@@ -113,17 +133,46 @@ pub(crate) fn commands_for_popup(
     commands
 }
 
+/// Preserve the meaning of a command from the composer or a preset until delivery.
+pub(crate) fn queued_slash_action(text: &str, flags: BuiltinCommandFlags) -> QueuedInputAction {
+    if flags.persistent_command_description.is_some()
+        && let Some((name, args, _)) = parse_slash_name(text)
+        && let Some(cmd @ (SlashCommand::Goal | SlashCommand::Persistent)) =
+            find_builtin_command(name, flags)
+    {
+        if args.is_empty() {
+            return QueuedInputAction::PersistentCommand;
+        }
+        if !SlashCommandItem::Builtin(cmd).accepts_args(args, flags) {
+            return QueuedInputAction::Literal;
+        }
+    }
+    QueuedInputAction::ParseSlash
+}
+
+pub(crate) fn is_goal_prompt(text: &str) -> bool {
+    matches!(
+        parse_slash_name(text)
+            .and_then(|(name, _, _)| builtin_command_name(&name.to_ascii_lowercase())),
+        Some(SlashCommand::Goal | SlashCommand::Persistent)
+    )
+}
+
+pub(crate) fn builtin_command_name(name: &str) -> Option<SlashCommand> {
+    SlashCommand::from_str(name).ok().or_else(|| {
+        let repeated_os = name.strip_prefix('g')?.strip_suffix("al")?;
+        (!repeated_os.is_empty() && repeated_os.bytes().all(|byte| byte == b'o'))
+            .then_some(SlashCommand::Goal)
+    })
+}
+
 /// Find a single built-in command by a recognized name or alias, after applying feature gating.
 ///
 /// Side-conversation and token-activity gating are intentionally enforced by dispatch rather than
 /// command lookup so a typed command can produce a specific unavailable message while the popup
 /// still hides it.
 pub(crate) fn find_builtin_command(name: &str, flags: BuiltinCommandFlags) -> Option<SlashCommand> {
-    let cmd = SlashCommand::from_str(name).ok().or_else(|| {
-        let repeated_os = name.strip_prefix('g')?.strip_suffix("al")?;
-        (!repeated_os.is_empty() && repeated_os.bytes().all(|byte| byte == b'o'))
-            .then_some(SlashCommand::Goal)
-    })?;
+    let cmd = builtin_command_name(name)?;
     builtins_for_input(BuiltinCommandFlags {
         token_activity_command_enabled: true,
         daybreak_command_description: Some(""),

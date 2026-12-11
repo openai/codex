@@ -330,6 +330,13 @@ pub(crate) fn set_chatgpt_auth(chat: &mut ChatWidget) {
     chat.model_catalog = test_model_catalog(&chat.config);
 }
 
+pub(crate) fn enable_traditional_goals(chat: &mut ChatWidget) {
+    let model = get_available_model(chat, "gpt-5.5");
+    set_test_model_catalog(chat, vec![model]);
+    chat.sync_model_commands();
+    chat.set_feature_enabled(Feature::Goals, /*enabled*/ true);
+}
+
 pub(crate) fn set_test_model_catalog(chat: &mut ChatWidget, models: Vec<ModelPreset>) {
     chat.model_catalog = Arc::new(ModelCatalog::new(
         models,

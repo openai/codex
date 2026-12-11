@@ -606,6 +606,7 @@ pub enum QueuedInputAction {
     /// Keep command prefixes literal when submitting and recalling a model prompt.
     Literal,
     ParseSlash,
+    PersistentCommand,
     RunShell,
 }
 
@@ -1323,7 +1324,8 @@ impl ChatComposer {
     }
 
     pub(crate) fn record_local_user_message_history(&mut self, entry: HistoryEntry) {
-        self.history.record_local_submission(entry);
+        self.history
+            .record_local_submission(entry.for_action(QueuedInputAction::Literal));
     }
 
     pub(crate) fn record_replayed_user_message_history(&mut self, entry: HistoryEntry) {
@@ -3142,6 +3144,7 @@ impl ChatComposer {
             SlashValidation::Immediate,
             PendingPasteHandling::Expand,
         )
+        .map(|(text, elements, _)| (text, elements))
     }
 
     fn prepare_submission_text_with_options(
@@ -3149,7 +3152,7 @@ impl ChatComposer {
         record_history: bool,
         slash_validation: SlashValidation,
         pending_paste_handling: PendingPasteHandling,
-    ) -> Option<(String, Vec<TextElement>)> {
+    ) -> Option<(String, Vec<TextElement>, QueuedInputAction)> {
         let mut text = self.current_text();
         let command_prefix = self.draft.command_prefix();
         let original_input = text.clone();
@@ -3239,10 +3242,16 @@ impl ChatComposer {
             return None;
         }
         self.draft.recent_submission_mention_bindings = original_mention_bindings.clone();
+        let action = self.slash_input().queued_input_action(
+            original_input.trim(),
+            &text,
+            slash_validation == SlashValidation::Deferred,
+        );
         if record_history && (!text.is_empty() || !self.attachments.is_empty()) {
             let preserve_literal_paste = self.slash_commands_enabled()
-                && text.starts_with('!')
-                && !original_input.trim_start().starts_with('!');
+                && ((text.starts_with('!') && !original_input.trim_start().starts_with('!'))
+                    || (!original_pending_pastes.is_empty()
+                        && crate::bottom_pane::slash_commands::is_goal_prompt(&text)));
             let (history_text, history_text_elements) = if preserve_literal_paste {
                 let history_text = original_input.trim().to_string();
                 let history_text_elements = Self::trim_text_elements(
@@ -3254,7 +3263,7 @@ impl ChatComposer {
             } else {
                 (text.clone(), text_elements.clone())
             };
-            self.history.record_local_submission(HistoryEntry {
+            let entry = HistoryEntry {
                 text: history_text,
                 text_elements: history_text_elements,
                 local_image_paths: self.attachments.local_image_paths(),
@@ -3267,13 +3276,14 @@ impl ChatComposer {
                 } else {
                     Vec::new()
                 },
-            });
+            };
+            self.history
+                .record_local_submission(entry.for_action(action));
         }
         self.draft.pending_pastes.clear();
-        Some((text, text_elements))
+        Some((text, text_elements, action))
     }
 
-    /// Common logic for handling message submission/queuing.
     /// Returns the appropriate InputResult based on `should_queue`.
     fn handle_submission(&mut self, should_queue: bool) -> (InputResult, bool) {
         let result =
@@ -3340,15 +3350,11 @@ impl ChatComposer {
             let raw_text = self.draft.textarea.text();
             let defer_slash_validation = self.slash_input().should_parse_on_dequeue(raw_text);
             let preserve_pending_pastes = defer_slash_validation
+                && self.persistent_command_description.is_none()
                 && !self.draft.pending_pastes.is_empty()
                 && parse_slash_name(raw_text)
                     .is_some_and(|(name, _, _)| name == SlashCommand::Goal.command());
-            let pending_pastes = if preserve_pending_pastes {
-                self.draft.pending_pastes.clone()
-            } else {
-                Vec::new()
-            };
-            if let Some((text, text_elements)) = self.prepare_submission_text_with_options(
+            if let Some((text, text_elements, action)) = self.prepare_submission_text_with_options(
                 /*record_history*/ true,
                 if defer_slash_validation {
                     SlashValidation::Deferred
@@ -3361,20 +3367,25 @@ impl ChatComposer {
                     PendingPasteHandling::Expand
                 },
             ) {
-                let action = if text.starts_with('!') && !visible_shell_command {
-                    QueuedInputAction::Literal
-                } else {
-                    self.slash_input()
-                        .queued_input_action(&text, defer_slash_validation)
-                };
-                let (text, text_elements, pending_pastes) = if action == QueuedInputAction::Literal
+                let (action, text, text_elements, pending_pastes) = if text.starts_with('!')
+                    && !visible_shell_command
                 {
                     let text = original_input.trim().to_string();
-                    let text_elements =
+                    let elements =
                         Self::trim_text_elements(&original_input, &text, original_text_elements);
-                    (text, text_elements, original_pending_pastes)
+                    (
+                        QueuedInputAction::Literal,
+                        text,
+                        elements,
+                        original_pending_pastes,
+                    )
                 } else {
-                    (text, text_elements, pending_pastes)
+                    let pastes = if preserve_pending_pastes {
+                        original_pending_pastes
+                    } else {
+                        Vec::new()
+                    };
+                    (action, text, text_elements, pastes)
                 };
                 return (
                     InputResult::Queued {
@@ -3389,13 +3400,8 @@ impl ChatComposer {
             return (InputResult::None, true);
         }
 
-        // If the first line is a bare built-in slash command (no args),
-        // dispatch it even when the slash popup isn't visible. This preserves
-        // the workflow: type a prefix ("/di"), press Tab to complete to
-        // "/diff ", then press Enter/Ctrl+Shift+Q to run it. Tab moves the cursor beyond
-        // the '/name' token and our caret-based heuristic hides the popup,
-        // but Enter/Ctrl+Shift+Q should still dispatch the command rather than submit
-        // literal text.
+        // Tab completion moves the cursor beyond the command and closes the popup.
+        // Enter must still dispatch the completed command, e.g. "/diff ".
         if let Some(result) = self.try_dispatch_bare_slash_command() {
             return (result, true);
         }

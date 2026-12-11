@@ -112,7 +112,9 @@ impl QueuedUserMessage {
         match self.action {
             QueuedInputAction::Literal => true,
             QueuedInputAction::Plain => self.user_message.text.trim_start().starts_with('/'),
-            QueuedInputAction::ParseSlash | QueuedInputAction::RunShell => false,
+            QueuedInputAction::ParseSlash
+            | QueuedInputAction::PersistentCommand
+            | QueuedInputAction::RunShell => false,
         }
     }
 

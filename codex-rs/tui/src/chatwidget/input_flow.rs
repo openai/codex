@@ -107,6 +107,7 @@ impl ChatWidget {
         let follow_transcript = match &input_result {
             // Opening settings is not a request to leave the current reading anchor.
             // Inline commands still follow so their output (including usage errors) is visible.
+            InputResult::Command(SlashCommand::Goal) if self.persistent_mode_available() => false,
             InputResult::Command(
                 SlashCommand::Model
                 | SlashCommand::Persistent
@@ -177,12 +178,11 @@ impl ChatWidget {
                 pending_pastes,
             } => {
                 // Queue just the settings command. Images belong to the next draft.
-                let user_message =
-                    if action == QueuedInputAction::ParseSlash && text == "/persistent" {
-                        UserMessage::from(text)
-                    } else {
-                        self.user_message_from_submission(text, text_elements)
-                    };
+                let user_message = if action == QueuedInputAction::PersistentCommand {
+                    UserMessage::from(text)
+                } else {
+                    self.user_message_from_submission(text, text_elements)
+                };
                 if self.queue_user_message_with_options(user_message, action, pending_pastes) {
                     self.app_event_tx.send(AppEvent::FollowTranscript);
                 }
@@ -273,7 +273,10 @@ impl ChatWidget {
             && !self.is_user_turn_pending_or_running()
             && !self.input_queue.submissions_paused()
             && !self.input_queue.rate_limit_recovery_pending;
-        if action != QueuedInputAction::ParseSlash {
+        if !matches!(
+            action,
+            QueuedInputAction::ParseSlash | QueuedInputAction::PersistentCommand
+        ) {
             self.dismiss_empty_state();
         }
         if !should_run_now || action != QueuedInputAction::Plain {
@@ -468,7 +471,7 @@ impl ChatWidget {
                     }
                     break;
                 }
-                QueuedInputAction::ParseSlash => {
+                QueuedInputAction::ParseSlash | QueuedInputAction::PersistentCommand => {
                     self.dismiss_getting_started();
                     let drain = self.submit_queued_slash_prompt(queued_message);
                     if drain == QueueDrain::Stop {

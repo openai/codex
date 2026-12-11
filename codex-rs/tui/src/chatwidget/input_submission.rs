@@ -646,7 +646,7 @@ impl ChatWidget {
                 Some(text) => (text.as_str(), &[][..]),
                 None => (text.as_str(), elements),
             };
-            self.append_message_history_entry(encode_history_mentions_at_elements(
+            let mut entry = encode_history_mentions_at_elements(
                 text,
                 &encoded_mentions,
                 elements,
@@ -655,7 +655,14 @@ impl ChatWidget {
                 } else {
                     HistoryMentionMode::Standard
                 },
-            ));
+            );
+            // Cross-session history only stores text. Escape literal commands on recall.
+            if matches!(history_record, UserMessageHistoryRecord::UserMessageText)
+                && crate::bottom_pane::slash_commands::is_goal_prompt(text)
+            {
+                entry.insert(0, ' ');
+            }
+            self.append_message_history_entry(entry);
         }
 
         if let Some(pending_steer) = pending_steer {

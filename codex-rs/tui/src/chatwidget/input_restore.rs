@@ -838,7 +838,13 @@ impl ChatWidget {
         {
             messages.push(draft_message);
         }
-        Self::composer_state_from_user_message(merge_user_messages(messages), pending_pastes)
+        let mut state =
+            Self::composer_state_from_user_message(merge_user_messages(messages), pending_pastes);
+        if crate::bottom_pane::slash_commands::is_goal_prompt(&state.text) {
+            state.command_prefix =
+                CommandPrefixHandling::for_recall(&state.text, /*literal*/ true);
+        }
+        state
     }
 
     pub(super) fn restore_composer_state(&mut self, composer: ThreadComposerState) {

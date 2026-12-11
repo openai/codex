@@ -51,7 +51,7 @@ fn next_goal_objective(
 #[tokio::test]
 async fn goal_slash_command_accepts_objective_at_limit() {
     let (mut chat, mut rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
-    chat.set_feature_enabled(Feature::Goals, /*enabled*/ true);
+    enable_traditional_goals(&mut chat);
     let thread_id = ThreadId::new();
     chat.thread_id = Some(thread_id);
     let objective = "x".repeat(MAX_THREAD_GOAL_OBJECTIVE_CHARS);
@@ -77,7 +77,7 @@ async fn goal_slash_command_accepts_objective_at_limit() {
 #[tokio::test]
 async fn goal_slash_command_accepts_multiline_objective_after_blank_first_line() {
     let (mut chat, mut rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
-    chat.set_feature_enabled(Feature::Goals, /*enabled*/ true);
+    enable_traditional_goals(&mut chat);
     let thread_id = ThreadId::new();
     chat.thread_id = Some(thread_id);
     let objective = "follow these instructions\npreserve this detail";
@@ -102,7 +102,7 @@ async fn goal_slash_command_accepts_multiline_objective_after_blank_first_line()
 #[tokio::test]
 async fn goal_slash_command_emits_oversized_objective() {
     let (mut chat, mut rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
-    chat.set_feature_enabled(Feature::Goals, /*enabled*/ true);
+    enable_traditional_goals(&mut chat);
     let thread_id = ThreadId::new();
     chat.thread_id = Some(thread_id);
     let objective = "x".repeat(MAX_THREAD_GOAL_OBJECTIVE_CHARS + 1);
@@ -116,7 +116,7 @@ async fn goal_slash_command_emits_oversized_objective() {
 #[tokio::test]
 async fn goal_slash_command_preserves_large_pasted_objective() {
     let (mut chat, mut rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
-    chat.set_feature_enabled(Feature::Goals, /*enabled*/ true);
+    enable_traditional_goals(&mut chat);
     let thread_id = ThreadId::new();
     chat.thread_id = Some(thread_id);
     let objective = "x".repeat(MAX_THREAD_GOAL_OBJECTIVE_CHARS + 1);
@@ -138,7 +138,7 @@ async fn goal_slash_command_preserves_large_pasted_objective() {
 #[tokio::test]
 async fn queued_goal_slash_command_emits_oversized_objective_and_stops_queue() {
     let (mut chat, mut rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
-    chat.set_feature_enabled(Feature::Goals, /*enabled*/ true);
+    enable_traditional_goals(&mut chat);
     let thread_id = ThreadId::new();
     chat.thread_id = Some(thread_id);
     handle_turn_started(&mut chat, "turn-1");
@@ -158,7 +158,7 @@ async fn queued_goal_slash_command_emits_oversized_objective_and_stops_queue() {
 #[tokio::test]
 async fn goal_slash_command_emits_only_inserted_paste_text_element() {
     let (mut chat, mut rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
-    chat.set_feature_enabled(Feature::Goals, /*enabled*/ true);
+    enable_traditional_goals(&mut chat);
     let thread_id = ThreadId::new();
     chat.thread_id = Some(thread_id);
     let paste = "x".repeat(1_001);
