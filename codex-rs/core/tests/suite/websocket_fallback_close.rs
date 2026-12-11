@@ -113,7 +113,7 @@ async fn retry_transport(
     let test = builder.build_with_auto_env(&http).await?;
     if matches!(
         rejection,
-        Rejection::Oversized | Rejection::OversizedCompaction
+        Rejection::Oversized | Rejection::OversizedCompaction | Rejection::OversizedWarmup
     ) {
         tokio::time::timeout(Duration::from_secs(10), warmup_rx.changed()).await??;
     }

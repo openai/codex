@@ -4271,7 +4271,7 @@ async fn incomplete_response_is_terminal(
         config.model_provider.request_max_retries = Some(0);
     });
     let test = if let Some(server) = &websocket_server {
-        builder.build_with_websocket_server(server).await?
+        builder.build_with_prewarmed_websocket(server).await?
     } else {
         builder.build_with_auto_env(&server).await?
     };

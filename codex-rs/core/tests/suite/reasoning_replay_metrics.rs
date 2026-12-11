@@ -99,6 +99,9 @@ async fn reasoning_replay_metrics_preserve_report_availability(use_websocket: bo
     }
     options.thread_extension_init.insert(metrics.clone());
     test.codex = test.thread_manager.start_thread(options).await?.thread;
+    if let Some(server) = &websocket_server {
+        server.wait_for_warmup(/*connection_index*/ 0).await?;
+    }
     for _ in &reports {
         test.submit_text_turn("continue").await?;
     }

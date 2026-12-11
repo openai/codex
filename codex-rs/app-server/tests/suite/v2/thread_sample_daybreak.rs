@@ -333,8 +333,9 @@ async fn websocket_prediction_tracks_in_progress_selection(mode: ThreadHistoryMo
         let index = server.connections().len();
         let release = server.gate_response_event(&parent_done);
         let id = parent(&mut app, json!({"historyMode":mode})).await?;
-        let mut params = begin_source(&mut app, &id, program).await?;
         // Request 0 prewarms the parent. Hold request 1 until the prediction completes.
+        timeout(WAIT, server.wait_for_request(index, /*request_index*/ 0)).await?;
+        let mut params = begin_source(&mut app, &id, program).await?;
         let parent = timeout(WAIT, server.wait_for_request(index, /*request_index*/ 1))
             .await?
             .body_json();

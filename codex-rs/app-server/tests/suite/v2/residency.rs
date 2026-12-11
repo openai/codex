@@ -92,6 +92,7 @@ async fn managed_residency_overrides_provider_headers(transport: ModelTransport)
         ],
     ]])
     .await;
+    websocket_server.allow_skipping_warmup(/*connection_index*/ 0);
     let model_base_url = match transport {
         ModelTransport::Http => http_server.uri(),
         ModelTransport::Websocket => websocket_server.uri().to_string(),

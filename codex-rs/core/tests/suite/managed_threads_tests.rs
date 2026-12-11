@@ -321,7 +321,7 @@ async fn host_restriction_survives_websocket_warmup() -> anyhow::Result<()> {
             allowed_tools: Some(vec![ToolName::namespaced("functions", "update_plan")]),
             ..Default::default()
         })
-        .build_with_websocket_server(&server)
+        .build_with_prewarmed_websocket(&server)
         .await?;
     fixture
         .codex

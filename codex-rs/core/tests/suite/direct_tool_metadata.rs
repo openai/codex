@@ -196,7 +196,7 @@ async fn connector_capture_does_not_publish_shell_metadata(websocket: bool) -> R
         None
     };
     let test = if let Some(server) = &websocket_server {
-        builder.build_with_websocket_server(server).await?
+        builder.build_with_prewarmed_websocket(server).await?
     } else {
         builder
             .build_with_auto_env(http_server.as_ref().expect("HTTP test server"))
@@ -323,7 +323,7 @@ async fn message_budget_sheds_arguments_without_losing_inventory_completeness(
         None
     };
     let test = if let Some(server) = &websocket_server {
-        builder.build_with_websocket_server(server).await?
+        builder.build_with_prewarmed_websocket(server).await?
     } else {
         builder
             .build_with_auto_env(http_server.as_ref().expect("HTTP test server"))

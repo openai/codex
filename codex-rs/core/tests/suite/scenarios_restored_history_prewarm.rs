@@ -48,7 +48,7 @@ async fn saved_image_thread(
                 .enable(Feature::RestoredHistoryPrewarm)
                 .expect("enable restored history prewarm");
         })
-        .build_with_websocket_server(server)
+        .build_with_prewarmed_websocket(server)
         .await?;
     test.codex
         .start_or_steer_turn(TurnInputRequest::user_input(
@@ -86,10 +86,11 @@ async fn text_history_uses_base_warmup_and_sends_history_once() -> anyhow::Resul
                 .enable(Feature::RestoredHistoryPrewarm)
                 .expect("enable restored history prewarm");
         })
-        .build_with_websocket_server(&server)
+        .build_with_prewarmed_websocket(&server)
         .await?;
     test.submit_text_turn("saved text marker").await?;
     reopen(&mut test, /*base_url*/ None).await?;
+    server.wait_for_warmup(/*connection_index*/ 1).await?;
     test.submit_text_turn("continue").await?;
 
     let connections = server.connections();
@@ -155,6 +156,7 @@ async fn base_continuation_sends_interrupted_and_injected_images() -> anyhow::Re
             .into(),
         ])
         .await?;
+    server.wait_for_warmup(/*connection_index*/ 2).await?;
     test.submit_text_turn("continue").await?;
 
     let connections = server.connections();
@@ -280,7 +282,7 @@ async fn vision_resume_resends_previously_omitted_image_then_continues_from_gene
                 .enable(Feature::RestoredHistoryPrewarm)
                 .expect("enable restored history prewarm");
         })
-        .build_with_websocket_server(&server)
+        .build_with_prewarmed_websocket(&server)
         .await?;
     test.codex
         .start_or_steer_turn(TurnInputRequest::user_input(vec![image_input(
@@ -290,6 +292,7 @@ async fn vision_resume_resends_previously_omitted_image_then_continues_from_gene
     wait_for_event(&test.codex, |ev| matches!(ev, EventMsg::TurnComplete(_))).await;
     test.config.model = Some("gpt-5.5".into());
     reopen(&mut test, /*base_url*/ None).await?;
+    server.wait_for_warmup(/*connection_index*/ 1).await?;
     test.submit_text_turn("Describe the image.").await?;
     test.submit_text_turn("continue").await?;
 

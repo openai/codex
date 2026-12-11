@@ -723,6 +723,16 @@ impl TestCodexBuilder {
         .await
     }
 
+    /// For scripts whose first response belongs to a warmup, order that send before user input.
+    pub async fn build_with_prewarmed_websocket(
+        &mut self,
+        server: &WebSocketTestServer,
+    ) -> anyhow::Result<TestCodex> {
+        let test = self.build_with_websocket_server(server).await?;
+        server.wait_for_warmup(/*connection_index*/ 0).await?;
+        Ok(test)
+    }
+
     pub async fn build_with_websocket_server(
         &mut self,
         server: &WebSocketTestServer,
@@ -1207,14 +1217,19 @@ impl TestCodex {
 
     /// Submits a text turn without changing the current thread settings.
     pub async fn submit_text_turn(&self, prompt: &str) -> Result<()> {
+        self.start_text_turn(prompt).await?;
+        wait_for_event(&self.codex, |ev| matches!(ev, EventMsg::TurnComplete(_))).await;
+        Ok(())
+    }
+
+    /// Starts a text turn without waiting for it to finish.
+    pub async fn start_text_turn(&self, prompt: &str) -> Result<()> {
         self.codex
             .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
                 text: prompt.into(),
                 text_elements: Vec::new(),
             }]))
             .await?;
-
-        wait_for_event(&self.codex, |ev| matches!(ev, EventMsg::TurnComplete(_))).await;
         Ok(())
     }
 

@@ -1558,7 +1558,7 @@ async fn websocket_provider_errors_are_terminal(
                 config.model_provider.request_max_retries = Some(2);
                 config.model_provider.stream_max_retries = Some(2);
             })
-            .build_with_websocket_server(&server)
+            .build_with_prewarmed_websocket(&server)
             .await?;
 
         submit_user_input(&test, "surface the provider error").await?;
@@ -1598,7 +1598,7 @@ async fn websocket_usage_limit_with_malformed_nested_headers_is_terminal() -> Re
             config.model_provider.request_max_retries = Some(2);
             config.model_provider.stream_max_retries = Some(2);
         })
-        .build_with_websocket_server(&server)
+        .build_with_prewarmed_websocket(&server)
         .await?;
 
     submit_user_input(&test, "surface the usage limit").await?;

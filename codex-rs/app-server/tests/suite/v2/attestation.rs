@@ -57,6 +57,7 @@ async fn attestation_generate_round_trip_adds_header_to_responses_websocket_hand
         close_after_requests: true,
     }])
     .await;
+    websocket_server.allow_skipping_warmup(/*connection_index*/ 0);
 
     let codex_home = TempDir::new()?;
     create_chatgpt_websocket_config(

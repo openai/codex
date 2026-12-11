@@ -657,7 +657,7 @@ async fn responses_websocket_resume_prewarm_reuses_and_repairs_connection(
         })
         .with_extensions(Arc::new(extensions.build()))
         .with_user_instructions_provider(instructions.clone())
-        .build_with_websocket_server(&server)
+        .build_with_prewarmed_websocket(&server)
         .await?;
     test.submit_text_turn("hello").await?;
     ThreadIdle::wait(&test.codex).await;
@@ -1969,7 +1969,7 @@ async fn responses_websocket_usage_limit_error_emits_rate_limit_event() {
         config.model_provider.stream_max_retries = Some(0);
     });
     let test = builder
-        .build_with_websocket_server(&server)
+        .build_with_prewarmed_websocket(&server)
         .await
         .expect("build websocket codex");
 
@@ -2060,7 +2060,7 @@ async fn responses_websocket_invalid_request_error_with_status_is_forwarded() {
         config.model_provider.stream_max_retries = Some(0);
     });
     let test = builder
-        .build_with_websocket_server(&server)
+        .build_with_prewarmed_websocket(&server)
         .await
         .expect("build websocket codex");
 
@@ -3171,7 +3171,7 @@ async fn responses_websocket_restored_history_metric(fork: bool) -> anyhow::Resu
     let warmup = vec![ev_response_created("warmup"), ev_completed("warmup")];
     let turn = vec![ev_response_created("turn"), ev_completed("turn")];
     let server = start_websocket_server(vec![vec![warmup, turn]; 2]).await;
-    let mut initial = test_codex().build_with_websocket_server(&server).await?;
+    let mut initial = test_codex().build_with_prewarmed_websocket(&server).await?;
     initial.submit_text_turn("original history marker").await?;
     let rollout_path = initial.codex.rollout_path().expect("persisted history");
     initial.codex.shutdown_and_wait().await?;
@@ -3190,6 +3190,7 @@ async fn responses_websocket_restored_history_metric(fork: bool) -> anyhow::Resu
         manager.start_thread(options).await?
     };
     initial.codex = restored.thread;
+    server.wait_for_warmup(/*connection_index*/ 1).await?;
     initial.submit_text_turn("continue").await?;
     let snapshot = initial.codex.session_telemetry().snapshot_metrics()?;
     assert_counter(
@@ -3423,7 +3424,7 @@ async fn aggregate_audio_budget_restores_incremental_sampling_after_tool_audio(
                 .input_modalities
                 .push(codex_protocol::openai_models::InputModality::Audio);
         })
-        .build_with_websocket_server(&server)
+        .build_with_prewarmed_websocket(&server)
         .await?;
     let minutes = if provider_rejection { 1 } else { 12 };
     let audio = super::audio_truncation::pcm_wav_data_url_at_rate(

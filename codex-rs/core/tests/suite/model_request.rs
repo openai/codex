@@ -489,7 +489,7 @@ async fn model_request_gates_websocket_output_but_not_warmup() -> Result<()> {
                 .expect("enable InterruptOnCancel feature");
         })
         .with_extensions(Arc::new(registry.build()));
-    let test = builder.build_with_websocket_server(&server).await?;
+    let test = builder.build_with_prewarmed_websocket(&server).await?;
     test.codex
         .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
             text: "hello".into(),

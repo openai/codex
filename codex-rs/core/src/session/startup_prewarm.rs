@@ -1,11 +1,15 @@
 //! Background model warmup shared by startup and idle-thread resume.
 //! One scheduled task owns the prepared client session until the next regular
-//! turn consumes it; shutdown and turn cancellation use the same handoff.
+//! turn consumes it. The turn can skip a speculative request until the worker
+//! commits to it. After that the turn awaits the same session and its continuation.
+//! Shutdown and turn cancellation use the same handoff.
 //! Scheduling captures the client session and its WebSocket generation. The
 //! worker captures warmup settings when it constructs its turn.
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -65,8 +69,28 @@ impl PrewarmInput {
     }
 }
 
+/// State observed when the regular turn claims the startup prewarm.
+enum PrewarmState {
+    BeforeWarmup,
+    InFlight,
+    Finished,
+}
+
+impl PrewarmState {
+    fn as_str(&self) -> &'static str {
+        match self {
+            Self::BeforeWarmup => "before_warmup",
+            Self::InFlight => "in_flight",
+            Self::Finished => "finished",
+        }
+    }
+}
+
 pub(crate) struct SessionStartupPrewarmHandle {
     task: AbortOnDropHandle<CodexResult<ModelClientSession>>,
+    // The worker and the sole consumer race to claim the warmup. The first swap
+    // decides whether to send a speculative request. No data is published by the flag.
+    warmup_claimed: Arc<AtomicBool>,
     started_at: Instant,
     timeout: Duration,
     producer_span_link: Option<SpanLink>,
@@ -84,12 +108,14 @@ pub(crate) enum SessionStartupPrewarmResolution {
 impl SessionStartupPrewarmHandle {
     pub(crate) fn new(
         task: JoinHandle<CodexResult<ModelClientSession>>,
+        warmup_claimed: Arc<AtomicBool>,
         started_at: Instant,
         timeout: Duration,
         producer_span_link: Option<SpanLink>,
     ) -> Self {
         Self {
             task: AbortOnDropHandle::new(task),
+            warmup_claimed,
             started_at,
             timeout,
             producer_span_link,
@@ -110,17 +136,30 @@ impl SessionStartupPrewarmHandle {
         let resolve_started_at = Instant::now();
         let Self {
             mut task,
+            warmup_claimed,
             started_at,
             timeout,
             producer_span_link,
         } = self;
+        let state = if task.is_finished() {
+            PrewarmState::Finished
+        } else if warmup_claimed.swap(true, Ordering::Relaxed) {
+            PrewarmState::InFlight
+        } else {
+            PrewarmState::BeforeWarmup
+        };
         let age_at_first_turn = started_at.elapsed();
+        tracing::debug!(
+            name: "codex.startup_prewarm.claimed",
+            state = state.as_str(),
+            "regular turn claimed the startup prewarm"
+        );
         let remaining = timeout.saturating_sub(age_at_first_turn);
         if let Some(producer_span_link) = producer_span_link {
             producer_span_link.add_to(&Span::current());
         }
 
-        let resolution = if task.is_finished() {
+        let resolution = if matches!(state, PrewarmState::Finished) {
             Self::resolution_from_join_result(task.await, started_at)
         } else {
             match tokio::select! {
@@ -299,11 +338,17 @@ impl Session {
         );
         // Capture before or_current() can substitute the startup request span.
         let producer_span_link = SpanLink::capture(&prewarm_span);
+        let warmup_claimed = Arc::new(AtomicBool::new(false));
+        let worker_claim = Arc::clone(&warmup_claimed);
         let startup_prewarm = tokio::spawn(
             async move {
-                let result =
-                    schedule_startup_prewarm_inner(startup_prewarm_session, client_session, input)
-                        .await;
+                let result = schedule_startup_prewarm_inner(
+                    startup_prewarm_session,
+                    client_session,
+                    input,
+                    &worker_claim,
+                )
+                .await;
                 let status = if result.is_ok() { "ready" } else { "failed" };
                 session_telemetry.record_startup_phase(
                     "startup_prewarm_total",
@@ -321,6 +366,7 @@ impl Session {
         );
         state.set_session_startup_prewarm(SessionStartupPrewarmHandle::new(
             startup_prewarm,
+            warmup_claimed,
             started_at,
             websocket_connect_timeout,
             producer_span_link,
@@ -348,6 +394,7 @@ async fn schedule_startup_prewarm_inner(
     session: Arc<Session>,
     mut client_session: ModelClientSession,
     mut input: PrewarmInput,
+    warmup_claimed: &AtomicBool,
 ) -> CodexResult<ModelClientSession> {
     let prewarm_started_at = Instant::now();
     let websocket_ready = client_session.is_websocket_prewarmed().await;
@@ -492,16 +539,26 @@ async fn schedule_startup_prewarm_inner(
     let responses_metadata = session
         .responses_metadata(step_context.as_ref(), CodexResponsesRequestKind::Prewarm)
         .await;
+    if !client_session.is_websocket_generation_active() {
+        return Ok(client_session);
+    }
+    // A consumer arriving after this point waits for completion on the same socket.
+    // History uploads and image hints still need their warmup even if a turn is waiting.
+    let speculative = startup_prompt.input.is_empty();
+    if warmup_claimed.swap(true, Ordering::Relaxed) && speculative {
+        return Ok(client_session);
+    }
+    // A skipped warmup must leave the first real request free to set the effort baseline.
+    let effort = session
+        .reasoning_effort_for_request(&step_context.settings, RequestEffortUsage::Sampling)
+        .await;
     let websocket_warmup_started_at = Instant::now();
-    // Prewarm establishes the request baseline before the first turn can change effort.
     client_session
         .prewarm_websocket(
             &Arc::new(startup_prompt),
             &step_context.settings.model_info,
             &step_context.session_telemetry,
-            session
-                .reasoning_effort_for_request(&step_context.settings, RequestEffortUsage::Sampling)
-                .await,
+            effort,
             step_context.settings.reasoning_summary,
             step_context.settings.service_tier.clone(),
             &responses_metadata,

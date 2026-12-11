@@ -204,7 +204,7 @@ async fn actor_program_websocket_reuse_preserves_choices_and_actor() -> Result<(
                 .cyber_access_programs = Some(true);
             config.model_provider.base_url = Some(base_url);
         })
-        .build_with_websocket_server(&server)
+        .build_with_prewarmed_websocket(&server)
         .await?;
     for program in [
         Some(CyberAccessProgram::DaybreakBlue),

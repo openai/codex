@@ -2489,7 +2489,7 @@ async fn websocket_custom_provider_omits_private_exec_and_late_wait_results_on_r
                 .unwrap();
             config.model_provider.stream_max_retries = Some(2);
         });
-    let test = builder.build_with_websocket_server(&server).await?;
+    let test = builder.build_with_prewarmed_websocket(&server).await?;
     let rotate = async {
         // Yield can precede admission. Poll while the admitted result is still held.
         admitted.await?;
@@ -10263,7 +10263,7 @@ async fn code_mode_argument_truncation_preserves_later_wait_completeness() -> Re
         .with_extensions(extensions(String::new()))
         .with_config(configure);
     let probe = probe_builder
-        .build_with_websocket_server(&probe_server)
+        .build_with_prewarmed_websocket(&probe_server)
         .await?;
     probe.submit_turn(PROMPT).await?;
     let probe_connection = probe_server.single_connection();
@@ -10297,7 +10297,7 @@ await new Promise(() => {});
         .with_model("test-gpt-5.1-codex")
         .with_extensions(extensions(padding))
         .with_config(configure);
-    let test = builder.build_with_websocket_server(&server).await?;
+    let test = builder.build_with_prewarmed_websocket(&server).await?;
     test.submit_turn(PROMPT).await?;
     let connection = server.single_connection();
     assert_eq!(connection.len(), 4);

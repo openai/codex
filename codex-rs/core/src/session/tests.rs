@@ -673,6 +673,7 @@ async fn regular_turn_emits_turn_started_with_trace_id_without_waiting_for_start
     sess.set_session_startup_prewarm(
         crate::session::startup_prewarm::SessionStartupPrewarmHandle::new(
             handle,
+            /*warmup_claimed*/ Arc::default(),
             std::time::Instant::now(),
             crate::client::WEBSOCKET_CONNECT_TIMEOUT,
             /*producer_span_link*/ None,
@@ -825,6 +826,7 @@ async fn timed_out_startup_prewarm_keeps_its_span_link() -> anyhow::Result<()> {
     session
         .set_session_startup_prewarm(SessionStartupPrewarmHandle::new(
             tokio::spawn(std::future::pending().instrument(prewarm)),
+            /*warmup_claimed*/ Arc::default(),
             Instant::now(),
             Duration::ZERO,
             link,
@@ -864,6 +866,7 @@ async fn interrupting_regular_turn_waiting_on_startup_prewarm_emits_turn_aborted
     sess.set_session_startup_prewarm(
         crate::session::startup_prewarm::SessionStartupPrewarmHandle::new(
             handle,
+            /*warmup_claimed*/ Arc::default(),
             std::time::Instant::now(),
             crate::client::WEBSOCKET_CONNECT_TIMEOUT,
             /*producer_span_link*/ None,

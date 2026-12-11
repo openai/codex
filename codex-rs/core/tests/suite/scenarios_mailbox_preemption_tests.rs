@@ -638,6 +638,7 @@ async fn start_mailbox_preemption(
         })
         .build_with_auto_env(&config_server)
         .await?;
+    server.wait_for_warmup(/*connection_index*/ 0).await?;
     test.codex
         .start_or_steer_turn(TurnInputRequest::user_input(vec![super::text(
             "Plan the next action while the worker finishes.",

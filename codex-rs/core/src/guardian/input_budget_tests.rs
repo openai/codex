@@ -213,6 +213,7 @@ async fn cancelled_startup_does_not_record_unselected_review_evidence() {
         .set_session_startup_prewarm(
             crate::session::startup_prewarm::SessionStartupPrewarmHandle::new(
                 tokio::spawn(std::future::pending()),
+                /*warmup_claimed*/ Arc::default(),
                 std::time::Instant::now(),
                 crate::client::WEBSOCKET_CONNECT_TIMEOUT,
                 /*producer_span_link*/ None,

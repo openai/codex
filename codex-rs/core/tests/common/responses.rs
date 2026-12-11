@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used)]
 
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::collections::VecDeque;
 use std::future::Future;
 use std::io;
@@ -11,6 +12,7 @@ use std::task::Context;
 use std::task::Poll;
 use std::time::Duration;
 
+use anyhow::Context as _;
 use anyhow::Result;
 use base64::Engine;
 use codex_protocol::models::ContentItem;
@@ -639,6 +641,7 @@ pub struct WebSocketConnectionConfig {
 pub struct WebSocketTestServer {
     uri: String,
     response_gates: Arc<Mutex<HashMap<String, oneshot::Receiver<()>>>>,
+    optional_warmups: Arc<Mutex<HashSet<usize>>>,
     connections: Arc<Mutex<Vec<Vec<WebSocketRequest>>>>,
     handshakes: Arc<Mutex<Vec<WebSocketHandshake>>>,
     request_log_updated: Arc<Notify>,
@@ -648,6 +651,15 @@ pub struct WebSocketTestServer {
 }
 
 impl WebSocketTestServer {
+    /// Before connecting, allow this connection to skip its first scripted response
+    /// if the first request is a generation. The request log still contains only actual frames.
+    pub fn allow_skipping_warmup(&self, connection_index: usize) {
+        self.optional_warmups
+            .lock()
+            .unwrap()
+            .insert(connection_index);
+    }
+
     /// Pause before the next matching event until the sender is released.
     /// Install the gate before submitting the request that produces the event.
     pub fn gate_response_event(&self, event: &Value) -> oneshot::Sender<()> {
@@ -686,6 +698,40 @@ impl WebSocketTestServer {
         })
         .await
         .is_ok()
+    }
+
+    /// Waits for the scripted warmup request to arrive before submitting a turn.
+    pub async fn wait_for_warmup(&self, connection_index: usize) -> Result<()> {
+        let warmup = tokio::time::timeout(
+            Duration::from_secs(10),
+            self.wait_for_request(connection_index, /*request_index*/ 0),
+        )
+        .await
+        .with_context(|| format!("waiting for warmup on connection {connection_index}"))?;
+        assert_eq!(warmup.body["generate"], false);
+        Ok(())
+    }
+
+    /// Index generations independently of whether a startup warmup was sent.
+    pub async fn wait_for_generation(
+        &self,
+        connection_index: usize,
+        generation_index: usize,
+    ) -> Result<WebSocketRequest> {
+        let request = tokio::time::timeout(Duration::from_secs(10), async {
+            let first = self
+                .wait_for_request(connection_index, /*request_index*/ 0)
+                .await;
+            let offset = usize::from(first.body["generate"] == false);
+            self.wait_for_request(connection_index, generation_index + offset)
+                .await
+        })
+        .await
+        .with_context(|| {
+            format!("waiting for generation {generation_index} on connection {connection_index}")
+        })?;
+        assert!(request.body.get("generate").is_none());
+        Ok(request)
     }
 
     pub async fn wait_for_request(
@@ -1381,6 +1427,8 @@ pub async fn start_websocket_server_with_handshake_gate(
     let request_log_updated = Arc::new(Notify::new());
     let response_gates = Arc::new(Mutex::new(HashMap::new()));
     let gates = Arc::clone(&response_gates);
+    let optional_warmups = Arc::new(Mutex::new(HashSet::new()));
+    let warmups = Arc::clone(&optional_warmups);
     let (closed_tx, closed_connections) = watch::channel(0);
     let requests = Arc::clone(&connections_log);
     let handshakes = Arc::clone(&handshakes_log);
@@ -1476,12 +1524,13 @@ pub async fn start_websocket_server_with_handshake_gate(
             let requests = Arc::clone(&requests);
             let request_log = Arc::clone(&request_log);
             let gates = Arc::clone(&gates);
+            let optional_warmup = warmups.lock().unwrap().remove(&connection_index);
             let closed_tx = closed_tx.clone();
             handlers.spawn(async move {
                 let close_after_requests = connection.close_after_requests;
                 let mut response_complete = false;
-                let mut batches = connection.requests.into_iter().peekable();
-                while let Some(request_events) = batches.peek() {
+                let mut batches = VecDeque::from(connection.requests);
+                while !batches.is_empty() {
                     let message = ws_stream.next().await;
                     let Some(Ok(message)) = message else {
                         break;
@@ -1494,6 +1543,13 @@ pub async fn start_websocket_server_with_handshake_gate(
                             let request_index = connection_log.len() - 1;
                             let request = &connection_log[request_index];
                             let request_body = request.body_json();
+                            if optional_warmup
+                                && request_index == 0
+                                && request_body["type"] == "response.create"
+                                && request_body["generate"] != false
+                            {
+                                batches.pop_front();
+                            }
                             eprintln!(
                                 "[ws test server +{}ms] connection={} received request={} type={:?} role={:?} text={:?} data={:?}",
                                 start.elapsed().as_millis(),
@@ -1527,6 +1583,9 @@ pub async fn start_websocket_server_with_handshake_gate(
                         }
                     }
 
+                    let Some(request_events) = batches.pop_front() else {
+                        break;
+                    };
                     eprintln!(
                         "[ws test server +{}ms] connection={} sending batch_size={} event_types={:?} audio_data={:?}",
                         start.elapsed().as_millis(),
@@ -1540,7 +1599,7 @@ pub async fn start_websocket_server_with_handshake_gate(
                             .iter()
                             .find_map(|event| event.get("delta").and_then(Value::as_str)),
                     );
-                    for event in request_events {
+                    for event in &request_events {
                         let Ok(payload) = serde_json::to_string(event) else {
                             continue;
                         };
@@ -1556,7 +1615,6 @@ pub async fn start_websocket_server_with_handshake_gate(
                             Some("response.completed" | "response.incomplete" | "response.failed")
                         );
                     }
-                    batches.next();
                 }
 
                 if close_after_requests {
@@ -1580,6 +1638,7 @@ pub async fn start_websocket_server_with_handshake_gate(
     WebSocketTestServer {
         uri,
         response_gates,
+        optional_warmups,
         connections: connections_log,
         handshakes: handshakes_log,
         request_log_updated,

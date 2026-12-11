@@ -374,7 +374,7 @@ async fn user_turn_git_enrichment_redacts_remote_credentials(partial_clone: bool
         .with_config(move |config| {
             config.cwd = cwd.abs();
         });
-    let test = builder.build_with_websocket_server(&server).await?;
+    let test = builder.build_with_prewarmed_websocket(&server).await?;
 
     test.submit_turn("inspect the workspace").await?;
     let turn = server
