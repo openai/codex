@@ -153,8 +153,9 @@ impl App {
         {
             return false;
         }
+        let parent_owned = self.agents().is_parent_owned(agent);
         let thread_view = self.thread_views.current_mut();
-        if self.threads.agent_navigation.is_parent_owned(agent)
+        if parent_owned
             && thread_view.transcript_view.navigate_pager(
                 *key,
                 &thread_view.transcript_cells,
@@ -416,7 +417,7 @@ impl App {
         let Some(root) = self.task_root else {
             return;
         };
-        self.threads.agent_navigation.needs_discovery = true;
+        self.agents_mut().needs_discovery = true;
         self.app_event_tx
             .send(AppEvent::DiscoverSidebarAgents(root));
     }
@@ -424,7 +425,7 @@ impl App {
     fn discover_observed_sidebar_agent(&mut self, child: ThreadId) {
         if let Some(root) = self.root_thread_id()
             && !self.is_confirmed_sidebar_agent(root, child)
-            && !self.threads.agent_navigation.queue_picker_refresh(root)
+            && !self.agents_mut().queue_picker_refresh(root)
         {
             self.queue_sidebar_agent_discovery();
         }
@@ -447,16 +448,16 @@ impl App {
                         e.thread.agent_role.clone(),
                         /*is_closed*/ false,
                     );
-                    self.threads.agent_navigation.set_agent_path(
+                    self.agents_mut().set_agent_path(
                         child,
                         crate::app_server_session::source_agent_path(&e.thread.source),
                     );
-                    self.threads.agent_navigation.set_running(
+                    self.agents_mut().set_running(
                         child,
                         matches!(e.thread.status, ThreadStatus::Active { .. }),
                     );
                     if crate::app_server_session::thread_blocks_direct_input(&e.thread) {
-                        self.threads.agent_navigation.mark_parent_owned(child);
+                        self.agents_mut().mark_parent_owned(child);
                     }
                 }
             }
@@ -468,7 +469,7 @@ impl App {
                     if running {
                         self.discover_observed_sidebar_agent(id);
                     }
-                    self.threads.agent_navigation.set_running(id, running);
+                    self.agents_mut().set_running(id, running);
                     self.chat_widget.request_redraw();
                 }
             }
@@ -506,7 +507,7 @@ impl App {
                             && self.register_sidebar_agent(parent, child)
                         {
                             self.discover_observed_sidebar_agent(child);
-                            if self.threads.agent_navigation.get(&child).is_none() {
+                            if self.agents().get(&child).is_none() {
                                 self.upsert_agent_picker_thread(
                                     child, /*agent_nickname*/ None, /*agent_role*/ None,
                                     /*is_closed*/ false,
@@ -520,7 +521,7 @@ impl App {
                                 state.status,
                                 CollabAgentStatus::PendingInit | CollabAgentStatus::Running
                             );
-                            self.threads.agent_navigation.set_running(child, running);
+                            self.agents_mut().set_running(child, running);
                             self.chat_widget.request_redraw();
                         }
                     }

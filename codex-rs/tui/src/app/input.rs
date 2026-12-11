@@ -424,7 +424,7 @@ impl App {
                 && !contexts.contains(KeymapContext::List)
                 && !self
                     .displayed_docked_agent()
-                    .is_some_and(|(_, agent)| self.threads.agent_navigation.is_parent_owned(agent))
+                    .is_some_and(|(_, agent)| self.agents().is_parent_owned(agent))
             {
                 contexts.with_chat_scroll()
             } else {

@@ -998,8 +998,7 @@ impl App {
             let mut previous_thread_ids =
                 Vec::from_iter(self.threads.thread_event_channels.keys().copied());
             previous_thread_ids.extend(
-                self.threads
-                    .agent_navigation
+                self.agents()
                     .tracked_thread_ids()
                     .into_iter()
                     .filter(|thread_id| {
@@ -1035,8 +1034,7 @@ impl App {
                         previous_pending_requests.push((*thread_id, requests));
                     }
                 } else if self
-                    .threads
-                    .agent_navigation
+                    .agents()
                     .get(thread_id)
                     .is_some_and(|entry| entry.is_running)
                 {
@@ -1455,13 +1453,12 @@ impl App {
         root_thread_id: ThreadId,
     ) {
         self.restore_parked_agents(app_server.backend_id().thread(root_thread_id));
+        let agents = self.threads.agents.get(self.task_root);
         let requests = self
             .threads
             .overview
             .dispatched_requests
-            .extract_if(|id, _| {
-                *id == root_thread_id || self.threads.agent_navigation.get(id).is_some()
-            })
+            .extract_if(|id, _| *id == root_thread_id || agents.get(id).is_some())
             .flat_map(|(_, requests)| requests)
             .collect::<Vec<_>>();
         for request in requests {

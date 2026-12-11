@@ -121,7 +121,7 @@ impl App {
                     "Creating a worktree requires an idle primary session without queued input.",
                 );
             };
-            let agents = self.threads.agent_navigation.ordered_threads();
+            let agents = self.agents().ordered_threads();
             let closed_agents: HashSet<_> = agents
                 .iter()
                 .filter_map(|(id, agent)| agent.is_closed.then_some(*id))

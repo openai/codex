@@ -308,7 +308,7 @@ impl App {
         self.chat_widget
             .note_rendered_width(tui.terminal.last_known_screen_size.width);
         archived_thread::show_cached_read_only_thread(self, thread_id);
-        if self.threads.agent_navigation.is_parent_owned(thread_id) {
+        if self.agents().is_parent_owned(thread_id) {
             self.chat_widget.set_parent_owned_thread();
         }
     }
@@ -512,7 +512,7 @@ impl App {
         {
             chat_widget.collab_agent_metadata = Arc::clone(&previous.collab_agent_metadata);
         } else if same_backend {
-            for (thread_id, entry) in self.threads.agent_navigation.ordered_threads() {
+            for (thread_id, entry) in self.threads.agents.get(task_root).ordered_threads() {
                 chat_widget.set_collab_agent_metadata(
                     thread_id,
                     entry.agent_nickname.clone(),

@@ -17,7 +17,6 @@ pub(super) struct RootContext {
     settings: BackendSettings,
     pub(super) parked_at: std::time::Instant,
     feedback_audience: FeedbackAudience,
-    pub(super) navigation: AgentNavigationState,
 }
 
 pub(super) struct LoadedRoot {
@@ -66,21 +65,18 @@ impl RootContext {
 
 impl App {
     pub(super) fn forget_parked_root(&mut self, key: ThreadKey) {
-        self.threads.parked_stores.remove(&key);
+        self.threads.retire_parked_subscription(key);
         self.invalidate_parked_view(key);
     }
 
     pub(super) fn invalidate_parked_view(&mut self, key: ThreadKey) {
         if let Some(view) = self.thread_views.get_mut(key)
-            && let Some(presentation) = view.parked.take()
+            && view.parked.take().is_some()
         {
             if let Some(parked) = self.threads.parked_stores.get_mut(&key)
                 && view.receives_from(&parked.store)
             {
-                parked.invalidated = Some(match presentation {
-                    ParkedView::Root(root) => ParkedView::Root(Box::new(root.navigation)),
-                    ParkedView::Agent(parent) => ParkedView::Agent(parent),
-                });
+                parked.invalidated = view.task_root;
             }
             self.thread_views.retire_passive_subscription(key);
             self.invalidate_thread_view(key);
@@ -120,7 +116,7 @@ impl App {
         if self.check_thread_owner(key).is_err() {
             return;
         }
-        for (child, entry) in self.threads.agent_navigation.ordered_threads() {
+        for (child, entry) in self.threads.agents.get(Some(key)).ordered_threads() {
             if entry.is_running
                 && !self.threads.thread_event_channels.contains_key(&child)
                 && self.backend_registry.observe(key.backend_id, child)
@@ -150,7 +146,6 @@ impl App {
             settings: self.backend_settings(),
             parked_at: std::time::Instant::now(),
             feedback_audience: self.feedback_audience,
-            navigation: AgentNavigationState::default(),
         });
         if let Some(view) = self.thread_views.get_mut(key) {
             view.parked = root.map(|root| ParkedView::Root(Box::new(root)));
@@ -398,7 +393,6 @@ impl App {
                 server.loaded_statusline_blocked(enabled_at_startup).await;
         }
         self.feedback_audience = root.feedback_audience;
-        self.threads.agent_navigation = root.navigation;
         self.threads.overview.hidden_threads.remove(&id);
         self.local_settings = root.settings.local_settings;
         self.config = if root.settings.target.uses_remote_workspace() {
@@ -416,8 +410,9 @@ impl App {
         self.file_search
             .update_search_dir(self.config.cwd.to_path_buf());
         self.remember_attached_host_project(server);
-        let navigation = &mut self.threads.agent_navigation;
-        if navigation.picker_refresh.take().is_some() || navigation.needs_discovery {
+        let navigation = self.agents_mut();
+        navigation.begin_visit(id, navigation.is_parent_owned(id));
+        if navigation.needs_discovery {
             self.refresh_agent_picker_threads(server, id);
         }
         self.finish_resident_selection(tui, server, id).await;
@@ -449,10 +444,12 @@ impl App {
             return;
         }
         let mut update = |apply: &dyn Fn(&mut AgentNavigationState)| {
-            for (root, navigation, _) in self
-                .thread_views
-                .parked_trees(key, &mut self.threads.parked_stores)
+            for (key, navigation) in self
+                .threads
+                .agents
+                .parked_trees(key, &self.threads.parked_stores)
             {
+                let root = key.thread_id;
                 if let Some(pane) = self.threads.sidebars.get_mut(&Some(root)) {
                     pane.agents.observe_status(notification);
                 }
@@ -511,13 +508,14 @@ impl App {
 
     /// An agent can be resumed as a root while its ancestor is parked.
     pub(super) fn shares_parked_child(&mut self, parent: ThreadKey, child: ThreadId) -> bool {
-        let navigation = &self.threads.agent_navigation;
+        let navigation = self.agents();
         let owns = |id| self.root_thread_id() == Some(id) || navigation.get(&id).is_some();
         parent.backend_id == self.selected_backend_id()
             && (owns(parent.thread_id) || owns(child))
             && self
-                .thread_views
-                .parked_trees(parent, &mut self.threads.parked_stores)
+                .threads
+                .agents
+                .parked_trees(parent, &self.threads.parked_stores)
                 .next()
                 .is_some()
     }
@@ -530,13 +528,20 @@ impl App {
         mut update: impl FnMut(&mut AgentNavigationState, Option<&mut ChatWidget>),
     ) -> Option<&mut Vec<BufferedServerRequest>> {
         let mut trees = self
-            .thread_views
-            .parked_trees(parent, &mut self.threads.parked_stores)
+            .threads
+            .agents
+            .parked_trees(parent, &self.threads.parked_stores)
             .peekable();
         if trees.peek().is_none() || !self.backend_registry.observe(parent.backend_id, child) {
             return None;
         }
-        for (root, navigation, widget) in trees {
+        for (key, navigation) in trees {
+            let root = key.thread_id;
+            let widget = self
+                .thread_views
+                .get_mut(key)
+                .filter(|view| matches!(view.parked, Some(ParkedView::Root(_))))
+                .map(|view| &mut view.chat_widget);
             if widget
                 .as_ref()
                 .is_some_and(|w| w.local_settings.workspace_enabled(w.config_ref()))
@@ -552,38 +557,5 @@ impl App {
         }
         let requests = &mut self.threads.overview.dispatched_requests;
         Some(requests.entry(child).or_default())
-    }
-}
-
-impl super::thread_views::ThreadViews {
-    fn parked_trees<'a>(
-        &'a mut self,
-        key: ThreadKey,
-        stores: &'a mut HashMap<ThreadKey, super::backend_threads::ParkedSubscription>,
-    ) -> impl Iterator<
-        Item = (
-            ThreadId,
-            &'a mut AgentNavigationState,
-            Option<&'a mut ChatWidget>,
-        ),
-    > {
-        let invalidated = stores.iter_mut().filter_map(move |(&owner, parked)| {
-            let nav = parked.invalidated.as_mut()?.root_mut()?;
-            (owner.backend_id == key.backend_id
-                && (owner == key || nav.get(&key.thread_id).is_some()))
-            .then_some((owner.thread_id, nav, None))
-        });
-        self.iter_mut()
-            .filter_map(move |(owner, view)| {
-                let owner = owner.filter(|id| id.backend_id == key.backend_id)?;
-                let navigation = &mut view.parked.as_mut()?.root_mut()?.navigation;
-                let belongs_to_tree = owner == key || navigation.get(&key.thread_id).is_some();
-                belongs_to_tree.then_some((
-                    owner.thread_id,
-                    navigation,
-                    Some(&mut view.chat_widget),
-                ))
-            })
-            .chain(invalidated)
     }
 }

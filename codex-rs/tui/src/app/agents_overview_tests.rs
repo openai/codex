@@ -2864,7 +2864,7 @@ async fn root_switch_preserves_idle_root_with_running_subagent() -> Result<()> {
     app.upsert_agent_picker_thread(
         child_id, /*agent_nickname*/ None, /*agent_role*/ None, /*is_closed*/ false,
     );
-    app.threads.agent_navigation.mark_running(child_id);
+    app.agents_mut().mark_running(child_id);
     app.bind_thread_view(Some(child_id));
     let mut tui = crate::tui::test_support::make_test_tui()?;
 

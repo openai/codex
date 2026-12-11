@@ -9252,8 +9252,7 @@ async fn change_directory_scenario() -> Result<()> {
     let (child, capacity) = (tracked.session.thread_id, THREAD_EVENT_CHANNEL_CAPACITY);
     let channel = ThreadEventChannel::new_with_session(capacity, tracked.session, tracked.turns);
     app.threads.thread_event_channels.insert(child, channel);
-    app.threads
-        .agent_navigation
+    app.agents_mut()
         .upsert(child, nick, role, /*is_closed*/ false);
     let store = app.threads.thread_event_channels[&child].store.clone();
     let config_path = codex_home.path().join("config.toml");
@@ -9325,9 +9324,7 @@ async fn change_directory_scenario() -> Result<()> {
             app.config.approvals_reviewer = ApprovalsReviewer::AutoReview;
             fs::write(&requirements, "allowed_approvals_reviewers = [\"user\"]")?;
         }
-        app.threads
-            .agent_navigation
-            .set_running(child, kind == "running");
+        app.agents_mut().set_running(child, kind == "running");
         store.lock().await.active_turn_id = (kind == "active").then(|| "active".into());
         app.loader_overrides.system_requirements_path = matches!(
             kind,
@@ -9408,9 +9405,9 @@ async fn change_directory_scenario() -> Result<()> {
         tracked.turns,
     );
     app.threads.thread_event_channels.insert(closed, channel);
-    app.threads.agent_navigation.mark_closed(child);
+    app.agents_mut().mark_closed(child);
     for has_stale_replay_turn in [false, true] {
-        app.threads.agent_navigation.upsert(
+        app.agents_mut().upsert(
             closed, /*agent_nickname*/ None, /*agent_role*/ None,
             /*is_closed*/ false,
         );
@@ -9426,7 +9423,7 @@ async fn change_directory_scenario() -> Result<()> {
         )]);
         if has_stale_replay_turn {
             channel.mark_replay_only();
-            app.threads.agent_navigation.mark_closed(closed);
+            app.agents_mut().mark_closed(closed);
         } else {
             app.enqueue_thread_notification(closed, thread_closed_notification(closed))
                 .await?;
@@ -9443,7 +9440,7 @@ async fn change_directory_scenario() -> Result<()> {
             assert_snapshot!(output, @"■ Failed to change: thread/fork failed during TUI bootstrap: thread/fork failed: forced thread/name/set failure (code -32603)");
         }
     }
-    app.threads.agent_navigation.upsert(
+    app.agents_mut().upsert(
         child, /*agent_nickname*/ None, /*agent_role*/ None, /*is_closed*/ false,
     );
     app.set_approvals_reviewer_in_app_and_widget(ApprovalsReviewer::AutoReview);
@@ -10065,7 +10062,7 @@ fn session_lifecycle_avoids_redundant_subagent_metadata_reads() -> Result<()> {
                 // Include the selected root’s receipt as well as the loaded child metadata.
                 assert_eq!(take_backfill_counts(&requests), (1, expected_reads + 1));
                 assert_eq!(
-                    app.threads.agent_navigation.get(&child_thread_id),
+                    app.agents().get(&child_thread_id),
                     Some(&AgentPickerThreadEntry {
                         agent_nickname: Some("worker".to_string()),
                         agent_role: Some("worker".to_string()),
@@ -10127,7 +10124,7 @@ fn session_lifecycle_avoids_redundant_subagent_metadata_reads() -> Result<()> {
                     ),
                     /*replay_kind*/ None,
                 );
-                app.threads.agent_navigation.mark_stopped(child_thread_id);
+                app.agents_mut().mark_stopped(child_thread_id);
                 release_tx.send(()).expect("release blocked thread list");
                 let discovered_thread_id = ThreadId::new();
                 let mut completion = tokio::time::timeout(Duration::from_secs(5), async {
@@ -10159,18 +10156,13 @@ fn session_lifecycle_avoids_redundant_subagent_metadata_reads() -> Result<()> {
                 }
                 Box::pin(app.handle_event(&mut tui, &mut app_server, completion)).await?;
                 assert_eq!(
-                    app.threads
-                        .agent_navigation
+                    app.agents()
                         .ordered_threads()
                         .last()
                         .map(|(thread_id, _)| *thread_id),
                     Some(discovered_thread_id)
                 );
-                assert!(
-                    !app.threads
-                        .agent_navigation
-                        .is_parent_owned(discovered_thread_id)
-                );
+                assert!(!app.agents().is_parent_owned(discovered_thread_id));
                 assert_eq!(
                     app.chat_widget.selected_index_for_present_view(
                         super::super::agent_picker::AGENT_PICKER_VIEW_ID
@@ -10179,8 +10171,7 @@ fn session_lifecycle_avoids_redundant_subagent_metadata_reads() -> Result<()> {
                 );
                 assert!(render_bottom_popup(&app.chat_widget, /*width*/ 80).contains("echo hello"));
                 assert!(
-                    app.threads
-                        .agent_navigation
+                    app.agents()
                         .get(&child_thread_id)
                         .is_some_and(|entry| !entry.is_running)
                 );

@@ -31,7 +31,7 @@ impl App {
         if self.app_server_target.uses_remote_workspace()
             || self.is_offline()
             || self.should_attach_live_thread_for_selection(id)
-            || self.threads.agent_navigation.is_parent_owned(id)
+            || self.agents().is_parent_owned(id)
             || self.chat_widget.thread_id() != self.current_displayed_thread_id()
             || (self.chat_widget.thread_id() == Some(id) && self.chat_widget.is_read_only_view())
             || self.threads.overview.removed_threads.contains(&id)
@@ -81,14 +81,12 @@ impl App {
         let displayed = displayed_thread_id.or(self.root_thread_id());
         let (thread_id, thread_name, rollout_path) =
             if matches!(self.app_server_target, AppServerTarget::Embedded)
-                && displayed.is_some_and(|id| self.threads.agent_navigation.is_parent_owned(id))
+                && displayed.is_some_and(|id| self.agents().is_parent_owned(id))
             {
-                let root = self.root_session().await.filter(|session| {
-                    !self
-                        .threads
-                        .agent_navigation
-                        .is_parent_owned(session.thread_id)
-                });
+                let root = self
+                    .root_session()
+                    .await
+                    .filter(|session| !self.agents().is_parent_owned(session.thread_id));
                 let (name, path) = root
                     .map(|session| (session.thread_name, session.rollout_path))
                     .unwrap_or_default();

@@ -55,7 +55,7 @@ async fn inactive_thread_user_verification_replays_queued_request_once() -> Resu
     app.threads
         .side_threads
         .insert(side_thread_id, SideThreadState::new(primary_thread_id));
-    app.threads.agent_navigation.upsert(
+    app.agents_mut().upsert(
         thread_id,
         Some("Verifier".to_string()),
         Some("worker".to_string()),
@@ -133,7 +133,7 @@ async fn side_toggle_surfaces_pending_verification_from_an_inactive_thread() -> 
         assert_eq!(app.active_thread_id(), Some(side_thread_id));
 
         let agent_thread_id = ThreadId::new();
-        app.threads.agent_navigation.upsert(
+        app.agents_mut().upsert(
             agent_thread_id,
             Some("Verifier".to_string()),
             Some("worker".to_string()),

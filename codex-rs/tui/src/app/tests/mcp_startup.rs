@@ -306,9 +306,7 @@ async fn resumed_subagent_mcp_startup_settles_while_cached_servers_remain_deferr
     let subagent_thread_id = ThreadId::new();
     app.bind_task_root(subagent_thread_id);
     app.bind_thread_view(Some(subagent_thread_id));
-    app.threads
-        .agent_navigation
-        .mark_parent_owned(subagent_thread_id);
+    app.agents_mut().mark_parent_owned(subagent_thread_id);
 
     for status in [
         McpServerStartupState::Starting,

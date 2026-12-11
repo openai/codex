@@ -734,7 +734,7 @@ impl App {
         self.abort_thread_event_listener(thread_id);
         let key = self.thread_view_key(thread_id);
         self.thread_views.remove(key);
-        self.threads.parked_stores.remove(&key);
+        self.threads.retire_parked_subscription(key);
         self.threads.thread_event_channels.remove(&thread_id);
         self.threads
             .overview
@@ -748,7 +748,7 @@ impl App {
         {
             pane.remove_chat(thread_id, side.storage);
         }
-        self.threads.agent_navigation.remove(thread_id);
+        self.agents_mut().remove(thread_id);
         if self.active_thread_id() == Some(thread_id) {
             self.clear_active_thread().await;
         } else {

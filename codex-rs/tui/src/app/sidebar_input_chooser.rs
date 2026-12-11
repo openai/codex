@@ -295,8 +295,7 @@ impl App {
                     pane.choice = index;
                 }
                 if self
-                    .threads
-                    .agent_navigation
+                    .agents()
                     .visible_threads()
                     .iter()
                     .any(|(id, _)| id == agent)

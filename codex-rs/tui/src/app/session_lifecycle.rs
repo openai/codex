@@ -84,8 +84,7 @@ impl App {
         // thread metadata. A buffered active turn is positive liveness evidence; a completed
         // snapshot is terminal evidence. An empty store does not clear a successful spawn hint.
         let path_backed_thread_ids: Vec<_> = self
-            .threads
-            .agent_navigation
+            .agents()
             .ordered_path_backed_subagent_threads(self.root_thread_id())
             .into_iter()
             .map(|(thread_id, _)| thread_id)
@@ -104,9 +103,9 @@ impl App {
                     .is_some_and(|turn| !matches!(turn.status, TurnStatus::InProgress));
                 drop(store);
                 if has_active_turn {
-                    self.threads.agent_navigation.mark_running(thread_id);
+                    self.agents_mut().mark_running(thread_id);
                 } else if has_terminal_snapshot {
-                    self.threads.agent_navigation.mark_stopped(thread_id);
+                    self.agents_mut().mark_stopped(thread_id);
                 }
             } else if self.task_root.is_none()
                 && !backfill.refreshed_thread_ids.contains(&thread_id)
@@ -116,8 +115,7 @@ impl App {
             }
         }
         let path_backed_threads = self
-            .threads
-            .agent_navigation
+            .agents()
             .ordered_path_backed_subagent_threads(self.root_thread_id());
         if !path_backed_threads.is_empty() {
             let running_threads: Vec<_> = path_backed_threads
@@ -155,7 +153,7 @@ impl App {
                 ));
         }
 
-        let mut thread_ids = self.threads.agent_navigation.tracked_thread_ids();
+        let mut thread_ids = self.agents().tracked_thread_ids();
         for thread_id in self.threads.thread_event_channels.keys().copied() {
             if !thread_ids.contains(&thread_id) {
                 thread_ids.push(thread_id);
@@ -171,7 +169,7 @@ impl App {
             if self.task_root.is_none() {
                 self.refresh_agent_picker_thread_liveness(app_server, thread_id)
                     .await;
-            } else if self.threads.agent_navigation.get(&thread_id).is_none() {
+            } else if self.agents().get(&thread_id).is_none() {
                 self.upsert_agent_picker_thread(
                     thread_id, /*agent_nickname*/ None, /*agent_role*/ None,
                     /*is_closed*/ false,
@@ -180,10 +178,7 @@ impl App {
         }
 
         self.sync_active_agent_label();
-        let has_non_primary_agent_thread = self
-            .threads
-            .agent_navigation
-            .has_child_thread(self.root_thread_id());
+        let has_non_primary_agent_thread = self.agents().has_child_thread(self.root_thread_id());
         if !self.config.features.enabled(Feature::Collab) && !has_non_primary_agent_thread {
             if let Some(root_thread_id) = self.root_thread_id() {
                 self.refresh_agent_picker_threads(app_server, root_thread_id);
@@ -192,7 +187,7 @@ impl App {
             return;
         }
 
-        if self.threads.agent_navigation.is_empty() {
+        if self.agents().is_empty() {
             self.chat_widget
                 .add_info_message("No agents available yet.".to_string(), /*hint*/ None);
             return;
@@ -211,8 +206,8 @@ impl App {
         &mut self,
         selected: Option<ThreadId>,
     ) -> SelectionViewParams {
-        let mut threads = self.threads.agent_navigation.visible_threads();
-        let pending = &self.threads.agent_navigation.pending_approvals;
+        let mut threads = self.agents().visible_threads();
+        let pending = &self.agents().pending_approvals;
         threads.sort_by_key(|(id, _)| !pending.contains(id));
         let mut row_ids = Vec::with_capacity(threads.len());
         let mut initial_selected_idx = None;
@@ -248,7 +243,7 @@ impl App {
                 }
             })
             .collect();
-        self.threads.agent_navigation.picker_row_ids = row_ids;
+        self.agents_mut().picker_row_ids = row_ids;
 
         SelectionViewParams {
             view_id: Some(AGENT_PICKER_VIEW_ID),
@@ -295,24 +290,22 @@ impl App {
             agent_nickname.clone(),
             agent_role.clone(),
         );
-        self.threads
-            .agent_navigation
+        self.agents_mut()
             .upsert(thread_id, agent_nickname, agent_role, is_closed);
         self.restore_discovered_agent(thread_id);
     }
 
     pub(super) fn record_sub_agent_activity(&mut self, activity: SubAgentActivityDisplay) {
         let id = activity.thread_id;
-        self.threads
-            .agent_navigation
-            .record_sub_agent_activity(activity);
+        self.agents_mut().record_sub_agent_activity(activity);
         self.restore_discovered_agent(id);
     }
 
     // A late discovery must restore the subscription before the next notification.
     fn restore_discovered_agent(&mut self, thread_id: ThreadId) {
         if let Some(view) = self.view_for_thread(thread_id)
-            && let Some(ParkedView::Agent(root)) = view.parked
+            && matches!(view.parked, Some(ParkedView::Agent))
+            && let Some(root) = view.task_root
         {
             self.restore_parked_agents(root);
             if self.threads.thread_event_channels.contains_key(&thread_id) {
@@ -322,12 +315,7 @@ impl App {
     }
 
     pub(super) fn sync_agent_picker_thread(&mut self, thread_id: ThreadId) {
-        if self
-            .threads
-            .agent_navigation
-            .pending_approvals
-            .contains(&thread_id)
-        {
+        if self.agents().pending_approvals.contains(&thread_id) {
             self.refresh_agent_picker();
         } else {
             self.sync_active_agent_label();
@@ -336,7 +324,7 @@ impl App {
 
     /// Persists the app-server's authoritative ownership flag and updates the active composer.
     pub(super) fn mark_primary_thread_parent_owned(&mut self, thread_id: ThreadId) {
-        self.threads.agent_navigation.mark_parent_owned(thread_id);
+        self.agents_mut().mark_parent_owned(thread_id);
         self.chat_widget.set_parent_owned_thread();
     }
 
@@ -345,7 +333,7 @@ impl App {
     /// Closing a thread is not the same as removing it: users can still inspect finished agent
     /// transcripts, and the stable next/previous traversal order should not collapse around them.
     pub(super) fn mark_agent_picker_thread_closed(&mut self, thread_id: ThreadId) {
-        self.threads.agent_navigation.mark_closed(thread_id);
+        self.agents_mut().mark_closed(thread_id);
         self.sync_active_agent_label();
     }
 
@@ -358,7 +346,7 @@ impl App {
         if self.check_thread_owner(key).is_err() {
             return false;
         }
-        let existing_entry = self.threads.agent_navigation.get(&thread_id).cloned();
+        let existing_entry = self.agents().get(&thread_id).cloned();
         let has_replay_channel = self.threads.thread_event_channels.contains_key(&thread_id);
         match app_server
             .thread_read(thread_id, /*include_turns*/ false)
@@ -390,24 +378,21 @@ impl App {
                     is_closed,
                 );
                 if is_parent_owned {
-                    self.threads.agent_navigation.mark_parent_owned(thread_id);
+                    self.agents_mut().mark_parent_owned(thread_id);
                 }
-                self.threads
-                    .agent_navigation
-                    .set_agent_path(thread_id, agent_path);
+                self.agents_mut().set_agent_path(thread_id, agent_path);
                 self.sync_agent_picker_thread(thread_id);
                 if is_running {
-                    self.threads.agent_navigation.mark_running(thread_id);
+                    self.agents_mut().mark_running(thread_id);
                 } else {
-                    self.threads
-                        .agent_navigation
+                    self.agents_mut()
                         .set_running(thread_id, /*is_running*/ false);
                 }
                 true
             }
             Err(err) => {
                 if Self::is_terminal_thread_read_error(&err) && !has_replay_channel {
-                    self.threads.agent_navigation.remove(thread_id);
+                    self.agents_mut().remove(thread_id);
                     return false;
                 }
                 let is_closed = Self::closed_state_for_thread_read_error(
@@ -427,8 +412,7 @@ impl App {
                         is_closed,
                     );
                 }
-                self.threads
-                    .agent_navigation
+                self.agents_mut()
                     .set_running(thread_id, /*is_running*/ false);
                 self.sync_agent_picker_thread(thread_id);
                 true
@@ -468,8 +452,7 @@ impl App {
             .is_some_and(|side| side.storage == SideChatStorage::Attached);
         let resume_settings = if saved_side
             && self
-                .threads
-                .agent_navigation
+                .agents()
                 .get(&thread_id)
                 .is_some_and(|entry| entry.is_closed)
         {
@@ -533,7 +516,7 @@ impl App {
             .is_some_and(|channel| channel.attachment() == ThreadEventAttachment::ExternalWriter);
         let (mut session, turns, live_attached) = match prepared {
             PreparedAttachment::Live(started) => {
-                if let Some(entry) = self.threads.agent_navigation.get(&thread_id).cloned() {
+                if let Some(entry) = self.agents().get(&thread_id).cloned() {
                     self.upsert_agent_picker_thread(
                         thread_id,
                         entry.agent_nickname,
@@ -543,7 +526,7 @@ impl App {
                     self.sync_agent_picker_thread(thread_id);
                 }
                 if started.blocks_direct_input {
-                    self.threads.agent_navigation.mark_parent_owned(thread_id);
+                    self.agents_mut().mark_parent_owned(thread_id);
                 }
                 (started.session, started.turns, true)
             }
@@ -754,7 +737,7 @@ impl App {
         }
         let requests = &self.threads.overview.dispatched_requests;
         if let Some(root) = self.root_thread_id()
-            && self.threads.agent_navigation.get(&thread_id).is_some()
+            && self.agents().get(&thread_id).is_some()
             && requests.contains_key(&thread_id)
         {
             self.replay_agents_overview_requests(app_server, root).await;
@@ -800,8 +783,7 @@ impl App {
                 }
             }
         } else if self
-            .threads
-            .agent_navigation
+            .agents()
             .get(&thread_id)
             .is_some_and(|entry| entry.is_closed)
         {
@@ -1081,8 +1063,7 @@ impl App {
     }
 
     pub(super) fn should_attach_live_thread_for_selection(&self, thread_id: ThreadId) -> bool {
-        self.threads
-            .agent_navigation
+        self.agents()
             .get(&thread_id)
             .is_some_and(|entry| entry.is_closed)
             || self
@@ -1225,26 +1206,20 @@ impl App {
                         self.thread_views.owns_parked_view(*key, &parked.store)
                     })
             };
-        let parked_root = root_key.filter(subscribed);
         let retain_current = self.thread_views.current_key().filter(subscribed).is_some()
             || (destination.is_some() && self.retains_current_side());
-        if let Some(key) = parked_root
-            && let Some(root) = self
-                .thread_views
-                .get_mut(key)
-                .and_then(|view| view.parked.as_mut()?.root_mut())
-        {
-            root.navigation = std::mem::take(&mut self.threads.agent_navigation);
-        } else {
-            self.threads.agent_navigation.clear();
-        }
+        // A running task can keep its subscription without a reusable editor.
+        self.threads.agents.pending.clear();
+        self.threads
+            .agents
+            .roots
+            .retain(|key, _| self.threads.parked_stores.contains_key(key));
         if !retain_current {
             self.task_root = None;
             self.thread_views.current_mut().parked = None;
             self.thread_views.detach();
         }
         self.retain_views_for_reset(destination.is_some());
-        self.last_subagent_backfill_attempt = None;
         self.startup_events.clear();
         self.reconnect.startup_cloud_losses.clear();
         if voice_owner.is_none() {
@@ -2067,9 +2042,7 @@ impl App {
                 .is_some_and(|channel| channel.attachment() == ThreadEventAttachment::Live);
             let is_closed = !has_live_channel && thread.is_closed;
             if thread.blocks_direct_input {
-                self.threads
-                    .agent_navigation
-                    .mark_parent_owned(thread.thread_id);
+                self.agents_mut().mark_parent_owned(thread.thread_id);
             }
             self.upsert_agent_picker_thread(
                 thread.thread_id,
@@ -2077,17 +2050,15 @@ impl App {
                 thread.agent_role,
                 is_closed,
             );
-            self.threads
-                .agent_navigation
+            self.agents_mut()
                 .set_agent_path(thread.thread_id, agent_path);
             // A live channel can have an empty store after a successful spawn. Only apply server
             // status for channels that would otherwise need another liveness read.
             if !has_live_channel {
                 if thread.is_running {
-                    self.threads.agent_navigation.mark_running(thread.thread_id);
+                    self.agents_mut().mark_running(thread.thread_id);
                 } else {
-                    self.threads
-                        .agent_navigation
+                    self.agents_mut()
                         .set_running(thread.thread_id, /*is_running*/ false);
                 }
                 refreshed_thread_ids.insert(thread.thread_id);
@@ -2115,16 +2086,11 @@ impl App {
         direction: AgentNavigationDirection,
     ) -> Option<ThreadId> {
         let current_thread = self.current_displayed_thread_id();
-        if let Some(thread_id) = self
-            .threads
-            .agent_navigation
-            .adjacent_thread_id(current_thread, direction)
-        {
+        if let Some(thread_id) = self.agents().adjacent_thread_id(current_thread, direction) {
             return Some(thread_id);
         }
 
-        let root_thread_id = self.root_thread_id()?;
-        if self.last_subagent_backfill_attempt == Some(root_thread_id) {
+        if self.task_root.is_none() || self.agents().backfilled {
             return None;
         }
 
@@ -2133,10 +2099,9 @@ impl App {
             .await
             .completed
         {
-            self.last_subagent_backfill_attempt = Some(root_thread_id);
+            self.agents_mut().backfilled = true;
         }
-        self.threads
-            .agent_navigation
+        self.agents()
             .adjacent_thread_id(self.current_displayed_thread_id(), direction)
     }
 

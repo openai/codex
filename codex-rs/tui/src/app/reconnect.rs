@@ -626,8 +626,8 @@ impl App {
                 self.pending_managed_worktree_creation = false;
             }
         }
-        self.threads.agent_navigation.picker_refresh = None;
-        self.last_subagent_backfill_attempt = None;
+        self.agents_mut().picker_refresh = None;
+        self.agents_mut().backfilled = false;
         self.rate_limit_refresh_state.invalidate_recovery();
         session.inherit_task_tool_capabilities(app_server);
         *app_server = session;
@@ -793,9 +793,9 @@ impl App {
                 .iter()
                 .any(|turn| turn.status == TurnStatus::InProgress)
             {
-                self.threads.agent_navigation.mark_running(id);
+                self.agents_mut().mark_running(id);
             } else {
-                self.threads.agent_navigation.mark_stopped(id);
+                self.agents_mut().mark_stopped(id);
             }
             if self.root_thread_id() == Some(id) {
                 self.restore_sidebar_agent_outcomes(
@@ -805,7 +805,7 @@ impl App {
                 );
             }
             if started.blocks_direct_input {
-                self.threads.agent_navigation.mark_parent_owned(id);
+                self.agents_mut().mark_parent_owned(id);
             }
             let mut channel = ThreadEventChannel::new(THREAD_EVENT_CHANNEL_CAPACITY);
             channel.backend_id = Some(app_server.backend_id());
@@ -835,7 +835,7 @@ impl App {
             }
             self.config = self.chat_widget.config_ref().clone();
             if self.thread_unavailable(id) && !self.chat_widget.is_read_only_view() {
-                self.threads.agent_navigation.mark_stopped(id);
+                self.agents_mut().mark_stopped(id);
                 self.chat_widget.pause_unavailable_thread();
                 self.chat_widget.add_info_message("This conversation is unavailable. Its cached transcript and draft remain here; input is paused. Open the agent picker or return to the parent to continue.".into(), /*hint*/ None);
             } else {

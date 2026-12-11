@@ -608,9 +608,9 @@ async fn reconnect_daemon_command_center_after_socket_replacement_without_a_conv
             .await?;
             assert!(!app.thread_unavailable(id));
             assert_eq!(app.root_session().await.unwrap().thread_id, id);
-            assert!(!app.threads.agent_navigation.get(&id).unwrap().is_closed);
-            app.threads.agent_navigation.mark_running(id);
-            assert!(app.threads.agent_navigation.get(&id).unwrap().is_running);
+            assert!(!app.agents().get(&id).unwrap().is_closed);
+            app.agents_mut().mark_running(id);
+            assert!(app.agents().get(&id).unwrap().is_running);
             assert_eq!(
                 app.chat_widget.composer_text_with_pending(),
                 "latest draft!"

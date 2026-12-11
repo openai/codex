@@ -213,7 +213,7 @@ impl App {
             .thread_event_channels
             .keys()
             .copied()
-            .chain(self.threads.agent_navigation.tracked_thread_ids())
+            .chain(self.agents().tracked_thread_ids())
             .chain(self.current_displayed_thread_id())
             .filter(|id| {
                 !self.threads.side_threads.contains_key(id)
@@ -275,7 +275,7 @@ impl App {
             let suffix = id.rsplit('-').next().unwrap_or(&id);
             format!("{label} ({suffix})")
         };
-        if let Some(entry) = self.threads.agent_navigation.get(&thread_id) {
+        if let Some(entry) = self.agents().get(&thread_id) {
             if let Some(path) = entry.agent_path.as_deref().map(str::trim)
                 && !is_primary
                 && !path.is_empty()
@@ -341,8 +341,7 @@ impl App {
     /// not spend footer space restating that the user is already on the main conversation.
     pub(super) fn sync_active_agent_label(&mut self) {
         let label = self
-            .threads
-            .agent_navigation
+            .agents()
             .active_agent_label(self.current_displayed_thread_id(), self.root_thread_id());
         self.chat_widget.set_active_agent_label(label);
         self.sync_side_thread_ui();
@@ -1158,7 +1157,7 @@ impl App {
             if pending {
                 pending_thread_ids.insert(thread_id);
                 // Approval requests can arrive before the thread's metadata.
-                if self.threads.agent_navigation.get(&thread_id).is_none() {
+                if self.agents().get(&thread_id).is_none() {
                     self.upsert_agent_picker_thread(
                         thread_id, /*agent_nickname*/ None, /*agent_role*/ None,
                         /*is_closed*/ false,
@@ -1167,8 +1166,8 @@ impl App {
             }
         }
 
-        if self.threads.agent_navigation.pending_approvals != pending_thread_ids {
-            self.threads.agent_navigation.pending_approvals = pending_thread_ids;
+        if self.agents().pending_approvals != pending_thread_ids {
+            self.agents_mut().pending_approvals = pending_thread_ids;
             self.refresh_agent_picker();
         }
     }
@@ -1344,7 +1343,7 @@ impl App {
             if started.thread.agent_nickname.is_some() {
                 self.refresh_collab_history();
             }
-            self.threads.agent_navigation.set_agent_path(
+            self.agents_mut().set_agent_path(
                 thread_id,
                 crate::app_server_session::source_agent_path(&started.thread.source),
             );
@@ -1434,11 +1433,11 @@ impl App {
             )
         };
         if is_turn_started {
-            self.threads.agent_navigation.mark_running(thread_id);
+            self.agents_mut().mark_running(thread_id);
         } else if is_thread_closed {
             self.mark_agent_picker_thread_closed(thread_id);
         } else if turn_stopped {
-            self.threads.agent_navigation.mark_stopped(thread_id);
+            self.agents_mut().mark_stopped(thread_id);
         }
 
         // Apply metadata in receive order so a queued title cannot overwrite a later edit.
@@ -1541,7 +1540,7 @@ impl App {
                 continue;
             };
 
-            if self.threads.agent_navigation.get(&thread_id).is_some() {
+            if self.agents().get(&thread_id).is_some() {
                 continue;
             }
 
@@ -1976,7 +1975,7 @@ impl App {
         snapshot: &mut ThreadEventSnapshot,
     ) {
         if started.blocks_direct_input {
-            self.threads.agent_navigation.mark_parent_owned(thread_id);
+            self.agents_mut().mark_parent_owned(thread_id);
         }
         let AppServerStartedThread { session, turns, .. } = started;
         let keep = ThreadEventStore::event_survives_session_refresh;

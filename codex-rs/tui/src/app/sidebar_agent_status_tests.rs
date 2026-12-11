@@ -127,7 +127,7 @@ async fn chooser_lists_subagents_by_observed_outcome() -> color_eyre::Result<()>
             /*is_closed*/ false,
         );
     }
-    app.threads.agent_navigation.mark_parent_owned(first);
+    app.agents_mut().mark_parent_owned(first);
     app.sidebar_mut()
         .agents
         .states
@@ -266,8 +266,7 @@ async fn discovery_updates_provisional_status_without_overwriting_newer_outcomes
         "a live status update must start discovery even without chooser input"
     );
     let request = app
-        .threads
-        .agent_navigation
+        .agents_mut()
         .begin_picker_refresh(root)
         .expect("start discovery");
     assert!(
@@ -322,7 +321,7 @@ async fn discovery_updates_provisional_status_without_overwriting_newer_outcomes
         app.sidebar()
             .unwrap()
             .agents
-            .chooser_rows(&app.threads.agent_navigation)
+            .chooser_rows(app.agents())
             .into_iter()
             .map(|row| (row.id, (row.status, row.selectable)))
             .collect::<HashMap<_, _>>()
@@ -350,7 +349,7 @@ async fn discovery_updates_provisional_status_without_overwriting_newer_outcomes
         Some(crate::app::sidebar::PaneFocus::Sidebar)
     );
     assert!(
-        app.threads.agent_navigation.picker_refresh.is_some(),
+        app.agents().picker_refresh.is_some(),
         "opening the hidden chooser retries discovery before the first draw"
     );
     let request = loop {
@@ -556,8 +555,7 @@ async fn opens_agent_transcript_beside_parent_and_returns_to_chooser() -> color_
         ),
     ));
     assert!(
-        app.threads
-            .agent_navigation
+        app.agents()
             .picker_refresh
             .as_ref()
             .unwrap()

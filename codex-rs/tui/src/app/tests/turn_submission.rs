@@ -133,12 +133,10 @@ async fn worktree_creation_rejects_running_agent_before_allocation() -> Result<(
     app.bind_task_root(primary);
     app.configure_test_thread_quiet(primary);
     let child = ThreadId::new();
-    app.threads.agent_navigation.upsert(
+    app.agents_mut().upsert(
         child, /*agent_nickname*/ None, /*agent_role*/ None, /*is_closed*/ false,
     );
-    app.threads
-        .agent_navigation
-        .set_running(child, /*is_running*/ true);
+    app.agents_mut().set_running(child, /*is_running*/ true);
     let mut tui = crate::tui::test_support::make_test_tui()?;
     let mut server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
     while events.try_recv().is_ok() {}

@@ -3871,7 +3871,7 @@ impl App {
                 {
                     if self.is_confirmed_sidebar_agent(root, agent) {
                         Box::pin(self.follow_sidebar_link(tui, app_server, sidebar_visibility::Link::Agent(agent))).await?;
-                    } else if self.threads.agent_navigation.picker_refresh.as_ref().is_some_and(|refresh| refresh.root == root) {
+                    } else if self.agents().picker_refresh.as_ref().is_some_and(|refresh| refresh.root == root) {
                         // Resume can paint a link before its owning thread list returns.
                         self.sidebar_mut().agents.pending_link = Some(sidebar_subagents::PendingLink { backend, source, agent });
                     }

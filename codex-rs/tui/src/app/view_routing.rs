@@ -187,7 +187,7 @@ impl App {
             {
                 let origin = match parked {
                     ParkedView::Root(root) => root.target().thread_params_mode(),
-                    ParkedView::Agent(_) => view.chat_widget.thread_params_mode,
+                    ParkedView::Agent => view.chat_widget.thread_params_mode,
                 };
                 self.link_viewed_image(cell.as_mut(), origin);
             }

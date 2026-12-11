@@ -53,10 +53,10 @@ pub(super) async fn park_root(
         .await?;
     // A running child can keep its idle parent subscribed before it has a channel.
     let child = ThreadId::new();
-    app.threads.agent_navigation.upsert(
+    app.agents_mut().upsert(
         child, /*agent_nickname*/ None, /*agent_role*/ None, /*is_closed*/ false,
     );
-    app.threads.agent_navigation.mark_running(child);
+    app.agents_mut().mark_running(child);
     app.capture_root_for_navigation().await;
     let requests = &app.threads.overview.dispatched_requests;
     assert!(requests.contains_key(&child));
@@ -146,7 +146,12 @@ async fn check_idle_root_eviction(retain_current: bool) -> Result<()> {
             !completed
         );
         if let Some(root) = root {
-            view.parked = Some(ParkedView::Agent(root));
+            view.task_root = Some(root);
+            view.parked = Some(ParkedView::Agent);
+        }
+        if root.is_none() {
+            let tree = app.threads.agents.roots.remove(&key).expect("parked tree");
+            receiver.threads.agents.roots.insert(key, tree);
         }
         if key == drafting {
             view.chat_widget.insert_str("keep my draft");
@@ -159,13 +164,10 @@ async fn check_idle_root_eviction(retain_current: bool) -> Result<()> {
         .thread_views
         .get_mut(oldest)
         .expect("older idle view");
-    older
-        .parked
-        .as_mut()
-        .unwrap()
-        .root_mut()
-        .expect("parked root")
-        .parked_at -= std::time::Duration::from_secs(1);
+    let Some(ParkedView::Root(root)) = older.parked.as_mut() else {
+        panic!("expected parked root");
+    };
+    root.parked_at -= std::time::Duration::from_secs(1);
     let target = owner.thread(ThreadId::new());
     if retain_current {
         // Losing the editor must not lose the subscription before cleanup.
@@ -184,6 +186,16 @@ async fn check_idle_root_eviction(retain_current: bool) -> Result<()> {
     }
 
     assert_unsubscribed(&mut server, finished.thread_id).await?;
+    assert_eq!(
+        receiver
+            .threads
+            .agents
+            .roots
+            .keys()
+            .copied()
+            .collect::<std::collections::HashSet<_>>(),
+        std::collections::HashSet::from([newest, running])
+    );
     for key in [oldest, finished] {
         assert!(!receiver.threads.parked_stores.contains_key(&key));
         assert!(receiver.thread_views.get(key).is_none());
@@ -205,7 +217,7 @@ async fn connector_changes_invalidate_parked_views_on_their_backend() -> Result<
     let mut app = make_test_app().await;
     let mut tui = make_test_tui()?;
     let key = BackendId::new().thread(ThreadId::new());
-    park_root(&mut app, &mut tui, key).await?;
+    let child = park_root(&mut app, &mut tui, key).await?;
     app.threads
         .side_threads
         .insert(ThreadId::new(), SideThreadState::new(key.thread_id));
@@ -221,6 +233,15 @@ async fn connector_changes_invalidate_parked_views_on_their_backend() -> Result<
         assert_eq!(view.chat_widget.is_agent_turn_running(), retained);
         assert!(Arc::ptr_eq(&app.threads.parked_stores[&key].store, &store));
     }
+    // Cold-open the same task before discovery. Its known children must
+    // still be available when buffered requests are replayed.
+    app.bind_test_backend(key.backend_id);
+    app.mark_primary_thread_parent_owned(key.thread_id);
+    let session = test_thread_session(key.thread_id, app.config.cwd.to_path_buf());
+    app.enqueue_primary_thread_session(session, Vec::new())
+        .await?;
+    assert!(app.agents().is_parent_owned(key.thread_id));
+    assert!(app.agents().get(&child).unwrap().is_running);
     Ok(())
 }
 
@@ -1730,7 +1751,8 @@ async fn parked_image_links_use_the_originating_workspace() -> Result<()> {
         if as_agent {
             let view = app.thread_views.get_mut(key).unwrap();
             view.chat_widget.thread_params_mode = origin_mode;
-            view.parked = Some(ParkedView::Agent(key.backend_id.thread(ThreadId::new())));
+            view.task_root = Some(key.backend_id.thread(ThreadId::new()));
+            view.parked = Some(ParkedView::Agent);
         }
         app.app_server_target = foreground;
         let image = history_cell::new_view_image_tool_call(

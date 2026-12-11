@@ -318,6 +318,7 @@ mod thread_open;
 use thread_open::ThreadOpenState;
 mod thread_rename;
 use thread_rename::RenameOrigin;
+mod task_agents;
 mod thread_routing;
 mod thread_session_state;
 mod thread_settings;
@@ -685,7 +686,6 @@ pub(crate) struct App {
     pane_resize: Option<side_pane::PaneResize>,
     passive_link_drag: Option<(ThreadId, Rect)>,
     sidebar_press: Option<side_focus::SidebarPress>,
-    last_subagent_backfill_attempt: Option<ThreadId>,
     dynamic_tool_status_updates:
         tokio::sync::broadcast::Sender<codex_app_server_protocol::ThreadStatusChangedNotification>,
     pending_startup_thread_start: bool,

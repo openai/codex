@@ -199,7 +199,7 @@ impl App {
         if cells.iter().any(|cell| cell.as_any().is::<LoadingCell>()) {
             return self.working_directory_error("MCP inventory is still loading.");
         }
-        let agents = self.threads.agent_navigation.ordered_threads();
+        let agents = self.agents().ordered_threads();
         let closed_agents: HashSet<_> = agents
             .iter()
             .filter_map(|(id, agent)| agent.is_closed.then_some(*id))
@@ -440,8 +440,7 @@ impl App {
             return self.working_directory_error("Cannot check agent status.");
         }
         ids.extend(
-            self.threads
-                .agent_navigation
+            self.agents()
                 .ordered_threads()
                 .iter()
                 .filter_map(|(id, agent)| (!agent.is_closed).then_some(*id)),

@@ -1420,7 +1420,7 @@ async fn known_thread_started_preserves_session_without_reading_unmaterialized_r
     assert_eq!(buffered, &notification);
     drop(store);
     assert_eq!(
-        app.threads.agent_navigation.get(&thread_id),
+        app.agents().get(&thread_id),
         Some(&AgentPickerThreadEntry {
             agent_nickname: Some("Robie".to_string()),
             agent_role: Some("explorer".to_string()),
@@ -1906,7 +1906,7 @@ fn stale_startup_thread_started_removes_local_routing_state() -> Result<()> {
                 stale_thread_id,
                 ThreadEventChannel::new(THREAD_EVENT_CHANNEL_CAPACITY),
             );
-            app.threads.agent_navigation.upsert(
+            app.agents_mut().upsert(
                 stale_thread_id,
                 /*agent_nickname*/ None,
                 /*agent_role*/ None,
@@ -1917,7 +1917,7 @@ fn stale_startup_thread_started_removes_local_routing_state() -> Result<()> {
                     .thread_event_channels
                     .contains_key(&stale_thread_id)
             );
-            assert!(app.threads.agent_navigation.get(&stale_thread_id).is_some());
+            assert!(app.agents().get(&stale_thread_id).is_some());
 
             app.handle_startup_thread_started(
                 &mut app_server,
@@ -1935,7 +1935,7 @@ fn stale_startup_thread_started_removes_local_routing_state() -> Result<()> {
                     .thread_event_channels
                     .contains_key(&stale_thread_id)
             );
-            assert_eq!(app.threads.agent_navigation.get(&stale_thread_id), None);
+            assert_eq!(app.agents().get(&stale_thread_id), None);
             assert_eq!(app.active_thread_id(), Some(primary_thread_id));
             app.bind_test_backend(app_server.backend_id());
             let mut backends =

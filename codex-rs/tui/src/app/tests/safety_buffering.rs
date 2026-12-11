@@ -580,7 +580,7 @@ async fn returning_to_a_running_task_restores_its_partial_reply() -> Result<()> 
             assert!(!app.transcript_view.is_following());
         }
         let deleted = ThreadId::new();
-        app.threads.agent_navigation.mark_closed(deleted);
+        app.agents_mut().mark_closed(deleted);
         if switch_backend {
             app.queue_sidebar_agent_discovery();
             let other = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
@@ -697,11 +697,7 @@ async fn returning_to_a_running_task_restores_its_partial_reply() -> Result<()> 
                     AppServerEvent::ServerNotification(Box::new(notification))
                 };
                 app.observe_parked_root_event(backend_id, &event).await;
-                let view = app.thread_views.get(backend_id.thread(thread_id)).unwrap();
-                let Some(ParkedView::Root(root)) = &view.parked else {
-                    panic!("expected a parked root")
-                };
-                let navigation = &root.navigation;
+                let navigation = &app.threads.agents.roots[&backend_id.thread(thread_id)];
                 assert_eq!(navigation.get(&child_id).unwrap().is_running, running);
                 let visible = navigation.has_child_thread(Some(thread_id));
                 assert_eq!(visible, !archived);
@@ -772,9 +768,12 @@ async fn returning_to_a_running_task_restores_its_partial_reply() -> Result<()> 
             assert!(app.workspace_center_owns_input());
         }
         if running_agent {
-            let view = app.thread_views.get_mut(backend_id.thread(parent)).unwrap();
-            let root = view.parked.as_mut().unwrap().root_mut().unwrap();
-            root.navigation.remove(thread_id);
+            app.threads
+                .agents
+                .roots
+                .get_mut(&backend_id.thread(parent))
+                .unwrap()
+                .remove(thread_id);
         }
         let refreshed_catalog = (!switch_backend).then(|| {
             let mut catalog = (*app.chat_widget.model_catalog()).clone();
@@ -871,7 +870,7 @@ async fn returning_to_a_running_task_restores_its_partial_reply() -> Result<()> 
             assert!(popup.contains("Goal paused while away"), "{popup}");
         }
         if let Some((child_id, request)) = child_request {
-            let navigation = &app.threads.agent_navigation;
+            let navigation = app.agents();
             assert!(navigation.get(&deleted).is_none());
             assert!(navigation.picker_refresh.is_some());
             assert!(!navigation.get(&child_id).unwrap().is_running);
@@ -1088,7 +1087,7 @@ async fn embedded_session_switch_routes_background_approval_and_restores_draft()
         .await?;
     assert_eq!(app.chat_widget.view_id(), &first_view);
     assert!(!app.threads.overview.hidden_threads.contains(&first));
-    assert!(app.threads.agent_navigation.picker_refresh.is_some());
+    assert!(app.agents().picker_refresh.is_some());
     assert!(app.chat_widget.has_active_modal());
     assert!(app.startup_protected_input_boundary);
     app.chat_widget.handle_key_event(KeyCode::Esc.into());
@@ -1103,15 +1102,31 @@ async fn embedded_session_switch_routes_background_approval_and_restores_draft()
         app.chat_widget.composer_text_with_pending(),
         "Draft for the second session"
     );
+    let child = ThreadId::new();
+    app.upsert_agent_picker_thread(
+        child, /*agent_nickname*/ None, /*agent_role*/ None, /*is_closed*/ false,
+    );
+    app.enqueue_thread_notification(second, turn_started_notification(second, "turn"))
+        .await?;
+    drain_active_thread_events(&mut app);
     let approval = exec_approval_request(second, "turn", "call", /*approval_id*/ None);
     app.handle_app_server_event(&server, AppServerEvent::ServerRequest(Box::new(approval)))
         .await;
     app.capture_root_for_navigation().await;
     assert!(app.thread_views.current().parked.is_some());
+    let destination = server.backend_id().thread(first);
+    app.detach_idle_threads_for_navigation(&mut server, destination)
+        .await;
     app.drain_outgoing_thread_events(/*reattached*/ None).await;
     assert!(app.chat_widget.has_active_modal() || app.chat_widget.has_pending_protected_request());
-    let destination = server.backend_id().thread(first);
     assert!(!app.reset_thread_event_state_for(Some(destination)).await);
+    app.observe_parked_child_lifecycle(
+        server.backend_id().thread(child),
+        &turn_started_notification(child, "child-turn"),
+    )
+    .await;
+    let tree = &app.threads.agents.roots[&server.backend_id().thread(second)];
+    assert!(tree.get(&child).unwrap().is_running);
     server.shutdown().await?;
     model.shutdown().await;
     Ok(())

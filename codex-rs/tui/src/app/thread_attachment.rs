@@ -315,7 +315,7 @@ impl App {
         let live = self
             .install_thread_attachment(server, child, attachment, ChannelMode::Reuse(updates))
             .await;
-        if self.threads.agent_navigation.get(&child).is_none() {
+        if self.agents().get(&child).is_none() {
             self.upsert_agent_picker_thread(
                 child, /*agent_nickname*/ None, /*agent_role*/ None, is_closed,
             );

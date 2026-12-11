@@ -2262,7 +2262,7 @@ async fn collab_receiver_notification_does_not_cache_not_found_thread() {
         ),
     )));
 
-    assert_eq!(app.threads.agent_navigation.get(&receiver_thread_id), None);
+    assert_eq!(app.agents().get(&receiver_thread_id), None);
 }
 
 #[tokio::test]
@@ -2333,8 +2333,7 @@ async fn archived_untracked_threads_do_not_appear_in_agent_picker() -> Result<()
         agent_role: Some("explorer".into()),
     };
     let request_id = app
-        .threads
-        .agent_navigation
+        .agents_mut()
         .begin_picker_refresh(primary_thread_id)
         .expect("picker refresh after missed archive");
     assert!(
@@ -2378,7 +2377,7 @@ async fn archived_untracked_threads_do_not_appear_in_agent_picker() -> Result<()
         .replace(&archived_thread_id.to_string(), "[archived]")
     );
     assert_eq!(
-        app.threads.agent_navigation.ordered_thread_ids(),
+        app.agents().ordered_thread_ids(),
         vec![primary_thread_id, archived_thread_id]
     );
     assert_eq!(app.active_thread_id(), Some(primary_thread_id));
@@ -2405,7 +2404,7 @@ async fn open_agent_picker_keeps_missing_threads_for_replay() -> Result<()> {
         true
     );
     assert_eq!(
-        app.threads.agent_navigation.get(&thread_id),
+        app.agents().get(&thread_id),
         Some(&AgentPickerThreadEntry {
             agent_nickname: None,
             agent_role: None,
@@ -2414,10 +2413,7 @@ async fn open_agent_picker_keeps_missing_threads_for_replay() -> Result<()> {
             is_closed: true,
         })
     );
-    assert_eq!(
-        app.threads.agent_navigation.ordered_thread_ids(),
-        vec![thread_id]
-    );
+    assert_eq!(app.agents().ordered_thread_ids(), vec![thread_id]);
     Ok(())
 }
 
@@ -2433,7 +2429,7 @@ async fn open_agent_picker_preserves_cached_metadata_for_replay_threads() -> Res
     app.threads
         .thread_event_channels
         .insert(thread_id, ThreadEventChannel::new(/*capacity*/ 1));
-    app.threads.agent_navigation.upsert(
+    app.agents_mut().upsert(
         thread_id,
         Some("Robie".to_string()),
         Some("explorer".to_string()),
@@ -2447,7 +2443,7 @@ async fn open_agent_picker_preserves_cached_metadata_for_replay_threads() -> Res
         true
     );
     assert_eq!(
-        app.threads.agent_navigation.get(&thread_id),
+        app.agents().get(&thread_id),
         Some(&AgentPickerThreadEntry {
             agent_nickname: Some("Robie".to_string()),
             agent_role: Some("explorer".to_string()),
@@ -2471,8 +2467,7 @@ async fn open_agent_picker_preserves_running_hints_until_observed_completion() -
     app.threads
         .thread_event_channels
         .insert(thread_id, ThreadEventChannel::new(/*capacity*/ 4));
-    app.threads
-        .agent_navigation
+    app.agents_mut()
         .record_sub_agent_activity(SubAgentActivityDisplay {
             thread_id,
             agent_path: "/root/child".to_string(),
@@ -2488,10 +2483,7 @@ async fn open_agent_picker_preserves_running_hints_until_observed_completion() -
         is_running: true,
         is_closed: false,
     };
-    assert_eq!(
-        app.threads.agent_navigation.get(&thread_id),
-        Some(&expected_entry)
-    );
+    assert_eq!(app.agents().get(&thread_id), Some(&expected_entry));
     let status = loop {
         let event = app_event_rx.try_recv().expect("agent status history cell");
         if let AppEvent::InsertHistoryCell(cell) = event {
@@ -2517,10 +2509,7 @@ async fn open_agent_picker_preserves_running_hints_until_observed_completion() -
 
     Box::pin(app.open_agent_picker(&mut app_server)).await;
 
-    assert_eq!(
-        app.threads.agent_navigation.get(&thread_id),
-        Some(&expected_entry)
-    );
+    assert_eq!(app.agents().get(&thread_id), Some(&expected_entry));
     app.enqueue_thread_notification(thread_id, turn_started_notification(thread_id, "turn-1"))
         .await?;
     app.enqueue_thread_notification(
@@ -2532,12 +2521,8 @@ async fn open_agent_picker_preserves_running_hints_until_observed_completion() -
     Box::pin(app.open_agent_picker(&mut app_server)).await;
 
     expected_entry.is_running = false;
-    assert_eq!(
-        app.threads.agent_navigation.get(&thread_id),
-        Some(&expected_entry)
-    );
-    app.threads
-        .agent_navigation
+    assert_eq!(app.agents().get(&thread_id), Some(&expected_entry));
+    app.agents_mut()
         .record_sub_agent_activity(SubAgentActivityDisplay {
             thread_id,
             agent_path: "/root/child".to_string(),
@@ -2547,20 +2532,14 @@ async fn open_agent_picker_preserves_running_hints_until_observed_completion() -
     Box::pin(app.open_agent_picker(&mut app_server)).await;
 
     expected_entry.is_running = false;
-    assert_eq!(
-        app.threads.agent_navigation.get(&thread_id),
-        Some(&expected_entry)
-    );
+    assert_eq!(app.agents().get(&thread_id), Some(&expected_entry));
     app.enqueue_thread_notification(thread_id, turn_started_notification(thread_id, "turn-2"))
         .await?;
 
     Box::pin(app.open_agent_picker(&mut app_server)).await;
 
     expected_entry.is_running = true;
-    assert_eq!(
-        app.threads.agent_navigation.get(&thread_id),
-        Some(&expected_entry)
-    );
+    assert_eq!(app.agents().get(&thread_id), Some(&expected_entry));
     Ok(())
 }
 
@@ -2581,19 +2560,18 @@ async fn open_agent_picker_clears_running_hint_from_completed_snapshot() -> Resu
             vec![test_turn("turn-1", TurnStatus::Completed, Vec::new())],
         ),
     );
-    app.threads
-        .agent_navigation
+    app.agents_mut()
         .record_sub_agent_activity(SubAgentActivityDisplay {
             thread_id,
             agent_path: "/root/child".to_string(),
             is_running_hint: true,
         });
-    assert!(!app.threads.agent_navigation.is_parent_owned(thread_id));
+    assert!(!app.agents().is_parent_owned(thread_id));
 
     Box::pin(app.open_agent_picker(&mut app_server)).await;
 
     assert_eq!(
-        app.threads.agent_navigation.get(&thread_id),
+        app.agents().get(&thread_id),
         Some(&AgentPickerThreadEntry {
             agent_nickname: None,
             agent_role: None,
@@ -2630,8 +2608,7 @@ async fn open_agent_picker_selects_path_backed_agent() -> Result<()> {
     app.threads
         .thread_event_channels
         .insert(thread_id, ThreadEventChannel::new(/*capacity*/ 1));
-    app.threads
-        .agent_navigation
+    app.agents_mut()
         .record_sub_agent_activity(SubAgentActivityDisplay {
             thread_id,
             agent_path: "/root/worker".to_string(),
@@ -2717,8 +2694,7 @@ async fn open_agent_picker_refreshes_replay_only_path_backed_liveness() -> Resul
         store.push_notification(turn_started_notification(thread_id, "turn-1"));
     }
     app.threads.thread_event_channels.insert(thread_id, channel);
-    app.threads
-        .agent_navigation
+    app.agents_mut()
         .record_sub_agent_activity(SubAgentActivityDisplay {
             thread_id,
             agent_path: "/root/child".to_string(),
@@ -2728,7 +2704,7 @@ async fn open_agent_picker_refreshes_replay_only_path_backed_liveness() -> Resul
     Box::pin(app.open_agent_picker(&mut app_server)).await;
 
     assert_eq!(
-        app.threads.agent_navigation.get(&thread_id),
+        app.agents().get(&thread_id),
         Some(&AgentPickerThreadEntry {
             agent_nickname: None,
             agent_role: None,
@@ -2749,7 +2725,7 @@ async fn open_agent_picker_prunes_terminal_metadata_only_threads() -> Result<()>
     .await
     .expect("embedded app server");
     let thread_id = ThreadId::new();
-    app.threads.agent_navigation.upsert(
+    app.agents_mut().upsert(
         thread_id,
         Some("Ghost".to_string()),
         Some("worker".to_string()),
@@ -2758,8 +2734,8 @@ async fn open_agent_picker_prunes_terminal_metadata_only_threads() -> Result<()>
 
     Box::pin(app.open_agent_picker(&mut app_server)).await;
 
-    assert_eq!(app.threads.agent_navigation.get(&thread_id), None);
-    assert!(app.threads.agent_navigation.is_empty());
+    assert_eq!(app.agents().get(&thread_id), None);
+    assert!(app.agents().is_empty());
     Ok(())
 }
 
@@ -2775,7 +2751,7 @@ async fn open_agent_picker_marks_terminal_read_errors_closed() -> Result<()> {
     app.threads
         .thread_event_channels
         .insert(thread_id, ThreadEventChannel::new(/*capacity*/ 1));
-    app.threads.agent_navigation.upsert(
+    app.agents_mut().upsert(
         thread_id,
         Some("Robie".to_string()),
         Some("explorer".to_string()),
@@ -2785,7 +2761,7 @@ async fn open_agent_picker_marks_terminal_read_errors_closed() -> Result<()> {
     Box::pin(app.open_agent_picker(&mut app_server)).await;
 
     assert_eq!(
-        app.threads.agent_navigation.get(&thread_id),
+        app.agents().get(&thread_id),
         Some(&AgentPickerThreadEntry {
             agent_nickname: Some("Robie".to_string()),
             agent_role: Some("explorer".to_string()),
@@ -2826,7 +2802,7 @@ fn open_agent_picker_marks_loaded_threads_open() -> Result<()> {
         Box::pin(app.open_agent_picker(&mut app_server)).await;
 
         assert_eq!(
-            app.threads.agent_navigation.get(&thread_id),
+            app.agents().get(&thread_id),
             Some(&AgentPickerThreadEntry {
                 agent_nickname: None,
                 agent_role: None,
@@ -2980,7 +2956,7 @@ fn selected_and_resumed_threads_use_server_capability_for_v1_and_v2_children() -
                 .await?;
             assert_eq!(app.active_thread_id(), Some(child_thread_id));
             assert_eq!(
-                app.threads.agent_navigation.is_parent_owned(child_thread_id),
+                app.agents().is_parent_owned(child_thread_id),
                 multi_agent_version == MultiAgentVersion::V2
             );
             let composer = normalize_snapshot_paths(render_bottom_popup(&app.chat_widget, /*width*/ 80));
@@ -3048,7 +3024,7 @@ fn selected_and_resumed_threads_use_server_capability_for_v1_and_v2_children() -
         app.select_agent_thread(&mut tui, &mut app_server, root_thread_id)
             .await?;
 
-        app.threads.agent_navigation
+        app.agents_mut()
             .record_sub_agent_activity(SubAgentActivityDisplay {
                 thread_id: child_thread_ids[0],
                 agent_path: "/root/child-0".to_string(),
@@ -3062,7 +3038,7 @@ fn selected_and_resumed_threads_use_server_capability_for_v1_and_v2_children() -
             [child_thread_ids[1]].into_iter().collect()
         );
         assert_eq!(
-            app.threads.agent_navigation.get(&child_thread_ids[0]),
+            app.agents().get(&child_thread_ids[0]),
             Some(&AgentPickerThreadEntry {
                 agent_nickname: Some("child-0".to_string()),
                 agent_role: Some("worker".to_string()),
@@ -3071,8 +3047,8 @@ fn selected_and_resumed_threads_use_server_capability_for_v1_and_v2_children() -
                 is_closed: false,
             })
         );
-        assert!(!app.threads.agent_navigation.is_parent_owned(child_thread_ids[0]));
-        assert!(app.threads.agent_navigation.is_parent_owned(child_thread_ids[1]));
+        assert!(!app.agents().is_parent_owned(child_thread_ids[0]));
+        assert!(app.agents().is_parent_owned(child_thread_ids[1]));
 
         app.select_agent_thread(&mut tui, &mut app_server, child_thread_ids[0])
             .await?;
@@ -3153,7 +3129,7 @@ fn attach_live_thread_for_selection_rejects_empty_non_ephemeral_fallback_threads
         let started = app_server.start_thread(&config).await?;
         let thread_id = started.session.thread_id;
         let mut app = make_test_app().await;
-        app.threads.agent_navigation.upsert(
+        app.agents_mut().upsert(
             thread_id,
             Some("Scout".to_string()),
             Some("worker".to_string()),
@@ -3193,7 +3169,7 @@ fn attach_live_thread_for_selection_rejects_unmaterialized_fallback_threads() ->
         ephemeral_config.ephemeral = true;
         let started = app_server.start_thread(&ephemeral_config).await?;
         let thread_id = started.session.thread_id;
-        app.threads.agent_navigation.upsert(
+        app.agents_mut().upsert(
             thread_id,
             Some("Scout".to_string()),
             Some("worker".to_string()),
@@ -3736,7 +3712,7 @@ async fn reopen_saved_side_chat(during: DuringOpen) -> Result<()> {
         assert_eq!(
             (
                 app.threads.thread_event_channels[&child].attachment(),
-                app.threads.agent_navigation.get(&child).unwrap().is_closed,
+                app.agents().get(&child).unwrap().is_closed,
                 server.viewed_revision(child, /*frozen*/ false)
             ),
             (
@@ -3861,7 +3837,7 @@ async fn reopen_saved_side_chat(during: DuringOpen) -> Result<()> {
         [Some(children[0]), Some(child)]
     );
     assert_eq!(app.active_side_parent_thread_id(), Some(parent));
-    assert!(app.threads.agent_navigation.get(&child).is_some());
+    assert!(app.agents().get(&child).is_some());
     let channel = &app.threads.thread_event_channels[&child];
     assert_eq!(channel.attachment(), ThreadEventAttachment::Live);
     {
@@ -4260,8 +4236,7 @@ async fn handle_start_side_seeds_navigation_before_thread_started() -> Result<()
             .contains_key(&side_thread_id)
     );
     assert!(
-        !app.threads
-            .agent_navigation
+        !app.agents()
             .get(&side_thread_id)
             .expect("side start should seed navigation before thread/started")
             .is_closed
@@ -5849,7 +5824,7 @@ async fn select_uncached_agent_thread_still_refreshes_liveness() -> Result<()> {
     ))
     .await?;
     let thread_id = ThreadId::new();
-    app.threads.agent_navigation.upsert(
+    app.agents_mut().upsert(
         thread_id,
         Some("Ghost".to_string()),
         Some("worker".to_string()),
@@ -5860,7 +5835,7 @@ async fn select_uncached_agent_thread_still_refreshes_liveness() -> Result<()> {
     Box::pin(app.select_agent_thread(&mut tui, &mut app_server, thread_id)).await?;
 
     assert_eq!(app.active_thread_id(), None);
-    assert_eq!(app.threads.agent_navigation.get(&thread_id), None);
+    assert_eq!(app.agents().get(&thread_id), None);
     app_server.shutdown().await?;
     Ok(())
 }
@@ -6702,7 +6677,7 @@ async fn refresh_pending_thread_approvals_only_lists_inactive_threads() {
     app.threads
         .thread_event_channels
         .insert(agent_thread_id, agent_channel);
-    app.threads.agent_navigation.upsert(
+    app.agents_mut().upsert(
         agent_thread_id,
         Some("Robie".to_string()),
         Some("explorer".to_string()),
@@ -6746,7 +6721,7 @@ async fn inactive_thread_approval_bubbles_into_active_view() -> Result<()> {
             Vec::new(),
         ),
     );
-    app.threads.agent_navigation.upsert(
+    app.agents_mut().upsert(
         agent_thread_id,
         Some("Robie".to_string()),
         Some("explorer".to_string()),
@@ -6931,7 +6906,7 @@ async fn side_defers_subagent_approval_overlay_until_side_exits() -> Result<()> 
             Vec::new(),
         ),
     );
-    app.threads.agent_navigation.upsert(
+    app.agents_mut().upsert(
         agent_thread_id,
         Some("Robie".to_string()),
         Some("explorer".to_string()),
@@ -7466,7 +7441,7 @@ async fn inactive_thread_approval_badge_clears_after_turn_completion_notificatio
             Vec::new(),
         ),
     );
-    app.threads.agent_navigation.upsert(
+    app.agents_mut().upsert(
         agent_thread_id,
         Some("Robie".to_string()),
         Some("explorer".to_string()),
@@ -7626,7 +7601,7 @@ async fn inactive_thread_started_notification_initializes_replay_session() -> Re
     );
     assert_eq!(session.rollout_path, Some(rollout_path));
     assert_eq!(
-        app.threads.agent_navigation.get(&agent_thread_id),
+        app.agents().get(&agent_thread_id),
         Some(&AgentPickerThreadEntry {
             agent_nickname: Some("Robie".to_string()),
             agent_role: Some("explorer".to_string()),
@@ -8631,7 +8606,7 @@ async fn discard_side_thread_removes_agent_navigation_entry() -> Result<()> {
         app.threads
             .side_threads
             .insert(side_thread_id, SideThreadState::new(ThreadId::new()));
-        app.threads.agent_navigation.upsert(
+        app.agents_mut().upsert(
             side_thread_id,
             Some("Side".to_string()),
             Some("side".to_string()),
@@ -8643,7 +8618,7 @@ async fn discard_side_thread_removes_agent_navigation_entry() -> Result<()> {
                 .await
         );
 
-        assert_eq!(app.threads.agent_navigation.get(&side_thread_id), None);
+        assert_eq!(app.agents().get(&side_thread_id), None);
         assert!(!app.threads.side_threads.contains_key(&side_thread_id));
         Ok(())
     })
@@ -8662,7 +8637,7 @@ async fn discard_side_thread_keeps_local_state_when_server_close_fails() -> Resu
         app.threads
             .side_threads
             .insert(side_thread_id, SideThreadState::new(parent_thread_id));
-        app.threads.agent_navigation.upsert(
+        app.agents_mut().upsert(
             side_thread_id,
             Some("Side".to_string()),
             Some("side".to_string()),
@@ -8682,7 +8657,7 @@ async fn discard_side_thread_keeps_local_state_when_server_close_fails() -> Resu
                 .map(|state| state.parent_thread_id),
             Some(parent_thread_id)
         );
-        assert!(app.threads.agent_navigation.get(&side_thread_id).is_some());
+        assert!(app.agents().get(&side_thread_id).is_some());
         Ok(())
     })
     .await
@@ -8702,7 +8677,7 @@ async fn background_side_cleanup_removes_local_state_and_ignores_late_events() -
     app.threads
         .thread_event_channels
         .insert(side_thread_id, ThreadEventChannel::new(/*capacity*/ 4));
-    app.threads.agent_navigation.upsert(
+    app.agents_mut().upsert(
         side_thread_id,
         Some("Side".to_string()),
         Some("side".to_string()),
@@ -8752,7 +8727,7 @@ async fn background_side_cleanup_removes_local_state_and_ignores_late_events() -
             .thread_event_channels
             .contains_key(&side_thread_id)
     );
-    assert_eq!(app.threads.agent_navigation.get(&side_thread_id), None);
+    assert_eq!(app.agents().get(&side_thread_id), None);
     assert!(app.threads.abandoned_side_threads.contains(&side_thread_id));
 
     app.enqueue_thread_notification(
@@ -8804,7 +8779,7 @@ async fn discard_closed_side_thread_removes_local_state_without_server_rpc() {
     app.threads
         .thread_event_channels
         .insert(side_thread_id, ThreadEventChannel::new(/*capacity*/ 4));
-    app.threads.agent_navigation.upsert(
+    app.agents_mut().upsert(
         side_thread_id,
         Some("Side".to_string()),
         Some("side".to_string()),
@@ -8820,7 +8795,7 @@ async fn discard_closed_side_thread_removes_local_state_without_server_rpc() {
             .thread_event_channels
             .contains_key(&side_thread_id)
     );
-    assert_eq!(app.threads.agent_navigation.get(&side_thread_id), None);
+    assert_eq!(app.agents().get(&side_thread_id), None);
 }
 
 #[tokio::test]
@@ -9243,7 +9218,6 @@ async fn make_test_app() -> Box<App> {
         pane_resize: None,
         passive_link_drag: None,
         sidebar_press: None,
-        last_subagent_backfill_attempt: None,
         dynamic_tool_status_updates: tokio::sync::broadcast::channel(/*capacity*/ 64).0,
         pending_startup_thread_start: false,
         pending_server_version_notice: None,
@@ -9356,7 +9330,6 @@ pub(super) async fn make_test_app_with_channels() -> (
             pane_resize: None,
             passive_link_drag: None,
             sidebar_press: None,
-            last_subagent_backfill_attempt: None,
             dynamic_tool_status_updates: tokio::sync::broadcast::channel(/*capacity*/ 64).0,
             pending_startup_thread_start: false,
             pending_server_version_notice: None,
@@ -12240,7 +12213,7 @@ async fn replace_chat_widget_reseeds_collab_agent_metadata_for_replay() {
     let (mut app, mut app_event_rx, _op_rx) = make_test_app_with_channels().await;
     let receiver_thread_id =
         ThreadId::from_string("019cff70-2599-75e2-af72-b958ce5dc1cc").expect("valid thread");
-    app.threads.agent_navigation.upsert(
+    app.agents_mut().upsert(
         receiver_thread_id,
         Some("Robie".to_string()),
         Some("explorer".to_string()),
@@ -12370,7 +12343,7 @@ async fn refreshed_snapshot_session_persists_resumed_turns() {
     )
     .await;
 
-    assert!(app.threads.agent_navigation.is_parent_owned(thread_id));
+    assert!(app.agents().is_parent_owned(thread_id));
     assert_eq!(snapshot.session, Some(resumed_session.clone()));
     assert_eq!(snapshot.turns, resumed_turns);
 

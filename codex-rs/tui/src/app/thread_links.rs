@@ -92,11 +92,11 @@ pub(super) async fn open_thread_link(
     }
     if thread_id != root && app.root_thread_id() == Some(root) {
         for ancestor in ancestors.into_iter().rev().skip(1) {
-            if app.threads.agent_navigation.get(&ancestor).is_none()
-                && matches!(
-                    app.view_for_thread(ancestor).and_then(|view| view.parked.as_ref()),
-                    Some(ParkedView::Agent(owner)) if *owner == app_server.backend_id().thread(root)
-                )
+            if app.agents().get(&ancestor).is_none()
+                && app.view_for_thread(ancestor).is_some_and(|view| {
+                    matches!(view.parked, Some(ParkedView::Agent))
+                        && view.task_root == app.task_root
+                })
             {
                 app.upsert_agent_picker_thread(
                     ancestor, /*agent_nickname*/ None, /*agent_role*/ None,
@@ -104,7 +104,7 @@ pub(super) async fn open_thread_link(
                 );
             }
             if ancestor != thread_id
-                && app.threads.agent_navigation.get(&ancestor).is_none()
+                && app.agents().get(&ancestor).is_none()
                 && !app
                     .refresh_agent_picker_thread_liveness(app_server, ancestor)
                     .await

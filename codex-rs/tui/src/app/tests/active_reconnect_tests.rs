@@ -323,12 +323,8 @@ async fn reconnect_restores_history_permissions_and_resumes_unsent_input() -> Re
                     .recovered_queue
             );
         }
-        let stale_picker_refresh = app
-            .threads
-            .agent_navigation
-            .begin_picker_refresh(id)
-            .unwrap();
-        app.last_subagent_backfill_attempt = Some(id);
+        let stale_picker_refresh = app.agents_mut().begin_picker_refresh(id).unwrap();
+        app.agents_mut().backfilled = true;
         app.rate_limit_refresh_state
             .start(
                 RateLimitRefreshOrigin::Recovery,
@@ -455,7 +451,7 @@ async fn reconnect_restores_history_permissions_and_resumes_unsent_input() -> Re
         );
         assert!(!app.reconnect.offline);
         assert!(!app.thread_unavailable(id));
-        assert_eq!(app.last_subagent_backfill_attempt, None);
+        assert!(!app.agents().backfilled);
         assert!(
             app.rate_limit_refresh_state
                 .start(
@@ -464,15 +460,9 @@ async fn reconnect_restores_history_permissions_and_resumes_unsent_input() -> Re
                 )
                 .is_some()
         );
+        assert!(app.agents_mut().begin_picker_refresh(id).is_some());
         assert!(
-            app.threads
-                .agent_navigation
-                .begin_picker_refresh(id)
-                .is_some()
-        );
-        assert!(
-            app.threads
-                .agent_navigation
+            app.agents_mut()
                 .finish_picker_refresh(id, stale_picker_refresh)
                 .is_none()
         );

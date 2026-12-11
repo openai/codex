@@ -58,8 +58,9 @@ impl App {
         if pane.creation.is_none()
             && let Some(parent) = parent
         {
-            if self.thread_views.current().root_thread_id() == Some(parent) {
-                pane.sync_agent_rows(&self.threads.agent_navigation);
+            let view = self.thread_views.current();
+            if view.root_thread_id() == Some(parent) {
+                pane.sync_agent_rows(self.threads.agents.get(view.task_root));
                 if pane.agents.rows.iter().any(|agent| !agent.selectable) {
                     self.refresh_agent_picker_threads(server, parent);
                 }

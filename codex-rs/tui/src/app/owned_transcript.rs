@@ -341,7 +341,11 @@ impl App {
         if let Some(pane) = self.threads.sidebars.get_mut(&self.sidebar_parent())
             && pane.visible_content().is_some()
         {
-            pane.sync_agent_rows(&self.threads.agent_navigation);
+            pane.sync_agent_rows(
+                self.threads
+                    .agents
+                    .get(self.thread_views.current().task_root),
+            );
         }
         let viewport: Rect = screen_size.into();
         let workspace = &mut self.agents_overview.workspace;
@@ -532,8 +536,7 @@ impl App {
             match &self.conversation_frame.sidebar {
                 Some(sidebar::SidebarLayout::Chat(panes)) => {
                     let watch_only = self.docked_agent().is_some_and(|(_, id)| {
-                        id == panes.passive_thread
-                            && self.threads.agent_navigation.is_parent_owned(id)
+                        id == panes.passive_thread && self.agents().is_parent_owned(id)
                     });
                     let local_workspace = self.check_local_image_workspace(panes.passive_thread);
                     let key = self.thread_view_key(panes.passive_thread);
@@ -945,8 +948,7 @@ impl App {
             return painted;
         }
         if self.docked_agent().is_some_and(|(_, id)| {
-            self.current_displayed_thread_id() == Some(id)
-                && self.threads.agent_navigation.is_parent_owned(id)
+            self.current_displayed_thread_id() == Some(id) && self.agents().is_parent_owned(id)
         }) && self.chat_widget.no_modal_or_popup_active()
             && !self.chat_widget.is_read_only_view()
         {

@@ -244,10 +244,7 @@ impl App {
                 self.repaint_agents_overview();
                 self.refresh_agents_overview_threads(app_server_client);
                 if let Some(root_thread_id) = self.root_thread_id()
-                    && !self
-                        .threads
-                        .agent_navigation
-                        .queue_picker_refresh(root_thread_id)
+                    && !self.agents_mut().queue_picker_refresh(root_thread_id)
                 {
                     self.refresh_agent_picker_threads(app_server_client, root_thread_id);
                 }
@@ -1165,7 +1162,7 @@ impl App {
             && self.task_root.is_some()
             && self.root_thread_id() != Some(thread_id)
             && !self.threads.thread_event_channels.contains_key(&thread_id)
-            && self.threads.agent_navigation.get(&thread_id).is_none()
+            && self.agents().get(&thread_id).is_none()
             && !self.threads.side_threads.contains_key(&thread_id)
             && !unsupported_request
         {

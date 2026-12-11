@@ -25,19 +25,9 @@ use std::sync::Arc;
 use std::sync::Weak;
 use tokio::sync::Mutex;
 
-/// After a gap, a root keeps only its navigation state. An agent keeps its root's key.
-pub(super) enum ParkedView<Root = super::root_view::RootContext> {
-    Root(Box<Root>),
-    Agent(ThreadKey),
-}
-
-impl<Root> ParkedView<Root> {
-    pub(super) fn root_mut(&mut self) -> Option<&mut Root> {
-        match self {
-            Self::Root(root) => Some(root),
-            Self::Agent(_) => None,
-        }
-    }
+pub(super) enum ParkedView {
+    Root(Box<super::root_view::RootContext>),
+    Agent,
 }
 
 /// A widget and the history it has committed share one lifetime.
@@ -471,7 +461,15 @@ impl App {
             ViewAddress::Pending(_) => ViewAddress::Pending(backend_id),
             ViewAddress::Thread(key) => ViewAddress::Thread(backend_id.thread(key.thread_id)),
         };
-        self.task_root = self.root_thread_id().map(|id| backend_id.thread(id));
+        if let Some(root) = self.task_root
+            && root.backend_id != backend_id
+        {
+            let key = backend_id.thread(root.thread_id);
+            if let Some(agents) = self.threads.agents.roots.remove(&root) {
+                self.threads.agents.roots.insert(key, agents);
+            }
+            self.task_root = Some(key);
+        }
         let source = self.thread_views.current().source.clone();
         self.thread_views.bind_current(address, source);
     }
@@ -481,6 +479,14 @@ impl App {
     pub(super) fn bind_task_root(&mut self, thread_id: ThreadId) -> ThreadKey {
         let key = self.thread_view_key(thread_id);
         if self.task_root != Some(key) {
+            let pending = std::mem::take(&mut self.threads.agents.pending);
+            if self.threads.parked_stores.contains_key(&key)
+                && let Some(agents) = self.threads.agents.roots.get_mut(&key)
+            {
+                agents.begin_visit(thread_id, pending.is_parent_owned(thread_id));
+            } else {
+                self.threads.agents.roots.insert(key, pending);
+            }
             self.recap.reset_for_new_thread(std::time::Instant::now());
             self.task_root = Some(key);
         }
