@@ -255,22 +255,22 @@ fn recognizes_windows_executor_plugin_cache_root() {
     )
     .expect("Windows script URI");
 
-    assert!(executor_plugin_root_matches(
-        &script,
-        &trusted,
-        relative_path,
-        PluginVersionMatch::Exact,
-    ));
+    let script = ResolvedPluginScript::from_canonical_path(script).unwrap();
+    let root = script.unique_release().unwrap();
+    assert!(root.matches_plugin(&trusted.plugin_id));
+    assert!(root.matches_version(&trusted.version));
+    assert_eq!(root.relative_path, relative_path);
     let wrong_version = PathUri::parse(
         "file:///C:/Users/user/.codex/plugins/cache/openai-primary-runtime/presentations/0.1.28/skills/presentations/container_tools/mark_artifact_operation_started.mjs",
     )
     .expect("other-version Windows script URI");
-    assert!(!executor_plugin_root_matches(
-        &wrong_version,
-        &trusted,
-        relative_path,
-        PluginVersionMatch::Exact,
-    ));
+    let wrong_version = ResolvedPluginScript::from_canonical_path(wrong_version).unwrap();
+    assert!(
+        !wrong_version
+            .unique_release()
+            .unwrap()
+            .matches_version(&trusted.version)
+    );
 }
 fn assert_invalid_metrics_manifest(codex_home: &Path, root: &AbsolutePathBuf, manifest: &str) {
     fs::write(root.join("analytics.yaml"), manifest).expect("write analytics manifest");
@@ -707,6 +707,11 @@ fn rejects_ambiguous_commands_overlaps_and_symlink_escapes() {
             roots.resolve_attribution(&command(&["python", "scripts/escape.py"]), &root),
             None
         );
+        std::os::unix::fs::symlink(temp.path(), root.join("link")).unwrap();
+        assert_eq!(
+            roots.resolve_attribution(&command(&["python", "link/../scripts/run.py"]), &root),
+            None
+        );
 
         for unsafe_name in [r"scripts\run.py", "C:run.py"] {
             let unsafe_script = root.join(unsafe_name);
@@ -846,6 +851,7 @@ fn executor_cache_identity_obeys_windows_and_posix_case_conventions() {
             PluginMeasurementTarget::from_script_path(&equivalent),
             Some(target)
         );
+        let script = ResolvedPluginScript::from_canonical_path(script).unwrap();
         let candidates =
             roots.local_candidates_for_executor_script(&script, PluginVersionMatch::Exact);
         let candidate = candidates
@@ -890,9 +896,9 @@ fn executor_cache_identity_obeys_windows_and_posix_case_conventions() {
             "preselection must not match a differently cased POSIX identity or another version"
         );
         assert!(
-            roots
+            ResolvedPluginScript::from_canonical_path(script).is_none_or(|script| roots
                 .local_candidates_for_executor_script(&script, PluginVersionMatch::Exact)
-                .is_empty(),
+                .is_empty()),
             "POSIX casing and different Windows versions must remain distinct"
         );
     }
@@ -1144,47 +1150,74 @@ async fn measurement_target_rejects_inline_commands_and_local_versions() -> anyh
     Ok(())
 }
 
-struct UnusedConnectProvider;
+struct PendingConnectProvider;
 
-impl NoiseRendezvousConnectProvider for UnusedConnectProvider {
+impl NoiseRendezvousConnectProvider for PendingConnectProvider {
     fn connect_bundle(
         &self,
         _: NoiseChannelPublicKey,
     ) -> BoxFuture<'_, Result<NoiseRendezvousConnectBundle, ExecServerError>> {
-        panic!("unrelated script must not connect to the executor")
+        Box::pin(std::future::pending())
     }
 }
 
 #[tokio::test]
-async fn unrelated_scripts_skip_executor_lookup() -> anyhow::Result<()> {
+async fn executor_lookup_only_runs_for_plausible_plugin_paths() -> anyhow::Result<()> {
     let (_reference, roots) =
         reference_fixture(&[("sites", "2.0.0", "selected", "printf shared\\n\n")]);
     let manager = environment_manager_without_environments();
     let pending = manager.materialize_pending_noise_environment(
         "tools".to_string(),
-        Arc::new(UnusedConnectProvider),
+        Arc::new(PendingConnectProvider),
     )?;
     let fs = pending.get_filesystem();
     let cwd = PathUri::parse("file:///workspace")?;
-    let command = command(&["node", "build.js"]);
+    let unrelated = command(&["node", "../build.js"]);
     // An executor lookup waits for provisioning; unrelated scripts must finish immediately.
     assert_eq!(
         futures::future::join3(
-            roots.resolve_executor_attribution(&command, &cwd, fs.as_ref(), /*sandbox*/ None),
-            roots.resolve_metrics_operation_in_filesystem(&command, &cwd, fs.as_ref()),
-            PluginMeasurementTarget::from_command(&command, &cwd, fs.as_ref()),
+            roots.resolve_executor_attribution(
+                &unrelated,
+                &cwd,
+                fs.as_ref(),
+                /*sandbox*/ None
+            ),
+            roots.resolve_metrics_operation_in_filesystem(&unrelated, &cwd, fs.as_ref()),
+            PluginMeasurementTarget::from_command(&unrelated, &cwd, fs.as_ref()),
         )
         .now_or_never(),
         Some((None, None, None)),
     );
+    let registry = crate::PluginMetricsRegistry::from_manifests(&[crate::PluginMetricsManifest {
+        plugin_id: "sites@openai-curated-remote",
+        yaml: "version: 1\noperations: {build: {path: scripts/build.js, measurements: {elapsed: {}}}}",
+    }])
+    .unwrap();
+    let alias = command(&["node", "Scripts/Build.js"]);
+    assert_eq!(
+        registry.resolve(&alias, &cwd, fs.as_ref()).now_or_never(),
+        Some(None)
+    );
+    // Only Windows should consult the executor to resolve the mixed-case alias.
+    let windows = PathUri::parse("file:///C:/alias")?;
+    assert_eq!(
+        registry
+            .resolve(&alias, &windows, fs.as_ref())
+            .now_or_never(),
+        None
+    );
     Ok(())
 }
 
-#[test]
-fn registry_matches_one_declared_script_without_a_filesystem() {
+#[tokio::test]
+async fn registry_matches_the_canonical_script_without_a_trusted_copy() {
     let id = "example@openai-curated-remote";
     let yaml = "version: 1\noperations:\n  build:\n    path: ./scripts/build.js\n    measurements:\n      elapsed: {}";
-    let registry = crate::PluginMetricsRegistry::from_manifests(&[(id, yaml)]).unwrap();
+    let manifest = crate::PluginMetricsManifest {
+        plugin_id: id,
+        yaml,
+    };
+    let registry = crate::PluginMetricsRegistry::from_manifests(&[manifest]).unwrap();
     let expected = ResolvedPluginMetricsOperation {
         plugin_id: PluginId::parse(id).unwrap(),
         operation: PluginMetricsOperation {
@@ -1197,29 +1230,131 @@ fn registry_matches_one_declared_script_without_a_filesystem() {
             )]),
         },
     };
-    for root in [
-        "file:///home/plugins/cache/openai-curated-remote/example/1.1.7",
-        "file:///C:/home/plugins/cache/openai-curated-remote/example/2.0.0-rc",
-    ] {
-        let cwd = PathUri::parse(root).unwrap();
-        let command = ["sh", "-lc", "node ./scripts/build.js arg"].map(str::to_owned);
-        assert_eq!(registry.resolve(&command, &cwd), Some(expected.clone()));
+    let executor = TempDir::new().unwrap();
+    let root = executor
+        .path()
+        .join("plugins")
+        .join("cache")
+        .join("openai-curated-remote")
+        .join("example")
+        .join("1.1.7");
+    let nested = root.join("scripts/nested");
+    fs::create_dir_all(&nested).unwrap();
+    let script = root.join("scripts/build.js");
+    fs::write(&script, "console.log('build')").unwrap();
+    let cwd = PathUri::from_host_native_path(&nested).unwrap();
+    let invocation = command(&["sh", "-lc", "node ../build.js arg"]);
+    assert_eq!(
+        crate::PluginMetricsRegistry::default()
+            .resolve(&invocation, &cwd, LOCAL_FS.as_ref())
+            .await,
+        None
+    );
+    assert_eq!(
+        registry.resolve(&invocation, &cwd, LOCAL_FS.as_ref()).await,
+        Some(expected.clone())
+    );
+    let root_uri = PathUri::from_host_native_path(&root).unwrap();
+    let via_parent = command(&["node", "scripts/nested/../build.js"]);
+    assert_eq!(
+        registry
+            .resolve(&via_parent, &root_uri, LOCAL_FS.as_ref())
+            .await,
+        Some(expected.clone())
+    );
+    #[cfg(windows)]
+    {
+        let alias = executor.path().join("alias");
+        crate::test_support::create_directory_junction(&root, &alias);
+        let alias_uri = PathUri::from_host_native_path(alias).unwrap();
+        assert_eq!(
+            registry
+                .resolve(
+                    &command(&["node", "Scripts/Build.js"]),
+                    &alias_uri,
+                    LOCAL_FS.as_ref()
+                )
+                .await,
+            Some(expected.clone())
+        );
     }
+    assert_eq!(
+        registry
+            .resolve(
+                &command(&["sh", "-lc", "node ../build.js && true"]),
+                &cwd,
+                LOCAL_FS.as_ref()
+            )
+            .await,
+        None
+    );
+    #[cfg(unix)]
+    {
+        let link = root.join("scripts/link");
+        std::os::unix::fs::symlink(&root, &link).unwrap();
+        let linked_cwd = PathUri::from_host_native_path(&link).unwrap();
+        for (cwd, script) in [
+            (&root_uri, "scripts/link/../build.js"),
+            (&linked_cwd, "../build.js"),
+        ] {
+            assert_eq!(
+                registry
+                    .resolve(&command(&["node", script]), cwd, LOCAL_FS.as_ref())
+                    .await,
+                None,
+                "{script} from {cwd}"
+            );
+        }
+        let outside = executor.path().join("build.js");
+        fs::rename(&script, &outside).unwrap();
+        std::os::unix::fs::symlink(outside, &script).unwrap();
+        assert_eq!(
+            registry.resolve(&invocation, &cwd, LOCAL_FS.as_ref()).await,
+            None
+        );
+    }
+
+    let windows = PathUri::parse(
+        "file:///C:/home/PLUGINS/Cache/OpenAI-Curated-Remote/EXAMPLE/2.0.0-rc/Scripts/Build.js",
+    )
+    .unwrap();
+    let windows = ResolvedPluginScript::from_canonical_path(windows).unwrap();
+    assert_eq!(
+        registry.lookup_declared_metrics_operation(&windows),
+        Some(expected)
+    );
 
     let cwd = PathUri::parse("file:///home").unwrap();
     for script in [
         "plugins/cache/other/example/1/scripts/build.js",
+        "plugins/cache/openai-curated-remote/Example/1/scripts/build.js",
         "plugins/cache/openai-curated-remote/example/1/scripts/Build.js",
         "plugins/cache/openai-curated-remote/example/1/prefix/scripts/build.js",
-        "plugins/cache/openai-curated-remote/example/1/scripts/build.js && true",
         "plugins/cache/other/a/1/plugins/cache/openai-curated-remote/example/1/scripts/build.js",
-        "plugins/cache/openai-curated-remote/example/1/../2/scripts/build.js",
+        "plugins/cache/openai-curated-remote/example/local/scripts/build.js",
         "plugins/cache/openai-curated-remote/example/bad@version/scripts/build.js",
     ] {
-        let command = vec!["sh".into(), "-lc".into(), format!("node {script}")];
-        assert_eq!(registry.resolve(&command, &cwd), None, "{script}");
+        assert_eq!(
+            ResolvedPluginScript::from_canonical_path(cwd.join(script).unwrap())
+                .and_then(|script| registry.lookup_declared_metrics_operation(&script)),
+            None,
+            "{script}"
+        );
     }
-    assert!(crate::PluginMetricsRegistry::from_manifests(&[(id, yaml), (id, yaml)]).is_none());
+    assert!(crate::PluginMetricsRegistry::from_manifests(&[manifest, manifest]).is_none());
     let unsafe_path = yaml.replace("./scripts", "../scripts");
-    assert!(crate::PluginMetricsRegistry::from_manifests(&[(id, &unsafe_path)]).is_none());
+    assert!(
+        crate::PluginMetricsRegistry::from_manifests(&[crate::PluginMetricsManifest {
+            yaml: &unsafe_path,
+            ..manifest
+        }])
+        .is_none()
+    );
+
+    let collision = crate::PluginMetricsManifest {
+        plugin_id: "Example@openai-curated-remote",
+        ..manifest
+    };
+    let registry = crate::PluginMetricsRegistry::from_manifests(&[manifest, collision]).unwrap();
+    assert_eq!(registry.lookup_declared_metrics_operation(&windows), None);
 }

@@ -115,6 +115,7 @@ pub use marketplace_upgrade::ConfiguredMarketplaceUpgradeOutcome as PluginMarket
 pub use plugin_measurement_references::PluginMeasurementReference;
 pub use plugin_measurement_references::RemotePluginMeasurementCache;
 pub use plugin_metrics::PluginMeasurementDefinition;
+pub use plugin_metrics::PluginMetricsManifest;
 pub use plugin_metrics::PluginMetricsOperation;
 pub use plugin_metrics::PluginMetricsRegistry;
 pub use plugin_metrics::ResolvedPluginMetricsOperation;

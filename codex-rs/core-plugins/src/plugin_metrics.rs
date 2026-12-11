@@ -1,8 +1,10 @@
-use crate::script_attribution::metrics_script_key;
+use crate::script_attribution::ResolvedPluginScript;
 use crate::script_attribution::normalized_relative_script_path;
+use codex_exec_server::ExecutorFileSystem;
 use codex_plugin::PluginId;
 use codex_protocol::items::is_safe_plugin_relative_path;
 use codex_utils_absolute_path::AbsolutePathBuf;
+use codex_utils_path_uri::PathConvention;
 use codex_utils_path_uri::PathUri;
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -36,6 +38,14 @@ pub struct ResolvedPluginMetricsOperation {
     pub operation: PluginMetricsOperation,
 }
 
+/// Host-supplied `analytics.yaml` shared across a plugin's releases.
+#[derive(Clone, Copy)]
+pub struct PluginMetricsManifest<'a> {
+    /// Plugin ID in `name@marketplace` form.
+    pub plugin_id: &'a str,
+    pub yaml: &'a str,
+}
+
 /// Lists the plugin scripts that may report custom metrics.
 ///
 /// When the host supplies this registry for a thread, Core skips collection
@@ -49,13 +59,13 @@ pub struct PluginMetricsRegistry {
 }
 
 impl PluginMetricsRegistry {
-    /// Builds the registry from pairs of plugin IDs and `analytics.yaml` contents.
+    /// Builds the registry from host-supplied manifests.
     /// Returns `None` if an ID or manifest is invalid or an ID appears twice.
-    pub fn from_manifests(manifests: &[(&str, &str)]) -> Option<Self> {
+    pub fn from_manifests(manifests: &[PluginMetricsManifest<'_>]) -> Option<Self> {
         let mut registry = Self::default();
-        for (id, yaml) in manifests {
-            let id = PluginId::parse(id).ok()?;
-            let operations = parse_manifest(yaml.as_bytes())?;
+        for manifest in manifests {
+            let id = PluginId::parse(manifest.plugin_id).ok()?;
+            let operations = parse_manifest(manifest.yaml.as_bytes())?;
             if registry.operations.insert(id, operations).is_some() {
                 return None;
             }
@@ -63,19 +73,73 @@ impl PluginMetricsRegistry {
         Some(registry)
     }
 
-    /// Looks up the operation for a single script command, ignoring the plugin version.
-    pub fn resolve(
+    /// Resolves the command's script path on the executor, then looks up the metrics
+    /// operation the host's `analytics.yaml` declares for that plugin ID and relative path.
+    ///
+    /// `ResolvedPluginScript::resolve` handles the working directory and canonicalization.
+    /// The declaration applies to every valid non-local release. A missing or ambiguous
+    /// declaration or path returns `None`. This lookup never compares script contents.
+    pub async fn resolve(
         &self,
         command: &[String],
         cwd: &PathUri,
+        file_system: &dyn ExecutorFileSystem,
     ) -> Option<ResolvedPluginMetricsOperation> {
-        let (plugin_id, path) = metrics_script_key(command, cwd)?;
-        let operation = self.operations.get(&plugin_id)?.get(&path)?.clone();
+        if self.operations.is_empty() {
+            return None;
+        }
+        let convention = cwd.infer_path_convention()?;
+        let script = ResolvedPluginScript::resolve(
+            command,
+            cwd,
+            file_system,
+            /*sandbox*/ None,
+            |_| true,
+            |suffix| {
+                self.operations.values().any(|paths| match convention {
+                    PathConvention::Posix => paths.contains_key(suffix),
+                    PathConvention::Windows => {
+                        paths.keys().any(|path| path.eq_ignore_ascii_case(suffix))
+                    }
+                })
+            },
+        )
+        .await?;
+        self.lookup_declared_metrics_operation(&script)
+    }
+
+    /// Looks up the host's `analytics.yaml` operation after [`ResolvedPluginScript::resolve`]
+    /// canonicalizes the script path on the executor. The plugin ID and full path
+    /// within the plugin must match uniquely. Any valid non-local release qualifies.
+    ///
+    /// Use the result only to collect and validate custom metrics. `None` means
+    /// skip collection without falling back to bundled YAML. This lookup never
+    /// reads script bytes and cannot establish a verified command or approval label.
+    pub(crate) fn lookup_declared_metrics_operation(
+        &self,
+        script: &ResolvedPluginScript,
+    ) -> Option<ResolvedPluginMetricsOperation> {
+        let root = script.unique_release()?;
+        let (plugin_id, paths) = unique_match(
+            self.operations
+                .iter()
+                .filter(|(id, _)| root.matches_plugin(id)),
+        )?;
+        let (_, operation) = unique_match(
+            paths
+                .iter()
+                .filter(|(path, _)| script.matches_path(root, path)),
+        )?;
         Some(ResolvedPluginMetricsOperation {
-            plugin_id,
-            operation,
+            plugin_id: plugin_id.clone(),
+            operation: operation.clone(),
         })
     }
+}
+
+fn unique_match<T>(mut candidates: impl Iterator<Item = T>) -> Option<T> {
+    let first = candidates.next()?;
+    candidates.next().is_none().then_some(first)
 }
 
 #[derive(Deserialize)]

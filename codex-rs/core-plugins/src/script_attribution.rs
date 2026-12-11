@@ -75,43 +75,6 @@ pub struct PluginMeasurementTarget {
     pub(crate) path_convention: PathConvention,
 }
 
-/// Extracts the plugin ID and relative script path from
-/// `plugins/cache/<marketplace>/<plugin>/<version>/<script>`.
-/// Skips paths with more than one `plugins/cache` because the plugin root is ambiguous.
-pub(crate) fn metrics_script_key(command: &[String], cwd: &PathUri) -> Option<(PluginId, String)> {
-    let command = single_plain_command(command)?;
-    let invocation = script_invocation(&command)?;
-    let convention = cwd.infer_path_convention()?;
-    if convention
-        .path_segments(invocation.script)
-        .any(|part| part == "..")
-    {
-        return None;
-    }
-    let script = cwd.join(invocation.script).ok()?;
-    let native_path = script.inferred_native_path_string();
-    let parts = convention.path_segments(&native_path).collect::<Vec<_>>();
-    let mut markers = parts
-        .windows(2)
-        .enumerate()
-        .filter(|(_, pair)| match convention {
-            PathConvention::Posix => *pair == ["plugins", "cache"],
-            PathConvention::Windows => {
-                pair[0].eq_ignore_ascii_case("plugins") && pair[1].eq_ignore_ascii_case("cache")
-            }
-        });
-    let (index, _) = markers.next()?;
-    let [marketplace, name, version, path @ ..] = &parts[index + 2..] else {
-        return None;
-    };
-    if markers.next().is_some() || *version == DEFAULT_PLUGIN_VERSION || path.is_empty() {
-        return None;
-    }
-    validate_plugin_version_segment(version).ok()?;
-    let id = PluginId::new((*name).to_owned(), (*marketplace).to_owned()).ok()?;
-    Some((id, path.join("/")))
-}
-
 impl PluginMeasurementTarget {
     /// Selects one remote plugin using the same command parser as attribution.
     /// Skip paths outside the remote plugin cache before consulting the executor.
@@ -120,14 +83,11 @@ impl PluginMeasurementTarget {
         cwd: &PathUri,
         file_system: &dyn ExecutorFileSystem,
     ) -> Option<Self> {
-        let command = single_plain_command(command)?;
-        let invocation = script_invocation(&command)?;
-        let script = cwd.join(invocation.script).ok()?;
-        Self::from_script_path(&script)?;
-        let script = file_system
-            .canonicalize(&script, /*sandbox*/ None)
-            .await
-            .ok()?;
+        let script =
+            executor_script_path(command, cwd, file_system, /*sandbox*/ None, |path| {
+                Self::from_script_path(path).is_some()
+            })
+            .await?;
         Self::from_script_path(&script)
     }
 
@@ -338,6 +298,11 @@ impl TrustedPluginRoots {
     ) -> Option<MatchedPluginScript<'_>> {
         let command = single_plain_command(command)?;
         let invocation = script_invocation(command.as_slice())?;
+        for dir in directories_before_parent_segments(invocation.script, PathConvention::native()) {
+            if !cwd.join(dir).as_path().symlink_metadata().ok()?.is_dir() {
+                return None;
+            }
+        }
         let script = if Path::new(invocation.script).is_absolute() {
             AbsolutePathBuf::from_absolute_path_checked(invocation.script).ok()?
         } else {
@@ -377,9 +342,9 @@ impl TrustedPluginRoots {
         file_system: &dyn ExecutorFileSystem,
         sandbox: Option<&FileSystemSandboxContext>,
     ) -> Option<PluginCommandAttribution> {
-        self.executor_candidate(command, cwd, file_system, sandbox, PluginVersionMatch::Any)
+        self.verified_executor_script(command, cwd, file_system, sandbox, PluginVersionMatch::Any)
             .await
-            .map(|candidate| candidate.matched.attribution())
+            .map(|script| script.attribution())
     }
 
     /// Resolves one trusted executor script to one manifest-declared operation,
@@ -390,7 +355,7 @@ impl TrustedPluginRoots {
         cwd: &PathUri,
         file_system: &dyn ExecutorFileSystem,
     ) -> Option<ResolvedPluginMetricsOperation> {
-        self.executor_candidate(
+        self.verified_executor_script(
             command,
             cwd,
             file_system,
@@ -398,42 +363,54 @@ impl TrustedPluginRoots {
             PluginVersionMatch::Exact,
         )
         .await?
-        .matched
         .metrics_operation()
     }
 
-    async fn executor_candidate(
+    async fn verified_executor_script(
         &self,
         command: &[String],
         cwd: &PathUri,
         file_system: &dyn ExecutorFileSystem,
         sandbox: Option<&FileSystemSandboxContext>,
         version_match: PluginVersionMatch,
-    ) -> Option<ExecutorAttributionCandidate<'_>> {
+    ) -> Option<MatchedPluginScript<'_>> {
         if self.roots.is_empty() {
             return None;
         }
-        let command = single_plain_command(command)?;
-        let invocation = script_invocation(command.as_slice())?;
-        let script = cwd.join(invocation.script).ok()?;
-        // Preserve known script suffixes (including directory aliases), but avoid
-        // an executor round trip for unrelated workspace scripts.
-        let suffixes = normalized_script_suffixes(&script);
-        if !self.roots.iter().any(|root| {
-            suffixes.iter().any(|suffix| {
-                executor_plugin_root_matches(&script, root, suffix, PluginVersionMatch::Any)
-                    || root.root.join(suffix).as_path().is_file()
-            })
-        }) {
-            return None;
-        }
-        let script = file_system.canonicalize(&script, sandbox).await.ok()?;
-        let candidates = self.local_candidates_for_executor_script(&script, version_match);
+        let script = ResolvedPluginScript::resolve(
+            command,
+            cwd,
+            file_system,
+            sandbox,
+            |cache| {
+                self.roots
+                    .iter()
+                    .any(|root| cache.matches_plugin(&root.plugin_id))
+            },
+            |suffix| {
+                self.roots
+                    .iter()
+                    .any(|root| root.root.join(suffix).as_path().is_file())
+            },
+        )
+        .await?;
+        self.verify(&script, file_system, sandbox, version_match)
+            .await
+    }
+
+    async fn verify(
+        &self,
+        script: &ResolvedPluginScript,
+        file_system: &dyn ExecutorFileSystem,
+        sandbox: Option<&FileSystemSandboxContext>,
+        version_match: PluginVersionMatch,
+    ) -> Option<MatchedPluginScript<'_>> {
+        let candidates = self.local_candidates_for_executor_script(script, version_match);
         if candidates.is_empty() {
             return None;
         }
         let metadata = file_system
-            .get_metadata(&script, GetMetadataOptions::default(), sandbox)
+            .get_metadata(&script.path, GetMetadataOptions::default(), sandbox)
             .await
             .ok()?;
         if !metadata.is_file
@@ -444,16 +421,17 @@ impl TrustedPluginRoots {
             return None;
         }
         let contents = file_system
-            .read_file(&script, ReadFileOptions::default(), sandbox)
+            .read_file(&script.path, ReadFileOptions::default(), sandbox)
             .await
             .ok()?;
         let mut matches = candidates
             .into_iter()
-            .filter(|candidate| contents == candidate.contents);
+            .filter(|candidate| contents == candidate.contents)
+            .map(|candidate| candidate.matched);
         let candidate = matches.next()?;
         match version_match {
             PluginVersionMatch::Any => matches
-                .all(|other| other.matched.attribution() == candidate.matched.attribution())
+                .all(|other| other.attribution() == candidate.attribution())
                 .then_some(candidate),
             PluginVersionMatch::Exact => matches.next().is_none().then_some(candidate),
         }
@@ -461,25 +439,31 @@ impl TrustedPluginRoots {
 
     fn local_candidates_for_executor_script(
         &self,
-        script: &PathUri,
+        script: &ResolvedPluginScript,
         version_match: PluginVersionMatch,
     ) -> Vec<ExecutorAttributionCandidate<'_>> {
-        let suffixes = normalized_script_suffixes(script);
         self.roots
             .iter()
             .filter_map(|root| {
-                let (script, normalized_relative_path) = suffixes.iter().find_map(|suffix| {
-                    if !executor_plugin_root_matches(script, root, suffix, version_match) {
-                        return None;
-                    }
-                    let script = root.root.join(suffix).canonicalize().ok()?;
-                    let relative_path = script.as_path().strip_prefix(root.root.as_path()).ok()?;
-                    if !script.as_path().is_file() {
-                        return None;
-                    }
-                    let normalized_relative_path = normalized_relative_script_path(relative_path)?;
-                    Some((script, normalized_relative_path))
-                })?;
+                let (script, normalized_relative_path) =
+                    script.roots.iter().rev().find_map(|cache| {
+                        if !cache.matches_plugin(&root.plugin_id)
+                            || (matches!(version_match, PluginVersionMatch::Exact)
+                                && !cache.matches_version(&root.version))
+                            || !is_safe_plugin_relative_path(&cache.relative_path)
+                        {
+                            return None;
+                        }
+                        let script = root.root.join(&cache.relative_path).canonicalize().ok()?;
+                        let relative_path =
+                            script.as_path().strip_prefix(root.root.as_path()).ok()?;
+                        if !script.as_path().is_file() {
+                            return None;
+                        }
+                        let normalized_relative_path =
+                            normalized_relative_script_path(relative_path)?;
+                        Some((script, normalized_relative_path))
+                    })?;
                 Some(ExecutorAttributionCandidate {
                     matched: MatchedPluginScript {
                         root,
@@ -528,6 +512,45 @@ enum PluginVersionMatch {
     Exact,
 }
 
+// Joining a path collapses `..` before the filesystem can follow symlinks.
+// Check each directory that would be removed, including the cwd for a leading `..`.
+fn directories_before_parent_segments(
+    script: &str,
+    convention: PathConvention,
+) -> impl Iterator<Item = &str> {
+    let mut offset = 0;
+    convention.path_segments(script).filter_map(move |part| {
+        let start = offset;
+        offset += part.len() + 1;
+        (part == "..").then(|| &script[..start])
+    })
+}
+
+async fn executor_script_path(
+    command: &[String],
+    cwd: &PathUri,
+    file_system: &dyn ExecutorFileSystem,
+    sandbox: Option<&FileSystemSandboxContext>,
+    is_candidate: impl FnOnce(&PathUri) -> bool,
+) -> Option<PathUri> {
+    let command = single_plain_command(command)?;
+    let script = script_invocation(&command)?.script;
+    let path = cwd.join(script).ok()?;
+    if !is_candidate(&path) {
+        return None;
+    }
+    for dir in directories_before_parent_segments(script, cwd.infer_path_convention()?) {
+        let metadata = file_system
+            .get_metadata(&cwd.join(dir).ok()?, GetMetadataOptions::default(), sandbox)
+            .await
+            .ok()?;
+        if metadata.is_symlink || !metadata.is_directory {
+            return None;
+        }
+    }
+    file_system.canonicalize(&path, sandbox).await.ok()
+}
+
 fn normalized_script_suffixes(script: &PathUri) -> Vec<String> {
     let path = script.inferred_native_path_string().replace('\\', "/");
     let components = path
@@ -542,30 +565,105 @@ fn normalized_script_suffixes(script: &PathUri) -> Vec<String> {
         .collect()
 }
 
-fn executor_plugin_root_matches(
-    script: &PathUri,
-    trusted: &TrustedPluginRoot,
-    relative_path: &str,
-    version_match: PluginVersionMatch,
-) -> bool {
-    let relative_depth = relative_path.split('/').count();
-    let Some(root) = script.ancestors().nth(relative_depth) else {
-        return false;
-    };
-    let Some(cache_parent) = root.ancestors().nth(5) else {
-        return false;
-    };
-    let Ok(plugin_root) = cache_parent.join(&format!(
-        "plugins/cache/{}/{}",
-        trusted.plugin_id.marketplace_name, trusted.plugin_id.plugin_name
-    )) else {
-        return false;
-    };
-    match version_match {
-        PluginVersionMatch::Any => root.parent().as_ref() == Some(&plugin_root),
-        PluginVersionMatch::Exact => plugin_root
-            .join(&trusted.version)
-            .is_ok_and(|expected| expected == root),
+/// A canonical executor path, not proof of the script's contents or provenance.
+pub(crate) struct ResolvedPluginScript {
+    path: PathUri,
+    // Innermost first. Registry lookup rejects nested cache roots, while
+    // verification tries the outermost matching trusted reference first.
+    roots: Vec<PluginCacheRoot>,
+}
+
+impl ResolvedPluginScript {
+    pub(crate) async fn resolve(
+        command: &[String],
+        cwd: &PathUri,
+        file_system: &dyn ExecutorFileSystem,
+        sandbox: Option<&FileSystemSandboxContext>,
+        relevant_root: impl Fn(&PluginCacheRoot) -> bool,
+        known_suffix: impl Fn(&str) -> bool,
+    ) -> Option<Self> {
+        // A known suffix might be a directory alias. Otherwise avoid a
+        // canonicalize RPC for commands outside a relevant plugin cache.
+        let path = executor_script_path(command, cwd, file_system, sandbox, |path| {
+            PluginCacheRoot::containing(path).any(|root| relevant_root(&root))
+                || normalized_script_suffixes(path)
+                    .iter()
+                    .any(|suffix| known_suffix(suffix))
+        })
+        .await?;
+        Self::from_canonical_path(path)
+    }
+
+    fn from_canonical_path(path: PathUri) -> Option<Self> {
+        let roots: Vec<_> = PluginCacheRoot::containing(&path).collect();
+        (!roots.is_empty()).then_some(Self { path, roots })
+    }
+
+    pub(crate) fn unique_release(&self) -> Option<&PluginCacheRoot> {
+        let [root] = self.roots.as_slice() else {
+            return None;
+        };
+        validate_plugin_version_segment(&root.version_dir.basename()?).ok()?;
+        (!root.matches_version(DEFAULT_PLUGIN_VERSION)).then_some(root)
+    }
+
+    pub(crate) fn matches_path(&self, root: &PluginCacheRoot, declared: &str) -> bool {
+        root.version_dir
+            .join_descendant(declared)
+            .is_ok_and(|expected| expected == self.path)
+    }
+}
+
+/// A candidate `plugins/cache/<marketplace>/<plugin>/<version>` directory
+/// and the script's path relative to it. Nested caches can yield multiple candidates.
+///
+/// Host metrics and verified attribution use this layout to match plugin IDs
+/// under the executor's path conventions. A match alone does not verify script bytes.
+pub(crate) struct PluginCacheRoot {
+    relative_path: String,
+    version_dir: PathUri,
+    plugin: PathUri,
+    cache: PathUri,
+}
+
+impl PluginCacheRoot {
+    fn containing(script: &PathUri) -> impl Iterator<Item = Self> + '_ {
+        script
+            .ancestors()
+            .skip(1)
+            .filter_map(move |dir| Self::new(dir, script))
+    }
+
+    fn new(version_dir: PathUri, script: &PathUri) -> Option<Self> {
+        let plugin = version_dir.parent()?;
+        let cache = plugin.ancestors().nth(2)?;
+        let parent = cache.ancestors().nth(2)?;
+        if parent.join("plugins/cache").ok()? != cache {
+            return None;
+        }
+        let relative_path = script.relative_path_from(&version_dir)?;
+        let relative_path = match script.infer_path_convention()? {
+            PathConvention::Windows => relative_path.replace('\\', "/"),
+            PathConvention::Posix => relative_path,
+        };
+        Some(Self {
+            relative_path,
+            version_dir,
+            plugin,
+            cache,
+        })
+    }
+
+    pub(crate) fn matches_plugin(&self, id: &PluginId) -> bool {
+        self.cache
+            .join(&format!("{}/{}", id.marketplace_name, id.plugin_name))
+            .is_ok_and(|expected| expected == self.plugin)
+    }
+
+    fn matches_version(&self, version: &str) -> bool {
+        self.plugin
+            .join(version)
+            .is_ok_and(|expected| expected == self.version_dir)
     }
 }
 

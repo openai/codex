@@ -890,8 +890,12 @@ async fn remote_command_approval_skips_attribution_for_a_read_denied_script(
 }
 
 #[cfg(unix)]
+#[test_case(false; "bundled_manifest")]
+#[test_case(true; "host_manifest")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn remote_plugin_measurements_require_the_frontend_version() -> Result<()> {
+async fn remote_plugin_measurements_are_separate_from_verified_labels(
+    host_manifest: bool,
+) -> Result<()> {
     skip_if_no_network!(Ok(()));
     // This fixture needs a real remote transport with separately controlled frontend
     // and executor caches, rather than the runner's automatic executor selection.
@@ -906,37 +910,71 @@ else
 fi
 "#;
     std::fs::write(&frontend_script, script)?;
-    std::fs::write(
-        frontend_script
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .join("analytics.yaml"),
-        "version: 1\noperations:\n  dependency_install:\n    path: ./scripts/run.sh\n    measurements:\n      duration_ms:\n        dimensions:\n          release: [v1]\n",
-    )?;
+    let yaml = "version: 1\noperations:\n  dependency_install:\n    path: ./scripts/run.sh\n    measurements:\n      duration_ms:\n        dimensions:\n          release: [v1]\n";
+    let root = frontend_script.parent().unwrap().parent().unwrap();
+    std::fs::write(root.join("analytics.yaml"), yaml)?;
+    let mut builder = test_codex();
+    if host_manifest {
+        // The allowlist omits the bundled script and lists a script only the executor has.
+        let manifest = codex_core_plugins::PluginMetricsManifest {
+            plugin_id: REMOTE_PLUGIN_CONFIG_NAME,
+            yaml: &yaml.replace("scripts/run.sh", "scripts/new.sh"),
+        };
+        let registry =
+            codex_core_plugins::PluginMetricsRegistry::from_manifests(&[manifest]).unwrap();
+        builder = builder.with_thread_extension(registry);
+    }
     let executor_home = TempDir::new()?;
     let mut responses = Vec::new();
-    for (version, call_id) in [("2.0.0", "wrong-version"), ("1.2.3", "matching-version")] {
-        let root = executor_home.path().join(format!(
+    let cases = [
+        ("2.0.0", "wrong-version"),
+        ("1.2.3", "edited-script"),
+        ("1.2.3", "matching-version"),
+        ("2.0.0", "executor-only"),
+        ("1.2.3", "symlink-parent"),
+    ];
+    for (version, call_id) in cases {
+        let home = executor_home.path().join(call_id);
+        let root = home.join(format!(
             "plugins/cache/openai-curated-remote/sample/{version}"
         ));
         std::fs::create_dir_all(root.join("scripts"))?;
-        let path = root.join("scripts/run.sh");
-        std::fs::write(&path, script)?;
+        let script_path =
+            if call_id == "executor-only" || (call_id == "symlink-parent" && host_manifest) {
+                "scripts/new.sh"
+            } else {
+                "scripts/run.sh"
+            };
+        let path = root.join(script_path);
         // The executor's declaration is never an authority, even for matching bytes.
         std::fs::write(
             root.join("analytics.yaml"),
             "version: 1\noperations: {untrusted: {path: ./scripts/run.sh, measurements: {other: {}}}}\n",
         )?;
-        // A plugin-shaped alias must use the canonical plugin's identity and version.
-        let alias = executor_home.path().join(format!(
-            "plugins/cache/openai-curated-remote/apparent-plugin/{version}"
-        ));
-        std::fs::create_dir_all(alias.parent().unwrap())?;
-        std::os::unix::fs::symlink(&root, &alias)?;
-        let alias_script = alias.join("scripts/run.sh");
-        let command = shlex::try_join(["/bin/sh", alias_script.to_string_lossy().as_ref()])?;
+        let invoked_script = if call_id == "symlink-parent" {
+            // The shell follows the link before applying `..`. The identically named
+            // plugin script must not supply labels or a sidecar to the outside script.
+            std::fs::write(&path, script)?;
+            std::fs::create_dir_all(home.join("outside/child"))?;
+            std::fs::create_dir_all(home.join("outside/scripts"))?;
+            std::fs::write(home.join("outside").join(script_path), script)?;
+            std::os::unix::fs::symlink(home.join("outside/child"), root.join("link"))?;
+            root.join("link/..").join(script_path)
+        } else if call_id == "edited-script" {
+            // Same path, version and size, but different script bytes.
+            std::fs::write(&path, script.replace('7', "8"))?;
+            path
+        } else {
+            std::fs::write(&path, script)?;
+            // A plugin-shaped alias must use the canonical plugin's identity and version.
+            let alias = home.join(format!(
+                "plugins/cache/openai-curated-remote/apparent-plugin/{version}"
+            ));
+            std::fs::create_dir_all(alias.parent().unwrap())?;
+            std::os::unix::fs::symlink(&root, &alias)?;
+            alias.join(script_path)
+        };
+        let command = shlex::try_join(["/bin/sh", invoked_script.to_string_lossy().as_ref()])?;
         responses.push(sse(vec![
             ev_response_created(call_id),
             ev_function_call(
@@ -960,7 +998,7 @@ fi
     ]));
     let response_mock = mount_sse_sequence(&server, responses).await;
     let base_url = server.uri();
-    let mut builder = test_codex()
+    let mut builder = builder
         .with_exec_server_url(executor.websocket_url.clone())
         .with_home(home)
         .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
@@ -995,8 +1033,15 @@ fi
             }),
         )
         .await?;
-    for call_id in ["wrong-version", "matching-version"] {
-        let expected = (Some(REMOTE_PLUGIN_CONFIG_NAME), Some("scripts/run.sh"));
+    for (_, call_id) in cases {
+        let expected = if matches!(
+            call_id,
+            "edited-script" | "executor-only" | "symlink-parent"
+        ) {
+            (None, None)
+        } else {
+            (Some(REMOTE_PLUGIN_CONFIG_NAME), Some("scripts/run.sh"))
+        };
         let proposal = wait_for_event_match(&test.codex, |event| match event {
             EventMsg::ItemStarted(event)
                 if let TurnItem::CommandExecution(item) = &event.item
@@ -1056,12 +1101,19 @@ fi
         matches!(event, EventMsg::TurnComplete(_))
     })
     .await;
-    assert!(
-        response_mock
-            .function_call_output_text("wrong-version")
-            .unwrap()
-            .contains("no metrics sidecar")
-    );
+    let measured = if host_manifest {
+        "executor-only"
+    } else {
+        "matching-version"
+    };
+    for (_, call_id) in cases {
+        let output = response_mock.function_call_output_text(call_id).unwrap();
+        assert_eq!(
+            output.contains("no metrics sidecar"),
+            call_id != measured,
+            "{call_id}"
+        );
+    }
     let event = wait_for_analytics_event(&server, "codex_plugin_measurement_event").await;
     assert_eq!(
         serde_json::json!({
@@ -1080,7 +1132,7 @@ fi
             "number_value": 7.0,
             "dimensions": {"release": "v1"},
             "thread_id": test.session_configured.thread_id.to_string(),
-            "item_id": "matching-version",
+            "item_id": measured,
         })
     );
     Ok(())
