@@ -15,7 +15,7 @@ use codex_exec_server_protocol::JSONRPCMessage;
 use codex_exec_server_protocol::JSONRPCResponse;
 use common::TEST_BUILD_COMMIT;
 use common::exec_server::ExecServerHarness;
-use common::exec_server::exec_server_with_env;
+use common::exec_server::exec_server;
 use pretty_assertions::assert_eq;
 use tempfile::TempDir;
 use tokio::process::Command;
@@ -220,11 +220,7 @@ async fn discovery_prewarms_before_initialize_and_recovers_without_client_opt_in
 /// Requests retain their wire-order initialization errors even when later handshake messages are pipelined.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn exec_server_rejects_pipelined_requests_before_initialized() -> anyhow::Result<()> {
-    let mut server = exec_server_with_env(
-        std::iter::empty::<(&str, &str)>(),
-        &["--concurrent-requests", "32"],
-    )
-    .await?;
+    let mut server = exec_server().await?;
     let before_initialize_id = server
         .send_request("environment/info", serde_json::json!({}))
         .await?;

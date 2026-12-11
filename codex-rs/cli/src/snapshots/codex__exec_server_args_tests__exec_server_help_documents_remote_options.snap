@@ -51,9 +51,9 @@ Options:
           [env: CODEX_EXEC_SERVER_PROXY_PRIVATE_IPS_VIA_UPSTREAM]
 
       --concurrent-requests <COUNT>
-          Maximum number of requests to process concurrently on each connection
+          Concurrent requests per connection. Use 1 for sequential processing
 
-          [default: 1]
+          [default: 32]
 
       --listen <URL>
           Transport endpoint URL. Supported values: `ws://IP:PORT` (default),

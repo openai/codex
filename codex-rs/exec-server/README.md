@@ -204,11 +204,13 @@ Each connection follows this sequence:
 3. Send `initialized`.
 4. Call process or filesystem RPCs.
 
-Requests run sequentially by default. Pass `--concurrent-requests <COUNT>` to
-enable concurrent processing. On each connection, filesystem mutations run in
-arrival order, including `fs/open` in `replace` mode and individual `fs/writeBlock`
-requests. Reads and `fs/close` can still run concurrently. Wait for a write to
-finish before reading back its contents.
+The CLI defaults to `--concurrent-requests 32` per connection. Pass
+`--concurrent-requests 1` for sequential processing.
+
+Filesystem mutations on the same connection run in arrival order, including
+`fs/open` in `replace` mode and individual `fs/writeBlock` requests. Reads and
+`fs/close` can still run concurrently. Wait for a write to finish before reading
+back its contents.
 
 If the server receives any notification other than `initialized`, it replies
 with an error using request id `-1`.

@@ -32,6 +32,7 @@ use tokio::time::timeout;
 use uuid::Uuid;
 
 use crate::common::exec_server::exec_server;
+use crate::common::exec_server::exec_server_with_env;
 
 const BLOCK_SIZE: usize = 1024 * 1024;
 const OPEN_FILE_LIMIT: usize = 128;
@@ -124,7 +125,12 @@ async fn streaming_replacement_preserves_partial_failure_and_releases_handles() 
 /// Cancelling a partial replacement must not let later metadata lookups reuse an older response.
 #[tokio::test]
 async fn cancelled_streaming_replacement_invalidates_metadata() -> Result<()> {
-    let server = exec_server().await?;
+    // Use sequential dispatch so the second read waits for the pending stat.
+    let server = exec_server_with_env(
+        std::iter::empty::<(&str, &str)>(),
+        &["--concurrent-requests", "1"],
+    )
+    .await?;
     let fs = connect_file_system(server.websocket_url())?;
     let tmp = TempDir::new()?;
     let target = tmp.path().join("metadata.bin");
@@ -137,8 +143,7 @@ async fn cancelled_streaming_replacement_invalidates_metadata() -> Result<()> {
     let stale = fs.get_metadata(&path, Default::default(), /*sandbox*/ None);
     tokio::pin!(stale);
     assert!(futures::poll!(stale.as_mut()).is_pending());
-    // The fixture dispatches requests in order. This read confirms the old stat finished,
-    // while leaving its caller unpolled so that another lookup could still join it.
+    // Leave the stat's caller unpolled so that another lookup could still join it.
     assert_eq!(
         fs.read_file(&path, Default::default(), /*sandbox*/ None)
             .await?,

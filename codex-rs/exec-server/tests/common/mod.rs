@@ -210,19 +210,18 @@ fn maybe_run_exec_server_from_test_binary(guard: Option<&TestBinaryDispatchGuard
     };
     let remaining_args = args.collect::<Vec<_>>();
     let request_dispatch_mode = match remaining_args.as_slice() {
-        [] => RequestDispatchMode::Inline,
-        [flag, value] if flag == "--concurrent-requests" => match value.parse() {
-            Ok(mode) => mode,
-            Err(error) => {
-                eprintln!("invalid concurrent request count: {error}");
-                std::process::exit(1);
-            }
-        },
+        [] => RequestDispatchMode::DEFAULT_CONCURRENT_REQUESTS,
+        [flag, value] if flag == "--concurrent-requests" => value,
         args => {
             eprintln!("unexpected exec-server arguments: {args:?}");
             std::process::exit(1);
         }
-    };
+    }
+    .parse::<RequestDispatchMode>()
+    .unwrap_or_else(|error| {
+        eprintln!("invalid concurrent request count: {error}");
+        std::process::exit(1);
+    });
 
     let current_exe = match env::current_exe() {
         Ok(current_exe) => current_exe,

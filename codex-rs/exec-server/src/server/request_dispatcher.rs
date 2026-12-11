@@ -405,6 +405,11 @@ pub enum RequestDispatchMode {
     },
 }
 
+impl RequestDispatchMode {
+    /// Default value of the exec-server CLI's `--concurrent-requests` option.
+    pub const DEFAULT_CONCURRENT_REQUESTS: &'static str = "32";
+}
+
 /// A valid request concurrency limit accepted by Tokio's semaphore.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ConcurrentRequestLimit(usize);

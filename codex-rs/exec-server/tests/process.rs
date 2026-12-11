@@ -97,7 +97,7 @@ async fn exec_server_starts_process_over_websocket() -> anyhow::Result<()> {
 
 /// Ordinary requests run one at a time when concurrent processing is not enabled.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn exec_server_runs_ordinary_requests_serially_by_default() -> anyhow::Result<()> {
+async fn exec_server_runs_requests_serially_with_limit_one() -> anyhow::Result<()> {
     let temporary_directory = tempfile::tempdir()?;
     let temporary_directory_env_vars: &[&str] = if cfg!(windows) {
         &["TEMP", "TMP"]
@@ -108,7 +108,7 @@ async fn exec_server_runs_ordinary_requests_serially_by_default() -> anyhow::Res
         temporary_directory_env_vars
             .iter()
             .map(|name| (*name, temporary_directory.path())),
-        &[],
+        &["--concurrent-requests", "1"],
     )
     .await?;
     let process_argv = if cfg!(windows) {
@@ -269,11 +269,7 @@ async fn exec_server_runs_ordinary_requests_serially_by_default() -> anyhow::Res
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn exec_server_keeps_control_requests_live_during_long_reads_and_queued_requests()
 -> anyhow::Result<()> {
-    let mut server = exec_server_with_env(
-        std::iter::empty::<(&str, &str)>(),
-        &["--concurrent-requests", "32"],
-    )
-    .await?;
+    let mut server = exec_server().await?;
     let process_argv = if cfg!(windows) {
         vec!["cmd.exe", "/D", "/C", "ping -n 601 127.0.0.1 >NUL"]
     } else {
