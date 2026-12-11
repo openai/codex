@@ -25,7 +25,6 @@ use super::PluginLoadOutcome;
 use crate::PluginGitMode;
 use crate::app_mcp_routing::apply_app_mcp_routing_policy;
 use crate::app_mcp_routing::plugin_supports_apps;
-use crate::http_client_selector::HttpClientSelector;
 use crate::installed_marketplaces::installed_marketplace_roots_from_layer_stack;
 use crate::is_openai_curated_marketplace_name;
 use crate::loaded_cache_metrics;
@@ -83,6 +82,7 @@ use crate::remote::RemoteInstalledPluginBundleSyncOutcome;
 use crate::remote::RemotePluginCapabilities;
 use crate::remote::RemotePluginCatalogError;
 use crate::remote::RemotePluginChange;
+use crate::remote::RemotePluginClientCache;
 use crate::remote::RemotePluginMaterialization;
 use crate::remote::RemotePluginScope;
 use crate::remote::RemotePluginServiceConfig;
@@ -115,9 +115,7 @@ use codex_connectors::ConnectorSnapshot;
 use codex_connectors::PluginConnectorSource;
 use codex_features::RuntimeAuthMode;
 use codex_hooks::plugin_hook_declarations;
-use codex_http_client::ClientRouteClass;
 use codex_http_client::HttpClientFactory;
-use codex_http_client::RouteAwareClientPool;
 use codex_login::AuthManager;
 use codex_login::CodexAuth;
 use codex_plugin::AppConnectorId;
@@ -198,8 +196,7 @@ pub struct PluginsConfigInput {
     plugin_recommendations_enabled: bool,
     skill_catalog_cwd: Option<AbsolutePathBuf>,
     http_client_factory: HttpClientFactory,
-    remote_http_clients: Arc<OnceLock<Arc<dyn HttpClientSelector>>>,
-    runtime_http_clients: Arc<OnceLock<Arc<dyn HttpClientSelector>>>,
+    remote_http_clients: Arc<RemotePluginClientCache>,
     runtime_auth_mode: Option<RuntimeAuthMode>,
 }
 
@@ -223,12 +220,13 @@ impl PluginsConfigInput {
             plugins_enabled,
             remote_plugin_enabled,
             chatgpt_base_url,
+            remote_http_clients: Arc::new(RemotePluginClientCache::new(
+                http_client_factory.clone(),
+            )),
             http_client_factory,
             product_sku,
             plugin_recommendations_enabled: false,
             skill_catalog_cwd: None,
-            remote_http_clients: Arc::new(OnceLock::new()),
-            runtime_http_clients: Arc::new(OnceLock::new()),
             runtime_auth_mode: None,
         }
     }
@@ -267,34 +265,14 @@ impl PluginsConfigInput {
             codex_http_client::classify_openai_api_url(&self.chatgpt_base_url)
                 != codex_http_client::OpenAiDestination::Other
         });
-        let (http_clients, factory) = if runtime_auth.is_some() {
-            (
-                &self.runtime_http_clients,
-                self.http_client_factory
-                    .clone()
-                    .with_sensitive_header_protection(),
-            )
-        } else {
-            (&self.remote_http_clients, self.http_client_factory.clone())
-        };
-        let http_clients = http_clients.get_or_init(|| {
-            Arc::new(
-                RouteAwareClientPool::with_chatgpt_cloudflare_cookies_without_request_logging(
-                    factory,
-                    ClientRouteClass::Api,
-                ),
-            )
-        });
-        RemotePluginServiceConfig {
-            chatgpt_base_url: self.chatgpt_base_url.clone(),
-            product_sku: self
-                .product_sku
-                .clone()
-                .unwrap_or_else(|| CODEX_PRODUCT_SKU.to_string()),
-            http_clients: Arc::clone(http_clients),
+        let mut config = RemotePluginServiceConfig::with_cached_clients(
+            self.chatgpt_base_url.clone(),
+            self.product_sku.clone(),
             runtime_auth,
-            signing_key_cache,
-        }
+            &self.remote_http_clients,
+        );
+        config.signing_key_cache = signing_key_cache;
+        config
     }
 }
 

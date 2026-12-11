@@ -276,6 +276,7 @@ fn retains_verification_metadata_only_for_download() {
         download.release_id(),
         Some(&PluginReleaseId(release_id.to_owned()))
     );
+    assert!(!format!("{download:?}").contains(url));
     assert!(matches!(download.signing, ArchiveVerification::Present(_)));
     assert_eq!(
         serde_json::to_value(&download).unwrap(),

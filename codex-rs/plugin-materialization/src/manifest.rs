@@ -12,7 +12,7 @@ use std::path::Path;
 use std::path::PathBuf;
 
 mod manifest_cache;
-pub(crate) use manifest_cache::ManifestCache;
+pub use manifest_cache::ManifestCache;
 const MAX_DEFAULT_PROMPT_COUNT: usize = 3;
 const MAX_DEFAULT_PROMPT_LEN: usize = 512;
 
@@ -35,12 +35,12 @@ pub type PluginManifestPaths = codex_plugin::manifest::PluginManifestPaths<Absol
 pub type UriPluginManifest = codex_plugin::manifest::PluginManifest<PathUri>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PluginManifestFormat {
+pub enum PluginManifestFormat {
     Legacy,
     AgentPlugin,
 }
 
-pub(crate) struct LoadedPluginManifest {
+pub struct LoadedPluginManifest {
     pub manifest: PluginManifest,
     pub format: PluginManifestFormat,
 }
@@ -167,7 +167,7 @@ pub fn is_agent_plugin_manifest(plugin_root: &Path) -> bool {
         .is_some_and(|loaded| loaded.format == PluginManifestFormat::AgentPlugin)
 }
 
-pub(crate) fn load_plugin_manifest_with_format(plugin_root: &Path) -> Option<LoadedPluginManifest> {
+pub fn load_plugin_manifest_with_format(plugin_root: &Path) -> Option<LoadedPluginManifest> {
     // TODO: accept an owner-provided cache when these standalone loaders join a repeated workflow.
     ManifestCache::disabled().load(plugin_root)
 }
@@ -191,7 +191,7 @@ pub(crate) fn load_plugin_command_paths(plugin_root: &Path) -> io::Result<Option
 }
 
 // TODO: share an owner-provided cache if inline fallback manifests are parsed repeatedly.
-pub(crate) fn parse_plugin_manifest(
+pub fn parse_plugin_manifest(
     plugin_root: &Path,
     manifest_path: &Path,
     contents: &str,
@@ -663,25 +663,18 @@ mod tests {
     use super::MAX_DEFAULT_PROMPT_LEN;
     use super::PluginManifest;
     use super::load_plugin_manifest;
-    use codex_exec_server::EnvironmentManager;
-    use codex_exec_server::LOCAL_ENVIRONMENT_ID;
-    use codex_plugin::ResolvedPlugin;
     use codex_plugin::manifest::PluginManifest as GenericPluginManifest;
     use codex_plugin::manifest::PluginManifestHooks;
     use codex_plugin::manifest::PluginManifestInterface;
     use codex_plugin::manifest::PluginManifestMcpServers;
     use codex_plugin::manifest::PluginManifestPaths;
-    use codex_protocol::capabilities::CapabilityRootLocation;
-    use codex_protocol::capabilities::SelectedCapabilityRoot;
     use codex_utils_absolute_path::AbsolutePathBuf;
     use codex_utils_path_uri::PathUri;
     use pretty_assertions::assert_eq;
     use std::fs;
     use std::path::Path;
-    use std::sync::Arc;
     use tempfile::tempdir;
 
-    use crate::ExecutorPluginProvider;
     const ALTERNATE_PLUGIN_MANIFEST_RELATIVE_PATH: &str = ".claude-plugin/plugin.json";
 
     fn write_manifest(plugin_root: &Path, version: Option<&str>, interface: &str) {
@@ -922,56 +915,6 @@ mod tests {
             .expect("URI manifest")
             .interface
             .and_then(|interface| interface.composer_icon)
-    }
-
-    #[tokio::test]
-    async fn host_and_executor_sources_parse_the_same_manifest() {
-        let temp_dir = tempdir().expect("tempdir");
-        let plugin_root = temp_dir.path().join("demo-plugin");
-        write_manifest(
-            &plugin_root,
-            Some(" 1.2.3 "),
-            r#"{
-    "displayName": "Demo Plugin",
-    "composerIcon": "./assets/icon.svg"
-  }"#,
-        );
-        let plugin_root =
-            AbsolutePathBuf::from_absolute_path_checked(plugin_root).expect("absolute plugin root");
-        let plugin_root_uri = PathUri::from_abs_path(&plugin_root);
-        let provider =
-            ExecutorPluginProvider::new(Arc::new(EnvironmentManager::default_for_tests()));
-        let selected_root = SelectedCapabilityRoot {
-            id: "selected-demo".to_string(),
-            location: CapabilityRootLocation::Environment {
-                environment_id: LOCAL_ENVIRONMENT_ID.to_string(),
-                path: plugin_root_uri.clone(),
-            },
-        };
-
-        let executor_plugin = provider
-            .resolve_bound(&selected_root)
-            .await
-            .expect("resolve executor plugin")
-            .expect("plugin descriptor");
-        let manifest_path = plugin_root_uri
-            .join(".codex-plugin/plugin.json")
-            .expect("manifest URI");
-        let manifest_contents =
-            fs::read_to_string(plugin_root.join(".codex-plugin/plugin.json")).expect("manifest");
-        let expected_manifest =
-            super::parse_plugin_manifest_uri(&plugin_root_uri, &manifest_path, &manifest_contents)
-                .expect("URI manifest");
-        let expected_plugin = ResolvedPlugin::from_environment(
-            "selected-demo".to_string(),
-            LOCAL_ENVIRONMENT_ID.to_string(),
-            plugin_root_uri,
-            manifest_path,
-            expected_manifest,
-        )
-        .expect("valid expected descriptor");
-
-        assert_eq!(executor_plugin.plugin(), &expected_plugin);
     }
 
     #[test]

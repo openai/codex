@@ -27,6 +27,7 @@ use codex_exec_server_test_support::environment_manager_without_environments;
 use codex_plugin::ResolvedPlugin;
 use codex_protocol::capabilities::CapabilityRootLocation;
 use codex_protocol::capabilities::SelectedCapabilityRoot;
+use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_path_uri::PathUri;
 use codex_utils_plugins::DISCOVERABLE_PLUGIN_MANIFEST_PATHS;
 use pretty_assertions::assert_eq;
@@ -667,4 +668,57 @@ async fn malformed_preferred_manifest_does_not_fall_through_to_alternate() {
         (root_id, path),
         ("selected-demo".to_string(), expected_path)
     );
+}
+
+#[tokio::test]
+async fn host_and_executor_sources_parse_the_same_manifest() {
+    let temp_dir = tempdir().expect("tempdir");
+    let plugin_root = temp_dir.path().join("demo-plugin");
+    write_manifest(
+        &plugin_root,
+        ".codex-plugin/plugin.json",
+        r#"{
+  "name": "demo-plugin",
+  "version": " 1.2.3 ",
+  "interface": {
+    "displayName": "Demo Plugin",
+    "composerIcon": "./assets/icon.svg"
+  }
+}"#,
+    );
+    let plugin_root =
+        AbsolutePathBuf::from_absolute_path_checked(plugin_root).expect("absolute plugin root");
+    let plugin_root_uri = PathUri::from_abs_path(&plugin_root);
+    let provider = ExecutorPluginProvider::new(Arc::new(EnvironmentManager::default_for_tests()));
+    let selected_root = SelectedCapabilityRoot {
+        id: "selected-demo".to_string(),
+        location: CapabilityRootLocation::Environment {
+            environment_id: LOCAL_ENVIRONMENT_ID.to_string(),
+            path: plugin_root_uri.clone(),
+        },
+    };
+
+    let executor_plugin = provider
+        .resolve_bound(&selected_root)
+        .await
+        .expect("resolve executor plugin")
+        .expect("plugin descriptor");
+    let manifest_path = plugin_root_uri
+        .join(".codex-plugin/plugin.json")
+        .expect("manifest URI");
+    let manifest_contents =
+        fs::read_to_string(plugin_root.join(".codex-plugin/plugin.json")).expect("manifest");
+    let expected_manifest =
+        parse_plugin_manifest_uri(&plugin_root_uri, &manifest_path, &manifest_contents)
+            .expect("URI manifest");
+    let expected_plugin = ResolvedPlugin::from_environment(
+        "selected-demo".to_string(),
+        LOCAL_ENVIRONMENT_ID.to_string(),
+        plugin_root_uri,
+        manifest_path,
+        expected_manifest,
+    )
+    .expect("valid expected descriptor");
+
+    assert_eq!(executor_plugin.plugin(), &expected_plugin);
 }

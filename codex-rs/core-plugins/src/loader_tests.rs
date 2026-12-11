@@ -1058,7 +1058,7 @@ async fn hooks_only_load_warns_when_agent_plugin_data_directory_cannot_be_create
         .to_string(),
     );
     write_hook_file(&root, "check.json", "PreToolUse", "echo check");
-    let data_root = store.agent_plugin_data_root(&id);
+    let data_root = store.plugin_data_root_for_format(&id, PluginManifestFormat::AgentPlugin);
     write_file(data_root.as_path(), "not a directory");
 
     let config = toml::from_str("enabled = true").unwrap();

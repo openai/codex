@@ -1,4 +1,4 @@
-use crate::plugin_bundle_archive::unpack_plugin_bundle_tar_gz;
+use crate::plugin_bundle_archive::unpack_npm_plugin_package;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use serde::Deserialize;
 use std::ffi::OsStr;
@@ -9,8 +9,6 @@ use tempfile::TempDir;
 
 const NPM_PLUGIN_SOURCE_STAGING_DIR: &str = "plugins/.marketplace-plugin-source-staging";
 const NPM_PLUGIN_SOURCE_MAX_ARCHIVE_BYTES: u64 = 50 * 1024 * 1024;
-const NPM_PLUGIN_SOURCE_MAX_EXTRACTED_BYTES: u64 = 250 * 1024 * 1024;
-const NPM_PACKAGE_ARCHIVE_ROOT: &str = "package";
 
 pub(crate) fn materialize_npm_plugin_source(
     codex_home: &Path,
@@ -55,20 +53,7 @@ fn materialize_npm_plugin_source_with_command(
     let archive_path = find_npm_package_archive(tempdir.path())?;
     let archive_bytes = read_npm_package_archive(&archive_path)?;
 
-    let extraction_root = tempdir.path().join("extracted");
-    unpack_plugin_bundle_tar_gz(
-        &archive_bytes,
-        &extraction_root,
-        NPM_PLUGIN_SOURCE_MAX_EXTRACTED_BYTES,
-    )
-    .map_err(|err| format!("failed to extract npm plugin package: {err}"))?;
-    let plugin_root = extraction_root.join(NPM_PACKAGE_ARCHIVE_ROOT);
-    if !plugin_root.is_dir() {
-        return Err(format!(
-            "npm pack completed without creating plugin package directory {}",
-            plugin_root.display()
-        ));
-    }
+    let plugin_root = unpack_npm_plugin_package(&archive_bytes, &tempdir)?;
     validate_npm_package_metadata(&plugin_root, package)?;
     let plugin_root = AbsolutePathBuf::try_from(plugin_root)
         .map_err(|err| format!("failed to resolve materialized plugin source path: {err}"))?;

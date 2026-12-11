@@ -1,7 +1,11 @@
 #![cfg(test)]
 //! Exercises cache reuse and isolation through the signed bundle download path.
 
-use super::*;
+use crate::remote::REMOTE_GLOBAL_MARKETPLACE_NAME;
+use crate::remote::RemotePluginScope;
+use crate::remote_bundle::PluginArchiveVerification;
+use crate::remote_bundle::download_and_install_remote_plugin_bundle;
+use crate::remote_bundle::validate_remote_plugin_bundle;
 use crate::test_support::isolated_loopback_bundle_test;
 use crate::test_support::load_plugins_config;
 use crate::test_support::test_auth_manager;
@@ -10,6 +14,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use codex_protocol::auth::AuthMode;
 use pretty_assertions::assert_eq;
+use serde_json::Value as JsonValue;
 use serde_json::json;
 use std::sync::Arc;
 use tempfile::TempDir;
@@ -22,7 +27,7 @@ use wiremock::matchers::path;
 #[tokio::test]
 async fn signed_downloads_reuse_keys_only_within_the_same_plugin_manager() -> anyhow::Result<()> {
     if !isolated_loopback_bundle_test(
-        "remote_bundle::signing_key_cache_tests::signed_downloads_reuse_keys_only_within_the_same_plugin_manager",
+        "remote_bundle_signing_key_cache_tests::signed_downloads_reuse_keys_only_within_the_same_plugin_manager",
     )? {
         return Ok(());
     }
@@ -64,8 +69,8 @@ async fn signed_downloads_reuse_keys_only_within_the_same_plugin_manager() -> an
         "plugins~Plugin_00000000000000000000000000000000",
         REMOTE_GLOBAL_MARKETPLACE_NAME,
         RemotePluginScope::Global,
-        "sample",
-        Some("1.0.0"),
+        "linear",
+        Some("1.2.3"),
         &download,
         /*app_manifest*/ None,
     )?;
@@ -73,10 +78,15 @@ async fn signed_downloads_reuse_keys_only_within_the_same_plugin_manager() -> an
         let service = manager
             .remote_plugin_service_config(&config)
             .for_current_account();
-        assert_eq!(
-            download_remote_plugin_bundle(&service, Some(&auth), &bundle).await?,
-            (archive.clone(), PluginArchiveVerification::Verified)
-        );
+        let (installed, verification) = download_and_install_remote_plugin_bundle(
+            &service,
+            Some(&auth),
+            home.path().to_owned(),
+            bundle.clone(),
+        )
+        .await?;
+        assert_eq!(verification, PluginArchiveVerification::Verified);
+        assert_eq!(&installed.plugin_id, bundle.plugin_id());
         let requests = server.received_requests().await.unwrap();
         assert_eq!(
             requests

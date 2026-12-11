@@ -214,6 +214,10 @@ impl RouteAwareClientPool {
         self.client_builder.request_logging_enabled()
     }
 
+    pub(crate) fn protects_sensitive_headers(&self) -> bool {
+        self.http_client_factory.protects_sensitive_headers()
+    }
+
     pub fn outbound_proxy_policy(&self) -> OutboundProxyPolicy {
         self.http_client_factory.outbound_proxy_policy()
     }

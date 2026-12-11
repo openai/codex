@@ -4,8 +4,8 @@ use crate::manifest::PluginManifest;
 use crate::manifest::PluginManifestFormat;
 use crate::manifest::load_plugin_manifest;
 use crate::manifest::parse_plugin_manifest;
-use codex_plugin::PluginId;
-use codex_plugin::validate_plugin_segment;
+use codex_core_plugin_common::plugin_id::PluginId;
+use codex_core_plugin_common::plugin_id::validate_plugin_segment;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_plugins::AgentPluginSchemaStatus;
 use codex_utils_plugins::agent_plugin_schema_status;
@@ -41,20 +41,20 @@ pub struct PluginInstallResult {
 
 #[derive(Debug, Clone)]
 pub struct PluginStore {
-    pub(crate) manifest_cache: Arc<ManifestCache>,
+    pub manifest_cache: Arc<ManifestCache>,
     codex_home: AbsolutePathBuf,
     root: AbsolutePathBuf,
     data_root: AbsolutePathBuf,
 }
 
-pub(crate) struct ActivePluginInstallation {
-    pub(crate) plugin_id: PluginId,
-    pub(crate) root: AbsolutePathBuf,
+pub struct ActivePluginInstallation {
+    pub plugin_id: PluginId,
+    pub root: AbsolutePathBuf,
     remote_plugin_install_metadata_path: AbsolutePathBuf,
 }
 
 impl ActivePluginInstallation {
-    pub(crate) fn persisted_remote_plugin_id(&self) -> Result<Option<String>, PluginStoreError> {
+    pub fn persisted_remote_plugin_id(&self) -> Result<Option<String>, PluginStoreError> {
         let contents = match fs::read_to_string(self.remote_plugin_install_metadata_path.as_path())
         {
             Ok(contents) => contents,
@@ -105,7 +105,7 @@ impl PluginStore {
         &self.root
     }
 
-    pub(crate) fn codex_home(&self) -> &AbsolutePathBuf {
+    pub fn codex_home(&self) -> &AbsolutePathBuf {
         &self.codex_home
     }
 
@@ -126,7 +126,7 @@ impl PluginStore {
         ))
     }
 
-    pub(crate) fn agent_plugin_data_root(&self, plugin_id: &PluginId) -> AbsolutePathBuf {
+    fn agent_plugin_data_root(&self, plugin_id: &PluginId) -> AbsolutePathBuf {
         let mut digest = Sha256::new();
         digest.update(plugin_id.marketplace_name.as_bytes());
         digest.update([0]);
@@ -136,7 +136,7 @@ impl PluginStore {
             .join(hex_prefix(&digest.finalize(), /*count*/ 32))
     }
 
-    pub(crate) fn plugin_data_root_for_format(
+    pub fn plugin_data_root_for_format(
         &self,
         plugin_id: &PluginId,
         manifest_format: PluginManifestFormat,
@@ -158,7 +158,7 @@ impl PluginStore {
             .map(|plugin_version| self.plugin_root(plugin_id, &plugin_version))
     }
 
-    pub(crate) fn active_plugin_installation(
+    pub fn active_plugin_installation(
         &self,
         plugin_id: &PluginId,
     ) -> Option<ActivePluginInstallation> {
@@ -248,7 +248,7 @@ impl PluginStore {
         self.install_with_manifest(source_path, plugin_id, InstallManifest::OnDisk)
     }
 
-    pub(crate) fn install_with_fallback_manifest(
+    pub fn install_with_fallback_manifest(
         &self,
         source_path: AbsolutePathBuf,
         plugin_id: PluginId,
@@ -275,7 +275,7 @@ impl PluginStore {
         )
     }
 
-    pub(crate) fn install_with_version_and_fallback_manifest(
+    pub fn install_with_version_and_fallback_manifest(
         &self,
         source_path: AbsolutePathBuf,
         plugin_id: PluginId,
@@ -383,7 +383,7 @@ impl PluginStoreError {
         Self::Io { context, source }
     }
 
-    pub(crate) fn sub_error_type(&self) -> Option<String> {
+    pub fn sub_error_type(&self) -> Option<String> {
         match self {
             Self::Io { context, .. } => Some(error_context_sub_error_type(context)),
             Self::Invalid(_) => None,
@@ -391,7 +391,7 @@ impl PluginStoreError {
     }
 }
 
-pub(crate) fn error_context_sub_error_type(context: &str) -> String {
+pub fn error_context_sub_error_type(context: &str) -> String {
     context.to_ascii_lowercase().replace(' ', "_")
 }
 
@@ -399,7 +399,7 @@ pub fn plugin_version_for_source(source_path: &Path) -> Result<String, PluginSto
     plugin_version_for_install_manifest(source_path, InstallManifest::OnDisk)
 }
 
-pub(crate) fn plugin_version_for_source_with_fallback_manifest(
+pub fn plugin_version_for_source_with_fallback_manifest(
     source_path: &Path,
     manifest_contents: &str,
 ) -> Result<String, PluginStoreError> {

@@ -1027,7 +1027,7 @@ pub(super) async fn run_main_inner(
         let (non_blocking, guard) = non_blocking(log_file);
         let env_filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| {
             EnvFilter::new(
-                "codex_core=info,codex_tui=info,codex_rmcp_client=info,codex_realtime_webrtc=warn",
+                "codex_core=info,codex_plugin_materialization=info,codex_tui=info,codex_rmcp_client=info,codex_realtime_webrtc=warn",
             )
         });
         let file_layer = tracing_subscriber::fmt::layer()

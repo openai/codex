@@ -17,7 +17,6 @@ codex-utils-process = { workspace = true }
 anyhow = { workspace = true }
 chrono = { workspace = true }
 codex-analytics = { workspace = true }
-codex-api = { workspace = true }
 codex-app-server-protocol = { workspace = true }
 codex-config = { workspace = true }
 codex-connectors = { workspace = true }
@@ -33,6 +32,7 @@ codex-model-provider = { workspace = true }
 codex-otel = { workspace = true }
 codex-plugin = { workspace = true }
 codex-plugin-archive-verification = { workspace = true }
+codex-plugin-materialization = { workspace = true }
 codex-protocol = { workspace = true }
 codex-runtime-agent-instance = { workspace = true }
 codex-shell-command = { workspace = true }

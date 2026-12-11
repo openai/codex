@@ -74,6 +74,11 @@ impl RequestBuilder {
         self
     }
 
+    /// Whether this transport strips sensitive headers on cross-origin redirects.
+    pub fn protects_sensitive_headers(&self) -> bool {
+        matches!(&self.backend, HttpClientBackend::Routed(pool) if pool.protects_sensitive_headers())
+    }
+
     pub fn headers(self, headers: HeaderMap) -> Self {
         self.map(|request| {
             request.extend_headers(headers);

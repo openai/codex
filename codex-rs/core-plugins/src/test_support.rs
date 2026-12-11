@@ -11,6 +11,7 @@ use crate::OPENAI_CURATED_MARKETPLACE_NAME;
 use crate::PluginsConfigInput;
 use crate::PluginsManager;
 use crate::http_client_selector::HttpClientSelector;
+use crate::remote::RemotePluginClientCache;
 use crate::remote::RemotePluginServiceConfig;
 use codex_config::LoaderOverrides;
 use codex_config::NoopThreadConfigLoader;
@@ -385,13 +386,12 @@ pub(crate) fn recording_remote_plugin_service_config(
 ) -> (RemotePluginServiceConfig, Arc<Mutex<Vec<String>>>) {
     let (http_clients, selected_urls) = RecordingHttpClientSelector::new();
     (
-        RemotePluginServiceConfig {
-            runtime_auth: None,
-            signing_key_cache: Arc::default(),
+        RemotePluginServiceConfig::with_cached_clients(
             chatgpt_base_url,
-            product_sku: crate::remote::CODEX_PRODUCT_SKU.to_string(),
-            http_clients,
-        },
+            /*product_sku*/ None,
+            /*runtime_auth*/ None,
+            &RemotePluginClientCache::for_test(test_http_client_factory(), http_clients),
+        ),
         selected_urls,
     )
 }

@@ -3,8 +3,6 @@ mod measurement_catalog;
 pub(crate) use measurement_catalog::fetch_measurement_reference_bundle;
 
 use crate::app_mcp_routing::apply_app_mcp_routing_policy;
-use crate::error_subtype::http_status_sub_error_type;
-use crate::http_client_selector::HttpClientSelector;
 use crate::loader::plugin_app_declarations_from_value;
 use crate::store::PLUGINS_CACHE_DIR;
 use crate::store::PluginStore;
@@ -19,27 +17,23 @@ use codex_app_server_protocol::PluginInstallPolicySource;
 use codex_app_server_protocol::PluginInterface;
 use codex_app_server_protocol::ScheduledTaskSummary;
 use codex_app_server_protocol::SkillInterface;
+#[cfg(test)]
 use codex_features::RuntimeAuthMode;
-use codex_http_client::ClientRouteClass;
+#[cfg(test)]
 use codex_http_client::HttpClientFactory;
-use codex_http_client::RequestBuilder;
-use codex_http_client::RouteAwareClientPool;
+#[cfg(test)]
 use codex_http_client::RouteAwareRequestError;
 use codex_login::CodexAuth;
-use codex_login::default_client::default_headers;
 use codex_plugin::AppConnectorId;
 use codex_plugin::AppDeclaration;
 use codex_plugin::PluginCapabilitySummary;
 use codex_plugin::PluginId;
 use codex_plugin::app_connector_ids_from_declarations;
 use codex_plugin::prompt_safe_plugin_description;
-use codex_plugin_archive_verification::ArchiveVerificationFailure;
 use codex_plugin_archive_verification::RemotePluginArchiveDownload;
-use codex_plugin_archive_verification::SigningKeyCache;
+#[cfg(test)]
 use codex_runtime_agent_instance::RuntimeAuthSlot;
 use codex_utils_absolute_path::AbsolutePathBuf;
-use futures::future::BoxFuture;
-use http::HeaderMap;
 use http::Method;
 use http::StatusCode;
 use serde::Deserialize;
@@ -52,10 +46,52 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 use std::path::PathBuf;
+#[cfg(test)]
 use std::sync::Arc;
 use std::time::Duration;
 use tracing::instrument;
 use url::Url;
+
+pub use codex_plugin_materialization::remote::InstalledPluginDisplayAssets;
+pub use codex_plugin_materialization::remote::REMOTE_CREATED_BY_ME_MARKETPLACE_DISPLAY_NAME;
+pub use codex_plugin_materialization::remote::REMOTE_CREATED_BY_ME_MARKETPLACE_NAME;
+pub use codex_plugin_materialization::remote::REMOTE_GLOBAL_MARKETPLACE_DISPLAY_NAME;
+pub use codex_plugin_materialization::remote::REMOTE_GLOBAL_MARKETPLACE_NAME;
+pub use codex_plugin_materialization::remote::REMOTE_WORKSPACE_MARKETPLACE_DISPLAY_NAME;
+pub use codex_plugin_materialization::remote::REMOTE_WORKSPACE_MARKETPLACE_NAME;
+pub use codex_plugin_materialization::remote::REMOTE_WORKSPACE_SHARED_WITH_ME_MARKETPLACE_NAME;
+pub use codex_plugin_materialization::remote::REMOTE_WORKSPACE_SHARED_WITH_ME_PRIVATE_MARKETPLACE_DISPLAY_NAME;
+pub use codex_plugin_materialization::remote::REMOTE_WORKSPACE_SHARED_WITH_ME_PRIVATE_MARKETPLACE_NAME;
+pub use codex_plugin_materialization::remote::REMOTE_WORKSPACE_SHARED_WITH_ME_UNLISTED_MARKETPLACE_DISPLAY_NAME;
+pub use codex_plugin_materialization::remote::REMOTE_WORKSPACE_SHARED_WITH_ME_UNLISTED_MARKETPLACE_NAME;
+pub use codex_plugin_materialization::remote::RemoteAppTemplateUnavailableReason;
+pub use codex_plugin_materialization::remote::RemotePluginCatalogError;
+pub use codex_plugin_materialization::remote::RemotePluginScope;
+pub use codex_plugin_materialization::remote::RemotePluginServiceConfig;
+pub use codex_plugin_materialization::remote::RemotePluginShareDiscoverability;
+pub use codex_plugin_materialization::remote::RemotePluginSharePrincipalRole;
+pub use codex_plugin_materialization::remote::RemotePluginSharePrincipalType;
+pub use codex_plugin_materialization::remote::is_valid_remote_plugin_id;
+pub(crate) use codex_plugin_materialization::remote::*;
+#[cfg(test)]
+pub(crate) fn new_with_runtime_auth(
+    chatgpt_base_url: String,
+    http_client_factory: HttpClientFactory,
+    product_sku: Option<String>,
+    runtime_auth: (RuntimeAuthSlot, RuntimeAuthMode),
+) -> RemotePluginServiceConfig {
+    if codex_http_client::classify_openai_api_url(&chatgpt_base_url)
+        == codex_http_client::OpenAiDestination::Other
+    {
+        return RemotePluginServiceConfig::new(chatgpt_base_url, http_client_factory, product_sku);
+    }
+    RemotePluginServiceConfig::with_cached_clients(
+        chatgpt_base_url,
+        product_sku,
+        Some(runtime_auth),
+        &RemotePluginClientCache::new(http_client_factory),
+    )
+}
 
 mod account_skills;
 mod catalog_cache;
@@ -86,10 +122,9 @@ pub use search::RemotePluginSearchPage;
 pub use search::RemotePluginSearchRequest;
 pub use search::search_remote_plugins;
 pub use share::RemotePluginShareAccessPolicy;
-pub use share::RemotePluginShareDiscoverability;
+
 pub use share::RemotePluginSharePrincipal;
-pub use share::RemotePluginSharePrincipalRole;
-pub use share::RemotePluginSharePrincipalType;
+
 pub use share::RemotePluginShareSaveResult;
 pub use share::RemotePluginShareTarget;
 pub use share::RemotePluginShareTargetRole;
@@ -102,228 +137,14 @@ pub use share::load_plugin_share_remote_ids_by_local_path;
 pub use share::save_remote_plugin_share;
 pub use share::update_remote_plugin_share_targets;
 
-pub const REMOTE_GLOBAL_MARKETPLACE_NAME: &str = "openai-curated-remote";
-pub const REMOTE_CREATED_BY_ME_MARKETPLACE_NAME: &str = "created-by-me-remote";
-pub const REMOTE_WORKSPACE_MARKETPLACE_NAME: &str = "workspace-directory";
-pub const REMOTE_WORKSPACE_SHARED_WITH_ME_MARKETPLACE_NAME: &str = "workspace-shared-with-me";
-pub const REMOTE_WORKSPACE_SHARED_WITH_ME_PRIVATE_MARKETPLACE_NAME: &str =
-    "workspace-shared-with-me-private";
-pub const REMOTE_WORKSPACE_SHARED_WITH_ME_UNLISTED_MARKETPLACE_NAME: &str =
-    "workspace-shared-with-me-unlisted";
-pub const REMOTE_GLOBAL_MARKETPLACE_DISPLAY_NAME: &str = "OpenAI Curated Remote";
-pub const REMOTE_CREATED_BY_ME_MARKETPLACE_DISPLAY_NAME: &str = "Created by me";
-pub const REMOTE_WORKSPACE_MARKETPLACE_DISPLAY_NAME: &str = "Workspace Directory";
-pub const REMOTE_WORKSPACE_SHARED_WITH_ME_PRIVATE_MARKETPLACE_DISPLAY_NAME: &str = "Shared with me";
-pub const REMOTE_WORKSPACE_SHARED_WITH_ME_UNLISTED_MARKETPLACE_DISPLAY_NAME: &str =
-    "Shared with me (unlisted)";
-
 const OPENAI_CURATED_REMOTE_COLLECTION_KEY: &str = "vertical";
-const OAI_PRODUCT_SKU_HEADER: &str = "OAI-Product-Sku";
-pub(crate) const CODEX_PRODUCT_SKU: &str = "codex";
-const REMOTE_PLUGIN_CATALOG_TIMEOUT: Duration = Duration::from_secs(30);
-// Leave room within the 120-second mutation-gate wait even when successful pages keep arriving.
-const REMOTE_INSTALLED_PLUGINS_FETCH_TIMEOUT: Duration = Duration::from_secs(60);
-// Allow 20,000 installed plugins without unbounded cursor history.
-const MAX_REMOTE_INSTALLED_PLUGIN_PAGES: usize = 100;
 const RECOMMENDED_PLUGINS_TIMEOUT: Duration = Duration::from_secs(5);
-const REMOTE_PLUGIN_LIST_PAGE_LIMIT: u32 = 200;
 const MAX_RECOMMENDED_PLUGINS: usize = 50;
 const MAX_RECOMMENDED_PLUGIN_NAME_LEN: usize = 64;
 const MAX_RECOMMENDED_PLUGIN_DISPLAY_NAME_LEN: usize = 64;
 const MAX_REMOTE_DEFAULT_PROMPT_COUNT: usize = 3;
 const MAX_REMOTE_DEFAULT_PROMPT_LEN: usize = 128;
 const INVALID_REQUEST_ERROR_CODE: i64 = -32600;
-const REMOTE_INSTALLED_MARKETPLACE_DISPLAY_ORDER: [(&str, &str); 6] = [
-    (
-        REMOTE_GLOBAL_MARKETPLACE_NAME,
-        REMOTE_GLOBAL_MARKETPLACE_DISPLAY_NAME,
-    ),
-    (
-        REMOTE_CREATED_BY_ME_MARKETPLACE_NAME,
-        REMOTE_CREATED_BY_ME_MARKETPLACE_DISPLAY_NAME,
-    ),
-    (
-        REMOTE_WORKSPACE_MARKETPLACE_NAME,
-        REMOTE_WORKSPACE_MARKETPLACE_DISPLAY_NAME,
-    ),
-    (
-        REMOTE_WORKSPACE_SHARED_WITH_ME_MARKETPLACE_NAME,
-        REMOTE_WORKSPACE_SHARED_WITH_ME_PRIVATE_MARKETPLACE_DISPLAY_NAME,
-    ),
-    (
-        REMOTE_WORKSPACE_SHARED_WITH_ME_PRIVATE_MARKETPLACE_NAME,
-        REMOTE_WORKSPACE_SHARED_WITH_ME_PRIVATE_MARKETPLACE_DISPLAY_NAME,
-    ),
-    (
-        REMOTE_WORKSPACE_SHARED_WITH_ME_UNLISTED_MARKETPLACE_NAME,
-        REMOTE_WORKSPACE_SHARED_WITH_ME_UNLISTED_MARKETPLACE_DISPLAY_NAME,
-    ),
-];
-
-#[derive(Debug, Clone)]
-pub struct RemotePluginServiceConfig {
-    pub chatgpt_base_url: String,
-    pub(crate) product_sku: String,
-    pub(crate) http_clients: Arc<dyn HttpClientSelector>,
-    pub(crate) runtime_auth: Option<(RuntimeAuthSlot, RuntimeAuthMode)>,
-    pub(crate) signing_key_cache: Arc<SigningKeyCache>,
-}
-
-impl RemotePluginServiceConfig {
-    /// Keeps metadata and subsequent storage requests on the account that starts the operation.
-    pub(crate) fn for_current_account(&self) -> Self {
-        Self {
-            http_clients: self.http_clients.for_current_account(),
-            ..self.clone()
-        }
-    }
-
-    /// Creates remote plugin service state from the effective application HTTP configuration.
-    /// Every catalog, mutation, upload, and bundle request retains the configured proxy policy.
-    pub fn new(
-        chatgpt_base_url: String,
-        http_client_factory: HttpClientFactory,
-        product_sku: Option<String>,
-    ) -> Self {
-        let http_clients =
-            RouteAwareClientPool::with_chatgpt_cloudflare_cookies_without_request_logging(
-                http_client_factory,
-                ClientRouteClass::Api,
-            );
-        let http_clients: Arc<dyn HttpClientSelector> = Arc::new(http_clients);
-        Self {
-            chatgpt_base_url,
-            product_sku: product_sku.unwrap_or_else(|| CODEX_PRODUCT_SKU.to_string()),
-            http_clients,
-            runtime_auth: None,
-            signing_key_cache: Arc::default(),
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn new_with_runtime_auth(
-        chatgpt_base_url: String,
-        http_client_factory: HttpClientFactory,
-        product_sku: Option<String>,
-        runtime_auth: (RuntimeAuthSlot, RuntimeAuthMode),
-    ) -> Self {
-        if codex_http_client::classify_openai_api_url(&chatgpt_base_url)
-            == codex_http_client::OpenAiDestination::Other
-        {
-            return Self::new(chatgpt_base_url, http_client_factory, product_sku);
-        }
-        Self::new_with_selected_runtime_auth(
-            chatgpt_base_url,
-            http_client_factory,
-            product_sku,
-            runtime_auth,
-        )
-    }
-
-    #[cfg(test)]
-    pub(crate) fn new_with_selected_runtime_auth(
-        chatgpt_base_url: String,
-        http_client_factory: HttpClientFactory,
-        product_sku: Option<String>,
-        runtime_auth: (RuntimeAuthSlot, RuntimeAuthMode),
-    ) -> Self {
-        let mut config = Self::new(
-            chatgpt_base_url,
-            http_client_factory.with_sensitive_header_protection(),
-            product_sku,
-        );
-        config.runtime_auth = Some(runtime_auth);
-        config
-    }
-
-    pub(crate) async fn authenticated_request(
-        &self,
-        method: Method,
-        url: &str,
-        auth: &CodexAuth,
-    ) -> Result<RequestBuilder, codex_api::AuthError> {
-        let (request, headers) = self
-            .prepare_authenticated_request(method, url, auth)
-            .await?;
-        Ok(request.headers(headers))
-    }
-
-    // Keep runtime registration out of callers' async stack frames.
-    fn prepare_authenticated_request<'a>(
-        &'a self,
-        method: Method,
-        url: &'a str,
-        auth: &'a CodexAuth,
-    ) -> BoxFuture<'a, Result<(RequestBuilder, HeaderMap), codex_api::AuthError>> {
-        Box::pin(async move {
-            if self.runtime_auth.is_some() {
-                codex_model_provider::validate_runtime_destination(Some(&self.chatgpt_base_url))
-                    .map_err(|error| codex_api::AuthError::Build(error.to_string()))?;
-            }
-            let runtime = self
-                .runtime_auth
-                .as_ref()
-                .map(|(slot, mode)| {
-                    slot.get()
-                        .map(|manager| (Arc::clone(manager), *mode))
-                        .ok_or_else(|| {
-                            codex_api::AuthError::Build(
-                                "runtime authentication has not been initialized".to_string(),
-                            )
-                        })
-                })
-                .transpose()?;
-            let resolved = codex_model_provider::auth_provider_for_request(
-                auth,
-                runtime.as_ref(),
-                &HeaderMap::new(),
-            )
-            .await?;
-            let request = match &resolved.runtime {
-                Some(runtime) => self
-                    .http_clients
-                    .request_for_account(
-                        method,
-                        url,
-                        runtime.http_client_factory().network_policy(),
-                    )
-                    .ok_or_else(|| {
-                        codex_api::AuthError::Build(
-                            "plugin credentials and transport must share the application network policy"
-                                .to_string(),
-                        )
-                    })?,
-                None => self.http_clients.request(method, url),
-            };
-            let headers = resolved.auth.apply_auth_headers(HeaderMap::new()).await?;
-            Ok((request.headers(default_headers()), headers))
-        })
-    }
-
-    pub(crate) fn http_request(&self, method: Method, url: &str) -> RequestBuilder {
-        self.http_clients
-            .request(method, url)
-            .headers(default_headers())
-    }
-}
-
-impl PartialEq for RemotePluginServiceConfig {
-    fn eq(&self, other: &Self) -> bool {
-        self.chatgpt_base_url == other.chatgpt_base_url
-            && self.product_sku == other.product_sku
-            && match (&self.runtime_auth, &other.runtime_auth) {
-                (Some((left, left_mode)), Some((right, right_mode))) => {
-                    Arc::ptr_eq(left, right) && left_mode == right_mode
-                }
-                (None, None) => true,
-                _ => false,
-            }
-            && self.http_clients.outbound_proxy_policy()
-                == other.http_clients.outbound_proxy_policy()
-    }
-}
-
-impl Eq for RemotePluginServiceConfig {}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemotePluginUninstallTarget {
     pub plugin_id: PluginId,
@@ -468,13 +289,6 @@ pub struct RemoteAppTemplate {
     pub reason: Option<RemoteAppTemplateUnavailableReason>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum RemoteAppTemplateUnavailableReason {
-    NotConfiguredForWorkspace,
-    NoActiveWorkspace,
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct RemotePluginSkill {
     pub name: String,
@@ -517,13 +331,6 @@ pub enum RecommendedPluginsMode {
     },
 }
 
-pub fn is_valid_remote_plugin_id(plugin_id: &str) -> bool {
-    !plugin_id.is_empty()
-        && plugin_id
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' || ch == '~')
-}
-
 pub fn validate_remote_plugin_id(plugin_id: &str) -> Result<(), JSONRPCErrorError> {
     if !is_valid_remote_plugin_id(plugin_id) {
         return Err(JSONRPCErrorError {
@@ -538,387 +345,11 @@ pub fn validate_remote_plugin_id(plugin_id: &str) -> Result<(), JSONRPCErrorErro
     Ok(())
 }
 
-#[derive(Debug, thiserror::Error)]
-pub enum RemotePluginCatalogError {
-    #[error("chatgpt authentication required for remote plugin catalog")]
-    AuthRequired,
-
-    #[error(
-        "chatgpt authentication required for remote plugin catalog; api key auth is not supported"
-    )]
-    UnsupportedAuthMode,
-
-    #[error("failed to read auth token for remote plugin catalog: {0}")]
-    AuthToken(#[source] std::io::Error),
-
-    #[error("failed to send remote plugin catalog request to {url}: {source}")]
-    Request {
-        url: String,
-        #[source]
-        source: RouteAwareRequestError,
-    },
-
-    #[error("remote plugin catalog request to {url} failed with status {status}: {body}")]
-    UnexpectedStatus {
-        url: String,
-        status: StatusCode,
-        body: String,
-    },
-
-    #[error("failed to parse remote plugin catalog response from {url}: {source}")]
-    Decode {
-        url: String,
-        #[source]
-        source: serde_json::Error,
-    },
-
-    #[error("invalid remote plugin catalog base URL: {0}")]
-    InvalidBaseUrl(#[source] url::ParseError),
-
-    #[error("invalid remote plugin catalog base URL path")]
-    InvalidBaseUrlPath,
-
-    #[error("remote marketplace `{marketplace_name}` is not supported")]
-    UnknownMarketplace { marketplace_name: String },
-
-    #[error(
-        "remote plugin mutation returned unexpected plugin id: expected `{expected}`, got `{actual}`"
-    )]
-    UnexpectedPluginId { expected: String, actual: String },
-
-    #[error(
-        "remote plugin skill response returned unexpected skill name: expected `{expected}`, got `{actual}`"
-    )]
-    UnexpectedSkillName { expected: String, actual: String },
-
-    #[error(
-        "remote plugin mutation returned unexpected enabled state for `{plugin_id}`: expected {expected_enabled}, got {actual_enabled}"
-    )]
-    UnexpectedEnabledState {
-        plugin_id: String,
-        expected_enabled: bool,
-        actual_enabled: bool,
-    },
-
-    #[error("invalid plugin path `{path}`: {reason}")]
-    InvalidPluginPath { path: PathBuf, reason: String },
-
-    #[error("remote plugin `{remote_plugin_id}` is not available for plugin/share/checkout")]
-    PluginShareCheckoutNotAvailable { remote_plugin_id: String },
-
-    #[error("failed to archive plugin at `{path}`: {source}")]
-    Archive {
-        path: PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
-
-    #[error("failed to join plugin archive task: {0}")]
-    ArchiveJoin(#[source] tokio::task::JoinError),
-
-    #[error(
-        "plugin archive would be {bytes} bytes, exceeding the maximum upload size of {max_bytes} bytes"
-    )]
-    ArchiveTooLarge { bytes: usize, max_bytes: usize },
-
-    #[error("workspace plugin upload response did not include an etag")]
-    MissingUploadEtag,
-
-    #[error("{0}")]
-    UnexpectedResponse(String),
-
-    #[error("installed plugin inventory fetch exceeded its overall time limit")]
-    InstalledPluginsFetchTimeout,
-
-    #[error("{0}")]
-    CacheRemove(String),
-}
-
-impl RemotePluginCatalogError {
-    /// Stable low-cardinality detail for plugin-install failure telemetry.
-    pub fn sub_error_type(&self) -> Option<String> {
-        match self {
-            Self::UnexpectedStatus { status, .. } => {
-                Some(http_status_sub_error_type(*status).to_string())
-            }
-            Self::AuthRequired
-            | Self::UnsupportedAuthMode
-            | Self::AuthToken(_)
-            | Self::Request { .. }
-            | Self::Decode { .. }
-            | Self::InvalidBaseUrl(_)
-            | Self::InvalidBaseUrlPath
-            | Self::UnknownMarketplace { .. }
-            | Self::UnexpectedPluginId { .. }
-            | Self::UnexpectedSkillName { .. }
-            | Self::UnexpectedEnabledState { .. }
-            | Self::InvalidPluginPath { .. }
-            | Self::PluginShareCheckoutNotAvailable { .. }
-            | Self::Archive { .. }
-            | Self::ArchiveJoin(_)
-            | Self::ArchiveTooLarge { .. }
-            | Self::MissingUploadEtag
-            | Self::UnexpectedResponse(_)
-            | Self::InstalledPluginsFetchTimeout
-            | Self::CacheRemove(_) => None,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, Serialize)]
-pub enum RemotePluginScope {
-    #[serde(rename = "GLOBAL")]
-    Global,
-    #[serde(rename = "USER")]
-    User,
-    #[serde(rename = "WORKSPACE")]
-    Workspace,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RemoteInstalledPluginScope {
-    All,
-    Single(RemotePluginScope),
-}
-
-impl RemotePluginScope {
-    fn api_value(self) -> &'static str {
-        match self {
-            Self::Global => "GLOBAL",
-            Self::User => "USER",
-            Self::Workspace => "WORKSPACE",
-        }
-    }
-
-    fn marketplace_name(self) -> &'static str {
-        match self {
-            Self::Global => REMOTE_GLOBAL_MARKETPLACE_NAME,
-            Self::User => REMOTE_CREATED_BY_ME_MARKETPLACE_NAME,
-            Self::Workspace => REMOTE_WORKSPACE_MARKETPLACE_NAME,
-        }
-    }
-
-    fn marketplace_display_name(self) -> &'static str {
-        match self {
-            Self::Global => REMOTE_GLOBAL_MARKETPLACE_DISPLAY_NAME,
-            Self::User => REMOTE_CREATED_BY_ME_MARKETPLACE_DISPLAY_NAME,
-            Self::Workspace => REMOTE_WORKSPACE_MARKETPLACE_DISPLAY_NAME,
-        }
-    }
-
-    pub(crate) fn from_marketplace_name(name: &str) -> Option<Self> {
-        match name {
-            REMOTE_GLOBAL_MARKETPLACE_NAME => Some(Self::Global),
-            REMOTE_CREATED_BY_ME_MARKETPLACE_NAME => Some(Self::User),
-            REMOTE_WORKSPACE_MARKETPLACE_NAME
-            | REMOTE_WORKSPACE_SHARED_WITH_ME_MARKETPLACE_NAME
-            | REMOTE_WORKSPACE_SHARED_WITH_ME_PRIVATE_MARKETPLACE_NAME
-            | REMOTE_WORKSPACE_SHARED_WITH_ME_UNLISTED_MARKETPLACE_NAME => Some(Self::Workspace),
-            _ => None,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-struct RemotePluginPagination {
-    next_page_token: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-struct RemotePluginSkillInterfaceResponse {
-    display_name: Option<String>,
-    short_description: Option<String>,
-    brand_color: Option<String>,
-    default_prompt: Option<String>,
-    icon_small_url: Option<String>,
-    icon_large_url: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-struct RemotePluginSkillResponse {
-    name: String,
-    description: String,
-    interface: Option<RemotePluginSkillInterfaceResponse>,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 struct RemotePluginSkillDetailResponse {
     plugin_id: String,
     name: String,
     skill_md_contents: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-struct RemotePluginReleaseInterfaceResponse {
-    short_description: Option<String>,
-    long_description: Option<String>,
-    developer_name: Option<String>,
-    category: Option<String>,
-    #[serde(default)]
-    capabilities: Vec<String>,
-    website_url: Option<String>,
-    privacy_policy_url: Option<String>,
-    terms_of_service_url: Option<String>,
-    brand_color: Option<String>,
-    default_prompt: Option<String>,
-    default_prompts: Option<Vec<String>>,
-    composer_icon_url: Option<String>,
-    logo_url: Option<String>,
-    logo_url_dark: Option<String>,
-    #[serde(default)]
-    screenshot_urls: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-struct RemotePluginReleaseResponse {
-    #[serde(default)]
-    version: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    requires_local_executor: Option<bool>,
-    display_name: String,
-    description: String,
-    #[serde(flatten)]
-    archive_download: RemotePluginArchiveDownload,
-    #[serde(default)]
-    app_ids: Vec<String>,
-    #[serde(default)]
-    app_manifest: Option<JsonValue>,
-    #[serde(default, alias = "unavailable_app_templates")]
-    app_templates: Vec<RemoteAppTemplateResponse>,
-    #[serde(default)]
-    keywords: Vec<String>,
-    interface: RemotePluginReleaseInterfaceResponse,
-    #[serde(default)]
-    skills: Vec<RemotePluginSkillResponse>,
-    #[serde(default)]
-    onboarding_skill_name: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    mcp_servers: Vec<RemotePluginMcpServerResponse>,
-    scheduled_tasks: Option<Vec<ScheduledTaskSummary>>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-struct RemotePluginMcpServerResponse {
-    key: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-struct RemoteAppTemplateResponse {
-    template_id: String,
-    name: String,
-    #[serde(default)]
-    description: Option<String>,
-    #[serde(default)]
-    category: Option<String>,
-    #[serde(default)]
-    canonical_connector_id: Option<String>,
-    #[serde(default)]
-    logo_url: Option<String>,
-    #[serde(default)]
-    logo_url_dark: Option<String>,
-    #[serde(default)]
-    materialized_app_ids: Vec<String>,
-    #[serde(default)]
-    reason: Option<RemoteAppTemplateUnavailableReason>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
-enum RemotePluginInstallPolicySource {
-    #[serde(rename = "WORKSPACE_SETTING")]
-    WorkspaceSetting,
-    #[serde(rename = "IMPLICIT_CANONICAL_APP")]
-    ImplicitCanonicalApp,
-    #[serde(other)]
-    Unknown,
-}
-
-impl RemotePluginInstallPolicySource {
-    fn into_protocol(self) -> Option<PluginInstallPolicySource> {
-        match self {
-            Self::WorkspaceSetting => Some(PluginInstallPolicySource::WorkspaceSetting),
-            Self::ImplicitCanonicalApp => Some(PluginInstallPolicySource::ImplicitCanonicalApp),
-            Self::Unknown => None,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-struct RemotePluginDirectoryItem {
-    id: String,
-    name: String,
-    #[serde(default)]
-    canonical_app_id: Option<String>,
-    scope: RemotePluginScope,
-    #[serde(default)]
-    discoverability: Option<RemotePluginShareDiscoverability>,
-    #[serde(default)]
-    creator_account_user_id: Option<String>,
-    #[serde(default)]
-    creator_name: Option<String>,
-    #[serde(default)]
-    share_url: Option<String>,
-    #[serde(default)]
-    share_principals: Option<Vec<RemotePluginDirectorySharePrincipal>>,
-    #[serde(default)]
-    can_publish_to_workspace: Option<bool>,
-    installation_policy: PluginInstallPolicy,
-    installation_policy_source: Option<RemotePluginInstallPolicySource>,
-    #[serde(default)]
-    must_show_installation_interstitial: Option<bool>,
-    authentication_policy: PluginAuthPolicy,
-    #[serde(rename = "status", default)]
-    availability: PluginAvailability,
-    #[serde(default)]
-    disabled_reason: Option<PluginDisabledReason>,
-    #[serde(default)]
-    eligible_plan_types: Option<Vec<String>>,
-    release: RemotePluginReleaseResponse,
-}
-
-fn remote_plugin_canonical_marketplace_name(
-    plugin: &RemotePluginDirectoryItem,
-) -> Result<&'static str, RemotePluginCatalogError> {
-    match plugin.scope {
-        RemotePluginScope::Global => Ok(REMOTE_GLOBAL_MARKETPLACE_NAME),
-        RemotePluginScope::User => Ok(REMOTE_CREATED_BY_ME_MARKETPLACE_NAME),
-        RemotePluginScope::Workspace => match workspace_plugin_discoverability(plugin)? {
-            RemotePluginShareDiscoverability::Listed => Ok(REMOTE_WORKSPACE_MARKETPLACE_NAME),
-            RemotePluginShareDiscoverability::Private
-            | RemotePluginShareDiscoverability::Unlisted => {
-                Ok(REMOTE_WORKSPACE_SHARED_WITH_ME_MARKETPLACE_NAME)
-            }
-        },
-    }
-}
-
-fn workspace_plugin_discoverability(
-    plugin: &RemotePluginDirectoryItem,
-) -> Result<RemotePluginShareDiscoverability, RemotePluginCatalogError> {
-    plugin.discoverability.ok_or_else(|| {
-        RemotePluginCatalogError::UnexpectedResponse(format!(
-            "workspace plugin `{}` did not include discoverability",
-            plugin.id
-        ))
-    })
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-struct RemotePluginDirectorySharePrincipal {
-    principal_type: RemotePluginSharePrincipalType,
-    principal_id: String,
-    role: RemotePluginSharePrincipalRole,
-    name: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-struct RemotePluginInstalledItem {
-    #[serde(flatten)]
-    plugin: RemotePluginDirectoryItem,
-    #[serde(default)]
-    installed_at: Option<DateTime<Utc>>,
-    enabled: bool,
-    #[serde(default)]
-    disabled_skill_names: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -938,12 +369,6 @@ struct RecommendedPluginItem {
     id: String,
     name: String,
     display_name: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-struct RemotePluginInstalledResponse {
-    plugins: Vec<RemotePluginInstalledItem>,
-    pagination: RemotePluginPagination,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -1404,16 +829,6 @@ fn build_remote_marketplace(
         display_name: display_name.to_string(),
         plugins,
     }))
-}
-
-/// Selects whether installed-plugin metadata needs display enrichment.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum InstalledPluginDisplayAssets {
-    /// Resolve image URLs and creator names.
-    #[default]
-    Include,
-    /// Skip display lookups; retain stored display fields and execution metadata.
-    Skip,
 }
 
 pub(crate) async fn fetch_remote_installed_plugins(
@@ -2346,48 +1761,6 @@ async fn fetch_installed_plugins_for_scope(
     .await
 }
 
-async fn fetch_installed_plugins(
-    config: &RemotePluginServiceConfig,
-    auth: &CodexAuth,
-    scope: RemoteInstalledPluginScope,
-    include_download_urls: bool,
-    display_assets: InstalledPluginDisplayAssets,
-) -> Result<Vec<RemotePluginInstalledItem>, RemotePluginCatalogError> {
-    // Only a complete inventory is authoritative: every failure discards all fetched pages
-    // before callers can publish the snapshot or remove plugins absent from it.
-    tokio::time::timeout(REMOTE_INSTALLED_PLUGINS_FETCH_TIMEOUT, async {
-        let mut plugins = Vec::new();
-        let mut page_token = None;
-        let mut seen_tokens = HashSet::new();
-        for _ in 0..MAX_REMOTE_INSTALLED_PLUGIN_PAGES {
-            let response = get_remote_plugin_installed_page(
-                config,
-                auth,
-                scope,
-                page_token.as_deref(),
-                include_download_urls,
-                display_assets,
-            )
-            .await?;
-            plugins.extend(response.plugins);
-            let Some(next_page_token) = response.pagination.next_page_token else {
-                return Ok(plugins);
-            };
-            if !seen_tokens.insert(next_page_token.clone()) {
-                return Err(RemotePluginCatalogError::UnexpectedResponse(
-                    "installed plugin inventory pagination repeated a cursor".to_string(),
-                ));
-            }
-            page_token = Some(next_page_token);
-        }
-        Err(RemotePluginCatalogError::UnexpectedResponse(
-            "installed plugin inventory pagination exceeded its page limit".to_string(),
-        ))
-    })
-    .await
-    .map_err(|_| RemotePluginCatalogError::InstalledPluginsFetchTimeout)?
-}
-
 async fn get_remote_plugin_list_page(
     config: &RemotePluginServiceConfig,
     auth: &CodexAuth,
@@ -2422,39 +1795,6 @@ async fn get_remote_shared_workspace_plugins_page(
         .map_err(RemotePluginCatalogError::InvalidBaseUrl)?;
     url.query_pairs_mut()
         .append_pair("limit", &REMOTE_PLUGIN_LIST_PAGE_LIMIT.to_string());
-    if let Some(page_token) = page_token {
-        url.query_pairs_mut().append_pair("pageToken", page_token);
-    }
-    let url = url.to_string();
-    let request = authenticated_request(config, Method::GET, &url, auth).await?;
-    send_and_decode(request, &url).await
-}
-
-async fn get_remote_plugin_installed_page(
-    config: &RemotePluginServiceConfig,
-    auth: &CodexAuth,
-    scope: RemoteInstalledPluginScope,
-    page_token: Option<&str>,
-    include_download_urls: bool,
-    display_assets: InstalledPluginDisplayAssets,
-) -> Result<RemotePluginInstalledResponse, RemotePluginCatalogError> {
-    let base_url = config.chatgpt_base_url.trim_end_matches('/');
-    let mut url = Url::parse(&format!("{base_url}/ps/plugins/installed"))
-        .map_err(RemotePluginCatalogError::InvalidBaseUrl)?;
-    if let RemoteInstalledPluginScope::Single(scope) = scope {
-        url.query_pairs_mut()
-            .append_pair("scope", scope.api_value());
-    }
-    url.query_pairs_mut()
-        .append_pair("limit", &REMOTE_PLUGIN_LIST_PAGE_LIMIT.to_string());
-    if include_download_urls {
-        url.query_pairs_mut()
-            .append_pair("includeDownloadUrls", "true");
-    }
-    if display_assets == InstalledPluginDisplayAssets::Skip {
-        url.query_pairs_mut()
-            .append_pair("includeDisplayAssets", "false");
-    }
     if let Some(page_token) = page_token {
         url.query_pairs_mut().append_pair("pageToken", page_token);
     }
@@ -2519,87 +1859,6 @@ fn remote_plugin_skill_detail_url(
         segments.push(skill_name);
     }
     Ok(url.to_string())
-}
-
-fn ensure_chatgpt_auth(auth: Option<&CodexAuth>) -> Result<&CodexAuth, RemotePluginCatalogError> {
-    let Some(auth) = auth else {
-        return Err(RemotePluginCatalogError::AuthRequired);
-    };
-    if !auth.uses_codex_backend() {
-        return Err(RemotePluginCatalogError::UnsupportedAuthMode);
-    }
-    Ok(auth)
-}
-
-async fn authenticated_request(
-    config: &RemotePluginServiceConfig,
-    method: Method,
-    url: &str,
-    auth: &CodexAuth,
-) -> Result<RequestBuilder, RemotePluginCatalogError> {
-    let request = config
-        .authenticated_request(method, url, auth)
-        .await
-        .map_err(std::io::Error::other)
-        .map_err(RemotePluginCatalogError::AuthToken)?;
-    Ok(with_catalog_request_options(config, request))
-}
-
-/// Pair the selected transport with the exact credentials used to scope the signing-key cache.
-pub(crate) async fn prepare_signing_key_request(
-    config: &RemotePluginServiceConfig,
-    url: String,
-    auth: Option<&CodexAuth>,
-) -> Result<(RequestBuilder, HeaderMap), ArchiveVerificationFailure> {
-    let auth = ensure_chatgpt_auth(auth)
-        .map_err(|_| ArchiveVerificationFailure::AuthenticationRequired)?;
-    let (request, headers) = config
-        .prepare_authenticated_request(Method::GET, &url, auth)
-        .await
-        .map_err(|_| ArchiveVerificationFailure::AuthenticationRequired)?;
-    Ok((with_catalog_request_options(config, request), headers))
-}
-
-fn with_catalog_request_options(
-    config: &RemotePluginServiceConfig,
-    request: RequestBuilder,
-) -> RequestBuilder {
-    request
-        .timeout(REMOTE_PLUGIN_CATALOG_TIMEOUT)
-        .header(OAI_PRODUCT_SKU_HEADER, &config.product_sku)
-}
-
-async fn send_and_decode<T: for<'de> Deserialize<'de>>(
-    request: RequestBuilder,
-    url: &str,
-) -> Result<T, RemotePluginCatalogError> {
-    let response = request
-        .send()
-        .await
-        .map_err(|source| RemotePluginCatalogError::Request {
-            url: url.to_string(),
-            source,
-        })?;
-    let status = response.status();
-    let body = response
-        .text()
-        .await
-        .map_err(|source| RemotePluginCatalogError::Request {
-            url: url.to_string(),
-            source,
-        })?;
-    if !status.is_success() {
-        return Err(RemotePluginCatalogError::UnexpectedStatus {
-            url: url.to_string(),
-            status,
-            body,
-        });
-    }
-
-    serde_json::from_str(&body).map_err(|source| RemotePluginCatalogError::Decode {
-        url: url.to_string(),
-        source,
-    })
 }
 
 #[cfg(test)]

@@ -10,11 +10,11 @@ use crate::store::PluginStore;
 use crate::store::PluginStoreError;
 use crate::store::error_context_sub_error_type;
 use crate::store::validate_plugin_version_segment;
+use codex_core_plugin_common::plugin_id::PluginId;
+use codex_core_plugin_common::plugin_id::PluginIdError;
 use codex_http_client::HttpResponse;
 use codex_http_client::RouteAwareRequestError;
 use codex_login::CodexAuth;
-use codex_plugin::PluginId;
-use codex_plugin::PluginIdError;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_plugins::AGENT_PLUGIN_MANIFEST_RELATIVE_PATH;
 use codex_utils_plugins::AgentPluginSchemaStatus;
@@ -49,13 +49,23 @@ const TEST_ALLOW_LOOPBACK_HTTP_REMOTE_PLUGIN_BUNDLES_ENV: &str =
 
 #[derive(Clone)]
 pub struct ValidatedRemotePluginBundle {
-    pub plugin_id: PluginId,
-    pub plugin_version: String,
+    plugin_id: PluginId,
+    plugin_version: String,
     scope: RemotePluginScope,
     remote_plugin_id: String,
     app_manifest: Option<JsonValue>,
     bundle_download_url: String,
     archive_download: RemotePluginArchiveDownload,
+}
+
+impl ValidatedRemotePluginBundle {
+    pub fn plugin_id(&self) -> &PluginId {
+        &self.plugin_id
+    }
+
+    pub fn plugin_version(&self) -> &str {
+        &self.plugin_version
+    }
 }
 
 impl std::fmt::Debug for ValidatedRemotePluginBundle {
@@ -300,28 +310,25 @@ pub async fn download_and_install_remote_plugin_bundle(
     codex_home: PathBuf,
     bundle: ValidatedRemotePluginBundle,
 ) -> Result<(PluginInstallResult, PluginArchiveVerification), RemotePluginBundleInstallError> {
-    let (bundle_bytes, verification) = download_remote_plugin_bundle(config, auth, &bundle).await?;
-    let installed = tokio::task::spawn_blocking(move || {
-        install_remote_plugin_bundle(codex_home, bundle, bundle_bytes)
-    })
-    .await
-    .map_err(|err| {
-        RemotePluginBundleInstallError::InvalidBundle(format!(
-            "failed to join remote plugin bundle install task: {err}"
-        ))
-    })??;
-    Ok((installed, verification))
+    let download = download_remote_plugin_bundle(config, auth, bundle).await?;
+    tokio::task::spawn_blocking(move || download.install(codex_home))
+        .await
+        .map_err(|err| {
+            RemotePluginBundleInstallError::InvalidBundle(format!(
+                "failed to join remote plugin bundle install task: {err}"
+            ))
+        })?
 }
 
-pub(crate) async fn download_and_extract_remote_plugin_bundle_to_path(
+pub async fn download_and_extract_remote_plugin_bundle_to_path(
     config: &RemotePluginServiceConfig,
     auth: Option<&CodexAuth>,
     bundle: ValidatedRemotePluginBundle,
     destination: AbsolutePathBuf,
 ) -> Result<AbsolutePathBuf, RemotePluginBundleInstallError> {
-    let (bundle_bytes, _) = download_remote_plugin_bundle(config, auth, &bundle).await?;
+    let download = download_remote_plugin_bundle(config, auth, bundle).await?;
     tokio::task::spawn_blocking(move || {
-        extract_remote_plugin_bundle_to_path(bundle, bundle_bytes, destination)
+        extract_remote_plugin_bundle_to_path(download.bundle, download.bytes, destination)
     })
     .await
     .map_err(|err| {
@@ -331,11 +338,29 @@ pub(crate) async fn download_and_extract_remote_plugin_bundle_to_path(
     })?
 }
 
-pub(crate) async fn download_remote_plugin_bundle(
+/// Keeps downloaded bytes bound to the metadata used to verify them.
+pub struct DownloadedRemotePluginBundle {
+    bundle: ValidatedRemotePluginBundle,
+    bytes: Vec<u8>,
+    verification: PluginArchiveVerification,
+}
+
+impl DownloadedRemotePluginBundle {
+    pub fn install(
+        self,
+        codex_home: PathBuf,
+    ) -> Result<(PluginInstallResult, PluginArchiveVerification), RemotePluginBundleInstallError>
+    {
+        let installed = install_remote_plugin_bundle(codex_home, self.bundle, self.bytes)?;
+        Ok((installed, self.verification))
+    }
+}
+
+pub async fn download_remote_plugin_bundle(
     config: &RemotePluginServiceConfig,
     auth: Option<&CodexAuth>,
-    bundle: &ValidatedRemotePluginBundle,
-) -> Result<(Vec<u8>, PluginArchiveVerification), RemotePluginBundleInstallError> {
+    bundle: ValidatedRemotePluginBundle,
+) -> Result<DownloadedRemotePluginBundle, RemotePluginBundleInstallError> {
     let bytes = download_remote_plugin_bundle_with_limit(
         config,
         &bundle.bundle_download_url,
@@ -347,7 +372,7 @@ pub(crate) async fn download_remote_plugin_bundle(
         RemotePluginScope::Workspace => "workspace",
         RemotePluginScope::User => "user",
     };
-    bundle
+    let (bytes, verification) = bundle
         .archive_download
         .verify(
             bytes,
@@ -364,7 +389,12 @@ pub(crate) async fn download_remote_plugin_bundle(
                 plugin_release_id: bundle.archive_download.release_id().cloned(),
                 source,
             },
-        )
+        )?;
+    Ok(DownloadedRemotePluginBundle {
+        bundle,
+        bytes,
+        verification,
+    })
 }
 
 async fn download_remote_plugin_bundle_with_limit(
@@ -479,7 +509,7 @@ fn enforce_download_size_limit(
     Ok(())
 }
 
-pub(crate) fn install_remote_plugin_bundle(
+fn install_remote_plugin_bundle(
     codex_home: PathBuf,
     bundle: ValidatedRemotePluginBundle,
     bundle_bytes: Vec<u8>,
@@ -711,21 +741,17 @@ fn is_standard_plugin_root(path: &Path) -> bool {
 }
 
 #[cfg(test)]
+#[path = "remote_bundle_download_tests.rs"]
+mod download_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::recorded_http_client_urls;
-    use crate::test_support::recording_remote_plugin_service_config;
     use flate2::Compression;
     use flate2::write::GzEncoder;
     use pretty_assertions::assert_eq;
     use std::io::Write;
     use tempfile::tempdir;
-    use wiremock::Mock;
-    use wiremock::MockServer;
-    use wiremock::ResponseTemplate;
-    use wiremock::matchers::method;
-    use wiremock::matchers::path;
-    use wiremock::matchers::query_param;
 
     const REMOTE_PLUGIN_ID: &str = "plugins~Plugin_00000000000000000000000000000000";
 
@@ -854,37 +880,6 @@ mod tests {
             err,
             RemotePluginBundleInstallError::DownloadTooLarge { .. }
         ));
-    }
-
-    #[tokio::test]
-    async fn bundle_download_routes_the_backend_supplied_url() {
-        let server = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(path("/signed/plugin-bundle"))
-            .and(query_param("sig", "signed-token"))
-            .respond_with(ResponseTemplate::new(200).set_body_bytes(b"bundle"))
-            .expect(1)
-            .mount(&server)
-            .await;
-        let (config, selected_urls) =
-            recording_remote_plugin_service_config(format!("{}/backend-api", server.uri()));
-        let download_url = format!("{}/signed/plugin-bundle?sig=signed-token", server.uri());
-
-        let err =
-            download_remote_plugin_bundle_with_limit(&config, &download_url, /*max_bytes*/ 64)
-                .await
-                .expect_err("plain HTTP final URL should remain unsupported");
-
-        assert!(matches!(
-            err,
-            RemotePluginBundleInstallError::UnsupportedBundleDownloadFinalUrl { .. }
-        ));
-        assert!(!err.to_string().contains("signed-token"));
-        assert!(!format!("{err:?}").contains("signed-token"));
-        assert_eq!(
-            recorded_http_client_urls(&selected_urls),
-            vec![download_url]
-        );
     }
 
     #[test]
@@ -1215,11 +1210,3 @@ mod tests {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "remote_bundle_runtime_auth_tests.rs"]
-mod runtime_auth_tests;
-
-#[cfg(test)]
-#[path = "remote_bundle_signing_key_cache_tests.rs"]
-mod signing_key_cache_tests;

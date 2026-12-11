@@ -5,7 +5,6 @@ use crate::TrustedPluginRoots;
 use crate::manager::RemoteInstalledPluginsAuthIdentity;
 use crate::remote::fetch_measurement_reference_bundle;
 use crate::remote_bundle::download_remote_plugin_bundle;
-use crate::remote_bundle::install_remote_plugin_bundle;
 use crate::script_attribution::PluginMeasurementTarget;
 use codex_features::RuntimeAuthMode;
 use codex_login::CodexAuth;
@@ -111,8 +110,8 @@ impl RemotePluginMeasurementCache {
         };
         // The executor hint follows its filesystem's case rules. The cache and
         // local store use the authenticated bundle's exact identity instead.
-        let plugin_id = bundle.plugin_id.clone();
-        let version = bundle.plugin_version.clone();
+        let plugin_id = bundle.plugin_id().clone();
+        let version = bundle.plugin_version().to_owned();
         let current_version = match target.path_convention {
             PathConvention::Windows => target.version.eq_ignore_ascii_case(&version),
             PathConvention::Posix => target.version == version,
@@ -209,14 +208,14 @@ impl RemotePluginMeasurementCache {
                     biased;
                     _ = sender.closed() => return,
                     reference = async {
-                        let (bytes, _) = download_remote_plugin_bundle(
-                            &service, Some(&auth), &bundle,
+                        let download = download_remote_plugin_bundle(
+                            &service, Some(&auth), bundle,
                         ).await?;
                         // Blocking extraction cannot be aborted once started. Its
                         // owner must keep the store alive even if this task stops.
                         tokio::task::spawn_blocking(move || {
                             let home = tempfile::tempdir()?;
-                            install_remote_plugin_bundle(home.path().to_owned(), bundle, bytes)?;
+                            download.install(home.path().to_owned())?;
                             let roots = TrustedPluginRoots::from_measurement_reference(
                                 home.path(),
                                 &plugin_id,

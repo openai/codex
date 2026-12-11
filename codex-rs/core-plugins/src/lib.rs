@@ -1,19 +1,19 @@
 mod app_mcp_routing;
 mod artifact_operation;
 mod catalog;
-mod command_migration;
+use codex_plugin_materialization::command_migration;
 mod discoverable;
-mod error_subtype;
+use codex_plugin_materialization::error_subtype;
 mod executor_catalog;
 mod executor_hooks;
 mod executor_provider;
 mod git_policy;
-mod http_client_selector;
+use codex_plugin_materialization::http_client_selector;
 pub mod installed_marketplaces;
 mod loaded_cache_metrics;
 pub mod loader;
 mod manager;
-pub mod manifest;
+pub use codex_plugin_materialization::manifest;
 pub mod marketplace;
 pub mod marketplace_add;
 mod marketplace_policy;
@@ -21,21 +21,21 @@ pub mod marketplace_remove;
 mod marketplace_staging;
 pub mod marketplace_upgrade;
 mod npm_source;
-mod plugin_bundle_archive;
+use codex_plugin_materialization::plugin_bundle_archive;
 mod plugin_measurement_references;
 mod plugin_metrics;
 mod plugin_metrics_sidecar;
 mod provider;
 mod recommended_plugin_install;
 pub mod remote;
-pub mod remote_bundle;
+pub use codex_plugin_materialization::remote_bundle;
 pub mod remote_legacy;
 mod remote_metadata;
 mod remote_plugin_id_resolver;
 mod script_attribution;
 mod skill_snapshots;
 pub mod startup_sync;
-pub mod store;
+pub use codex_plugin_materialization::store;
 #[cfg(test)]
 mod test_support;
 pub mod toggles;
@@ -138,3 +138,6 @@ pub use script_attribution::TrustedPluginRoots;
 pub use script_attribution::command_script_arguments;
 
 pub use marketplace_policy::configured_plugins_from_stack;
+
+#[cfg(test)]
+mod remote_bundle_signing_key_cache_tests;

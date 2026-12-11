@@ -3272,7 +3272,6 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "codex-analytics",
- "codex-api",
  "codex-app-server-protocol",
  "codex-config",
  "codex-connectors",
@@ -3289,6 +3288,7 @@ dependencies = [
  "codex-otel",
  "codex-plugin",
  "codex-plugin-archive-verification",
+ "codex-plugin-materialization",
  "codex-protocol",
  "codex-runtime-agent-instance",
  "codex-shell-command",
@@ -4834,6 +4834,44 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-util",
+]
+
+[[package]]
+name = "codex-plugin-materialization"
+version = "0.0.0"
+dependencies = [
+ "chrono",
+ "codex-api",
+ "codex-app-server-protocol",
+ "codex-config",
+ "codex-core-plugin-common",
+ "codex-features",
+ "codex-http-client",
+ "codex-login",
+ "codex-model-provider",
+ "codex-plugin",
+ "codex-plugin-archive-verification",
+ "codex-runtime-agent-instance",
+ "codex-utils-absolute-path",
+ "codex-utils-path-uri",
+ "codex-utils-plugins",
+ "flate2",
+ "futures",
+ "http 1.4.0",
+ "pretty_assertions",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "sha2 0.10.9",
+ "tar",
+ "tempfile",
+ "thiserror 2.0.18",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "tracing-test",
+ "url",
+ "wiremock",
 ]
 
 [[package]]

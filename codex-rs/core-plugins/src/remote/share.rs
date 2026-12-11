@@ -34,28 +34,12 @@ pub struct RemotePluginShareAccessPolicy {
     pub share_targets: Option<Vec<RemotePluginShareTarget>>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum RemotePluginShareDiscoverability {
-    Listed,
-    Unlisted,
-    Private,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum RemotePluginShareUpdateDiscoverability {
     Listed,
     Unlisted,
     Private,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum RemotePluginSharePrincipalType {
-    User,
-    Group,
-    Workspace,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -78,14 +62,6 @@ pub struct RemotePluginSharePrincipal {
 pub enum RemotePluginShareTargetRole {
     Reader,
     Editor,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum RemotePluginSharePrincipalRole {
-    Reader,
-    Editor,
-    Owner,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

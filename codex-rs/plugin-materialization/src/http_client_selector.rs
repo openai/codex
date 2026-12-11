@@ -10,7 +10,7 @@ use std::sync::Arc;
 ///
 /// Implementations must keep route selection coupled to the request URL. Returning a transport
 /// client would let callers send a different URL than the one used for route selection.
-pub(crate) trait HttpClientSelector: Debug + Send + Sync {
+pub trait HttpClientSelector: Debug + Send + Sync {
     fn for_current_account(&self) -> Arc<dyn HttpClientSelector>;
     fn request(&self, method: Method, url: &str) -> RequestBuilder;
     fn request_for_account(

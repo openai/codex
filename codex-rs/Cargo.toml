@@ -174,6 +174,7 @@ members = [
     "codex-experimental-api-macros",
     "plugin",
     "plugin-archive-verification",
+    "plugin-materialization",
     "model-provider",
 ]
 resolver = "2"
@@ -292,6 +293,7 @@ codex-otel = { path = "otel" }
 codex-otel-trace-websocket = { path = "otel-trace-websocket" }
 codex-plugin = { path = "plugin" }
 codex-plugin-archive-verification = { path = "plugin-archive-verification" }
+codex-plugin-materialization = { path = "plugin-materialization" }
 codex-model-provider = { path = "model-provider" }
 codex-process-hardening = { path = "process-hardening" }
 codex-protocol = { path = "protocol" }

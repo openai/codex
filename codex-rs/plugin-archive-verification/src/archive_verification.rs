@@ -32,7 +32,7 @@ pub struct PluginReleaseId(String);
 
 /// Download metadata supplied with an authorized Plugin Service archive URL.
 /// Verification metadata is deliberately omitted when catalog responses are persisted.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub struct RemotePluginArchiveDownload {
     #[serde(default)]
     pub bundle_download_url: Option<String>,
@@ -45,6 +45,17 @@ pub struct RemotePluginArchiveDownload {
     release_id: Option<PluginReleaseId>,
     #[serde(default, skip_serializing)]
     signing: ArchiveVerification,
+}
+
+// The download URL can contain credentials. Keep it out of nested catalog debug output.
+impl fmt::Debug for RemotePluginArchiveDownload {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("RemotePluginArchiveDownload")
+            .field("release_id", &self.release_id)
+            .field("signing", &self.signing)
+            .finish_non_exhaustive()
+    }
 }
 
 // Malformed or missing telemetry metadata must not affect verification.

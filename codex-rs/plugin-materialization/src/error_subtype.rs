@@ -1,6 +1,6 @@
 use http::StatusCode;
 
-pub(crate) fn http_status_sub_error_type(status: StatusCode) -> &'static str {
+pub fn http_status_sub_error_type(status: StatusCode) -> &'static str {
     match status.as_u16() {
         401 => "http_401",
         403 => "http_403",

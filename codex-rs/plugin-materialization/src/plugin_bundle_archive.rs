@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use tar::Archive;
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum PluginBundlePackError {
+pub enum PluginBundlePackError {
     #[error("invalid plugin path `{path}`: {reason}")]
     InvalidPluginPath { path: PathBuf, reason: String },
 
@@ -50,7 +50,7 @@ impl PluginBundleUnpackError {
     }
 }
 
-pub(crate) fn pack_plugin_bundle_tar_gz(
+pub fn pack_plugin_bundle_tar_gz(
     plugin_path: &Path,
     max_bytes: usize,
 ) -> Result<Vec<u8>, PluginBundlePackError> {
@@ -124,6 +124,29 @@ fn archive_io_error(source: io::Error) -> PluginBundlePackError {
     PluginBundlePackError::Io { source }
 }
 
+/// Extract an npm package into a fresh directory owned by the caller's staging area.
+/// Never merge untrusted contents into an existing directory or follow its links.
+pub fn unpack_npm_plugin_package(
+    bytes: &[u8],
+    staging: &tempfile::TempDir,
+) -> Result<PathBuf, String> {
+    const MAX_EXTRACTED_BYTES: u64 = 250 * 1024 * 1024;
+    let destination = staging.path().join("extracted");
+    fs::create_dir(&destination)
+        .map_err(|err| format!("failed to create npm extraction directory: {err}"))?;
+    unpack_plugin_bundle_tar_gz(bytes, &destination, MAX_EXTRACTED_BYTES)
+        .map_err(|err| format!("failed to extract npm plugin package: {err}"))?;
+    let plugin_root = destination.join("package");
+    if !plugin_root.is_dir() {
+        return Err(format!(
+            "npm pack completed without creating plugin package directory {}",
+            plugin_root.display()
+        ));
+    }
+    Ok(plugin_root)
+}
+
+/// The destination must be private to this extraction.
 pub(crate) fn unpack_plugin_bundle_tar_gz(
     bytes: &[u8],
     destination: &Path,

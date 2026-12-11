@@ -19,7 +19,7 @@ use std::sync::Mutex;
 const CAPACITY: usize = 128;
 const MAX_CACHABLE_INPUT_LEN: usize = 64 * 1024;
 
-pub(crate) struct ManifestCache {
+pub struct ManifestCache {
     state: Option<Mutex<ManifestCacheState>>,
 }
 
@@ -52,16 +52,16 @@ impl Default for ManifestCache {
 }
 
 impl ManifestCache {
-    pub(crate) fn disabled() -> Self {
+    pub fn disabled() -> Self {
         Self { state: None }
     }
 
-    pub(crate) fn load(&self, plugin_root: &Path) -> Option<LoadedPluginManifest> {
+    pub fn load(&self, plugin_root: &Path) -> Option<LoadedPluginManifest> {
         let manifest_path = find_plugin_manifest_path(plugin_root)?;
         self.load_from_path(plugin_root, &manifest_path)
     }
 
-    pub(crate) fn load_from_path(
+    pub fn load_from_path(
         &self,
         plugin_root: &Path,
         manifest_path: &Path,
@@ -104,7 +104,7 @@ impl ManifestCache {
         }
     }
 
-    pub(crate) fn parse(
+    pub(super) fn parse(
         &self,
         root: &PathUri,
         path: &PathUri,
