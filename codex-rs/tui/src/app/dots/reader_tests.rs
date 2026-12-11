@@ -3292,8 +3292,12 @@ async fn reconnect_retains_the_publication_identity_of_a_replaced_image() -> Res
             .await;
     }
     app.config.chatgpt_base_url = http.uri();
-    seed_dot_login(&app);
-    let mut server = crate::start_embedded_app_server_for_picker(&app.config).await?;
+    let token = seed_dot_login(&app);
+    let (mut server, rpc) = connect_with_stable_fixture_login(
+        token,
+        crate::app_server_session::ThreadParamsMode::Embedded,
+    )
+    .await?;
     let client = Client::connect(&app.config, &server.request_handle())
         .await
         .expect("connect with fixture login");
@@ -3460,5 +3464,6 @@ async fn reconnect_retains_the_publication_identity_of_a_replaced_image() -> Res
         [255, 0, 0]
     );
     server.shutdown().await?;
+    tokio::time::timeout(Duration::from_secs(10), rpc).await???;
     Ok(())
 }
