@@ -263,6 +263,84 @@ class DotSlashReleaseConfigTests(unittest.TestCase):
                 )
 
 
+@unittest.skipUnless(os.name == "posix", "Exercises the macOS Bash release step")
+class MacVoiceBuildTests(unittest.TestCase):
+    def run_build(self, diagnostic, first=1, second=0, *, retry=False):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "log").write_text(diagnostic)
+            (root / "bazel").write_text(
+                '#!/bin/sh\necho "$*" >> "$TMPDIR/calls"\n'
+                'cat "$TMPDIR/log" >&2\n'
+                f'if [ -f "$TMPDIR/first" ]; then exit {second}; fi\n'
+                f'touch "$TMPDIR/first"\nexit {first}\n'
+            )
+            (root / "sleep").write_text('#!/bin/sh\necho "$1" >> "$TMPDIR/delay"\n')
+            for name in ("bazel", "sleep"):
+                (root / name).chmod(0o755)
+            result = subprocess.run(
+                ["bash", ".github/scripts/build-macos-voice.sh"],
+                cwd=Path(__file__).resolve().parents[2],
+                env={"PATH": f"{tmp}:{os.environ['PATH']}", "TMPDIR": tmp},
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            self.assertEqual(
+                result.returncode, second if retry else first, result.stderr
+            )
+            calls = (root / "calls").read_text().splitlines()
+            self.assertEqual(len(calls), 2 if retry else 1)
+            self.assertEqual(
+                calls[0].split()[-2:],
+                [
+                    "//codex-rs/voice-host:codex-voice-host",
+                    "//third_party/voice:native_runtime",
+                ],
+            )
+            if retry:
+                self.assertEqual(calls[0], calls[1])
+                self.assertIn(int((root / "delay").read_text()), range(30, 61))
+            else:
+                self.assertFalse((root / "delay").exists())
+            self.assertFalse(list(root.glob("macos-voice.*")))
+
+    def fetch_error(self, reason, context=""):
+        cause = (
+            "java.io.IOException: Error downloading [https://github.com/org/dep/archive/v1.tar.gz] "
+            f"to /tmp/dep/v1.tar.gz: {reason}"
+        )
+        return (
+            "ERROR: /repo/http.bzl:203:45: An error occurred during the fetch of repository 'dep+':\n"
+            f"Error in download_and_extract: {cause}\n"
+            f"ERROR: no such package '@@dep+//': {cause}\n"
+            f"ERROR: /consumer/BUILD:25:10: no such package '@@dep+//': {cause}{context}\n"
+            "ERROR: /voice/BUILD.bazel:1:2: Analysis failed\n"
+            "ERROR: Analysis of target '//third_party/voice:native_runtime' failed; "
+            "build aborted: Analysis failed\n"
+            "ERROR: Build did NOT complete successfully\n"
+        )
+
+    def test_one_retry_for_network_fetch_only(self):
+        self.run_build(self.fetch_error("Unknown host: github.com"), retry=True)
+        timeout = self.fetch_error("java.net.SocketTimeoutException: Read timed out")
+        self.run_build(timeout, second=1, retry=True)
+        for status in (0, 8, 130, 143):
+            self.run_build(timeout, first=status)
+        self.run_build(timeout + "ERROR: Compiling Rust failed\n")
+        self.run_build(timeout.replace("Error in download_and_extract:", "WARNING:"))
+        self.run_build(timeout.replace("https://github.com/", "https://example.org/"))
+        for reason in ("Checksum mismatch", "GET returned 403 Forbidden"):
+            self.run_build(self.fetch_error(reason))
+
+    def test_explicit_dependency_context_only_on_missing_packages(self):
+        reason = "Unknown host: github.com"
+        context = " and referenced by '//third_party/voice:native_runtime'"
+        self.run_build(self.fetch_error(reason, context), retry=True)
+        self.run_build(self.fetch_error(reason, context + ": other failure"))
+        self.run_build(self.fetch_error(reason + context))
+
+
 class StablePublicationTests(unittest.TestCase):
     def test_github_release_upload_and_cleanup(self):
         bash = shutil.which("bash")
