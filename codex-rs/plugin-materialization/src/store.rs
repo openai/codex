@@ -55,21 +55,24 @@ pub struct ActivePluginInstallation {
 
 impl ActivePluginInstallation {
     pub fn persisted_remote_plugin_id(&self) -> Result<Option<String>, PluginStoreError> {
-        let contents = match fs::read_to_string(self.remote_plugin_install_metadata_path.as_path())
-        {
-            Ok(contents) => contents,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(err) => {
-                return Err(PluginStoreError::io(
-                    "failed to read remote plugin install metadata",
-                    err,
-                ));
-            }
-        };
-        codex_core_plugin_common::installed::parse_remote_plugin_id(&contents)
-            .map(Some)
-            .map_err(PluginStoreError::Invalid)
+        read_remote_plugin_id(self.remote_plugin_install_metadata_path.as_path())
     }
+}
+
+fn read_remote_plugin_id(path: &Path) -> Result<Option<String>, PluginStoreError> {
+    let contents = match fs::read_to_string(path) {
+        Ok(contents) => contents,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => {
+            return Err(PluginStoreError::io(
+                "failed to read remote plugin install metadata",
+                err,
+            ));
+        }
+    };
+    codex_core_plugin_common::installed::parse_remote_plugin_id(&contents)
+        .map(Some)
+        .map_err(PluginStoreError::Invalid)
 }
 
 #[derive(Clone, Copy)]
@@ -195,6 +198,16 @@ impl PluginStore {
                 plugin_id.as_key()
             )));
         }
+        Self::write_remote_plugin_install_metadata(
+            self.plugin_base_root(plugin_id).as_path(),
+            remote_plugin_id,
+        )
+    }
+
+    fn write_remote_plugin_install_metadata(
+        root: &Path,
+        remote_plugin_id: &str,
+    ) -> Result<(), PluginStoreError> {
         let remote_plugin_id = remote_plugin_id.trim();
         if remote_plugin_id.is_empty() {
             return Err(PluginStoreError::Invalid(
@@ -202,13 +215,7 @@ impl PluginStore {
                     .to_string(),
             ));
         }
-        let path = self.remote_plugin_install_metadata_path(plugin_id);
-        let parent = path.as_path().parent().ok_or_else(|| {
-            PluginStoreError::Invalid(format!(
-                "remote plugin install metadata path has no parent: {}",
-                path.display()
-            ))
-        })?;
+        let path = root.join(REMOTE_PLUGIN_INSTALL_METADATA_FILE);
         let mut contents = serde_json::to_vec_pretty(&RemotePluginInstallMetadata {
             schema_version: REMOTE_PLUGIN_INSTALL_METADATA_SCHEMA_VERSION,
             remote_plugin_id: remote_plugin_id.to_string(),
@@ -219,7 +226,7 @@ impl PluginStore {
             ))
         })?;
         contents.push(b'\n');
-        let mut temporary = tempfile::NamedTempFile::new_in(parent).map_err(|err| {
+        let mut temporary = tempfile::NamedTempFile::new_in(root).map_err(|err| {
             PluginStoreError::io(
                 "failed to create temporary remote plugin install metadata",
                 err,
@@ -272,6 +279,23 @@ impl PluginStore {
             plugin_id,
             plugin_version,
             InstallManifest::OnDisk,
+            /*remote_plugin_id*/ None,
+        )
+    }
+
+    pub(crate) fn install_remote(
+        &self,
+        source_path: AbsolutePathBuf,
+        plugin_id: PluginId,
+        plugin_version: String,
+        remote_plugin_id: &str,
+    ) -> Result<PluginInstallResult, PluginStoreError> {
+        self.install_with_version_and_manifest(
+            source_path,
+            plugin_id,
+            plugin_version,
+            InstallManifest::OnDisk,
+            Some(remote_plugin_id),
         )
     }
 
@@ -287,6 +311,7 @@ impl PluginStore {
             plugin_id,
             plugin_version,
             InstallManifest::Fallback(manifest_contents),
+            /*remote_plugin_id*/ None,
         )
     }
 
@@ -298,7 +323,13 @@ impl PluginStore {
     ) -> Result<PluginInstallResult, PluginStoreError> {
         let manifest = resolve_install_manifest(source_path.as_path(), manifest);
         let plugin_version = plugin_version_for_install_manifest(source_path.as_path(), manifest)?;
-        self.install_with_version_and_manifest(source_path, plugin_id, plugin_version, manifest)
+        self.install_with_version_and_manifest(
+            source_path,
+            plugin_id,
+            plugin_version,
+            manifest,
+            /*remote_plugin_id*/ None,
+        )
     }
 
     fn install_with_version_and_manifest(
@@ -307,6 +338,7 @@ impl PluginStore {
         plugin_id: PluginId,
         plugin_version: String,
         manifest: InstallManifest<'_>,
+        remote_plugin_id: Option<&str>,
     ) -> Result<PluginInstallResult, PluginStoreError> {
         if !source_path.as_path().is_dir() {
             return Err(PluginStoreError::Invalid(format!(
@@ -330,8 +362,8 @@ impl PluginStore {
             self.plugin_base_root(&plugin_id).as_path(),
             &plugin_version,
             manifest,
+            remote_plugin_id,
         )?;
-        self.remove_remote_plugin_install_metadata(&plugin_id)?;
 
         Ok(PluginInstallResult {
             plugin_id,
@@ -341,27 +373,40 @@ impl PluginStore {
     }
 
     pub fn uninstall(&self, plugin_id: &PluginId) -> Result<(), PluginStoreError> {
-        remove_existing_target(self.plugin_base_root(plugin_id).as_path())
+        let root = self.plugin_base_root(plugin_id);
+        if !root
+            .as_path()
+            .try_exists()
+            .map_err(|err| PluginStoreError::io("failed to inspect plugin cache entry", err))?
+        {
+            return Ok(());
+        }
+        let removed = self.detach_plugin(plugin_id)?;
+        if let Err(err) = removed.close() {
+            tracing::warn!(%err, "failed to clean up removed plugin files");
+        }
+        Ok(())
+    }
+
+    // Move the bundle and receipt out of all marketplaces before deleting either.
+    fn detach_plugin(&self, plugin_id: &PluginId) -> Result<tempfile::TempDir, PluginStoreError> {
+        let removed = tempfile::Builder::new()
+            .prefix(".plugin-remove-")
+            .tempdir_in(self.root.as_path())
+            .map_err(|err| {
+                PluginStoreError::io("failed to create plugin removal directory", err)
+            })?;
+        fs::rename(
+            self.plugin_base_root(plugin_id).as_path(),
+            removed.path().join("entry"),
+        )
+        .map_err(|err| PluginStoreError::io("failed to detach plugin cache entry", err))?;
+        Ok(removed)
     }
 
     fn remote_plugin_install_metadata_path(&self, plugin_id: &PluginId) -> AbsolutePathBuf {
         self.plugin_base_root(plugin_id)
             .join(REMOTE_PLUGIN_INSTALL_METADATA_FILE)
-    }
-
-    fn remove_remote_plugin_install_metadata(
-        &self,
-        plugin_id: &PluginId,
-    ) -> Result<(), PluginStoreError> {
-        let path = self.remote_plugin_install_metadata_path(plugin_id);
-        match fs::remove_file(path.as_path()) {
-            Ok(()) => Ok(()),
-            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(err) => Err(PluginStoreError::io(
-                "failed to remove remote plugin install metadata",
-                err,
-            )),
-        }
     }
 }
 
@@ -535,27 +580,12 @@ fn plugin_name_for_source(
         .map(|_| plugin_name)
 }
 
-fn remove_existing_target(path: &Path) -> Result<(), PluginStoreError> {
-    if !path.exists() {
-        return Ok(());
-    }
-
-    if path.is_dir() {
-        fs::remove_dir_all(path).map_err(|err| {
-            PluginStoreError::io("failed to remove existing plugin cache entry", err)
-        })
-    } else {
-        fs::remove_file(path).map_err(|err| {
-            PluginStoreError::io("failed to remove existing plugin cache entry", err)
-        })
-    }
-}
-
 fn replace_plugin_root_atomically(
     source: &Path,
     target_root: &Path,
     plugin_version: &str,
     manifest: InstallManifest<'_>,
+    remote_plugin_id: Option<&str>,
 ) -> Result<(), PluginStoreError> {
     let Some(parent) = target_root.parent() else {
         return Err(PluginStoreError::Invalid(format!(
@@ -646,12 +676,23 @@ fn replace_plugin_root_atomically(
     }
 
     let target_version_root = target_root.join(plugin_version);
-    if target_root.exists() && !target_version_root.exists() {
+    let receipt = target_root.join(REMOTE_PLUGIN_INSTALL_METADATA_FILE);
+    // Local upgrades can move just the new version into place.
+    if remote_plugin_id.is_none()
+        && target_root.exists()
+        && !target_version_root.exists()
+        && !receipt.is_symlink()
+        && read_remote_plugin_id(&receipt).is_ok_and(|cached| cached.is_none())
+    {
         fs::rename(&staged_version_root, &target_version_root).map_err(|err| {
             PluginStoreError::io("failed to activate updated plugin cache version", err)
         })?;
         remove_old_plugin_versions(target_root, plugin_version)?;
         return Ok(());
+    }
+
+    if let Some(remote_plugin_id) = remote_plugin_id {
+        PluginStore::write_remote_plugin_install_metadata(&staged_root, remote_plugin_id)?;
     }
 
     if target_root.exists() {

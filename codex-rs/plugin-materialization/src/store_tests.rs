@@ -279,6 +279,98 @@ fn install_with_version_uses_requested_cache_version() {
 }
 
 #[test]
+fn failed_receipt_write_does_not_activate_a_remote_bundle() {
+    let tmp = tempdir().unwrap();
+    let store = PluginStore::new(tmp.path().to_owned());
+    let id = PluginId::new("sample".into(), "debug".into()).unwrap();
+    write_plugin(tmp.path(), "source", "sample");
+    let source = AbsolutePathBuf::try_from(tmp.path().join("source")).unwrap();
+    let install = |version: &str, remote_id: &str| {
+        store.install_remote(source.clone(), id.clone(), version.into(), remote_id)
+    };
+
+    // Make the staged version directory occupy the receipt path, so persisting the file fails.
+    let fail_receipt = || {
+        assert!(matches!(
+            install(REMOTE_PLUGIN_INSTALL_METADATA_FILE, "plugins~new"),
+            Err(PluginStoreError::Io {
+                context: "failed to persist remote plugin install metadata",
+                ..
+            })
+        ));
+    };
+    fail_receipt();
+    assert!(!store.plugin_base_root(&id).as_path().exists());
+
+    install("1.0.0", "plugins~old").unwrap();
+    fail_receipt();
+    assert_eq!(store.active_plugin_version(&id).as_deref(), Some("1.0.0"));
+    assert_eq!(
+        store.remote_plugin_id(&id).unwrap().as_deref(),
+        Some("plugins~old")
+    );
+
+    install("2.0.0", "plugins~new").unwrap();
+    assert_eq!(store.active_plugin_version(&id).as_deref(), Some("2.0.0"));
+    assert_eq!(
+        store.remote_plugin_id(&id).unwrap().as_deref(),
+        Some("plugins~new")
+    );
+}
+
+#[test]
+fn interrupted_cleanup_cannot_block_or_delete_a_reinstall() {
+    let tmp = tempdir().unwrap();
+    let store = PluginStore::new(tmp.path().to_owned());
+    let id = PluginId::new("sample".into(), "debug".into()).unwrap();
+    write_plugin(tmp.path(), "source", "sample");
+    let source = AbsolutePathBuf::try_from(tmp.path().join("source")).unwrap();
+    store
+        .install_remote(source.clone(), id.clone(), "1.0.0".into(), "plugins~old")
+        .unwrap();
+
+    let removed = store.detach_plugin(&id).unwrap();
+    let entry = removed.path().join("entry");
+    fs::remove_file(entry.join(REMOTE_PLUGIN_INSTALL_METADATA_FILE)).unwrap();
+    assert!(entry.join("1.0.0").is_dir());
+    assert!(!store.plugin_base_root(&id).as_path().exists());
+
+    store
+        .install_remote(source, id.clone(), "1.0.0".into(), "plugins~new")
+        .unwrap();
+    removed.close().unwrap();
+    assert_eq!(
+        store.remote_plugin_id(&id).unwrap().as_deref(),
+        Some("plugins~new")
+    );
+}
+
+#[test]
+fn remote_version_upgrade_replaces_the_plugin_root_and_receipt() {
+    let tmp = tempdir().unwrap();
+    let store = PluginStore::new(tmp.path().to_owned());
+    let id = PluginId::new("sample".into(), "debug".into()).unwrap();
+    write_plugin(tmp.path(), "source", "sample");
+    let source = AbsolutePathBuf::try_from(tmp.path().join("source")).unwrap();
+    store
+        .install_remote(source.clone(), id.clone(), "1.0.0".into(), "plugins~sample")
+        .unwrap();
+    let marker = store.plugin_base_root(&id).join("marker");
+    fs::write(marker.as_path(), "").unwrap();
+
+    store
+        .install_remote(source, id.clone(), "2.0.0".into(), "plugins~sample")
+        .unwrap();
+    assert!(!marker.as_path().exists());
+    assert!(!store.plugin_root(&id, "1.0.0").as_path().exists());
+    assert_eq!(store.active_plugin_version(&id).as_deref(), Some("2.0.0"));
+    assert_eq!(
+        store.remote_plugin_id(&id).unwrap().as_deref(),
+        Some("plugins~sample")
+    );
+}
+
+#[test]
 fn remote_plugin_install_metadata_follows_installed_cache_lifecycle() {
     let tmp = tempdir().unwrap();
     write_plugin(tmp.path(), "sample-plugin", "sample-plugin");

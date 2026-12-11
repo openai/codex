@@ -541,12 +541,14 @@ fn install_remote_plugin_bundle(
     })?;
 
     let store = PluginStore::try_new(codex_home)?;
-    let remote_plugin_id = bundle.remote_plugin_id;
-    let result = store
-        .install_with_version(plugin_root, bundle.plugin_id, bundle.plugin_version)
-        .map_err(RemotePluginBundleInstallError::from)?;
-    store.write_remote_plugin_id(&result.plugin_id, &remote_plugin_id)?;
-    Ok(result)
+    store
+        .install_remote(
+            plugin_root,
+            bundle.plugin_id,
+            bundle.plugin_version,
+            &bundle.remote_plugin_id,
+        )
+        .map_err(RemotePluginBundleInstallError::from)
 }
 
 fn extract_remote_plugin_bundle_to_path(

@@ -461,7 +461,16 @@ async fn remove_stale_remote_plugin_caches(
             if let Ok(plugin_id) = &plugin_id {
                 capabilities.include_active_bundle(store, plugin_id).await;
             }
-            if cache_path.is_dir() {
+            if let Ok(id) = &plugin_id
+                && cache_path.is_dir()
+            {
+                let store = store.clone();
+                let id = id.clone();
+                tokio::task::spawn_blocking(move || store.uninstall(&id))
+                    .await
+                    .map_err(|err| err.to_string())?
+                    .map_err(|err| format!("failed to remove stale plugin {plugin_name}: {err}"))?;
+            } else if cache_path.is_dir() {
                 fs::remove_dir_all(&cache_path).await.map_err(|err| {
                     format!(
                         "failed to remove stale remote plugin cache entry {}: {err}",
