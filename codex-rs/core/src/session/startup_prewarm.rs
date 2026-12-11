@@ -154,6 +154,11 @@ impl SessionStartupPrewarmHandle {
             state = state.as_str(),
             "regular turn claimed the startup prewarm"
         );
+        session_telemetry.counter(
+            "codex.startup_prewarm.consume",
+            /*inc*/ 1,
+            &[("state", state.as_str())],
+        );
         let remaining = timeout.saturating_sub(age_at_first_turn);
         if let Some(producer_span_link) = producer_span_link {
             producer_span_link.add_to(&Span::current());
@@ -177,70 +182,40 @@ impl SessionStartupPrewarmHandle {
                 }
                 None => {
                     task.abort();
-                    session_telemetry.record_startup_phase(
-                        "startup_prewarm_resolve",
-                        resolve_started_at.elapsed(),
-                        Some("cancelled"),
-                    );
-                    session_telemetry.record_duration(
-                        STARTUP_PREWARM_AGE_AT_FIRST_TURN_METRIC,
-                        age_at_first_turn,
-                        &[("status", "cancelled")],
-                    );
-                    session_telemetry.record_duration(
-                        STARTUP_PREWARM_DURATION_METRIC,
-                        started_at.elapsed(),
-                        &[("status", "cancelled")],
-                    );
-                    return SessionStartupPrewarmResolution::Cancelled;
+                    SessionStartupPrewarmResolution::Cancelled
                 }
             }
         };
-        let status = match &resolution {
-            SessionStartupPrewarmResolution::Cancelled => "cancelled",
-            SessionStartupPrewarmResolution::Ready(_) => "ready",
-            SessionStartupPrewarmResolution::Unavailable { status, .. } => status,
-        };
-        session_telemetry.record_startup_phase(
-            "startup_prewarm_resolve",
-            resolve_started_at.elapsed(),
-            Some(status),
-        );
-
-        match resolution {
+        let wait = resolve_started_at.elapsed();
+        let (status, age_status, prewarm_duration) = match &resolution {
             SessionStartupPrewarmResolution::Cancelled => {
-                SessionStartupPrewarmResolution::Cancelled
+                ("cancelled", "cancelled", Some(started_at.elapsed()))
             }
-            SessionStartupPrewarmResolution::Ready(prewarmed_session) => {
-                session_telemetry.record_duration(
-                    STARTUP_PREWARM_AGE_AT_FIRST_TURN_METRIC,
-                    age_at_first_turn,
-                    &[("status", "consumed")],
-                );
-                SessionStartupPrewarmResolution::Ready(prewarmed_session)
-            }
+            SessionStartupPrewarmResolution::Ready(_) => ("ready", "consumed", None),
             SessionStartupPrewarmResolution::Unavailable {
                 status,
                 prewarm_duration,
-            } => {
-                session_telemetry.record_duration(
-                    STARTUP_PREWARM_AGE_AT_FIRST_TURN_METRIC,
-                    age_at_first_turn,
-                    &[("status", status)],
-                );
-                if let Some(prewarm_duration) = prewarm_duration {
-                    session_telemetry.record_duration(
-                        STARTUP_PREWARM_DURATION_METRIC,
-                        prewarm_duration,
-                        &[("status", status)],
-                    );
-                }
-                SessionStartupPrewarmResolution::Unavailable {
-                    status,
-                    prewarm_duration,
-                }
-            }
+            } => (*status, *status, *prewarm_duration),
+        };
+        session_telemetry.record_startup_phase("startup_prewarm_resolve", wait, Some(status));
+        session_telemetry.record_duration(
+            "codex.startup_prewarm.wait_ms",
+            wait,
+            &[("state", state.as_str()), ("status", status)],
+        );
+        session_telemetry.record_duration(
+            STARTUP_PREWARM_AGE_AT_FIRST_TURN_METRIC,
+            age_at_first_turn,
+            &[("status", age_status)],
+        );
+        if let Some(duration) = prewarm_duration {
+            session_telemetry.record_duration(
+                STARTUP_PREWARM_DURATION_METRIC,
+                duration,
+                &[("status", status)],
+            );
         }
+        resolution
     }
 
     fn resolution_from_join_result(
@@ -480,7 +455,7 @@ async fn schedule_startup_prewarm_inner(
                 CodexResult::Ok(step)
             },
             async {
-                client_session
+                let connected = client_session
                     .preconnect_websocket(
                         &preconnect_model_info,
                         preconnect_service_tier,
@@ -488,12 +463,29 @@ async fn schedule_startup_prewarm_inner(
                         &handshake_metadata,
                     )
                     .await?;
-                Ok(())
+                let preconnected_at = connected.then(Instant::now);
+                if let Some(preconnected_at) = preconnected_at {
+                    startup_turn_context.session_telemetry.record_startup_phase(
+                        "startup_prewarm_preconnect",
+                        preconnected_at.duration_since(prewarm_started_at),
+                        /*status*/ None,
+                    );
+                }
+                Ok(preconnected_at)
             }
         )
     };
-    let (step_context, ()) = prepare.await?;
+    let (step_context, preconnected_at) = prepare.await?;
     input.take_restored_history().await?;
+    let record_after_preconnect = |finished_at: Instant, status| {
+        if let Some(preconnected_at) = preconnected_at {
+            startup_turn_context.session_telemetry.record_startup_phase(
+                "startup_prewarm_after_preconnect",
+                finished_at.duration_since(preconnected_at),
+                Some(status),
+            );
+        }
+    };
     let build_prompt_started_at = Instant::now();
     let prompt_input = if matches!(input, PrewarmInput::History) {
         let snapshot = session.clone_history().await;
@@ -509,6 +501,7 @@ async fn schedule_startup_prewarm_inner(
             &step_context.settings.model_info.input_modalities,
         ) && crate::compact_audio::request_exceeds_budget(&history, &durations)
         {
+            record_after_preconnect(Instant::now(), "skipped");
             return Ok(client_session);
         }
         session
@@ -540,12 +533,19 @@ async fn schedule_startup_prewarm_inner(
         .responses_metadata(step_context.as_ref(), CodexResponsesRequestKind::Prewarm)
         .await;
     if !client_session.is_websocket_generation_active() {
+        record_after_preconnect(Instant::now(), "skipped");
         return Ok(client_session);
     }
     // A consumer arriving after this point waits for completion on the same socket.
     // History uploads and image hints still need their warmup even if a turn is waiting.
     let speculative = startup_prompt.input.is_empty();
     if warmup_claimed.swap(true, Ordering::Relaxed) && speculative {
+        record_after_preconnect(Instant::now(), "skipped");
+        startup_turn_context.session_telemetry.counter(
+            "codex.startup_prewarm.skipped",
+            /*inc*/ 1,
+            &[("reason", "consumer")],
+        );
         return Ok(client_session);
     }
     // A skipped warmup must leave the first real request free to set the effort baseline.
@@ -564,9 +564,11 @@ async fn schedule_startup_prewarm_inner(
             &responses_metadata,
         )
         .await?;
+    let finished_at = Instant::now();
+    record_after_preconnect(finished_at, "completed");
     startup_turn_context.session_telemetry.record_startup_phase(
         "startup_prewarm_websocket_warmup",
-        websocket_warmup_started_at.elapsed(),
+        finished_at.duration_since(websocket_warmup_started_at),
         /*status*/ None,
     );
     Ok(client_session)

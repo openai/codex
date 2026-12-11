@@ -1977,17 +1977,19 @@ impl ModelClientSession {
 
     /// Opportunistically preconnects a websocket for this turn-scoped client session.
     ///
-    /// This performs only connection setup; it never sends prompt payloads.
+    /// Returns whether a socket is ready for use. Runtime authentication can defer
+    /// the handshake until the first request, and fallback can invalidate a socket
+    /// while the handshake is in flight. This never sends prompt payloads.
     pub async fn preconnect_websocket(
         &mut self,
         model_info: &ModelInfo,
         service_tier: Option<String>,
         session_telemetry: &SessionTelemetry,
         responses_metadata: &CodexResponsesMetadata,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         // Runtime admission belongs to the request that will use the connection.
         if self.client.state.provider.runtime_auth().is_some() {
-            return Ok(());
+            return Ok(false);
         }
         let provider = Arc::clone(&self.client.state.provider);
         let auth_manager = provider.auth_manager();
@@ -2036,12 +2038,14 @@ impl ModelClientSession {
                 })
                 .await
             {
-                Ok(_) => return Ok(()),
+                Ok(connection) => {
+                    return Ok(connection.is_some() && self.is_websocket_generation_active());
+                }
                 Err(ApiError::Transport(unauthorized_transport))
                     if provider.is_recoverable_auth_error(&unauthorized_transport) =>
                 {
                     if !self.is_websocket_generation_active() {
-                        return Ok(());
+                        return Ok(false);
                     }
                     pending_retry = PendingUnauthorizedRetry::from_recovery(
                         handle_unauthorized(
@@ -2059,7 +2063,7 @@ impl ModelClientSession {
                 Err(err) => return Err(provider.map_api_error(err)),
             }
         }
-        Ok(())
+        Ok(false)
     }
 
     /// Returns no connection if fallback invalidated this session or the upgrade was rejected with 426.

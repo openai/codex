@@ -1681,7 +1681,7 @@ async fn websocket_late_preconnect_cannot_repopulate_cache_after_recovery() -> a
             release.send(()).expect("release startup handshake");
         }
     );
-    connected?;
+    assert!(!connected?);
     drop(startup);
     assert!(client.new_session().websocket_session.connection.is_none());
     server.shutdown().await;

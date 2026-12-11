@@ -48,6 +48,9 @@ use core_test_support::tracing::NamedTraceEvents;
 use core_test_support::wait_for_event;
 use core_test_support::wait_for_successful_turn;
 use futures::future::BoxFuture;
+use opentelemetry_sdk::metrics::data::AggregatedMetrics;
+use opentelemetry_sdk::metrics::data::MetricData;
+use opentelemetry_sdk::metrics::data::ResourceMetrics;
 use pretty_assertions::assert_eq;
 use serde_json::Value;
 use serde_json::json;
@@ -839,6 +842,41 @@ async fn websocket_test_codex_shell_chain() -> Result<()> {
     Ok(())
 }
 
+fn assert_prewarm_timings(snapshot: &ResourceMetrics, state: &str, warmup: &str) {
+    let assert_sample = |name: &str, tags: &[(&str, &str)]| {
+        let metric = snapshot
+            .scope_metrics()
+            .flat_map(opentelemetry_sdk::metrics::data::ScopeMetrics::metrics)
+            .find(|metric| metric.name() == name)
+            .unwrap_or_else(|| panic!("missing {name}"));
+        let AggregatedMetrics::F64(MetricData::Histogram(histogram)) = metric.data() else {
+            panic!("expected a duration histogram for {name}");
+        };
+        assert!(
+            histogram.data_points().any(|point| {
+                point.count() == 1
+                    && tags.iter().all(|&(key, value)| {
+                        point
+                            .attributes()
+                            .any(|a| a.key.as_str() == key && a.value.as_str() == value)
+                    })
+            }),
+            "missing {name} sample with {tags:?}"
+        );
+    };
+    assert_sample(
+        "codex.startup_prewarm.wait_ms",
+        &[("state", state), ("status", "ready")],
+    );
+    assert_sample(
+        codex_otel::STARTUP_PHASE_DURATION_METRIC,
+        &[
+            ("phase", "startup_prewarm_after_preconnect"),
+            ("status", warmup),
+        ],
+    );
+}
+
 #[test_case::test_case(false, false; "update_plan disabled")]
 #[test_case::test_case(true, false; "update_plan enabled")]
 #[test_case::test_case(true, true; "incremental tools")]
@@ -862,6 +900,7 @@ async fn websocket_first_turn_uses_startup_prewarm_and_create(
 
     let release = server.gate_response_event(&ev_completed("warm-1"));
     let mut builder = test_codex()
+        .with_thread_extension(super::websocket_fallback::fallback_metrics())
         .with_model("gpt-5.2")
         .with_config(move |config| {
             config.update_plan_enabled = update_plan_enabled;
@@ -882,6 +921,14 @@ async fn websocket_first_turn_uses_startup_prewarm_and_create(
     test.start_text_turn("hello").await?;
     release_after_prewarm_claim(&mut claimed, release).await?;
     wait_for_successful_turn(&test.codex).await;
+    let snapshot = test.codex.session_telemetry().snapshot_metrics()?;
+    assert_prewarm_timings(&snapshot, "in_flight", "completed");
+    super::client_websockets::assert_counter(
+        &snapshot,
+        "codex.startup_prewarm.consume",
+        ["state"],
+        &[(["in_flight"], 1)],
+    );
 
     assert_eq!(server.handshakes().len(), 1);
     let connection = server.single_connection();
@@ -1113,6 +1160,7 @@ async fn websocket_first_turn_skips_unsent_prewarm_during_handshake() -> Result<
     ]])
     .await;
     let test = super::reasoning_effort_override::override_builder()
+        .with_thread_extension(super::websocket_fallback::fallback_metrics())
         .with_config(|config| {
             config
                 .features
@@ -1138,6 +1186,14 @@ async fn websocket_first_turn_skips_unsent_prewarm_during_handshake() -> Result<
     test.start_text_turn("hello").await?;
     release_after_prewarm_claim(&mut claimed, release).await?;
     wait_for_successful_turn(&test.codex).await;
+    let snapshot = test.codex.session_telemetry().snapshot_metrics()?;
+    assert_prewarm_timings(&snapshot, "before_warmup", "skipped");
+    super::client_websockets::assert_counter(
+        &snapshot,
+        "codex.startup_prewarm.skipped",
+        ["reason"],
+        &[(["consumer"], 1)],
+    );
 
     let requests = server.single_connection();
     assert_eq!(requests.len(), 1);
