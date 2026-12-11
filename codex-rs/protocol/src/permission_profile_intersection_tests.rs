@@ -662,6 +662,13 @@ fn shared_slash_tmp_compares_physical_grants_and_keeps_temp_provenance() {
 fn macos_system_path_aliases_share_the_same_physical_permissions() {
     let temp = TempDir::new_in("/tmp").expect("workspace under system path alias");
     let canonical = canonical(&temp);
+    let policy = FileSystemSandboxPolicy::restricted(vec![
+        entry(Path::new("/private"), Read),
+        special(FileSystemSpecialPath::SlashTmp, Write),
+    ]);
+    let scratch = [absolute(Path::new("/private/tmp"))];
+    let grants = policy.resolve_for_seatbelt(&canonical, &scratch).unwrap();
+    assert!(grants.writable_roots[0].is_path_writable(&canonical));
     let alias = absolute(
         &Path::new("/").join(
             canonical

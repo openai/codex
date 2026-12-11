@@ -1740,6 +1740,16 @@ impl FileSystemSandboxPolicy {
                 resolution,
                 RootResolution::Compatibility(FileSystemPolicyProjection::Native)
             );
+        let scratch = resolution.scratch();
+        let defaults = scratch
+            .iter()
+            .map(|path| ResolvedFileSystemEntry {
+                path: path.clone(),
+                access: FileSystemAccessMode::Write,
+                ambient_temp_root: true,
+                optional_read: false,
+            })
+            .collect::<Vec<_>>();
         // Resolve precedence and filesystem aliases once per entry, rather than repeating
         // that work for every writable root while collecting its read-only carveouts.
         let mut prepared_entries: Vec<PreparedFileSystemEntry<'_>> = resolved_entries
@@ -1750,6 +1760,7 @@ impl FileSystemSandboxPolicy {
                         .can_write_path(&PathUri::from_abs_path(&entry.path))
                         .unwrap_or(false)
             })
+            .chain(&defaults)
             .map(|entry| PreparedFileSystemEntry {
                 entry,
                 effective_path: projection.resolve_writable_path(entry.path.clone()),
@@ -2039,6 +2050,50 @@ impl FileSystemSandboxPolicy {
                 is_source,
                 inherited.chain(boundaries.cloned()),
             )?;
+            if !scratch.is_empty()
+                || cfg!(target_os = "macos") && roots.iter().any(|r| !is_source(&r.root))
+            {
+                // Broader defaults must respect configured restrictions and project metadata.
+                // Never copy a shared directory's own exclusions into the other default.
+                let mut exclusions = prepared_entries
+                    .iter()
+                    // As in unreadable_roots, a default root denial allows narrower grants.
+                    .filter(|entry| match entry.entry.access {
+                        FileSystemAccessMode::Write => false,
+                        FileSystemAccessMode::Read => true,
+                        FileSystemAccessMode::Deny => entry.entry.path.parent().is_some(),
+                    })
+                    .map(|entry| entry.entry.path.clone())
+                    .collect::<Vec<_>>();
+                let mut metadata = Vec::new();
+                for root in roots.iter().filter(|root| is_source(&root.root)) {
+                    exclusions.extend(root.read_only_subpaths.iter().cloned());
+                    metadata.extend(
+                        root.protected_metadata_names
+                            .iter()
+                            .map(|name| root.root.join(name)),
+                    );
+                }
+                for root in roots
+                    .iter_mut()
+                    .filter(|root| scratch.contains(&root.root) || !is_source(&root.root))
+                {
+                    if scratch.contains(&root.root)
+                        && !is_source(&root.root)
+                        && !matching.can_write_path(&PathUri::from_abs_path(&root.root))?
+                    {
+                        root.read_only_subpaths.extend(exclusions.iter().cloned());
+                    }
+                    // Seatbelt unions writable grants. A broad, explicit scratch root
+                    // must not reopen a nested project's protected names.
+                    root.read_only_subpaths.extend(
+                        metadata
+                            .iter()
+                            .filter(|path| path.starts_with(&root.root))
+                            .cloned(),
+                    );
+                }
+            }
         }
         Ok(roots)
     }
