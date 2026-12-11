@@ -808,12 +808,30 @@ impl ChatWidget {
     }
 
     fn goal_status_indicator(&self, now: Instant) -> Option<GoalStatusIndicator> {
-        if !self.config.features.enabled(Feature::Goals) {
+        if self.config.features.enabled(Feature::Goals)
+            && let Some(state) = &self.current_goal_status
+            && let Some(indicator) =
+                state.indicator(now, self.turn_lifecycle.goal_status_active_turn_started_at)
+        {
+            return Some(indicator);
+        }
+        if !self.turn_lifecycle.agent_turn_running {
+            return (self.selected_model_and_effort().1 == Some(ReasoningEffortConfig::Persistent))
+                .then_some(GoalStatusIndicator::Persistent { elapsed_secs: None });
+        }
+        if !self.turn_lifecycle.persistent_turn {
             return None;
         }
-        self.current_goal_status.as_ref().and_then(|state| {
-            state.indicator(now, self.turn_lifecycle.goal_status_active_turn_started_at)
-        })
+        if self.turn_lifecycle.sleep_item_id.is_some() {
+            return Some(GoalStatusIndicator::Sleeping);
+        }
+        self.frame_requester
+            .schedule_frame_in(Duration::from_secs(/*secs*/ 1));
+        let elapsed_secs = self
+            .bottom_pane
+            .status_elapsed()
+            .map(|elapsed| elapsed.as_secs());
+        Some(GoalStatusIndicator::Persistent { elapsed_secs })
     }
 
     pub(super) fn on_thread_goal_updated(&mut self, goal: AppThreadGoal, turn_id: Option<String>) {

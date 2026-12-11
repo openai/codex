@@ -690,6 +690,7 @@ pub(crate) struct ChatComposer {
     placeholder_text: String,
     blocks_direct_input: bool,
     is_task_running: bool,
+    pub(super) persistent_turn: bool,
     queue_submissions: bool,
     /// Slash-command draft staged for local recall after application-level dispatch.
     ///
@@ -857,6 +858,7 @@ impl ChatComposer {
             placeholder_text,
             blocks_direct_input: false,
             is_task_running: false,
+            persistent_turn: false,
             queue_submissions: false,
             pending_slash_command_history: None,
             skills: None,
@@ -3696,8 +3698,10 @@ impl ChatComposer {
             if key_event.code != KeyCode::Enter || !key_event.modifiers.is_empty() {
                 self.flush_pending_input();
             }
-            return self
-                .handle_submission(self.queue_submissions || (queue && self.is_task_running));
+            if queue && self.is_task_running {
+                return self.handle_queue_key();
+            }
+            return self.handle_submission(self.queue_submissions);
         }
 
         if let KeyEvent {

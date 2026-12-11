@@ -102,6 +102,7 @@ impl ChatWidget {
     pub(crate) fn sync_model_commands(&mut self) {
         self.bottom_pane
             .set_persistent_command_description(self.persistent_command_description());
+        self.refresh_goal_status_indicator_for_time_tick();
         let commands = self.current_model_service_tier_commands();
         self.bottom_pane
             .set_service_tier_commands_enabled(!commands.is_empty());

@@ -502,6 +502,13 @@ impl ChatWidget {
                         && !recovery
                             .as_ref()
                             .is_some_and(|r| r.corrected.local_fragments.contains_key(item.id())));
+                if restore_running && let ThreadItemPayload::Sleep(sleep) = &item {
+                    if entry.started_at_ms.is_some() && !finished {
+                        self.turn_lifecycle.sleep_item_id = Some(sleep.id.clone());
+                    } else if self.turn_lifecycle.sleep_item_id.as_ref() == Some(&sleep.id) {
+                        self.turn_lifecycle.sleep_item_id = None;
+                    }
+                }
                 let reply = matches!(&item, ThreadItemPayload::AgentMessage { .. });
                 let rendered = recovery.is_some()
                     && self.transcript.has_replayed_cloud_text(&turn_id, item.id());

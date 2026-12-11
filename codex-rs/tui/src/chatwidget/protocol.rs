@@ -745,6 +745,12 @@ impl ChatWidget {
                     self.replace_reasoning_parts(summary, content);
                 }
             }
+            ThreadItemPayload::Sleep(item)
+                if !matches!(replay_kind, Some(ReplayKind::ResumeInitialMessages)) =>
+            {
+                self.turn_lifecycle.sleep_item_id = Some(item.id);
+                self.refresh_goal_status_indicator_for_time_tick();
+            }
             ThreadItemPayload::ContextCompaction { id }
                 if !matches!(replay_kind, Some(ReplayKind::ResumeInitialMessages)) =>
             {
@@ -839,6 +845,12 @@ impl ChatWidget {
         let was_finished =
             std::mem::replace(&mut self.transcript.recording_finished_cloud_text, true);
         match notification.item.payload {
+            ThreadItemPayload::Sleep(item)
+                if self.turn_lifecycle.sleep_item_id.as_ref() == Some(&item.id) =>
+            {
+                self.turn_lifecycle.sleep_item_id = None;
+                self.refresh_goal_status_indicator_for_time_tick();
+            }
             item @ ThreadItemPayload::CommandExecution { .. } => {
                 self.on_command_execution_completed(item)
             }

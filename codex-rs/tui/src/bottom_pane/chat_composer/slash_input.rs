@@ -237,6 +237,22 @@ impl<'a> SlashInput<'a> {
 }
 
 impl ChatComposer {
+    pub(super) fn handle_queue_key(&mut self) -> (InputResult, bool) {
+        if self.persistent_turn && !self.queue_submissions {
+            // Steer ordinary prompts without turning Tab into a command execution key.
+            let text = self.draft.textarea.text();
+            let slash = self.slash_input();
+            if self.is_bang_shell_command()
+                || slash.bare_command(text).is_some()
+                || slash.inline_command(text).is_some()
+            {
+                return (InputResult::None, true);
+            }
+            return self.handle_submission(/*should_queue*/ false);
+        }
+        self.handle_submission(/*should_queue*/ true)
+    }
+
     pub(super) fn slash_input(&self) -> SlashInput<'_> {
         SlashInput::new(
             self.slash_commands_enabled(),
@@ -426,7 +442,7 @@ impl ChatComposer {
                     return (InputResult::None, true);
                 }
                 if self.is_task_running && mode == SlashPopupInputMode::Normal {
-                    return self.handle_submission(/*should_queue*/ true);
+                    return self.handle_queue_key();
                 }
                 (InputResult::None, true)
             }

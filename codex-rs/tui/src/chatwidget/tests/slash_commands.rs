@@ -1020,6 +1020,36 @@ async fn persistent_toggle_restores_supported_effort() {
 }
 
 #[tokio::test]
+async fn persistent_turn_footer_tracks_work_and_sleep() {
+    let (mut chat, _rx, mut ops) = make_chatwidget_manual(Some("gpt-5.5")).await;
+    chat.thread_id = Some(ThreadId::new());
+    chat.set_feature_enabled(Feature::Goals, /*enabled*/ false);
+    chat.set_reasoning_effort(Some(ReasoningEffortConfig::Persistent));
+    chat.refresh_goal_status_indicator_for_time_tick();
+    let idle = render_bottom_popup(&chat, /*width*/ 80);
+    handle_turn_started(&mut chat, "turn-1");
+    chat.bottom_pane
+        .reset_status_timer(Duration::from_secs(/*secs*/ 135));
+    chat.refresh_goal_status_indicator_for_time_tick();
+    let working = render_bottom_popup(&chat, /*width*/ 80);
+    let sleep = AppServerThreadItemPayload::Sleep(codex_app_server_protocol::SleepItem {
+        id: "clock".into(),
+        duration_ms: 1000,
+    });
+    handle_exec_begin(&mut chat, sleep.clone());
+    let sleeping = render_bottom_popup(&chat, /*width*/ 80);
+    queue_composer_text_with_tab(&mut chat, "wake up");
+    assert_matches!(next_submit_op(&mut ops), Op::UserTurn { items, .. }
+        if matches!(items.as_slice(), [UserInput::Text { text, .. }] if text == "wake up"));
+    handle_exec_end(&mut chat, sleep);
+    handle_turn_completed(&mut chat, "turn-1", /*duration_ms*/ None);
+    assert_chatwidget_snapshot!(
+        "persistent_footer",
+        normalize_snapshot_paths([working, sleeping, idle].join("\n\n"))
+    );
+}
+
+#[tokio::test]
 async fn bare_goal_slash_command_drains_pending_submission_state() {
     let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
     chat.set_feature_enabled(Feature::Goals, /*enabled*/ true);

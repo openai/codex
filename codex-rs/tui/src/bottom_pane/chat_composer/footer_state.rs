@@ -118,7 +118,7 @@ impl super::ChatComposer {
                     .then_some(key_hint::plain(KeyCode::Left).into()),
                 toggle_shortcuts: self.footer.toggle_shortcuts_key,
                 shortcut_guide: self.footer.shortcut_guide_keys,
-                queue: self.footer.queue_key,
+                queue: self.footer.queue_key.filter(|_| !self.persistent_turn),
                 insert_newline: self.footer.insert_newline_key,
                 external_editor: self.footer.external_editor_key,
                 edit_previous: Some(key_hint::plain(KeyCode::Esc).into()),

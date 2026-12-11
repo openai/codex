@@ -145,7 +145,8 @@ impl ChatWidget {
                 self.app_event_tx.send(AppEvent::FollowTranscript);
                 let should_submit_now = !self.cloud_input_waiting()
                     && self.is_session_configured()
-                    && !self.is_plan_streaming_in_tui()
+                    && (!self.is_plan_streaming_in_tui()
+                        || self.turn_lifecycle.is_persistent_turn())
                     && !self.input_queue.submissions_paused()
                     && !self.input_queue.rate_limit_recovery_pending
                     && (!self.input_queue.user_turn_pending_start
@@ -157,18 +158,14 @@ impl ChatWidget {
                         self.queue_user_message(user_message);
                         return;
                     }
-                    // Submitted is emitted when user submits.
-                    // Reset any reasoning header only when we are actually submitting a turn.
-                    self.reasoning_buffer.clear();
-                    self.reasoning_header = None;
-                    self.reasoning_summary_parts.clear();
-                    self.set_status_header(String::from("Working"));
-                    self.submit_user_message_with_history_and_shell_escape_policy(
-                        user_message,
-                        UserMessageHistoryRecord::UserMessageText,
-                        ShellEscapePolicy::Allow,
-                        UserMessageSource::DirectEnter,
-                    );
+                    // A persistent steer continues the current streamed reasoning item.
+                    if !self.turn_lifecycle.is_persistent_turn() {
+                        self.reasoning_buffer.clear();
+                        self.reasoning_header = None;
+                        self.reasoning_summary_parts.clear();
+                        self.set_status_header(String::from("Working"));
+                    }
+                    self.submit_prompt(user_message, UserMessageSource::DirectEnter);
                 } else {
                     self.queue_user_message(user_message);
                 }

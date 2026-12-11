@@ -263,7 +263,8 @@ impl ChatWidget {
                 let accepted = if queued
                     || self.cloud_input_waiting()
                     || self.input_queue.submissions_paused()
-                    || self.is_plan_streaming_in_tui()
+                    || (self.is_plan_streaming_in_tui()
+                        && !self.turn_lifecycle.is_persistent_turn())
                     || self.input_queue.user_turn_pending_start
                         && !self.turn_lifecycle.agent_turn_running
                     || self.only_user_shell_commands_running()
