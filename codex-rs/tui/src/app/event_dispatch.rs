@@ -1238,7 +1238,9 @@ impl App {
             }
             AppEvent::FocusParentAfterAgentReplay { parent, agent } => {
                 if self.pending_thread_switch_resets == 0 && self.displayed_docked_agent() == Some((parent, agent)) {
-                    self.select_agent_thread(tui, app_server, parent).await?;
+                    // Keep sidebar navigation futures out of the dispatcher's stack frame.
+                    // The same poll frame also drives stack-sensitive /side transitions.
+                    Box::pin(self.select_agent_thread(tui, app_server, parent)).await?;
                 }
             }
             AppEvent::SidePanePressAfterReplay { peer, thread_id, area, mut press, draft_cursor } => {
@@ -3788,7 +3790,7 @@ impl App {
                 )
                     && self.sidebar_agent_link_root(tui, link.source) == Some(primary_thread_id)
                 {
-                    self.follow_sidebar_link(tui, app_server, sidebar_visibility::Link::Agent(link.agent)).await?;
+                    Box::pin(self.follow_sidebar_link(tui, app_server, sidebar_visibility::Link::Agent(link.agent))).await?;
                 }
             }
             AppEvent::SelectAgentThread(thread_id) => {
@@ -3869,7 +3871,7 @@ impl App {
                     && let Some(root) = self.sidebar_agent_link_root(tui, source)
                 {
                     if self.is_confirmed_sidebar_agent(root, agent) {
-                        self.follow_sidebar_link(tui, app_server, sidebar_visibility::Link::Agent(agent)).await?;
+                        Box::pin(self.follow_sidebar_link(tui, app_server, sidebar_visibility::Link::Agent(agent))).await?;
                     } else if self.threads.agent_navigation.picker_refresh.as_ref().is_some_and(|refresh| refresh.root == root) {
                         // Resume can paint a link before its owning thread list returns.
                         self.sidebar_mut().agents.pending_link = Some(sidebar_subagents::PendingLink { backend, source, agent });
