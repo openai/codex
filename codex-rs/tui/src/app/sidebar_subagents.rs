@@ -6,6 +6,7 @@ use crate::backend_id::BackendId;
 use crate::backend_id::ThreadKey;
 use crate::keymap::ListAction;
 use crate::sidebar_chooser::AgentRow;
+use crate::sidebar_tab_strip::SidebarTab;
 use codex_app_server_protocol::CollabAgentStatus;
 use codex_app_server_protocol::CollabAgentTool;
 use codex_app_server_protocol::ThreadStatus;
@@ -37,6 +38,7 @@ pub(super) struct Overview {
     restored_outcomes: HashSet<ThreadId>,
     pub(super) rows: Vec<AgentRow>,
     pub(super) detail: Option<ThreadId>,
+    pub(super) pending_reading: Option<Box<crate::transcript_view::TranscriptView>>,
 }
 
 impl Overview {
@@ -167,6 +169,14 @@ impl App {
         {
             return false;
         }
+        if self.has_sidebar_link_history() {
+            if let Err(error) =
+                Box::pin(self.close_sidebar_tab(tui, server, SidebarTab::Subagents)).await
+            {
+                self.chat_widget.add_error_message(error.to_string());
+            }
+            return true;
+        }
         if let Err(error) = Box::pin(self.select_agent_thread(tui, server, root)).await {
             self.chat_widget.add_error_message(error.to_string());
         }
@@ -193,7 +203,12 @@ impl App {
     pub(super) fn close_sidebar_agent(&mut self) -> bool {
         let pane = self.sidebar_mut();
         let agent = pane.agents.detail;
+        pane.agents.pending_reading = None;
         let active = pane.close_agents();
+        if !active {
+            // A background close dismisses the shared tab, including its earlier readers.
+            pane.link_history.retain(|entry| entry.agent.is_none());
+        }
         if let Some(agent) = agent {
             self.release_detached_peer(agent);
         }
@@ -243,6 +258,12 @@ impl App {
                 PaneFocus::Sidebar,
             );
         } else if let Some(previous) = previous_agent {
+            let reading = self.sidebar_mut().agents.pending_reading.take();
+            if previous == agent
+                && let Some(reading) = reading
+            {
+                self.before_replay = Some(*reading);
+            }
             self.release_detached_peer(previous);
         }
         tui.frame_requester().schedule_frame();

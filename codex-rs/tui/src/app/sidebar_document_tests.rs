@@ -17,6 +17,64 @@ use ratatui::layout::Size;
 use ratatui::style::Modifier;
 use unicode_width::UnicodeWidthStr;
 
+#[tokio::test]
+async fn sidebar_links_restore_hidden_and_unfocused_tabs_until_a_manual_switch() -> Result<()> {
+    let (mut app, _events, _ops) = make_test_app_with_channels().await;
+    enable_side_retention(&mut app)?;
+    app.local_settings.tui.animations = false;
+    let mut tui = crate::tui::test_support::make_test_tui()?;
+    tui.set_owned_screen(/*owned*/ true)?;
+    let mut server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
+    let parent = server.start_thread(&app.config).await?.session.thread_id;
+    attach_thread(&mut app, parent);
+    let state = |app: &App| (app.visible_sidebar_tab(), app.panel_focus());
+    let guide = app.open_preview(&mut tui, &mut server, "guide.md").await?;
+    app.hide_sidebar(&mut tui, &mut server).await?;
+    let notes = app.open_preview(&mut tui, &mut server, "notes.md").await?;
+    let image = app
+        .open_preview(&mut tui, &mut server, "figure.png")
+        .await?;
+    // Closing a background tab leaves the current reader and its return path intact.
+    app.close_sidebar_tab(&mut tui, &mut server, notes).await?;
+    assert_eq!(app.visible_sidebar_tab(), Some(image));
+    app.close_sidebar_tab(&mut tui, &mut server, image).await?;
+    assert_eq!(
+        app.sidebar()
+            .unwrap()
+            .hidden_content()
+            .and_then(SidebarContent::tab),
+        Some(guide)
+    );
+
+    app.restore_sidebar(&mut tui, &mut server).await?;
+    app.focus_workspace_composer(&mut tui);
+    let notes = app.open_preview(&mut tui, &mut server, "notes.md").await?;
+    let image = app
+        .open_preview(&mut tui, &mut server, "figure.png")
+        .await?;
+    app.close_sidebar_tab(&mut tui, &mut server, image).await?;
+    assert_eq!(state(&app), (Some(notes), Some(PaneFocus::Sidebar)));
+    app.close_sidebar_tab(&mut tui, &mut server, notes).await?;
+    assert_eq!(state(&app), (Some(guide), Some(PaneFocus::Main)));
+
+    let notes = app.open_preview(&mut tui, &mut server, "notes.md").await?;
+    app.activate_sidebar_tab(&mut tui, &mut server, guide)
+        .await?;
+    app.activate_sidebar_tab(&mut tui, &mut server, notes)
+        .await?;
+    app.close_sidebar_tab(&mut tui, &mut server, notes).await?;
+    assert_eq!(state(&app), (Some(guide), Some(PaneFocus::Sidebar)));
+    app.zoomed_thread = Some(parent);
+    let notes = app.open_preview(&mut tui, &mut server, "notes.md").await?;
+    app.focus_workspace_composer(&mut tui);
+    app.close_sidebar_tab(&mut tui, &mut server, notes).await?;
+    let split = side_frame(&mut app, &mut tui, Size::new(140, 20))?;
+    assert!(split.contains("guide.md"), "{split}");
+    assert_eq!(app.panel_focus(), Some(PaneFocus::Main));
+    server.shutdown().await?;
+    Ok(())
+}
+
 #[test]
 fn focused_markdown_link_opens_read_only_preview_only_with_workspace() -> Result<()> {
     // The reader and embedded app server load full configurations on this thread.

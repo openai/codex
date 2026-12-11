@@ -651,7 +651,7 @@ async fn stale_history_completions_preserve_the_current_request_and_failure_can_
 
 #[cfg(not(windows))]
 #[tokio::test]
-async fn closing_the_first_preview_populates_the_files_chooser() -> Result<()> {
+async fn closing_the_first_preview_restores_the_draft_and_keeps_the_file_available() -> Result<()> {
     let (mut app, _codex_home, thread_id) =
         completed_history_app(&["[Guide](./guide.md)", "[Notes](./notes.md)"]).await?;
     let mut server = crate::start_embedded_app_server_for_picker(&app.config).await?;
@@ -670,6 +670,8 @@ async fn closing_the_first_preview_populates_the_files_chooser() -> Result<()> {
     tui.set_owned_screen(/*owned*/ true)?;
 
     let original_path = codex_app_server_client::AppServerPath::from_app_server("notes.md");
+    app.chat_widget.apply_external_edit("ab".into());
+    app.chat_widget.set_composer_cursor(/*cursor*/ 1);
     let path = server
         .file_system()
         .resolve_thread_file(thread_id, &original_path)
@@ -687,6 +689,19 @@ async fn closing_the_first_preview_populates_the_files_chooser() -> Result<()> {
     assert!(app.sidebar().and_then(|pane| pane.files.as_ref()).is_none());
     Box::pin(app.handle_tui_event(&mut tui, &mut server, TuiEvent::Key(KeyCode::Esc.into())))
         .await?;
+    assert_eq!(app.panel_focus(), None);
+    assert!(!app.sidebar_is_hidden());
+    Box::pin(app.handle_tui_event(
+        &mut tui,
+        &mut server,
+        TuiEvent::Key(KeyCode::Char('X').into()),
+    ))
+    .await?;
+    app.chat_widget.flush_pending_composer_input();
+    let restored = side_frame(&mut app, &mut tui, Size::new(/*width*/ 110, /*height*/ 10))?;
+    let draft = restored.lines().find(|line| line.starts_with('›')).unwrap();
+    insta::assert_snapshot!(draft, @"› aXb");
+    app.open_sidebar_tabs(&mut tui, &mut server).await?;
     assert_eq!(app.chooser_focus(), Some(sidebar::PaneFocus::Sidebar));
     let files = app
         .sidebar()
@@ -789,6 +804,23 @@ async fn sidebar_files_load_older_items_without_advancing_transcript_history() -
     let event = tokio::time::timeout(Duration::from_secs(5), events.recv())
         .await?
         .expect("older files completion after reopening");
+    // Following a transcript link cancels the scan. Closing the preview must resume it.
+    app.focus_workspace_composer(&mut tui);
+    app.open_preview(&mut tui, &mut server, "latest.md").await?;
+    Box::pin(app.handle_event(&mut tui, &mut server, event)).await?;
+    assert!(!has_earlier_file(&app));
+    Box::pin(app.handle_tui_event(&mut tui, &mut server, TuiEvent::Key(KeyCode::Esc.into())))
+        .await?;
+    assert_eq!(app.chooser_focus(), Some(sidebar::PaneFocus::Main));
+    let event = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let event = events.recv().await.expect("resumed file scan");
+            if matches!(event, AppEvent::SidebarFilesLoaded { .. }) {
+                break event;
+            }
+        }
+    })
+    .await?;
     // Model an exhausted inventory before reconnect. The old completion must
     // be discarded, then the fresh resume cursor must discover the missing file.
     let files = app.sidebar_mut().files.as_mut().expect("file inventory");

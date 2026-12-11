@@ -181,6 +181,7 @@ impl App {
         match tab {
             SidebarTab::Chat(id) => sidebar_close::request(self, tui, server, id, CloseTab).await,
             SidebarTab::Document(_) | SidebarTab::Subagents => {
+                let closing_focus = self.focused_pane();
                 if tab == SidebarTab::Subagents
                     && let Some((parent, agent)) = self.docked_agent()
                     && self.current_displayed_thread_id() == Some(agent)
@@ -189,7 +190,12 @@ impl App {
                     if self.current_displayed_thread_id() != Some(parent) {
                         return Ok(());
                     }
-                    self.focus_returned_parent_composer(parent).await?;
+                    if self.has_sidebar_link_history() {
+                        self.surface_pending_inactive_thread_interactive_requests()
+                            .await?;
+                    } else {
+                        self.focus_returned_parent_composer(parent).await?;
+                    }
                 }
                 let active = match tab {
                     SidebarTab::Document(id) => {
@@ -201,7 +207,11 @@ impl App {
                     SidebarTab::Subagents => self.close_sidebar_agent(),
                     SidebarTab::Chat(_) => unreachable!(),
                 };
-                if active {
+                if active
+                    && !self
+                        .return_from_sidebar_link(tui, server, closing_focus)
+                        .await?
+                {
                     let pane = self.sidebar_mut();
                     if let Some(previous) = pane.recent_tab(/*excluding*/ None) {
                         self.zoomed_thread = None;

@@ -836,6 +836,12 @@ pub(crate) enum AppEvent {
     /// Release input and drawing after the destination snapshot's queued history edits.
     ThreadReplayFinished(ThreadId),
 
+    /// A restored passive agent needs its transcript before focus returns to the parent.
+    FocusParentAfterAgentReplay {
+        parent: ThreadId,
+        agent: ThreadId,
+    },
+
     /// Deliver the original pointer press after the target conversation's replay finishes.
     SidePanePressAfterReplay {
         peer: ThreadId,

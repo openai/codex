@@ -1157,7 +1157,14 @@ impl App {
             .filter(|_| hint_focus.is_active() && !self.transcript_view.has_active_interaction());
         let heading = back.map_or_else(
             || "Watch only".to_owned(),
-            |hint| format!("{} back to agents · Watch only", hint.display_label()),
+            |hint| {
+                let action = if self.has_sidebar_link_history() {
+                    "close"
+                } else {
+                    "back to agents"
+                };
+                format!("{} {action} · Watch only", hint.display_label())
+            },
         );
         Line::from(heading).dim().render(
             Rect {

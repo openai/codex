@@ -34,6 +34,17 @@ pub(super) enum SidebarContent {
     Subagents,
 }
 
+impl SidebarContent {
+    pub(super) fn tab(self) -> Option<SidebarTab> {
+        match self {
+            Self::Chooser => None,
+            Self::Chat(id) => Some(SidebarTab::Chat(id)),
+            Self::Document(id) => Some(SidebarTab::Document(id)),
+            Self::Subagents => Some(SidebarTab::Subagents),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PaneFocus {
     Main,
@@ -111,6 +122,7 @@ pub(super) struct SidebarPane {
     pub(super) closing_chats: HashMap<ThreadId, JoinHandle<()>>,
     // Visit order is independent of the order in which tabs appear.
     visits: Vec<SidebarTab>,
+    pub(super) link_history: Vec<super::sidebar_visibility::LinkOrigin>,
     pub(super) choice: usize,
     pub(super) chooser_scroll: ChooserScroll,
     pub(super) showing_file_path: bool,
@@ -170,6 +182,14 @@ impl SidebarPane {
     }
 
     pub(super) fn show(&mut self, content: SidebarContent, focus: PaneFocus) {
+        if self.content != content {
+            self.link_history.clear();
+        }
+        self.restore_content(content, focus);
+    }
+
+    /// Display an existing surface without discarding earlier link origins.
+    pub(super) fn restore_content(&mut self, content: SidebarContent, focus: PaneFocus) {
         let resume_chooser = self.hidden && self.content == SidebarContent::Chooser;
         self.hidden = false;
         if self.content != content {
@@ -374,6 +394,10 @@ impl SidebarPane {
             .find(|tab| Some(*tab) != excluding)
     }
 
+    pub(super) fn has_content(&self, content: SidebarContent) -> bool {
+        content.tab().is_none_or(|tab| self.tabs.contains(&tab))
+    }
+
     pub(super) fn adjacent_tab(&self, step: isize) -> Option<SidebarTab> {
         let Some(selected) = self.recent_tab(/*excluding*/ None) else {
             return if step < 0 {
@@ -474,10 +498,7 @@ impl SidebarPane {
         self.visits.retain(|other| *other != tab);
         self.tabs_revision += 1;
         if is_diff && self.content == SidebarContent::Document(id) {
-            self.content = SidebarContent::Chooser;
-            self.focus = None;
-            self.hidden = false;
-            self.motion = PaneMotion::default();
+            self.dismiss(/*hidden_content*/ None);
         }
     }
 
@@ -555,6 +576,7 @@ impl SidebarPane {
     }
 
     pub(super) fn hide(&mut self) {
+        self.link_history.clear();
         self.hidden |= self.focus.is_some();
         self.cancel_hidden_document_primary(/*visible*/ false);
         self.focus_document_request = None;
@@ -565,6 +587,14 @@ impl SidebarPane {
             files.scan = None;
         }
         self.focus = None;
+    }
+
+    /// A closed tab cannot paint the slide-out frames. Keep a hidden tab available for Restore.
+    pub(super) fn dismiss(&mut self, hidden_content: Option<SidebarContent>) {
+        self.hide();
+        self.content = hidden_content.unwrap_or_default();
+        self.hidden = hidden_content.is_some();
+        self.motion = PaneMotion::default();
     }
 
     pub(super) fn remove_chat(&mut self, id: ThreadId, storage: SideChatStorage) {

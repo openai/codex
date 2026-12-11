@@ -1247,7 +1247,7 @@ fn next_app_event(app: &mut App, events: &mut UnboundedReceiver<AppEvent>) -> Op
         .or_else(|| events.try_recv().ok())
 }
 
-async fn drain_app_events(
+pub(super) async fn drain_app_events(
     app: &mut App,
     tui: &mut tui::Tui,
     server: &mut AppServerSession,

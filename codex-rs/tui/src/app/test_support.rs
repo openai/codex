@@ -70,6 +70,33 @@ impl App {
         }
     }
 
+    pub(super) fn visible_sidebar_tab(&self) -> Option<crate::sidebar_tab_strip::SidebarTab> {
+        self.sidebar()?.visible_content()?.tab()
+    }
+
+    pub(super) async fn open_preview(
+        &mut self,
+        tui: &mut tui::Tui,
+        server: &mut AppServerSession,
+        name: &str,
+    ) -> Result<crate::sidebar_tab_strip::SidebarTab> {
+        let source = self
+            .current_displayed_thread_id()
+            .expect("displayed thread");
+        let path = codex_utils_path_uri::PathUri::from_abs_path(&self.config.cwd.join(name));
+        boxed_future!(self.open_resolved_document(
+            tui,
+            server,
+            source,
+            codex_app_server_client::AppServerPath::from_app_server(name),
+            path,
+            /*location*/ None,
+            /*focus*/ true,
+        ))
+        .await?;
+        Ok(self.visible_sidebar_tab().expect("focused document"))
+    }
+
     pub(super) fn configure_test_thread(&mut self, thread_id: ThreadId) {
         let session = super::tests::test_thread_session(thread_id, self.config.cwd.to_path_buf());
         self.configure_test_session(session);
