@@ -2621,7 +2621,8 @@ async fn paginated_history_lists_and_legacy_reads_use_projected_turns_and_items(
         Some(TurnItemsView::Summary),
     )
     .await?;
-    assert_eq!(first_page.items_revision, None);
+    assert_eq!(first_page.items_revision, preview.items_revision);
+    assert!(first_page.data[0].metadata.is_none());
     let first_page = TurnsPage::from(first_page);
     assert_eq!(
         first_page.data,

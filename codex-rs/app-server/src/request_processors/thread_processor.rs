@@ -3783,10 +3783,10 @@ impl ThreadRequestProcessor {
             sort_direction,
             items_view: stored_items_view,
         };
-        let page = if experimental_api_enabled
-            && items_view == TurnItemsView::Summary
-            && let Some(store) = self.local_store()
-        {
+        let metadata_store = self
+            .local_store()
+            .filter(|_| experimental_api_enabled && items_view == TurnItemsView::Summary);
+        let page = if let Some(store) = metadata_store {
             store
                 .list_turns_with_sources(params, /*turn_id*/ None)
                 .await
@@ -3830,7 +3830,7 @@ impl ThreadRequestProcessor {
             data: turns,
             items_revision: page
                 .items_revision
-                .filter(|_| matches!(items_view, TurnItemsView::NotLoaded)),
+                .filter(|_| items_view == TurnItemsView::NotLoaded || metadata_store.is_some()),
             next_cursor: page.next_cursor,
             backwards_cursor: page.backwards_cursor,
         })

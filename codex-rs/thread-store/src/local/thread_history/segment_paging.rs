@@ -87,9 +87,13 @@ pub(super) fn validate_page_size(page_size: usize) -> ThreadStoreResult<()> {
 }
 
 fn push_items_revision(query: &mut QueryBuilder<Sqlite>, segment: &RolloutLineageSegment) {
+    // Realtime history disqualifies saved metadata even when ordinary items are unchanged.
     query
         .push(
-            r#"(SELECT items_revision FROM thread_history_projection_state
+            r#"(SELECT items_revision || CASE WHEN EXISTS (
+                    SELECT 1 FROM thread_realtime_items WHERE thread_id = s.thread_id
+                ) THEN ':r' ELSE '' END
+                FROM thread_history_projection_state AS s
                 WHERE items_revision_byte_offset = next_rollout_byte_offset AND thread_id = "#,
         )
         .push_bind(segment.rollout_id().to_string())
@@ -224,8 +228,9 @@ pub(super) async fn page_turn_rows(
             query.push("NULL");
         }
         query.push(" AS metadata_position");
-        let read_revision =
-            matches!(items_view, StoredTurnItemsView::NotLoaded) && range.newer.is_empty();
+        let read_revision = (matches!(items_view, StoredTurnItemsView::NotLoaded)
+            || include_metadata)
+            && range.newer.is_empty();
         if read_revision {
             // SQLite evaluates this uncorrelated lookup once, in the turn rows' read snapshot.
             query.push(", ");

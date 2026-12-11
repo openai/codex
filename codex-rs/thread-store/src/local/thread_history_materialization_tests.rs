@@ -1757,6 +1757,42 @@ WHERE thread_id = ? AND turn_id = ? AND item_id = ?
 }
 
 #[tokio::test]
+async fn realtime_only_append_invalidates_the_completed_turn_revision() {
+    let home = TempDir::new().expect("temp dir");
+    let store = projection_store(home.path()).await;
+    let thread_id = ThreadId::default();
+    create_paginated_thread(&store, thread_id).await;
+    store
+        .append_items(AppendThreadItemsParams {
+            thread_id,
+            items: vec![turn_started("turn-1"), turn_completed("turn-1")],
+        })
+        .await
+        .expect("complete turn");
+    let revision = items_revision(&store, thread_id)
+        .await
+        .expect("initial revision");
+    store
+        .append_items(AppendThreadItemsParams {
+            thread_id,
+            items: vec![RolloutItem::RealtimeItem(RealtimeItem {
+                id: "voice:started".to_string(),
+                realtime_session_id: "voice".to_string(),
+                observed_at_ms: None,
+                content: RealtimeItemContent::RealtimeSessionStarted,
+            })],
+        })
+        .await
+        .expect("append realtime history");
+    assert_ne!(
+        items_revision(&store, thread_id)
+            .await
+            .expect("updated revision"),
+        revision
+    );
+}
+
+#[tokio::test]
 async fn item_revision_recovers_after_an_older_writer_advances_the_checkpoint() {
     let home = TempDir::new().expect("temp dir");
     let store = projection_store(home.path()).await;

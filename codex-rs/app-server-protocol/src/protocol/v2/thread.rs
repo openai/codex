@@ -2064,16 +2064,18 @@ pub type ThreadTurnsListResponse = ThreadTurnsListPage<Vec<ThreadTurnsListTurn>>
 #[ts(rename = "ThreadTurnsListResponse", export_to = "v2/", concrete(Rows = Rows))]
 pub struct ThreadTurnsListPage<Rows> {
     pub data: Rows,
-    /// Opaque revision of the thread's persisted items. Only available with
-    /// `itemsView: "notLoaded"`.
+    /// Opaque revision of the thread's persisted items. Available on
+    /// `notLoaded` pages and eligible local experimental `summary` pages.
     ///
     /// To reuse item pages across `thread/resume`, read this revision before
     /// fetching the items and again after both the item reads and resume finish.
     /// All three revisions, including the one returned by `thread/resume`,
     /// must be non-null and equal.
     ///
-    /// Always use fresh turn metadata. Only reuse items for the same range
-    /// and output options.
+    /// The same check permits reusing completed turns' summary items and
+    /// saved records. Finish metadata continuations before the last read.
+    /// Use fresh turn headers and cursors, and reuse records only for turns
+    /// that remain completed. Require the same ordered turn IDs and output options.
     #[serde(default)]
     #[ts(type = "string | null", optional)]
     pub items_revision: Option<String>,

@@ -66,10 +66,13 @@ async fn resumed_summary_continues_into_metadata_list() -> Result<()> {
         .build_initialized()
         .await?;
     let resume = json!({"threadId": thread.id, "excludeTurns": true});
-    rpc(&mut reader, "thread/resume", &resume).await?;
     let summary = json!({"threadId": thread.id, "itemsView": "summary"});
-    let page = rpc(&mut reader, LIST, &summary).await?;
-    let embedded = &page["data"][0]["metadata"];
+    let preview = rpc(&mut reader, LIST, &summary).await?;
+    let revision = &preview["itemsRevision"];
+    assert!(revision.is_string());
+    let resumed = rpc(&mut reader, "thread/resume", &resume).await?;
+    assert_eq!(&resumed["itemsRevision"], revision);
+    let embedded = &preview["data"][0]["metadata"];
     assert_eq!(embedded["data"], json!(records[..16]));
     let cursor = &embedded["nextCursor"];
     let scope = json!({"threadId": thread.id, "turnId": turn, "cursor": cursor});
@@ -78,6 +81,34 @@ async fn resumed_summary_continues_into_metadata_list() -> Result<()> {
         rest,
         json!({"data": records[16..], "nextCursor": null, "unavailableTurnIds": []})
     );
+    let headers = json!({
+        "threadId": thread.id,
+        "itemsView": "notLoaded",
+        "cursor": resumed["turnsBackwardsCursor"],
+    });
+    let refresh = rpc(&mut reader, LIST, &headers).await?;
+    assert_eq!(&refresh["itemsRevision"], revision);
+    assert_eq!(refresh["data"][0]["id"], turn);
+    assert_eq!(refresh["data"][0]["status"], "completed");
+    assert!(refresh["data"][0]["metadata"].is_null());
+    drop(reader);
+
+    let mut stable = TestAppServer::builder()
+        .with_codex_home(home.path())
+        .build()
+        .await?;
+    let info = codex_app_server_protocol::ClientInfo {
+        name: app_test_support::DEFAULT_CLIENT_NAME.into(),
+        title: None,
+        version: "0.1.0".into(),
+    };
+    stable
+        .initialize_with_capabilities(info, /*capabilities*/ None)
+        .await?;
+    let page = rpc(&mut stable, LIST, &summary).await?;
+    assert_eq!(page["data"][0]["id"], turn);
+    assert!(page["data"][0]["metadata"].is_null());
+    assert!(page["itemsRevision"].is_null());
     Ok(())
 }
 
