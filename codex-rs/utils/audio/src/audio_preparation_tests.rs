@@ -260,6 +260,54 @@ fn pcm16_wav(rate: u32, frames: u32) -> Vec<u8> {
     wav
 }
 
+#[test]
+fn streamed_wav_uses_the_audio_frames_without_rewriting_the_header() {
+    let mut wav = pcm16_wav(/*rate*/ 24_000, /*frames*/ 120_000);
+    wav[4..8].fill(0xff);
+    wav[40..44].fill(0xff);
+    // FFmpeg can emit metadata before the audio. RIFF chunks have even padding.
+    drop(wav.splice(36..36, *b"LIST\x04\0\0\0INFOJUNK\x01\0\0\0x\0"));
+    let mut url = audio_data_url("audio/wav", &wav);
+    let prepared = prepare_inline_audio(&mut url).unwrap();
+    assert_eq!(prepared.token_count(&url), 50);
+    assert_eq!(audio_sample_count(&url), Some(120_000));
+    assert_eq!(cached_audio_sample_count(&url), Some(120_000));
+    assert_eq!(estimate_inline_audio_context_tokens(&url), 50);
+    assert_eq!(prepared.bytes, wav);
+    assert_eq!(url, audio_data_url("audio/wav", &wav));
+}
+
+#[test]
+fn streamed_float16_wav_keeps_the_encoded_size_estimate() {
+    let mut wav = pcm16_wav(/*rate*/ 24_000, /*frames*/ 2_400);
+    wav[4..8].fill(0xff);
+    // Claim IEEE float while keeping a consistent 16-bit stride and byte rate.
+    wav[20..22].copy_from_slice(&3u16.to_le_bytes());
+    wav[40..44].fill(0xff);
+    let audio_url = audio_data_url("audio/wav", &wav);
+    let encoded_cost = approx_token_count(&audio_url);
+    let audio = AudioReference::Inline { audio_url };
+    assert_eq!(
+        estimate_tool_audio_tokens_without_cache(&audio),
+        encoded_cost
+    );
+    assert_eq!(estimate_tool_audio_tokens(&audio), encoded_cost);
+}
+
+#[test]
+fn streamed_wav_requires_consistent_frames() {
+    let mut wav = pcm16_wav(/*rate*/ 48_000, /*frames*/ 4_800);
+    wav[40..44].fill(0xff);
+    let samples = |bytes: &[u8]| audio_sample_count(&audio_data_url("audio/x-wav", bytes));
+    // Symphonia rejects a data chunk that extends beyond a finite RIFF.
+    assert_eq!(samples(&wav), None);
+    wav[4..8].fill(0xff);
+    assert_eq!(samples(&wav), Some(2_400));
+    assert_eq!(samples(&wav[..wav.len() - 1]), None);
+    wav[32..34].copy_from_slice(&4u16.to_le_bytes());
+    assert_eq!(samples(&wav), None);
+}
+
 fn short_riff() -> Vec<u8> {
     // 22.656 seconds of mono PCM16 with the RIFF length four bytes short.
     let mut wav = pcm16_wav(/*rate*/ 48_000, /*frames*/ 1_087_488);

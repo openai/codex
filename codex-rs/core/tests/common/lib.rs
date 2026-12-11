@@ -2,6 +2,8 @@
 
 use anyhow::Context as _;
 use anyhow::ensure;
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use codex_arg0::Arg0PathEntryGuard;
 use codex_utils_cargo_bin::CargoBinError;
 use ctor::ctor;
@@ -100,6 +102,34 @@ pub fn assert_regex_match<'s>(pattern: &str, actual: &'s str) -> regex_lite::Cap
     regex
         .captures(actual)
         .expect("regex did not match actual value")
+}
+
+/// Generate a 24 kHz mono PCM16 WAV with distinct samples for byte comparisons.
+pub fn pcm16_wav(sample_count: u32) -> Vec<u8> {
+    let sample_rate = 24_000_u32;
+    let data_size = sample_count * 2;
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"RIFF");
+    bytes.extend_from_slice(&(36 + data_size).to_le_bytes());
+    bytes.extend_from_slice(b"WAVEfmt ");
+    bytes.extend_from_slice(&16u32.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&sample_rate.to_le_bytes());
+    bytes.extend_from_slice(&(sample_rate * 2).to_le_bytes());
+    bytes.extend_from_slice(&2u16.to_le_bytes());
+    bytes.extend_from_slice(&16u16.to_le_bytes());
+    bytes.extend_from_slice(b"data");
+    bytes.extend_from_slice(&data_size.to_le_bytes());
+    bytes.extend((0..sample_count).flat_map(|sample| (sample as i16).to_le_bytes()));
+    bytes
+}
+
+pub fn pcm16_wav_data_url(sample_count: u32) -> String {
+    format!(
+        "data:audio/wav;base64,{}",
+        BASE64_STANDARD.encode(pcm16_wav(sample_count))
+    )
 }
 
 pub fn test_path_buf_with_windows(unix_path: &str, windows_path: Option<&str>) -> PathBuf {

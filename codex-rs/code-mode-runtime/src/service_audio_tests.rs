@@ -112,7 +112,10 @@ async fn audio_helper_bounds_wav_data_and_preserves_outputs_after_yield() {
     truncated[40..44].copy_from_slice(&48_000_u32.to_le_bytes());
     let mut bounded = pcm16_wav(/*sample_rate*/ 24_000, /*frames*/ 600);
     bounded[40..44].copy_from_slice(&2_u32.to_le_bytes());
-    let urls = [metadata_short, truncated, bounded, valid]
+    // Code Mode measures available frames even when the byte rate is wrong.
+    let mut bad_byte_rate = pcm16_wav(/*sample_rate*/ 24_000, /*frames*/ 120);
+    bad_byte_rate[28..32].fill(0);
+    let urls = [metadata_short, truncated, bounded, bad_byte_rate, valid]
         .map(|wav| format!("data:audio/wav;base64,{}", BASE64_STANDARD.encode(wav)));
     let audio_urls = serde_json::to_string(&urls).unwrap();
     let service = InProcessCodeModeSession::new();
@@ -142,10 +145,10 @@ async fn audio_helper_bounds_wav_data_and_preserves_outputs_after_yield() {
         FunctionCallOutputContentItem::InputText {
             text: SHORT_AUDIO_OMISSION_TEXT.to_string(),
         };
-        3
+        4
     ];
     expected.push(FunctionCallOutputContentItem::InputAudio {
-        audio_url: urls[3].clone(),
+        audio_url: urls[4].clone(),
     });
     expected.push(FunctionCallOutputContentItem::InputText {
         text: "after".to_string(),

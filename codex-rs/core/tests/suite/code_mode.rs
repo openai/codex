@@ -6956,28 +6956,48 @@ text("after");
     Ok(())
 }
 
+#[test_case(&[Feature::FileBackedToolAudio]; "server")]
+#[test_case(&[Feature::FileBackedToolAudio, Feature::CodeModeHostOutputTruncation]; "client")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn code_mode_streamed_wav_preserves_the_original_bytes_within_budget(
+    disabled_features: &'static [Feature],
+) -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    // A 100 ms clip costs one token even when FFmpeg wrote both lengths as unknown.
+    let mut wav = core_test_support::pcm16_wav(/*sample_count*/ 2_400);
+    wav[4..8].fill(0xff);
+    wav[40..44].fill(0xff);
+    let first = codex_utils_audio::audio_data_url("audio/wav", &wav);
+    // Change the first sample so keeping the second clip would fail the assertion.
+    wav[44..46].copy_from_slice(&1_i16.to_le_bytes());
+    let second = codex_utils_audio::audio_data_url("audio/wav", &wav);
+    let code = format!(
+        r#"// @exec: {{"max_output_tokens": 1}}
+audio({first:?}); audio({second:?});"#
+    );
+    let server = responses::start_mock_server().await;
+    let builder = code_mode_test_builder(disabled_features)
+        .with_model_info_override("gpt-5.4", |model| {
+            model.input_modalities.push(InputModality::Audio)
+        });
+    let (_test, follow_up) =
+        run_code_mode_turn_with_builder(&server, "Return two recordings", &code, builder).await?;
+    let items = custom_tool_output_items(&follow_up.single_request(), "call-1");
+    assert_eq!(
+        &items[1..],
+        &[
+            serde_json::json!({"type": "input_audio", "audio_url": first}),
+            serde_json::json!({"type": "input_text", "text": "[omitted 1 audio items ...]"}),
+        ]
+    );
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn code_mode_omits_short_audio_and_preserves_other_output() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
-    let [short_audio_url, valid_audio_url] = [120_u32, 600].map(|frames| {
-        let sample_rate = 24_000_u32;
-        let data_size = frames * 2;
-        let mut wav = b"RIFF".to_vec();
-        wav.extend_from_slice(&(36 + data_size).to_le_bytes());
-        wav.extend_from_slice(b"WAVEfmt ");
-        wav.extend_from_slice(&16_u32.to_le_bytes());
-        wav.extend_from_slice(&1_u16.to_le_bytes());
-        wav.extend_from_slice(&1_u16.to_le_bytes());
-        wav.extend_from_slice(&sample_rate.to_le_bytes());
-        wav.extend_from_slice(&(sample_rate * 2).to_le_bytes());
-        wav.extend_from_slice(&2_u16.to_le_bytes());
-        wav.extend_from_slice(&16_u16.to_le_bytes());
-        wav.extend_from_slice(b"data");
-        wav.extend_from_slice(&data_size.to_le_bytes());
-        wav.resize(44 + data_size as usize, /*value*/ 0);
-        format!("data:audio/wav;base64,{}", BASE64_STANDARD.encode(wav))
-    });
+    let [short_audio_url, valid_audio_url] = [120, 600].map(core_test_support::pcm16_wav_data_url);
     let code = format!(
         r#"
 text("before");

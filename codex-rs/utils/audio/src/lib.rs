@@ -21,11 +21,15 @@ use symphonia::core::formats::TrackType;
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::well_known::FORMAT_ID_ISOMP4;
 use symphonia::core::formats::well_known::FORMAT_ID_MKV;
+use symphonia::core::formats::well_known::FORMAT_ID_WAVE;
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 use tracing::warn;
 
 mod mp4;
+mod wav;
+
+pub use wav::wav_duration_seconds;
 
 const AUDIO_PROCESSING_ERROR_PLACEHOLDER: &str =
     "audio content omitted because it could not be processed";
@@ -340,6 +344,10 @@ fn decoded_sample_count(canonical_mime: &str, bytes: &[u8]) -> Option<u64> {
     let declared = timing.map(|(time_base, duration)| {
         normalized_samples(duration.get(), time_base.numer.get(), time_base.denom.get())
     });
+    // FFmpeg cannot fill in the lengths when writing a WAV to a pipe.
+    if declared.is_none() && format.format_info().format == FORMAT_ID_WAVE {
+        return wav::streamed_sample_count(bytes);
+    }
     // An incomplete MP4 fragment can look like clean end-of-stream to the
     // demuxer. Check box boundaries and count samples without reading payloads.
     if format.format_info().format == FORMAT_ID_ISOMP4 {
