@@ -790,7 +790,12 @@ impl Session {
         self.mcp_elicitation_lifecycle_handle
             .get_or_init(|| {
                 let elicitations = self.services.elicitations.clone();
-                codex_mcp::ElicitationLifecycle::new(move || elicitations.register())
+                codex_mcp::ElicitationLifecycle::with_policy(move |policy| match policy {
+                    codex_mcp::ElicitationPolicy::BlockToolResults => elicitations.register(),
+                    codex_mcp::ElicitationPolicy::KeepTurnOpenOnSteer => {
+                        elicitations.register_retained()
+                    }
+                })
             })
             .clone()
     }

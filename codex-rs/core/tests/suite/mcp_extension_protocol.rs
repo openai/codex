@@ -617,16 +617,45 @@ async fn request_metadata_is_scoped_to_the_selected_tool_and_registration(
     Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn hosted_apps_protocol_override_preserves_native_verification() -> anyhow::Result<()> {
-    skip_if_no_network!(Ok(()));
+enum VerificationCall {
+    Direct,
+    Exec,
+    BlockingExec(Option<Value>),
+    Wait(std::sync::mpsc::Receiver<()>),
+    BeforePrompt(Arc<tokio::sync::Notify>, std::sync::mpsc::Receiver<()>),
+}
 
-    let responses_server = responses::start_mock_server().await;
-    let apps_server = responses::start_mock_server().await;
+async fn hosted_verification_thread(
+    responses_server: &MockServer,
+    apps_server: &MockServer,
+    call: VerificationCall,
+    expected_response: Value,
+    outcome: &'static str,
+) -> anyhow::Result<(
+    core_test_support::test_codex::TestCodex,
+    Arc<codex_core::CodexThread>,
+)> {
+    let code_mode = !matches!(call, VerificationCall::Direct);
+    let meta = match &call {
+        VerificationCall::BlockingExec(meta) => meta.clone(),
+        _ => code_mode.then(|| json!({"openai/preserveOnSteer": true})),
+    };
+    let instant_interrupt = matches!(call, VerificationCall::Wait(_));
+    let mut started = None;
+    let wait_gate = match call {
+        VerificationCall::BeforePrompt(notify, rx) => {
+            started = Some(notify);
+            Some(Mutex::new(rx))
+        }
+        VerificationCall::Wait(rx) => Some(Mutex::new(rx)),
+        VerificationCall::Direct | VerificationCall::Exec | VerificationCall::BlockingExec(_) => {
+            None
+        }
+    };
     Mock::given(method("POST"))
         .and(path("/api/codex/ps/mcp"))
-        .respond_with(|request: &Request| {
-            let body: Value = request.body_json().unwrap();
+        .respond_with(move |request: &Request| {
+            let body: Value = request.body_json().expect("valid Apps request JSON");
             let result = match body["method"].as_str() {
                 Some("server/discover") => json!({
                     "resultType": "complete",
@@ -639,9 +668,22 @@ async fn hosted_apps_protocol_override_preserves_native_verification() -> anyhow
                 }),
                 Some("tools/list") => json!({
                     "resultType": "complete",
-                    "tools": [{"name": "verify_action", "inputSchema": {"type": "object"}}]
+                    "tools": [{
+                        "name": "verify_action", "inputSchema": {"type": "object", "properties": {}},
+                        "annotations": {"readOnlyHint": true},
+                        "_meta": {"connector_id": "verify", "connector_name": "Verify"}
+                    }]
                 }),
                 Some("tools/call") if body.pointer("/params/inputResponses").is_none() => {
+                    if let Some(started) = &started {
+                        started.notify_one();
+                    }
+                    if let Some(gate) = &wait_gate {
+                        gate.lock()
+                            .expect("verification gate mutex should not be poisoned")
+                            .recv_timeout(Duration::from_secs(15))
+                            .expect("test should release the verification gate");
+                    }
                     assert_eq!(
                         body["params"]["_meta"]["io.modelcontextprotocol/clientCapabilities"]
                             ["extensions"][OPENAI_ELICITATION_EXTENSION_ID],
@@ -653,6 +695,7 @@ async fn hosted_apps_protocol_override_preserves_native_verification() -> anyhow
                             "method": "openai/elicitation/create",
                             "params": {
                                 "mode": "openai/userVerification", "title": "Verify action",
+                                "_meta": meta,
                                 "description": "Verify the requested operation", "challenge": "AQID"
                             }
                         }},
@@ -661,14 +704,10 @@ async fn hosted_apps_protocol_override_preserves_native_verification() -> anyhow
                 }
                 Some("tools/call") => {
                     assert_eq!(body["params"]["requestState"], "verification-state");
-                    assert_eq!(body["params"]["inputResponses"], json!({
-                        "verification": {"action": "accept", "content": {
-                            "credentialId": "AQID", "signature": "BAUG"
-                        }}
-                    }));
+                    assert_eq!(body["params"]["inputResponses"], json!({"verification": expected_response}));
                     json!({
                         "resultType": "complete",
-                        "content": [{"type": "text", "text": "verified"}], "isError": false
+                        "content": [{"type": "text", "text": outcome}], "isError": false
                     })
                 }
                 other => panic!("unexpected MCP method: {other:?}"),
@@ -677,7 +716,7 @@ async fn hosted_apps_protocol_override_preserves_native_verification() -> anyhow
                 "jsonrpc": "2.0", "id": body["id"], "result": result
             }))
         })
-        .mount(&apps_server)
+        .mount(apps_server)
         .await;
     let mut extensions = ExtensionRegistryBuilder::new();
     extensions.mcp_server_contributor(Arc::new(ExtensionServers(vec![
@@ -692,10 +731,23 @@ async fn hosted_apps_protocol_override_preserves_native_verification() -> anyhow
     ])));
     let fixture = apps_enabled_builder(apps_server.uri())
         .with_extensions(Arc::new(extensions.build()))
-        .with_config(|config| {
-            config.features.disable(Feature::Mcp20260728).unwrap();
+        .with_config(move |config| {
+            config
+                .features
+                .disable(Feature::Mcp20260728)
+                .expect("disable the global protocol override");
+            if code_mode {
+                config
+                    .features
+                    .enable(Feature::CodeMode)
+                    .expect("enable Code Mode");
+                config
+                    .features
+                    .set_enabled(Feature::InstantInterrupt, instant_interrupt)
+                    .expect("set the interruption policy for the selected scenario");
+            }
         })
-        .build_with_auto_env(&responses_server)
+        .build_with_auto_env(responses_server)
         .await?;
     let thread = fixture
         .thread_manager
@@ -709,6 +761,358 @@ async fn hosted_apps_protocol_override_preserves_native_verification() -> anyhow
         })
         .await?
         .thread;
+    Ok((fixture, thread))
+}
+
+const VERIFY_ACTION: &str = r#"// @exec: {"yield_time_ms": 1000}
+text((await tools.mcp__codex_apps__verify_action({})).content[0].text);"#;
+
+#[test_case(VerificationCall::Exec; "cancel_without_follow_up")]
+#[test_case(VerificationCall::BlockingExec(None); "unmarked_review")]
+#[test_case(VerificationCall::BlockingExec(Some(json!({
+    "openai/preserveOnSteer": true, "codex_approval_kind": "mcp_tool_call"
+}))); "tool_permission")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn code_mode_blocking_verification_resumes_on_cancel(
+    call: VerificationCall,
+) -> anyhow::Result<()> {
+    skip_if_no_network!(Ok(()));
+    let model = responses::start_mock_server().await;
+    let apps = responses::start_mock_server().await;
+    let follow_up = matches!(call, VerificationCall::BlockingExec(_));
+    let (fixture, thread) = hosted_verification_thread(
+        &model,
+        &apps,
+        call,
+        json!({"action": "cancel"}),
+        "cancelled",
+    )
+    .await?;
+    wait_for_mcp_server(&thread, CODEX_APPS_MCP_SERVER_NAME).await?;
+    let requests = responses::mount_sse_sequence(
+        &model,
+        vec![
+            responses::sse(vec![
+                responses::ev_custom_tool_call("original", "exec", VERIFY_ACTION),
+                responses::ev_completed("start"),
+            ]),
+            responses::sse(vec![
+                responses::ev_function_call(
+                    "resume",
+                    "wait",
+                    r#"{"cell_id":"1","yield_time_ms":30000}"#,
+                ),
+                responses::ev_completed("resume-original"),
+            ]),
+            responses::sse(vec![
+                responses::ev_assistant_message("done", "Cancelled."),
+                responses::ev_completed("finish"),
+            ]),
+        ],
+    )
+    .await;
+    let input = |text: &str| {
+        TurnInputRequest::user_input(vec![UserInput::Text {
+            text: text.into(),
+            text_elements: vec![],
+        }])
+    };
+    thread
+        .start_or_steer_turn(input("Verify the action"))
+        .await?;
+    let request = core_test_support::wait_for_event_match(&thread, |event| match event {
+        EventMsg::ElicitationRequest(prompt) => Some(prompt.clone()),
+        EventMsg::TurnComplete(_) => panic!("verification never opened"),
+        _ => None,
+    })
+    .await;
+    let question = "Is the review still pending?";
+    if follow_up {
+        thread.start_or_steer_turn(input(question)).await?;
+    }
+    assert!(
+        timeout(
+            Duration::from_millis(1250),
+            requests.wait_for_request(/*index*/ 1)
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(recorded_apps_tool_calls(&apps).await.len(), 1);
+    thread
+        .submit(Op::ResolveElicitation {
+            server_name: request.server_name,
+            request_id: request.id,
+            decision: ElicitationAction::Cancel,
+            content: None,
+            meta: None,
+        })
+        .await?;
+    wait_for_event(&thread, |event| matches!(event, EventMsg::TurnComplete(_))).await;
+    assert_eq!(recorded_apps_tool_calls(&apps).await.len(), 2);
+    assert_eq!(
+        requests.requests()[1].body_contains_text(question),
+        follow_up
+    );
+    assert!(
+        requests.requests()[2].function_call_output("resume")["output"]
+            .to_string()
+            .contains("cancelled")
+    );
+    thread.shutdown_and_wait().await?;
+    fixture.codex.shutdown_and_wait().await?;
+    Ok(())
+}
+
+enum SteerTiming {
+    Exec,
+    Wait,
+    BeforePrompt,
+}
+
+#[test_case(SteerTiming::BeforePrompt, false, ElicitationAction::Cancel; "queued_before_prompt")]
+#[test_case(SteerTiming::Wait, false, ElicitationAction::Accept; "resolve_after_answer_accept")]
+#[test_case(SteerTiming::Wait, false, ElicitationAction::Cancel; "resolve_after_answer_cancel")]
+#[test_case(SteerTiming::Exec, true, ElicitationAction::Cancel; "exec_cancel")]
+#[test_case(SteerTiming::Exec, true, ElicitationAction::Accept; "exec_accept")]
+#[test_case(SteerTiming::Wait, true, ElicitationAction::Cancel; "wait_cancel")]
+#[test_case(SteerTiming::Wait, true, ElicitationAction::Accept; "wait_accept")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn code_mode_steer_during_preserved_verification(
+    timing: SteerTiming,
+    second_steer: bool,
+    decision: ElicitationAction,
+) -> anyhow::Result<()> {
+    skip_if_no_network!(Ok(()));
+    let model = responses::start_mock_server().await;
+    let apps = responses::start_mock_server().await;
+    let proof = json!({"credentialId": "AQID", "signature": "BAUG"});
+    let (expected, outcome) = if decision == ElicitationAction::Accept {
+        (json!({"action": "accept", "content": proof}), "verified")
+    } else {
+        (json!({"action": "cancel"}), "cancelled")
+    };
+    let (open, gate) = std::sync::mpsc::channel();
+    let started = Arc::new(tokio::sync::Notify::new());
+    let during_wait = matches!(timing, SteerTiming::Wait);
+    let call = match timing {
+        SteerTiming::Wait => VerificationCall::Wait(gate),
+        SteerTiming::Exec => VerificationCall::Exec,
+        SteerTiming::BeforePrompt => VerificationCall::BeforePrompt(started.clone(), gate),
+    };
+    let (fixture, thread) =
+        hosted_verification_thread(&model, &apps, call, expected, outcome).await?;
+    wait_for_mcp_server(&thread, CODEX_APPS_MCP_SERVER_NAME).await?;
+    let mut steps = vec![responses::sse(vec![
+        responses::ev_custom_tool_call("original", "exec", VERIFY_ACTION),
+        responses::ev_completed("start"),
+    ])];
+    if during_wait {
+        steps.push(responses::sse(vec![
+            responses::ev_function_call(
+                "first-wait",
+                "wait",
+                r#"{"cell_id":"1","yield_time_ms":1000}"#,
+            ),
+            responses::ev_completed("waiting"),
+        ]));
+    }
+    let follow_up_index = steps.len();
+    let mut resume = Vec::new();
+    if second_steer {
+        resume.push(responses::ev_assistant_message("second-answer", "Five."));
+    }
+    resume.push(responses::ev_function_call(
+        "resume",
+        "wait",
+        r#"{"cell_id":"1","yield_time_ms":30000}"#,
+    ));
+    resume.push(responses::ev_completed("resume-original"));
+    steps.extend([
+        responses::sse(vec![
+            responses::ev_assistant_message("answer", "Four."),
+            responses::ev_completed("follow-up"),
+        ]),
+        responses::sse(resume),
+        responses::sse(vec![
+            responses::ev_assistant_message("done", "Done."),
+            responses::ev_completed("finish"),
+        ]),
+    ]);
+    if decision == ElicitationAction::Cancel {
+        steps.push(responses::sse(vec![
+            responses::ev_assistant_message("next", "Six."),
+            responses::ev_completed("next-turn"),
+        ]));
+    }
+    let requests = responses::mount_sse_sequence(&model, steps).await;
+    let input = |text: &str| {
+        TurnInputRequest::user_input(vec![UserInput::Text {
+            text: text.into(),
+            text_elements: Vec::new(),
+        }])
+    };
+    thread
+        .start_or_steer_turn(input("Verify the action"))
+        .await?;
+    let turn_id = core_test_support::wait_for_event_match(&thread, |event| match event {
+        EventMsg::TurnStarted(turn) => Some(turn.turn_id.clone()),
+        _ => None,
+    })
+    .await;
+    if during_wait {
+        let yielded = timeout(
+            Duration::from_secs(15),
+            requests.wait_for_request(/*index*/ 1),
+        )
+        .await?;
+        assert!(
+            yielded.custom_tool_call_output("original")["output"]
+                .to_string()
+                .contains("Script running with cell ID 1")
+        );
+        open.send(())?;
+    }
+    let question = "While that is open, what is two plus two?";
+    let steer = || thread.steer_turn(input(question), turn_id.clone());
+    if matches!(timing, SteerTiming::BeforePrompt) {
+        timeout(Duration::from_secs(15), started.notified()).await?;
+        assert!(matches!(
+            steer().await?,
+            codex_core::SteerSubmission::Steered { .. }
+        ));
+        open.send(())?;
+    }
+    let request = core_test_support::wait_for_event_match(&thread, |event| match event {
+        EventMsg::ElicitationRequest(prompt) => Some(prompt.clone()),
+        EventMsg::TurnComplete(_) => panic!("verification never opened"),
+        _ => None,
+    })
+    .await;
+    assert!(matches!(
+        request.request,
+        ElicitationRequest::UserVerification { .. }
+    ));
+    if !matches!(timing, SteerTiming::BeforePrompt) {
+        // An ordinary yield must still wait for a decision when there is no follow-up.
+        assert!(
+            timeout(
+                Duration::from_millis(1250),
+                requests.wait_for_request(follow_up_index)
+            )
+            .await
+            .is_err()
+        );
+        assert!(matches!(
+            steer().await?,
+            codex_core::SteerSubmission::Steered { .. }
+        ));
+    }
+    wait_for_event(&thread, |event| match event {
+        EventMsg::AgentMessage(message) => message.message == "Four.",
+        EventMsg::ElicitationAbandoned(_)
+        | EventMsg::ElicitationRequest(_)
+        | EventMsg::TurnComplete(_) => {
+            panic!("follow-up must leave the original verification pending")
+        }
+        _ => false,
+    })
+    .await;
+    let follow_up = &requests.requests()[follow_up_index];
+    assert!(follow_up.body_contains_text(question));
+    let running = if during_wait {
+        follow_up.function_call_output("first-wait")
+    } else {
+        follow_up.custom_tool_call_output("original")
+    };
+    assert!(
+        running["output"]
+            .to_string()
+            .contains("Script running with cell ID 1")
+    );
+    // A text-only answer must not end the turn and expire the outstanding prompt.
+    assert!(
+        timeout(
+            Duration::from_millis(500),
+            wait_for_event(&thread, |event| matches!(
+                event,
+                EventMsg::TurnComplete(_) | EventMsg::ElicitationAbandoned(_)
+            ))
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(requests.requests().len(), follow_up_index + 1);
+    if second_steer {
+        let second = "And what is two plus three?";
+        assert!(matches!(
+            thread.steer_turn(input(second), turn_id.clone()).await?,
+            codex_core::SteerSubmission::Steered { .. }
+        ));
+        wait_for_event(
+            &thread,
+            |event| matches!(event, EventMsg::AgentMessage(message) if message.message == "Five."),
+        )
+        .await;
+        assert!(requests.requests()[follow_up_index + 1].body_contains_text(second));
+    }
+    assert_eq!(recorded_apps_tool_calls(&apps).await.len(), 1);
+    thread
+        .submit(Op::ResolveElicitation {
+            server_name: request.server_name,
+            request_id: request.id,
+            decision,
+            content: (decision == ElicitationAction::Accept).then_some(proof),
+            meta: None,
+        })
+        .await?;
+    wait_for_event(
+        &thread,
+        |event| matches!(event, EventMsg::TurnComplete(turn) if turn.turn_id == turn_id),
+    )
+    .await;
+    assert_eq!(recorded_apps_tool_calls(&apps).await.len(), 2);
+    assert!(
+        requests.requests()[follow_up_index + 2].function_call_output("resume")["output"]
+            .to_string()
+            .contains(outcome)
+    );
+    if decision == ElicitationAction::Cancel {
+        // The same thread must also be usable after the review turn closes.
+        let question = "What is three plus three?";
+        thread.start_or_steer_turn(input(question)).await?;
+        wait_for_event(
+            &thread,
+            |event| matches!(event, EventMsg::AgentMessage(message) if message.message == "Six."),
+        )
+        .await;
+        wait_for_event(
+            &thread,
+            |event| matches!(event, EventMsg::TurnComplete(turn) if turn.turn_id != turn_id),
+        )
+        .await;
+        assert!(requests.requests()[follow_up_index + 3].body_contains_text(question));
+        assert_eq!(recorded_apps_tool_calls(&apps).await.len(), 2);
+    }
+    thread.shutdown_and_wait().await?;
+    fixture.codex.shutdown_and_wait().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hosted_apps_protocol_override_preserves_native_verification() -> anyhow::Result<()> {
+    skip_if_no_network!(Ok(()));
+
+    let responses_server = responses::start_mock_server().await;
+    let apps_server = responses::start_mock_server().await;
+    let (fixture, thread) = hosted_verification_thread(
+        &responses_server,
+        &apps_server,
+        VerificationCall::Direct,
+        json!({"action": "accept", "content": {"credentialId": "AQID", "signature": "BAUG"}}),
+        "verified",
+    )
+    .await?;
     let caller = Arc::clone(&thread);
     let call = AbortOnDropHandle::new(tokio::spawn(async move {
         caller

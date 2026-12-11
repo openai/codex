@@ -161,6 +161,7 @@ impl TurnInput {
 #[derive(Default)]
 pub(crate) struct TurnInputQueue {
     items: Vec<InputQueueEntry>,
+    pub(super) queued_steer: Option<Arc<crate::elicitation::QueuedSteer>>,
     /// Activity from notifying writes. Passive response items do not wake a wait.
     notified_activity: Option<InputQueueActivity>,
 }
@@ -478,12 +479,11 @@ impl InputQueue {
             let mut turn_state = active_turn.turn_state.lock().await;
             active_turn.prompts.clear();
             turn_state.clear_pending_waiters();
-            std::mem::take(&mut turn_state.pending_input)
+            std::mem::take(&mut turn_state.pending_input).items
         };
         // A terminal result still in the queue has no writer yet. Keep it available
         // to the next turn or to the source writer during a graceful drain.
         let results: Vec<_> = pending_input
-            .items
             .into_iter()
             .filter_map(|entry| match entry.input {
                 TurnInput::InterAgentCommunication(message) => message.into_unread_result(),
@@ -553,17 +553,22 @@ impl InputQueue {
         input: Vec<impl Into<InputQueueEntry>>,
     ) {
         let input: Vec<InputQueueEntry> = input.into_iter().map(Into::into).collect();
+        self.enqueue_and_notify(&mut *turn_state.lock().await, input);
+    }
+
+    pub(super) fn enqueue_and_notify(
+        &self,
+        turn_state: &mut TurnState,
+        input: Vec<InputQueueEntry>,
+    ) {
         let activity = input.iter().map(|entry| entry.input.wait_activity()).max();
         let queue_only_mail =
             !input.is_empty() && input.iter().all(|entry| entry.input.is_queue_only_mail());
-        {
-            let mut turn_state = turn_state.lock().await;
-            turn_state.pending_input.notified_activity =
-                turn_state.pending_input.notified_activity.max(activity);
-            turn_state.pending_input.items.extend(input);
-            if !queue_only_mail {
-                turn_state.accept_mailbox_delivery_for_current_turn();
-            }
+        turn_state.pending_input.notified_activity =
+            turn_state.pending_input.notified_activity.max(activity);
+        turn_state.pending_input.items.extend(input);
+        if !queue_only_mail {
+            turn_state.accept_mailbox_delivery_for_current_turn();
         }
         self.activity_tx
             .send_replace(activity.unwrap_or(InputQueueActivity::Steer));

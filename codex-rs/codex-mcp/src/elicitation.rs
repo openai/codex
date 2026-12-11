@@ -29,6 +29,7 @@ use codex_protocol::mcp::ClientMcpExtensions;
 use codex_protocol::mcp::OPENAI_ELICITATION_EXTENSION_ID;
 use codex_protocol::mcp::RequestId as ProtocolRequestId;
 use codex_protocol::mcp_approval_meta::APPROVAL_KIND_KEY;
+use codex_protocol::mcp_approval_meta::APPROVAL_KIND_MCP_TOOL_CALL;
 use codex_protocol::mcp_approval_meta::APPROVAL_KIND_TOOL_SUGGESTION;
 use codex_protocol::mcp_approval_meta::APPROVALS_REVIEWER_KEY;
 use codex_protocol::mcp_approval_meta::STRICT_AUTO_REVIEW_KEY;
@@ -72,25 +73,76 @@ pub trait ElicitationReviewer: Send + Sync {
 
 pub type ElicitationReviewerHandle = Arc<dyn ElicitationReviewer>;
 
+/// How a pending elicitation affects delivery of tool results and turn completion.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ElicitationPolicy {
+    /// Hold tool results until the request resolves.
+    BlockToolResults,
+    /// A user steer may release tool results while the turn waits for the decision.
+    KeepTurnOpenOnSteer,
+}
+
+impl ElicitationPolicy {
+    fn for_interaction(
+        config: &McpConfig,
+        server_key: &McpServerKey,
+        request: &ElicitationRequest,
+    ) -> Self {
+        // Only the host-owned Apps server can opt a form or device check into
+        // preservation. Tool permissions must always block delivery.
+        let meta = match request {
+            ElicitationRequest::Form {
+                meta: Some(meta), ..
+            }
+            | ElicitationRequest::UserVerification {
+                meta: Some(meta), ..
+            } => meta,
+            _ => return Self::BlockToolResults,
+        };
+        if meta.get("openai/preserveOnSteer") == Some(&Value::Bool(true))
+            && meta[APPROVAL_KIND_KEY] != APPROVAL_KIND_MCP_TOOL_CALL
+            && server_key.scoped_environment_id().is_none()
+            && config
+                .mcp_server_catalog
+                .server(server_key)
+                .is_some_and(crate::ResolvedMcpServer::is_host_owned_apps)
+        {
+            Self::KeepTurnOpenOnSteer
+        } else {
+            Self::BlockToolResults
+        }
+    }
+}
+
 /// Holds an owner-provided registration while an MCP elicitation is waiting for a response.
 #[derive(Clone)]
 pub struct ElicitationLifecycle {
-    register: Arc<dyn Fn() -> Box<dyn Send + Sync> + Send + Sync>,
+    register: Arc<RegisterElicitation>,
 }
+
+type RegisterElicitation = dyn Fn(ElicitationPolicy) -> Box<dyn Send + Sync> + Send + Sync;
 
 impl ElicitationLifecycle {
     pub fn new<T>(register: impl Fn() -> T + Send + Sync + 'static) -> Self
     where
         T: Send + Sync + 'static,
     {
+        Self::with_policy(move |_| register())
+    }
+
+    /// Register each elicitation with the policy selected by the MCP router.
+    pub fn with_policy<T>(register: impl Fn(ElicitationPolicy) -> T + Send + Sync + 'static) -> Self
+    where
+        T: Send + Sync + 'static,
+    {
         Self {
-            register: Arc::new(move || Box::new(register())),
+            register: Arc::new(move |policy| Box::new(register(policy))),
         }
     }
 
-    fn start(&self) -> ActiveElicitation {
+    fn start(&self, policy: ElicitationPolicy) -> ActiveElicitation {
         ActiveElicitation {
-            _registration: (self.register)(),
+            _registration: (self.register)(policy),
         }
     }
 }
@@ -313,10 +365,11 @@ impl ElicitationRequestRouter {
             RequestId::String(public_request_id.clone().into()),
         );
         let (tx, rx) = oneshot::channel();
-        let _active_elicitation = authority
-            .lifecycle
-            .as_ref()
-            .map(ElicitationLifecycle::start);
+        let _active_elicitation = authority.lifecycle.as_ref().map(|lifecycle| {
+            let policy =
+                ElicitationPolicy::for_interaction(&authority.config, &server_key, &request);
+            lifecycle.start(policy)
+        });
         let event = Event {
             id: "mcp_elicitation_request".to_string(),
             msg: EventMsg::ElicitationRequest(ElicitationRequestEvent {
@@ -532,8 +585,9 @@ impl ElicitationRequestManager {
                         let Some(reviewer) = reviewer.as_ref() else {
                             return Ok(strict_auto_review_decline());
                         };
-                        let _active_elicitation =
-                            lifecycle.as_ref().map(ElicitationLifecycle::start);
+                        let _active_elicitation = lifecycle
+                            .as_ref()
+                            .map(|lifecycle| lifecycle.start(ElicitationPolicy::BlockToolResults));
                         return Ok(
                             match reviewer
                                 .review(ElicitationReviewRequest {

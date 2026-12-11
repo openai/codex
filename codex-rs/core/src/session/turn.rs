@@ -648,6 +648,11 @@ pub(crate) async fn run_turn(
                 .await?
             }
         };
+        // A decision can arrive while the model is writing a text-only reply.
+        let prompt_pending_before_sampling = turn_context
+            .retained_prompts
+            .get()
+            .is_some_and(|hold| *hold.subscribe().borrow());
         let sampling_request_result: CodexResult<_> = async {
             super::time_reminder::maybe_record_current_time_reminder(
                 sess.as_ref(),
@@ -742,6 +747,15 @@ pub(crate) async fn run_turn(
                         .finish(&sess, &step_context, stop_hook_active, work.take_answer())
                         .await;
                 }
+                let resume_prompt = !model_needs_follow_up
+                    && !worker_self_stop
+                    && wait_for_retained_prompt(
+                        &sess,
+                        &turn_context,
+                        prompt_pending_before_sampling,
+                        &cancellation_token,
+                    )
+                    .await?;
                 let (has_pending_input, token_status) = async {
                     // Tool output can add audio without a queued user input. Resolve its
                     // duration before checking the continuation's compaction threshold.
@@ -759,7 +773,7 @@ pub(crate) async fn run_turn(
                 .await;
                 // Self-stop suppresses the tool follow-up. Fresh input still runs after compaction.
                 let model_needs_follow_up = model_needs_follow_up && !worker_self_stop;
-                let needs_follow_up = model_needs_follow_up || has_pending_input;
+                let needs_follow_up = model_needs_follow_up || has_pending_input || resume_prompt;
                 let token_limit_reached = token_status.token_limit_reached;
 
                 super::async_compaction::maybe_start(
@@ -1112,6 +1126,38 @@ pub(crate) async fn run_turn(
     }
 
     Ok(last_agent_message)
+}
+
+/// Keep the turn open after a text-only reply until the prompt resolves or new input arrives.
+/// Return whether the model needs another step to collect the result or answer the user.
+async fn wait_for_retained_prompt(
+    sess: &Session,
+    turn_context: &TurnContext,
+    pending_before_sampling: bool,
+    cancellation_token: &CancellationToken,
+) -> CodexResult<bool> {
+    let Some(hold) = turn_context.retained_prompts.get() else {
+        return Ok(false);
+    };
+    let mut pending = hold.subscribe();
+    let (mut activity, _) = sess
+        .input_queue
+        .subscribe_activity(/*turn_state*/ None)
+        .await;
+    // A prompt resolved during sampling still gets one follow-up. The next step
+    // starts with a clear hold, so a second text-only reply won't repeat it.
+    let resume = pending_before_sampling || *pending.borrow();
+    while *pending.borrow_and_update() {
+        if sess.input_queue.has_pending_input(&sess.active_turn).await {
+            break;
+        }
+        tokio::select! {
+            _ = cancellation_token.cancelled() => return Err(CodexErr::TurnAborted),
+            _ = pending.changed() => {},
+            _ = activity.changed() => {},
+        }
+    }
+    Ok(resume)
 }
 
 /// Both completion hooks observe the same accepted response, even if the root

@@ -208,6 +208,11 @@ impl UnifiedExecProcess {
         }
     }
 
+    pub(super) async fn wait_for_exit(&self) {
+        let mut state = self.state_rx.clone();
+        let _ = state.wait_for(|state| state.has_exited).await;
+    }
+
     pub(super) fn exit_code(&self) -> Option<i32> {
         if self.timed_out() {
             return Some(124);
@@ -491,23 +496,9 @@ impl UnifiedExecProcess {
             managed.interaction_lock(),
         ));
 
-        let mut state_rx = managed.state_rx.clone();
-        if tokio::time::timeout(EARLY_EXIT_GRACE_PERIOD, async {
-            loop {
-                let has_exited = {
-                    let state = state_rx.borrow();
-                    state.has_exited || state.failure_message.is_some()
-                };
-                if has_exited {
-                    break;
-                }
-                if state_rx.changed().await.is_err() {
-                    break;
-                }
-            }
-        })
-        .await
-        .is_ok()
+        if tokio::time::timeout(EARLY_EXIT_GRACE_PERIOD, managed.wait_for_exit())
+            .await
+            .is_ok()
         {
             managed.check_for_sandbox_denial().await?;
         }
