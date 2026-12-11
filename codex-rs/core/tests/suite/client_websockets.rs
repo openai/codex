@@ -12,8 +12,11 @@ use codex_core::X_CODEX_ROUTING_HINT_HEADER;
 use codex_core::X_RESPONSESAPI_INCLUDE_TIMING_METRICS_HEADER;
 use codex_core::test_support::EmptyUserInstructionsProvider;
 use codex_core::test_support::with_parent_turn;
+use codex_extension_api::ExtensionFuture;
 use codex_extension_api::ExtensionRegistryBuilder;
 use codex_extension_api::ModelRequestContributor;
+use codex_extension_api::ThreadLifecycleContributor;
+use codex_extension_api::ThreadReattachInput;
 use codex_features::Feature;
 use codex_http_client::OutboundProxyPolicy;
 use codex_login::AuthManager;
@@ -81,6 +84,8 @@ use serde_json::json;
 use std::sync::Arc;
 use std::time::Duration;
 use tempfile::TempDir;
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 use tracing_test::traced_test;
 
@@ -609,6 +614,22 @@ async fn responses_websocket_preconnect_reuses_connection_without_replacing_turn
     server.shutdown().await;
 }
 
+struct ReattachProbe {
+    started: mpsc::UnboundedSender<String>,
+    finish_callback: CancellationToken,
+}
+
+impl ThreadLifecycleContributor<codex_core::config::Config> for ReattachProbe {
+    fn on_thread_reattach<'a>(&'a self, input: ThreadReattachInput<'a>) -> ExtensionFuture<'a, ()> {
+        Box::pin(async move {
+            self.started
+                .send(input.thread_store.level_id().to_owned())
+                .expect("observe reattach");
+            self.finish_callback.cancelled().await;
+        })
+    }
+}
+
 #[test_case::test_case(false; "gate off")]
 #[test_case::test_case(true; "gate on")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -645,6 +666,12 @@ async fn responses_websocket_resume_prewarm_reuses_and_repairs_connection(
     .await;
     let mut extensions = ExtensionRegistryBuilder::new();
     extensions.thread_lifecycle_contributor(Arc::new(ThreadIdle));
+    let (started, mut reattachments) = mpsc::unbounded_channel();
+    let finish_callback = CancellationToken::new();
+    extensions.thread_lifecycle_contributor(Arc::new(ReattachProbe {
+        started,
+        finish_callback: finish_callback.clone(),
+    }));
     let instructions = Arc::new(RecordingUserInstructionsProvider::new(Arc::new(
         EmptyUserInstructionsProvider,
     )));
@@ -662,10 +689,31 @@ async fn responses_websocket_resume_prewarm_reuses_and_repairs_connection(
     test.submit_text_turn("hello").await?;
     ThreadIdle::wait(&test.codex).await;
 
-    // A healthy warm resume skips preparation; only the user turn reloads instructions.
+    // Startup warmup uses the thread-start lifecycle.
+    assert_eq!(
+        reattachments.try_recv(),
+        Err(mpsc::error::TryRecvError::Empty)
+    );
+    // A healthy connection can skip model preparation. Warm prepare still
+    // awaits the lifecycle callback before returning.
     let instruction_loads = instructions.load_count();
+    let thread_id = test.session_configured.thread_id.to_string();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let prepare = test.codex.prewarm_with_history();
+        tokio::pin!(prepare);
+        let reattached_thread_id = tokio::select! {
+            biased;
+            () = &mut prepare => panic!("warm prepare returned before the reattach hook finished"),
+            result = reattachments.recv() => result,
+        };
+        assert_eq!(reattached_thread_id.as_ref(), Some(&thread_id));
+        assert!((&mut prepare).now_or_never().is_none());
+        finish_callback.cancel();
+        prepare.await;
+    })
+    .await?;
     test.codex.prewarm_with_history().await;
-    test.codex.prewarm_with_history().await;
+    assert_eq!(reattachments.try_recv(), Ok(thread_id));
     test.submit_text_turn("continue").await?;
 
     assert_eq!(instructions.load_count(), instruction_loads + 1);

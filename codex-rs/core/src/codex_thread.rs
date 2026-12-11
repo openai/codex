@@ -15,6 +15,7 @@ use crate::session::inject::validate_injected_response_item;
 use crate::session::new_submission_id;
 use crate::session::session::AppServerClientMetadata;
 use crate::session::session::Session;
+use crate::session::startup_prewarm::PrewarmEligibility;
 use crate::session::startup_prewarm::PrewarmInput;
 use crate::session::step_settings::StepSettingsUpdate;
 use crate::thread_startup_metadata::ThreadStartupMetadata;
@@ -421,10 +422,29 @@ impl CodexThread {
     /// Schedule an idle-thread warmup with existing history when the connection needs preparation.
     /// Sends `generate: false`; the next turn reuses the prepared response only if its prompt
     /// still extends this history and its request settings match. Uses the same handoff as `prewarm`.
+    /// Also awaits the thread reattach lifecycle hook, independently of the model connection.
     pub async fn prewarm_with_history(&self) {
-        self.session
+        let PrewarmEligibility::Eligible = self
+            .session
             .schedule_startup_prewarm(PrewarmInput::History)
-            .await;
+            .await
+        else {
+            return;
+        };
+
+        for contributor in self
+            .session
+            .services
+            .extensions
+            .thread_lifecycle_contributors()
+        {
+            contributor
+                .on_thread_reattach(codex_extension_api::ThreadReattachInput {
+                    session_store: &self.session.services.session_extension_data,
+                    thread_store: &self.session.services.thread_extension_data,
+                })
+                .await;
+        }
     }
 
     /// Whether analytics is enabled for this thread after configuration and host overrides.

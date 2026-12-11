@@ -97,6 +97,7 @@ pub use contributors::ThreadIdleInput;
 pub use contributors::ThreadLifecycleContributor;
 pub use contributors::ThreadOriginator;
 pub use contributors::ThreadReadyInput;
+pub use contributors::ThreadReattachInput;
 pub use contributors::ThreadResumeInput;
 pub use contributors::ThreadStartInput;
 pub use contributors::ThreadStopInput;

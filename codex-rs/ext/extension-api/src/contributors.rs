@@ -46,6 +46,7 @@ pub use thread_lifecycle::ThreadIdleCause;
 pub use thread_lifecycle::ThreadIdleInput;
 pub use thread_lifecycle::ThreadOriginator;
 pub use thread_lifecycle::ThreadReadyInput;
+pub use thread_lifecycle::ThreadReattachInput;
 pub use thread_lifecycle::ThreadResumeInput;
 pub use thread_lifecycle::ThreadStartInput;
 pub use thread_lifecycle::ThreadStopInput;
@@ -196,6 +197,19 @@ pub trait ThreadLifecycleContributor<C: Sync>: Send + Sync {
 
     /// Called after the host constructs a runtime from persisted history.
     fn on_thread_resume<'a>(&'a self, input: ThreadResumeInput<'a>) -> ExtensionFuture<'a, ()> {
+        Box::pin(async move {
+            let _self = self;
+            let _input = input;
+        })
+    }
+
+    /// Called when history prewarm is requested for an already-loaded, idle thread.
+    ///
+    /// The host awaits the callback before prepare returns. Keep it limited to
+    /// starting or reusing extension-owned background work. Use thread-scoped
+    /// state for results and revalidate them before use. Cancel and join any
+    /// remaining work in [Self::on_thread_stop].
+    fn on_thread_reattach<'a>(&'a self, input: ThreadReattachInput<'a>) -> ExtensionFuture<'a, ()> {
         Box::pin(async move {
             let _self = self;
             let _input = input;

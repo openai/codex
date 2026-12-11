@@ -60,6 +60,14 @@ pub struct ThreadResumeInput<'a> {
     pub thread_store: &'a ExtensionData,
 }
 
+/// Input supplied when the host requests history prewarm for an already-loaded thread.
+pub struct ThreadReattachInput<'a> {
+    /// Store scoped to the host session runtime.
+    pub session_store: &'a ExtensionData,
+    /// Store scoped to this thread runtime.
+    pub thread_store: &'a ExtensionData,
+}
+
 /// Why a thread has no immediately pending work.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ThreadIdleCause {
