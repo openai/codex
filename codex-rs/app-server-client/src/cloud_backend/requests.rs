@@ -22,6 +22,7 @@ pub(super) struct UnsupportedOperation(pub(super) String);
 pub(super) struct Requests {
     pub(super) client: std::sync::Arc<cloud::Client>,
     pub(super) account: protocol::GetAccountResponse,
+    pub(super) user_config_files: Vec<std::path::PathBuf>,
     pub(super) loaded: Option<Box<protocol::ThreadResumeResponse>>,
     pub(super) warned_partial_history: Option<String>,
 }
@@ -172,9 +173,24 @@ impl Requests {
                         "Cloud conversations start with server defaults. Custom settings are not supported yet."
                     );
                 }
+                let (model, effort) = if model.is_none()
+                    && provider.is_none()
+                    && let Some((saved, effort)) =
+                        super::model_defaults::load(&self.user_config_files, &self.client).await
+                {
+                    (Some(saved), effort)
+                } else {
+                    (model, None)
+                };
                 let settings = self
                     .client
-                    .prewarm_thread_with_service_name(model, provider, environment, service_name)
+                    .prewarm_thread_with_service_name(
+                        model,
+                        provider,
+                        environment,
+                        service_name,
+                        effort,
+                    )
                     .await?;
                 return attach_response(settings);
             }

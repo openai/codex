@@ -68,6 +68,7 @@ async fn native_submission_uses_one_admission_and_keeps_preflight_guards() -> Re
             client: std::sync::Arc::new(native),
             account,
             loaded: None,
+            user_config_files: vec![],
             warned_partial_history: None,
         };
         crate::cloud_backend::run_worker(commands, &mut requests, &mut replies, &output).await

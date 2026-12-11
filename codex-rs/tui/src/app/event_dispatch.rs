@@ -3,6 +3,7 @@
 //! This module contains the exhaustive `AppEvent` dispatcher and exit-mode handling. Large domain
 //! actions are delegated to focused app submodules so the central match remains the routing layer.
 
+use super::model_defaults::ModelSelectionScope;
 use super::rate_limit_refresh::RateLimitReadStatus;
 use super::rate_limit_refresh::RateLimitRefreshOutcome;
 use super::session_lifecycle::FreshSessionStart;
@@ -2602,6 +2603,7 @@ impl App {
                         model,
                         effort,
                         /*service_tier*/ None,
+                        ModelSelectionScope::CloudDefault,
                     )
                     .await;
                 } else {
@@ -2838,6 +2840,7 @@ impl App {
                         model,
                         Some(effort),
                         /*service_tier*/ None,
+                        ModelSelectionScope::CloudDefault,
                     )
                     .await;
                     if let Some(model) = sparkle_model.as_ref() {
@@ -2898,8 +2901,14 @@ impl App {
             }
             AppEvent::OpenPlanReasoningScopePrompt { model, effort } => {
                 if app_server.thread_params_mode() == crate::ThreadParamsMode::Cloud {
-                    self.select_session_model(app_server, model, effort, /*service_tier*/ None)
-                        .await;
+                    self.select_session_model(
+                        app_server,
+                        model,
+                        effort,
+                        /*service_tier*/ None,
+                        ModelSelectionScope::CloudDefault,
+                    )
+                    .await;
                 } else {
                     self.chat_widget
                         .open_plan_reasoning_scope_prompt(model, effort);
@@ -3131,7 +3140,14 @@ impl App {
             }
             AppEvent::SelectSessionModel { model, effort, service_tier } => {
                 self.request_follow_transcript();
-                self.select_session_model(app_server, model, effort, service_tier).await;
+                self.select_session_model(
+                    app_server,
+                    model,
+                    effort,
+                    service_tier,
+                    ModelSelectionScope::Session,
+                )
+                .await;
             }
             AppEvent::OpenQuickDialEditor { target, dial } => {
                 self.chat_widget.open_quick_dial_editor(target, dial);

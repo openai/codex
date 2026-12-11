@@ -244,10 +244,14 @@ async fn reasoning_selection_in_plan_mode_opens_scope_prompt_event() {
     let _ = drain_insert_history(&mut rx);
     set_chatgpt_auth(&mut chat);
     chat.set_reasoning_effort(Some(ReasoningEffortConfig::High));
+    handle_turn_started(&mut chat, "turn-1");
+    while rx.try_recv().is_ok() {}
 
     let preset = get_available_model(&chat, "gpt-5.5");
     chat.open_reasoning_popup(preset);
     chat.handle_key_event(KeyEvent::from(KeyCode::Down));
+    let popup = render_bottom_popup(&chat, /*width*/ 80);
+    insta::assert_snapshot!(popup.trim_end().lines().last().unwrap().trim(), @"enter scope · s session · esc back");
     chat.handle_key_event(KeyEvent::from(KeyCode::Enter));
 
     let event = rx.try_recv().expect("expected AppEvent");
@@ -668,6 +672,10 @@ async fn plan_reasoning_scope_popup_plan_only_does_not_update_all_modes_reasonin
     chat.handle_key_event(KeyEvent::from(KeyCode::Enter));
 
     let events = std::iter::from_fn(|| rx.try_recv().ok()).collect::<Vec<_>>();
+    assert!(events.iter().any(|event| matches!(
+        event,
+        AppEvent::PersistPlanModeReasoningEffort(Some(ReasoningEffortConfig::High))
+    )));
     assert!(
         events.iter().any(|event| matches!(
             event,

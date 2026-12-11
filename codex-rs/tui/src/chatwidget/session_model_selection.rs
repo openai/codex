@@ -6,6 +6,12 @@ use crate::bottom_pane::SelectionSecondaryAction;
 use crate::keymap::ListAction;
 use crate::model_catalog::LUNA_RESERVE_MODEL;
 
+pub(super) enum PickerScope {
+    Default,
+    Session,
+    PlanPrompt,
+}
+
 /// A final Astra selection whose model transition must be checked while the app applies it.
 #[derive(Debug)]
 pub(crate) enum AstraModelPickerAction {
@@ -54,10 +60,34 @@ impl AstraModelPickerAction {
 }
 
 impl ChatWidget {
-    pub(super) fn model_selection_is_session_only(&self) -> bool {
+    pub(super) fn provider_requires_session_selection(&self) -> bool {
         !self.model_catalog.is_default_provider()
             || (self.model_catalog.provider().is_none()
                 && self.thread_params_mode != crate::ThreadParamsMode::Cloud)
+    }
+
+    pub(super) fn picker_scope(
+        &self,
+        model: &str,
+        effort: Option<&ReasoningEffortConfig>,
+    ) -> PickerScope {
+        if self.provider_requires_session_selection() {
+            return PickerScope::Session;
+        }
+        if self.thread_params_mode != crate::ThreadParamsMode::Cloud
+            && effort != Some(&ReasoningEffortConfig::Ultra)
+            && self.should_prompt_plan_mode_reasoning_scope(model, effort.cloned())
+        {
+            return PickerScope::PlanPrompt;
+        }
+        // Like Desktop, an effort edit on an existing thread leaves the default alone.
+        let started =
+            self.turn_lifecycle.has_turn_history || self.turn_lifecycle.is_running_or_admitted();
+        if started && self.selected_model_and_effort().0 == model {
+            PickerScope::Session
+        } else {
+            PickerScope::Default
+        }
     }
 
     pub(super) fn session_model_shortcut(
@@ -71,18 +101,18 @@ impl ChatWidget {
         }
         let key = key_hint::plain(KeyCode::Char('s'));
         let keymap = self.bottom_pane.list_keymap();
+        let scope = self.picker_scope(&model, effort.as_ref());
         let mut hints = Vec::new();
         if let Some(accept) = keymap.primary_hint(ListAction::Accept) {
-            let label = if self.model_selection_is_session_only() {
-                " session"
-            } else if effort == Some(ReasoningEffortConfig::Ultra) {
-                " apply · "
-            } else {
-                " default · "
+            let label = match scope {
+                PickerScope::Session => " session",
+                PickerScope::PlanPrompt => " scope · ",
+                PickerScope::Default if effort == Some(ReasoningEffortConfig::Ultra) => " apply · ",
+                PickerScope::Default => " default · ",
             };
             hints.extend([accept.into(), label.dim()]);
         }
-        if !self.model_selection_is_session_only() || hints.is_empty() {
+        if !matches!(scope, PickerScope::Session) || hints.is_empty() {
             hints.extend([key.into(), " session".dim()]);
         }
         if let Some(cancel) = keymap.primary_hint(ListAction::Cancel) {

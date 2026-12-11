@@ -95,6 +95,13 @@ impl App {
             &self.loader_overrides,
             &config.config_layer_stack,
         );
+        if server.thread_params_mode() == crate::ThreadParamsMode::Cloud
+            && self.loader_overrides.user_config_profile.is_some()
+            && !self.has_model_flag()
+        {
+            // On a switch from Local, validate profile defaults against the Cloud catalog too.
+            choices.model = None;
+        }
         choices.apply_configured_reviewer(
             &config.config_layer_stack,
             self.runtime_approvals_reviewer_override

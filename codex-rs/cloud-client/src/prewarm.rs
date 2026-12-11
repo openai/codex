@@ -58,6 +58,7 @@ impl Client {
             model_provider,
             environment,
             /*service_name*/ None,
+            /*effort*/ None,
         )
         .await
     }
@@ -69,6 +70,7 @@ impl Client {
         model_provider: Option<String>,
         environment: Option<EnvironmentSelection>,
         service_name: Option<String>,
+        effort: Option<String>,
     ) -> Result<crate::ThreadActivation, Error> {
         let deferred_environment = environment.is_some().then_some(true);
         let managed = match environment {
@@ -100,6 +102,9 @@ impl Client {
         let response = self
             .raw_unary(
                 wire::PrewarmRequest {
+                    config: effort.map(|model_reasoning_effort| wire::ThreadConfig {
+                        model_reasoning_effort: Some(model_reasoning_effort),
+                    }),
                     model,
                     model_provider,
                     // Cloud discovery filters on the originator recorded at creation.
@@ -147,6 +152,8 @@ mod wire {
 
     #[derive(Clone, Message)]
     pub(super) struct PrewarmRequest {
+        #[prost(message, optional, tag = "5")]
+        pub config: Option<ThreadConfig>,
         #[prost(message, optional, tag = "10")]
         pub environments: Option<EnvironmentList>,
         #[prost(string, optional, tag = "15")]
@@ -159,6 +166,11 @@ mod wire {
         pub plugins_mcp: Option<PluginsMcp>,
         #[prost(bool, optional, tag = "29")]
         pub deferred_environment: Option<bool>,
+    }
+    #[derive(Clone, Message)]
+    pub(super) struct ThreadConfig {
+        #[prost(string, optional, tag = "10")]
+        pub model_reasoning_effort: Option<String>,
     }
     #[derive(Clone, Message)]
     pub(super) struct PluginsMcp {

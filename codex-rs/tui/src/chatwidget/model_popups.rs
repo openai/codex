@@ -3,6 +3,7 @@
 //! These surfaces are tightly related because changing one often redirects
 //! into another, especially while Plan mode is active.
 
+use super::session_model_selection::PickerScope;
 use super::*;
 use crate::model_catalog::LUNA_RESERVE_MODEL;
 
@@ -79,7 +80,7 @@ impl ChatWidget {
     }
 
     fn model_picker_header(&self, mut header: Vec<Line<'static>>) -> Box<dyn Renderable> {
-        if self.model_selection_is_session_only() {
+        if self.provider_requires_session_selection() {
             if self.model_catalog.provider().is_none() {
                 header.push("Showing the server’s default models.".dim().into());
             }
@@ -96,12 +97,16 @@ impl ChatWidget {
         Some(Line::from(warning.red()))
     }
 
-    fn custom_openai_base_url(&self) -> Option<String> {
+    fn custom_openai_base_url(&self) -> Option<&str> {
         if !self.config.model_provider.is_openai() {
             return None;
         }
 
         let base_url = self.config.model_provider.base_url.as_ref()?;
+        Self::custom_inference_endpoint(base_url)
+    }
+
+    pub(crate) fn custom_inference_endpoint(base_url: &str) -> Option<&str> {
         let trimmed = base_url.trim();
         if trimmed.is_empty() {
             return None;
@@ -112,7 +117,7 @@ impl ChatWidget {
             return None;
         }
 
-        Some(trimmed.to_string())
+        Some(trimmed)
     }
 
     pub(crate) fn open_model_popup_with_presets(&mut self, presets: Vec<ModelPreset>) {
@@ -125,12 +130,12 @@ impl ChatWidget {
             .filter(|preset| preset.show_in_picker)
             .collect();
 
-        let current_model = self.current_model();
+        let (current_model, _) = self.selected_model_and_effort();
         let current_label = presets
             .iter()
             .find(|preset| preset.model.as_str() == current_model)
             .map(|preset| preset.display_name.clone())
-            .unwrap_or_else(|| self.model_display_name().to_string());
+            .unwrap_or_else(|| self.model_display_name_for(&current_model).to_string());
 
         let (mut auto_presets, other_presets): (Vec<ModelPreset>, Vec<ModelPreset>) = presets
             .into_iter()
@@ -167,15 +172,9 @@ impl ChatWidget {
                         }));
                     })]
                 } else {
-                    let should_prompt_plan_mode_scope = self
-                        .should_prompt_plan_mode_reasoning_scope(
-                            model.as_str(),
-                            Some(preset.default_reasoning_effort.clone()),
-                        );
                     self.model_selection_actions(
                         model.clone(),
                         Some(preset.default_reasoning_effort.clone()),
-                        should_prompt_plan_mode_scope,
                     )
                 };
                 SelectionItem {
@@ -282,10 +281,11 @@ impl ChatWidget {
 
         let mut items: Vec<SelectionItem> = Vec::new();
         let model_ids = presets.iter().map(|preset| preset.model.clone()).collect();
+        let (current_model, _) = self.selected_model_and_effort();
         for preset in presets.into_iter() {
             let description =
                 (!preset.description.is_empty()).then_some(preset.description.to_string());
-            let is_current = preset.model.as_str() == self.current_model();
+            let is_current = preset.model == current_model;
             let direct_effort = match preset.supported_reasoning_efforts.as_slice() {
                 [] => Some(preset.default_reasoning_effort.clone()),
                 [option] => Some(option.effort.clone()),
@@ -331,9 +331,9 @@ impl ChatWidget {
         &self,
         model_for_action: String,
         effort_for_action: Option<ReasoningEffortConfig>,
-        should_prompt_plan_mode_scope: bool,
     ) -> Vec<SelectionAction> {
-        if self.model_selection_is_session_only() && model_for_action != LUNA_RESERVE_MODEL {
+        let scope = self.picker_scope(&model_for_action, effort_for_action.as_ref());
+        if matches!(scope, PickerScope::Session) && model_for_action != LUNA_RESERVE_MODEL {
             return vec![self.select_session_model_action(model_for_action, effort_for_action)];
         }
         let warning = effort_for_action
@@ -358,7 +358,7 @@ impl ChatWidget {
                     }
                     .into_picker_event(sparkle_thread, model_for_action.clone()),
                 ));
-            } else if should_prompt_plan_mode_scope {
+            } else if matches!(scope, PickerScope::PlanPrompt) {
                 tx.send(scoped(AppEvent::OpenPlanReasoningScopePrompt {
                     model: model_for_action.clone(),
                     effort: effort_for_action.clone(),
@@ -379,13 +379,12 @@ impl ChatWidget {
         })]
     }
 
-    fn should_prompt_plan_mode_reasoning_scope(
+    pub(super) fn should_prompt_plan_mode_reasoning_scope(
         &self,
         selected_model: &str,
         selected_effort: Option<ReasoningEffortConfig>,
     ) -> bool {
-        if self.model_selection_is_session_only()
-            || !self.collaboration_modes_enabled()
+        if !self.collaboration_modes_enabled()
             || selected_model == LUNA_RESERVE_MODEL
             || self.active_mode_kind() != ModeKind::Plan
             || selected_model != self.current_model()
@@ -566,19 +565,8 @@ impl ChatWidget {
             .partition(|effort| !Self::is_advanced_reasoning_effort(effort));
 
         if choices.len() == 1 && advanced_choices.is_empty() {
-            let selected_effort = choices.first().cloned();
-            let selected_model = preset.model;
-            if self
-                .should_prompt_plan_mode_reasoning_scope(&selected_model, selected_effort.clone())
-            {
-                let scoped = self.scope_model_picker_event();
-                self.app_event_tx
-                    .send(scoped(AppEvent::OpenPlanReasoningScopePrompt {
-                        model: selected_model,
-                        effort: selected_effort,
-                    }));
-            } else {
-                self.apply_model_and_effort(selected_model, selected_effort);
+            for action in self.model_selection_actions(preset.model, choices.first().cloned()) {
+                action(&self.app_event_tx);
             }
             return;
         }
@@ -589,15 +577,16 @@ impl ChatWidget {
 
         let model_slug = preset.model.to_string();
         let model_label = preset.display_name.clone();
-        let is_current_model = self.current_model() == preset.model.as_str();
+        let (current_model, current_effort) = self.selected_model_and_effort();
+        let is_current_model = current_model == preset.model;
         let highlight_choice = if is_current_model {
             if in_plan_mode {
                 self.config
                     .plan_mode_reasoning_effort
                     .clone()
-                    .or_else(|| self.effective_reasoning_effort())
+                    .or(current_effort)
             } else {
-                self.effective_reasoning_effort()
+                current_effort
             }
         } else {
             default_choice.clone().or_else(|| choices.first().cloned())
@@ -633,15 +622,7 @@ impl ChatWidget {
             };
 
             let choice_effort = Some(effort);
-            let should_prompt_plan_mode_scope = self.should_prompt_plan_mode_reasoning_scope(
-                model_slug.as_str(),
-                choice_effort.clone(),
-            );
-            let actions = self.model_selection_actions(
-                model_slug.clone(),
-                choice_effort.clone(),
-                should_prompt_plan_mode_scope,
-            );
+            let actions = self.model_selection_actions(model_slug.clone(), choice_effort.clone());
 
             items.push(SelectionItem {
                 name: effort_label,
@@ -718,10 +699,8 @@ impl ChatWidget {
         }
 
         let model_slug = preset.model.to_string();
-        let is_current_model = self.current_model() == preset.model.as_str();
-        let highlight_choice = is_current_model
-            .then(|| self.effective_reasoning_effort())
-            .flatten();
+        let (current_model, highlight_choice) = self.selected_model_and_effort();
+        let is_current_model = current_model == preset.model;
         let mut items = Vec::new();
         for effort in choices {
             let description = match &effort {
@@ -733,13 +712,7 @@ impl ChatWidget {
                 }
                 _ => unreachable!("advanced choices are limited to Max and Ultra"),
             };
-            let should_prompt_plan_mode_scope = self
-                .should_prompt_plan_mode_reasoning_scope(model_slug.as_str(), Some(effort.clone()));
-            let actions = self.model_selection_actions(
-                model_slug.clone(),
-                Some(effort.clone()),
-                should_prompt_plan_mode_scope,
-            );
+            let actions = self.model_selection_actions(model_slug.clone(), Some(effort.clone()));
 
             items.push(SelectionItem {
                 name: Self::reasoning_effort_label(&effort),
@@ -817,13 +790,5 @@ impl ChatWidget {
              increase usage quickly. Consider setting \
              features.multi_agent_v2.max_concurrent_threads_per_session below 8."
         ))
-    }
-
-    fn apply_model_and_effort(&self, model: String, effort: Option<ReasoningEffortConfig>) {
-        for action in self
-            .model_selection_actions(model, effort, /*should_prompt_plan_mode_scope*/ false)
-        {
-            action(&self.app_event_tx);
-        }
     }
 }

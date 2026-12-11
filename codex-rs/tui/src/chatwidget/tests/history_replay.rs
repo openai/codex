@@ -1101,6 +1101,7 @@ async fn prompt_edit_stops_streaming_without_submitting_queued_input() {
         )
     };
     chat.reset_after_prompt_revert(/*rollout_path*/ None, &[retained_turn]);
+    assert!(chat.turn_lifecycle.has_turn_history);
     chat.pre_draw_tick();
 
     assert_eq!(

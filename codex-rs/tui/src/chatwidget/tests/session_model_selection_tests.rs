@@ -3,6 +3,24 @@
 use super::*;
 
 #[tokio::test]
+async fn existing_thread_picker_saves_only_a_model_switch() {
+    let (mut chat, mut rx, _) = make_chatwidget_manual(Some("gpt-5.5")).await;
+    handle_turn_started(&mut chat, "turn-1");
+    chat.open_reasoning_popup(get_available_model(&chat, "gpt-5.5"));
+    let popup = render_bottom_popup(&chat, /*width*/ 80);
+    insta::assert_snapshot!(popup.trim_end().lines().last().unwrap().trim(), @"enter session · esc back");
+    while rx.try_recv().is_ok() {}
+    chat.handle_key_event(KeyCode::Down.into());
+    chat.handle_key_event(KeyCode::Enter.into());
+    assert_matches!(rx.try_recv().unwrap(), AppEvent::SelectSessionModel { .. });
+
+    chat.open_reasoning_popup(get_available_model(&chat, "gpt-5.6-terra"));
+    while rx.try_recv().is_ok() {}
+    chat.handle_key_event(KeyCode::Enter.into());
+    assert_matches!(rx.try_recv().unwrap(), AppEvent::ApplyModelSelection { .. });
+}
+
+#[tokio::test]
 async fn session_model_selection_accepts_final_choices_without_saving() {
     check_session_selection(/*alternate_provider*/ false).await;
 }

@@ -437,6 +437,7 @@ impl ChatWidget {
             /*last_agent_message*/ None, /*completion*/ None, /*from_replay*/ true,
         );
         self.turn_lifecycle.reset_thread();
+        self.turn_lifecycle.has_turn_history = !retained_turns.is_empty();
         self.review = Default::default();
         self.transcript.take_active_cell();
         self.transcript.pending_command_rows.clear();

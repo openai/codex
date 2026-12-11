@@ -181,6 +181,7 @@ async fn rejected_rename_preserves_loaded_cloud_thread_name() -> Result<()> {
             "approvalPolicy": "never", "approvalsReviewer": "user",
             "sandbox": {"type": "readOnly"},
         }))?)),
+        user_config_files: vec![],
         warned_partial_history: None,
     };
     Mock::given(method("POST"))
@@ -277,6 +278,7 @@ async fn failed_archive_loaded_list_tracks_attachment_not_cached_metadata() -> R
             workspace_routing: None,
         },
         loaded: Some(cached.clone()),
+        user_config_files: vec![],
         warned_partial_history: None,
     };
     let (output, mut notifications) = mpsc::unbounded_channel();
@@ -755,6 +757,7 @@ async fn failed_archive_loaded_list_tracks_attachment_not_cached_metadata() -> R
             client: Arc::clone(&requests.client),
             account: requests.account.clone(),
             loaded: Some(cached.clone()),
+            user_config_files: vec![],
             warned_partial_history: Some("t".into()),
         };
         let worker = tokio::spawn(async move {
@@ -1021,6 +1024,7 @@ async fn assert_abandoned_request_unblocks_worker(
         client: Arc::new(native),
         account: account.clone(),
         loaded: None,
+        user_config_files: vec![],
         warned_partial_history: None,
     };
     tokio::spawn(async move {
@@ -1341,6 +1345,7 @@ async fn prepared_resume_classifies_only_the_requested_archived_thread() -> Resu
             cloud::Credentials::new("synthetic-bearer", "synthetic-account")?,
         )?),
         account: serde_json::from_value(serde_json::json!({"requiresOpenaiAuth": true}))?,
+        user_config_files: vec![],
         loaded: None,
         warned_partial_history: None,
     };
@@ -1435,6 +1440,7 @@ async fn selecting_a_parked_cloud_thread_restores_command_admission() -> Result<
     let mut requests = requests::Requests {
         client: Arc::new(cloud::Client::new(&http, &endpoint, auth)?),
         account: serde_json::from_value(serde_json::json!({"requiresOpenaiAuth": true}))?,
+        user_config_files: vec![],
         loaded: None,
         warned_partial_history: None,
     };
@@ -1592,6 +1598,7 @@ async fn prepared_resume_keeps_the_previous_stream_until_handoff() -> Result<()>
             client: Arc::clone(&native),
             account: serde_json::from_value(serde_json::json!({"requiresOpenaiAuth": true}))?,
             loaded: Some(settings("a")?),
+            user_config_files: vec![],
             warned_partial_history: Some("a".into()),
         };
         let mut replies = Replies::default();
@@ -2002,5 +2009,112 @@ async fn attachment_tracks_its_status_and_reports_account_inventory_changes() ->
     assert!(handle.has_attachment());
     replies.detach("t");
     assert!(!handle.has_attachment());
+    Ok(())
+}
+
+#[tokio::test]
+async fn new_cloud_threads_reload_and_validate_device_model_defaults() -> Result<()> {
+    let server = MockServer::start().await;
+    let home = tempfile::tempdir()?;
+    let base = home.path().join("config.toml");
+    let profile = home.path().join("work.config.toml");
+    let client = cloud::Client::new(
+        &codex_http_client::HttpClientFactory::new(
+            codex_http_client::OutboundProxyPolicy::ReqwestDefault,
+        ),
+        &server.uri(),
+        cloud::Credentials::new("synthetic-bearer", "account")?,
+    )?;
+    let mut requests = requests::Requests {
+        client: Arc::new(client),
+        account: serde_json::from_value(serde_json::json!({"requiresOpenaiAuth": true}))?,
+        user_config_files: vec![base.clone(), profile.clone()],
+        loaded: None,
+        warned_partial_history: None,
+    };
+    let (output, _events) = mpsc::unbounded_channel();
+    Mock::given(method("POST"))
+        .and(path(
+            "/oaiproto.codex_app_server_backend.ThreadService/Prewarm",
+        ))
+        .respond_with(ResponseTemplate::new(503))
+        .expect(10)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v2/models"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "data": [{"id":"cloud-model", "model":"cloud-model", "displayName":"Cloud model",
+                "description":"fixture", "hidden":false, "supportedReasoningEfforts":[],
+                "defaultReasoningEffort":"high", "isDefault":true},
+                {"id":"ultra-model", "model":"ultra-model", "displayName":"Ultra model",
+                "description":"fixture", "hidden":false, "supportedReasoningEfforts":[],
+                "defaultReasoningEffort":"ultra", "isDefault":false}], "nextCursor":null
+        })))
+        .up_to_n_times(6)
+        .expect(6)
+        .mount(&server)
+        .await;
+
+    let model = "model = 'cloud-model'";
+    let effort = "model_reasoning_effort = 'high'";
+    let ultra = "model_reasoning_effort = 'ultra'";
+    let both = format!("{model}\n{effort}\nmodel_provider = 'private-provider'");
+    for (config, overrides, explicit) in [
+        ("", "", None),
+        (both.as_str(), "", Some("cloud-model")),
+        (both.as_str(), "", None),
+        (model, effort, None),
+        (effort, "", None),
+        (both.as_str(), "model_reasoning_effort = 'low'", None),
+        (both.as_str(), "model = 'private-alias'", None),
+        ("model = 'ultra-model'", ultra, None),
+        ("model = 'private-alias", "", None),
+        // Catalog unavailable: even a previously verified model must not be sent.
+        (both.as_str(), "", None),
+    ] {
+        tokio::fs::write(&base, config).await?;
+        tokio::fs::write(&profile, overrides).await?;
+        let start = protocol::ClientRequest::ThreadStart {
+            request_id: protocol::RequestId::Integer(1),
+            params: protocol::ThreadStartParams {
+                model: explicit.map(str::to_owned),
+                service_name: Some("codex_cloud".into()),
+                ..Default::default()
+            },
+        };
+        assert!(
+            requests
+                .handle(
+                    start,
+                    cloud::SubmissionMode::StartIfIdle,
+                    Some(cloud::EnvironmentSelection::Saved("environment".into())),
+                    &output
+                )
+                .await
+                .is_err()
+        );
+    }
+    let posts = server
+        .received_requests()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|req| req.method == "POST")
+        // Compare protobuf payloads after the gRPC compression flag and length.
+        .map(|req| req.body[5..].to_vec())
+        .collect::<Vec<_>>();
+    let native = &posts[0];
+    let explicit = &posts[1];
+    let slug = b"cloud-model";
+    assert!(explicit.windows(slug.len()).any(|bytes| bytes == slug));
+    // Only the reasoning effort is added to the explicit-model Prewarm payload.
+    let saved = [b"\x2a\x06\x52\x04high".as_slice(), explicit].concat();
+    assert_eq!(
+        posts.iter().collect::<Vec<_>>(),
+        [
+            native, explicit, &saved, &saved, &saved, explicit, native, native, native, native,
+        ]
+    );
     Ok(())
 }

@@ -1190,7 +1190,10 @@ impl App {
         model: &str,
         effort: ReasoningEffortConfig,
     ) -> Option<ReasoningEffortConfig> {
-        let default_effort = self.default_reasoning_effort_for_conversation_model(model);
+        let default_effort = self.default_reasoning_effort_for_conversation_model(
+            model,
+            self.config.model_reasoning_effort.as_ref(),
+        );
         if let Some(default_effort) = default_effort.as_ref() {
             self.config.model = Some(model.to_string());
             self.config.model_reasoning_effort = Some(default_effort.clone());
@@ -1202,15 +1205,11 @@ impl App {
         default_effort
     }
 
-    fn default_reasoning_effort_for_conversation_model(
+    pub(super) fn default_reasoning_effort_for_conversation_model(
         &self,
         model: &str,
+        configured_effort: Option<&ReasoningEffortConfig>,
     ) -> Option<ReasoningEffortConfig> {
-        let configured_effort = self
-            .config
-            .model_reasoning_effort
-            .as_ref()
-            .filter(|effort| **effort != ReasoningEffortConfig::Ultra);
         let preset = self
             .model_catalog
             .try_list_models()
@@ -1220,6 +1219,7 @@ impl App {
         let supported = &preset.supported_reasoning_efforts;
 
         configured_effort
+            .filter(|effort| **effort != ReasoningEffortConfig::Ultra)
             .filter(|effort| supported.iter().any(|option| option.effort == **effort))
             .cloned()
             .or_else(|| {
