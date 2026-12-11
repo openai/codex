@@ -4,9 +4,14 @@ expression: "models.iter().map(|model|\n(&model.model, model.show_in_picker, mod
 ---
 [
     (
+        "gpt-6.3-astra",
+        true,
+        true,
+    ),
+    (
         "gpt-6.2-sol",
         true,
-        true,
+        false,
     ),
     (
         "gpt-6.2-astra",

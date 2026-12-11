@@ -18,41 +18,47 @@ fn runtime_catalog_includes_supported_cross_region_models_in_priority_order() {
             ))
             .collect::<Vec<_>>(),
         vec![
-            ("global.openai.gpt-6.2-sol", "GPT-6.2 Sol (Global)", 0),
-            ("global.openai.gpt-6.2-astra", "GPT-6.2 Astra (Global)", 1),
-            ("global.openai.gpt-6.1-terra", "GPT-6.1 Terra (Global)", 2),
-            ("global.openai.gpt-6.1-sol", "GPT-6.1 Sol (Global)", 3),
-            ("global.openai.gpt-6-astra", "GPT-6-Astra (Global)", 4),
-            ("global.openai.gpt-6-sol", "GPT-6 Sol (Global)", 5),
-            ("global.openai.gpt-6-luna", "GPT-6 Luna (Global)", 6),
-            ("global.openai.gpt-5.6-sol", "GPT-5.6 Sol (Global)", 7),
-            ("global.openai.gpt-5.6-terra", "GPT-5.6 Terra (Global)", 8),
-            ("global.openai.gpt-5.6-luna", "GPT-5.6 Luna (Global)", 9),
-            ("us.openai.gpt-6.2-sol", "GPT-6.2 Sol (US cross-region)", 10),
+            ("global.openai.gpt-6.3-astra", "GPT-6.3 Astra (Global)", 0),
+            ("global.openai.gpt-6.2-sol", "GPT-6.2 Sol (Global)", 1),
+            ("global.openai.gpt-6.2-astra", "GPT-6.2 Astra (Global)", 2),
+            ("global.openai.gpt-6.1-terra", "GPT-6.1 Terra (Global)", 3),
+            ("global.openai.gpt-6.1-sol", "GPT-6.1 Sol (Global)", 4),
+            ("global.openai.gpt-6-astra", "GPT-6-Astra (Global)", 5),
+            ("global.openai.gpt-6-sol", "GPT-6 Sol (Global)", 6),
+            ("global.openai.gpt-6-luna", "GPT-6 Luna (Global)", 7),
+            ("global.openai.gpt-5.6-sol", "GPT-5.6 Sol (Global)", 8),
+            ("global.openai.gpt-5.6-terra", "GPT-5.6 Terra (Global)", 9),
+            ("global.openai.gpt-5.6-luna", "GPT-5.6 Luna (Global)", 10),
+            (
+                "us.openai.gpt-6.3-astra",
+                "GPT-6.3 Astra (US cross-region)",
+                11
+            ),
+            ("us.openai.gpt-6.2-sol", "GPT-6.2 Sol (US cross-region)", 12),
             (
                 "us.openai.gpt-6.2-astra",
                 "GPT-6.2 Astra (US cross-region)",
-                11
+                13
             ),
             (
                 "us.openai.gpt-6.1-terra",
                 "GPT-6.1 Terra (US cross-region)",
-                12
+                14
             ),
-            ("us.openai.gpt-6.1-sol", "GPT-6.1 Sol (US cross-region)", 13),
-            ("us.openai.gpt-6-astra", "GPT-6-Astra (US cross-region)", 14),
-            ("us.openai.gpt-6-sol", "GPT-6 Sol (US cross-region)", 15),
-            ("us.openai.gpt-6-luna", "GPT-6 Luna (US cross-region)", 16),
-            ("us.openai.gpt-5.6-sol", "GPT-5.6 Sol (US cross-region)", 17),
+            ("us.openai.gpt-6.1-sol", "GPT-6.1 Sol (US cross-region)", 15),
+            ("us.openai.gpt-6-astra", "GPT-6-Astra (US cross-region)", 16),
+            ("us.openai.gpt-6-sol", "GPT-6 Sol (US cross-region)", 17),
+            ("us.openai.gpt-6-luna", "GPT-6 Luna (US cross-region)", 18),
+            ("us.openai.gpt-5.6-sol", "GPT-5.6 Sol (US cross-region)", 19),
             (
                 "us.openai.gpt-5.6-terra",
                 "GPT-5.6 Terra (US cross-region)",
-                18
+                20
             ),
             (
                 "us.openai.gpt-5.6-luna",
                 "GPT-5.6 Luna (US cross-region)",
-                19
+                21
             ),
         ]
     );
@@ -71,6 +77,8 @@ fn runtime_profiles_inherit_model_capabilities_and_enable_lite() {
         assert_eq!(
             (
                 profile.supports_search_tool,
+                &profile.input_modalities,
+                &profile.supported_reasoning_levels,
                 profile.multi_agent_version,
                 profile.auto_review_model_override,
                 profile.tool_mode,
@@ -78,6 +86,8 @@ fn runtime_profiles_inherit_model_capabilities_and_enable_lite() {
             ),
             (
                 model.supports_search_tool,
+                &model.input_modalities,
+                &model.supported_reasoning_levels,
                 model.multi_agent_version,
                 None,
                 model.tool_mode,
