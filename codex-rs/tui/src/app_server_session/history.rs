@@ -42,7 +42,9 @@ pub(crate) enum HistoryHydrationScope<'a> {
     CloudRecovery {
         anchor: Option<&'a str>,
         streamed_turns: &'a [&'a str],
-        scan_for_fragment: bool,
+        known_items: Option<&'a HashSet<&'a str>>,
+        require_complete: bool,
+        scan_beyond_viewport: bool,
     },
     Complete,
     /// Include older turns that have no items.
@@ -77,7 +79,7 @@ impl HistoryLoadBudget {
                 rows: if matches!(
                     scope,
                     CloudRecovery {
-                        scan_for_fragment: true,
+                        scan_beyond_viewport: true,
                         ..
                     }
                 ) {
@@ -757,6 +759,20 @@ impl AppServerSession {
             {
                 continue;
             }
+            // A viewport filled by offline activity cannot establish continuity.
+            // Keep paging within the item budget until we reach a known item.
+            if let HistoryHydrationScope::CloudRecovery {
+                known_items: Some(known),
+                ..
+            } = scope
+                && !thread
+                    .turns
+                    .iter()
+                    .flat_map(|turn| &turn.items)
+                    .any(|item| known.contains(item.id()))
+            {
+                continue;
+            }
             viewport_rows = rendered_rows;
         }
         // A failed Cloud turn may have only an error and no items.
@@ -765,11 +781,13 @@ impl AppServerSession {
                 || matches!(
                     scope,
                     HistoryHydrationScope::CloudRecovery {
-                        scan_for_fragment: true,
+                        scan_beyond_viewport: true,
                         ..
                     }
                 )
                 || matches!(scope, HistoryHydrationScope::CloudRecovery { anchor: Some(id), .. } if !thread.turns.iter().any(|turn| turn.id == id)))
+                // Older headers cannot complete a recovery with items still outstanding.
+                && !matches!(scope, HistoryHydrationScope::CloudRecovery { require_complete: true, .. } if state.next_item_cursor.is_some())
                 && state.seen_turn_cursors.len() < max_pages
                 && let Some(cursor) = state.next_turn_cursor.take()
             {

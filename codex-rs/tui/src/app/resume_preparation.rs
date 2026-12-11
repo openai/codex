@@ -511,7 +511,12 @@ impl App {
                     .chain(confirmed.as_deref())
                     .chain(superseded.map(String::as_str))
                     .collect::<Vec<_>>();
+                let known_items = anchor
+                    .as_ref()
+                    .map(|_| order.keys().map(String::as_str).collect());
                 const LAST_SAMPLE_MS: u64 = 1000;
+                // Terminal scrollback can only install complete history.
+                let require_complete = !local_settings.transcript_mode.is_owned();
                 let mut scan_beyond_viewport = scan_for_receipt;
                 for delay_ms in [0, 500, LAST_SAMPLE_MS] {
                     if delay_ms != 0 {
@@ -534,7 +539,10 @@ impl App {
                                 .or(admitted.as_ref())
                                 .map(String::as_str),
                             streamed_turns: &streamed_turns,
-                            scan_for_fragment: scan_beyond_viewport && delay_ms == LAST_SAMPLE_MS,
+                            known_items: known_items.as_ref(),
+                            require_complete,
+                            scan_beyond_viewport: require_complete
+                                || (scan_beyond_viewport && delay_ms == LAST_SAMPLE_MS),
                         },
                     )
                     .await?;
@@ -560,10 +568,7 @@ impl App {
                             continue;
                         }
                     }
-                    if !exhausted
-                        && (!local_settings.transcript_mode.is_owned()
-                            || !view.has_older_history(thread_id))
-                    {
+                    if !exhausted && (require_complete || !view.has_older_history(thread_id)) {
                         // A remaining item cursor means we spent the scan budget.
                         // Starting again at the newest item would repeat the same work.
                         if view.has_older_history(thread_id) {
@@ -841,8 +846,7 @@ impl App {
         let (mut thread, mut metadata, mut seen, mut corrected) = result?;
         self.chat_widget.pending_cloud_status = None;
         let mut trimmed_complete = false;
-        if app_server.has_older_history(thread_id) && self.local_settings.transcript_mode.is_owned()
-        {
+        if app_server.has_older_history(thread_id) {
             let store = attempt.store.lock().await;
             trimmed_complete = app_server.preserve_rendered_history_boundary(
                 thread_id,

@@ -149,7 +149,9 @@ fn owned_initial_history_stops_after_viewport_or_scan_budget() {
         HistoryHydrationScope::CloudRecovery {
             anchor: None,
             streamed_turns: &[],
-            scan_for_fragment: false,
+            known_items: None,
+            require_complete: false,
+            scan_beyond_viewport: false,
         },
         Some(&local_settings),
         /*terminal_height*/ 10,

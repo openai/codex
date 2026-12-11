@@ -648,7 +648,7 @@ async fn quiet_cloud_recovery_keeps_the_draft() -> Result<()> {
     const OFFLINE_PREFIX: &str = "Finish";
     const LONGER: &str = "Finished before sleep and after";
     use HistoryCase::*;
-    for ((case, partial, wider, started_user), local_interrupt) in [
+    for ((case, partial, wider, started_user), local_interrupt, terminal_window) in [
         Unchanged,
         SwitchThread,
         Changed,
@@ -691,16 +691,19 @@ async fn quiet_cloud_recovery_keeps_the_draft() -> Result<()> {
     ])
     .map(|case| (case, false))
     .chain([((Interrupted(None), false, false, false), true)])
+    .map(|(case, interrupt)| (case, interrupt, false))
+    .chain([((FinishedLive, false, true, false), false, true)])
     {
         let destination = (case == SwitchThread).then(ThreadId::new);
         let (mut app, mut events, mut ops) = make_test_app_with_channels().await;
         let id = ThreadId::new();
         app.app_server_target = AppServerTarget::Cloud;
-        if case == ScanLimit {
+        let owned_window = wider && !terminal_window;
+        if case == ScanLimit || terminal_window {
             app.local_settings.transcript_mode = crate::transcript_mode::TranscriptMode::Terminal;
         }
         let long_steer = matches!(case, LongSteer(_));
-        if partial || wider || long_steer {
+        if partial || owned_window || long_steer {
             app.local_settings.transcript_mode = crate::transcript_mode::TranscriptMode::Owned;
         }
         let long_fragment = matches!(case, ScopedFragment | HiddenCompletion);
@@ -785,6 +788,7 @@ async fn quiet_cloud_recovery_keeps_the_draft() -> Result<()> {
         let reply = test_agent_message("live-reply", prefix);
         let question = test_user_message("live-prompt", "Can we ship?");
         let mut tui = crate::tui::test_support::make_test_tui()?;
+        tui.set_alt_screen_enabled(/*enabled*/ !terminal_window);
         tui.set_owned_screen(/*owned*/ gap && wider)?;
         if live {
             // Startup also requests background terminals, outside this recovery mock.
@@ -987,7 +991,7 @@ async fn quiet_cloud_recovery_keeps_the_draft() -> Result<()> {
                     let response = match *request {
                         ClientRequest::ThreadTurnsList { .. } if case == ScanLimit => {
                             reads.push("turns");
-                            serde_json::json!({"data": saved_turns, "nextCursor": null})
+                            serde_json::json!({"data": [], "nextCursor": "older-turns"})
                         }
                         ClientRequest::ThreadTurnsList { params, .. } if ended && params.cursor.is_some() => {
                             let turns = (reads.iter().filter(|p| **p == "turns").count() != 2).then(|| test_turn("saved", TurnStatus::Completed, vec![]));
@@ -1390,7 +1394,7 @@ async fn quiet_cloud_recovery_keeps_the_draft() -> Result<()> {
             }
         }
         if gap || neighbor {
-            assert_eq!(tui.is_owned_screen(), wider);
+            assert_eq!(tui.is_owned_screen(), owned_window);
             let messages = ["Can we ship?", "Ready?", "Checking", prefix, "Later item"];
             let rendered = app
                 .transcript_cells
@@ -1436,11 +1440,15 @@ async fn quiet_cloud_recovery_keeps_the_draft() -> Result<()> {
             }
             let page = serde_json::from_value(serde_json::json!({"data":rows,"nextCursor":null}))?;
             let cells = app.transcript_cells.len();
-            tui.set_owned_screen(/*owned*/ true)?;
+            tui.set_owned_screen(/*owned*/ !terminal_window)?;
+            if terminal_window {
+                app.open_transcript_overlay(&mut tui);
+            }
             app.handle_older_history_page(&mut tui, &mut server, id, &cursor, Ok(page))
                 .await?;
             tui.set_owned_screen(/*owned*/ false)?;
             assert!(!app.scrollback_has_older_history);
+            assert_eq!(app.chat_widget.composer_text_with_pending(), expected_draft);
             let saved = app.ensure_thread_channel(id).store.lock().await.turns[0].clone();
             assert_eq!(saved.status, TurnStatus::Completed);
             if wider {
@@ -1656,6 +1664,8 @@ async fn cloud_async_question_reply_uses_cloud_admission() -> Result<()> {
         Legacy,
         Short,
         NativeCursor,
+        OfflineReplies,
+        TerminalOfflineReplies,
         TurnCursor,
         OwnedCursor,
         MissingTurn,
@@ -1679,6 +1689,9 @@ async fn cloud_async_question_reply_uses_cloud_admission() -> Result<()> {
         (None, Some("confirmed-prompt"), Legacy, NoQuestion),
         (None, None, Short, NoQuestion),
         (None, None, NativeCursor, NoQuestion),
+        (None, None, OfflineReplies, NoQuestion),
+        (None, None, TerminalOfflineReplies, NoQuestion),
+        (None, Some("middle"), OfflineReplies, NoQuestion),
         (None, None, TurnCursor, NoQuestion),
         (None, Some("middle"), OwnedCursor, NoQuestion),
         (None, None, OwnedCursor, RemoteAnswer),
@@ -1697,7 +1710,8 @@ async fn cloud_async_question_reply_uses_cloud_admission() -> Result<()> {
         app.local_settings.transcript_mode = crate::transcript_mode::TranscriptMode::Owned;
         let native = matches!(pages, NativeCursor | TurnCursor);
         let malformed = matches!(pages, MissingTurn | RepeatedTurn | EndlessTurns);
-        if native {
+        let offline = matches!(pages, OfflineReplies | TerminalOfflineReplies);
+        if native || pages == TerminalOfflineReplies {
             app.local_settings.transcript_mode = crate::transcript_mode::TranscriptMode::Terminal;
             app.local_settings.tui.terminal_resize_reflow_max_rows = Some(2);
         }
@@ -1831,7 +1845,13 @@ async fn cloud_async_question_reply_uses_cloud_admission() -> Result<()> {
                 let offline = test_turn("offline", TurnStatus::InProgress, vec![new]);
                 thread.turns.push(offline);
             }
-            if pages == Short || native || malformed {
+            if offline {
+                // Fill the first viewport with unseen activity. The next page contains
+                // the saved replies, optionally with a genuine hole in the middle.
+                let missed = test_agent_message("missed", &"offline reply\n\n".repeat(500));
+                rows.insert(0, serde_json::json!({"turnId":"active","item":missed}));
+            }
+            if pages == Short || offline || native || malformed {
                 rows.insert(
                     0,
                     serde_json::json!({"turnId":"active","item":remote_answer}),
@@ -1868,14 +1888,21 @@ async fn cloud_async_question_reply_uses_cloud_admission() -> Result<()> {
                                         rows.insert(0, serde_json::json!({"turnId":"active","item":remote_answer}));
                                     }
                                 }
-                                let data = if params.cursor.is_none() { rows.as_slice() } else { &[] };
-                                serde_json::json!({"data":data,"nextCursor":(!matches!(pages, Short | TurnCursor)).then(|| page.to_string())})
+                                let (data, more) = match (offline, params.cursor.is_none()) {
+                                    (true, true) => (&rows[..2], true),
+                                    (true, false) => (&rows[2..], false),
+                                    (_, first) => (
+                                        if first { rows.as_slice() } else { &[] },
+                                        !matches!(pages, Short | TurnCursor),
+                                    ),
+                                };
+                                serde_json::json!({"data":data,"nextCursor":more.then(|| page.to_string())})
                             }
                             ClientRequest::ThreadTurnsList { params, .. } => {
                                 let mut turns = vec![
                                     test_turn("earlier", TurnStatus::Completed, Vec::new()),
                                 ];
-                                if late_answer || pages == Short || native {
+                                if late_answer || pages == Short || offline || native {
                                     turns.insert(0, test_turn("active", TurnStatus::Completed, Vec::new()));
                                 }
                                 let index = params.cursor.as_deref().unwrap_or("0").parse::<usize>().unwrap();
@@ -2039,6 +2066,15 @@ async fn cloud_async_question_reply_uses_cloud_admission() -> Result<()> {
                     expected.items_view = codex_app_server_protocol::TurnItemsView::Summary;
                 }
                 assert_eq!(store.turns[0], expected);
+                if offline {
+                    assert_eq!(store.turns.len(), 2);
+                    let recovered = store.turns[1]
+                        .items
+                        .iter()
+                        .map(codex_app_server_protocol::ThreadItem::id)
+                        .collect::<Vec<_>>();
+                    assert_eq!(recovered, ["missed", "remote-answer"]);
+                }
                 let title = &store.session.as_ref().unwrap().fork_parent_title;
                 assert_eq!(title.as_deref(), Some("Known parent"));
             }
