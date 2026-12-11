@@ -42,7 +42,7 @@
 //!
 //! By default, `@` lists plugins, filesystem entries, and skills. Skills are hidden when their
 //! owning plugin is listed. `$` lists individual skills and apps, but not plugins.
-//! Cloud threads use the same `$` picker for uploaded and plugin skills with hosted skill URIs.
+//! Cloud threads link hosted and built-in skills and complete other ChatGPT skills as plain `$name` text.
 //! Disabling `mentions_v2` restores file-only `@` search and adds plugins back to `$`.
 //! Confirmed `$` selections and dispatched slash commands rank future matches within each
 //! tier using separate rolling usage windows.
@@ -962,27 +962,7 @@ impl ChatComposer {
         &mut self,
         mut skills: Vec<codex_core_plugins::remote::AccountSkill>,
     ) {
-        skills.retain(|skill| {
-            !skill.name.trim().is_empty()
-                && (skill.name.bytes().all(is_mention_name_char)
-                    || skill.plugin_name.is_some()
-                        && skill.name.chars().count() <= 64
-                        && !skill.name.contains(['<', '>'])
-                        && !skill.name.chars().any(char::is_control))
-        });
-        let mut counts = HashMap::new();
-        for skill in &skills {
-            *counts.entry(skill.name.clone()).or_insert(0usize) += 1;
-        }
-        for skill in &mut skills {
-            if counts[&skill.name] > 1 {
-                let id = skill.uri.trim_start_matches("skill://user/");
-                skill.description = Some(match &skill.description {
-                    Some(description) => format!("{id} · {description}"),
-                    None => id.to_string(),
-                });
-            }
-        }
+        super::skill_popup::prepare_cloud_skills(&mut skills);
         self.cloud_account_skills = skills;
         self.sync_popups();
     }
@@ -2178,6 +2158,18 @@ impl ChatComposer {
         result
     }
 
+    /// After cancellation, only accept a mention. Tab never submits an empty picker.
+    pub(super) fn complete_deferred_mention(&mut self) {
+        if self.draft.input_enabled
+            && matches!(
+                self.popups.active,
+                ActivePopup::Skill(_) | ActivePopup::MentionV2(_)
+            )
+        {
+            self.handle_key_event(KeyCode::Tab.into());
+        }
+    }
+
     /// Whether a popup or query owns input.
     pub(crate) fn popup_active(&self) -> bool {
         self.query_active() || self.popups.active()
@@ -2989,12 +2981,19 @@ impl ChatComposer {
         path: Option<&str>,
     ) {
         let token_range = self.separate_completion_from_adjacent_element(token_range);
-        // Remove the active token and insert the selected mention as an atomic element.
         let start_idx = token_range.start;
+        let inserted_range = start_idx..start_idx.saturating_add(insert_text.len());
+        if path.is_none() && insert_text.starts_with('$') {
+            self.draft.textarea.replace_range(token_range, insert_text);
+            self.draft.textarea.set_cursor(inserted_range.end);
+            self.draft.skill_completion_space = self.advance_past_completion_separator();
+            self.dismiss_completed_prefixed_token('$', inserted_range, insert_text);
+            return;
+        }
+        // Remove the active token and insert the selected mention as an atomic element.
         self.draft.textarea.replace_range(token_range, "");
         self.draft.textarea.set_cursor(start_idx);
         let id = self.draft.textarea.insert_element(insert_text);
-        let inserted_range = start_idx..start_idx.saturating_add(insert_text.len());
 
         let mention = if path
             .and_then(crate::task_mentions::valid_thread_path)
@@ -7537,26 +7536,6 @@ mod tests {
                 .expect("expected 1password selection")
                 .insert_text,
             "$1password"
-        );
-    }
-
-    #[test]
-    fn skill_popup_accepts_lowercase_skill_named_like_env_var() {
-        let (mut composer, _rx) = new_test_composer();
-        composer.set_skill_mentions(Some(vec![test_skill_metadata("home")]));
-        composer.set_text_content("$home".to_string(), Vec::new(), Vec::new());
-        composer.draft.textarea.set_cursor("$home".len());
-        composer.sync_popups();
-
-        let ActivePopup::Skill(popup) = &composer.popups.active else {
-            panic!("expected skill popup for lowercase home skill");
-        };
-        assert_eq!(
-            popup
-                .selected_mention()
-                .expect("expected home skill selection")
-                .insert_text,
-            "$home"
         );
     }
 

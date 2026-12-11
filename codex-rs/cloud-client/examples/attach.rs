@@ -29,6 +29,7 @@ async fn main() -> anyhow::Result<()> {
                 text: text,
                 text_elements: vec![],
             }],
+            skill_files: vec![],
             turn_trigger: None,
             model: None,
             effort: None,

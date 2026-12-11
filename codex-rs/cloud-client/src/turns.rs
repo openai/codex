@@ -10,7 +10,7 @@ use prost::Message;
 use std::fmt;
 
 // CCA forwards the envelope through a 4 MiB boundary; reserve 256 KiB for forwarding.
-const MAX_IMAGE_MESSAGE_BYTES: usize = 4 * 1024 * 1024 - 256 * 1024;
+const MAX_ATTACHMENT_MESSAGE_BYTES: usize = 4 * 1024 * 1024 - 256 * 1024;
 
 #[derive(Clone, Copy, Debug)]
 pub enum SubmissionMode {
@@ -25,6 +25,8 @@ pub struct AddUserMessageRequest {
     pub thread_id: String,
     pub client_user_message_id: String,
     pub input: Vec<UserMessageInput>,
+    /// Text files of explicitly selected skills, sent as untrusted additional context.
+    pub skill_files: Vec<String>,
     /// Optional classification supplied by the caller for this turn.
     pub turn_trigger: Option<String>,
     /// Omit both to inherit the thread settings. A model alone uses its default effort.
@@ -167,6 +169,24 @@ impl Client {
             return Err(MutationError::InvalidRequest);
         }
         let value = wire::AddRequest {
+            additional_context: (!request.skill_files.is_empty()).then(|| {
+                wire::AdditionalContext {
+                    values: request
+                        .skill_files
+                        .iter()
+                        .enumerate()
+                        .map(|(index, contents)| {
+                            (
+                                format!("skill_file_{index:03}"),
+                                wire::AdditionalContextEntry {
+                                    kind: Some(wire::AdditionalContextKind::Untrusted as i32),
+                                    value: Some(contents.clone()),
+                                },
+                            )
+                        })
+                        .collect(),
+                }
+            }),
             client_user_message_id: request.client_user_message_id.clone(),
             input: Some(wire::Input {
                 values: request
@@ -246,11 +266,12 @@ impl Client {
                 SubmissionMode::StartIfIdle => 3,
             }),
         };
-        if request
-            .input
-            .iter()
-            .any(|input| matches!(input, UserMessageInput::Image { .. }))
-            && value.encoded_len() > MAX_IMAGE_MESSAGE_BYTES
+        if (!request.skill_files.is_empty()
+            || request
+                .input
+                .iter()
+                .any(|input| matches!(input, UserMessageInput::Image { .. })))
+            && value.encoded_len() > MAX_ATTACHMENT_MESSAGE_BYTES
         {
             return Err(MutationError::InvalidRequest);
         }

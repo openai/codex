@@ -1510,7 +1510,36 @@ impl App {
                     self.render_chat_widget_frame(tui, screen_size)?;
                 }
                 self.submission_widget(voice_thread).prepare_local_op_submission(&op);
-                let result = self.submit_active_thread_op(app_server, op).await;
+                let result = if is_user_turn
+                    && let Some(thread_id) = self.active_thread_id()
+                    && let AppServerRequestHandle::Cloud(handle) = app_server.request_handle()
+                {
+                    let keys = self.keymap.chat.interrupt_turn.clone();
+                    let submit_keys = self.keymap.composer.submit.clone();
+                    let queue_keys = self.keymap.composer.queue.clone();
+                    let thread = thread_id.to_string();
+                    let cancel = async {
+                        handle.wait_for_skill_download(&thread).await;
+                        tui.input_stream().wait_for_cancel(
+                            |key| keys.is_pressed(key) && handle.cancel_skill_download(&thread),
+                            |key| submit_keys.is_pressed(key) || queue_keys.is_pressed(key),
+                        ).await;
+                    };
+                    let mut submit = Box::pin(self.submit_active_thread_op(app_server, op));
+                    tokio::select! {
+                        result = &mut submit => result,
+                        () = cancel => {
+                            // Let the normal rejection handler restore the unsent draft first.
+                            let result = submit.await;
+                            if self.active_turn_id_for_thread(thread_id).await.is_some() {
+                                Box::pin(self.submit_active_thread_op(app_server, AppCommand::Interrupt)).await?;
+                            }
+                            result
+                        }
+                    }
+                } else {
+                    Box::pin(self.submit_active_thread_op(app_server, op)).await
+                };
                 if let Err(err) = result {
                     let chat_widget = self.submission_widget(voice_thread);
                     if let Some(delivery_id) = realtime_speech_delivery_id {

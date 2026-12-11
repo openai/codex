@@ -162,3 +162,27 @@ fn default_unified_mention_popup_snapshot() {
         },
     );
 }
+
+#[test]
+fn skill_popup_accepts_lowercase_skill_named_like_env_var() {
+    let (mut composer, _rx) = new_test_composer();
+    composer.set_skill_mentions(Some(vec![test_skill_metadata("home")]));
+    composer.set_text_content("$home".to_string(), Vec::new(), Vec::new());
+    composer.draft.textarea.set_cursor("$home".len());
+    composer.sync_popups();
+
+    let ActivePopup::Skill(popup) = &composer.popups.active else {
+        panic!("expected skill popup for lowercase home skill");
+    };
+    assert_eq!(
+        popup
+            .selected_mention()
+            .expect("expected home skill selection")
+            .insert_text,
+        "$home"
+    );
+    composer.complete_deferred_mention();
+    assert_eq!(composer.draft.textarea.text(), "$home ");
+    composer.complete_deferred_mention();
+    assert_eq!(composer.draft.textarea.text(), "$home ");
+}

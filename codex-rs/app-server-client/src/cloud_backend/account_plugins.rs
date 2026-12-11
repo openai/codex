@@ -19,6 +19,16 @@ pub(super) struct AccountPluginCatalog {
 }
 
 impl AccountPluginCatalog {
+    pub async fn builtin_skill_files(
+        &self,
+        auth: &CodexAuth,
+        uris: &[String],
+    ) -> Result<Vec<String>, JSONRPCErrorError> {
+        codex_core_plugins::remote::fetch_cloud_builtin_skill_files(&self.service, auth, uris)
+            .await
+            .map_err(|_| internal_error("Could not load the selected built-in skill files."))
+    }
+
     pub async fn uploaded_skills(
         &self,
         auth: &CodexAuth,

@@ -655,7 +655,7 @@ impl InProcessAppServerRequestHandle {
 }
 
 impl AppServerRequestHandle {
-    /// Lists uploaded and installed-plugin skills using the account bound to this native Cloud connection.
+    /// Lists linked skills and ChatGPT skill names for the selected Cloud account.
     /// A missing inventory means discovery failed but the account was reverified.
     pub async fn cloud_account_skills(
         &self,

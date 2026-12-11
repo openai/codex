@@ -5,55 +5,91 @@ use codex_core_plugins::remote::AccountSkill;
 use pretty_assertions::assert_eq;
 
 #[tokio::test]
-async fn cloud_skill_picker_submits_the_account_uri_without_plugins_enabled() {
+async fn cloud_skill_picker_distinguishes_same_named_builtin_and_hosted_skills_without_plugins_enabled()
+ {
     let (mut chat, _events, mut ops) = make_chatwidget_manual(/*model_override*/ None).await;
     chat.thread_params_mode = crate::ThreadParamsMode::Cloud;
     chat.set_feature_enabled(Feature::Plugins, /*enabled*/ false);
     chat.thread_id = Some(ThreadId::new());
-    let uri = "skill://user/skill-1/review-plan";
+    let uri = "skill://user/skill-1/skill-creator";
+    let builtin = "skill://system/system_test/skill-creator";
 
     // A catalog arriving while the user types should populate the open picker.
-    chat.insert_str("$rev");
-    let skill = AccountSkill {
-        plugin_name: None,
-        uri: uri.into(),
-        name: "review-plan".into(),
-        description: Some("Review a project plan.".into()),
-    };
-    chat.set_cloud_account_skills(vec![skill.clone()]);
-    let popup = render_bottom_popup(&chat, /*width*/ 100);
-    let rows = popup
-        .lines()
-        .filter(|line| line.contains("[Cloud skill]"))
-        .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
-        .collect::<Vec<_>>()
-        .join("\n");
-    insta::assert_snapshot!(rows, @"› review-plan [Cloud skill] Review a project plan.");
-
-    let mut other = skill.clone();
-    other.uri = "skill://user/skill-2/review-plan".into();
-    chat.set_cloud_account_skills(vec![skill, other]);
+    chat.insert_str("$skill-cr");
+    let skills = vec![
+        AccountSkill {
+            uri: Some(uri.into()),
+            name: "skill-creator".into(),
+            description: Some("Create a workspace skill.".into()),
+            plugin_name: None,
+        },
+        AccountSkill {
+            uri: Some(builtin.into()),
+            name: "skill-creator".into(),
+            description: Some("Create a skill.".into()),
+            plugin_name: None,
+        },
+        AccountSkill {
+            uri: Some("skill://Plugin_demo/skill-creator".into()),
+            name: "skill-creator".into(),
+            description: None,
+            plugin_name: Some("Demo".into()),
+        },
+    ];
+    let mut other = skills[0].clone();
+    other.uri = Some("skill://user/skill-2/skill-creator".into());
+    chat.set_cloud_account_skills(vec![skills[0].clone(), other]);
     let popup = render_bottom_popup(&chat, /*width*/ 100);
     let ids = popup
         .split_whitespace()
-        .filter(|word| word.contains("/review-plan"))
+        .filter(|word| word.contains("/skill-creator"))
         .collect::<Vec<_>>();
-    insta::assert_snapshot!(ids.join(" "), @"skill-1/review-plan skill-2/review-plan");
+    insta::assert_snapshot!(ids.join(" "), @"skill-1/skill-creator skill-2/skill-creator");
+
+    chat.set_cloud_account_skills(skills);
+    let popup = render_bottom_popup(&chat, /*width*/ 140);
+    let rows = popup
+        .lines()
+        .filter(|line| {
+            line.contains("[ChatGPT skill]")
+                || line.contains("[Cloud skill]")
+                || line.contains("[Demo]")
+        })
+        .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+        .collect::<Vec<_>>()
+        .join("\n");
+    insta::assert_snapshot!(rows, @"
+    › skill-creator [Cloud skill] skill-1/skill-creator · Create a workspace skill.
+    skill-creator [ChatGPT skill] system_test/skill-creator · Create a skill.
+    ");
+
+    chat.handle_key_event(KeyEvent::from(KeyCode::Down));
     chat.handle_key_event(KeyEvent::from(KeyCode::Tab));
-    assert_eq!(chat.composer_draft_snapshot().text, "$review-plan ");
+    assert_eq!(chat.composer_draft_snapshot().text, "$skill-creator ");
+    chat.insert_str("and $skill-cr");
+    // The just-selected built-in now ranks ahead of the uploaded skill.
+    chat.handle_key_event(KeyEvent::from(KeyCode::Down));
+    chat.handle_key_event(KeyEvent::from(KeyCode::Tab));
     chat.handle_key_event(KeyEvent::from(KeyCode::Enter));
 
     let Op::UserTurn { items, .. } = next_submit_op(&mut ops) else {
         panic!("expected a submitted user turn");
     };
-    let link = format!("[$review-plan]({uri})");
+    let selected = format!("[$skill-creator]({builtin})");
+    let prefix = format!("{selected} and ");
+    let link = format!("[$skill-creator]({uri})");
     assert_eq!(
         items,
         [UserInput::Text {
             text_elements: vec![
-                TextElement::new((0..link.len()).into(), Some("$review-plan".into())).into()
+                TextElement::new((0..selected.len()).into(), Some("$skill-creator".into())).into(),
+                TextElement::new(
+                    (prefix.len()..prefix.len() + link.len()).into(),
+                    Some("$skill-creator".into()),
+                )
+                .into()
             ],
-            text: link,
+            text: format!("{prefix}{link}"),
         }]
     );
 }
@@ -67,13 +103,13 @@ async fn cloud_skill_picker_shows_plugin_skills_and_submits_the_selected_uri() {
     let uri = "skill://plugin_demo/review%20plan";
     chat.set_cloud_account_skills(vec![
         AccountSkill {
-            uri: "skill://Plugin_another/other".into(),
+            uri: Some("skill://Plugin_another/other".into()),
             name: "other".into(),
             description: None,
             plugin_name: Some("Another".into()),
         },
         AccountSkill {
-            uri: uri.into(),
+            uri: Some(uri.into()),
             name: "你好review&plan".into(),
             description: Some("Review a project plan.".into()),
             plugin_name: Some("Demo".into()),

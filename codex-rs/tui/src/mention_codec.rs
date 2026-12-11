@@ -189,7 +189,9 @@ fn parse_cloud_skill_link(text: &str, start: usize) -> Option<(String, &str, usi
         .map(|(name, path, end)| (name.to_string(), path, end))
         .or_else(|| {
             parse_sigil_mention_link(text, start, TOOL_MENTION_SIGIL).filter(|(_, path, _)| {
-                is_cloud_skill_uri(path) && !path.starts_with("skill://user/")
+                is_cloud_skill_uri(path)
+                    && !path.starts_with("skill://user/")
+                    && !path.starts_with("skill://system/")
             })
         })
 }

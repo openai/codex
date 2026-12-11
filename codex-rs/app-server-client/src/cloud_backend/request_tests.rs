@@ -210,3 +210,23 @@ fn admission_receipts_preserve_server_turns_and_duplicate_identity() -> Result<(
     }
     Ok(())
 }
+
+#[test]
+fn only_bound_builtin_mentions_select_files_once() {
+    let uri = "skill://system/system_one/review";
+    let link = format!("[$review]({uri})");
+    let input = protocol::UserInput::Text {
+        text: format!("{link} [$review](skill://system/system_two/review)"),
+        text_elements: vec![protocol::TextElement::new(
+            protocol::ByteRange {
+                start: 0,
+                end: link.len(),
+            },
+            Some("$review".into()),
+        )],
+    };
+    assert_eq!(
+        selected_builtin_skills(&[input.clone(), input]),
+        vec![uri.to_owned()]
+    );
+}

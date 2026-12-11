@@ -14,6 +14,7 @@ mod preview;
 pub(crate) use preview::read_preview;
 mod requests;
 pub(crate) use requests::list_turns;
+pub(crate) use requests::selected_builtin_skills;
 pub(crate) use requests::use_paginated_history;
 mod thread_title;
 mod visible;
@@ -106,6 +107,7 @@ enum RestoredTurn {
 
 #[derive(Default)]
 struct Replies {
+    plugin_catalog: Option<Arc<CloudPluginCatalog>>,
     visible: tokio::sync::watch::Sender<std::collections::HashSet<String>>,
     settings_read_at: Option<tokio::time::Instant>,
     catching_up: bool,
@@ -549,6 +551,7 @@ fn start_worker(
     };
     let handle = app_client.request_handle();
     let mut replies = Replies {
+        plugin_catalog: handle.plugin_catalog,
         attached: handle.attached,
         visible: handle.visible.unwrap_or_default(),
         idle: Some(idle::Recovery::new(handle.reconnect, client, login)),
@@ -870,7 +873,7 @@ async fn run_worker_with_prepared(
                         continue;
                     }
                     result = async {
-                        let read = handle_request(request, mode, environment, requests, replies, output);
+                        let read = handle_request(request, mode, environment, command.download, requests, replies, output);
                         match login {
                             Some((login, timeout)) => read_recovery_history(&login, timeout, read).await,
                             None => Ok(request_result(read.await)),
@@ -1015,7 +1018,7 @@ async fn prepare_thread_resume(
         _ = ready.closed() => return None,
         prepared = async {
             let response = replies.while_listening(
-                requests.handle(request, cloud::SubmissionMode::StartIfIdle, /*environment*/ None, output),
+                requests.handle(request, cloud::SubmissionMode::StartIfIdle, /*environment*/ None, Vec::new(), output),
                 output,
             ).await?;
             let requests::Response::Attach(settings) = response else {
@@ -1062,6 +1065,7 @@ async fn advance_prepared_resume(
     if let Some(crate::CloudCommand {
         operation,
         mut response,
+        ..
     }) = command.filter(|command| !command.response.is_closed())
     {
         let id = &candidate.settings.thread.id;
@@ -1143,7 +1147,7 @@ async fn advance_prepared_resume(
                     _ = response.closed() => None,
                     _ = output.closed() => None,
                     page = replies.while_listening(
-                        requests.handle(*request, cloud::SubmissionMode::StartIfIdle, /*environment*/ None, &warning_output),
+                        requests.handle(*request, cloud::SubmissionMode::StartIfIdle, /*environment*/ None, Vec::new(), &warning_output),
                         output,
                     ) => Some(page),
                 };
@@ -1177,6 +1181,7 @@ async fn handle_request(
     request: protocol::ClientRequest,
     mode: cloud::SubmissionMode,
     environment: Option<cloud::EnvironmentSelection>,
+    download: Option<crate::cloud::SkillDownload>,
     requests: &mut requests::Requests,
     replies: &mut Replies,
     output: &mpsc::UnboundedSender<AppServerEvent>,
@@ -1225,8 +1230,21 @@ async fn handle_request(
         };
         return Ok(serde_json::json!({ "status": status }));
     }
+    let mut skill_files = Vec::new();
     let selected_mutation = match &request {
         protocol::ClientRequest::TurnStart { params, .. } => {
+            if let Some(mut download) = download {
+                let catalog = replies.plugin_catalog.clone().ok_or(PreflightRejection(
+                    "Reopen Cloud to load the selected ChatGPT skill.",
+                ))?;
+                let selected = std::mem::take(&mut download.selected);
+                let files = Box::pin(catalog.builtin_skill_files(&selected));
+                let canceled = PreflightRejection("Skill download canceled. Prompt not sent.");
+                skill_files = download
+                    .run(replies.while_listening(files, output))
+                    .await
+                    .ok_or(canceled)??;
+            }
             replies.admit_turn(&params.thread_id, output)?;
             true
         }
@@ -1245,7 +1263,7 @@ async fn handle_request(
         replies.admission_completions = Some(Default::default());
     }
     let response = {
-        let handling = requests.handle(request, mode, environment, output);
+        let handling = requests.handle(request, mode, environment, skill_files, output);
         tokio::pin!(handling);
         let immediate = if selected_mutation && let Some(recovery) = &mut replies.idle {
             // Local admission validation finishes before the RPC yields. Poll without

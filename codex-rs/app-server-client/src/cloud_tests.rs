@@ -285,3 +285,25 @@ async fn native_model_list_bypasses_the_cloud_command_queue() -> color_eyre::Res
     ));
     Ok(())
 }
+
+#[tokio::test]
+async fn interrupt_withdraws_queued_and_active_skills_only_for_its_thread() {
+    let downloads = SkillDownloads::default();
+    let active = downloads.register("a", vec![]);
+    let queued = downloads.register("a", vec![]);
+    let other = downloads.register("b", vec![]);
+    let (files, ()) = tokio::join!(active.run(std::future::pending::<()>()), async {
+        assert!(downloads.cancel("a"));
+    });
+    assert_eq!(files, None);
+    assert_eq!(
+        queued
+            .run(async { panic!("canceled download started") })
+            .await,
+        None::<()>
+    );
+    assert_eq!(other.run(async { 1 }).await, Some(1));
+    let later = downloads.register("a", vec![]);
+    assert_eq!(later.run(async { 2 }).await, Some(2));
+    assert!(!downloads.cancel("a"));
+}

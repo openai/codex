@@ -1864,7 +1864,12 @@ See the Codex keymap documentation for supported actions and examples."
                     }
                     event = tui_events.next_event(draw_only), if can_read_terminal
                         && (app.reconnect.offline || !block_terminal_input_for_pending_startup_events) => {
-                        if let Some(event) = event {
+                        if let Some(crate::tui::TerminalInput::SelectMention) = event {
+                            if app.overlay.is_none() {
+                                app.chat_widget.complete_deferred_mention();
+                            }
+                            AppRunControl::Continue
+                        } else if let Some(crate::tui::TerminalInput::Event(event)) = event {
                             if (matches!(
                                 &event,
                                 TuiEvent::Key(key)
@@ -1883,7 +1888,8 @@ See the Codex keymap documentation for supported actions and examples."
                             {
                                 app.startup_protected_input_boundary = false;
                             }
-                            match app.handle_tui_event(tui, backends.session_at_mut(displayed_session), event).await {
+                            // Keep terminal dispatch off the stack shared with side-thread transitions.
+                            match Box::pin(app.handle_tui_event(tui, backends.session_at_mut(displayed_session), event)).await {
                                 Ok(control) => control,
                                 Err(err) if app.recover_transport_error(&err) => AppRunControl::Continue,
                             Err(err) => break Err(err),

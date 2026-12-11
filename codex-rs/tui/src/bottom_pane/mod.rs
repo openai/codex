@@ -2108,6 +2108,12 @@ impl BottomPane {
         self.can_launch_external_editor()
     }
 
+    pub(crate) fn complete_deferred_mention(&mut self) {
+        if self.completion_can_yield_focus() {
+            self.composer.complete_deferred_mention();
+        }
+    }
+
     pub(crate) fn clear_composer_selection(&mut self) {
         self.composer.clear_mouse_selection();
     }

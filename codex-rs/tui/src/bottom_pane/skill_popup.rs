@@ -36,12 +36,50 @@ pub(crate) struct MentionItem {
     pub(crate) sort_rank: u8,
 }
 
+pub(super) fn prepare_cloud_skills(skills: &mut Vec<codex_core_plugins::remote::AccountSkill>) {
+    skills.retain(|skill| {
+        !skill.name.trim().is_empty()
+            && (skill
+                .name
+                .bytes()
+                .all(crate::mention_codec::is_mention_name_char)
+                || skill.plugin_name.is_some()
+                    && skill.name.chars().count() <= 64
+                    && !skill.name.contains(['<', '>'])
+                    && !skill.name.chars().any(char::is_control))
+    });
+    let mut counts = HashMap::new();
+    for skill in skills.iter() {
+        *counts.entry(skill.name.clone()).or_insert(0usize) += 1;
+    }
+    for skill in skills.iter_mut() {
+        if counts[&skill.name] > 1
+            && let Some(uri) = &skill.uri
+        {
+            let id = uri
+                .trim_start_matches("skill://user/")
+                .trim_start_matches("skill://system/");
+            skill.description = Some(match &skill.description {
+                Some(description) => format!("{id} · {description}"),
+                None => id.to_string(),
+            });
+        }
+    }
+}
+
 impl From<&codex_core_plugins::remote::AccountSkill> for MentionItem {
     fn from(skill: &codex_core_plugins::remote::AccountSkill) -> Self {
         let name = &skill.name;
         let alias = crate::mention_codec::cloud_skill_mention_name(name);
         let (search_terms, category_tag) = match &skill.plugin_name {
             Some(plugin) => (vec![alias.clone(), plugin.clone()], format!("[{plugin}]")),
+            None if skill
+                .uri
+                .as_deref()
+                .is_none_or(|uri| uri.starts_with("skill://system/")) =>
+            {
+                (vec![name.clone()], "[ChatGPT skill]".to_string())
+            }
             None => (vec![name.clone()], "[Cloud skill]".to_string()),
         };
         MentionItem {
@@ -49,7 +87,7 @@ impl From<&codex_core_plugins::remote::AccountSkill> for MentionItem {
             description: skill.description.clone(),
             insert_text: format!("${alias}"),
             search_terms,
-            path: Some(skill.uri.clone()),
+            path: skill.uri.clone(),
             category_tag: Some(category_tag),
             sort_rank: 1,
         }
@@ -177,13 +215,14 @@ impl SkillPopup {
         if self.mentions == mentions {
             return;
         }
-        let selected = self.selected_mention().and_then(|item| item.path.clone());
+        let selected = self.selected_mention().cloned();
         self.mentions = mentions;
-        if let Some(path) = selected
-            && let Some(index) = self
-                .filtered_items()
-                .iter()
-                .position(|&i| self.mentions[i].path.as_ref() == Some(&path))
+        if let Some(selected) = selected
+            && let Some(index) = self.filtered_items().iter().position(|&i| {
+                let item = &self.mentions[i];
+                item.path == selected.path
+                    && (item.path.is_some() || item.insert_text == selected.insert_text)
+            })
         {
             self.state.selected_idx = Some(index);
         }
@@ -424,6 +463,18 @@ mod tests {
         let mut buf = Buffer::empty(area);
         popup.render_ref(area, &mut buf);
         format!("{buf:?}")
+    }
+
+    #[test]
+    fn refresh_keeps_plain_skill_selected_over_same_named_link() {
+        let mut plain = mention_item(/*index*/ 1);
+        plain.path = None;
+        let mut popup = SkillPopup::new(vec![plain.clone()]);
+        popup.set_query("mention");
+        let mut other = mention_item(/*index*/ 0);
+        other.path = None;
+        popup.set_mentions(vec![other, mention_item(/*index*/ 1), plain.clone()]);
+        assert_eq!(popup.selected_mention(), Some(&plain));
     }
 
     #[test]

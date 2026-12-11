@@ -100,6 +100,7 @@ pub enum CloudUserMessageReceipt {
 /// An operation and its single response. Dropping a caller does not undo admission;
 /// cloud workers must not retry mutations when the receiver has gone away.
 pub struct CloudCommand {
+    pub(super) download: Option<SkillDownload>,
     pub operation: CloudOperation,
     pub response: oneshot::Sender<io::Result<RequestResult>>,
 }
@@ -145,8 +146,54 @@ pub(super) enum IdleReconnect {
 #[error("Prepared Cloud resume ended.")]
 pub struct PreparedResumeEnded;
 
+/// Each queued skill submission owns a distinct cancellation receiver.
+pub(super) struct SkillDownload {
+    pub(super) selected: Vec<String>,
+    cancel: oneshot::Receiver<()>,
+}
+
+impl SkillDownload {
+    pub(super) async fn run<T>(mut self, fetch: impl std::future::Future<Output = T>) -> Option<T> {
+        tokio::select! {
+            biased;
+            _ = &mut self.cancel => None,
+            result = fetch => {
+                // Closing before checking makes a concurrent interrupt either win or
+                // report that admission can no longer be withdrawn.
+                self.cancel.close();
+                self.cancel.try_recv().is_err().then_some(result)
+            }
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+struct SkillDownloads(tokio::sync::watch::Sender<Vec<(String, oneshot::Sender<()>)>>);
+
+impl SkillDownloads {
+    fn register(&self, thread: &str, selected: Vec<String>) -> SkillDownload {
+        let (sender, cancel) = oneshot::channel();
+        self.0.send_modify(|pending| {
+            pending.retain(|(_, sender)| !sender.is_closed());
+            pending.push((thread.to_owned(), sender));
+        });
+        SkillDownload { selected, cancel }
+    }
+
+    fn cancel(&self, thread: &str) -> bool {
+        let mut canceled = false;
+        self.0.send_modify(|pending| {
+            for (_, sender) in pending.extract_if(.., |(id, _)| id == thread) {
+                canceled |= sender.send(()).is_ok();
+            }
+        });
+        canceled
+    }
+}
+
 #[derive(Clone)]
 pub struct CloudRequestHandle {
+    skill_download: SkillDownloads,
     pub(super) reconnect: tokio::sync::watch::Sender<IdleReconnect>,
     pub(super) visible: Option<tokio::sync::watch::Sender<HashSet<String>>>,
     pub(super) attached: Arc<AtomicBool>,
@@ -154,7 +201,7 @@ pub struct CloudRequestHandle {
     native: Option<Arc<codex_cloud_client::Client>>,
     prepared_turns: Option<(Arc<str>, Arc<codex_cloud_client::Client>)>,
     title_client: Option<Arc<CloudTitleClient>>,
-    plugin_catalog: Option<Arc<CloudPluginCatalog>>,
+    pub(super) plugin_catalog: Option<Arc<CloudPluginCatalog>>,
 }
 
 /// Tracks disconnects and orderly releases queued for delivery. The worker remains the sole owner
@@ -253,6 +300,7 @@ impl CloudClient {
                     native: native.map(Arc::new),
                     prepared_turns: None,
                     title_client: title_client.map(Arc::new),
+                    skill_download: SkillDownloads::default(),
                     plugin_catalog: plugin_catalog.map(Arc::new),
                 },
                 events: event_receiver,
@@ -331,6 +379,23 @@ impl CloudClient {
 }
 
 impl CloudRequestHandle {
+    /// Wait for this thread's cancellable phase without blocking the worker.
+    pub async fn wait_for_skill_download(&self, thread: &str) {
+        let mut state = self.skill_download.0.subscribe();
+        let _ = state
+            .wait_for(|pending| {
+                pending
+                    .iter()
+                    .any(|(id, sender)| id == thread && !sender.is_closed())
+            })
+            .await;
+    }
+
+    /// Returns false once the prompt can no longer be withdrawn.
+    pub fn cancel_skill_download(&self, thread: &str) -> bool {
+        self.skill_download.cancel(thread)
+    }
+
     pub(crate) async fn uploaded_skills(
         &self,
     ) -> color_eyre::eyre::Result<Option<Vec<codex_core_plugins::remote::AccountSkill>>> {
@@ -631,6 +696,7 @@ impl CloudRequestHandle {
                 native: None,
                 prepared_turns,
                 title_client: None,
+                skill_download: SkillDownloads::default(),
                 plugin_catalog: None,
             },
         ))
@@ -684,8 +750,22 @@ impl CloudRequestHandle {
 
     async fn send(&self, operation: CloudOperation) -> io::Result<RequestResult> {
         let (response, result) = oneshot::channel();
+        let params = match &operation {
+            CloudOperation::SubmitUserMessage(params) => Some(params.as_ref()),
+            CloudOperation::Request(request) => match request.as_ref() {
+                ClientRequest::TurnStart { params, .. } => Some(params),
+                _ => None,
+            },
+            _ => None,
+        };
+        let download = params.and_then(|params| {
+            let selected = crate::cloud_backend::selected_builtin_skills(&params.input);
+            (!selected.is_empty())
+                .then(|| self.skill_download.register(&params.thread_id, selected))
+        });
         self.commands
             .send(CloudCommand {
+                download,
                 operation,
                 response,
             })
@@ -707,6 +787,9 @@ impl CloudRequestHandle {
     }
 
     pub(crate) async fn request(&self, request: ClientRequest) -> io::Result<RequestResult> {
+        if let ClientRequest::TurnInterrupt { params, .. } = &request {
+            self.cancel_skill_download(&params.thread_id);
+        }
         // Prepared turn metadata is stateless. Read it alongside the worker's item
         // page, which owns partial-history warnings. Retiring the scope cancels the read.
         if let (Some((id, client)), ClientRequest::ThreadTurnsList { params, .. }) =

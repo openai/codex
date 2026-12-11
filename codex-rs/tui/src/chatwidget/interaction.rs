@@ -590,6 +590,13 @@ impl ChatWidget {
         self.bottom_pane.no_modal_or_popup_active()
     }
 
+    pub(crate) fn complete_deferred_mention(&mut self) {
+        if !self.is_read_only_view() {
+            self.bottom_pane.complete_deferred_mention();
+            self.request_redraw();
+        }
+    }
+
     pub(crate) fn completion_can_yield_focus(&self) -> bool {
         self.bottom_pane.completion_can_yield_focus()
     }

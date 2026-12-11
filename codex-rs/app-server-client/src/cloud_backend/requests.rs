@@ -122,6 +122,7 @@ impl Requests {
         request: protocol::ClientRequest,
         mode: cloud::SubmissionMode,
         environment: Option<cloud::EnvironmentSelection>,
+        skill_files: Vec<String>,
         output: &mpsc::UnboundedSender<crate::AppServerEvent>,
     ) -> Result<Response> {
         use protocol::ClientRequest as Request;
@@ -276,6 +277,7 @@ impl Requests {
             Request::TurnStart { params, .. } => {
                 let mut message = cloud_message(params)?;
                 message.mode = mode;
+                message.skill_files = skill_files;
                 let admission = match self.client.add_user_message(&message).await {
                     Err(cloud::MutationError::InvalidRequest) => {
                         return Err(PreflightRejection(
@@ -385,6 +387,33 @@ fn history_order(direction: protocol::SortDirection) -> cloud::HistoryOrder {
     }
 }
 
+// Only a bound composer span selects a built-in. Bare names and pasted links are text.
+pub(crate) fn selected_builtin_skills(input: &[protocol::UserInput]) -> Vec<String> {
+    let mut selected = std::collections::BTreeSet::new();
+    for item in input {
+        let protocol::UserInput::Text {
+            text,
+            text_elements,
+        } = item
+        else {
+            continue;
+        };
+        selected.extend(text_elements.iter().filter_map(|element| {
+            let name = element.placeholder()?.strip_prefix('$')?;
+            let link = text.get(element.byte_range.start..element.byte_range.end)?;
+            let (label, uri) = link
+                .strip_prefix("[$")?
+                .strip_suffix(')')?
+                .split_once("](")?;
+            (uri.starts_with("skill://system/")
+                && uri.rsplit('/').next() == Some(name)
+                && (label == name || label.strip_prefix("skill-") == Some(name)))
+            .then_some(uri)
+        }));
+    }
+    selected.into_iter().map(str::to_owned).collect()
+}
+
 fn cloud_message(
     mut params: protocol::TurnStartParams,
 ) -> Result<cloud::AddUserMessageRequest, PreflightRejection> {
@@ -483,6 +512,7 @@ fn cloud_message(
         thread_id,
         client_user_message_id,
         input: content,
+        skill_files: Vec::new(),
         turn_trigger,
         model,
         effort: effort.map(|effort| effort.to_string()),

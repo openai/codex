@@ -210,6 +210,7 @@ async fn rejected_rename_preserves_loaded_cloud_thread_name() -> Result<()> {
         },
         cloud::SubmissionMode::StartIfIdle,
         /*environment*/ None,
+        /*download*/ None,
         &mut requests,
         &mut replies,
         &output,
@@ -309,6 +310,7 @@ async fn failed_archive_loaded_list_tracks_attachment_not_cached_metadata() -> R
                 },
                 cloud::SubmissionMode::StartIfIdle,
                 /*environment*/ None,
+                /*download*/ None,
                 &mut requests,
                 &mut replies,
                 &output,
@@ -323,6 +325,7 @@ async fn failed_archive_loaded_list_tracks_attachment_not_cached_metadata() -> R
             },
             cloud::SubmissionMode::StartIfIdle,
             /*environment*/ None,
+            /*download*/ None,
             &mut requests,
             &mut replies,
             &output,
@@ -357,6 +360,7 @@ async fn failed_archive_loaded_list_tracks_attachment_not_cached_metadata() -> R
             },
             cloud::SubmissionMode::StartIfIdle,
             /*environment*/ None,
+            /*download*/ None,
             &mut requests,
             &mut replies,
             &output,
@@ -2195,6 +2199,7 @@ async fn new_cloud_threads_reload_and_validate_device_model_defaults() -> Result
                     start,
                     cloud::SubmissionMode::StartIfIdle,
                     Some(cloud::EnvironmentSelection::Saved("environment".into())),
+                    Vec::new(),
                     &output
                 )
                 .await

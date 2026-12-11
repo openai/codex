@@ -10,6 +10,7 @@ fn request() -> AddUserMessageRequest {
             text: "hello".into(),
             text_elements: vec![],
         }],
+        skill_files: vec![],
         turn_trigger: None,
         model: None,
         effort: None,
@@ -57,6 +58,11 @@ async fn submission_preserves_admission_variants_and_wire_identity() {
         let result = fixture
             .client
             .add_user_message(&AddUserMessageRequest {
+                skill_files: if mode_number == 3 {
+                    vec!["SKILL.md contents".into()]
+                } else {
+                    vec![]
+                },
                 turn_trigger,
                 model: has_selection.then(|| "selected-model".into()),
                 effort: has_selection.then(|| "high".into()),
@@ -105,7 +111,19 @@ async fn submission_preserves_admission_variants_and_wire_identity() {
         );
         let effort = message(/*tag*/ 9, b"high");
         let model = message(/*tag*/ 12, b"selected-model");
+        let context = if mode_number == 3 {
+            let entry = [vec![0x08, 1], message(/*tag*/ 2, b"SKILL.md contents")].concat();
+            let pair = [
+                message(/*tag*/ 1, b"skill_file_000"),
+                message(/*tag*/ 2, &entry),
+            ]
+            .concat();
+            message(/*tag*/ 1, &message(/*tag*/ 1, &pair))
+        } else {
+            Vec::new()
+        };
         let expected_request = [
+            context,
             message(/*tag*/ 4, b"m"),
             if has_selection { effort } else { vec![] },
             message(
