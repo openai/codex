@@ -1132,8 +1132,20 @@ async fn startup_with_server_defaults() -> Result<()> {
         },
     )
     .await?;
-    let bootstrap = server.bootstrap(&config).await?;
+    let mut bootstrap = server.bootstrap(&config).await?;
+    let mut model = crate::test_support::TEST_MODEL_PRESETS[0].clone();
+    model.show_in_picker = true;
+    model
+        .supported_reasoning_efforts
+        .push(codex_protocol::openai_models::ReasoningEffortPreset {
+            effort: codex_protocol::openai_models::ReasoningEffort::Persistent,
+            description: "Continue working".into(),
+        });
+    bootstrap.available_models = vec![model];
+    bootstrap.catalog_provider = Some(config.model_provider_id.clone());
     run_until_thread_start(server, config, bootstrap, &requests).await?;
+    let start = &recorded_params(&requests, "thread/start")[0];
+    assert_eq!(start["config"]["features.goals"], serde_json::json!(false));
     {
         let recorded = requests.lock().expect("request recorder lock");
         let read = recorded

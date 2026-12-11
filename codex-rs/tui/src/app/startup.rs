@@ -649,6 +649,22 @@ impl App {
         if !cloud && config.model.is_some() {
             model = config.model.clone();
         }
+        let launch_provider = app_server.explicit_model_provider(&config).or_else(|| {
+            startup_config.as_ref().map(|defaults| {
+                defaults
+                    .config
+                    .model_provider
+                    .clone()
+                    .unwrap_or_else(|| codex_model_provider_info::OPENAI_PROVIDER_ID.to_owned())
+            })
+        });
+        let launch_provider = launch_provider.unwrap_or_else(|| config.model_provider_id.clone());
+        launch_choices.persistent_available = !cloud
+            && bootstrap.catalog_provider.as_deref() == Some(launch_provider.as_str())
+            && crate::model_catalog::migrate_goals_for_new_chat(
+                &available_models,
+                model.as_deref(),
+            );
         let dynamic_tool_status_updates = tokio::sync::broadcast::channel(/*capacity*/ 64).0;
         let initial_generation = uuid::Uuid::new_v4();
         if matches!(
@@ -1987,16 +2003,24 @@ See the Codex keymap documentation for supported actions and examples."
                             }
                             Err(_) if reconnect_owner != displayed_owner => {}
                             Ok(connected) => {
-                                if let Err(err) = app.finish_reconnect(tui, backends.session_at_mut(displayed_session), &mut app_event_rx, connected, CODEX_CLI_VERSION).await {
+                                if let Err(err) = Box::pin(app.finish_reconnect(tui, backends.session_at_mut(displayed_session), &mut app_event_rx, connected, CODEX_CLI_VERSION)).await {
                                     break Err(err);
                                 }
                                 backends.resume_events(displayed_owner);
                                 waiting_for_initial_session_configured = app.pending_startup_thread_start;
                                 if app.pending_startup_thread_start {
+                                    let server = backends.session_at(displayed_session);
+                                    let config = scoped.as_deref().unwrap_or(&app.config);
+                                    launch_choices.persistent_available = server.persistent_available_for_new_chat(
+                                        config,
+                                        &launch_provider,
+                                        launch_choices.model.as_deref(),
+                                        /*catalog*/ None,
+                                    );
                                     spawn_startup_thread_start(
-                                        backends.session_at(displayed_session),
+                                        server,
                                         app.local_settings.clone(),
-                                        scoped.as_deref().unwrap_or(&app.config).clone(),
+                                        config.clone(),
                                         launch_choices.clone(),
                                         app.app_event_tx.clone(),
                                         managed_worktree.clone(),

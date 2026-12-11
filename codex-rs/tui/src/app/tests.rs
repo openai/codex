@@ -9381,6 +9381,23 @@ async fn thread_goal_pause_and_resume_without_a_goal_explain_how_to_create_one()
             effort: ReasoningEffortConfig::Persistent,
             description: "Continue working".into(),
         });
+    server.bootstrap(&app.config).await?;
+    server.set_available_models(vec![model.clone()]);
+    let mut changed = app.config.clone();
+    changed.model_catalog = Some(Default::default());
+    assert!(!server.persistent_available_for_new_chat(
+        &changed,
+        &changed.model_provider_id,
+        changed.model.as_deref(),
+        /*catalog*/ None,
+    ));
+    let migrated = server.start_thread(&app.config).await?.session.thread_id;
+    server.set_available_models(Vec::new());
+    app.bind_thread_view(Some(migrated));
+    app.chat_widget
+        .set_model(crate::model_catalog::LUNA_RESERVE_MODEL);
+    app.open_thread_goal_menu(&mut server, migrated).await;
+    insta::assert_snapshot!(next_history_message(&mut events), @"■ Goal tools are disabled in this chat. Use /new to start a chat with goals.");
     app.bind_thread_view(Some(thread_id));
     app.chat_widget.set_model(&model.model);
     crate::chatwidget::tests::helpers::set_test_model_catalog(&mut app.chat_widget, vec![model]);
@@ -9388,6 +9405,27 @@ async fn thread_goal_pause_and_resume_without_a_goal_explain_how_to_create_one()
         .await;
     insta::assert_snapshot!(next_history_message(&mut events), @"■ No goal is currently set.");
     insta::assert_snapshot!(next_history_message(&mut events), @"• Use /goal to enable persistent mode, then send your task.");
+    let missing = ThreadId::new();
+    app.bind_thread_view(Some(missing));
+    app.set_thread_goal_status(&mut server, missing, ThreadGoalStatus::Active)
+        .await;
+    insta::assert_snapshot!(next_history_message(&mut events), @"■ Could not check whether goals are enabled. Try again.");
+
+    app.bind_thread_view(Some(thread_id));
+    server
+        .thread_goal_set(
+            thread_id,
+            Some("Keep this objective".into()),
+            Some(ThreadGoalStatus::Paused),
+            /*token_budget*/ None,
+        )
+        .await?;
+    std::fs::write(
+        app.config.codex_home.join("config.toml"),
+        "[features]\ngoals = false\n",
+    )?;
+    app.open_thread_goal_menu(&mut server, thread_id).await;
+    assert!(next_history_message(&mut events).contains("Keep this objective"));
     server.shutdown().await?;
     Ok(())
 }

@@ -59,6 +59,7 @@ async fn lifecycle_metadata_uses_local_prompt_history() -> Result<()> {
                 &config,
                 /*selected_profile*/ None,
                 &[],
+                /*persistent_available*/ false,
             )
             .await?;
         assert_eq!(started.session.message_history, expected);

@@ -23,6 +23,41 @@ const EPHEMERAL_THREAD_GOAL_ERROR_MESSAGE: &str = concat!(
 );
 
 impl App {
+    async fn goal_tools_disabled(
+        &mut self,
+        app_server: &AppServerSession,
+        thread_id: ThreadId,
+    ) -> bool {
+        // A different client may have started this thread. Read its session overrides, not
+        // the current model catalog. A failed lookup cannot safely authorize a new goal.
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        crate::experimental_features::fetch(
+            app_server.request_handle(),
+            Some(thread_id),
+            "tui-goal-tools",
+            tx,
+        );
+        let features = rx.await.ok().and_then(Result::ok);
+        if let Some(features) = &features
+            && !features.iter().any(|feature| {
+                feature.name == codex_features::Feature::Goals.key() && !feature.enabled
+            })
+        {
+            return false;
+        }
+        if self.current_displayed_thread_id() == Some(thread_id) {
+            let message = if features.is_none() {
+                "Could not check whether goals are enabled. Try again."
+            } else if self.chat_widget.persistent_mode_available() {
+                PERSISTENT_GOAL_USAGE
+            } else {
+                "Goal tools are disabled in this chat. Use /new to start a chat with goals."
+            };
+            self.chat_widget.add_error_message(message.into());
+        }
+        true
+    }
+
     pub(super) async fn open_thread_goal_menu(
         &mut self,
         app_server: &mut AppServerSession,
@@ -43,6 +78,9 @@ impl App {
         };
 
         let Some(goal) = response.goal else {
+            if self.goal_tools_disabled(app_server, thread_id).await {
+                return;
+            }
             let usage = if self.chat_widget.persistent_mode_available() {
                 PERSISTENT_GOAL_USAGE
             } else {
@@ -142,6 +180,11 @@ impl App {
         mode: ThreadGoalSetMode,
     ) {
         let codex_home = app_server.codex_home_path(&self.config.codex_home);
+        if !matches!(&mode, ThreadGoalSetMode::UpdateExisting { status, .. } if *status != ThreadGoalStatus::Active)
+            && self.goal_tools_disabled(app_server, thread_id).await
+        {
+            return;
+        }
         let mode = if matches!(mode, ThreadGoalSetMode::ConfirmIfExists) {
             let result = app_server.thread_goal_get(thread_id).await;
             if self.current_displayed_thread_id() != Some(thread_id) {
@@ -241,6 +284,11 @@ impl App {
         thread_id: ThreadId,
         status: ThreadGoalStatus,
     ) {
+        if status == ThreadGoalStatus::Active
+            && self.goal_tools_disabled(app_server, thread_id).await
+        {
+            return;
+        }
         let result = app_server
             .thread_goal_set(
                 thread_id,

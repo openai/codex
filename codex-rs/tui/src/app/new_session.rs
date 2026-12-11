@@ -157,6 +157,18 @@ impl App {
         if let Some(defaults) = defaults {
             overlay_model_providers(config, defaults);
         }
+        choices.persistent_available = server.persistent_available_for_new_chat(
+            config,
+            &config.model_provider_id,
+            config.model.as_deref(),
+            Some(&self.model_catalog),
+        ) && !self
+            .provider_writes
+            .get(&server.backend_id())
+            .is_some_and(|write| write.try_lock().map_or(true, |changed| *changed))
+            && !(self.model_catalog.backend == Some(server.backend_id())
+                && (self.chat_widget.restrict_model_picker_to_luna_reserve()
+                    || self.chat_widget.waiting_for_luna_reserve()));
         choices
     }
 

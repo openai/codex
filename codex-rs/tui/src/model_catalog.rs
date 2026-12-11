@@ -15,6 +15,11 @@ pub(crate) type ProviderWrite = Arc<Mutex<bool>>;
 pub(crate) const LUNA_RESERVE_MODEL: &str = "gpt-reserve";
 pub(crate) const LUNA_MODEL: &str = "gpt-6-luna";
 
+/// Check the destination provider’s models before migrating a fresh chat.
+pub(crate) fn migrate_goals_for_new_chat(models: &[ModelPreset], model: Option<&str>) -> bool {
+    model != Some(LUNA_RESERVE_MODEL) && models.iter().any(supports_persistent)
+}
+
 pub(crate) fn supports_persistent(model: &ModelPreset) -> bool {
     model.show_in_picker
         && model.model != LUNA_RESERVE_MODEL
@@ -87,7 +92,7 @@ impl ModelCatalog {
         self.models_for(&self.default_provider)
     }
 
-    fn models_for(&self, provider: &Option<String>) -> &[ModelPreset] {
+    pub(crate) fn models_for(&self, provider: &Option<String>) -> &[ModelPreset] {
         self.models_by_provider
             .get(provider)
             .map(AsRef::as_ref)

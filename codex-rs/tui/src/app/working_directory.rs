@@ -314,6 +314,7 @@ impl App {
                 checkout.root.display()
             ));
         }
+        let mut destination_defaults = None;
         if !has_rollout
             || is_new_worktree
             || (self.runtime_permission_profile_override.is_none()
@@ -344,6 +345,8 @@ impl App {
                         &self.environment_manager,
                         &defaults,
                     );
+                    destination_defaults =
+                        Some((defaults.config.model_provider, defaults.config.model));
                 }
                 Ok(None) => {}
                 Err(error) => {
@@ -487,12 +490,29 @@ impl App {
                 )
                 .await
         } else {
+            // Evaluate the actual destination after applying managed model defaults.
+            let destination_allows_persistent =
+                destination_defaults.is_some_and(|(default_provider, default_model)| {
+                    let provider = app_server.explicit_model_provider(&config);
+                    app_server.persistent_available_for_new_chat(
+                        &config,
+                        provider
+                            .as_deref()
+                            .or(default_provider.as_deref())
+                            .unwrap_or(codex_model_provider_info::OPENAI_PROVIDER_ID),
+                        config.model.as_deref().or(default_model.as_deref()),
+                        Some(&self.model_catalog),
+                    )
+                });
             app_server
                 .start_thread_in_directory(
                     &local_settings,
                     &config,
                     selected_profile.as_ref(),
                     &self.harness_overrides.additional_writable_roots,
+                    destination_allows_persistent
+                        && self.chat_widget.persistent_mode_available()
+                        && !self.chat_widget.waiting_for_luna_reserve(),
                 )
                 .await
         };

@@ -108,6 +108,16 @@ impl LaunchOverrides {
         }
     }
 
+    // Only fresh threads opt out. Resuming or forking must preserve existing goals.
+    pub(super) fn disable_goals(&mut self) {
+        // A new features table would replace unrelated server-side feature overrides.
+        if let Some(features) = self.overrides.get_mut("features") {
+            features["goals"] = false.into();
+        } else {
+            self.overrides.insert("features.goals".into(), false.into());
+        }
+    }
+
     pub(super) fn into_request(mut self) -> Option<HashMap<String, serde_json::Value>> {
         if let Some(effort) = self.effort {
             self.overrides
