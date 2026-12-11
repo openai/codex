@@ -68,6 +68,8 @@ pub(crate) type ToolTelemetryTags = Vec<(&'static str, String)>;
 pub use codex_tools::ToolExecutor;
 pub use codex_tools::ToolExposure;
 
+pub(crate) const RESERVED_EXTERNAL_TOOL_NAMES: &[&str] = &["exec_command", "shell_command"];
+
 /// Typed runtime contract for locally executed tools.
 ///
 /// Implementers provide the shared `ToolExecutor` behavior plus optional
@@ -638,7 +640,7 @@ impl ToolRegistry {
             return false;
         }
         if tool_name.is_default_namespace()
-            && matches!(tool_name.name.as_str(), "exec_command" | "shell_command")
+            && RESERVED_EXTERNAL_TOOL_NAMES.contains(&tool_name.name.as_str())
         {
             tracing::warn!(tool_name = %tool_name, "skipping external tool with reserved name");
             if self.tools.contains_key(&tool_name) {

@@ -56,6 +56,7 @@ pub fn reviewer_tool_policy() -> ToolPolicy {
             .collect(),
         ),
         require_managed_sandbox: true,
+        dynamic_tools_only: false,
         require_unified_exec: true,
         expose_additional_permissions: false,
     }

@@ -47,6 +47,7 @@ use crate::session::startup::SessionStartup;
 use crate::session::startup::SessionStartupGuard;
 use crate::tasks::InterruptedTurnHistoryMarker;
 use crate::thread_startup_metadata::ThreadStartupMetadata;
+use crate::tools::registry::RESERVED_EXTERNAL_TOOL_NAMES;
 use codex_agent_graph_store::AgentGraphStore;
 use codex_agent_graph_store::LocalAgentGraphStore;
 use codex_analytics::AnalyticsEventsClient;
@@ -65,6 +66,7 @@ use codex_extension_api::LoadInstructionsFuture;
 use codex_extension_api::LoadedUserInstructions;
 use codex_extension_api::SessionIsolation;
 use codex_extension_api::ThreadInstructionsProvider;
+use codex_extension_api::ToolPolicy;
 use codex_extension_api::UserInstructionsProvider;
 use codex_extension_api::empty_extension_registry;
 use codex_features::Feature;
@@ -597,6 +599,41 @@ struct ThreadSpawnRequest {
 }
 
 impl ThreadSpawnRequest {
+    fn apply_startup_policies(&self) -> CodexResult<()> {
+        let options = &self.options;
+        let init = &options.thread_extension_init;
+        if init
+            .get::<ToolPolicy>()
+            .is_some_and(|policy| policy.dynamic_tools_only)
+        {
+            if !options.config.ephemeral || !matches!(options.initial_history, InitialHistory::New)
+            {
+                return Err(CodexErr::InvalidRequest(
+                    "a fixed dynamic tool catalog requires a fresh ephemeral thread".into(),
+                ));
+            }
+            for spec in &options.dynamic_tools {
+                let codex_protocol::dynamic_tools::DynamicToolSpec::Function(tool) = spec else {
+                    return Err(CodexErr::InvalidRequest(
+                        "a fixed dynamic tool catalog requires standalone functions".into(),
+                    ));
+                };
+                if RESERVED_EXTERNAL_TOOL_NAMES.contains(&tool.name.as_str()) {
+                    return Err(CodexErr::InvalidRequest(
+                        "reserved dynamic tool name".into(),
+                    ));
+                }
+                codex_tools::parse_dynamic_tool(tool).map_err(|err| {
+                    CodexErr::InvalidRequest(format!(
+                        "unsupported input schema for dynamic tool {}: {err}",
+                        tool.name
+                    ))
+                })?;
+            }
+        }
+        Ok(())
+    }
+
     fn new(
         options: StartThreadOptions,
         auth_manager: Arc<AuthManager>,
@@ -2718,6 +2755,7 @@ impl ThreadManagerState {
             .parent_thread_id
             .or_else(|| options.initial_history.get_resumed_parent_thread_id())
             .or_else(|| source.parent_thread_id());
+        request.apply_startup_policies()?;
         let membership = runtime.admit_session(request.parent_thread_id)?;
         let owns_startup = request.startup.is_none();
         let startup_state = Arc::clone(

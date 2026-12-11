@@ -581,6 +581,68 @@ async fn allowed_tools_filter_sources_before_code_mode_and_discovery() {
 }
 
 #[tokio::test]
+async fn dynamic_only_policy_keeps_the_client_handler_when_names_collide() {
+    let (mut session, mut turn) = make_session_and_context().await;
+    update_config(&mut turn, |config| {
+        config.update_plan_enabled = true;
+        config.tool_registry.error_on_tool_collisions = true;
+        config.tool_registry.turn_metadata_includes_tool_info = true;
+    });
+    set_features(&mut turn, &[Feature::CodeMode, Feature::CodeModeOnly]);
+    update_turn_settings_for_test(&mut turn, |settings| {
+        Arc::make_mut(&mut settings.model_info).use_responses_lite = true;
+    });
+    let policy = Arc::new(codex_extension_api::ToolPolicy {
+        dynamic_tools_only: true,
+        allowed_tools: Some(vec![ToolName::plain("update_plan")]),
+        ..Default::default()
+    });
+    let restriction = codex_extension_api::ToolRestriction::Remove(policy);
+    session.services.extensions = Arc::new(
+        codex_extension_api::ExtensionRegistryBuilder::new()
+            .build_with_tool_policy(Some(Arc::new(move |_, _, _| Some(restriction.clone())))),
+    );
+    let step = StepContext::for_test(Arc::new(turn));
+    let tools = ["update_plan", "excluded"]
+        .map(|name| dynamic_tool(/*namespace*/ None, name, /*defer_loading*/ false));
+    let build = |session: &super::Session, tools: &[DynamicToolSpec]| {
+        super::build_tool_router(
+            session,
+            &step.turn,
+            &step.settings.model_info,
+            &step.environments,
+            &step.mcp,
+            /*apps_enabled*/ false,
+            &step.turn.extension_data,
+            /*tool_suggest_candidates*/ None,
+            tools,
+        )
+    };
+    assert!(
+        matches!(build(&session, &tools), Err(err) if matches!(err.details(), CodexErrorDetails::InvalidRequest(text) if text.contains("startup")))
+    );
+    session.tool_policy = Arc::new(codex_extension_api::ToolPolicy {
+        dynamic_tools_only: true,
+        ..Default::default()
+    });
+    let duplicates = [tools[0].clone(), tools[0].clone()];
+    assert!(
+        matches!(build(&session, &duplicates), Err(err) if matches!(err.details(), CodexErrorDetails::ToolCollision(name) if name == "functions.update_plan"))
+    );
+    let router = build(&session, &tools).expect("a fixed catalog can be restricted at each step");
+    assert_eq!(router.tool_mode(), ToolMode::Direct);
+    let info = router
+        .tool_namespaces_info()
+        .expect("requested tool metadata");
+    assert!(info["functions"].functions["update_plan"].direct);
+    let specs = router.model_visible_specs();
+    let [ToolSpec::Function(tool)] = specs.as_ref() else {
+        panic!("expected only the supplied function");
+    };
+    assert_eq!(tool.description, "update_plan dynamic tool");
+}
+
+#[tokio::test]
 async fn reviewer_tool_policy_exclude_optional_core_tools() {
     let (mut session, mut turn) = make_session_and_context().await;
     session.tool_policy = Arc::new(codex_guardian_reviewer::reviewer_tool_policy());

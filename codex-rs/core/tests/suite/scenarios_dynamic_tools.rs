@@ -45,6 +45,87 @@ fn has_tool(body: serde_json::Value, name: &str) -> bool {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fixed_client_tool_handles_a_builtin_name() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let server = start_mock_server().await;
+    let fixture = test_codex()
+        .with_config(|config| {
+            configure_dynamic_tool_scenario(config);
+            config.update_plan_enabled = true;
+        })
+        .build(&server)
+        .await?;
+    let options = |ephemeral| {
+        let mut options = StartThreadOptions::new(fixture.config.clone());
+        options.config.ephemeral = ephemeral;
+        options.dynamic_tools = vec![tool("update_plan")];
+        options
+            .thread_extension_init
+            .insert(codex_extension_api::ToolPolicy {
+                dynamic_tools_only: true,
+                ..Default::default()
+            });
+        options
+    };
+    let mut invalid = options(/*ephemeral*/ true);
+    let DynamicToolSpec::Function(spec) = &mut invalid.dynamic_tools[0] else {
+        unreachable!()
+    };
+    spec.input_schema = json!({"type": "null"});
+    for (request, reason) in [
+        (options(/*ephemeral*/ false), "ephemeral"),
+        (invalid, "schema"),
+    ] {
+        let err = fixture
+            .thread_manager
+            .start_thread(request)
+            .await
+            .err()
+            .expect("invalid catalog");
+        assert!(
+            matches!(
+                err.details(),
+                codex_protocol::error::CodexErrorDetails::InvalidRequest(message) if message.contains(reason)
+            ),
+            "{err}"
+        );
+    }
+    let thread = fixture
+        .thread_manager
+        .start_thread(options(/*ephemeral*/ true))
+        .await?
+        .thread;
+    assert!(thread.replace_dynamic_tools(Vec::new()).await.is_err());
+    let mock =
+        responses::mount_function_call_agent_response(&server, "plan", "{}", "update_plan").await;
+    thread
+        .start_or_steer_turn(TurnInputRequest::user_input(vec![text("Update the plan.")]))
+        .await?;
+    wait_for_event(&thread, |event| {
+        matches!(event, EventMsg::DynamicToolCallRequest(call) if call.tool == "update_plan" && call.call_id == "plan")
+    }).await;
+    thread
+        .submit(Op::DynamicToolResponse {
+            id: "plan".into(),
+            response: DynamicToolResponse {
+                content_items: vec![DynamicToolCallOutputContentItem::InputText {
+                    text: "client plan".into(),
+                }],
+                success: true,
+            },
+        })
+        .await?;
+    wait_for_event(&thread, |event| matches!(event, EventMsg::TurnComplete(_))).await;
+    assert_eq!(
+        mock.completion
+            .single_request()
+            .function_call_output_content_and_success("plan"),
+        Some((Some("client plan".into()), None))
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn dynamic_tools_update_preserves_pending_calls_and_survives_resume() -> Result<()> {
     skip_if_no_network!(Ok(()));
     let server = start_mock_server().await;

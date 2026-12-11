@@ -188,6 +188,26 @@ pub(crate) fn build_tool_router(
         Some(ToolRestriction::Remove(policy)) => Arc::new(session.tool_policy.intersect(&policy)),
         None => Arc::clone(&session.tool_policy),
     };
+    let mut registry = ToolRegistry::with_tool_policy(Arc::clone(&tool_policy));
+    if tool_policy.dynamic_tools_only {
+        // Removing a built-in at runtime could expose a previously shadowed client handler.
+        if !session.tool_policy.dynamic_tools_only {
+            return Err(CodexErrorDetails::InvalidRequest(
+                "dynamic-only tool selection must be established at startup".into(),
+            )
+            .into());
+        }
+        append_dynamic_tool_runtimes(dynamic_tools, &mut registry);
+        return assemble_tool_router(
+            turn_context,
+            model_info,
+            registry,
+            Vec::new(),
+            ToolMode::Direct,
+            BTreeMap::new(),
+            /*exec_definitions*/ None,
+        );
+    }
     let context = CoreToolPlanContext {
         tool_policy: &tool_policy,
         turn_context,
@@ -199,7 +219,6 @@ pub(crate) fn build_tool_router(
         default_agent_type_description: &default_agent_type_description,
         wait_agent_timeouts: wait_agent_timeout_options(turn_context),
     };
-    let mut registry = ToolRegistry::with_tool_policy(Arc::clone(&tool_policy));
     add_core_tool_sources(&context, &mut registry);
 
     let registered_mcp_tools = session.services.mcp_handler_cache.append_mcp_tools(
@@ -606,6 +625,26 @@ pub(crate) fn finalize_tool_router(
         .map_err(|error| CodexErrorDetails::InvalidRequest(error.to_string()))?;
     let (code_mode_tool_names, exec_definitions) =
         register_code_mode_executors(turn_context, model_info, &mut registry, &indirect_prefixes);
+    assemble_tool_router(
+        turn_context,
+        model_info,
+        registry,
+        hosted_specs,
+        tool_mode,
+        code_mode_tool_names,
+        exec_definitions,
+    )
+}
+
+fn assemble_tool_router(
+    turn_context: &TurnContext,
+    model_info: &ModelInfo,
+    registry: ToolRegistry,
+    hosted_specs: Vec<ToolSpec>,
+    tool_mode: ToolMode,
+    code_mode_tool_names: BTreeMap<String, ToolName>,
+    exec_definitions: Option<Arc<codex_code_mode::ExecDefinitions>>,
+) -> CodexResult<ToolRouter> {
     let include_tool_namespaces_info = turn_context
         .config
         .tool_registry
@@ -668,20 +707,29 @@ pub(crate) fn finalize_tool_router(
         }
     }
 
-    let model_visible_specs = build_model_visible_specs(
-        turn_context,
-        model_info,
-        &registry,
-        &code_mode_tool_names,
-        hosted_specs,
-    );
+    let (model_visible_specs, child_management_tools) = if registry.tool_policy.dynamic_tools_only {
+        let specs = registry
+            .entries()
+            .map(|tool| Arc::unwrap_or_clone(tool.spec()))
+            .collect();
+        (specs, Vec::new())
+    } else {
+        (
+            build_model_visible_specs(
+                turn_context,
+                model_info,
+                &registry,
+                &code_mode_tool_names,
+                hosted_specs,
+            ),
+            required_child_management_tool_names(turn_context, model_info),
+        )
+    };
     let tool_namespaces_info = include_tool_namespaces_info
         .then(|| {
             collect_tool_namespaces_info(&registry, &code_mode_tool_names, &model_visible_specs)
         })
         .filter(|info| !info.is_empty());
-    let child_management_tools = required_child_management_tool_names(turn_context, model_info);
-
     let router = ToolRouter::from_parts(
         registry,
         model_visible_specs,
