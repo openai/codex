@@ -117,7 +117,17 @@ impl Session {
         state.history.has_tool_declarations()
     }
 
-    #[tracing::instrument(name = "world_state.build", level = "info", skip_all)]
+    #[tracing::instrument(
+        name = "world_state.build",
+        level = "info",
+        skip_all,
+        fields(
+            thread_id = %self.thread_id,
+            turn_id = %step_context.turn.sub_id,
+            preparation_id = step_context.extension_data.get::<super::PreparationId>()
+                .map(|id| tracing::field::display(id.0))
+        )
+    )]
     pub(crate) async fn build_world_state_for_step(
         &self,
         step_context: &StepContext,
