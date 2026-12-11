@@ -1,7 +1,9 @@
 use super::*;
 use crate::realtime_history::RealtimeHistoryState;
+use crate::realtime_history::handoff::PreparedRealtimeInput;
 use crate::session::InputOrigin;
 use crate::session::UserInputMetadata;
+use crate::session::tests::attach_thread_persistence;
 use crate::session::tests::make_session_and_context;
 use codex_extension_api::ExtensionData;
 use codex_extension_api::NativeRealtimeOrigin;
@@ -13,14 +15,12 @@ use codex_protocol::protocol::ItemStartedEvent;
 use codex_protocol::protocol::RealtimeConversationStartedEvent;
 use codex_protocol::protocol::RealtimeConversationVersion;
 use codex_protocol::protocol::RealtimeHandoffRequested;
+use futures::FutureExt;
 use pretty_assertions::assert_eq;
 use std::sync::Arc;
 use tracing_subscriber::prelude::*;
 
-#[tokio::test]
-async fn failed_realtime_receipt_preserves_sibling_input_before_sampling() {
-    // The fixture has no live thread, so committing a reserved handoff fails.
-    let (mut session, turn_context) = make_session_and_context().await;
+fn reserve_realtime_handoff(session: &mut Session) -> PreparedRealtimeInput {
     let mut history = RealtimeHistoryState::default();
     history.frame_enrollment = Some(true);
     history.observe(&EventMsg::RealtimeConversationStarted(
@@ -39,6 +39,47 @@ async fn failed_realtime_receipt_preserves_sibling_input_before_sampling() {
         .unwrap();
     assert!(history.reserve_handoff(handoff.id));
     session.realtime_history = Some(tokio::sync::Mutex::new(history));
+    handoff
+}
+
+#[tokio::test]
+#[expect(
+    clippy::await_holding_invalid_type,
+    reason = "Record the input under the session lock, then block acceptance on realtime history."
+)]
+async fn cancelling_handoff_after_seal_requires_recovery() {
+    let (mut session, turn) = make_session_and_context().await;
+    attach_thread_persistence(&mut session).await;
+    let handoff = reserve_realtime_handoff(&mut session);
+    let mut item =
+        session.response_item_from_user_input(&[ResolvedUserInput::text(handoff.input.clone())]);
+    item.set_id(Some(ResponseItemId::for_admitted_user_input(handoff.id)));
+    item.set_turn_id_if_missing(&turn.sub_id);
+
+    let (envelope, guard) = session
+        .record_realtime_handoff_input(
+            &mut *session.state.lock().await,
+            &turn.sub_id,
+            item.into(),
+            &handoff,
+            /*settings_event*/ None,
+            turn.model_info().truncation_policy.into(),
+        )
+        .await
+        .unwrap();
+
+    // Cancel while acceptance is waiting to record the committed handoff ID.
+    let _history = session.realtime_history.as_ref().unwrap().lock().await;
+    let finish = session.finish_realtime_handoff(&handoff, &envelope, guard);
+    assert!(finish.now_or_never().is_none());
+    assert!(session.turn_starts_closed());
+}
+
+#[tokio::test]
+async fn failed_realtime_receipt_preserves_sibling_input_before_sampling() {
+    // The fixture has no live thread, so committing a reserved handoff fails.
+    let (mut session, turn_context) = make_session_and_context().await;
+    let handoff = reserve_realtime_handoff(&mut session);
     let sibling_id = uuid::Uuid::now_v7();
     let input = |text, id, realtime_handoff_id| TurnInput::UserInput {
         content: vec![ResolvedUserInput::text(text)],
