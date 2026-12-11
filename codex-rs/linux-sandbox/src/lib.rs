@@ -12,6 +12,8 @@ mod bwrap;
 #[cfg(target_os = "linux")]
 mod credential_file;
 #[cfg(target_os = "linux")]
+mod credential_file_env;
+#[cfg(target_os = "linux")]
 mod daemon_mounts;
 #[cfg(target_os = "linux")]
 mod exec_util;

@@ -32,6 +32,11 @@ for path in [home / "first", home / "second"]:
         path,
     ]
 
+carrier = os.memfd_create("command-env", os.MFD_ALLOW_SEALING)
+os.write(carrier, b'{"PATH":"/usr/bin:/bin","LD_LIBRARY_PATH":"/command-only"}')
+fcntl.fcntl(carrier, fcntl.F_ADD_SEALS, seals)
+descriptors.append(carrier)
+launch += ["--credential-file-command-env-fd", str(carrier)]
 duplicate = fcntl.fcntl(descriptors[0], fcntl.F_DUPFD_CLOEXEC, 100)
 descriptors.append(duplicate)
 options = dict(
@@ -55,6 +60,8 @@ echo writable > nested/result
 if mv nested moved; then exit 1; fi
 test ! -e "/proc/$$/fd/$1"
 test ! -r "/proc/1/fd/$1"
+test ! -e "/proc/$$/fd/$2"
+test "$LD_LIBRARY_PATH" = /command-only
 if cat ../denied || (echo changed >> ../first) || mv ../first ../away; then exit 1; fi
 test "$(cat ../first)" = masked
 echo ready
@@ -62,7 +69,7 @@ read -r release
 test "$(cat ../alias)" = masked
 echo done > result
 """
-cmd = launch + ["--", "/bin/sh", "-ec", probe, "sh", str(duplicate)]
+cmd = launch + ["--", "/bin/sh", "-ec", probe, "sh", str(duplicate), str(carrier)]
 with subprocess.Popen(cmd, stdin=subprocess.PIPE, **options) as child:
     if child.stdout.readline() != b"ready\n":
         _, error = child.communicate()

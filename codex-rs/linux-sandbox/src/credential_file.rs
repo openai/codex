@@ -33,6 +33,7 @@ fn refuse(reason: &'static str) -> io::Error {
 pub(crate) struct Projection {
     files: BTreeMap<PathBuf, (File, File)>,
     identities: BTreeSet<(u64, u64)>,
+    command_env: File,
 }
 
 impl Projection {
@@ -40,6 +41,7 @@ impl Projection {
         paths: Vec<PathBuf>,
         sources: Vec<RawFd>,
         replacements: Vec<RawFd>,
+        command_env: File,
         policy: &FileSystemSandboxPolicy,
         cwd: &Path,
     ) -> io::Result<Self> {
@@ -120,7 +122,11 @@ impl Projection {
                 return Err(refuse("duplicate projected credential path"));
             }
         }
-        Ok(Self { files, identities })
+        Ok(Self {
+            files,
+            identities,
+            command_env,
+        })
     }
 
     pub(crate) fn apply(mut self, args: &mut BwrapArgs) -> io::Result<()> {
@@ -189,8 +195,15 @@ impl Projection {
             remaining = &mut remaining[2..];
         }
 
-        args.args
-            .insert(separator + 2, "--verify-credential-procfs".into());
+        args.args.splice(
+            separator + 2..separator + 2,
+            [
+                "--verify-credential-procfs".into(),
+                "--credential-file-command-env-fd".into(),
+                self.command_env.as_raw_fd().to_string(),
+            ],
+        );
+        args.preserved_files.push(self.command_env);
         let mut tree = vec!["--tmpfs".to_owned(), "/".to_owned()];
         let mut pending = vec![(PathBuf::from("/"), File::open("/")?)];
         let mut count = 0;

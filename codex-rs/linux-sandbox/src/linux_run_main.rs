@@ -165,6 +165,10 @@ pub struct LinuxSandboxCommand {
     #[arg(long = "verify-fd-mount", hide = true)]
     pub verify_fd_mounts: Vec<String>,
 
+    /// Sealed command environment applied only inside the sandbox.
+    #[arg(long, hide = true)]
+    credential_file_command_env_fd: Option<i32>,
+
     /// Parallel lists of original descriptors, sealed replacement descriptors and paths.
     #[arg(long, hide = true, requires = "credential_file_path")]
     credential_file_source_fd: Vec<i32>,
@@ -228,6 +232,7 @@ pub fn run_main() -> ! {
         credential_file_masked_fd,
         credential_file_path,
         verify_credential_procfs,
+        credential_file_command_env_fd,
         no_proc,
         inherit_pid_namespace,
         command,
@@ -289,6 +294,18 @@ pub fn run_main() -> ! {
     } = resolve_permission_profile(permission_profile).unwrap_or_else(|err| panic!("{err}"));
     ensure_legacy_landlock_mode_supports_policy(use_legacy_landlock, &file_system_sandbox_policy);
 
+    if credential_file_command_env_fd.is_some()
+        != (!credential_file_path.is_empty() || verify_credential_procfs)
+    {
+        panic!("credential projection requires a sealed command environment");
+    }
+    let mut command_env = credential_file_command_env_fd.map(|fd| {
+        if credential_file_source_fd.contains(&fd) || credential_file_masked_fd.contains(&fd) {
+            panic!("invalid credential environment handoff");
+        }
+        crate::credential_file_env::claim(fd)
+            .unwrap_or_else(|_| panic!("invalid protected command environment"))
+    });
     let projection = (!credential_file_path.is_empty()).then(|| {
         if file_system_sandbox_policy.has_full_disk_write_access() {
             panic!("credential files require a read-only root");
@@ -297,6 +314,9 @@ pub fn run_main() -> ! {
             credential_file_path,
             credential_file_source_fd,
             credential_file_masked_fd,
+            command_env
+                .take()
+                .unwrap_or_else(|| panic!("missing protected command environment")),
             &file_system_sandbox_policy,
             &sandbox_policy_cwd,
         )
@@ -340,6 +360,11 @@ pub fn run_main() -> ! {
             panic!("Linux sandbox retained effective or permitted capabilities");
         }
 
+        // Close the carrier before claiming any proxy control descriptors.
+        let child_environment = command_env.map(|file| {
+            crate::credential_file_env::read(file)
+                .unwrap_or_else(|_| panic!("invalid protected command environment"))
+        });
         let (socks_bridge, proxy_routing) = if let Some(context) = &managed_network {
             let spec = proxy_route_spec
                 .as_deref()
@@ -397,6 +422,9 @@ pub fn run_main() -> ! {
             }
             reset_forwarded_signal_handlers_to_default();
             signal_mask.restore();
+            if let Some(environment) = child_environment {
+                crate::credential_file_env::exec(command, environment);
+            }
             exec_or_panic(command);
         }
 
