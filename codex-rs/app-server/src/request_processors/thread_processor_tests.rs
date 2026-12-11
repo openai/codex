@@ -310,6 +310,8 @@ mod thread_processor_behavior_tests {
                 thread_id: thread_id.to_string(),
                 turn_id: "turn".to_string(),
                 item_ids: ids.map(str::to_string).into(),
+                defer_images: false,
+                defer_output: None,
             },
         )
         .await

@@ -2224,14 +2224,21 @@ pub struct ThreadItemsReadParams {
     pub turn_id: String,
     /// Item IDs to retrieve. Supply 1 to 100 IDs.
     pub item_ids: Vec<String>,
+    /// Replace eligible inline images with references. Defaults to false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub defer_images: bool,
+    /// Choose which saved outputs to omit. Leave unset to retrieve the full saved output.
+    #[ts(optional = nullable)]
+    pub defer_output: Option<ThreadItemOutputDeferral>,
 }
 
 /// EXPERIMENTAL - persisted items returned in canonical stored order.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]
-#[ts(export_to = "v2/")]
-pub struct ThreadItemsReadResponse {
-    pub data: Vec<ThreadItemEntry>,
+#[schemars(rename = "ThreadItemsReadResponse")]
+#[ts(export_to = "v2/", concrete(Rows = Rows))]
+pub struct ThreadItemsReadResponse<Rows = Vec<ThreadItemEntry>> {
+    pub data: Rows,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]

@@ -1919,7 +1919,7 @@ async fn thread_turns_list_rejects_unmaterialized_loaded_thread() -> Result<()> 
 }
 
 #[tokio::test]
-async fn thread_items_list_defers_requested_outputs() -> Result<()> {
+async fn thread_items_list_and_read_defer_requested_outputs_and_images() -> Result<()> {
     use codex_protocol::items::CommandExecutionStatus::Completed;
     use codex_protocol::items::CommandExecutionStatus::Declined;
     use codex_protocol::items::CommandExecutionStatus::Failed;
@@ -1930,6 +1930,15 @@ async fn thread_items_list_defers_requested_outputs() -> Result<()> {
         params["limit"] = json!(100);
         let id = server
             .send_request("thread/items/list", Some(params))
+            .await?;
+        timeout(DEFAULT_READ_TIMEOUT, server.read_response(id)).await?
+    }
+
+    async fn read(server: &mut TestAppServer, mut params: Value) -> Result<Value> {
+        // Request a subset in reverse order. Reads still return it in stored order.
+        params["itemIds"] = json!(["photo", "large-mcp", "large"]);
+        let id = server
+            .send_request("thread/items/read", Some(params))
             .await?;
         timeout(DEFAULT_READ_TIMEOUT, server.read_response(id)).await?
     }
@@ -1978,8 +1987,23 @@ async fn thread_items_list_defers_requested_outputs() -> Result<()> {
         ));
     }
     let mcp_items = mcp_output_deferral_items(thread_id)?;
-    let expected_count = commands.len() + mcp_items.len();
+    let image_index = commands.len() + mcp_items.len();
     items.extend(mcp_items);
+    let url = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
+    items.push(paginated_completed_item(
+        thread_id,
+        "turn",
+        CoreTurnItem::UserMessage(UserMessageItem {
+            id: "photo".to_string(),
+            client_id: Some("message".to_string()),
+            content: vec![codex_protocol::user_input::UserInput::Image {
+                image: codex_protocol::models::ImageReference::Inline {
+                    image_url: url.to_string(),
+                },
+                detail: None,
+            }],
+        }),
+    ));
     store
         .append_items(AppendThreadItemsParams { thread_id, items })
         .await?;
@@ -2003,8 +2027,13 @@ async fn thread_items_list_defers_requested_outputs() -> Result<()> {
     let mut params = json!({"threadId": thread_id, "turnId": "turn"});
     let full = list(&mut stable, params.clone()).await?;
     let entries = full["data"].as_array().expect("list entries");
-    assert_eq!(entries.len(), expected_count);
+    assert_eq!(entries.len(), image_index + 1);
+    assert_eq!(entries[image_index]["item"]["content"][0]["url"], url);
     let mcp_index = commands.len();
+    let selected = |page: &Value| {
+        let rows = &page["data"];
+        json!({"data": [rows[0], rows[mcp_index], rows[image_index]]})
+    };
     assert_eq!(entries[mcp_index]["item"]["id"], "large-mcp");
     let saved = &entries[mcp_index]["item"]["result"];
     let preview = saved["content"][0]["text"].as_str().expect("saved preview");
@@ -2102,6 +2131,11 @@ async fn thread_items_list_defers_requested_outputs() -> Result<()> {
         let response = list(&mut experimental, params.clone()).await?;
         assert_eq!(response, expected);
 
+        assert_eq!(
+            read(&mut experimental, params.clone()).await?,
+            selected(&response)
+        );
+
         let page: ThreadItemsListResponse = serde_json::from_value(response)?;
         let deferred: Vec<_> = page
             .data
@@ -2119,11 +2153,40 @@ async fn thread_items_list_defers_requested_outputs() -> Result<()> {
                         .turn_id
                         .clone(),
                     item_ids: deferred.into_iter().map(|item| item.item_id).collect(),
+                    defer_images: false,
+                    defer_output: None,
                 },
             })
             .await?;
         assert_eq!(exact, json!({"data": originals}));
     }
+
+    let mut params = json!({"threadId": thread_id, "turnId": "turn", "deferImages": true});
+    let projected = list(&mut experimental, params.clone()).await?;
+    let by_id = read(&mut experimental, params.clone()).await?;
+    assert_eq!(by_id, selected(&projected));
+    let image = &by_id["data"][2]["item"]["content"][0];
+    assert!(image.get("url").is_none());
+    let mut reference = image["imageRef"].clone();
+    assert_eq!(reference["sourceKey"], "message:0");
+    reference["threadId"] = json!(thread_id);
+    let id = experimental
+        .send_request("thread/images/read", Some(reference))
+        .await?;
+    let recovered: Value = timeout(DEFAULT_READ_TIMEOUT, experimental.read_response(id)).await??;
+    assert_eq!(recovered, json!({"url": url}));
+
+    params["deferOutput"] = json!({"commandExecution": true, "mcpToolCall": true});
+    let projected = list(&mut experimental, params.clone()).await?;
+    assert_eq!(read(&mut experimental, params).await?, selected(&projected));
+    assert_eq!(
+        read(
+            &mut experimental,
+            json!({"threadId": thread_id, "turnId": "turn"})
+        )
+        .await?,
+        selected(&full)
+    );
 
     let across_turns = list(
         &mut experimental,
@@ -2795,6 +2858,8 @@ async fn paginated_history_lists_and_legacy_reads_use_projected_turns_and_items(
                 "missing".to_string(),
             ],
             turn_id: "turn-1".to_string(),
+            defer_images: false,
+            defer_output: None,
         })
         .await?;
     let read: ThreadItemsReadResponse =
@@ -2916,6 +2981,8 @@ async fn thread_items_read_validates_ids_before_history_access() -> Result<()> {
         thread_id: "00000000-0000-4000-8000-000000000123".to_string(),
         item_ids: vec!["item".to_string()],
         turn_id: "turn".to_string(),
+        defer_images: false,
+        defer_output: None,
     };
     for item_ids in [
         Vec::new(),

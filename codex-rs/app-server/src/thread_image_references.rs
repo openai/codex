@@ -13,8 +13,6 @@ use codex_app_server_protocol::ThreadItem;
 use codex_app_server_protocol::ThreadItemEntry;
 use codex_app_server_protocol::ThreadItemPayload;
 use codex_app_server_protocol::ThreadItemRows;
-use codex_app_server_protocol::ThreadItemsListPage;
-use codex_app_server_protocol::ThreadItemsListResponse;
 use codex_app_server_protocol::ThreadListEntry;
 use codex_app_server_protocol::ThreadListInput;
 use codex_app_server_protocol::ThreadListItem;
@@ -216,9 +214,8 @@ fn project_item(turn_id: &str, item: ThreadItem) -> ThreadListItem {
     }
 }
 
-pub(crate) fn project_items(page: ThreadItemsListResponse) -> ThreadItemsListPage<ThreadItemRows> {
-    let entries = page
-        .data
+pub(crate) fn project_items(items: Vec<ThreadItemEntry>) -> ThreadItemRows {
+    let entries = items
         .into_iter()
         .map(|entry| ThreadListEntry {
             entry: ThreadItemEntry {
@@ -230,11 +227,7 @@ pub(crate) fn project_items(page: ThreadItemsListResponse) -> ThreadItemsListPag
             },
         })
         .collect();
-    ThreadItemsListPage {
-        data: ThreadListRows::Projected(entries),
-        next_cursor: page.next_cursor,
-        backwards_cursor: page.backwards_cursor,
-    }
+    ThreadListRows::Projected(entries)
 }
 
 pub(crate) fn project_summaries(

@@ -137,6 +137,11 @@ pub fn generate_ts_with_options(
     crate::StartupGatewayOAuthChangedNotification::export_all_to(out_dir)?;
     ClientRequest::export_all_to(out_dir)?;
     export_client_responses(out_dir, options.experimental_api)?;
+    if options.experimental_api {
+        // Both item methods export ThreadListEntry. Keep the narrower type for
+        // clients that omit deferImages and can rely on inline images.
+        <crate::ThreadItemEntry>::export_all_to(out_dir)?;
+    }
     ClientNotification::export_all_to(out_dir)?;
     crate::UserVerificationRpcError::export_all_to(out_dir)?;
     crate::ModelProviderError::export_all_to(out_dir)?;

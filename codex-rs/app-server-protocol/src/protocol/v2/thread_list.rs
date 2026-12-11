@@ -1,4 +1,4 @@
-//! List-only image references. Inputs and persisted items keep their original types.
+//! Image references for history responses. Inputs and persisted items keep their original types.
 
 use super::ImageGenerationFailure;
 use super::ImageGenerationInputImage;

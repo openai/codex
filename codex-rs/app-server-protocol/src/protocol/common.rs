@@ -120,10 +120,11 @@ macro_rules! experimental_method_entry {
 
 #[cfg(test)]
 macro_rules! experimental_type_entry {
-    (#[experimental($reason:expr)] $ty:ty) => {
-        stringify!($ty)
+    (#[experimental($reason:expr)] $ty:ty $(, $stable_schema:ty)?) => {
+        // Strip the exported schema name even when the runtime response is generic.
+        [$(stringify!($stable_schema),)? stringify!($ty)][0]
     };
-    ($ty:ty) => {
+    ($ty:ty $(, $stable_schema:ty)?) => {
         ""
     };
 }
@@ -430,7 +431,7 @@ macro_rules! client_request_definitions {
         #[cfg(test)]
         pub(crate) const EXPERIMENTAL_CLIENT_METHOD_RESPONSE_TYPES: &[&str] = &[
             $(
-                experimental_type_entry!($(#[experimental($reason)])? $response),
+                experimental_type_entry!($(#[experimental($reason)])? $response $(, $stable_schema)?),
             )*
         ];
 
@@ -996,7 +997,9 @@ client_request_definitions! {
         params: v2::ThreadItemsReadParams,
         // Explicitly concurrent: this primarily reads append-only rollout storage.
         serialization: None,
-        response: v2::ThreadItemsReadResponse,
+        response: v2::ThreadItemsReadResponse<v2::ThreadItemRows>,
+        stable_schema: v2::ThreadItemsReadResponse,
+        experimental_schema: v2::ThreadItemsReadResponse<Vec<v2::ThreadListEntry>>,
     },
     #[experimental("thread/images/read")]
     ThreadImageRead => "thread/images/read" {
