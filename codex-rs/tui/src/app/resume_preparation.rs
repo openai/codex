@@ -1049,14 +1049,28 @@ impl App {
             .parked_stores
             .contains_key(&key)
             .then(|| app_server.history_pagination(thread_id));
-        let resume = crate::boxed_future!(app_server.resume_thread_for_navigation(
+        let resume = crate::boxed_future!(app_server.prepare_thread_for_navigation(
             local_settings,
             config.clone(),
             thread_id,
             model,
             permissions,
         ));
-        let resumed = match self.wait_for_opening_task(tui, resume).await {
+        let prepared = self.wait_for_opening_task(tui, resume).await;
+        let resumed = match prepared {
+            Ok(crate::app_server_session::PreparedNavigation::Attached(resumed)) => Ok(*resumed),
+            Ok(crate::app_server_session::PreparedNavigation::Cloud(candidate)) => {
+                // After posting the commit we must finish adopting its stream, even on Back.
+                if let Some(opening) = &mut self.agents_overview.cloud_open {
+                    opening.set_phase(super::cloud_open::Phase::Committing);
+                    tui.frame_requester().schedule_frame();
+                }
+                self.wait_for_opening_task(tui, app_server.commit_cloud_navigation(*candidate))
+                    .await
+            }
+            Err(error) => Err(error),
+        };
+        let resumed = match resumed {
             Ok(resumed) => resumed,
             Err(error) => {
                 let Some(mut view) = ThreadOpenState::from_error(&error, thread_id) else {
@@ -1173,6 +1187,9 @@ impl App {
         };
         let (resumed, view) = match resumed {
             Ok(opened) => opened,
+            Err(err) if err.is::<super::cloud_open::Canceled>() => {
+                return Err(AppRunControl::Continue);
+            }
             Err(err) if err.is::<thread_open::HistoryReadError>() => {
                 self.add_session_picker_error(err.to_string());
                 return Err(AppRunControl::Continue);

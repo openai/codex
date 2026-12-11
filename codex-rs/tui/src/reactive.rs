@@ -70,6 +70,12 @@ impl<K: Eq, T: Send + Sync + 'static> Resources<K, T> {
         self.0.retain(|(key, _)| keep(key));
     }
 
+    /// A focused view follows its most recently bound input. Older completions
+    /// warm their own entries without changing the selection.
+    pub(crate) fn selected(&self) -> Option<(&K, &Resource<T>)> {
+        self.0.front().map(|(key, resource)| (key, resource))
+    }
+
     pub(crate) fn bind(
         &mut self,
         key: K,
@@ -94,18 +100,84 @@ impl<K: Eq, T: Send + Sync + 'static> Resources<K, T> {
             }
             value = current.snapshot();
         }
+        let resource = Resource::load(value, frames, async move { load.await.map(Arc::new) });
+        self.0.push_front((key, resource.clone()));
+        self.0.truncate(RETAINED_READS);
+        resource
+    }
+}
+
+impl<T: Send + Sync + 'static> Resource<T> {
+    /// Project a cached value only while its owner remains authorized. Revoke
+    /// both snapshot and ready readers and wake an idle screen on invalidation.
+    pub(crate) fn guarded<F>(
+        mut self,
+        frames: FrameRequester,
+        validate: impl Fn() -> F + Send + 'static,
+    ) -> Self
+    where
+        F: Future<Output = bool> + Send,
+    {
+        let (tx, rx) = watch::channel(Snapshot {
+            value: None,
+            completed: None,
+        });
+        tokio::spawn(async move {
+            let publish = |value, completed| {
+                tx.send_replace(Snapshot { value, completed });
+                frames.schedule_frame();
+            };
+            let monitor = async move {
+                let mut changed = true;
+                let mut loading = true;
+                loop {
+                    let next = changed.then(|| {
+                        let state = self.0.borrow_and_update();
+                        (state.value.clone(), state.completed.clone())
+                    });
+                    let allowed = tokio::time::timeout(Duration::from_secs(2), validate());
+                    if !allowed.await.unwrap_or(false) {
+                        return "The saved login could not be validated.";
+                    }
+                    if let Some((value, completed)) = next {
+                        loading = completed.is_none();
+                        if value.is_some() || !loading {
+                            publish(value, completed);
+                        }
+                    }
+                    changed = tokio::select! {
+                        update = self.0.changed(), if loading => match update {
+                            Ok(()) => true,
+                            Err(_) => return "Background read stopped",
+                        },
+                        _ = tokio::time::sleep(Duration::from_secs(1)) => false,
+                    };
+                }
+            };
+            tokio::select! {
+                biased;
+                _ = tx.closed() => {},
+                error = monitor => publish(None, Some((Instant::now(), Err(error.to_owned())))),
+            }
+        });
+        Self(rx)
+    }
+
+    /// A view-owned read or projection. Drop the view to cancel it.
+    pub(crate) fn load(
+        value: Option<Arc<T>>,
+        frames: FrameRequester,
+        load: impl Future<Output = Result<Arc<T>, String>> + Send + 'static,
+    ) -> Self {
         let (tx, rx) = watch::channel(Snapshot {
             value,
             completed: None,
         });
-        let resource = Resource(rx);
-        self.0.push_front((key, resource.clone()));
-        self.0.truncate(RETAINED_READS);
         tokio::spawn(async move {
             let result = tokio::select! {
                 biased;
                 _ = tx.closed() => return,
-                result = load => result.map(Arc::new),
+                result = load => result,
             };
             tx.send_modify(|state| {
                 if let Ok(value) = &result {
@@ -115,7 +187,7 @@ impl<K: Eq, T: Send + Sync + 'static> Resources<K, T> {
             });
             frames.schedule_frame();
         });
-        resource
+        Self(rx)
     }
 }
 

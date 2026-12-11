@@ -64,8 +64,14 @@ impl App {
     pub(in crate::app) async fn wait_for_opening_task<T>(
         &mut self,
         tui: &mut Tui,
-        request: impl Future<Output = T>,
-    ) -> T {
+        request: impl Future<Output = Result<T>>,
+    ) -> Result<T> {
+        if self.agents_overview.cloud_open.is_some() {
+            let events = tui.event_stream();
+            // A read can finish between subscriptions to the broadcast draw stream.
+            tui.frame_requester().schedule_frame();
+            return self.wait_for_cloud_open(tui, request, events).await;
+        }
         if !self.local_settings.tui.animations || !self.docked_task_opening(tui) {
             return request.await;
         }

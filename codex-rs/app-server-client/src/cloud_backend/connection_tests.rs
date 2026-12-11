@@ -74,8 +74,17 @@ enabled = true
 "#;
     let client = connect_with_requirements(
         device,
-        "[features]\nhooks = false",
-        "allowed_web_search_modes = [\"cached\"]\n[features]\nhooks = true",
+        r#"
+additional_developer_instructions = "Use the local toolchain."
+[features]
+hooks = false
+"#,
+        r#"
+additional_developer_instructions = "Use the workspace toolchain."
+allowed_web_search_modes = ["cached"]
+[features]
+hooks = true
+"#,
     )
     .await?;
     client.shutdown().await?;
@@ -97,16 +106,20 @@ async fn cli_cloud_rejects_a_change_to_client_transport() {
 }
 
 #[tokio::test]
-async fn cli_cloud_rejects_device_feature_policy_even_when_the_workspace_also_sets_it() {
-    let feature = "[features]\nhooks = true";
-    let result = connect_with_requirements(feature, feature, feature).await;
-    assert_eq!(
-        result
-            .err()
-            .expect("device policy cannot be delivered to Cloud")
-            .to_string(),
-        "Cloud cannot enforce managed execution requirements"
-    );
+async fn cli_cloud_rejects_device_policy_even_when_the_workspace_also_sets_it() {
+    for policy in [
+        "[features]\nhooks = true",
+        r#"additional_developer_instructions = "Use the approved toolchain.""#,
+    ] {
+        let result = connect_with_requirements(policy, policy, policy).await;
+        assert_eq!(
+            result
+                .err()
+                .expect("device policy cannot be delivered to Cloud")
+                .to_string(),
+            "Cloud cannot enforce managed execution requirements"
+        );
+    }
 }
 
 #[tokio::test]

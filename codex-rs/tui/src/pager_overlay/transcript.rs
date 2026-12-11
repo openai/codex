@@ -717,10 +717,14 @@ impl TranscriptOverlay {
             self.is_done = true;
             return Some(ViewAction::Changed);
         }
-        if self.view.navigate_pager(key, &self.cells, &self.keymap) {
+        if self.navigate_pager(key) {
             return Some(ViewAction::Changed);
         }
         self.view.handle_key(key, &self.cells)
+    }
+
+    pub(crate) fn navigate_pager(&mut self, key: KeyEvent) -> bool {
+        self.view.navigate_pager(key, &self.cells, &self.keymap)
     }
 
     pub(crate) fn cancel_pending_jump(&mut self) {

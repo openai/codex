@@ -151,6 +151,7 @@ fn client_requirements(mut requirements: ConfigRequirementsToml) -> Result<Confi
     requirements.rules = None;
     requirements.auto_review = None;
     requirements.guardian_policy_config = None;
+    requirements.additional_developer_instructions = None;
     let mut requirements = device_client_requirements(requirements)?;
 
     // Hooks run on the executor. Other features can configure the client's

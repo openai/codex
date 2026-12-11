@@ -22,6 +22,7 @@ mod read_state;
 mod realtime;
 mod rollout_history;
 pub(crate) use read_state::unread_revision;
+pub(crate) use rollout_history::PreparedNavigation;
 mod side_chat_history;
 use side_chat_history::side_context_checkpoint;
 mod launch_overrides;

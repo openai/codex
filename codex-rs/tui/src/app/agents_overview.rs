@@ -101,6 +101,8 @@ impl OverviewThreads {
 #[derive(Default)]
 pub(super) struct AgentsOverviewState {
     pub(super) workspace: super::conversation_workspace::Workspace,
+    pub(super) cloud_previews: super::agents_overview_preload::CloudPreviews,
+    pub(super) cloud_open: Option<Box<super::cloud_open::CloudOpen>>,
     /// Identifies the query that populated the cached search results.
     pub(super) search_id: Uuid,
     pub(super) pending_usage: Option<(ThreadId, Uuid)>,
@@ -498,6 +500,10 @@ impl App {
     pub(super) fn reset_agents_overview_discovery(&mut self, backend_id: BackendId) {
         let selected = self.selected_backend_id();
         let overview = &mut self.agents_overview;
+        overview.cloud_previews.clear();
+        if let Some(opening) = &mut overview.cloud_open {
+            opening.preview = None;
+        }
         overview.initialized.remove(&backend_id);
         overview.discovery.remove(&backend_id);
         overview.cloud_inventory_dirty.remove(&backend_id);
@@ -532,6 +538,10 @@ impl App {
         backend_id: BackendId,
     ) -> Option<tokio::task::JoinHandle<()>> {
         let overview = &mut self.agents_overview;
+        if overview.cloud_open.is_none() {
+            overview.cloud_previews.clear();
+        }
+
         let mut canceled = None;
         if overview
             .active_refresh

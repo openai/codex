@@ -51,3 +51,31 @@ async fn clearing_detaches_old_results_and_changing_input_cancels_orphaned_reads
         .await
         .unwrap();
 }
+
+#[tokio::test(start_paused = true)]
+async fn guarded_refresh_retains_cached_history_until_revocation() {
+    let cached = Some(Arc::new("cached"));
+    for result in [Some(Ok(Arc::new("new"))), Some(Err("offline".into())), None] {
+        let (frames, mut draws) = FrameRequester::test_channel();
+        let (save, load) = oneshot::channel();
+        let data = Resource::load(cached.clone(), FrameRequester::test_dummy(), async {
+            load.await.unwrap()
+        });
+        let (tx, rx) = watch::channel(true);
+        let mut view = data.guarded(frames, move || std::future::ready(*rx.borrow()));
+        assert_eq!(view.snapshot(), None);
+        let first_frame = tokio::time::timeout(FRESH_FOR, draws.recv());
+        first_frame.await.unwrap().unwrap();
+        assert_eq!(view.snapshot(), cached);
+        if let Some(result) = result {
+            save.send(result.clone()).unwrap();
+            draws.recv().await.unwrap();
+            assert_eq!(view.ready().await, result);
+            assert_eq!(view.snapshot(), result.ok().or_else(|| cached.clone()));
+        }
+        tx.send(false).unwrap();
+        draws.recv().await.unwrap();
+        assert_eq!(view.snapshot(), None);
+        assert!(view.ready().await.is_err());
+    }
+}

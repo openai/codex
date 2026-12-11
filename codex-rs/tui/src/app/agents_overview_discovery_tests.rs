@@ -695,6 +695,7 @@ async fn open_discovered_cloud_thread(scenario: CloudOpen) -> Result<()> {
                 /*limit*/ 10,
             );
             tokio::time::timeout(timeout, page_started.notified()).await?;
+            tui.pause_events();
             tokio::time::timeout(
                 timeout,
                 app.resume_backend_session(&mut tui, &mut backends, target),
@@ -1418,6 +1419,8 @@ async fn enter_overview_thread(
     events: &mut mpsc::UnboundedReceiver<AppEvent>,
     expected: ThreadId,
 ) -> Result<SessionTarget> {
+    // This fixture injects keys directly and has no terminal input source.
+    tui.pause_events();
     let index = app
         .agents_overview
         .visible_thread_ids
