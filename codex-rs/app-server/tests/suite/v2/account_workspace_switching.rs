@@ -38,6 +38,20 @@ enum SwitchScenario {
 async fn workspace_switch_validates_and_preserves_managed_login(
     scenario: SwitchScenario,
 ) -> Result<()> {
+    if scenario == SwitchScenario::BrowserSignIn {
+        return sso_sign_in_and_cancel().await;
+    }
+    run_workspace_switch(scenario).await
+}
+
+// Only the browser sign-in scenario opens the fixed login callback port.
+// Match the generated case name so Bazel can keep its lock users together.
+#[serial(login_port)]
+async fn sso_sign_in_and_cancel() -> Result<()> {
+    run_workspace_switch(SwitchScenario::BrowserSignIn).await
+}
+
+async fn run_workspace_switch(scenario: SwitchScenario) -> Result<()> {
     let home = TempDir::new()?;
     let backend = MockServer::start().await;
     Mock::given(path("/backend-api/wham/settings/user"))
