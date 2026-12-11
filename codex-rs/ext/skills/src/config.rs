@@ -5,6 +5,8 @@ use std::num::NonZeroUsize;
 pub struct SkillsExtensionConfig {
     /// Whether the available-skills catalog is included in model context.
     pub include_instructions: bool,
+    /// Presentation of the prepared skill inventory.
+    pub catalog_layout: codex_config::SkillCatalogLayout,
     /// Whether skill additions and edits share a cumulative metadata budget until compaction.
     pub catalog_deltas_enabled: bool,
     /// Whether descriptions are omitted from rendered catalogs only.

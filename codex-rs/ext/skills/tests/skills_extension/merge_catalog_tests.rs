@@ -316,6 +316,49 @@ fn selected_plugins(roots: &[Option<&str>], disabled: &[&str]) -> SelectedPlugin
 }
 
 #[tokio::test]
+async fn grouped_v2_catalog_routes_through_the_cloud_package_to_an_executor() -> TestResult {
+    let mut config = default_config();
+    config.catalog_layout = codex_config::SkillCatalogLayout::DescriptionsAndNames;
+    let cloud = cloud_skill("work");
+    let installed = installed_skill("matching", "work")?;
+    let harness = MergeHarness::new(
+        provider(vec![installed.clone()]),
+        provider(vec![cloud.clone()]),
+        config,
+    )
+    .await?;
+    harness
+        .turn_store
+        .insert(selected_plugins(&[None, Some("env-1:matching")], &[]));
+    let tools = harness.tools(&harness.step_store).await;
+    let rendered = harness.render().await?;
+    assert!(
+        rendered.contains(
+            "- deploy [cloud, executor via skills.installations] (plugin, 1 skill) | work"
+        ),
+        "{rendered}"
+    );
+    let list = call_tool(&tools, "list", json!({"authority":{"kind":"cloud"}})).await?;
+    let package = &list["skills"][0]["package"];
+    assert_eq!(package, &json!(cloud.id.0));
+    let locations = call_tool(&tools, "installations", json!({"package":package})).await?;
+    let environment = locations["installations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|location| location.get("environment_id"))
+        .expect("executor installation");
+    let result = call_tool(
+        &tools,
+        "read",
+        json!({"package":package,"source":{"kind":"executor","environment_id": environment}}),
+    )
+    .await?;
+    assert_eq!(result["resource"], installed.main_prompt.as_str());
+    Ok(())
+}
+
+#[tokio::test]
 async fn v2_merged_skills_preserve_cloud_metadata_and_accepted_plugin_routes() -> TestResult {
     let cloud = cloud_skill("work");
     let mut installed = Vec::new();

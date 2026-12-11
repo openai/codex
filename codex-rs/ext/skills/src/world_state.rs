@@ -25,6 +25,21 @@ const NO_HOST_SKILLS_BODY: &str =
 const HIDDEN_HOST_SKILLS_BODY: &str = "\n## Host skills update\nHost skills are not listed automatically. Explicit skill mentions can still be resolved when available.\n";
 const OMITTED_HOST_SKILLS_BODY: &str = "\n## Host skills update\nHost skills are available but omitted from the model-visible skills list because the skills context budget was exceeded.\n";
 
+/// Status-only fragments do not establish a catalog or consume a listing budget.
+pub(crate) fn is_catalog_status(body: &str) -> bool {
+    [
+        NO_EXECUTOR_SKILLS_BODY,
+        HIDDEN_EXECUTOR_SKILLS_BODY,
+        NO_CLOUD_SKILLS_BODY,
+        HIDDEN_CLOUD_SKILLS_BODY,
+        NO_HOST_SKILLS_BODY,
+        HIDDEN_HOST_SKILLS_BODY,
+        OMITTED_HOST_SKILLS_BODY,
+    ]
+    .iter()
+    .any(|notice| body.trim() == notice.trim())
+}
+
 pub(crate) type CatalogRenderCallback = Box<dyn Fn() + Send + Sync>;
 
 #[derive(Serialize)]

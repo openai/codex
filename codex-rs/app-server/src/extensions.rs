@@ -142,6 +142,7 @@ pub(crate) fn thread_extensions(
         skill_providers,
         |config: &Config| codex_skills_extension::SkillsExtensionConfig {
             include_instructions: config.include_skill_instructions,
+            catalog_layout: config.skill_catalog_layout,
             catalog_deltas_enabled: config
                 .features
                 .enabled(codex_features::Feature::SkillCatalogDeltas),

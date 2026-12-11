@@ -1,7 +1,6 @@
 //! Bounded, append-only aliases shared by rendering and reads within a live thread.
 //! Step snapshots retain their assignments; aliases are not persisted across resume or fork.
 
-#[cfg(test)]
 use std::collections::BTreeMap;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -225,7 +224,6 @@ impl AliasPlan {
     }
 
     /// Keep mappings already printed in this context window valid across inventory changes and resume.
-    #[cfg(test)]
     pub(crate) fn preserve_host_roots(&mut self, published: &BTreeMap<String, String>) {
         if published.is_empty() {
             return;

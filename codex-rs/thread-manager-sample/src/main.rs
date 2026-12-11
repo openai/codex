@@ -290,6 +290,7 @@ async fn new_config(
         include_collaboration_mode_instructions: false,
         include_skill_instructions: false,
         skill_max_context_tokens: None,
+        skill_catalog_layout: Default::default(),
         cloud_skill_enabled: false,
         orchestrator_mcp_enabled: false,
         include_environment_context: false,

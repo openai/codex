@@ -35,8 +35,8 @@ const ROOTS_HEADING: &str =
     "### Skill roots\nThese mappings replace earlier mappings for the same aliases.\n";
 const SKILLS_HEADING: &str = "### Added or updated skills:\n";
 
-const REVALIDATE_SKILLS: &str = "Some previously listed skills are no longer available. Verify current access before relying on a skill from this source.\n";
-const RESTORED_SKILLS: &str = "Some previously unavailable skills are available again. Verify current access before relying on a skill from this source.\n";
+pub(crate) const REVALIDATE_SKILLS: &str = "Some previously listed skills are no longer available. Verify current access before relying on a skill from this source.\n";
+pub(crate) const RESTORED_SKILLS: &str = "Some previously unavailable skills are available again. Verify current access before relying on a skill from this source.\n";
 
 #[derive(Clone, Copy, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -68,11 +68,16 @@ pub(crate) struct CatalogUsage {
 }
 
 impl CatalogUsage {
-    fn measure(cost: impl Fn(SkillMetadataBudget) -> usize) -> Self {
+    pub(crate) fn measure(cost: impl Fn(SkillMetadataBudget) -> usize) -> Self {
         Self {
             tokens: cost(SkillMetadataBudget::Tokens(0)),
             characters: cost(SkillMetadataBudget::Characters(0)),
         }
+    }
+
+    pub(crate) fn add(&mut self, cost: Self) {
+        self.tokens += cost.tokens;
+        self.characters += cost.characters;
     }
 
     pub(crate) fn cost(self, budget: SkillMetadataBudget) -> usize {
@@ -406,8 +411,7 @@ impl UpdateDraft {
             return false;
         }
         *remaining = remaining.with_limit(remaining.limit().saturating_sub(charge));
-        snapshot.usage.tokens += cost.tokens;
-        snapshot.usage.characters += cost.characters;
+        snapshot.usage.add(cost);
         if let Some((root, line)) = new_mapping {
             snapshot
                 .roots

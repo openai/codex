@@ -16,7 +16,6 @@ mod host_snapshot;
 mod invocation;
 mod loader;
 mod preparation;
-#[cfg(test)]
 mod prompt_catalog;
 pub mod provider;
 mod render;

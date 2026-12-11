@@ -72,11 +72,12 @@ async fn contribute_prompt(
     session_store: &ExtensionData,
     thread_store: &ExtensionData,
 ) -> Vec<codex_extension_api::PromptFragment> {
+    let step_store = ExtensionData::new("step");
     let mut fragments = Vec::new();
     for contributor in registry.context_contributors() {
         fragments.extend(
             contributor
-                .contribute_thread_context(session_store, thread_store)
+                .contribute_thread_context(session_store, thread_store, &step_store)
                 .await,
         );
     }

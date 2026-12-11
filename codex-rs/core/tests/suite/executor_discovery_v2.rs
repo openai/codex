@@ -1241,6 +1241,7 @@ pub(super) async fn check_discovery_readiness(failure: DiscoveryFailure) -> Resu
         )),
         |_config: &Config| SkillsExtensionConfig {
             include_instructions: true,
+            catalog_layout: Default::default(),
             catalog_deltas_enabled: false,
             omit_descriptions: false,
             max_context_tokens: None,
@@ -1756,6 +1757,7 @@ pub(super) async fn check_acquisition(enabled: bool, version: &'static str) -> R
         )),
         |config: &Config| codex_skills_extension::SkillsExtensionConfig {
             include_instructions: true,
+            catalog_layout: config.skill_catalog_layout,
             catalog_deltas_enabled: config.features.enabled(Feature::SkillCatalogDeltas),
             omit_descriptions: false,
             max_context_tokens: config.skill_max_context_tokens,
@@ -2454,6 +2456,7 @@ async fn auth_rotation_refreshes_plugin_acceptance_before_merged_skills() -> Res
             )),
         |_config: &Config| SkillsExtensionConfig {
             include_instructions: true,
+            catalog_layout: Default::default(),
             catalog_deltas_enabled: false,
             omit_descriptions: false,
             max_context_tokens: None,

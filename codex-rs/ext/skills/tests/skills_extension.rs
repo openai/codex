@@ -1030,7 +1030,7 @@ async fn selected_executor_catalog_caches_root_selections_per_turn_and_reuses_di
         .await;
 
     let prompt_fragments = registry.context_contributors()[0]
-        .contribute_thread_context(&session_store, &thread_store)
+        .contribute_thread_context(&session_store, &thread_store, &step_store)
         .await;
     assert!(prompt_fragments.is_empty());
 
@@ -2824,7 +2824,7 @@ async fn model_context_window_scales_executor_and_cloud_catalogs() -> TestResult
     model_info.context_window = Some(10_000);
 
     let thread_fragments = registry.context_contributors()[0]
-        .contribute_thread_context(&session_store, &thread_store)
+        .contribute_thread_context(&session_store, &thread_store, &ExtensionData::new("step"))
         .await;
     assert!(thread_fragments.is_empty());
 
@@ -3426,6 +3426,7 @@ fn test_entry(
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct TestConfig {
     include_instructions: bool,
+    catalog_layout: codex_config::SkillCatalogLayout,
     catalog_deltas_enabled: bool,
     omit_descriptions: bool,
     bundled_skills_enabled: bool,
@@ -3435,6 +3436,7 @@ struct TestConfig {
 fn default_config() -> TestConfig {
     TestConfig {
         include_instructions: true,
+        catalog_layout: Default::default(),
         catalog_deltas_enabled: false,
         omit_descriptions: false,
         bundled_skills_enabled: true,
@@ -3445,6 +3447,7 @@ fn default_config() -> TestConfig {
 fn skills_extension_config(config: &TestConfig) -> SkillsExtensionConfig {
     SkillsExtensionConfig {
         include_instructions: config.include_instructions,
+        catalog_layout: config.catalog_layout,
         catalog_deltas_enabled: config.catalog_deltas_enabled,
         omit_descriptions: config.omit_descriptions,
         max_context_tokens: None,

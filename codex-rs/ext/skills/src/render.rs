@@ -235,7 +235,7 @@ impl SkillMetadataBudget {
         }
     }
 
-    fn cost_from_counts(self, chars: usize, bytes: usize) -> usize {
+    pub(crate) fn cost_from_counts(self, chars: usize, bytes: usize) -> usize {
         match self {
             Self::Tokens(_) => {
                 bytes.saturating_add(APPROX_BYTES_PER_TOKEN.saturating_sub(1))

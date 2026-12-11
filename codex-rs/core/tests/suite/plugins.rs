@@ -118,6 +118,7 @@ fn skills_extensions() -> Arc<ExtensionRegistry<Config>> {
 fn skills_extension_config(config: &Config) -> SkillsExtensionConfig {
     SkillsExtensionConfig {
         include_instructions: config.include_skill_instructions,
+        catalog_layout: config.skill_catalog_layout,
         catalog_deltas_enabled: config.features.enabled(Feature::SkillCatalogDeltas),
         omit_descriptions: false,
         max_context_tokens: config.skill_max_context_tokens,

@@ -94,6 +94,7 @@ fn state() -> SkillsThreadState {
     SkillsThreadState::new(
         SkillsExtensionConfig {
             include_instructions: true,
+            catalog_layout: Default::default(),
             catalog_deltas_enabled: false,
             omit_descriptions: false,
             max_context_tokens: None,

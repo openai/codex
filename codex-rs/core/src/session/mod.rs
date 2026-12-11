@@ -5632,6 +5632,7 @@ impl Session {
                 .contribute_thread_context(
                     &self.services.session_extension_data,
                     &self.services.thread_extension_data,
+                    &step_context.extension_data,
                 )
                 .await
             {

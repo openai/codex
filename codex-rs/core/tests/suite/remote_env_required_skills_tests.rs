@@ -75,6 +75,7 @@ async fn required_environment_skill_gates_inference(availability: Availability) 
         SkillProviders::new().with_executor_provider(Arc::new(CatalogSkillProvider { catalog })),
         |_: &Config| SkillsExtensionConfig {
             include_instructions: false,
+            catalog_layout: Default::default(),
             catalog_deltas_enabled: false,
             omit_descriptions: false,
             max_context_tokens: None,

@@ -20,7 +20,7 @@ const ELLIPSIS: &str = "...";
 
 /// Count exact bytes in token mode so partial tokens can be shared across rows.
 /// The tags are ASCII and are paid once per fragment in either budget unit.
-fn body_budget(budget: SkillMetadataBudget) -> (usize, fn(&str) -> usize) {
+pub(super) fn body_budget(budget: SkillMetadataBudget) -> (usize, fn(&str) -> usize) {
     let tags = SKILLS_INSTRUCTIONS_OPEN_TAG.len() + SKILLS_INSTRUCTIONS_CLOSE_TAG.len();
     match budget {
         SkillMetadataBudget::Tokens(tokens) => (
@@ -171,7 +171,7 @@ pub(super) fn fit<T>(
     Some(best)
 }
 
-struct Row<'a> {
+pub(super) struct Row<'a> {
     entry: &'a Entry,
     children: BTreeSet<&'a str>,
     minimum: String,
@@ -181,7 +181,7 @@ struct Row<'a> {
 }
 
 impl<'a> Row<'a> {
-    fn new(entry: &'a Entry) -> Self {
+    pub(super) fn new(entry: &'a Entry) -> Self {
         Self::from_membership(
             entry,
             entry.children(),
@@ -190,7 +190,7 @@ impl<'a> Row<'a> {
         )
     }
 
-    fn from_membership(
+    pub(super) fn from_membership(
         entry: &'a Entry,
         children: BTreeSet<&'a str>,
         routes: impl Iterator<Item = &'a str>,
@@ -205,6 +205,17 @@ impl<'a> Row<'a> {
             names_bytes: children.iter().map(|name| name.len() + 2).sum::<usize>() + 1,
             children,
         }
+    }
+
+    pub(super) fn line(&self, layout: SkillCatalogLayout, ceiling: usize) -> String {
+        let mut line = String::new();
+        self.write(
+            &mut line,
+            layout,
+            ceiling,
+            &mut SkillRenderReport::default(),
+        );
+        line
     }
 
     fn write(

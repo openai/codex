@@ -99,6 +99,7 @@ impl ContextContributor for HistoryNotesExtension {
         &'a self,
         session_store: &'a ExtensionData,
         thread_store: &'a ExtensionData,
+        _step_store: &'a ExtensionData,
     ) -> ExtensionFuture<'a, Vec<PromptFragment>> {
         Box::pin(async move {
             let Some(backend) = thread_store.get::<HttpBackend>() else {

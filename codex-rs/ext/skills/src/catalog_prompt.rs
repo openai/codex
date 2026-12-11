@@ -7,7 +7,6 @@ pub(crate) const COMPACT_HOST_PATHS: &str = "For `name [r0]` or `plugin:name [r0
 const RESOURCE_ALIAS_INSTRUCTIONS: &str = "- Root aliases: Pass short package locators directly to `skills.read`; it resolves their matching alias from `### Skill roots`.";
 
 /// Grouped listings explain discovery beside the rows, before these shared reading rules.
-#[cfg(test)]
 pub(crate) fn grouped_usage_instructions() -> String {
     source_usage_instructions("description", "")
 }

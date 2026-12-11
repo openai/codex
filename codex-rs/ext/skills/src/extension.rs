@@ -193,8 +193,16 @@ where
         &'a self,
         session_store: &'a ExtensionData,
         thread_store: &'a ExtensionData,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Vec<PromptFragment>> + Send + 'a>> {
+        step_store: &'a ExtensionData,
+    ) -> ExtensionFuture<'a, Vec<PromptFragment>> {
         Box::pin(async move {
+            // World State owns the grouped catalog, including the initial listing.
+            if step_store
+                .get::<SkillsStepState>()
+                .is_some_and(|step| step.config.catalog_layout.is_grouped())
+            {
+                return Vec::new();
+            }
             let Some(thread_state) = thread_store.get::<SkillsThreadState>() else {
                 return Vec::new();
             };
@@ -254,7 +262,37 @@ where
         &'a self,
         input: WorldStateContributionInput<'a>,
     ) -> ExtensionFuture<'a, Vec<WorldStateSectionContribution>> {
-        Box::pin(async move { render_world_state_sections(Arc::clone(&self.event_sink), input) })
+        Box::pin(async move {
+            if let Some(step) = input.step_store.get::<SkillsStepState>()
+                && step.config.catalog_layout.is_grouped()
+            {
+                let plugins = input
+                    .step_store
+                    .get::<codex_utils_plugins::PluginIndex>()
+                    .unwrap_or_default();
+                if !step.config.include_instructions {
+                    return Vec::new();
+                }
+                if step.host_catalog.is_some() {
+                    // Core handles explicit host mentions, including ambiguous names.
+                    input.turn_store.insert(HostSkillsCatalogInWorldState);
+                }
+                let budget = skill_metadata_budget(
+                    input.model_info.resolved_context_window(),
+                    step.config.max_context_tokens,
+                );
+                return vec![crate::prompt_catalog::grouped_world_state_section(
+                    step.config.catalog_layout,
+                    plugins,
+                    crate::prompt_catalog::CatalogAccess::for_step(&input),
+                    step,
+                    budget,
+                    input.model_info.include_skills_usage_instructions,
+                    input.extension_metrics,
+                )];
+            }
+            render_world_state_sections(Arc::clone(&self.event_sink), input)
+        })
     }
 }
 
@@ -346,14 +384,19 @@ where
             if !host_catalog_in_world_state && let Some(host_skills) = host_skills {
                 catalog.extend(host_skills.clone());
             }
-            catalog.extend(self.providers.list_for_turn(query).await);
+            if config.catalog_layout == codex_config::SkillCatalogLayout::Legacy {
+                catalog.extend(self.providers.list_for_turn(query).await);
+            }
             for warning in bounded_warnings(&catalog.warnings) {
                 self.emit_warning(thread_store.level_id(), Some(&input.turn_id), warning);
             }
 
             let selected_entries = collect_explicit_skill_mentions(input.user_input, &catalog);
             let mut fragments: Vec<Box<dyn ContextualUserFragment + Send>> = Vec::new();
-            if config.include_instructions && !host_catalog_in_world_state {
+            if config.include_instructions
+                && !host_catalog_in_world_state
+                && config.catalog_layout == codex_config::SkillCatalogLayout::Legacy
+            {
                 let mut turn_catalog = catalog.clone();
                 turn_catalog.entries.retain(|entry| {
                     entry.authority.kind != SkillSourceKind::Executor

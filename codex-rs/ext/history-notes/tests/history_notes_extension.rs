@@ -197,7 +197,7 @@ async fn installed_extension_exposes_and_invokes_history_notes_tools() -> TestRe
     );
 
     let hints = registry.context_contributors()[0]
-        .contribute_thread_context(&session_store, &thread_store)
+        .contribute_thread_context(&session_store, &thread_store, &step_store)
         .await;
     assert_eq!(
         hints,
@@ -382,7 +382,7 @@ async fn installed_extension_exposes_and_invokes_history_notes_tools() -> TestRe
             .await;
         assert!(
             registry.context_contributors()[0]
-                .contribute_thread_context(&session_store, &thread_store)
+                .contribute_thread_context(&session_store, &thread_store, &step_store)
                 .await
                 .is_empty()
         );
@@ -397,7 +397,7 @@ async fn installed_extension_exposes_and_invokes_history_notes_tools() -> TestRe
     ));
     assert!(
         registry.context_contributors()[0]
-            .contribute_thread_context(&session_store, &thread_store)
+            .contribute_thread_context(&session_store, &thread_store, &step_store)
             .await
             .is_empty()
     );
@@ -417,7 +417,7 @@ async fn installed_extension_exposes_and_invokes_history_notes_tools() -> TestRe
     assert!(exposed_tools(&registry, &session_store, &thread_store).is_empty());
     assert!(
         registry.context_contributors()[0]
-            .contribute_thread_context(&session_store, &thread_store)
+            .contribute_thread_context(&session_store, &thread_store, &step_store)
             .await
             .is_empty()
     );

@@ -814,6 +814,8 @@ pub struct Config {
 
     /// Optional token budget override for the available-skills catalog.
     pub skill_max_context_tokens: Option<NonZeroUsize>,
+    /// Presentation of the available skills in model context.
+    pub skill_catalog_layout: codex_config::SkillCatalogLayout,
 
     /// Whether cloud skills are discovered and exposed to the model.
     pub cloud_skill_enabled: bool,
@@ -4923,6 +4925,7 @@ impl Config {
             include_collaboration_mode_instructions,
             include_skill_instructions,
             skill_max_context_tokens,
+            skill_catalog_layout: Default::default(),
             cloud_skill_enabled,
             orchestrator_mcp_enabled,
             include_environment_context,

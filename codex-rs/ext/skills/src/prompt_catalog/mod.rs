@@ -5,6 +5,8 @@ mod budget;
 mod entries_tests;
 mod visible;
 use visible::VisibleSkillCatalog;
+mod world_state;
+pub(crate) use world_state::grouped_world_state_section;
 #[cfg(test)]
 #[path = "catalog_tests.rs"]
 mod tests;
@@ -30,6 +32,16 @@ pub(crate) struct CatalogAccess {
 }
 
 impl CatalogAccess {
+    pub(crate) fn for_step(input: &codex_extension_api::WorldStateContributionInput<'_>) -> Self {
+        Self {
+            grants: input.step_store.get::<crate::TurnSkillFilesystemGrants>(),
+            repository_environment: match input.environments {
+                [only] => Some(only.environment_id.clone()),
+                _ => None,
+            },
+        }
+    }
+
     fn record(&self, entry: &mut Entry, environment: &str, package: &str) {
         let key = serde_json::json!([environment, package]).to_string();
         let id = blake3::hash(key.as_bytes()).to_hex().to_string();

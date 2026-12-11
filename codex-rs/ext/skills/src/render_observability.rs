@@ -9,9 +9,11 @@ use codex_otel::THREAD_SKILLS_TRUNCATED_METRIC;
 
 use crate::render::SkillMetadataBudget;
 use crate::render::SkillRenderReport;
+use codex_config::SkillCatalogLayout;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum CatalogSurface {
+    Window(SkillCatalogLayout),
     ThreadContext,
     ExecutorWorldState,
     CloudWorldState,
@@ -22,6 +24,11 @@ pub(crate) enum CatalogSurface {
 impl CatalogSurface {
     fn as_str(self) -> &'static str {
         match self {
+            Self::Window(SkillCatalogLayout::Legacy) => "window_legacy",
+            Self::Window(SkillCatalogLayout::Descriptions) => "window_descriptions",
+            Self::Window(SkillCatalogLayout::DescriptionsAndNames) => {
+                "window_descriptions_and_names"
+            }
             Self::ThreadContext => "thread_context",
             Self::ExecutorWorldState => "executor_world_state",
             Self::CloudWorldState => "cloud_world_state",
@@ -102,6 +109,26 @@ pub(crate) fn record_catalog_metrics(
     let tags = [("catalog_surface", catalog_surface.as_str())];
     for (name, value, boundaries) in samples {
         extension_metrics.histogram_with_boundaries(name, value, boundaries, &tags);
+    }
+}
+
+pub(crate) fn record_grouped_counts(
+    metrics: &dyn ExtensionMetrics,
+    layout: SkillCatalogLayout,
+    plugin_rows: usize,
+    printed_names: usize,
+) {
+    let tags = [("catalog_surface", CatalogSurface::Window(layout).as_str())];
+    for (name, count) in [
+        ("codex.skills.catalog.plugin_rows", plugin_rows),
+        ("codex.skills.catalog.printed_child_names", printed_names),
+    ] {
+        metrics.histogram_with_boundaries(
+            name,
+            i64::try_from(count).unwrap_or(i64::MAX),
+            THREAD_SKILLS_COUNT_METRIC_BUCKETS.as_slice(),
+            &tags,
+        );
     }
 }
 

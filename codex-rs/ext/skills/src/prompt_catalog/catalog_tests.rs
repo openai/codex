@@ -1,9 +1,18 @@
 #![cfg(test)]
 
 use super::*;
+use crate::SkillsExtensionConfig;
+use crate::catalog::SkillAuthority;
+use crate::catalog::SkillCatalog;
+use crate::catalog::SkillCatalogEntry;
+use crate::catalog::SkillPackageId;
+use crate::catalog::SkillResourceId;
 use crate::render::SkillMetadataBudget;
+use crate::step_state::CatalogStatus;
+use crate::step_state::SkillStepCatalog;
 use codex_protocol::protocol::SKILLS_INSTRUCTIONS_CLOSE_TAG;
 use codex_protocol::protocol::SKILLS_INSTRUCTIONS_OPEN_TAG;
+use codex_protocol_test_support::ContentItemTestExt;
 use codex_utils_string::approx_token_count;
 use pretty_assertions::assert_eq;
 
@@ -176,6 +185,118 @@ fn both_caps_preserve_names_and_share_remaining_space() {
         ]
         .into()
     );
+}
+
+#[test]
+fn grouped_updates_only_emit_visible_changes_within_the_remaining_window_budget() {
+    use codex_extension_api::PreviousWorldStateSection::Absent;
+    use codex_extension_api::PreviousWorldStateSection::Known;
+    use std::sync::Arc;
+
+    for layout in [
+        SkillCatalogLayout::Descriptions,
+        SkillCatalogLayout::DescriptionsAndNames,
+    ] {
+        let section = |children: &[&str], description: &str, limit| {
+            let entries = children
+                .iter()
+                .map(|name| {
+                    let mut skill = SkillCatalogEntry::new(
+                        SkillPackageId(format!("skill://notes/{name}")),
+                        SkillAuthority::new(SkillSourceKind::Cloud, "cloud"),
+                        format!("notes:{name}"),
+                        "Child instructions.",
+                        SkillResourceId::new(format!("skill://notes/{name}/SKILL.md")),
+                    )
+                    .with_remote_plugin_id(Some("notes-id".into()));
+                    skill.plugin_description = Some(description.into());
+                    skill
+                })
+                .collect();
+            let step = SkillsStepState {
+                discovery_v2: false,
+                tools_enabled: true,
+                host_catalog: None,
+                host_reads: None,
+                catalog: SkillStepCatalog::new(
+                    /*cloud*/ None,
+                    SkillCatalog {
+                        entries,
+                        ..Default::default()
+                    },
+                    /*discovery_v2*/ false,
+                    Default::default(),
+                ),
+                cloud_status: CatalogStatus::Enabled,
+                config: SkillsExtensionConfig {
+                    include_instructions: true,
+                    catalog_layout: Default::default(),
+                    catalog_deltas_enabled: false,
+                    omit_descriptions: false,
+                    max_context_tokens: None,
+                    bundled_skills_enabled: false,
+                    cloud_skill_enabled: true,
+                },
+            };
+            grouped_world_state_section(
+                layout,
+                Arc::default(),
+                CatalogAccess::default(),
+                Arc::new(step),
+                SkillMetadataBudget::Tokens(limit),
+                /*include_usage*/ false,
+                /*metrics*/ None,
+            )
+        };
+        let long = "A long description ".repeat(30);
+        let initial = section(&["find", "save"], &long, 1000);
+        let (snapshot, first) = initial.render_diff(Absent);
+        let snapshot = snapshot.unwrap();
+        let first = first.unwrap();
+        let clipped_edit = section(&["find", "save"], &format!("{long}new ending"), 1000);
+        assert!(clipped_edit.render_diff(Known(&snapshot)).1.is_none());
+        let removed = section(&["save"], &long, 1000);
+        let (snapshot, update) = removed.render_diff(Known(&snapshot));
+        assert!(update.is_none());
+        let snapshot = snapshot.unwrap();
+        let edited = section(&["save"], "Save notes.", 1000);
+        let (updated, update) = edited.render_diff(Known(&snapshot));
+        let update = update.unwrap();
+        assert!(
+            update
+                .body()
+                .clone()
+                .expect_text()
+                .contains("notes [cloud] (plugin, 1 skill) - Save notes.")
+        );
+        assert!(edited.render_diff(Known(&updated.unwrap())).1.is_none());
+        let cost = |body: &str| {
+            approx_token_count(&format!(
+                "{SKILLS_INSTRUCTIONS_OPEN_TAG}{body}{SKILLS_INSTRUCTIONS_CLOSE_TAG}"
+            ))
+        };
+        let limit =
+            cost(&first.body().clone().expect_text()) + cost(&update.body().clone().expect_text());
+        for (cap, fits) in [(limit - 1, false), (limit, true)] {
+            let (state, delta) =
+                section(&["save"], "Save notes.", cap).render_diff(Known(&snapshot));
+            assert_eq!(delta.is_some(), fits);
+            if fits {
+                let added = section(&["save", "publish"], "Save notes.", cap);
+                assert!(added.render_diff(Known(&state.unwrap())).1.is_none());
+                assert!(
+                    added
+                        .render_diff(Absent)
+                        .1
+                        .unwrap()
+                        .body()
+                        .clone()
+                        .expect_text()
+                        .contains("(plugin, 2 skills)")
+                );
+            }
+        }
+    }
 }
 
 #[test]

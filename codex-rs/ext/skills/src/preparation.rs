@@ -51,6 +51,27 @@ pub(crate) async fn prepare_catalogs(
         CatalogStatus::Disabled
     };
     let mut catalog = thread_state.prepare_step_catalog(cloud, executor, discovery_v2);
+    if config.catalog_layout.is_grouped() {
+        // The grouped window and explicit mentions must see the same custom provider snapshot.
+        let custom = providers
+            .list_for_turn(SkillListQuery {
+                turn_id: Some(input.turn_id.to_string()),
+                executor_roots: Vec::new(),
+                host_snapshot: HostSkillsSnapshot::for_step(input.step_store, input.turn_store),
+                include_plugin_descriptions: false,
+                include_host_skills: false,
+                include_bundled_skills: config.bundled_skills_enabled,
+                include_cloud_skills: false,
+                mcp_resources: input
+                    .session_store
+                    .get::<SkillsSessionState>()
+                    .and_then(|state| state.mcp_resources.clone()),
+                executor_capability_discovery: None,
+                executor_capability_discovery_v2: None,
+            })
+            .await;
+        catalog.merged.extend(custom);
+    }
     catalog.cloud_plugin_names = input
         .selected_plugins
         .hosted_plugin_display_names
@@ -144,7 +165,8 @@ async fn discover_executor_catalog(
         turn_id: Some(input.turn_id.to_string()),
         executor_roots: input.ready_selected_capability_roots.to_vec(),
         host_snapshot: None,
-        include_plugin_descriptions: false,
+        include_plugin_descriptions: config.include_instructions
+            && config.catalog_layout.is_grouped(),
         include_host_skills: false,
         include_bundled_skills: config.bundled_skills_enabled,
         include_cloud_skills: cloud_enabled,
