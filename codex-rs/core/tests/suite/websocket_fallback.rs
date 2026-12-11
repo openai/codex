@@ -9,6 +9,7 @@ use codex_protocol::config_types::Settings;
 use codex_protocol::models::PermissionProfile;
 use codex_protocol::protocol::AskForApproval;
 use codex_protocol::protocol::EventMsg;
+use codex_protocol::protocol::Op;
 use codex_protocol::protocol::ThreadSettingsOverrides;
 use codex_protocol::user_input::UserInput;
 use core_test_support::TempDirExt;
@@ -23,6 +24,7 @@ use core_test_support::test_codex::TestCodex;
 use core_test_support::test_codex::local_requests;
 use core_test_support::test_codex::test_codex;
 use core_test_support::test_codex::turn_permission_fields;
+use core_test_support::wait_for_event;
 use pretty_assertions::assert_eq;
 use tokio::time::Duration;
 use tokio::time::timeout;
@@ -55,15 +57,18 @@ pub(super) fn assert_fallback_metric(test: &TestCodex, reason: &str, http_status
     );
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn websocket_fallback_switches_to_http_on_upgrade_required_connect() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
     let server = responses::start_sse_server().await;
 
-    let response_mock = mount_sse_once(
+    let response_mock = mount_sse_sequence(
         &server,
-        sse(vec![ev_response_created("resp-1"), ev_completed("resp-1")]),
+        vec![
+            sse(vec![ev_response_created("resp-1"), ev_completed("resp-1")]),
+            sse(vec![ev_response_created("resp-2"), ev_completed("resp-2")]),
+        ],
     )
     .await;
 
@@ -84,6 +89,10 @@ async fn websocket_fallback_switches_to_http_on_upgrade_required_connect() -> Re
     let test = builder.build(&server).await?;
 
     test.submit_turn("hello").await?;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_mins(10)).await;
+    tokio::time::resume();
+    test.submit_turn("still here").await?;
 
     let requests = server.received_requests().await.unwrap_or_default();
     let websocket_attempts = requests
@@ -99,8 +108,8 @@ async fn websocket_fallback_switches_to_http_on_upgrade_required_connect() -> Re
     // so the first turn goes straight to HTTP with no additional websocket connect attempt.
     assert_fallback_metric(&test, "unexpected_status", "426");
     assert_eq!(websocket_attempts, 1);
-    assert_eq!(http_attempts, 1);
-    assert_eq!(response_mock.requests().len(), 1);
+    assert_eq!(http_attempts, 2);
+    assert_eq!(response_mock.requests().len(), 2);
 
     Ok(())
 }
@@ -279,52 +288,71 @@ async fn websocket_fallback_hides_first_websocket_retry_stream_error() -> Result
     Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn websocket_fallback_is_sticky_across_turns() -> Result<()> {
+#[test_case::test_case(false; "sampling")]
+#[test_case::test_case(true; "foreground compaction")]
+#[tokio::test]
+async fn websocket_fallback_retries_on_a_later_turn_after_cooldown(compact: bool) -> Result<()> {
     skip_if_no_network!(Ok(()));
 
     let server = responses::start_mock_server().await;
+    Mock::given(method("GET"))
+        .and(path_regex(".*/responses$"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&server)
+        .await;
     let response_mock = mount_sse_sequence(
         &server,
         vec![
             sse(vec![ev_response_created("resp-1"), ev_completed("resp-1")]),
             sse(vec![ev_response_created("resp-2"), ev_completed("resp-2")]),
+            sse(vec![
+                ev_response_created("resp-3"),
+                responses::ev_assistant_message("summary", "Summary"),
+                ev_completed("resp-3"),
+            ]),
+            sse(vec![ev_response_created("resp-4"), ev_completed("resp-4")]),
         ],
     )
     .await;
 
-    let mut builder = test_codex().with_config({
-        let base_url = format!("{}/v1", server.uri());
-        move |config| {
-            config.model_provider.base_url = Some(base_url);
-            config.model_provider.wire_api = WireApi::Responses;
+    let test = test_codex()
+        .with_config(|config| {
+            config.model_provider.name = "OpenAI-compatible test provider".to_string();
             config.model_provider.supports_websockets = true;
-            config.model_provider.stream_max_retries = Some(2);
+            config.model_provider.stream_max_retries = Some(0);
             config.model_provider.request_max_retries = Some(0);
-        }
-    });
-    let test = builder.build(&server).await?;
+        })
+        .build_with_auto_env(&server)
+        .await?;
 
     test.submit_turn("first").await?;
     test.submit_turn("second").await?;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_mins(5)).await;
+    tokio::time::resume();
+    if compact {
+        test.codex.submit(Op::Compact).await?;
+        wait_for_event(&test.codex, |event| {
+            matches!(event, EventMsg::TurnComplete(_))
+        })
+        .await;
+    } else {
+        test.submit_turn("third").await?;
+    }
+    test.submit_turn("fourth").await?;
 
     let requests = server.received_requests().await.unwrap_or_default();
-    let websocket_attempts = requests
+    let methods: Vec<_> = requests
         .iter()
-        .filter(|req| req.method == Method::GET && req.url.path().ends_with("/responses"))
-        .count();
-    let http_attempts = requests
-        .iter()
-        .filter(|req| req.method == Method::POST && req.url.path().ends_with("/responses"))
-        .count();
-
-    // WebSocket attempts all happen on the first turn:
-    // 1 deferred request prewarm attempt (startup) + 3 stream attempts
-    // (initial try + 2 retries) before fallback.
-    // Fallback is sticky, so the second turn stays on HTTP and adds no websocket attempts.
-    assert_eq!(websocket_attempts, 4);
-    assert_eq!(http_attempts, 2);
-    assert_eq!(response_mock.requests().len(), 2);
+        .filter(|req| req.url.path().ends_with("/responses"))
+        .map(|req| req.method.as_str())
+        .collect();
+    // Startup prewarm, then one failed handshake and two HTTP turns per cooldown.
+    assert_eq!(
+        methods,
+        ["GET", "GET", "POST", "POST", "GET", "POST", "POST"]
+    );
+    assert_eq!(response_mock.requests().len(), 4);
 
     Ok(())
 }

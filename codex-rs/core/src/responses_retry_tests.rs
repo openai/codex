@@ -104,6 +104,38 @@ async fn retry_logs_context_without_provider_details(request: ResponsesStreamReq
     assert!(!logs.contains("private response body"));
 }
 
+#[tokio::test]
+async fn websocket_recovery_waits_for_server_deadline_and_next_request() {
+    let (session, turn) = make_session_and_context().await;
+    let client = &session.services.model_client;
+    let mut stream = client.new_session();
+    tokio::time::pause();
+    let advice = RetryAfter::from_delay(Duration::from_mins(10)).expect("retry deadline");
+    let error = CodexErr::ServerOverloaded.with_retry_after(advice);
+    assert!(stream.try_switch_fallback_transport(&turn.session_telemetry, &error));
+
+    tokio::time::advance(Duration::from_mins(5)).await;
+    client.retry_websocket_at_request_start();
+    assert!(!client.responses_websocket_enabled());
+
+    tokio::time::advance(Duration::from_mins(5)).await;
+    // A 426 on the HTTP POST is not a WebSocket handshake rejection.
+    let http_error = CodexErr::UnexpectedStatus(UnexpectedResponseError {
+        status: StatusCode::UPGRADE_REQUIRED,
+        body: String::new(),
+        user_message: None,
+        url: None,
+        cf_ray: None,
+        request_id: None,
+        identity_authorization_error: None,
+        identity_error_code: None,
+    });
+    assert!(!stream.try_switch_fallback_transport(&turn.session_telemetry, &http_error));
+    assert!(!client.responses_websocket_enabled());
+    client.retry_websocket_at_request_start();
+    assert!(client.responses_websocket_enabled());
+}
+
 /// Time spent reporting a retry must count toward the server's original deadline.
 #[tokio::test]
 #[expect(

@@ -63,6 +63,18 @@ impl SamplingRequest {
         send: impl Future<Output = Result<OpenedModelResponse>>,
     ) -> Result<SamplingStream> {
         self.attempts += 1;
+        // A model switch during compaction is still an attempt on the same request.
+        if self.attempts == 1
+            && matches!(
+                self.kind,
+                SamplingKind::Sampling | SamplingKind::ForegroundCompaction
+            )
+        {
+            session
+                .services
+                .model_client
+                .retry_websocket_at_request_start();
+        }
         let sampling_turn = match self.kind {
             SamplingKind::Sampling => Some(Arc::clone(&step.turn)),
             SamplingKind::ForegroundCompaction | SamplingKind::BackgroundCompaction => None,

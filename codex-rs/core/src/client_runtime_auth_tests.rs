@@ -119,7 +119,7 @@ async fn selected_runtime_transport_stays_revoked(mode: RuntimeAuthMode) {
             &metadata,
             auth_context,
             RequestRouteTelemetry::for_endpoint("/responses"),
-            &http::HeaderMap::new(),
+            client.build_websocket_headers(&metadata).await,
             /*parent_routing_affinity*/ None,
             /*reauth*/ false,
         )

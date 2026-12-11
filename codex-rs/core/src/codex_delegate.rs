@@ -74,10 +74,6 @@ pub(crate) async fn run_codex_thread_interactive(
         return Err(CodexErr::TurnAborted);
     }
     config.permissions.approval_policy = Constrained::allow_only(AskForApproval::Never);
-    config.model_provider.supports_websockets &= parent_session
-        .services
-        .model_client
-        .responses_websocket_enabled();
 
     let conversation_history = initial_history.unwrap_or(InitialHistory::New);
     let forked_from_thread_id = conversation_history.forked_from_id();
@@ -102,6 +98,10 @@ pub(crate) async fn run_codex_thread_interactive(
     };
     let mut thread_extension_init = codex_extension_api::ExtensionDataInit::default();
     thread_extension_init.insert(isolation);
+    parent_session
+        .services
+        .model_client
+        .inherit_websocket_settings(&mut config.model_provider, &mut thread_extension_init);
     if config.guardian_model_provider.is_some()
         && Arc::ptr_eq(&auth_manager, &parent_session.services.auth_manager)
         && let Some(context) = parent_session

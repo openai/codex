@@ -1,7 +1,8 @@
 //! Background model warmup shared by startup and idle-thread resume.
 //! One scheduled task owns the prepared client session until the next regular
 //! turn consumes it; shutdown and turn cancellation use the same handoff.
-//! Warmup settings are captured when the worker constructs its turn.
+//! Scheduling captures the client session and its WebSocket generation. The
+//! worker captures warmup settings when it constructs its turn.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -208,6 +209,14 @@ impl SessionStartupPrewarmHandle {
         started_at: Instant,
     ) -> SessionStartupPrewarmResolution {
         match result {
+            // A separate /compact can invalidate startup before the first regular turn.
+            // Discard its routing token here. An active turn keeps its token across retries.
+            Ok(Ok(session)) if !session.is_websocket_generation_active() => {
+                SessionStartupPrewarmResolution::Unavailable {
+                    status: "stale",
+                    prewarm_duration: None,
+                }
+            }
             Ok(Ok(prewarmed_session)) => {
                 SessionStartupPrewarmResolution::Ready(Box::new(prewarmed_session))
             }
@@ -280,6 +289,7 @@ impl Session {
         let session_telemetry = self.services.session_telemetry.clone();
         let started_at = Instant::now();
         let startup_prewarm_session = Arc::clone(self);
+        let client_session = self.services.model_client.new_session();
         let input_label = input.as_str();
         let prewarm_span = info_span!(
             "startup_prewarm",
@@ -291,7 +301,9 @@ impl Session {
         let producer_span_link = SpanLink::capture(&prewarm_span);
         let startup_prewarm = tokio::spawn(
             async move {
-                let result = schedule_startup_prewarm_inner(startup_prewarm_session, input).await;
+                let result =
+                    schedule_startup_prewarm_inner(startup_prewarm_session, client_session, input)
+                        .await;
                 let status = if result.is_ok() { "ready" } else { "failed" };
                 session_telemetry.record_startup_phase(
                     "startup_prewarm_total",
@@ -334,10 +346,10 @@ impl Session {
 
 async fn schedule_startup_prewarm_inner(
     session: Arc<Session>,
+    mut client_session: ModelClientSession,
     mut input: PrewarmInput,
 ) -> CodexResult<ModelClientSession> {
     let prewarm_started_at = Instant::now();
-    let mut client_session = session.services.model_client.new_session();
     let websocket_ready = client_session.is_websocket_prewarmed().await;
     // Count the decision before preparation can fail; fresh clients also need prewarm.
     session.services.session_telemetry.counter(

@@ -1604,6 +1604,277 @@ fn build_subagent_headers_sets_internal_memory_consolidation_label() {
     );
 }
 
+fn websocket_prewarm_client(uri: &str) -> (ModelClient, CodexResponsesMetadata) {
+    let mut client = test_model_client(SessionSource::Cli);
+    let mut provider = create_oss_provider_with_base_url(&format!("{uri}/v1"), WireApi::Responses);
+    provider.supports_websockets = true;
+    // Allow the handshake to stay in flight across a five-minute cooldown.
+    provider.websocket_connect_timeout_ms = Some(600_000);
+    Arc::get_mut(&mut client.state).unwrap().provider =
+        create_model_provider(provider, /*auth_manager*/ None);
+    let metadata = test_responses_metadata_for_client(
+        &client,
+        Some("turn-1"),
+        format!("{}:0", client.state.thread_id),
+        /*parent_thread_id*/ None,
+        TestCodexResponsesRequestKind::Prewarm,
+    );
+    (client, metadata)
+}
+
+#[tokio::test(start_paused = true)]
+async fn websocket_late_warmup_size_error_cannot_restart_cooldown() {
+    let (client, _) = websocket_prewarm_client("https://example.invalid");
+    let telemetry = test_session_telemetry();
+    let mut warmup = client.new_session();
+    assert!(
+        client
+            .new_session()
+            .try_switch_fallback_transport(&telemetry, &CodexErr::Timeout)
+    );
+    tokio::time::advance(Duration::from_mins(5)).await;
+    client.retry_websocket_at_request_start();
+
+    let late_error = CodexErr::new(CodexErrorDetails::WebsocketMessageTooLarge);
+    assert!(!warmup.try_switch_fallback_transport(&telemetry, &late_error));
+    assert!(client.responses_websocket_enabled());
+}
+
+#[tokio::test]
+async fn websocket_late_preconnect_cannot_repopulate_cache_after_recovery() -> anyhow::Result<()> {
+    use core_test_support::responses;
+
+    core_test_support::skip_if_no_network!(Ok(()));
+    let (release, gate) = tokio::sync::oneshot::channel();
+    let server = responses::start_websocket_server_with_handshake_gate(
+        vec![responses::WebSocketConnectionConfig {
+            requests: vec![],
+            response_headers: vec![],
+            accept_delay: None,
+            close_after_requests: false,
+        }],
+        Some((/*connection_index*/ 0, gate)),
+    )
+    .await;
+    let (client, metadata) = websocket_prewarm_client(server.uri());
+    let mut startup = client.new_session();
+    let model = test_model_info();
+    let telemetry = test_session_telemetry();
+    let (connected, ()) = tokio::join!(
+        startup.preconnect_websocket(&model, /*service_tier*/ None, &telemetry, &metadata),
+        async {
+            assert!(
+                server
+                    .wait_for_handshakes(/*expected*/ 1, Duration::from_secs(10))
+                    .await
+            );
+            assert!(
+                client
+                    .new_session()
+                    .try_switch_fallback_transport(&telemetry, &CodexErr::Timeout)
+            );
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_mins(5)).await;
+            tokio::time::resume();
+            client.retry_websocket_at_request_start();
+            assert!(client.responses_websocket_enabled());
+            release.send(()).expect("release startup handshake");
+        }
+    );
+    connected?;
+    drop(startup);
+    assert!(client.new_session().websocket_session.connection.is_none());
+    server.shutdown().await;
+    Ok(())
+}
+
+#[test_case::test_case(false; "delayed_preconnect")]
+#[test_case::test_case(true; "delayed_tool_discovery")]
+#[tokio::test]
+async fn websocket_delayed_startup_cannot_claim_recovery(preconnected: bool) -> anyhow::Result<()> {
+    use core_test_support::responses;
+
+    core_test_support::skip_if_no_network!(Ok(()));
+    // A warmup on either socket would exceed the advertised size limit.
+    let socket = responses::WebSocketConnectionConfig {
+        requests: vec![],
+        response_headers: vec![("x-codex-websocket-max-message-bytes".into(), "1".into())],
+        accept_delay: None,
+        close_after_requests: false,
+    };
+    let server = responses::start_websocket_server_with_headers(vec![socket; 2]).await;
+    let (client, metadata) = websocket_prewarm_client(server.uri());
+    let mut startup = client.new_session();
+    let model = test_model_info();
+    let telemetry = test_session_telemetry();
+    if preconnected {
+        startup
+            .preconnect_websocket(&model, /*service_tier*/ None, &telemetry, &metadata)
+            .await?;
+    }
+
+    // Compaction falls back and a later request opens recovery while startup is still preparing.
+    assert!(
+        client
+            .new_session()
+            .try_switch_fallback_transport(&telemetry, &CodexErr::Timeout)
+    );
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_mins(5)).await;
+    tokio::time::resume();
+    client.retry_websocket_at_request_start();
+    if !preconnected {
+        startup
+            .preconnect_websocket(&model, /*service_tier*/ None, &telemetry, &metadata)
+            .await?;
+    }
+    startup
+        .prewarm_websocket(
+            &Arc::new(Prompt::default()),
+            &model,
+            &telemetry,
+            /*effort*/ None,
+            codex_protocol::config_types::ReasoningSummary::None,
+            /*service_tier*/ None,
+            &metadata,
+        )
+        .await?;
+    assert!(
+        client.responses_websocket_enabled(),
+        "stale startup restarted fallback"
+    );
+    assert_eq!(server.handshakes().len(), usize::from(preconnected));
+    drop(startup);
+
+    // A new startup after recovery can still preconnect.
+    client
+        .new_session()
+        .preconnect_websocket(&model, /*service_tier*/ None, &telemetry, &metadata)
+        .await?;
+    assert_eq!(server.handshakes().len(), usize::from(preconnected) + 1);
+    server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn websocket_warmup_invalidated_during_header_setup_skips_upgrade() -> anyhow::Result<()> {
+    core_test_support::skip_if_no_network!(Ok(()));
+    #[derive(Debug)]
+    struct HoldAttestation(tokio::sync::Barrier);
+
+    impl AttestationProvider for HoldAttestation {
+        fn header_for_request(&self, _: AttestationContext) -> GenerateAttestationFuture<'_> {
+            Box::pin(async {
+                self.0.wait().await;
+                self.0.wait().await;
+                None
+            })
+        }
+    }
+
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(426))
+        .expect(0)
+        .mount(&server)
+        .await;
+    let (mut client, metadata) = websocket_prewarm_client(&server.uri());
+    let gate = Arc::new(HoldAttestation(tokio::sync::Barrier::new(2)));
+    let state = Arc::get_mut(&mut client.state).unwrap();
+    state.include_attestation = true;
+    state.attestation_provider = Some(gate.clone());
+    let mut startup = client.new_session();
+    let prompt = Arc::new(Prompt::default());
+    let model = test_model_info();
+    let telemetry = test_session_telemetry();
+    let (result, ()) = tokio::join!(
+        startup.prewarm_websocket(
+            &prompt,
+            &model,
+            &telemetry,
+            /*effort*/ None,
+            codex_protocol::config_types::ReasoningSummary::None,
+            /*service_tier*/ None,
+            &metadata,
+        ),
+        async {
+            gate.0.wait().await;
+            assert!(
+                client
+                    .new_session()
+                    .try_switch_fallback_transport(&telemetry, &CodexErr::Timeout)
+            );
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_mins(5)).await;
+            tokio::time::resume();
+            client.retry_websocket_at_request_start();
+            gate.0.wait().await;
+        }
+    );
+    result?;
+    assert!(client.responses_websocket_enabled());
+    Ok(())
+}
+
+#[test_case::test_case(http::StatusCode::UPGRADE_REQUIRED; "in_flight_upgrade_rejection_is_permanent")]
+#[test_case::test_case(http::StatusCode::UNAUTHORIZED; "stale_auth_retry_skips_upgrade")]
+#[tokio::test]
+async fn websocket_preconnect_during_concurrent_fallback(
+    status: http::StatusCode,
+) -> anyhow::Result<()> {
+    core_test_support::skip_if_no_network!(Ok(()));
+    let server = MockServer::start().await;
+    let (mut client, metadata) = websocket_prewarm_client(&server.uri());
+    let recoveries = Arc::new(AtomicUsize::new(0));
+    let state = Arc::get_mut(&mut client.state).unwrap();
+    state.provider = Arc::new(TestRecoveryProvider {
+        inner: Arc::clone(&state.provider),
+        should_fail: false,
+        attempts: Arc::clone(&recoveries),
+    });
+    let concurrent = client.clone();
+    Mock::given(method("GET"))
+        .and(path("/v1/responses"))
+        .respond_with(move |_: &wiremock::Request| {
+            // Compaction exhausts its retries while the startup handshake is in flight.
+            assert!(
+                concurrent
+                    .new_session()
+                    .try_switch_fallback_transport(&test_session_telemetry(), &CodexErr::Timeout)
+            );
+            ResponseTemplate::new(status.as_u16())
+        })
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    // A second handshake after auth recovery would make temporary fallback permanent.
+    Mock::given(method("GET"))
+        .and(path("/v1/responses"))
+        .respond_with(ResponseTemplate::new(426))
+        .expect(0)
+        .mount(&server)
+        .await;
+    client
+        .new_session()
+        .preconnect_websocket(
+            &test_model_info(),
+            /*service_tier*/ None,
+            &test_session_telemetry(),
+            &metadata,
+        )
+        .await?;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_mins(10)).await;
+    client.retry_websocket_at_request_start();
+    assert_eq!(recoveries.load(Ordering::Relaxed), 0);
+    assert_eq!(
+        client.responses_websocket_enabled(),
+        status == http::StatusCode::UNAUTHORIZED
+    );
+    Ok(())
+}
+
 #[test_case::test_case(false; "generation_picks_up_status")]
 #[test_case::test_case(true; "prewarm_keeps_initial_snapshot")]
 #[tokio::test]

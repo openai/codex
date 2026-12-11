@@ -22,6 +22,7 @@ use codex_protocol::config_types::ModeKind;
 use codex_protocol::config_types::ReasoningSummary;
 use codex_protocol::config_types::ServiceTier;
 use codex_protocol::config_types::Settings;
+use codex_protocol::error::CodexErr;
 use codex_protocol::items::TurnItem;
 use codex_protocol::models::ImageReference;
 use codex_protocol::models::PermissionProfile;
@@ -112,7 +113,7 @@ const GLOBAL_AGENTS_FILENAME: &str = "AGENTS.md";
 const GLOBAL_AGENTS_OVERRIDE_FILENAME: &str = "AGENTS.override.md";
 const NEW_GLOBAL_INSTRUCTIONS: &str = "new global instructions";
 const OLD_GLOBAL_INSTRUCTIONS: &str = "old global instructions";
-const REMOTE_V2_SUMMARY: &str = "global-instructions-remote-v2-summary";
+pub(super) const REMOTE_V2_SUMMARY: &str = "global-instructions-remote-v2-summary";
 
 fn ev_exec_command_call(call_id: &str, command: &str) -> serde_json::Value {
     ev_function_call(
@@ -3948,11 +3949,13 @@ async fn pre_sampling_compact_replays_only_recoverable_errors(code: &str, recove
 
 /// Both compaction models keep the configured retry budget when the server supplies advice,
 /// including the selected model's final attempt.
-#[test_case::test_case(2; "selected_model_recovers")]
-#[test_case::test_case(3; "selected_model_exhausts_retries")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[test_case::test_case(2, false; "selected_model_recovers")]
+#[test_case::test_case(3, false; "selected_model_exhausts_retries")]
+#[test_case::test_case(3, true; "websocket_cooldown_expires_during_compaction")]
+#[tokio::test]
 async fn pre_sampling_compact_advised_errors_fall_back_then_retry_on_selected_model(
     selected_model_failures: usize,
+    expire_websocket_cooldown: bool,
 ) {
     skip_if_no_network!();
 
@@ -3987,6 +3990,17 @@ async fn pre_sampling_compact_advised_errors_fall_back_then_retry_on_selected_mo
         overload.clone(),
         overload.clone(),
     ];
+    if expire_websocket_cooldown {
+        // The first turn exhausts WebSocket retries. Hold the old model's HTTP retry
+        // until we advance past the cooldown, before switching compaction models.
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .and(wiremock::matchers::path("/v1/responses"))
+            .respond_with(wiremock::ResponseTemplate::new(500))
+            .expect(4) // Startup prewarm, first attempt and two retries.
+            .mount(&server)
+            .await;
+        responses[1] = overload.clone().insert_header("Retry-After", "30");
+    }
     responses.extend(vec![overload; selected_model_failures]);
     if selected_model_failures < 3 {
         responses.extend([
@@ -3999,6 +4013,7 @@ async fn pre_sampling_compact_advised_errors_fall_back_then_retry_on_selected_mo
     }
     let request_log = mount_response_sequence(&server, responses).await;
     let mut model_provider = openai_model_provider(&server);
+    model_provider.supports_websockets = expire_websocket_cooldown;
     model_provider.request_max_retries = Some(0);
     model_provider.stream_max_retries = Some(2);
     let test = test_codex()
@@ -4043,6 +4058,18 @@ async fn pre_sampling_compact_advised_errors_fall_back_then_retry_on_selected_mo
         )
         .await
         .expect("submit selected-model turn");
+    if expire_websocket_cooldown {
+        // HTTP retries report a stream disconnect with the overload in additional_details.
+        let overload_details = Some(CodexErr::ServerOverloaded.to_string());
+        wait_for_event(&test.codex, |event| {
+            matches!(event, EventMsg::StreamError(error) if error.additional_details == overload_details)
+        })
+        .await;
+        assert_eq!(request_log.requests().len(), 2); // First turn and the 503 from compaction.
+        tokio::time::pause();
+        tokio::time::advance(std::time::Duration::from_mins(5)).await;
+        tokio::time::resume();
+    }
     if selected_model_failures < 3 {
         assert_compaction_uses_turn_lifecycle_id(&test.codex).await;
     } else {

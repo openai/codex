@@ -319,6 +319,35 @@ async fn test_review_params() -> GuardianReviewSessionParams {
 }
 
 #[tokio::test]
+async fn guardian_inherits_temporary_websocket_fallback() {
+    let params = test_review_params().await;
+    let parent = &params.parent_session.services.model_client;
+    assert!(parent.new_session().try_switch_fallback_transport(
+        &params.parent_context.turn().session_telemetry,
+        &codex_protocol::error::CodexErr::Timeout,
+    ));
+    let manager = params
+        .parent_session
+        .guardian_review_session()
+        .expect("Guardian pool installed");
+    let prepared = setup::prepare_review(params).await.expect("prepare review");
+    manager
+        .prewarm(prepared.setup(), prepared.context(/*previous*/ None))
+        .await
+        .expect("spawn reviewer during fallback");
+    let review = manager.trunk().await.expect("prewarmed reviewer");
+    let client = &review.session.services.model_client;
+    client.retry_websocket_at_request_start();
+    assert!(!client.responses_websocket_enabled());
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_mins(5)).await;
+    tokio::time::resume();
+    client.retry_websocket_at_request_start();
+    assert!(client.responses_websocket_enabled());
+    manager.shutdown().await;
+}
+
+#[tokio::test]
 async fn spawned_guardian_reuse_key_matches_inherited_instructions() {
     struct SharedProvider;
     impl codex_extension_api::ThreadInstructionsProvider for SharedProvider {
