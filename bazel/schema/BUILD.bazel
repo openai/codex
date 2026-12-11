@@ -1,4 +1,4 @@
-load("//bazel/rules:schema_bundle.bzl", "schema_bundle")
+load("//bazel/rules:schema_bundle.bzl", "export_binary", "schema_bundle")
 
 schema_bundle(
     name = "public-schema-bundle",
@@ -20,4 +20,16 @@ filegroup(
     output_group = "stable",
     tags = ["manual"],
     visibility = ["//visibility:public"],
+)
+
+export_binary(
+    name = "config-schema",
+    tags = ["manual"],
+    tool = "//codex-rs/config-schema:codex-write-config-schema",
+)
+
+export_binary(
+    name = "hook-schemas",
+    tags = ["manual"],
+    tool = "//codex-rs/hooks:write_hooks_schema_fixtures",
 )

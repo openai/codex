@@ -113,3 +113,17 @@ python_sdk_exports = rule(
         ),
     },
 )
+
+def _export_binary_impl(ctx):
+    executable = ctx.actions.declare_file(ctx.label.name)
+    ctx.actions.symlink(output = executable, target_file = ctx.executable.tool, is_executable = True)
+    return [DefaultInfo(executable = executable, runfiles = ctx.attr.tool[DefaultInfo].default_runfiles)]
+
+export_binary = rule(
+    implementation = _export_binary_impl,
+    executable = True,
+    attrs = {
+        "tool": attr.label(mandatory = True, executable = True, cfg = "exec"),
+    },
+    doc = "Runs an exporter in the same configuration as the app-server schema generator.",
+)

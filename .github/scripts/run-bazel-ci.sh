@@ -2,6 +2,7 @@
 
 set -euo pipefail
 
+analyze_tests=0
 print_failed_bazel_test_logs=0
 print_failed_bazel_action_summary=0
 remote_download_toplevel=0
@@ -10,6 +11,10 @@ windows_cross_compile=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --analyze-tests)
+      analyze_tests=1
+      shift
+      ;;
     --print-failed-test-logs)
       print_failed_bazel_test_logs=1
       shift
@@ -42,7 +47,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [[ $# -eq 0 ]]; then
-  echo "Usage: $0 [--print-failed-test-logs] [--print-failed-action-summary] [--remote-download-toplevel] [--windows-msvc-host-platform] [--windows-cross-compile] -- <bazel args> -- <targets>" >&2
+  echo "Usage: $0 [--analyze-tests] [--print-failed-test-logs] [--print-failed-action-summary] [--remote-download-toplevel] [--windows-msvc-host-platform] [--windows-cross-compile] -- <bazel args> -- <targets>" >&2
   exit 1
 fi
 
@@ -223,6 +228,10 @@ for arg in "$@"; do
   fi
 
   if [[ $found_target_separator -eq 0 ]]; then
+    # This output-only option is parsed by "test" but not "build".
+    if (( analyze_tests )) && [[ "$arg" == --test_verbose_timeout_warnings ]]; then
+      continue
+    fi
     bazel_args+=("$arg")
   else
     bazel_targets+=("$arg")
@@ -359,6 +368,16 @@ if [[ "${bazel_args[0]}" == "test" ]]; then
 fi
 if (( ${#post_config_bazel_args[@]} > 0 )); then
   bazel_run_args+=("${post_config_bazel_args[@]}")
+fi
+if (( analyze_tests )); then
+  if [[ "${bazel_args[0]}" != test ]]; then
+    echo "--analyze-tests requires the test command" >&2
+    exit 1
+  fi
+  # Bazel test --nobuild fails even after successful analysis. Keep all
+  # configured test options, but only check the combined action graph here.
+  bazel_run_args[0]=build
+  bazel_run_args+=(--nobuild)
 fi
 set +e
 # Work around Bazel 9 remote repo contents cache / overlay materialization
