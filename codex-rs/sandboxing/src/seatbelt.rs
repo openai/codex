@@ -73,6 +73,10 @@ const MACOS_RESTRICTED_READ_ONLY_PLATFORM_DEFAULTS: &str =
 #[path = "seatbelt_daemon.rs"]
 mod daemon;
 
+#[path = "seatbelt_credential_files.rs"]
+mod credential_files;
+pub use credential_files::protect_credential_files;
+
 #[path = "seatbelt_scratch.rs"]
 mod scratch;
 
