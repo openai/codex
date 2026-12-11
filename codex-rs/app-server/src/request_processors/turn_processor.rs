@@ -1762,11 +1762,16 @@ impl TurnRequestProcessor {
             }
             let terminal_turn_id = interrupt_terminal_turn_id(&thread_state, &turn_id)
                 .ok_or_else(|| invalid_request("no active turn to interrupt"))?;
+            let awaiting_review_delegate = thread_state
+                .turn_summaries
+                .get(terminal_turn_id)
+                .is_some_and(|summary| summary.awaiting_review_delegate);
             let submit_interrupt = match thread.current_turn_id().await {
                 // Core reserves the ID before it announces the turn.
                 Some(id)
                     if id == terminal_turn_id
                         && (listener_turn_id.is_some()
+                            || awaiting_review_delegate
                             || matches!(thread.agent_status().await, AgentStatus::Running)) =>
                 {
                     true
@@ -1779,13 +1784,13 @@ impl TurnRequestProcessor {
                 {
                     false
                 }
-                // A listener-visible turn may already be aborting. Only a review
-                // announced before task registration still needs an interrupt here.
+                // Review entry can precede task registration. Other visible turns with
+                // no Core slot are already finishing and only need the terminal reply.
+                None if awaiting_review_delegate => true,
                 None if listener_turn_id.is_some()
                     && thread_state.turn_summaries.contains_key(terminal_turn_id) =>
                 {
-                    listener_turn_id == Some(terminal_turn_id)
-                        && thread_state.last_started_turn_id.as_deref() != Some(terminal_turn_id)
+                    false
                 }
                 Some(_) | None => return Err(invalid_request("no active turn to interrupt")),
             };

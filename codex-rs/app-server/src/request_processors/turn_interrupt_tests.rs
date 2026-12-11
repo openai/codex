@@ -73,10 +73,14 @@ impl TurnLifecycleContributor for TerminalGates {
     }
 }
 
-#[test_case(false; "turn_start")]
-#[test_case(true; "thread_queue_start")]
+#[test_case(false, false; "turn_start")]
+#[test_case(true, false; "thread_queue_start")]
+#[test_case(false, true; "inline_review_startup")]
 #[tokio::test]
-async fn interrupt_reply_waits_for_the_requested_turn(queued: bool) -> anyhow::Result<()> {
+async fn interrupt_reply_waits_for_the_requested_turn(
+    queued: bool,
+    stop_before_delegate: bool,
+) -> anyhow::Result<()> {
     core_test_support::skip_if_no_network!(Ok(()));
     let gates = Arc::new(TerminalGates::default());
     let mut registry = ExtensionRegistryBuilder::new();
@@ -214,32 +218,17 @@ async fn interrupt_reply_waits_for_the_requested_turn(queued: bool) -> anyhow::R
         interrupt(6, &second).await,
         Err(invalid_request("no active turn to interrupt"))
     );
-    gates.run_delegate.notify_one();
-    wait_for_event(&test.codex, |msg| matches!(msg, EventMsg::TurnStarted(_))).await;
-    // The delegate finishes its model work after the stale interrupt. Its parent is still running.
-    gates.stopped.notified().await;
-    assert_eq!(interrupt(4, &second).await, Ok(None));
-    gates.finish.notify_one();
-    let aborted = wait_for_event(
-        &test.codex,
-        |msg| matches!(msg, EventMsg::TurnAborted(e) if e.turn_id.as_deref() == Some(&second)),
-    )
-    .await;
-
     let state = processor.thread_state_manager.thread_state(thread_id).await;
     let outgoing = ThreadScopedOutgoingMessageSender::new(outgoing, vec![connection_id], thread_id);
     let mut receive = || match rx.try_recv().expect("terminal event already processed") {
         OutgoingEnvelope::ToConnection { message, .. } => message,
         other => panic!("unexpected outgoing message {other:?}"),
     };
-    for (turn_id, msg, reply, status) in [
-        (first.clone(), completed, 2, TurnStatus::Completed),
-        (second, aborted, 4, TurnStatus::Interrupted),
-    ] {
-        state.lock().await.track_current_turn_event(&turn_id, &msg);
+    let deliver = async |turn_id: &str, msg: EventMsg| {
+        state.lock().await.track_current_turn_event(turn_id, &msg);
         apply_bespoke_event_handling(
             Event {
-                id: turn_id.clone(),
+                id: turn_id.to_string(),
                 msg,
             },
             thread_id,
@@ -250,6 +239,57 @@ async fn interrupt_reply_waits_for_the_requested_turn(queued: bool) -> anyhow::R
             processor.thread_watch_manager.clone(),
         )
         .await;
+    };
+    let delegate_id = if stop_before_delegate {
+        // Deliver the actual review announcement while the delegate is still gated.
+        let entered = wait_for_event(&test.codex, |msg| matches!(msg,
+            EventMsg::ItemStarted(item) if matches!(item.item, codex_protocol::items::TurnItem::EnteredReviewMode(_))
+        )).await;
+        deliver(&second, entered).await;
+        assert!(
+            matches!(receive(), OutgoingMessage::AppServerNotification(n)
+            if matches!(n.notification, ServerNotification::ItemStarted(_)))
+        );
+        assert_eq!(interrupt(4, &second).await, Ok(None));
+        gates.run_delegate.notify_one();
+        None
+    } else {
+        gates.run_delegate.notify_one();
+        let started =
+            wait_for_event(&test.codex, |msg| matches!(msg, EventMsg::TurnStarted(_))).await;
+        // The delegate finishes its model work after the stale interrupt. Its parent is still running.
+        gates.stopped.notified().await;
+        assert_eq!(interrupt(4, &second).await, Ok(None));
+        let EventMsg::TurnStarted(delegate) = &started else {
+            panic!("expected delegate turn start");
+        };
+        let delegate_id = delegate.turn_id.clone();
+        assert_ne!(delegate_id, second);
+        deliver(&second, started).await;
+        assert!(
+            matches!(receive(), OutgoingMessage::AppServerNotification(n)
+        if matches!(n.notification, ServerNotification::TurnStarted(ref start) if start.turn.id == delegate_id))
+        );
+        Some(delegate_id)
+    };
+    gates.finish.notify_one();
+    let aborted = wait_for_event(
+        &test.codex,
+        |msg| matches!(msg, EventMsg::TurnAborted(e) if e.turn_id.as_deref() == Some(&second)),
+    )
+    .await;
+
+    for (turn_id, msg, reply, status, expected_active) in [
+        (
+            first.clone(),
+            completed,
+            2,
+            TurnStatus::Completed,
+            delegate_id.as_deref(),
+        ),
+        (second.clone(), aborted, 4, TurnStatus::Interrupted, None),
+    ] {
+        deliver(&turn_id, msg).await;
         assert!(
             matches!(receive(), OutgoingMessage::Response(r) if r.id == RequestId::Integer(reply))
         );
@@ -257,19 +297,23 @@ async fn interrupt_reply_waits_for_the_requested_turn(queued: bool) -> anyhow::R
             matches!(receive(), OutgoingMessage::AppServerNotification(n)
             if matches!(n.notification, ServerNotification::TurnCompleted(ref done) if done.turn.id == turn_id && done.turn.status == status))
         );
+        assert_eq!(state.lock().await.active_turn_id(), expected_active);
     }
-    // Late child activity opens a history turn after Core has finished both turns.
+    // Late child activity does not make either finished turn interruptible again.
     let activity = serde_json::from_value(json!({
         "type": "sub_agent_activity", "kind": "completed", "event_id": "late-child",
         "agent_thread_id": ThreadId::new(), "agent_path": "/root/worker"
     }))?;
-    let history_id = {
-        let mut state = state.lock().await;
-        state.track_current_turn_event(&first, &activity);
-        state.active_turn_id().expect("history turn").to_owned()
-    };
+    state
+        .lock()
+        .await
+        .track_current_turn_event(&first, &activity);
     assert_eq!(
-        interrupt(7, &history_id).await,
+        interrupt(7, &first).await,
+        Err(invalid_request("no active turn to interrupt"))
+    );
+    assert_eq!(
+        interrupt(8, &second).await,
         Err(invalid_request("no active turn to interrupt"))
     );
     assert!(state.lock().await.pending_interrupts.is_empty());

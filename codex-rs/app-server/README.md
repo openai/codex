@@ -54,6 +54,16 @@ path lookup, so an external rename can replace a real directory between
 operations. After a lost response, retrying can create a second directory.
 Clients may fall back when the host explicitly rejects the method as unknown.
 
+# Rejoining a running thread
+
+After a successful `thread/resume`, app-server sends the reconnecting client an
+`item/started` for each unfinished item in the current turn missing from the response.
+These notifications arrive before new live events and include streamed assistant text
+and the latest 20,000 characters of command output.
+
+Replay is best effort. If a command is still running after its turn ends, you may
+receive output or `item/completed` for it without seeing `item/started` first.
+
 # Thread memory summary (experimental)
 
 `thread/memory/read` takes `{threadId}` for a loaded thread and returns

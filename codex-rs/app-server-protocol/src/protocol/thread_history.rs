@@ -18,7 +18,6 @@ use crate::protocol::v2::McpToolCallError;
 use crate::protocol::v2::McpToolCallResult;
 use crate::protocol::v2::McpToolCallStatus;
 use crate::protocol::v2::ThreadItem;
-use crate::protocol::v2::ThreadItemEntry;
 use crate::protocol::v2::ThreadItemPayload;
 use crate::protocol::v2::Turn;
 use crate::protocol::v2::TurnError as V2TurnError;
@@ -52,7 +51,6 @@ use codex_protocol::protocol::McpToolCallBeginEvent;
 use codex_protocol::protocol::McpToolCallEndEvent;
 use codex_protocol::protocol::PatchApplyBeginEvent;
 use codex_protocol::protocol::PatchApplyEndEvent;
-use codex_protocol::protocol::ThreadHistoryMode;
 use codex_protocol::protocol::ThreadRolledBackEvent;
 use codex_protocol::protocol::TurnAbortedEvent;
 use codex_protocol::protocol::TurnCompleteEvent;
@@ -65,6 +63,7 @@ use codex_protocol::protocol::WebSearchBeginEvent;
 use codex_protocol::protocol::WebSearchEndEvent;
 use codex_rollout::CompactedItem;
 use codex_rollout::RolloutItem;
+use std::borrow::Borrow;
 use std::collections::HashMap;
 use tracing::warn;
 use uuid::Uuid;
@@ -312,20 +311,8 @@ impl ThreadHistoryBuilder {
         self.turns.into_iter().map(Turn::from).collect()
     }
 
-    pub fn active_turn_snapshot(&self) -> Option<Turn> {
-        self.active_turn_snapshot_with_items_view(TurnItemsView::Full)
-    }
-
-    /// Snapshots the active or last finished turn, copying only the requested items.
-    pub fn active_turn_snapshot_with_items_view(&self, items_view: TurnItemsView) -> Option<Turn> {
-        self.current_turn
-            .as_ref()
-            .or_else(|| self.turns.last())
-            .map(|turn| turn.snapshot(items_view))
-    }
-
     /// Snapshots active turn metadata without cloning its items.
-    /// Like the full snapshot, falls back to the last finished turn.
+    /// Falls back to the last finished turn when no turn is open.
     pub fn active_turn_metadata_snapshot(&self) -> Option<ThreadHistoryTurnMetadata> {
         self.current_turn
             .as_ref()
@@ -368,10 +355,6 @@ impl ThreadHistoryBuilder {
         }
     }
 
-    pub fn has_active_turn(&self) -> bool {
-        self.current_turn.is_some()
-    }
-
     pub fn active_turn_id_if_explicit(&self) -> Option<String> {
         self.current_turn
             .as_ref()
@@ -385,82 +368,10 @@ impl ThreadHistoryBuilder {
             .map(|turn| turn.rollout_start_index)
     }
 
-    /// Keeps the latest assistant item in memory for live summaries. Full reconnects
-    /// load older text from history. Rollout replay uses the regular reducer.
-    pub fn handle_live_paginated_event(&mut self, event: &EventMsg) {
-        let previous_len = self
-            .current_turn
-            .as_ref()
-            .map_or(0, |turn| turn.items.len());
-        self.handle_event_for_history_mode(event, ThreadHistoryMode::Paginated);
-        if let EventMsg::ItemCompleted(completed) = event
-            && let codex_protocol::items::TurnItem::AgentMessage(item) = &completed.item
-            && let Some(turn) = self
-                .current_turn
-                .as_mut()
-                .filter(|turn| turn.id == completed.turn_id)
-        {
-            if turn.items.len() > previous_len {
-                if let Some(index) = turn.evictable_agent_item.replace(previous_len)
-                    && let ThreadItemPayload::AgentMessage { text, .. } = &mut turn.items[index]
-                {
-                    *text = String::new();
-                }
-            } else if turn
-                .evictable_agent_item
-                .is_some_and(|index| turn.items[index].id() == item.id)
-            {
-                // A read by ID could still find the prior version of a corrected item.
-                turn.evictable_agent_item = None;
-            }
-        }
-    }
-
-    /// Drops only completed MCP results that the active turn can recover in full by ID.
-    pub fn release_saved_mcp_results(&mut self, entries: &[ThreadItemEntry]) {
-        let Some(turn) = self.current_turn.as_mut() else {
-            return;
-        };
-        for entry in entries {
-            if entry.turn_id == turn.id
-                && let ThreadItemPayload::McpToolCall {
-                    id,
-                    status: McpToolCallStatus::Completed,
-                    result: Some(saved),
-                    ..
-                } = &entry.item.payload
-                && let Some(index) = turn.item_index.position(&turn.items, id)
-                && let ThreadItemPayload::McpToolCall {
-                    status: McpToolCallStatus::Completed,
-                    result,
-                    ..
-                } = &mut turn.items[index]
-                && result.as_ref() == Some(saved)
-            {
-                *result = None;
-            }
-        }
-    }
-
-    /// Shared reducer for persisted rollout replay and in-memory current-turn
-    /// tracking used by running thread resume/rejoin.
-    ///
-    /// This function should handle all EventMsg variants that can be persisted in a rollout file.
+    /// Handles all EventMsg variants that can be persisted in a legacy rollout file.
     /// See `persisted_rollout_item` in `codex-rs/rollout/src/policy.rs`.
     pub fn handle_event(&mut self, event: &EventMsg) {
-        self.handle_event_for_history_mode(event, ThreadHistoryMode::Legacy);
-    }
-
-    /// Paginated live history uses canonical items when Core's compatibility
-    /// events omit their IDs. Legacy rollouts have only the compatibility events.
-    pub fn handle_event_for_history_mode(&mut self, event: &EventMsg, mode: ThreadHistoryMode) {
         match event {
-            EventMsg::UserMessage(_)
-            | EventMsg::AgentMessage(_)
-            | EventMsg::AgentReasoning(_)
-            | EventMsg::AgentReasoningRawContent(_)
-            | EventMsg::ContextCompacted(_)
-                if mode == ThreadHistoryMode::Paginated => {}
             EventMsg::UserMessage(payload) => self.handle_user_message(payload),
             EventMsg::AgentMessage(payload) => self.handle_agent_message(payload),
             EventMsg::AgentReasoning(payload) => self.handle_agent_reasoning(payload),
@@ -508,8 +419,8 @@ impl ThreadHistoryBuilder {
             EventMsg::ContextCompacted(payload) => self.handle_context_compacted(payload),
             EventMsg::EnteredReviewMode(payload) => self.handle_entered_review_mode(payload),
             EventMsg::ExitedReviewMode(payload) => self.handle_exited_review_mode(payload),
-            EventMsg::ItemStarted(payload) => self.handle_item_started(payload, mode),
-            EventMsg::ItemCompleted(payload) => self.handle_item_completed(payload, mode),
+            EventMsg::ItemStarted(payload) => self.handle_item_started(payload),
+            EventMsg::ItemCompleted(payload) => self.handle_item_completed(payload),
             EventMsg::HookStarted(_) | EventMsg::HookCompleted(_) => {}
             EventMsg::Error(payload) => self.handle_error(payload),
             EventMsg::TokenCount(_) => {}
@@ -744,32 +655,23 @@ impl ThreadHistoryBuilder {
         });
     }
 
-    fn handle_item_started(&mut self, payload: &ItemStartedEvent, mode: ThreadHistoryMode) {
+    fn handle_item_started(&mut self, payload: &ItemStartedEvent) {
         self.handle_materialized_item_lifecycle(&payload.turn_id, &payload.item);
         self.record_item_times(
             &payload.turn_id,
             &payload.item,
             Some(payload.started_at_ms),
             /*completed_at_ms*/ None,
-            mode,
         );
     }
 
-    fn handle_item_completed(&mut self, payload: &ItemCompletedEvent, mode: ThreadHistoryMode) {
-        if mode == ThreadHistoryMode::Paginated && has_idless_legacy_copy(&payload.item) {
-            let item = ThreadItemPayload::from(payload.item.clone());
-            if !matches!(&item, ThreadItemPayload::AgentMessage { text, .. } if text.is_empty()) {
-                self.upsert_item_in_turn_id(&payload.turn_id, item);
-            }
-        } else {
-            self.handle_materialized_item_lifecycle(&payload.turn_id, &payload.item);
-        }
+    fn handle_item_completed(&mut self, payload: &ItemCompletedEvent) {
+        self.handle_materialized_item_lifecycle(&payload.turn_id, &payload.item);
         self.record_item_times(
             &payload.turn_id,
             &payload.item,
             payload.started_at_ms,
             (payload.completed_at_ms != 0).then_some(payload.completed_at_ms),
-            mode,
         );
     }
 
@@ -779,12 +681,12 @@ impl ThreadHistoryBuilder {
         item: &codex_protocol::items::TurnItem,
         started_at_ms: Option<i64>,
         completed_at_ms: Option<i64>,
-        mode: ThreadHistoryMode,
     ) {
         // The compatibility events for these items assign synthetic IDs. A matching
         // ID string alone cannot establish that a timestamp belongs to that item.
-        let keeps_item_id = mode == ThreadHistoryMode::Paginated || !has_idless_legacy_copy(item);
-        if keeps_item_id && let Some(turn) = self.turn_mut(turn_id) {
+        if !has_idless_legacy_copy(item)
+            && let Some(turn) = self.turn_mut(turn_id)
+        {
             turn.record_item_times(
                 &item.id(),
                 ItemTimes {
@@ -1631,7 +1533,6 @@ impl ThreadHistoryBuilder {
             client_turn_id: None,
             items: Vec::new(),
             item_index: TurnItemIndex::default(),
-            evictable_agent_item: None,
             item_times: HashMap::new(),
             error: None,
             status: TurnStatus::Completed,
@@ -1909,36 +1810,61 @@ fn convert_dynamic_tool_content_items(
 
 const TURN_ITEM_INDEX_THRESHOLD: usize = 32;
 
-/// Lazily indexes a turn's append-only item list. Replacements keep the same ID
+/// Lazily indexes a turn's items. Replacements keep the same ID
 /// and position; duplicate IDs continue to resolve to their first occurrence.
 /// Keep this index with its turn, including after completion and across rollback.
 #[derive(Default)]
-struct TurnItemIndex {
+pub(super) struct TurnItemIndex {
     positions: Option<HashMap<String, usize>>,
 }
 
 impl TurnItemIndex {
-    fn push(&mut self, items: &mut Vec<ThreadItemPayload>, item: ThreadItemPayload) {
+    pub(super) fn push<T: Borrow<ThreadItemPayload>>(&mut self, items: &mut Vec<T>, item: T) {
         if let Some(positions) = &mut self.positions {
             positions
-                .entry(item.id().to_string())
+                .entry(item.borrow().id().to_string())
                 .or_insert(items.len());
         }
         items.push(item);
     }
 
-    fn position(&mut self, items: &[ThreadItemPayload], id: &str) -> Option<usize> {
+    pub(super) fn position(
+        &mut self,
+        items: &[impl Borrow<ThreadItemPayload>],
+        id: &str,
+    ) -> Option<usize> {
         if self.positions.is_none() && items.len() >= TURN_ITEM_INDEX_THRESHOLD {
             let mut positions = HashMap::with_capacity(items.len());
             for (index, existing) in items.iter().enumerate() {
-                positions.entry(existing.id().to_string()).or_insert(index);
+                positions
+                    .entry(existing.borrow().id().to_string())
+                    .or_insert(index);
             }
             self.positions = Some(positions);
         }
 
+        self.lookup(items, id)
+    }
+
+    pub(super) fn lookup(
+        &self,
+        items: &[impl Borrow<ThreadItemPayload>],
+        id: &str,
+    ) -> Option<usize> {
         match &self.positions {
             Some(positions) => positions.get(id).copied(),
-            None => items.iter().position(|existing| existing.id() == id),
+            None => items
+                .iter()
+                .position(|existing| existing.borrow().id() == id),
+        }
+    }
+
+    pub(super) fn remove(&mut self, items: &mut Vec<impl Borrow<ThreadItemPayload>>, id: &str) {
+        let before = items.len();
+        items.retain(|item| item.borrow().id() != id);
+        if items.len() != before {
+            // Removing an item shifts later positions. Rebuild only on the next lookup.
+            self.positions = None;
         }
     }
 
@@ -1965,7 +1891,6 @@ struct PendingTurn {
     client_turn_id: Option<String>,
     items: Vec<ThreadItemPayload>,
     item_index: TurnItemIndex,
-    evictable_agent_item: Option<usize>,
     item_times: HashMap<String, ItemTimes>,
     error: Option<TurnError>,
     status: TurnStatus,
@@ -2007,22 +1932,6 @@ impl PendingTurn {
         self.started_at = started_at;
         self
     }
-
-    fn snapshot(&self, items_view: TurnItemsView) -> Turn {
-        let items = items_view.project_items(&self.items);
-        Turn {
-            id: self.id.clone(),
-            client_turn_id: self.client_turn_id.clone(),
-            root_turn_id: self.root_turn_id.clone(),
-            items: history_items_with_times(items, &self.item_times),
-            items_view,
-            error: self.error.clone(),
-            status: self.status.clone(),
-            started_at: self.started_at,
-            completed_at: self.completed_at,
-            duration_ms: self.duration_ms,
-        }
-    }
 }
 
 impl From<PendingTurn> for Turn {
@@ -2044,7 +1953,11 @@ impl From<PendingTurn> for Turn {
 
 impl From<&PendingTurn> for Turn {
     fn from(value: &PendingTurn) -> Self {
-        value.snapshot(TurnItemsView::Full)
+        Self {
+            items: history_items_with_times(value.items.clone(), &value.item_times),
+            items_view: TurnItemsView::Full,
+            ..ThreadHistoryTurnMetadata::from_pending_turn(value).into()
+        }
     }
 }
 

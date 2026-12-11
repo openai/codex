@@ -29,6 +29,7 @@ use codex_app_server_protocol::McpToolCallStatus;
 use codex_app_server_protocol::RequestId;
 use codex_app_server_protocol::SelectedCapabilityRoot;
 use codex_app_server_protocol::ServerRequest;
+use codex_app_server_protocol::ThreadHistoryMode;
 use codex_app_server_protocol::ThreadItemPayload;
 use codex_app_server_protocol::ThreadReadParams;
 use codex_app_server_protocol::ThreadReadResponse;
@@ -1335,25 +1336,30 @@ async fn mcp_tool_call_completion_notification_contains_truncated_large_result()
     Ok(())
 }
 
+/// A warm resume must preserve a live MCP call and never resurrect it after Stop.
+#[test_case(false; "complete")]
+#[test_case(true; "interrupt_then_resume_twice")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn mcp_tool_call_hint_survives_mid_call_thread_read_and_resume() -> Result<()> {
+async fn mcp_tool_call_hint_survives_mid_call_thread_read_and_resume(
+    interrupt: bool,
+) -> Result<()> {
     let call_id = "call-mid-flight-mcp";
     let namespace = format!("mcp__{TEST_SERVER_NAME}");
-    let responses = vec![
-        responses::sse(vec![
-            responses::ev_response_created("resp-mid-flight"),
-            responses::ev_function_call_with_namespace(
-                call_id,
-                &namespace,
-                TEST_TOOL_NAME,
-                &serde_json::to_string(&json!({
-                    "message": ELICITATION_TRIGGER_MESSAGE,
-                }))?,
-            ),
-            responses::ev_completed("resp-mid-flight"),
-        ]),
-        create_final_assistant_message_sse_response("done")?,
-    ];
+    let mut responses = vec![responses::sse(vec![
+        responses::ev_response_created("resp-mid-flight"),
+        responses::ev_function_call_with_namespace(
+            call_id,
+            &namespace,
+            TEST_TOOL_NAME,
+            &serde_json::to_string(&json!({
+                "message": ELICITATION_TRIGGER_MESSAGE,
+            }))?,
+        ),
+        responses::ev_completed("resp-mid-flight"),
+    ])];
+    if !interrupt {
+        responses.push(create_final_assistant_message_sse_response("done")?);
+    }
     let responses_server = create_mock_responses_server_sequence(responses).await;
     let (mcp_server_url, mcp_server_handle) = start_mcp_server(/*sensitive_action*/ None).await?;
     let codex_home = TempDir::new()?;
@@ -1366,6 +1372,7 @@ async fn mcp_tool_call_hint_survives_mid_call_thread_read_and_resume() -> Result
         .await?;
     let ThreadStartResponse { thread, .. } = mcp
         .start_thread(ThreadStartParams {
+            history_mode: Some(ThreadHistoryMode::Paginated),
             model: Some("mock-model".to_string()),
             approval_policy: Some(codex_app_server_protocol::AskForApproval::UnlessTrusted),
             ..Default::default()
@@ -1441,6 +1448,31 @@ async fn mcp_tool_call_hint_survives_mid_call_thread_read_and_resume() -> Result
         .find(|item| matches!(item, ThreadItemPayload::McpToolCall { id, .. } if id == call_id))
         .expect("resumed thread should include the in-progress MCP tool call");
     assert_eq!(resumed_item, &expected_item);
+
+    if interrupt {
+        mcp.interrupt_turn_and_wait_for_aborted(thread.id.clone(), turn.id, DEFAULT_READ_TIMEOUT)
+            .await?;
+        mcp.clear_message_buffer();
+        for _ in 0..2 {
+            let id = mcp
+                .send_thread_resume_request(ThreadResumeParams {
+                    thread_id: thread.id.clone(),
+                    exclude_turns: true,
+                    ..Default::default()
+                })
+                .await?;
+            let _: ThreadResumeResponse =
+                timeout(DEFAULT_READ_TIMEOUT, mcp.read_response(id)).await??;
+        }
+        // The second response fences replay from the first resume on the same listener.
+        assert!(
+            !mcp.pending_notification_methods()
+                .contains(&"item/started".to_string())
+        );
+        mcp_server_handle.abort();
+        let _ = mcp_server_handle.await;
+        return Ok(());
+    }
 
     mcp.send_response(
         request_id,

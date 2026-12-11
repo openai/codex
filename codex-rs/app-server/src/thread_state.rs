@@ -3,10 +3,11 @@ use crate::outgoing_message::ConnectionId;
 use crate::outgoing_message::ConnectionRequestId;
 use crate::outgoing_message::ThreadScopedOutgoingMessageSender;
 use crate::thread_status::ThreadWatchActiveGuard;
+use codex_app_server_protocol::CompletedAgentMessageRetention;
+use codex_app_server_protocol::LiveThreadProjection;
 use codex_app_server_protocol::RequestId;
+use codex_app_server_protocol::ServerNotification;
 use codex_app_server_protocol::ThreadGoal;
-use codex_app_server_protocol::ThreadHistoryBuilder;
-use codex_app_server_protocol::ThreadHistoryTurnMetadata;
 use codex_app_server_protocol::ThreadItem;
 use codex_app_server_protocol::ThreadItemEntry;
 use codex_app_server_protocol::ThreadSettings;
@@ -113,12 +114,12 @@ pub(crate) struct PendingNetworkApproval {
 /// Metadata accumulated for one turn until its terminal notification.
 #[derive(Default, Clone)]
 pub(crate) struct TurnSummary {
+    pub(crate) awaiting_review_delegate: bool,
     pub(crate) started_at: Option<i64>,
     pub(crate) last_error: Option<TurnError>,
     pub(crate) last_agent_message: Option<ThreadItem>,
 }
 
-#[derive(Default)]
 pub(crate) struct ThreadState {
     goal_resume_lock: Arc<Mutex<()>>,
     pub(crate) pending_interrupts: PendingInterruptQueue,
@@ -127,8 +128,6 @@ pub(crate) struct ThreadState {
     // serverRequest/resolved through the listener.
     pub(crate) response_tasks: tokio_util::task::TaskTracker,
     pub(crate) turn_summaries: HashMap<String, TurnSummary>,
-    // A background command can emit events even after its originating turn finishes.
-    pub(crate) command_start_times: HashMap<String, HashMap<String, i64>>,
     /// A terminal event can arrive after the listener has already started the next turn.
     pub(crate) last_started_turn_id: Option<String>,
     // A delegate may announce a different ID from the one on its terminal event.
@@ -145,11 +144,33 @@ pub(crate) struct ThreadState {
     pub(crate) listener_shutdown: bool,
     last_thread_settings: Option<ThreadSettings>,
     listener_command_tx: Option<mpsc::UnboundedSender<ThreadListenerCommand>>,
-    current_turn_history: ThreadHistoryBuilder,
-    history_mode: ThreadHistoryMode,
-    evict_superseded_agent_text: bool,
+    live_thread_projection: LiveThreadProjection,
     listener_thread: Option<Weak<CodexThread>>,
     watch_registration: WatchRegistration,
+}
+
+impl Default for ThreadState {
+    fn default() -> Self {
+        Self {
+            goal_resume_lock: Default::default(),
+            pending_interrupts: Default::default(),
+            network_approvals: HashMap::new(),
+            turn_summaries: HashMap::new(),
+            last_started_turn_id: None,
+            forwarded_turn_id: None,
+            last_terminal_turn_id: None,
+            shutdown_drain: None,
+            cancel_tx: None,
+            experimental_raw_events: false,
+            listener_generation: 0,
+            listener_shutdown: false,
+            last_thread_settings: None,
+            listener_command_tx: None,
+            live_thread_projection: LiveThreadProjection::all_items(),
+            listener_thread: None,
+            watch_registration: Default::default(),
+        }
+    }
 }
 
 impl ThreadState {
@@ -188,14 +209,20 @@ impl ThreadState {
         }
         self.forwarded_turn_id = None;
         self.turn_summaries.clear();
-        self.command_start_times.clear();
         self.shutdown_drain = Some(shutdown_drain);
         self.listener_generation = self.listener_generation.wrapping_add(1);
         self.listener_shutdown = false;
         self.last_thread_settings = thread_settings_baseline;
-        self.history_mode = history_mode;
-        self.evict_superseded_agent_text =
-            history_mode == ThreadHistoryMode::Paginated && conversation.rollout_path().is_some();
+        self.live_thread_projection
+            .set_completed_agent_message_retention(
+                if history_mode == ThreadHistoryMode::Paginated
+                    && conversation.rollout_path().is_some()
+                {
+                    CompletedAgentMessageRetention::KeepLatestText
+                } else {
+                    CompletedAgentMessageRetention::KeepAll
+                },
+            );
         let (listener_command_tx, listener_command_rx) = mpsc::unbounded_channel();
         self.listener_command_tx = Some(listener_command_tx);
         self.listener_thread = Some(Arc::downgrade(conversation));
@@ -209,11 +236,10 @@ impl ThreadState {
         }
         self.shutdown_drain = None;
         self.listener_command_tx = None;
-        self.current_turn_history.reset();
+        self.live_thread_projection.reset();
         self.last_started_turn_id = None;
         self.forwarded_turn_id = None;
         self.turn_summaries.clear();
-        self.command_start_times.clear();
         self.listener_thread = None;
         std::mem::take(&mut self.watch_registration)
     }
@@ -229,59 +255,36 @@ impl ThreadState {
     }
 
     pub(crate) fn active_turn_snapshot(&self) -> Option<Turn> {
-        self.current_turn_history.active_turn_snapshot()
+        self.live_thread_projection
+            .current_turn_snapshot(TurnItemsView::Full)
     }
 
     pub(crate) fn release_saved_mcp_results(&mut self, entries: &[ThreadItemEntry]) {
-        self.current_turn_history.release_saved_mcp_results(entries);
+        self.live_thread_projection
+            .release_saved_mcp_results(entries);
     }
 
     /// Returns the same turn ID as `active_turn_snapshot` without cloning its items.
     pub(crate) fn active_turn_id(&self) -> Option<&str> {
-        self.current_turn_history.active_turn_id()
+        self.live_thread_projection.current_turn_id()
     }
 
-    pub(crate) fn active_turn_snapshot_with_items_view(
-        &self,
-        items_view: TurnItemsView,
-    ) -> Option<Turn> {
-        self.current_turn_history
-            .active_turn_snapshot_with_items_view(items_view)
+    pub(crate) fn live_thread_projection(&self) -> &LiveThreadProjection {
+        &self.live_thread_projection
     }
 
-    pub(crate) fn active_turn_metadata_snapshot(&self) -> Option<ThreadHistoryTurnMetadata> {
-        self.current_turn_history.active_turn_metadata_snapshot()
-    }
-
-    pub(crate) fn record_command_start(
-        &mut self,
-        turn_id: &str,
-        item_id: String,
-        started_at_ms: i64,
-    ) -> bool {
-        let starts = self
-            .command_start_times
-            .entry(turn_id.to_owned())
-            .or_default();
-        if let Entry::Vacant(entry) = starts.entry(item_id) {
-            entry.insert(started_at_ms);
-            true
+    pub(crate) fn observe_server_notification(&mut self, notification: &ServerNotification) {
+        if let ServerNotification::TurnStarted(start) = notification
+            && self.forwarded_turn_id.as_deref() == Some(start.turn.id.as_str())
+            && let Some(parent_id) = &self.last_started_turn_id
+        {
+            self.live_thread_projection.start_turn(start, parent_id);
         } else {
-            false
+            self.live_thread_projection.observe(notification);
         }
-    }
-
-    pub(crate) fn take_command_start(&mut self, turn_id: &str, item_id: &str) -> Option<i64> {
-        let starts = self.command_start_times.get_mut(turn_id)?;
-        let started_at = starts.remove(item_id);
-        if starts.is_empty() {
-            self.command_start_times.remove(turn_id);
-        }
-        started_at
     }
 
     pub(crate) fn take_turn_summary(&mut self, turn_id: &str) -> TurnSummary {
-        self.command_start_times.remove(turn_id);
         self.turn_summaries.remove(turn_id).unwrap_or_default()
     }
 
@@ -304,10 +307,12 @@ impl ThreadState {
         } else if let EventMsg::ItemStarted(payload) = event
             && matches!(payload.item, CoreTurnItem::EnteredReviewMode(_))
         {
-            // Inline reviews can finish before their delegate emits TurnStarted.
+            // Review entry is interruptible before the delegate starts. TurnStarted replaces
+            // this summary and a terminal event removes it, even if startup was cancelled.
             self.turn_summaries
                 .entry(event_turn_id.to_owned())
-                .or_default();
+                .or_default()
+                .awaiting_review_delegate = true;
         }
         if let EventMsg::ItemCompleted(payload) = event
             && let CoreTurnItem::AgentMessage(item) = &payload.item
@@ -319,17 +324,8 @@ impl ThreadState {
         {
             summary.last_agent_message = Some(ThreadItem::from(payload));
         }
-        if self.evict_superseded_agent_text {
-            self.current_turn_history.handle_live_paginated_event(event);
-        } else {
-            self.current_turn_history
-                .handle_event_for_history_mode(event, self.history_mode);
-        }
         if matches!(event, EventMsg::TurnAborted(_) | EventMsg::TurnComplete(_)) {
             self.last_terminal_turn_id = Some(event_turn_id.to_string());
-            if !self.current_turn_history.has_active_turn() {
-                self.current_turn_history.reset();
-            }
         }
     }
 
