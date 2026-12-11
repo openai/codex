@@ -3,7 +3,11 @@ source: tui/src/app/tests/active_reconnect_tests.rs
 expression: "format!(\"{error}\\n{}\",\nsuper::disconnect::normalize_reconnect_status(&render_bottom_popup(&app.chat_widget,\n80)))"
 ---
 Automatic reconnect timed out while connecting to the server.
-› Ask Codex to do anything
+  Couldn't reconnect to the app server
+  Check that the server is running. Copy unsent work before exiting.
 
-  GPT-5.6-Sol default · /tmp/project
-  ⌃r reconnect · ⌃c quit
+
+› 1. Try again
+  2. Exit
+
+  enter select · esc back

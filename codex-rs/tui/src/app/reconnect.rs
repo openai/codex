@@ -257,16 +257,53 @@ impl App {
             ReconnectPresentation::Startup(_)
         ) {
             self.begin_reconnect();
-            self.reconnect.failed = true;
-            self.chat_widget.reconnect_failed(/*can_retry*/ false);
+            self.reconnect_failed();
             return true;
         }
         self.begin_reconnect_inner(/*preserve_startup_input*/ true)
     }
 
+    pub(super) fn reconnect_failed(&mut self) {
+        self.reconnect.failed = true;
+        let can_retry = self.can_retry_reconnect();
+        self.chat_widget.reconnect_failed(can_retry);
+        if let Ok(mut state) = self.agents_overview.view_state.lock() {
+            state.connection_notice = Some(self.offline_overview_notice());
+        }
+    }
+
+    pub(super) fn confirm_reconnect_exit(&mut self) {
+        // The picker can take focus mid-keystroke, and drafts may be parked in other views.
+        let confirmation = SelectionViewParams {
+            view_id: Some(ChatWidget::RECONNECT_DISCARD_VIEW_ID),
+            title: Some("Exit Codex?".into()),
+            subtitle: Some("Any unsent work will be lost.".into()),
+            allow_input_when_disconnected: true,
+            items: vec![
+                SelectionItem {
+                    name: "Stay in Codex".into(),
+                    dismiss_on_select: true,
+                    ..Default::default()
+                },
+                SelectionItem {
+                    name: "Discard and exit".into(),
+                    actions: vec![Box::new(|tx| {
+                        tx.send(AppEvent::Exit(ExitMode::ShutdownFirst))
+                    })],
+                    dismiss_on_select: true,
+                    require_explicit_confirmation: true,
+                    ..Default::default()
+                },
+            ],
+            ..SelectionViewParams::picker()
+        };
+        self.chat_widget
+            .replace_selection_view_if_present(ChatWidget::RECONNECT_VIEW_ID, confirmation);
+    }
+
     pub(super) fn offline_overview_notice(&self) -> &'static str {
         if self.can_retry_reconnect() {
-            "Reconnect failed — return to the conversation and press Ctrl+R to retry"
+            "Offline — Ctrl+R to retry"
         } else if self.reconnect.failed {
             "Reconnect failed — agent list is stale; relaunch to retry"
         } else {
@@ -277,20 +314,33 @@ impl App {
     pub(super) fn can_retry_reconnect(&self) -> bool {
         self.reconnect.offline
             && self.reconnect.failed
-            && !matches!(
+            && matches!(
                 self.app_server_target,
-                AppServerTarget::Embedded | AppServerTarget::Cloud
+                AppServerTarget::LocalDaemon { .. } | AppServerTarget::Remote { .. }
             )
-            && !matches!(
-                self.reconnect.presentation,
-                ReconnectPresentation::Startup(_)
-            )
+            && match self.reconnect.presentation {
+                ReconnectPresentation::Conversation => self.reconnect_thread_id().is_some(),
+                ReconnectPresentation::Overview => true,
+                ReconnectPresentation::Startup(_) => false,
+            }
+    }
+
+    pub(super) fn leave_reconnect_overview(&mut self) {
+        // Without a conversation to resume, even a dismissed picker needs overview recovery.
+        if self.reconnect.presentation == ReconnectPresentation::Overview
             && self.reconnect_thread_id().is_some()
+        {
+            self.reconnect.presentation = ReconnectPresentation::Conversation;
+        }
     }
 
     // Let the event loop start a fresh bounded attempt without pausing input again.
     pub(super) fn retry_reconnect(&mut self) {
-        self.reconnect.presentation = ReconnectPresentation::Conversation;
+        if self.agents_overview_has_focus() {
+            self.reconnect.presentation = ReconnectPresentation::Overview;
+        } else {
+            self.leave_reconnect_overview();
+        }
         self.reconnect.failed = false;
         self.chat_widget.show_reconnecting();
         if let Ok(mut state) = self.agents_overview.view_state.lock() {

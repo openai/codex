@@ -4080,6 +4080,10 @@ fn image_preparation_keeps_input_responsive_and_preserves_pending_input() {
                     assert!(reconnecting.contains("Reconnecting to server…"));
                     assert!(!reconnecting.contains("1h"));
                     chat.reconnect_failed(/*can_retry*/ true);
+                    chat.handle_disconnected_view_key(
+                        KeyCode::Esc.into(),
+                        /*activation_key*/ None,
+                    );
                     assert_eq!(chat.bottom_pane.composer_text(), "describe");
                     assert_eq!(
                         chat.bottom_pane.composer_draft_snapshot().local_images,

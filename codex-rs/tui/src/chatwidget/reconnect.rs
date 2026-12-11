@@ -6,6 +6,9 @@ use super::*;
 use crate::bottom_pane::RestrictedInputMode;
 
 impl ChatWidget {
+    pub(crate) const RECONNECT_VIEW_ID: &str = "reconnect";
+    pub(crate) const RECONNECT_DISCARD_VIEW_ID: &str = "reconnect-discard";
+
     pub(crate) fn record_realtime_disconnect_failure(&mut self) {
         if matches!(
             self.realtime_conversation.phase,
@@ -225,8 +228,18 @@ impl ChatWidget {
         key: KeyEvent,
         activation_key: Option<crate::key_hint::KeyBinding>,
     ) {
+        if key.kind == KeyEventKind::Repeat && self.active_view_is(Self::RECONNECT_DISCARD_VIEW_ID)
+        {
+            return;
+        }
         if crate::key_hint::ctrl(KeyCode::Char('c')).is_press(key) {
             let _ = self.cancel_active_disconnected_view();
+        } else if self.active_view_is(Self::RECONNECT_VIEW_ID)
+            && crate::key_hint::ctrl(KeyCode::Char('r')).is_press(key)
+            && self.bottom_pane.list_keymap().action_for(key).is_none()
+        {
+            self.bottom_pane.dismiss_view_by_id(Self::RECONNECT_VIEW_ID);
+            self.app_event_tx.send(AppEvent::RetryReconnect);
         } else {
             self.bottom_pane
                 .handle_key_event_with_activation_key(key, activation_key);
@@ -364,9 +377,31 @@ impl ChatWidget {
         self.bottom_pane.hide_status_indicator();
         self.set_disconnected_footer(can_retry);
         if can_retry {
-            self.add_error_message(
-                "Automatic reconnect failed. Check the server and press Ctrl+R to retry. Your draft is still editable. Copy it before quitting with Ctrl+C.".into(),
-            );
+            self.show_selection_view(SelectionViewParams {
+                view_id: Some(Self::RECONNECT_VIEW_ID),
+                title: Some("Couldn't reconnect to the app server".into()),
+                subtitle: Some(
+                    "Check that the server is running. Copy unsent work before exiting.".into(),
+                ),
+                allow_input_when_disconnected: true,
+                items: vec![
+                    SelectionItem {
+                        name: "Try again".into(),
+                        actions: vec![Box::new(|tx| tx.send(AppEvent::RetryReconnect))],
+                        dismiss_on_select: true,
+                        ..Default::default()
+                    },
+                    SelectionItem {
+                        name: "Exit".into(),
+                        actions: vec![Box::new(|tx| tx.send(AppEvent::ExitFromReconnect))],
+                        // Keep Ctrl+C in the picker until the confirmation replaces it.
+                        dismiss_on_select: false,
+                        require_explicit_confirmation: true,
+                        ..Default::default()
+                    },
+                ],
+                ..SelectionViewParams::picker()
+            });
             return;
         }
         self.add_error_message(

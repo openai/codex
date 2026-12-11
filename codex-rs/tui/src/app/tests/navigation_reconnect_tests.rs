@@ -135,6 +135,10 @@ async fn reconnect_daemon_command_center_after_socket_replacement_without_a_conv
             .insert(selected, "Pre-disconnect answer".into());
         // This task was unarchived elsewhere while disconnected.
         app.threads.overview.removed_threads.insert(added);
+        if previous_thread.is_none() && !overview_initialized {
+            let config = toml::from_str("[list]\naccept = ['enter', 'ctrl-r n']")?;
+            app.keymap = RuntimeKeymap::from_config(&config).expect("valid list keymap");
+        }
         let mut view = app.agents_overview_view(
             stale.clone(),
             Some(if previous_thread.is_some() {
@@ -334,16 +338,30 @@ async fn reconnect_daemon_command_center_after_socket_replacement_without_a_conv
                 "daemon_command_center_reconnecting",
                 render_bottom_popup(&app.chat_widget, /*width*/ 100)
             );
-            app.agents_overview
-                .view_state
-                .lock()
-                .unwrap()
-                .connection_notice =
-                Some("Reconnect failed — agent list is stale; relaunch to retry");
+            app.reconnect_failed();
+            for key in [KeyCode::Down, KeyCode::Enter] {
+                app.handle_tui_event(&mut tui, &mut session, TuiEvent::Key(key.into()))
+                    .await?;
+            }
+            drain_app_events(&mut app, &mut tui, &mut session, &mut events).await?;
+            assert!(
+                render_bottom_popup(&app.chat_widget, /*width*/ 100).contains("Discard and exit")
+            );
+            app.handle_tui_event(&mut tui, &mut session, TuiEvent::Key(KeyCode::Esc.into()))
+                .await?;
             assert_snapshot!(
                 "daemon_command_center_failed",
                 render_bottom_popup(&app.chat_widget, /*width*/ 100)
             );
+            app.handle_tui_event(
+                &mut tui,
+                &mut session,
+                TuiEvent::Key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL)),
+            )
+            .await?;
+            drain_app_events(&mut app, &mut tui, &mut session, &mut events).await?;
+            assert!(!app.reconnect.failed);
+            assert_eq!(draft(&app), "Keep this task draft!");
         }
         let connected = app.prepare_reconnect(&session).await?;
         let old_event_tx = app.app_event_tx.channel();

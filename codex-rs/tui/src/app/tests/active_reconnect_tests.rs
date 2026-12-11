@@ -763,7 +763,7 @@ async fn reconnect_reconciles_offscreen_pending_profile_before_restoring_permiss
 
 #[tokio::test]
 async fn reconnect_exhaustion_and_unknown_initial_thread_stay_offline() -> Result<()> {
-    let (mut app, _, _) = make_test_app_with_channels().await;
+    let (mut app, mut events, _) = make_test_app_with_channels().await;
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     app.app_server_target = AppServerTarget::Remote {
         endpoint: crate::resolve_remote_addr(&format!("ws://{}", listener.local_addr()?))?,
@@ -790,16 +790,14 @@ async fn reconnect_exhaustion_and_unknown_initial_thread_stay_offline() -> Resul
         .err()
         .expect("reconnect should time out");
     assert_eq!(start.elapsed().as_secs(), 120);
-    app.bind_thread_view(Some(ThreadId::new()));
     app.begin_reconnect();
     app.reconnect.failed = true;
+    assert!(!app.can_retry_reconnect());
+    app.bind_thread_view(Some(ThreadId::new()));
     let target = std::mem::replace(&mut app.app_server_target, AppServerTarget::Cloud);
     assert!(!app.can_retry_reconnect());
     app.app_server_target = target;
-    app.reconnect.presentation = ReconnectPresentation::Overview;
-    let can_retry = app.can_retry_reconnect();
-    app.chat_widget.reconnect_failed(can_retry);
-    app.reconnect.presentation = ReconnectPresentation::Conversation;
+    app.reconnect_failed();
     assert_snapshot!(
         "reconnect_failed",
         format!(
@@ -813,6 +811,9 @@ async fn reconnect_exhaustion_and_unknown_initial_thread_stay_offline() -> Resul
     tokio::time::resume();
     let mut session = crate::start_embedded_app_server_for_picker(&app.config).await?;
     let mut tui = crate::tui::test_support::make_test_tui()?;
+    app.handle_tui_event(&mut tui, &mut session, TuiEvent::Key(KeyCode::Esc.into()))
+        .await?;
+    assert!(!app.chat_widget.has_active_view());
     app.chat_widget.toggle_vim_mode_and_notify();
     for key in [
         KeyCode::Esc.into(),
@@ -831,19 +832,114 @@ async fn reconnect_exhaustion_and_unknown_initial_thread_stay_offline() -> Resul
         TuiEvent::Key(KeyCode::Char('x').into()),
     )
     .await?;
-    for key in [
-        KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL),
-        KeyEvent::new(KeyCode::Char('\u{0012}'), KeyModifiers::NONE),
+    for keys in [
+        vec![KeyCode::Enter.into()],
+        vec![KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL)],
+        vec![
+            KeyCode::Esc.into(),
+            KeyEvent::new(KeyCode::Char('\u{0012}'), KeyModifiers::NONE),
+        ],
     ] {
-        app.reconnect.failed = true;
-        let can_retry = app.can_retry_reconnect();
-        app.chat_widget.reconnect_failed(can_retry);
-        app.handle_tui_event(&mut tui, &mut session, TuiEvent::Key(key))
-            .await?;
+        app.reconnect_failed();
+        for &key in &keys {
+            app.handle_tui_event(&mut tui, &mut session, TuiEvent::Key(key))
+                .await?;
+        }
+        drain_app_events(&mut app, &mut tui, &mut session, &mut events).await?;
         assert!(app.is_offline());
-        assert!(!app.reconnect.failed, "{key:?} should start a retry");
+        assert!(!app.reconnect.failed, "{keys:?} should start a retry");
+        assert!(!app.chat_widget.has_active_view());
         assert_eq!(app.chat_widget.composer_text_with_pending(), "x");
     }
+    // The configured list action takes precedence over the retry shortcut in both menus.
+    let config = toml::from_str("[list]\naccept = 'ctrl-r'")?;
+    let keymap = RuntimeKeymap::from_config(&config).map_err(|err| color_eyre::eyre::eyre!(err))?;
+    app.chat_widget.apply_keymap_update(config, &keymap);
+    app.keymap = keymap;
+    app.reconnect_failed();
+    let select_second = [
+        KeyCode::Down.into(),
+        KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL),
+    ];
+    for key in select_second {
+        app.handle_tui_event(&mut tui, &mut session, TuiEvent::Key(key))
+            .await?;
+    }
+    assert_matches!(
+        app.handle_event(&mut tui, &mut session, events.try_recv()?)
+            .await?,
+        AppRunControl::Continue
+    );
+    for key in select_second {
+        app.handle_tui_event(&mut tui, &mut session, TuiEvent::Key(key))
+            .await?;
+    }
+    assert_matches!(
+        app.handle_event(&mut tui, &mut session, events.try_recv()?)
+            .await?,
+        AppRunControl::Exit(ExitReason::UserRequested)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn reconnect_timeout_during_typing_requires_confirming_draft_loss() -> Result<()> {
+    let (mut app, mut events, _) = make_test_app_with_channels().await;
+    let mut session = crate::start_embedded_app_server_for_picker(&app.config).await?;
+    let mut tui = crate::tui::test_support::make_test_tui()?;
+    app.app_server_target = AppServerTarget::Remote {
+        endpoint: crate::resolve_remote_addr("ws://127.0.0.1:4500")?,
+    };
+    app.bind_thread_view(Some(ThreadId::new()));
+    app.begin_reconnect();
+    app.chat_widget.insert_str("use option ");
+    drain_app_events(&mut app, &mut tui, &mut session, &mut events).await?;
+
+    app.reconnect_failed();
+    for key in [KeyCode::Char('2'), KeyCode::Enter] {
+        app.handle_tui_event(&mut tui, &mut session, TuiEvent::Key(key.into()))
+            .await?;
+    }
+    assert_matches!(
+        app.handle_event(&mut tui, &mut session, events.try_recv()?)
+            .await?,
+        AppRunControl::Continue
+    );
+    assert_snapshot!(
+        "reconnect_discard_confirmation",
+        render_bottom_popup(&app.chat_widget, /*width*/ 80)
+    );
+
+    // Holding Enter while moving to Discard must not confirm it.
+    let repeat = KeyEvent::new_with_kind(KeyCode::Enter, KeyModifiers::NONE, KeyEventKind::Repeat);
+    for key in [KeyCode::Down.into(), repeat, KeyCode::Up.into()] {
+        app.handle_tui_event(&mut tui, &mut session, TuiEvent::Key(key))
+            .await?;
+    }
+    assert!(events.try_recv().is_err());
+
+    // Accepting the default returns to the editable draft.
+    for key in [KeyCode::Enter, KeyCode::Char('2')] {
+        app.handle_tui_event(&mut tui, &mut session, TuiEvent::Key(key.into()))
+            .await?;
+    }
+    assert!(!app.chat_widget.has_active_view());
+    assert_eq!(app.chat_widget.composer_text_with_pending(), "use option 2");
+    assert!(events.try_recv().is_err());
+
+    // Ctrl+C can arrive before the queued confirmation is dispatched.
+    app.reconnect_failed();
+    let cancel = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+    for key in [KeyCode::Down.into(), KeyCode::Enter.into(), cancel] {
+        assert_matches!(
+            app.handle_tui_event(&mut tui, &mut session, TuiEvent::Key(key))
+                .await?,
+            AppRunControl::Continue
+        );
+    }
+    drain_app_events(&mut app, &mut tui, &mut session, &mut events).await?;
+    assert!(!app.chat_widget.has_active_view());
+    assert_eq!(app.chat_widget.composer_text_with_pending(), "use option 2");
     Ok(())
 }
 

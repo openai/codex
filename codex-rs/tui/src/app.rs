@@ -1027,17 +1027,29 @@ impl App {
         {
             return Ok(AppRunControl::Continue);
         }
+        // Reserve the advertised retry key before either command center routes list chords.
+        if let TuiEvent::Key(key) = &event
+            && crate::key_hint::ctrl(KeyCode::Char('r')).is_press(*key)
+            && self.overlay.is_none()
+            && self.can_retry_reconnect()
+            && self.agents_overview_has_focus()
+            && !self.key_chord_matcher.is_pending()
+            && self.agents_overview.view_state.lock().is_ok_and(|state| {
+                state.rename_target.is_none()
+                    || !state.input.is_vim_enabled()
+                    || state.input.uses_vim_insert_cursor()
+            })
+        {
+            self.retry_reconnect();
+            return Ok(AppRunControl::Continue);
+        }
         if self.workspace_center_owns_input() {
             match &event {
                 TuiEvent::Key(key) => {
                     Box::pin(self.handle_workspace_key(tui, app_server, *key)).await;
                     if !self.agents_overview.workspace.is_open() {
                         self.cancel_cloud_inventory_refresh(app_server).await;
-                        if self.reconnect.presentation == reconnect::ReconnectPresentation::Overview
-                        {
-                            self.reconnect.presentation =
-                                reconnect::ReconnectPresentation::Conversation;
-                        }
+                        self.leave_reconnect_overview();
                     }
                     return Ok(AppRunControl::Continue);
                 }
@@ -1395,18 +1407,11 @@ impl App {
                 let activation_key = self.routed_key_activation.take();
                 self.chat_widget
                     .handle_disconnected_view_key(*key, activation_key);
-                if self.reconnect.presentation == reconnect::ReconnectPresentation::Overview
-                    && self
-                        .chat_widget
-                        .selected_index_for_present_view(agents_overview::AGENTS_OVERVIEW_VIEW_ID)
-                        .is_none()
-                {
-                    self.reconnect.presentation = reconnect::ReconnectPresentation::Conversation;
+                if self.overview_selected_index().is_none() {
+                    self.leave_reconnect_overview();
                 }
             } else {
-                if self.reconnect.presentation == reconnect::ReconnectPresentation::Overview {
-                    self.reconnect.presentation = reconnect::ReconnectPresentation::Conversation;
-                }
+                self.leave_reconnect_overview();
                 self.chat_widget
                     .handle_restricted_key(*key, RestrictedInputMode::Disconnected);
             }

@@ -906,6 +906,12 @@ pub(crate) enum AppEvent {
         nth_user_message: usize,
     },
 
+    /// Start another bounded attempt to reconnect to the current app server.
+    RetryReconnect,
+
+    /// Ask for confirmation before exiting from the timeout picker.
+    ExitFromReconnect,
+
     /// Request to exit the application.
     ///
     /// Use `ShutdownFirst` for user-initiated quits so core cleanup runs and the

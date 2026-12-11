@@ -123,7 +123,9 @@ impl App {
         if self.reconnect.offline
             && !matches!(
                 &event,
-                AppEvent::OpenDaemonMenu
+                AppEvent::RetryReconnect
+                    | AppEvent::ExitFromReconnect
+                    | AppEvent::OpenDaemonMenu
                     | AppEvent::OpenWarnings
                     | AppEvent::StatusLineSetup { .. }
                     | AppEvent::OpenStatuslinePicker(_)
@@ -312,6 +314,16 @@ impl App {
             AppEvent::ThreadViewEvent { .. } | AppEvent::BackendCompletion { .. } => {}
             AppEvent::ThreadInterruptFailed(failure) => {
                 self.report_interrupt_failure(failure);
+            }
+            AppEvent::RetryReconnect => {
+                if self.can_retry_reconnect() {
+                    self.retry_reconnect();
+                }
+            }
+            AppEvent::ExitFromReconnect => {
+                if self.can_retry_reconnect() {
+                    self.confirm_reconnect_exit();
+                }
             }
             AppEvent::OpenDaemonMenu => {
                 let policy_error = if self.daemon_cli_executable.is_some()

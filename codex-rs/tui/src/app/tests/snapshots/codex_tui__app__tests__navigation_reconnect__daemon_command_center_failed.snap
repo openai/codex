@@ -25,4 +25,4 @@ expression: "render_bottom_popup(&app.chat_widget, 100)"
                                                           │
                                                           │
                                                           │
-  Reconnect failed — agent list is stale; relaunch to retry
+  Offline — Ctrl+R to retry
