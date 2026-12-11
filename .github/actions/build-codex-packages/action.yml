@@ -109,6 +109,7 @@ runs:
       env:
         TARGET: ${{ inputs.target }}
         PACKAGE_SOURCE_ROOT: ${{ steps.package_setup.outputs.source_root }}
+        FAST_SYMBOL_COMPRESSION: ${{ inputs.build-mode == 'debug' && github.event_name == 'pull_request' }}
       run: |
         set -euo pipefail
         bash "${PACKAGE_SOURCE_ROOT}/.github/scripts/archive-release-symbols-and-strip-binaries.sh" \

@@ -131,3 +131,44 @@
          "_debug_std_streams_output_group": attr.label(
              default = Label("//cargo/settings:debug_std_streams_output_group"),
          ),
+diff --git a/rust/private/rustc.bzl b/rust/private/rustc.bzl
+--- a/rust/private/rustc.bzl
++++ b/rust/private/rustc.bzl
+@@ -2039,4 +2039,22 @@
+     return profiling_dir, profiling_flags
+-
++
++def _windows_smoke_resources(_os_name, _inputs):
++    # Budget memory for overlapping compilers without assuming that every
++    # codegen unit uses a CPU throughout an unoptimized compile.
++    return {"cpu": 1, "memory": 2048}
++
++def _package_resource_set(ctx, toolchain, flags):
++    # rules_rust reserves 64 CPUs for the 256-CGU package smoke profile.
++    # Keep its normal scheduling for release, tests and cross builds.
++    if (toolchain._codegen_units == 256 and
++        is_codegen_units_enabled(toolchain) and
++        toolchain.exec_triple.str in ("aarch64-pc-windows-msvc", "x86_64-pc-windows-msvc") and
++        toolchain.target_triple and
++        toolchain.target_triple.str == toolchain.exec_triple.str and
++        "cargo-release-profile" in ctx.features and
++        "-Copt-level=0" in flags):
++        return _windows_smoke_resources
++    return get_rustc_resource_set(toolchain)
++
+ def rustc_compile(
+         *,
+@@ -2460,5 +2478,5 @@
+             ),
+             toolchain = toolchain,
+-            resource_set = get_rustc_resource_set(rust_toolchain),
++            resource_set = _package_resource_set(ctx, rust_toolchain, collected_extra_flags),
+             execution_requirements = {"supports-path-mapping": ""} if args.supports_path_mapping else None,
+         )
+@@ -2498,5 +2516,5 @@
+             ),
+             toolchain = toolchain,
+-            resource_set = get_rustc_resource_set(rust_toolchain),
++            resource_set = _package_resource_set(ctx, rust_toolchain, collected_extra_flags),
+             execution_requirements = {"supports-path-mapping": ""} if args.supports_path_mapping else None,
+         )

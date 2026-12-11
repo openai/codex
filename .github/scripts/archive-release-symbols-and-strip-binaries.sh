@@ -116,4 +116,9 @@ case "$target" in
 esac
 
 rm -f "$archive_path"
-tar -C "$symbols_root" -czf "$archive_path" "codex-symbols-${artifact_name}"
+if [[ "${FAST_SYMBOL_COMPRESSION:-false}" == true ]]; then
+  # These symbols are read locally by the smoke tests and never shipped.
+  tar -C "$symbols_root" -cf - "codex-symbols-${artifact_name}" | gzip -1 > "$archive_path"
+else
+  tar -C "$symbols_root" -czf "$archive_path" "codex-symbols-${artifact_name}"
+fi
