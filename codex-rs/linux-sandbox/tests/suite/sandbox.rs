@@ -36,6 +36,9 @@ mod nested_metadata_tests;
 #[path = "root_metadata_tests.rs"]
 mod root_metadata_tests;
 
+#[path = "credential_file_tests.rs"]
+mod credential_file_tests;
+
 #[path = "denied_files_tests.rs"]
 mod denied_files_tests;
 

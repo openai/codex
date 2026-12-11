@@ -165,6 +165,20 @@ pub struct LinuxSandboxCommand {
     #[arg(long = "verify-fd-mount", hide = true)]
     pub verify_fd_mounts: Vec<String>,
 
+    /// Parallel lists of original descriptors, sealed replacement descriptors and paths.
+    #[arg(long, hide = true, requires = "credential_file_path")]
+    credential_file_source_fd: Vec<i32>,
+    #[arg(long, hide = true, requires = "credential_file_path")]
+    credential_file_masked_fd: Vec<i32>,
+    #[arg(long, hide = true, conflicts_with_all = [
+        "apply_seccomp_then_exec", "use_legacy_landlock", "no_proc", "inherit_pid_namespace", "transparent_tcp"
+    ])]
+    credential_file_path: Vec<PathBuf>,
+
+    /// Require procfs views in the completed namespace to refer to its own PID namespace.
+    #[arg(long, hide = true, requires = "apply_seccomp_then_exec", conflicts_with_all = ["verify_fd_mounts", "transparent_tcp"])]
+    verify_credential_procfs: bool,
+
     /// When set, skip mounting a fresh `/proc` even though PID isolation is
     /// still enabled. This is primarily intended for restrictive container
     /// environments that deny `--proc /proc`.
@@ -210,6 +224,10 @@ pub fn run_main() -> ! {
         bundled_bwrap_rejected,
         inner_exe_fd,
         verify_fd_mounts,
+        credential_file_source_fd,
+        credential_file_masked_fd,
+        credential_file_path,
+        verify_credential_procfs,
         no_proc,
         inherit_pid_namespace,
         command,
@@ -256,6 +274,10 @@ pub fn run_main() -> ! {
         panic!("--verify-fd-mount is only supported in the inner sandbox stage");
     }
     ensure_inner_stage_mode_is_valid(apply_seccomp_then_exec, use_legacy_landlock);
+    if verify_credential_procfs {
+        crate::credential_file::verify_procfs()
+            .unwrap_or_else(|err| panic!("unsafe credential procfs: {err}"));
+    }
     let (permission_profile, implicit_tmpdir_root) = permission_profile
         .map(|launch| (launch.profile, launch.implicit_tmpdir_root))
         .unzip();
@@ -266,6 +288,20 @@ pub fn run_main() -> ! {
         network_sandbox_policy,
     } = resolve_permission_profile(permission_profile).unwrap_or_else(|err| panic!("{err}"));
     ensure_legacy_landlock_mode_supports_policy(use_legacy_landlock, &file_system_sandbox_policy);
+
+    let projection = (!credential_file_path.is_empty()).then(|| {
+        if file_system_sandbox_policy.has_full_disk_write_access() {
+            panic!("credential files require a read-only root");
+        }
+        crate::credential_file::Projection::prepare(
+            credential_file_path,
+            credential_file_source_fd,
+            credential_file_masked_fd,
+            &file_system_sandbox_policy,
+            &sandbox_policy_cwd,
+        )
+        .unwrap_or_else(|err| panic!("cannot prepare credential files: {err}"))
+    });
 
     // Inner stage: apply seccomp/no_new_privs after bubblewrap has already
     // established the filesystem view.
@@ -519,6 +555,7 @@ pub fn run_main() -> ! {
                 bundled,
                 allow_unsealed_bwrap,
                 bundled_bwrap_rejected,
+                projection,
             },
             proxy_bridges,
         );
@@ -610,6 +647,7 @@ struct InnerLaunch {
     bundled: Option<fs::File>,
     allow_unsealed_bwrap: bool,
     bundled_bwrap_rejected: bool,
+    projection: Option<crate::credential_file::Projection>,
 }
 
 fn run_bwrap_with_proc_fallback(
@@ -621,6 +659,7 @@ fn run_bwrap_with_proc_fallback(
     inner: InnerLaunch,
     proxy_bridges: Vec<HostProxyBridge>,
 ) -> ! {
+    let mut projection = inner.projection;
     let transparent_tcp = options.network_mode == BwrapNetworkMode::PreparedProxy;
     let command_cwd = command_cwd.unwrap_or(sandbox_policy_cwd);
 
@@ -641,12 +680,19 @@ fn run_bwrap_with_proc_fallback(
         inner.bundled,
         inner.pin_helper && !inner.allow_unsealed_bwrap,
         inner.bundled_bwrap_rejected,
+        if projection.is_some() {
+            // Legacy verification cannot authenticate siblings covered by later policy masks.
+            crate::launcher::FdMountSupport::RequireNative
+        } else {
+            crate::launcher::FdMountSupport::AllowLegacy
+        },
     );
 
     // Transparent TCP with PID isolation requires a fresh procfs. With PID
     // inheritance it uses the policy's existing procfs view. Relay readiness
     // verifies that socket identities are visible before the command starts.
     if !transparent_tcp
+        && projection.is_none()
         && options.mount_proc
         && !preflight_proc_mount_support(options)
             .unwrap_or_else(|err| exit_with_bwrap_build_error(err))
@@ -658,7 +704,7 @@ fn run_bwrap_with_proc_fallback(
 
     let mut replanned = false;
     let mut bwrap_args = loop {
-        let bwrap_args = build_bwrap_argv(
+        let mut bwrap_args = build_bwrap_argv(
             inner.command.clone(),
             file_system_sandbox_policy,
             sandbox_policy_cwd,
@@ -675,12 +721,22 @@ fn run_bwrap_with_proc_fallback(
             // granted and there are no bridges to supervise.
             kill_on_parent_death(caller_pid);
         }
-        if bwrap_args.synthetic_mount_targets.is_empty() && proxy_bridges.is_empty() {
+        let targets = std::mem::take(&mut bwrap_args.synthetic_mount_targets);
+        // Consume the original files once, after revalidation and before any marker or fork.
+        let mut finalize = || {
+            if let Some(projection) = projection.take() {
+                projection
+                    .apply(&mut bwrap_args)
+                    .unwrap_or_else(|err| panic!("cannot mount credential files: {err}"));
+            }
+        };
+        if targets.is_empty() && proxy_bridges.is_empty() {
+            finalize();
             break bwrap_args;
         }
         // Register before either fork so markers name the PID the caller will reap.
         let mask = ForwardedSignalMask::block();
-        match register_synthetic_mount_targets(&bwrap_args.synthetic_mount_targets) {
+        match register_after_validation(&targets, finalize) {
             Ok(registrations) => {
                 break start_bwrap_supervisors(
                     bwrap_args,
@@ -1075,7 +1131,15 @@ fn wait_for_child(pid: libc::pid_t) -> (libc::pid_t, libc::c_int) {
 fn register_synthetic_mount_targets(
     targets: &[crate::bwrap::SyntheticMountTarget],
 ) -> CodexResult<Vec<SyntheticMountTargetRegistration>> {
+    register_after_validation(targets, || {})
+}
+
+fn register_after_validation(
+    targets: &[crate::bwrap::SyntheticMountTarget],
+    finalize: impl FnOnce(),
+) -> CodexResult<Vec<SyntheticMountTargetRegistration>> {
     if targets.is_empty() {
+        finalize();
         return Ok(Vec::new());
     }
     with_synthetic_mount_registry_lock(|| {
@@ -1089,6 +1153,7 @@ fn register_synthetic_mount_targets(
                 "read-only mount source changed during launch".into(),
             ));
         }
+        finalize();
         let registrations = targets
             .iter()
             .map(|target| {

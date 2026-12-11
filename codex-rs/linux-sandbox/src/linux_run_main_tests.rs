@@ -439,7 +439,12 @@ fn cleanup_synthetic_mount_targets_removes_transient_file_after_concurrent_owner
     assert!(!empty_file.exists());
 
     // A third launch planned the same bind before the last owner exited.
-    assert!(register_synthetic_mount_targets(&[second_target]).is_err());
+    assert!(
+        register_after_validation(&[second_target], || {
+            panic!("a stale plan must not consume the credential projection")
+        })
+        .is_err()
+    );
 }
 
 #[test]

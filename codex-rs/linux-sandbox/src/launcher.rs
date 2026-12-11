@@ -147,6 +147,11 @@ fn translate_legacy_bwrap_fd_mounts(argv: &mut Vec<String>) -> Result<(), String
     Ok(())
 }
 
+pub(crate) enum FdMountSupport {
+    AllowLegacy,
+    RequireNative,
+}
+
 pub(crate) fn initialize_bwrap_launcher(
     file_system_policy: &FileSystemSandboxPolicy,
     sandbox_policy_cwd: &Path,
@@ -154,10 +159,12 @@ pub(crate) fn initialize_bwrap_launcher(
     bundled: Option<File>,
     require_sealed_bundle: bool,
     bundled_bwrap_rejected: bool,
+    fd_mounts: FdMountSupport,
 ) {
     LAUNCHER.get_or_init(|| {
         if let Some(path) = find_system_bwrap_in_path(file_system_policy, sandbox_policy_cwd)
             && let Some(launcher) = system_bwrap_launcher_for_path(&path)
+            && (launcher.supports_fd_binds || matches!(fd_mounts, FdMountSupport::AllowLegacy))
         {
             return BubblewrapLauncher::System(launcher);
         }
@@ -179,6 +186,9 @@ pub(crate) fn initialize_bwrap_launcher(
         }
         match bundled_bwrap::launcher() {
             Some(launcher) => BubblewrapLauncher::Bundled(launcher),
+            None if matches!(fd_mounts, FdMountSupport::RequireNative) => {
+                panic!("credential projection requires bubblewrap with native descriptor mounts")
+            }
             None => BubblewrapLauncher::Unavailable,
         }
     });

@@ -6,6 +6,7 @@ codex_rust_crate(
     extra_binaries = [
         "//codex-rs/bwrap:bwrap",
     ],
+    integration_compile_data_extra = ["tests/suite/credential_file_probe.py"],
     rustc_env_files = select({
         "@platforms//os:linux": ["//codex-rs/bwrap:bwrap-sha256-env"],
         "//conditions:default": [],
