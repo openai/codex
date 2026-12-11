@@ -24,6 +24,7 @@ use crate::AppServerEvent;
 use crate::CLOUD_RECOVERY_NETWORK_BLOCKED;
 use crate::CloudClient;
 use crate::CloudOperation;
+use crate::RequestResult;
 use crate::cloud::CloudStreamLosses;
 use codex_app_server_protocol as protocol;
 use codex_cloud_client as cloud;
@@ -115,6 +116,8 @@ struct Replies {
     probe_suspended: bool,
     idle: Option<idle::Recovery>,
     active: Option<Attachment>,
+    active_reservation: std::sync::Weak<()>,
+    reserved_frames: Vec<cloud::Event>,
     // Dropping the attachment's refresh signal also cancels its metadata read.
     refresh: Option<(oneshot::Receiver<()>, oneshot::Sender<()>)>,
     // An activation snapshot cannot override a newer transcript event.
@@ -140,6 +143,8 @@ impl Replies {
         }
         self.catching_up = false;
         self.turn_revision = 0;
+        self.active_reservation = Default::default();
+        self.reserved_frames.clear();
         self.active = active;
         self.attached
             .store(self.active.is_some(), Ordering::Relaxed);
@@ -209,6 +214,12 @@ impl Replies {
         }
     }
 
+    fn replay_reserved_frames(&mut self, output: &mpsc::UnboundedSender<AppServerEvent>) {
+        for event in std::mem::take(&mut self.reserved_frames) {
+            self.forward_active(event, output);
+        }
+    }
+
     async fn forward_next(&mut self, output: &mpsc::UnboundedSender<AppServerEvent>) {
         if self.active.is_none()
             && let Some(recovery) = &mut self.idle
@@ -241,9 +252,46 @@ impl Replies {
             }
             return;
         }
+        let reserved = self.active_reservation.strong_count() != 0;
+        if !reserved {
+            self.replay_reserved_frames(output);
+        }
         let Some(active) = &mut self.active else {
             return std::future::pending().await;
         };
+        // Inventory belongs to the whole account. Only hold view updates for replay.
+        if reserved {
+            let next = active.stream.next().await;
+            match next {
+                Some(Ok(event))
+                    if event.thread_status_for(&active.thread_id).is_none()
+                        && matches!(
+                            event.inventory_change(),
+                            Some(
+                                cloud::InventoryChange::Archived(_)
+                                    | cloud::InventoryChange::Unarchived(_)
+                                    | cloud::InventoryChange::Refresh
+                            )
+                        ) =>
+                {
+                    self.forward_active(event, output)
+                }
+                Some(Ok(event)) => {
+                    self.reserved_frames.push(event);
+                    // Give a busy stream priority over a stalled speculative snapshot.
+                    if self.reserved_frames.len() >= 256 {
+                        self.active_reservation = Default::default();
+                    }
+                }
+                ended => {
+                    active.stream = futures::stream::iter(ended).boxed();
+                    // A write polls one ready frame. Make that the known disconnect.
+                    self.replay_reserved_frames(output);
+                    self.active_reservation = Default::default();
+                }
+            }
+            return;
+        }
         // Release queued input only after every immediately available event on
         // the installed stream. Forward one per poll so navigation can cancel.
         let completed = match &self.restored_turn {
@@ -508,6 +556,10 @@ impl Replies {
         id: &str,
         output: &mpsc::UnboundedSender<AppServerEvent>,
     ) -> Result<(), MissingReplyAttachment> {
+        // A real write takes precedence over speculative rehydration.
+        if self.active.as_ref().is_some_and(|a| a.thread_id == id) {
+            self.active_reservation = Default::default();
+        }
         // Notice a ready disconnect before sending. A continuous stream of events
         // must still allow commands to make progress.
         let _ = tokio::task::unconstrained(self.forward_next(output)).now_or_never();
@@ -583,19 +635,27 @@ async fn run_worker_with_prepared(
     let mut visibility = replies.visible.subscribe();
     let mut previous = std::collections::HashSet::new();
     visibility.mark_changed();
+    let mut preloads = visible::Preloads::default();
     loop {
         let mut command = tokio::select! {
             _ = visibility.changed() => {
                 let visible = visibility.borrow_and_update();
+                preloads.retain(&visible);
                 // A manual resume can predate its Attach. Invalidate that view as
                 // soon as it becomes visible so selection has fresh settings.
                 for stream in replies.active.iter().chain(replies.parked.iter().map(|reply| &reply.attachment)) {
                     let id = &stream.thread_id;
-                    if visible.contains(id) && !previous.contains(id) && stream.settings_changed_at.is_some() {
+                    if visible.contains(id) && !previous.contains(id) && stream.settings_changed_at.is_some() && !preloads.contains(id) {
                         replies.notify_released(id.clone(), output);
                     }
                 }
                 previous.clone_from(&visible);
+                continue;
+            }
+            result = preloads.next() => {
+                if let Some(commit) = result {
+                    commit.install(requests, replies, output).await;
+                }
                 continue;
             }
             _ = output.closed() => return,
@@ -610,7 +670,7 @@ async fn run_worker_with_prepared(
                 let Some(candidate) = prepared.take() else {
                     continue;
                 };
-                prepared = advance_prepared_resume(candidate, command, requests, replies, output).await;
+                prepared = advance_prepared_resume(candidate, command, requests, Some(replies), output).await;
                 continue;
             }
         };
@@ -657,8 +717,12 @@ async fn run_worker_with_prepared(
                 let _ = command.response.send(Ok(Ok(Value::Null)));
                 return;
             }
+            CloudOperation::PrepareVisibleThread { .. } => {
+                preloads.start(requests, replies, prepared.as_ref(), command, output);
+                continue;
+            }
             CloudOperation::SelectLoadedThread(id) => {
-                if prepared.is_some() {
+                if prepared.is_some() || preloads.contains(&id) {
                     let _ = command.response.send(Ok(Ok(Value::Bool(false))));
                 } else {
                     replies.select_loaded_thread(&id, requests, output, command.response);
@@ -666,6 +730,7 @@ async fn run_worker_with_prepared(
                 continue;
             }
             CloudOperation::ThreadNameSaved(params) => {
+                preloads.cancel(&params.thread_id);
                 replies.thread_name_saved(requests, params, output);
                 let _ = command.response.send(Ok(Ok(Value::Null)));
                 continue;
@@ -693,6 +758,14 @@ async fn run_worker_with_prepared(
                 continue;
             }
             CloudOperation::Request(request) => {
+                use protocol::ClientRequest as Request;
+                match request.as_ref() {
+                    Request::ThreadSetName { params, .. } => preloads.cancel(&params.thread_id),
+                    Request::ThreadArchive { params, .. } => preloads.cancel(&params.thread_id),
+                    Request::ThreadUnsubscribe { params, .. } => preloads.cancel(&params.thread_id),
+                    Request::ThreadResume { params, .. } => preloads.cancel(&params.thread_id),
+                    _ => {}
+                }
                 Ok((*request, cloud::SubmissionMode::StartIfIdle, None))
             }
             CloudOperation::PrepareThreadResume {
@@ -700,6 +773,7 @@ async fn run_worker_with_prepared(
                 params,
                 history,
             } => {
+                preloads.cancel(&params.thread_id);
                 prepared = tokio::select! {
                     _ = output.closed() => return,
                     candidate = prepare_thread_resume(
@@ -791,6 +865,7 @@ async fn run_worker_with_prepared(
                 dispatched,
                 release,
             } => {
+                preloads.cancel(&thread_id);
                 if dispatched.send(()).is_err() {
                     continue;
                 }
@@ -810,6 +885,9 @@ async fn run_worker_with_prepared(
                     && replies.active.is_none()
                     && recovery.held.is_none()
                 {
+                    replies
+                        .parked
+                        .retain(|r| r.attachment.thread_id != thread_id);
                     // Start a fresh warning epoch before any recovery history is read.
                     requests.warned_partial_history = None;
                     recovery.start(
@@ -1055,11 +1133,18 @@ async fn prepare_thread_resume(
     })
 }
 
+pub(crate) fn history_result(page: Result<Value>, visible: bool) -> io::Result<RequestResult> {
+    match page {
+        Err(error) if visible => visible::rejected(error),
+        page => Ok(request_result(page)),
+    }
+}
+
 async fn advance_prepared_resume(
     mut candidate: PreparedResume,
     command: Option<crate::CloudCommand>,
     requests: &mut requests::Requests,
-    replies: &mut Replies,
+    mut replies: Option<&mut Replies>,
     output: &mpsc::UnboundedSender<AppServerEvent>,
 ) -> Option<PreparedResume> {
     if let Some(crate::CloudCommand {
@@ -1071,6 +1156,7 @@ async fn advance_prepared_resume(
         let id = &candidate.settings.thread.id;
         match operation {
             CloudOperation::CommitPreparedResume => {
+                let replies = replies.as_deref_mut()?;
                 let Some(response) = replies.authorize(requests, response, output).await else {
                     if let Some(id) = candidate.canceled_recovery {
                         replies.report_loss(&id, /*reason*/ None, output);
@@ -1146,10 +1232,13 @@ async fn advance_prepared_resume(
                     biased;
                     _ = response.closed() => None,
                     _ = output.closed() => None,
-                    page = replies.while_listening(
-                        requests.handle(*request, cloud::SubmissionMode::StartIfIdle, /*environment*/ None, Vec::new(), &warning_output),
-                        output,
-                    ) => Some(page),
+                    page = async {
+                        let read = requests.handle(*request, cloud::SubmissionMode::StartIfIdle, /*environment*/ None, Vec::new(), &warning_output);
+                        match &mut replies {
+                            Some(replies) => replies.while_listening(read, output).await,
+                            None => read.await,
+                        }
+                    } => Some(page),
                 };
                 requests.warned_partial_history = previous;
                 if let Some(page) = page {
@@ -1158,7 +1247,8 @@ async fn advance_prepared_resume(
                         _ => Err(eyre!("Expected a Cloud history page.")),
                     });
                     let ok = page.is_ok();
-                    if response.send(Ok(request_result(page))).is_ok() && ok {
+                    let result = history_result(page, replies.is_none());
+                    if response.send(result).is_ok() && ok {
                         candidate.warning = candidate.warning.or_else(|| warnings.try_recv().ok());
                         return Some(candidate);
                     }
@@ -1171,7 +1261,7 @@ async fn advance_prepared_resume(
             }
         }
     }
-    if let Some(root) = candidate.canceled_recovery {
+    if let (Some(root), Some(replies)) = (candidate.canceled_recovery, replies) {
         replies.report_loss(&root, /*reason*/ None, output);
     }
     None
@@ -1200,9 +1290,10 @@ async fn handle_request(
             .parked
             .iter()
             .find(|reply| reply.attachment.thread_id == params.thread_id);
-        let status = replies
-            .thread_status(&params.thread_id)
-            .or_else(|| parked?.status.as_ref().map(|(_, status)| status));
+        let status = match parked {
+            Some(reply) => reply.status.as_ref().map(|(_, status)| status),
+            None => replies.thread_status(&params.thread_id),
+        };
         return requests.read_thread(
             params,
             status,

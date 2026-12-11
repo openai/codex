@@ -152,10 +152,15 @@ impl Replies {
         // its ordinary events until selection commits new settings.
         self.probe_suspended = true;
         self.refresh = None;
+        // Let navigation observe the whole prefix before deciding whether to close.
+        self.active_reservation = Default::default();
         self.poll_ready_turn_events(output)
     }
 
-    fn poll_ready_turn_events(&mut self, output: &mpsc::UnboundedSender<AppServerEvent>) -> bool {
+    pub(super) fn poll_ready_turn_events(
+        &mut self,
+        output: &mpsc::UnboundedSender<AppServerEvent>,
+    ) -> bool {
         for _ in 0..PREPARED_EVENT_LIMIT {
             if self.active.is_none()
                 || tokio::task::unconstrained(self.forward_next(output))
@@ -198,7 +203,7 @@ impl Replies {
             self.parked.push_back(Reply {
                 restored_turn: self.restored_turn.take(),
                 attachment,
-                reservation: Default::default(),
+                reservation: std::mem::take(&mut self.active_reservation),
                 checking,
                 settings: None,
                 status: self.latest_status.take(),
@@ -218,7 +223,7 @@ impl Replies {
         }
         let selected = matches!(&requests.loaded, Some(saved) if saved.thread.id == id);
         let visible = self.visible.borrow().contains(id);
-        if selected {
+        if selected && self.active_reservation.strong_count() == 0 {
             let busy = self.poll_ready_turn_events(output);
             let active = self.active.as_ref();
             if active.is_some_and(|a| a.thread_id == id && a.settings_changed_at.is_none()) {
@@ -408,7 +413,8 @@ impl Replies {
                 .iter_mut()
                 .find(|reply| reply.attachment.thread_id == previous.thread.id)
         {
-            parked.settings = Some(previous);
+            // A replacement can already have newer settings than its disconnected owner.
+            parked.settings.get_or_insert(previous);
         }
     }
 

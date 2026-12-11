@@ -1460,13 +1460,30 @@ async fn selecting_a_parked_cloud_thread_restores_command_admission() -> Result<
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let endpoint = format!("http://{}", listener.local_addr()?);
     let (observed, mut paths) = mpsc::unbounded_channel();
+    let (waiting, stalled) = oneshot::channel();
     let server = tokio::spawn(async move {
+        let mut waiting = Some(waiting);
+        let mut refusals = ["Attach", "UpdateConfig"].into_iter().peekable();
         let (socket, _) = listener.accept().await?;
         let mut connection = h2::server::handshake(socket).await?;
         let mut attachments = Vec::new();
         while let Some(request) = connection.accept().await {
             let (request, mut reply) = request?;
             let rpc = request.uri().path().rsplit('/').next().unwrap();
+            if rpc == "Attach"
+                && let Some(waiting) = waiting.take()
+            {
+                let _ = waiting.send(reply);
+                continue;
+            }
+            if refusals.next_if_eq(&rpc).is_some() {
+                let denied = http::Response::builder()
+                    .header("content-type", "application/grpc")
+                    .header("grpc-status", "16")
+                    .body(())?;
+                reply.send_response(denied, /*end_of_stream*/ true)?;
+                continue;
+            }
             observed.send(rpc.to_owned())?;
             let response = http::Response::builder()
                 .header("content-type", "application/grpc")
@@ -1562,6 +1579,32 @@ async fn selecting_a_parked_cloud_thread_restores_command_admission() -> Result<
         };
         let id = protocol::RequestId::Integer(1);
         handle.set_visible_threads(["b".into()].into());
+        let prepare = || handle.prepare_visible_thread(id.clone(), resume.clone());
+        // A canceled selection may already own the active stream. Rehydrate
+        // it in place, holding incoming changes until the handoff.
+        let (_, orphan) = prepare().await?;
+        b.unbounded_send(Ok(updated(b'b')))?;
+        let idle = b"\x1a\x09\x12\x07\x0a\x02\x12\x00\x12\x01b";
+        b.unbounded_send(Ok(cloud::Event::Notification(idle.as_slice().into())))?;
+        b.unbounded_send(Ok(cloud::Event::Notification(
+            b"\x22\x05\x12\x03\x0a\x01x".as_slice().into(),
+        )))?;
+        let event = client.next_event().await.unwrap();
+        assert!(
+            matches!(event, AppServerEvent::CloudInventoryChanged(Some(n))
+            if matches!(n.as_ref(), protocol::ServerNotification::ThreadArchived(a) if a.thread_id == "x"))
+        );
+        assert!(orphan.commit_prepared_resume().await?);
+        assert!(is_release_for(&client.next_event().await.unwrap(), "b"));
+        assert!(!handle.select_loaded_thread("b".into()).await?);
+        let event = client.next_event().await.unwrap();
+        assert!(
+            matches!(event, AppServerEvent::CloudInventoryChanged(Some(n))
+            if matches!(n.as_ref(), protocol::ServerNotification::ThreadStatusChanged(s) if s.thread_id == "b"))
+        );
+        let (_, repair) = prepare().await?;
+        assert!(repair.commit_prepared_resume().await?);
+        assert!(handle.select_loaded_thread("b".into()).await?);
         assert!(handle.select_loaded_thread("a".into()).await?);
         // A busy but continuously observed stream needs no history read.
         for _ in 0..PREPARED_EVENT_LIMIT * 2 {
@@ -1587,10 +1630,35 @@ async fn selecting_a_parked_cloud_thread_restores_command_admission() -> Result<
         assert!(is_release_for(&client.next_event().await.unwrap(), "b"));
         drop(b);
         assert!(!handle.select_loaded_thread("b".into()).await?);
+        handle.set_visible_threads(["b".into(), "slow".into()].into());
+        let mut other = resume.clone();
+        other.thread_id = "slow".into();
+        let slow = handle.prepare_visible_thread(protocol::RequestId::Integer(2), other);
+        tokio::pin!(slow);
+        let _held_reply = tokio::select! {
+            _ = &mut slow => panic!("first attachment should still be opening"),
+            result = stalled => result?,
+        };
         let sign_in_changed = |err| {
             matches!(err, crate::TypedRequestError::Transport { source, .. }
             if matches!(source.get_ref(), Some(cause) if cause.is::<CloudRecoverySignInChanged>()))
         };
+        // Cloud can reject a credential that still matches the local login.
+        for rpc in ["Attach", "UpdateConfig"] {
+            let error = prepare().await.err().expect("refused login");
+            assert!(sign_in_changed(error), "login refusal during {rpc}");
+        }
+        // Neither another visible row nor foreground selection waits for the stalled Attach.
+        let (_, prepared) = prepare().await?;
+        assert!(!handle.select_loaded_thread("b".into()).await?);
+        assert!(!prepared.commit_prepared_resume().await?);
+        // Loading an idle row neither selects it nor permits writes.
+        assert!(matches!(submit("b").await,
+            Err(crate::TypedRequestError::Server { source, .. }) if source.code == -32602));
+        let (_, refresh) = prepare().await?;
+        assert!(!handle.select_loaded_thread("b".into()).await?);
+        assert!(refresh.commit_prepared_resume().await?);
+        // Another process can sign out after the committed stream becomes idle.
         let signed_out = home.path().join("signed-out");
         std::fs::rename(&auth_path, &signed_out)?;
         let attempt = handle.select_loaded_thread("b".into()).await;
@@ -1600,9 +1668,16 @@ async fn selecting_a_parked_cloud_thread_restores_command_admission() -> Result<
         assert!(matches!(submit("b").await,
             Err(crate::TypedRequestError::Server { source, .. }) if source.code == -32602));
         std::fs::rename(signed_out, &auth_path)?;
-        let (_, prepared) = handle.prepare_thread_resume(id, resume).await?;
-        assert!(!prepared.commit_prepared_resume().await?);
+        assert!(handle.select_loaded_thread("b".into()).await?);
+        handle.set_visible_threads(["b".into()].into());
+        assert!(slow.await.is_err());
+        let (_, stale) = prepare().await?;
         assert!(matches!(submit("b").await?, Started(_)));
+        assert!(stale.commit_prepared_resume().await.is_err());
+        let (_, expired) = prepare().await?;
+        std::fs::remove_file(&auth_path)?;
+        let rejected = expired.commit_prepared_resume().await.unwrap_err();
+        assert!(sign_in_changed(rejected));
         client.shutdown().await?;
         Ok::<(), color_eyre::Report>(())
     };
@@ -1635,6 +1710,18 @@ async fn selecting_a_parked_cloud_thread_restores_command_admission() -> Result<
     }
     server.abort();
     let calls = std::iter::from_fn(|| paths.try_recv().ok()).collect::<Vec<_>>();
+    // A known disconnect must reject a write even behind buffered changes.
+    let reservation = Arc::new(());
+    for poll_first in [true, false] {
+        replies.install_replacement("b", (stream::empty().boxed(), None), &output);
+        replies.active_reservation = Arc::downgrade(&reservation);
+        replies.reserved_frames.push(updated(b'b'));
+        if poll_first {
+            replies.forward_next(&output).await;
+        }
+        assert!(replies.admit_turn("b", &output).is_err());
+    }
+
     // A quiet attachment can still resume into an active turn.
     replies.install_replacement("q", (stream::pending().boxed(), None), &output);
     replies.park_outgoing(/*checking*/ true);
@@ -1647,7 +1734,10 @@ async fn selecting_a_parked_cloud_thread_restores_command_admission() -> Result<
     replies.set_loaded(&mut requests, Box::new(resumed));
     assert_eq!(replies.idle.as_ref().unwrap().observed_idle, Some(false));
 
-    let expected = ["AddUserMessage", "UpdateConfig", "Attach", "AddUserMessage"];
+    let (load, send, attach) = ("UpdateConfig", "AddUserMessage", "Attach");
+    let expected = [
+        load, load, send, attach, attach, load, load, load, send, load,
+    ];
     assert_eq!(calls, expected);
     Ok(())
 }

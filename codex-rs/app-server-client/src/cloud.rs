@@ -45,6 +45,12 @@ pub enum CloudOperation {
         params: Box<codex_app_server_protocol::ThreadResumeParams>,
         history: mpsc::Receiver<CloudCommand>,
     },
+    /// Prepare a visible background conversation without selecting it.
+    PrepareVisibleThread {
+        request_id: RequestId,
+        params: Box<codex_app_server_protocol::ThreadResumeParams>,
+        history: mpsc::Receiver<CloudCommand>,
+    },
     /// Sent on the scoped channel after the caller has prepared the replacement view.
     CommitPreparedResume,
     /// Select a continuously observed attachment without fetching another snapshot.
@@ -196,6 +202,7 @@ pub struct CloudRequestHandle {
     skill_download: SkillDownloads,
     pub(super) reconnect: tokio::sync::watch::Sender<IdleReconnect>,
     pub(super) visible: Option<tokio::sync::watch::Sender<HashSet<String>>>,
+    history_login: Option<Arc<CloudPluginCatalog>>,
     pub(super) attached: Arc<AtomicBool>,
     commands: mpsc::Sender<CloudCommand>,
     native: Option<Arc<codex_cloud_client::Client>>,
@@ -297,6 +304,7 @@ impl CloudClient {
                     reconnect: Default::default(),
                     attached: Default::default(),
                     visible: automatic.then(Default::default),
+                    history_login: None,
                     native: native.map(Arc::new),
                     prepared_turns: None,
                     title_client: title_client.map(Arc::new),
@@ -673,18 +681,47 @@ impl CloudRequestHandle {
         request_id: RequestId,
         params: codex_app_server_protocol::ThreadResumeParams,
     ) -> Result<(codex_app_server_protocol::ThreadResumeResponse, Self), TypedRequestError> {
+        self.prepare_resume(request_id, params, /*visible*/ false)
+            .await
+    }
+
+    /// Read history on an independent scope. Committing parks the stream without
+    /// granting write admission. Use `select_visible_thread` to select it in the background.
+    pub async fn prepare_visible_thread(
+        &self,
+        request_id: RequestId,
+        params: codex_app_server_protocol::ThreadResumeParams,
+    ) -> Result<(ThreadResumeResponse, Self), TypedRequestError> {
+        self.prepare_resume(request_id, params, /*visible*/ true)
+            .await
+    }
+
+    async fn prepare_resume(
+        &self,
+        request_id: RequestId,
+        params: codex_app_server_protocol::ThreadResumeParams,
+        visible: bool,
+    ) -> Result<(ThreadResumeResponse, Self), TypedRequestError> {
         let prepared_turns = self
             .native
             .as_ref()
             .map(|client| (Arc::from(params.thread_id.as_str()), Arc::clone(client)));
         let (commands, history) = mpsc::channel(/*capacity*/ 1);
-        let response = self
-            .send(CloudOperation::PrepareThreadResume {
+        let params = Box::new(params);
+        let operation = if visible {
+            CloudOperation::PrepareVisibleThread {
                 request_id,
-                params: Box::new(params),
+                params,
                 history,
-            })
-            .await;
+            }
+        } else {
+            CloudOperation::PrepareThreadResume {
+                request_id,
+                params,
+                history,
+            }
+        };
+        let response = self.send(operation).await;
         let snapshot = crate::decode_typed_response("thread/resume", response)?;
         Ok((
             snapshot,
@@ -693,6 +730,7 @@ impl CloudRequestHandle {
                 reconnect: self.reconnect.clone(),
                 attached: self.attached.clone(),
                 visible: None,
+                history_login: self.plugin_catalog.clone().filter(|_| visible),
                 native: None,
                 prepared_turns,
                 title_client: None,
@@ -787,6 +825,17 @@ impl CloudRequestHandle {
     }
 
     pub(crate) async fn request(&self, request: ClientRequest) -> io::Result<RequestResult> {
+        // Limit stack use in the shared TUI request path, including for local sessions.
+        let result = Box::pin(self.request_page_or_command(request)).await;
+        if let Some(catalog) = &self.history_login
+            && !Box::pin(catalog.bound_login_is_current()).await
+        {
+            return Err(io::Error::other(crate::CloudRecoverySignInChanged));
+        }
+        result
+    }
+
+    async fn request_page_or_command(&self, request: ClientRequest) -> io::Result<RequestResult> {
         if let ClientRequest::TurnInterrupt { params, .. } = &request {
             self.cancel_skill_download(&params.thread_id);
         }
@@ -799,8 +848,14 @@ impl CloudRequestHandle {
             return tokio::select! {
                 biased;
                 () = self.commands.closed() => Err(io::Error::other(PreparedResumeEnded)),
-                page = Box::pin(crate::cloud_backend::list_turns(client, params.clone())) =>
-                    Ok(crate::cloud_backend::request_result(page)),
+                page = Box::pin(async {
+                    if let Some(catalog) = &self.history_login
+                        && !catalog.bound_login_is_current().await {
+                        return Err(io::Error::other(crate::CloudRecoverySignInChanged));
+                    }
+                    let page = crate::cloud_backend::list_turns(client, params.clone()).await;
+                    crate::cloud_backend::history_result(page, self.history_login.is_some())
+                }) => page,
             };
         }
         // Catalog reads must not occupy the serialized send and attachment lane.

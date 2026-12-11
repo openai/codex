@@ -103,12 +103,9 @@ impl Requests {
         if params.include_turns {
             bail!("Use paginated history for cloud conversations.");
         }
-        let loaded = self
-            .loaded
-            .as_deref()
-            .map(|settings| &settings.thread)
+        let loaded = parked
+            .or_else(|| self.loaded.as_deref().map(|settings| &settings.thread))
             .filter(|thread| thread.id == params.thread_id)
-            .or(parked)
             .ok_or_else(|| eyre!("Open this cloud conversation before reading its transcript."))?;
         let mut thread = serde_json::to_value(loaded)?;
         if let Some(status) = status {
