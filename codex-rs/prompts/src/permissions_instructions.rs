@@ -225,9 +225,10 @@ impl PermissionsInstructions {
         Self { text }
     }
 
-    /// Uses executor paths when supplied, otherwise retaining local path resolution.
+    /// Render the displayed instructions and the version used to detect changes
+    /// other than new approved prefixes. Both must describe the same permissions.
     #[allow(clippy::too_many_arguments)]
-    pub fn from_permission_profile(
+    pub fn with_and_without_approved_prefixes(
         permission_profile: &PermissionProfile,
         approval_policy: AskForApproval,
         approval_context: ApprovalPromptContext<'_>,
@@ -236,7 +237,7 @@ impl PermissionsInstructions {
         paths: Option<&FileSystemSandboxPolicyContext<'_>>,
         exec_permission_approvals_enabled: bool,
         request_permissions_tool_enabled: bool,
-    ) -> Self {
+    ) -> (Self, Option<Self>) {
         let file_system_policy = permission_profile.file_system_sandbox_policy();
         let full_disk_write = paths.map_or_else(
             || file_system_policy.has_full_disk_write_access(),
@@ -282,12 +283,12 @@ impl PermissionsInstructions {
             denied_read_globs.dedup();
             (writable_roots, denied_read_paths, denied_read_globs)
         } else {
-            let mut writable_roots = file_system_policy.get_writable_roots_with_cwd(cwd);
-            writable_roots.sort_by(|left, right| left.root.as_path().cmp(right.root.as_path()));
+            let mut writable_roots = file_system_policy.configured_writable_roots_with_cwd(cwd);
+            writable_roots.sort();
             (
                 writable_roots
                     .iter()
-                    .map(|root| root.root.to_string_lossy().into_owned())
+                    .map(|root| root.to_string_lossy().into_owned())
                     .collect(),
                 file_system_policy
                     .get_unreadable_roots_with_cwd(cwd)
@@ -304,24 +305,32 @@ impl PermissionsInstructions {
         } else {
             SandboxMode::WorkspaceWrite
         };
-        Self::from_resolved(
-            PermissionsRenderContext {
-                sandbox_mode,
-                network_access: if permission_profile.network_sandbox_policy().is_enabled() {
-                    NetworkAccess::Enabled
-                } else {
-                    NetworkAccess::Restricted
-                },
-                approval_policy,
-                approved_command_prefixes: &exec_policy.get_allowed_prefixes(),
-                writable_roots: &writable_roots,
-                denied_read_paths: &denied_read_paths,
-                denied_read_globs: &denied_read_globs,
-                exec_permission_approvals_enabled,
-                request_permissions_tool_enabled,
+        let context = PermissionsRenderContext {
+            sandbox_mode,
+            network_access: if permission_profile.network_sandbox_policy().is_enabled() {
+                NetworkAccess::Enabled
+            } else {
+                NetworkAccess::Restricted
             },
-            approval_context,
-        )
+            approval_policy,
+            approved_command_prefixes: &exec_policy.get_allowed_prefixes(),
+            writable_roots: &writable_roots,
+            denied_read_paths: &denied_read_paths,
+            denied_read_globs: &denied_read_globs,
+            exec_permission_approvals_enabled,
+            request_permissions_tool_enabled,
+        };
+        let instructions = Self::from_resolved(context, approval_context);
+        let without_prefixes = (!context.approved_command_prefixes.is_empty()).then(|| {
+            Self::from_resolved(
+                PermissionsRenderContext {
+                    approved_command_prefixes: &[],
+                    ..context
+                },
+                approval_context,
+            )
+        });
+        (instructions, without_prefixes)
     }
 }
 

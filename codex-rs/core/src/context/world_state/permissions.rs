@@ -70,8 +70,8 @@ impl PermissionDescription {
         exec_permission_approvals_enabled: bool,
         request_permissions_tool_enabled: bool,
     ) -> Self {
-        let build_instructions = |exec_policy| {
-            PermissionsInstructions::from_permission_profile(
+        let (instructions, instructions_without_approved_prefixes) =
+            PermissionsInstructions::with_and_without_approved_prefixes(
                 permission_profile,
                 approval_policy,
                 approval_context,
@@ -80,13 +80,14 @@ impl PermissionDescription {
                 paths,
                 exec_permission_approvals_enabled,
                 request_permissions_tool_enabled,
-            )
-        };
-        let instructions = build_instructions(exec_policy);
-        let instructions_without_approved_prefixes = build_instructions(&Policy::empty());
+            );
         Self {
+            fingerprint: WorldStateHash::from_fragment(
+                instructions_without_approved_prefixes
+                    .as_ref()
+                    .unwrap_or(&instructions),
+            ),
             instructions,
-            fingerprint: WorldStateHash::from_fragment(&instructions_without_approved_prefixes),
         }
     }
 }

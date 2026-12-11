@@ -71,7 +71,7 @@ fn builds_permissions_from_profile() {
         NetworkSandboxPolicy::Enabled,
     );
 
-    let instructions = PermissionsInstructions::from_permission_profile(
+    let (instructions, _) = PermissionsInstructions::with_and_without_approved_prefixes(
         &permission_profile,
         AskForApproval::UnlessTrusted,
         user_approval_context(),
@@ -96,7 +96,7 @@ fn full_disk_write_keeps_never_warning_when_network_is_restricted() {
         &FileSystemSandboxPolicy::unrestricted(),
         NetworkSandboxPolicy::Restricted,
     );
-    let text = PermissionsInstructions::from_permission_profile(
+    let (instructions, _) = PermissionsInstructions::with_and_without_approved_prefixes(
         &profile,
         AskForApproval::Never,
         user_approval_context(),
@@ -105,9 +105,8 @@ fn full_disk_write_keeps_never_warning_when_network_is_restricted() {
         /*paths*/ None,
         /*exec_permission_approvals_enabled*/ false,
         /*request_permissions_tool_enabled*/ false,
-    )
-    .body()
-    .expect_text();
+    );
+    let text = instructions.body().expect_text();
 
     assert!(text.contains("Do not provide the `sandbox_permissions`"));
 }
@@ -159,7 +158,7 @@ fn builds_permissions_from_profile_with_executor_denied_reads() {
         NetworkSandboxPolicy::Restricted,
     );
 
-    let instructions = PermissionsInstructions::from_permission_profile(
+    let (instructions, _) = PermissionsInstructions::with_and_without_approved_prefixes(
         &permission_profile,
         AskForApproval::OnRequest,
         ApprovalPromptContext::new(
