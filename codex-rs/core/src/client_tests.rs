@@ -707,6 +707,7 @@ async fn responses_request_includes_internal_metadata_for_provider_grant_or_firs
                 &responses_metadata,
                 include_internal,
                 responses_lite,
+                /*session_attribution_route_allowed*/ true,
             );
             let ws_request = codex_api::ResponseCreateWsRequest {
                 client_metadata: Some(ws_client_metadata),
@@ -1987,6 +1988,69 @@ async fn websocket_git_status_published_during_handshake(warmup: bool) -> anyhow
 }
 
 #[test]
+fn build_ws_client_metadata_sends_client_session_to_supported_responses_routes()
+-> anyhow::Result<()> {
+    use crate::responses_metadata::CLIENT_SESSION_VIRTUAL_HEADER;
+    use crate::responses_metadata::CodexResponsesRequestKind;
+
+    let client = test_model_client(SessionSource::Exec);
+    let mut metadata = test_responses_metadata_for_client(
+        &client,
+        Some("turn-123"),
+        "window-1".to_string(),
+        /*parent_thread_id*/ None,
+        TestCodexResponsesRequestKind::Turn,
+    );
+    let pair = r#" {"client_session_start_ts": 1760000000000, "client_session_id": "C0FAC621-ea30-4527-9E43-97AAD54E\u0042BB0"} "#;
+    metadata.client_session = Some(pair.to_string());
+    let request = client.build_responses_request(
+        &Prompt::default(),
+        &test_model_info(),
+        /*effort*/ None,
+        codex_protocol::config_types::ReasoningSummary::None,
+        /*service_tier*/ None,
+        &metadata,
+        /*include_internal*/ true,
+    )?;
+
+    for (base_url, expect_pair) in [
+        (CHATGPT_CODEX_BASE_URL, true),
+        ("https://api.openai.com/v1", true),
+        ("wss://api.openai.com/v1", true),
+        ("ws://api.openai.com/v1", false),
+        ("wss://api.openai.com:8443/v1", false),
+        ("wss://user@api.openai.com/v1", false),
+        ("wss://provider.example/v1", false),
+    ] {
+        let ws_metadata = client.build_ws_client_metadata(
+            &metadata,
+            /*include_internal*/ true,
+            /*use_responses_lite*/ false,
+            super::allows_tls_websocket_session_attribution(base_url),
+        );
+        let frame =
+            codex_api::ResponsesWsRequest::ResponseCreate(codex_api::ResponseCreateWsRequest {
+                client_metadata: Some(ws_metadata),
+                ..codex_api::ResponseCreateWsRequest::from(&request)
+            });
+        let frame = serde_json::to_value(frame)?;
+        assert_eq!(
+            frame["client_metadata"][CLIENT_SESSION_VIRTUAL_HEADER].as_str(),
+            expect_pair.then_some(pair),
+            "{base_url}"
+        );
+    }
+
+    metadata.request_kind = Some(CodexResponsesRequestKind::Prewarm);
+    let prewarm = client.build_ws_client_metadata(
+        &metadata, /*include_internal*/ true, /*use_responses_lite*/ false,
+        /*session_attribution_route_allowed*/ true,
+    );
+    assert!(!prewarm.contains_key(CLIENT_SESSION_VIRTUAL_HEADER));
+    Ok(())
+}
+
+#[test]
 fn build_ws_client_metadata_includes_window_lineage_and_turn_metadata() {
     let parent_thread_id = ThreadId::new();
     let client = test_model_client(SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
@@ -2011,6 +2075,7 @@ fn build_ws_client_metadata_includes_window_lineage_and_turn_metadata() {
         &responses_metadata,
         /*include_internal*/ true,
         /*use_responses_lite*/ false,
+        /*session_attribution_route_allowed*/ true,
     );
     let parent_thread_id = parent_thread_id.to_string();
     let turn_metadata: serde_json::Value = serde_json::from_str(

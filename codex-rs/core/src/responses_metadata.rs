@@ -63,9 +63,12 @@ pub(crate) const NODE_REPL_AUTO_REVIEW_REQUIRED_KEY: &str = "node_repl_auto_revi
 pub(crate) const NODE_REPL_DISABLED_KEY: &str = "node_repl_disabled";
 pub(crate) const WORKSPACES_KEY: &str = "workspaces";
 
+pub(crate) const CLIENT_SESSION_VIRTUAL_HEADER: &str = "ws_request_header_oai_client_session";
+
 // App-server clients can specify additional metadata in the `responsesapi_client_metadata` param
 // when submitting a turn, but they must not override fields owned by core.
 const RESERVED_METADATA_KEYS: &[&str] = &[
+    CLIENT_SESSION_VIRTUAL_HEADER,
     "guardian_credits_requested",
     "guardian_recorded_items",
     INSTALLATION_ID_KEY,
@@ -108,6 +111,7 @@ const RESERVED_METADATA_KEYS: &[&str] = &[
 // These keys were previously valid user configuration. Accept existing configs while filtering
 // their values before constructing Core-owned request metadata.
 const BACKWARD_COMPATIBLE_RESERVED_METADATA_KEYS: &[&str] = &[
+    CLIENT_SESSION_VIRTUAL_HEADER,
     "guardian_recorded_items",
     WINDOW_NUMBER_KEY,
     FORKED_FROM_ORDINAL_EXCLUSIVE_KEY,
@@ -279,6 +283,8 @@ pub struct CodexResponsesMetadata {
     /// Selected session analytics client's collection state, independent of event eligibility or delivery.
     /// Absent when the request has no initialized session analytics context.
     pub(crate) analytics_enabled: Option<bool>,
+    /// Original session attribution from the turn submitter, sent only on eligible WebSocket turns.
+    pub(crate) client_session: Option<String>,
     pub(crate) extra: BTreeMap<String, String>,
 }
 
@@ -352,6 +358,7 @@ impl CodexResponsesMetadata {
             turn_started_at_unix_ms: None,
             history_ingest_requested: None,
             analytics_enabled: None,
+            client_session: None,
             extra: BTreeMap::new(),
         }
     }

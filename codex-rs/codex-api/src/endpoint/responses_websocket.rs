@@ -470,6 +470,7 @@ pub struct ResponsesWebsocketConnection {
     idle_timeout: Duration,
     server_reasoning_included: bool,
     server_model: Option<String>,
+    uses_url_host: bool,
     telemetry: Option<Arc<dyn WebsocketTelemetry>>,
 }
 
@@ -491,6 +492,7 @@ impl ResponsesWebsocketConnection {
         idle_timeout: Duration,
         server_reasoning_included: bool,
         server_model: Option<String>,
+        uses_url_host: bool,
         telemetry: Option<Arc<dyn WebsocketTelemetry>>,
     ) -> Self {
         let routing_affinity = stream.routing_affinity.take();
@@ -499,9 +501,15 @@ impl ResponsesWebsocketConnection {
             idle_timeout,
             server_reasoning_included,
             server_model,
+            uses_url_host,
             telemetry,
             routing_affinity,
         }
+    }
+
+    /// Whether the upgrade used the URL-derived Host without an explicit override.
+    pub fn uses_url_host(&self) -> bool {
+        self.uses_url_host
     }
 
     pub async fn is_closed(&self) -> bool {

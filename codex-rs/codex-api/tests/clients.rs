@@ -868,3 +868,61 @@ async fn async_auth_provider_rejects_sync_resolution_and_authenticates_requests(
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn responses_websocket_tracks_host_after_authentication() -> Result<()> {
+    use codex_api::ResponsesWebsocketClient;
+    use codex_http_client::HttpClientFactory;
+    use codex_http_client::OutboundProxyPolicy;
+
+    struct ExplicitHostAuth(HeaderValue);
+
+    impl AuthProvider for ExplicitHostAuth {
+        fn add_auth_headers(&self, _headers: &mut HeaderMap) -> Result<(), AuthError> {
+            Err(AuthError::Build("requires async header resolution".into()))
+        }
+
+        fn apply_auth_headers(&self, mut headers: HeaderMap) -> codex_api::AuthHeadersFuture<'_> {
+            Box::pin(async move {
+                headers.insert(http::header::HOST, self.0.clone());
+                Ok(headers)
+            })
+        }
+    }
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let server = tokio::spawn(async move {
+        for _ in 0..2 {
+            let (stream, _) = listener.accept().await?;
+            let _socket = tokio_tungstenite::accept_async(stream).await?;
+        }
+        Ok::<_, anyhow::Error>(())
+    });
+
+    let mut provider = provider("loopback");
+    provider.base_url = format!("http://{address}");
+    let factory = HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault);
+    let auth: [Arc<dyn AuthProvider>; 2] = [
+        Arc::new(NoAuth),
+        Arc::new(ExplicitHostAuth(address.to_string().parse()?)),
+    ];
+    let mut uses_url_host = Vec::new();
+    for auth in auth {
+        let connection = tokio::time::timeout(
+            Duration::from_secs(5),
+            ResponsesWebsocketClient::new(provider.clone(), auth).connect(
+                &factory,
+                HeaderMap::new(),
+                HeaderMap::new(),
+                /*turn_state*/ None,
+                /*telemetry*/ None,
+            ),
+        )
+        .await??;
+        uses_url_host.push(connection.uses_url_host());
+    }
+    assert_eq!(uses_url_host, [true, false]);
+    server.await??;
+    Ok(())
+}
