@@ -62,6 +62,14 @@ impl NetworkProxy {
         Ok(proxy)
     }
 
+    /// End this execution's file grants without closing its proxy or affecting other commands.
+    pub fn revoke_credential_files(&self) {
+        if let Some(scope) = &self.execution_scope {
+            self.state
+                .revoke_execution_file_credentials(&scope.attribution_token);
+        }
+    }
+
     /// Prepares masked file contents for this command. Only its attributed proxy connections
     /// can redeem issued placeholders on the supplied HTTPS routes, until the execution ends.
     /// The proxy replaces an exact placeholder in a Bearer token or either decoded Basic field.

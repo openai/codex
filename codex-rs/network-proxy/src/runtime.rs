@@ -624,6 +624,17 @@ impl NetworkProxyState {
         }
     }
 
+    pub(crate) fn revoke_execution_file_credentials(&self, token: &str) {
+        if let Some(registration) = self
+            .execution_attributions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(token)
+        {
+            registration.file_credentials.revoke();
+        }
+    }
+
     pub(crate) fn for_execution_token(&self, token: &str) -> Option<Self> {
         let attribution = self
             .execution_attributions
