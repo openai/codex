@@ -34,7 +34,7 @@ impl App {
             return None;
         }
         // A custom subagent permission definition is verified by thread/resume.
-        if self.primary_thread_id != Some(thread_id)
+        if self.root_thread_id() != Some(thread_id)
             && !self.threads.side_threads.contains_key(&thread_id)
             && view
                 .chat_widget
@@ -88,6 +88,11 @@ impl App {
     ) {
         let key = self.thread_view_key(thread_id);
         let retain_previous = self.prepare_view_for_selection(tui, thread_id);
+        // An agent editor reused within this task may last have been opened independently.
+        let task_root = self.task_root;
+        if let Some(view) = self.thread_views.get_mut(key) {
+            view.task_root = task_root;
+        }
         self.switch_resident_view(tui, key, retain_previous);
         self.finish_resident_selection(tui, app_server, thread_id)
             .await;
@@ -198,7 +203,13 @@ impl App {
         } else {
             None
         };
-        self.install_thread_widget(thread_id, init, snapshot.session.as_ref(), retain_previous);
+        self.install_thread_widget(
+            thread_id,
+            init,
+            snapshot.session.as_ref(),
+            self.task_root,
+            retain_previous,
+        );
         self.before_replay = before_replay;
         if let Some(frame) = presented {
             self.conversation_frame = frame;
@@ -307,12 +318,13 @@ impl App {
         thread_id: ThreadId,
         init: crate::chatwidget::ChatWidgetInit,
         session: Option<&ThreadSessionState>,
+        task_root: Option<ThreadKey>,
         retain_previous: bool,
     ) {
         let widget = ChatWidget::new_with_app_event(init);
         if retain_previous {
             let key = self.thread_view_key(thread_id);
-            self.insert_attached_widget(key, widget);
+            self.insert_attached_widget(key, widget, task_root);
             self.select_widget(WidgetSelection::Install(key), session);
         } else {
             self.replace_chat_widget_for_session(widget, session, Some(thread_id));
@@ -393,21 +405,29 @@ impl App {
             );
         }
         let mut retired = None;
-        let (previous, chat_widget) = match next {
+        let (previous, chat_widget, task_root) = match next {
             WidgetSelection::Replace(widget, thread_id) => {
                 self.bind_thread_view(thread_id);
                 self.commit_animation = None;
                 self.focus_updates.clear();
                 let previous = retired.insert(widget);
-                let current = &mut self.thread_views.current_mut().chat_widget;
-                std::mem::swap(previous.as_mut(), current);
-                (previous.as_mut(), current)
+                let current = self.thread_views.current_mut();
+                std::mem::swap(previous.as_mut(), &mut current.chat_widget);
+                (
+                    previous.as_mut(),
+                    &mut current.chat_widget,
+                    current.task_root,
+                )
             }
             WidgetSelection::Select(key) | WidgetSelection::Install(key) => {
                 let Some((previous, current)) = self.thread_views.switch(key) else {
                     unreachable!("both views were validated before selecting the destination");
                 };
-                (&mut previous.chat_widget, &mut current.chat_widget)
+                (
+                    &mut previous.chat_widget,
+                    &mut current.chat_widget,
+                    current.task_root,
+                )
             }
         };
         self.file_search.bind(
@@ -486,7 +506,10 @@ impl App {
         chat_widget
             .picker_usage_mut()
             .inherit(previous.picker_usage_mut());
-        if same_backend && !replacing && self.primary_thread_id != chat_widget.thread_id() {
+        if same_backend
+            && !replacing
+            && task_root.map(|key| key.thread_id) != chat_widget.thread_id()
+        {
             chat_widget.collab_agent_metadata = Arc::clone(&previous.collab_agent_metadata);
         } else if same_backend {
             for (thread_id, entry) in self.threads.agent_navigation.ordered_threads() {

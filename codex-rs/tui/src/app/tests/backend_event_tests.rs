@@ -175,7 +175,7 @@ async fn foreign_backend_events_leave_thread_cache_and_connection_untouched() ->
     let (mut server, requests, proxy) =
         session_lifecycle_requests::start_recording_remote_app_server(&app.config).await?;
     let id = ThreadId::new();
-    app.primary_thread_id = Some(id);
+    app.bind_task_root(id);
     set_test_initial_prompt(&mut app, String::new());
     app.configure_test_thread(id);
     app.chat_widget

@@ -145,7 +145,7 @@ async fn cloud_archive_preserves_attached_child_and_other_tasks() -> Result<()> 
         ),
     ]);
     app.threads.overview.threads = threads.clone();
-    app.primary_thread_id = Some(child);
+    app.bind_task_root(child);
     app.bind_thread_view(Some(child));
     app.configure_test_thread(child);
     app.chat_widget
@@ -200,7 +200,7 @@ async fn cloud_archive_preserves_attached_child_and_other_tasks() -> Result<()> 
     assert_eq!(app.threads.overview.threads, expected);
     assert_eq!(
         (
-            app.primary_thread_id,
+            app.root_thread_id(),
             app.current_displayed_thread_id(),
             app.chat_widget.thread_id()
         ),
@@ -724,7 +724,7 @@ async fn hiding_tasks_keeps_selection_adjacent_in_display_order() -> Result<()> 
             thread
         })
         .collect::<Vec<_>>();
-    app.primary_thread_id = Some(ThreadId::from_u128(/*value*/ 1));
+    app.bind_task_root(ThreadId::from_u128(/*value*/ 1));
     app.threads.overview.threads = threads
         .iter()
         .map(|thread| {
@@ -957,7 +957,7 @@ async fn hidden_task_stays_hidden_through_activity_and_seed_until_explicit_resum
             .thread_ids(),
         Vec::<ThreadId>::new()
     );
-    assert_eq!(app.primary_thread_id, Some(id));
+    assert_eq!(app.root_thread_id(), Some(id));
     app.resume_target_session(
         &mut tui,
         &mut app_server,
@@ -1002,7 +1002,7 @@ async fn rejected_delete_preserves_a_live_attachment_and_draft() -> Result<()> {
     ))
     .await?;
     assert_eq!(
-        (app.primary_thread_id, app.chat_widget.thread_id()),
+        (app.root_thread_id(), app.chat_widget.thread_id()),
         (Some(id), Some(id))
     );
     assert_eq!(app.chat_widget.capture_thread_input_state(), draft);
@@ -1158,7 +1158,7 @@ async fn lifecycle_removes_background_and_current_tasks_without_losing_the_dashb
             std::fs::create_dir_all(&blocked_archive)?;
             Box::pin(app.run_agents_overview_action(&mut tui, &mut app_server, id, action)).await?;
             assert_eq!(
-                (app.primary_thread_id, app.chat_widget.thread_id()),
+                (app.root_thread_id(), app.chat_widget.thread_id()),
                 (None, None)
             );
             assert_eq!(app.agents_overview.visible_thread_ids, vec![id]);
@@ -1240,7 +1240,7 @@ async fn lifecycle_removes_background_and_current_tasks_without_losing_the_dashb
             }),
         );
         assert_eq!(
-            (app.primary_thread_id, app.chat_widget.thread_id()),
+            (app.root_thread_id(), app.chat_widget.thread_id()),
             (Some(primary), Some(primary))
         );
         assert_eq!(app.agents_overview.visible_thread_ids, vec![id]);
@@ -1261,7 +1261,7 @@ async fn lifecycle_removes_background_and_current_tasks_without_losing_the_dashb
         ))
         .await?;
         assert_eq!(
-            (app.primary_thread_id, app.chat_widget.thread_id()),
+            (app.root_thread_id(), app.chat_widget.thread_id()),
             (Some(primary), Some(primary))
         );
         insta::assert_snapshot!(
@@ -1354,7 +1354,7 @@ async fn lifecycle_removes_background_and_current_tasks_without_losing_the_dashb
         assert_eq!(app.voice_owner_thread_id(), None);
         assert_eq!(
             (
-                app.primary_thread_id,
+                app.root_thread_id(),
                 app.current_displayed_thread_id(),
                 app.chat_widget.thread_id()
             ),

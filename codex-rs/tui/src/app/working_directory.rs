@@ -38,7 +38,7 @@ impl App {
         app_server: &mut AppServerSession,
         pending: PendingWorkingDirectoryChange,
     ) {
-        if self.primary_thread_id != Some(pending.source_thread_id)
+        if self.root_thread_id() != Some(pending.source_thread_id)
             || self.config.cwd != pending.source_cwd
             || !self
                 .chat_widget
@@ -84,7 +84,7 @@ impl App {
             ));
             return Ok(());
         }
-        if self.primary_thread_id != Some(source_thread_id)
+        if self.root_thread_id() != Some(source_thread_id)
             || self.config.cwd.as_path() != source_cwd.as_path()
             || !self
                 .chat_widget

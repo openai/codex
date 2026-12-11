@@ -686,8 +686,10 @@ async fn enqueue_primary_thread_session_replays_buffered_approval_after_attach()
             &app_server.request_handle(),
         )],
     );
-    app.enqueue_primary_thread_request(approval_request.clone())
-        .await?;
+    app.startup_events
+        .push_back(ThreadBufferedEvent::Request(Box::new(
+            approval_request.clone(),
+        )));
     app.handle_app_server_event(
         &app_server,
         codex_app_server_client::AppServerEvent::ServerNotification(Box::new(
@@ -2947,6 +2949,7 @@ fn selected_and_resumed_threads_use_server_capability_for_v1_and_v2_children() -
             &app.config,
         ))
         .await?;
+        app.bind_test_backend(app_server.backend_id());
         let root = Box::pin(app_server.resume_thread(
             &app.local_settings,
             app.config.clone(),
@@ -5793,7 +5796,7 @@ async fn side_close_key_cannot_accept_a_replacing_approval() -> Result<()> {
     let mut app_server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
     let parent = ThreadId::new();
     let side_thread_id = ThreadId::new();
-    app.primary_thread_id = Some(parent);
+    app.bind_task_root(parent);
     app.bind_thread_view(Some(side_thread_id));
     app.threads
         .side_threads
@@ -6680,7 +6683,7 @@ async fn refresh_pending_thread_approvals_only_lists_inactive_threads() {
     let agent_thread_id =
         ThreadId::from_string("00000000-0000-0000-0000-000000000002").expect("valid thread");
 
-    app.primary_thread_id = Some(main_thread_id);
+    app.bind_task_root(main_thread_id);
     app.bind_thread_view(Some(main_thread_id));
     app.threads
         .thread_event_channels
@@ -6725,7 +6728,7 @@ async fn inactive_thread_approval_bubbles_into_active_view() -> Result<()> {
     let agent_thread_id =
         ThreadId::from_string("00000000-0000-0000-0000-000000000022").expect("valid thread");
 
-    app.primary_thread_id = Some(main_thread_id);
+    app.bind_task_root(main_thread_id);
     app.bind_thread_view(Some(main_thread_id));
     app.threads
         .thread_event_channels
@@ -6778,7 +6781,7 @@ async fn side_defers_parent_approval_overlay_until_parent_replay() -> Result<()>
     let side_thread_id =
         ThreadId::from_string("00000000-0000-0000-0000-000000000022").expect("valid thread");
 
-    app.primary_thread_id = Some(parent_thread_id);
+    app.bind_task_root(parent_thread_id);
     app.bind_thread_view(Some(side_thread_id));
     app.threads
         .side_threads
@@ -6910,7 +6913,7 @@ async fn side_defers_subagent_approval_overlay_until_side_exits() -> Result<()> 
     let quiet_thread_id =
         ThreadId::from_string("00000000-0000-0000-0000-000000000044").expect("valid thread");
 
-    app.primary_thread_id = Some(main_thread_id);
+    app.bind_task_root(main_thread_id);
     app.bind_thread_view(Some(side_thread_id));
     app.threads
         .side_threads
@@ -7170,7 +7173,7 @@ async fn active_thread_file_change_approval_recovers_buffered_changes() {
         .expect("embedded app server");
     let thread_id = ThreadId::new();
     app.bind_thread_view(Some(thread_id));
-    app.primary_thread_id = Some(ThreadId::new());
+    app.bind_task_root(ThreadId::new());
     app.threads
         .overview
         .dispatched_requests
@@ -7445,7 +7448,7 @@ async fn inactive_thread_approval_badge_clears_after_turn_completion_notificatio
     let agent_thread_id =
         ThreadId::from_string("00000000-0000-0000-0000-000000000202").expect("valid thread");
 
-    app.primary_thread_id = Some(main_thread_id);
+    app.bind_task_root(main_thread_id);
     app.bind_thread_view(Some(main_thread_id));
     app.threads
         .thread_event_channels
@@ -7537,7 +7540,7 @@ async fn inactive_thread_started_notification_initializes_replay_session() -> Re
         ..test_thread_session(main_thread_id, primary_cwd.to_path_buf())
     };
 
-    app.primary_thread_id = Some(main_thread_id);
+    app.bind_task_root(main_thread_id);
     app.bind_thread_view(Some(main_thread_id));
     app.threads.thread_event_channels.insert(
         main_thread_id,
@@ -7663,7 +7666,7 @@ async fn inactive_thread_started_notification_preserves_primary_model_when_path_
         ..test_thread_session(main_thread_id, primary_cwd.to_path_buf())
     };
 
-    app.primary_thread_id = Some(main_thread_id);
+    app.bind_task_root(main_thread_id);
     app.bind_thread_view(Some(main_thread_id));
     app.threads.thread_event_channels.insert(
         main_thread_id,
@@ -7990,7 +7993,7 @@ async fn side_start_block_message_allows_replacing_open_side_conversation() {
         Some("'/side' is unavailable until the main thread is ready.")
     );
 
-    app.primary_thread_id = Some(ThreadId::new());
+    app.bind_task_root(ThreadId::new());
     assert_eq!(app.side_start_block_message(), None);
 
     let parent_thread_id = ThreadId::new();
@@ -8019,7 +8022,7 @@ async fn side_parent_status_tracks_parent_turn_lifecycle() -> Result<()> {
     let mut app = make_test_app().await;
     let parent_thread_id = ThreadId::new();
     let side_thread_id = ThreadId::new();
-    app.primary_thread_id = Some(parent_thread_id);
+    app.bind_task_root(parent_thread_id);
     app.bind_thread_view(Some(side_thread_id));
     app.threads
         .side_threads
@@ -8072,7 +8075,7 @@ async fn side_parent_status_prioritizes_input_over_approval() -> Result<()> {
     let mut app = make_test_app().await;
     let parent_thread_id = ThreadId::new();
     let side_thread_id = ThreadId::new();
-    app.primary_thread_id = Some(parent_thread_id);
+    app.bind_task_root(parent_thread_id);
     app.bind_thread_view(Some(side_thread_id));
     app.threads
         .side_threads
@@ -8330,7 +8333,7 @@ async fn side_thread_snapshot_skips_session_header_preamble() {
 
     let parent_thread_id = ThreadId::new();
     let side_thread_id = ThreadId::new();
-    app.primary_thread_id = Some(parent_thread_id);
+    app.bind_task_root(parent_thread_id);
     app.threads
         .side_threads
         .insert(side_thread_id, SideThreadState::new(parent_thread_id));
@@ -8386,7 +8389,7 @@ async fn primary_thread_ignores_child_mcp_startup_notifications() {
         .expect("embedded app server");
     let parent_thread_id = ThreadId::new();
     let child_thread_id = ThreadId::new();
-    app.primary_thread_id = Some(parent_thread_id);
+    app.bind_task_root(parent_thread_id);
     app.bind_thread_view(Some(parent_thread_id));
     app.upsert_agent_picker_thread(
         child_thread_id,
@@ -8494,7 +8497,7 @@ async fn active_side_thread_renders_live_mcp_startup_notifications() {
         .expect("embedded app server");
     let parent_thread_id = ThreadId::new();
     let side_thread_id = ThreadId::new();
-    app.primary_thread_id = Some(parent_thread_id);
+    app.bind_task_root(parent_thread_id);
     app.threads
         .side_threads
         .insert(side_thread_id, SideThreadState::new(parent_thread_id));
@@ -8821,13 +8824,13 @@ async fn discard_closed_side_thread_removes_local_state_without_server_rpc() {
 }
 
 #[tokio::test]
-async fn active_non_primary_shutdown_target_returns_none_for_non_shutdown_event() -> Result<()> {
+async fn closed_agent_return_target_returns_none_for_non_shutdown_event() -> Result<()> {
     let mut app = make_test_app().await;
     app.bind_thread_view(Some(ThreadId::new()));
-    app.primary_thread_id = Some(ThreadId::new());
+    app.bind_task_root(ThreadId::new());
 
     assert_eq!(
-        app.active_non_primary_shutdown_target(&ServerNotification::SkillsChanged(
+        app.closed_agent_return_target(&ServerNotification::SkillsChanged(
             codex_app_server_protocol::SkillsChangedNotification {},
         )),
         None
@@ -8836,64 +8839,61 @@ async fn active_non_primary_shutdown_target_returns_none_for_non_shutdown_event(
 }
 
 #[tokio::test]
-async fn active_non_primary_shutdown_target_returns_none_for_primary_thread_shutdown() -> Result<()>
-{
+async fn closed_agent_return_target_returns_none_for_primary_thread_shutdown() -> Result<()> {
     let mut app = make_test_app().await;
     let thread_id = ThreadId::new();
     app.bind_thread_view(Some(thread_id));
-    app.primary_thread_id = Some(thread_id);
+    app.bind_task_root(thread_id);
 
     assert_eq!(
-        app.active_non_primary_shutdown_target(&thread_closed_notification(thread_id)),
+        app.closed_agent_return_target(&thread_closed_notification(thread_id)),
         None
     );
     Ok(())
 }
 
 #[tokio::test]
-async fn active_non_primary_shutdown_target_returns_ids_for_non_primary_shutdown() -> Result<()> {
+async fn closed_agent_return_target_returns_ids_for_non_primary_shutdown() -> Result<()> {
     let mut app = make_test_app().await;
     let active_thread_id = ThreadId::new();
     let primary_thread_id = ThreadId::new();
     app.bind_thread_view(Some(active_thread_id));
-    app.primary_thread_id = Some(primary_thread_id);
+    app.bind_task_root(primary_thread_id);
 
     assert_eq!(
-        app.active_non_primary_shutdown_target(&thread_closed_notification(active_thread_id)),
+        app.closed_agent_return_target(&thread_closed_notification(active_thread_id)),
         Some((active_thread_id, primary_thread_id))
     );
     Ok(())
 }
 
 #[tokio::test]
-async fn active_non_primary_shutdown_target_returns_none_when_shutdown_exit_is_pending()
--> Result<()> {
+async fn closed_agent_return_target_returns_none_when_shutdown_exit_is_pending() -> Result<()> {
     let mut app = make_test_app().await;
     let active_thread_id = ThreadId::new();
     let primary_thread_id = ThreadId::new();
     app.bind_thread_view(Some(active_thread_id));
-    app.primary_thread_id = Some(primary_thread_id);
+    app.bind_task_root(primary_thread_id);
     app.pending_shutdown_exit_thread_id = Some(active_thread_id);
 
     assert_eq!(
-        app.active_non_primary_shutdown_target(&thread_closed_notification(active_thread_id)),
+        app.closed_agent_return_target(&thread_closed_notification(active_thread_id)),
         None
     );
     Ok(())
 }
 
 #[tokio::test]
-async fn active_non_primary_shutdown_target_still_switches_for_other_pending_exit_thread()
--> Result<()> {
+async fn closed_agent_return_target_still_switches_for_other_pending_exit_thread() -> Result<()> {
     let mut app = make_test_app().await;
     let active_thread_id = ThreadId::new();
     let primary_thread_id = ThreadId::new();
     app.bind_thread_view(Some(active_thread_id));
-    app.primary_thread_id = Some(primary_thread_id);
+    app.bind_task_root(primary_thread_id);
     app.pending_shutdown_exit_thread_id = Some(ThreadId::new());
 
     assert_eq!(
-        app.active_non_primary_shutdown_target(&thread_closed_notification(active_thread_id)),
+        app.closed_agent_return_target(&thread_closed_notification(active_thread_id)),
         Some((active_thread_id, primary_thread_id))
     );
     Ok(())
@@ -9243,9 +9243,7 @@ async fn make_test_app() -> Box<App> {
         pane_resize: None,
         passive_link_drag: None,
         sidebar_press: None,
-        primary_thread_id: None,
         last_subagent_backfill_attempt: None,
-        pending_primary_events: VecDeque::new(),
         dynamic_tool_status_updates: tokio::sync::broadcast::channel(/*capacity*/ 64).0,
         pending_startup_thread_start: false,
         pending_server_version_notice: None,
@@ -9358,9 +9356,7 @@ pub(super) async fn make_test_app_with_channels() -> (
             pane_resize: None,
             passive_link_drag: None,
             sidebar_press: None,
-            primary_thread_id: None,
             last_subagent_backfill_attempt: None,
-            pending_primary_events: VecDeque::new(),
             dynamic_tool_status_updates: tokio::sync::broadcast::channel(/*capacity*/ 64).0,
             pending_startup_thread_start: false,
             pending_server_version_notice: None,
@@ -13117,7 +13113,7 @@ async fn inactive_thread_settings_notification_updates_cached_collaboration_mode
         },
     };
 
-    app.primary_thread_id = Some(primary_thread_id);
+    app.bind_task_root(primary_thread_id);
     app.bind_thread_view(Some(primary_thread_id));
     app.threads.thread_event_channels.insert(
         primary_thread_id,

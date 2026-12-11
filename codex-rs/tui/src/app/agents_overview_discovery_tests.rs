@@ -134,10 +134,10 @@ async fn deferred_subagent_backfill_replays_parked_request() -> Result<()> {
     let mut app = make_test_app().await;
     let root_id = ThreadId::new();
     attach_thread(&mut app, root_id);
-    app.primary_thread_id = Some(root_id);
+    app.bind_task_root(root_id);
     app.bind_thread_view(Some(root_id));
     let child_id = ThreadId::new();
-    let backend_id = BackendId::new();
+    let backend_id = app.selected_backend_id();
     let (mut cloud, mut commands, _events) =
         overview_session_stub(backend_id, ThreadParamsMode::Cloud);
     let child = overview_thread(child_id, Some(root_id), "Child task", ThreadStatus::Idle);

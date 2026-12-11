@@ -515,7 +515,7 @@ impl App {
                 requested_cwd,
             } => {
                 if self.pending_working_directory_change.is_some()
-                    || self.primary_thread_id != Some(thread_id)
+                    || self.root_thread_id() != Some(thread_id)
                     || !self.chat_widget.can_change_working_directory(thread_id)
                 {
                     self.chat_widget.add_error_message(
@@ -3589,7 +3589,7 @@ impl App {
                 let result = crate::boxed_future!(self.select_agents_overview_thread(tui, app_server, thread_id)).await;
                 match result? {
                     AppRunControl::Continue
-                        if self.primary_thread_id.is_none()
+                        if self.task_root.is_none()
                             && self.overview_selected_index().is_none() => {
                         self.open_agents_overview(app_server);
                     }
@@ -3604,7 +3604,7 @@ impl App {
                 }
             }
             AppEvent::BackfillResumedSubagents { thread_id, backend_id } => {
-                if self.primary_thread_id == Some(thread_id) && app_server.backend_id() == backend_id {
+                if self.task_root == Some(backend_id.thread(thread_id)) && app_server.backend_id() == backend_id {
                     // Earlier replay events have populated the destination's transcript.
                     self.refresh_owned_transcript(tui)?;
                     if !crate::boxed_future!(self.backfill_loaded_subagent_threads(app_server)).await.completed {
@@ -3764,28 +3764,30 @@ impl App {
                 self.open_agent_picker(app_server).await;
             }
             AppEvent::ReplayAgentApprovals(root) => {
-                if app_server.backend_id() == root.backend_id && self.primary_thread_id == Some(root.thread_id) {
+                if app_server.backend_id() == root.backend_id && self.task_root == Some(root) {
                     self.replay_agents_overview_requests(app_server, root.thread_id).await;
                 }
             }
             AppEvent::DiscoverSidebarAgents(root) => {
-                if self.primary_thread_id == Some(root) && !self.reconnect.offline {
-                    self.refresh_agent_picker_threads(app_server, root);
+                if self.task_root == Some(root) && app_server.backend_id() == root.backend_id && !self.reconnect.offline {
+                    self.refresh_agent_picker_threads(app_server, root.thread_id);
                     tui.frame_requester().schedule_frame();
                 }
             }
             AppEvent::AgentPickerThreadsLoaded {
-                primary_thread_id,
+                root,
                 request_id,
                 result,
             } => {
-                if let Some(link) = self.apply_agent_picker_thread_refresh(
-                    app_server,
-                    primary_thread_id,
-                    request_id,
-                    result,
-                )
-                    && self.sidebar_agent_link_root(tui, link.source) == Some(primary_thread_id)
+                if self.task_root == Some(root)
+                    && app_server.backend_id() == root.backend_id
+                    && let Some(link) = self.apply_agent_picker_thread_refresh(
+                        app_server,
+                        root.thread_id,
+                        request_id,
+                        result,
+                    )
+                    && self.sidebar_agent_link_root(tui, link.source) == Some(root.thread_id)
                 {
                     Box::pin(self.follow_sidebar_link(tui, app_server, sidebar_visibility::Link::Agent(link.agent))).await?;
                 }

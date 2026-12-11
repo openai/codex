@@ -350,7 +350,7 @@ fn startup_waiting_gate_holds_active_thread_events_until_primary_thread_configur
     assert_eq!(
         App::should_stop_waiting_for_initial_session(
             wait_for_initial_session,
-            /*primary_thread_id*/ None
+            /*root_thread_id*/ None
         ),
         false
     );
@@ -430,7 +430,7 @@ async fn queued_startup_requests_block_terminal_input_after_draft_handoff() -> R
             .threads
             .pending_app_server_requests
             .note_server_request(&request);
-        app.enqueue_primary_thread_request(request).await?;
+        app.enqueue_thread_request(thread_id, request).await?;
 
         assert!(app.has_queued_thread_events());
         assert!(
@@ -461,9 +461,10 @@ async fn queued_startup_requests_block_terminal_input_after_draft_handoff() -> R
         assert_eq!(app.chat_widget.composer_text_with_pending(), "draft");
 
         app.startup_protected_input_boundary = false;
-        app.enqueue_primary_thread_request(exec_approval_request(
-            thread_id, "turn-2", "call-2", /*approval_id*/ None,
-        ))
+        app.enqueue_thread_request(
+            thread_id,
+            exec_approval_request(thread_id, "turn-2", "call-2", /*approval_id*/ None),
+        )
         .await?;
         assert!(
             !app.has_queued_startup_protected_request(),
@@ -484,7 +485,8 @@ async fn queued_startup_requests_block_draft_restore_until_drained() -> Result<(
         .threads
         .pending_app_server_requests
         .note_server_request(&request);
-    app.enqueue_primary_thread_request(request).await?;
+    app.startup_events
+        .push_back(ThreadBufferedEvent::Request(Box::new(request)));
 
     assert!(app.has_queued_startup_protected_request());
 
@@ -548,7 +550,8 @@ async fn startup_draft_handoff_keeps_approval_shortcuts_in_recently_active_compo
         .threads
         .pending_app_server_requests
         .note_server_request(&approval_request);
-    app.enqueue_primary_thread_request(approval_request).await?;
+    app.enqueue_thread_request(thread_id, approval_request)
+        .await?;
     let approval_event = app
         .pop_active_thread_event()
         .expect("approval should be queued on the active thread");
@@ -611,7 +614,8 @@ async fn startup_draft_delayed_approval_becomes_protected_on_redraw() -> Result<
         .threads
         .pending_app_server_requests
         .note_server_request(&approval_request);
-    app.enqueue_primary_thread_request(approval_request).await?;
+    app.enqueue_thread_request(thread_id, approval_request)
+        .await?;
     let approval_event = app
         .pop_active_thread_event()
         .expect("approval should be queued on the active thread");
@@ -750,7 +754,8 @@ async fn later_thread_approval_preserves_input_after_startup_boundary_ends() -> 
         .threads
         .pending_app_server_requests
         .note_server_request(&approval_request);
-    app.enqueue_primary_thread_request(approval_request).await?;
+    app.enqueue_thread_request(thread_id, approval_request)
+        .await?;
     let approval_event = app
         .pop_active_thread_event()
         .expect("approval should be queued on the active thread");
@@ -865,7 +870,7 @@ async fn unattended_modals_survive_unfinished_terminal_input() -> Result<()> {
         .threads
         .pending_app_server_requests
         .note_server_request(&request);
-    app.enqueue_primary_thread_request(request).await?;
+    app.enqueue_thread_request(thread_id, request).await?;
     let event = app.pop_active_thread_event().expect("queued event");
     app.handle_active_thread_event(&mut tui, &mut app_server, event)
         .await?;
@@ -1004,7 +1009,7 @@ async fn unattended_modals_survive_unfinished_terminal_input() -> Result<()> {
     let ledger = &mut app.threads.pending_app_server_requests;
     ledger.note_server_request(&request);
     widget.handle_server_request(request.clone(), /*replay_kind*/ None);
-    app.insert_attached_widget(destination, widget);
+    app.insert_attached_widget(destination, widget, app.task_root);
     assert!(app.thread_views.switch(destination).is_some());
     app.startup_protected_input_boundary = false;
     crossterm::event::buffer_input(b"y")?;
@@ -1173,7 +1178,7 @@ async fn startup_draft_handoff_protects_delayed_question_until_resolved() -> Res
         .threads
         .pending_app_server_requests
         .note_server_request(&request);
-    app.enqueue_primary_thread_request(request).await?;
+    app.enqueue_thread_request(thread_id, request).await?;
     let event = app
         .pop_active_thread_event()
         .expect("user input request should be queued on the active thread");
@@ -1215,7 +1220,8 @@ async fn fresh_startup_thread_drains_buffered_approval_before_draft_handoff() ->
         .threads
         .pending_app_server_requests
         .note_server_request(&approval_request);
-    app.enqueue_primary_thread_request(approval_request).await?;
+    app.startup_events
+        .push_back(ThreadBufferedEvent::Request(Box::new(approval_request)));
 
     let (mut startup_pane, _startup_app_event_rx) = startup_bottom_pane();
     startup_pane.set_composer_text("inspect @src".to_string(), Vec::new(), Vec::new());
@@ -1249,7 +1255,7 @@ async fn fresh_startup_thread_drains_buffered_approval_before_draft_handoff() ->
 
     if App::should_stop_waiting_for_initial_session(
         waiting_for_initial_session_configured,
-        app.primary_thread_id,
+        app.root_thread_id(),
     ) {
         waiting_for_initial_session_configured = false;
         app.drain_active_thread_events(&mut tui).await?;
@@ -1344,7 +1350,7 @@ async fn known_thread_started_preserves_session_without_reading_unmaterialized_r
     let temp_dir = tempfile::tempdir().expect("temp dir");
     let thread_id = ThreadId::new();
     let session = test_thread_session(thread_id, temp_dir.path().to_path_buf());
-    app.primary_thread_id = Some(thread_id);
+    app.bind_task_root(thread_id);
     app.threads.thread_event_channels.insert(
         thread_id,
         ThreadEventChannel::new_with_session(
@@ -1615,8 +1621,8 @@ async fn startup_thread_started_discards_another_threads_buffered_events() {
     let (mut app, _app_event_rx, _op_rx) = make_test_app_with_channels().await;
     app.pending_startup_thread_start = true;
     let other_thread_id = ThreadId::new();
-    app.enqueue_primary_thread_notification(ServerNotification::McpServerStatusUpdated(
-        McpServerStatusUpdatedNotification {
+    let notification =
+        ServerNotification::McpServerStatusUpdated(McpServerStatusUpdatedNotification {
             environment_id: None,
             thread_id: Some(other_thread_id.to_string()),
             name: "other".to_string(),
@@ -1624,10 +1630,9 @@ async fn startup_thread_started_discards_another_threads_buffered_events() {
             duration_ms: None,
             error: None,
             failure_reason: None,
-        },
-    ))
-    .await
-    .expect("foreign notification should be buffered");
+        });
+    app.startup_events
+        .push_back(ThreadBufferedEvent::Notification(Box::new(notification)));
 
     let request = ServerRequest::CommandExecutionRequestApproval {
         request_id: AppServerRequestId::Integer(1),
@@ -1653,9 +1658,8 @@ async fn startup_thread_started_discards_another_threads_buffered_events() {
     app.threads
         .pending_app_server_requests
         .note_server_request(&request);
-    app.enqueue_primary_thread_request(request)
-        .await
-        .expect("foreign request should be buffered");
+    app.startup_events
+        .push_back(ThreadBufferedEvent::Request(Box::new(request)));
 
     let mut app_server = Box::pin(crate::start_embedded_app_server_for_picker(
         app.chat_widget.config_ref(),
@@ -1675,7 +1679,7 @@ async fn startup_thread_started_discards_another_threads_buffered_events() {
     .await
     .expect("startup thread should attach");
 
-    assert!(app.pending_primary_events.is_empty());
+    assert!(app.startup_events.is_empty());
     assert!(!app.has_queued_thread_events());
 }
 
@@ -1876,7 +1880,7 @@ async fn startup_thread_start_failure_returns_error() {
     Skill manifest is invalid.
     ");
     assert!(!app.pending_startup_thread_start);
-    assert_eq!(app.primary_thread_id, None);
+    assert_eq!(app.root_thread_id(), None);
 }
 
 #[test]
@@ -1892,7 +1896,7 @@ fn stale_startup_thread_started_removes_local_routing_state() -> Result<()> {
                 crate::start_embedded_app_server_for_picker(app.chat_widget.config_ref()).await?;
             let primary_thread_id = ThreadId::new();
             let stale_thread_id = ThreadId::new();
-            app.primary_thread_id = Some(primary_thread_id);
+            app.bind_task_root(primary_thread_id);
             app.threads.thread_event_channels.insert(
                 primary_thread_id,
                 ThreadEventChannel::new(THREAD_EVENT_CHANNEL_CAPACITY),

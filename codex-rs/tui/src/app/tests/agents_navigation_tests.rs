@@ -278,7 +278,7 @@ async fn externally_archived_thread_keeps_advertised_agents_navigation() -> Resu
         );
     let id = ThreadId::new();
     app.bind_thread_view(Some(id));
-    app.primary_thread_id = Some(id);
+    app.bind_task_root(id);
     app.configure_test_thread(id);
     app.ensure_thread_channel(id);
     app.handle_app_server_event(
@@ -396,7 +396,7 @@ async fn pending_windows_sandbox_setup_blocks_thread_replacement() -> Result<()>
     let current = ThreadId::new();
     let other = ThreadId::new();
     app.bind_thread_view(Some(current));
-    app.primary_thread_id = Some(current);
+    app.bind_task_root(current);
     let preset = codex_utils_approval_presets::builtin_approval_presets()
         .into_iter()
         .find(|preset| preset.id == "auto")
@@ -602,7 +602,7 @@ fn thread_links_navigate_and_missing_threads_preserve_the_draft() -> Result<()> 
             Box::pin(thread_links::open_thread_link(&mut app, &mut tui, &mut app_server, target)).await?;
             assert_eq!(
                 (
-                    app.primary_thread_id,
+                    app.root_thread_id(),
                     app.active_thread_id(),
                     app.chat_widget.composer_text_with_pending(),
                 ),
@@ -636,7 +636,7 @@ fn thread_links_navigate_and_missing_threads_preserve_the_draft() -> Result<()> 
         };
         Box::pin(app.handle_event(&mut tui, &mut app_server, event)).await?;
         assert_eq!(
-            (app.primary_thread_id, app.active_thread_id()),
+            (app.root_thread_id(), app.active_thread_id()),
             (Some(root), Some(target))
         );
         if scenario == "child" {
@@ -658,7 +658,7 @@ fn thread_links_navigate_and_missing_threads_preserve_the_draft() -> Result<()> 
             Box::pin(app.select_agent_thread(&mut tui, &mut app_server, root)).await?;
             Box::pin(thread_links::open_thread_link(&mut app, &mut tui, &mut app_server, target)).await?;
             assert_eq!(
-                (app.primary_thread_id, app.active_thread_id()),
+                (app.root_thread_id(), app.active_thread_id()),
                 (Some(root), Some(target))
             );
         }
@@ -765,7 +765,7 @@ fn thread_links_navigate_and_missing_threads_preserve_the_draft() -> Result<()> 
                 "archived draft"
             );
             assert_eq!(
-                (app.primary_thread_id, app.active_thread_id()),
+                (app.root_thread_id(), app.active_thread_id()),
                 (Some(root), Some(target))
             );
         }
@@ -783,6 +783,11 @@ fn thread_links_navigate_and_missing_threads_preserve_the_draft() -> Result<()> 
                 ),
                 (Some(target), "keep my draft".to_string()),
             );
+        }
+        if scenario == "grandchild" {
+            let closed = ThreadBufferedEvent::Notification(Box::new(thread_closed_notification(target)));
+            Box::pin(app.handle_active_thread_event(&mut tui, &mut app_server, closed)).await?;
+            assert_eq!(app.thread_views.current_key(), Some(app_server.backend_id().thread(root)));
         }
         app_server.shutdown().await?;
         if let Some(proxy) = proxy {
@@ -822,7 +827,8 @@ async fn collab_history_resolves_replayed_and_live_names_in_background() -> Resu
     )?;
     let mut server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
     let mut tui = crate::tui::test_support::make_test_tui()?;
-    app.primary_thread_id = Some(root);
+    app.bind_test_backend(server.backend_id());
+    app.bind_task_root(root);
 
     let call = |id: &str, tool, status| ThreadItemPayload::CollabAgentToolCall {
         id: id.to_string(),

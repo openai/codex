@@ -803,7 +803,7 @@ impl App {
                 thread: root.clone(),
                 thread_id,
                 group,
-                is_current: self.primary_thread_id == Some(thread_id),
+                is_current: self.root_thread_id() == Some(thread_id),
                 has_voice: voice_session == Some(&root.session_id),
             });
         }
@@ -973,7 +973,7 @@ impl App {
         if self.reject_pending_permission_root_switch() {
             return Ok(AppRunControl::Continue);
         }
-        if !is_new_session && self.primary_thread_id != Some(root_thread_id) {
+        if !is_new_session && self.root_thread_id() != Some(root_thread_id) {
             let key = app_server.backend_id().thread(root_thread_id);
             if let Some(control) = self
                 .select_loaded_root(tui, app_server, key, /*from_picker*/ false)
@@ -993,7 +993,7 @@ impl App {
         let mut restored_blank_session = false;
         let mut resumed_mode = None;
         let mut provider_resume_checked = false;
-        if self.primary_thread_id != Some(root_thread_id) || refresh_archive {
+        if self.root_thread_id() != Some(root_thread_id) || refresh_archive {
             let previous_displayed_thread_id = self.current_displayed_thread_id();
             let mut previous_thread_ids =
                 Vec::from_iter(self.threads.thread_event_channels.keys().copied());

@@ -25,7 +25,7 @@ pub(super) async fn continue_with_rewrite(
 ) {
     if !supports_server(app_server)
         || app.active_thread_id() != Some(thread_id)
-        || app.primary_thread_id != Some(thread_id)
+        || app.root_thread_id() != Some(thread_id)
         || app.chat_widget.last_turn_id() != Some(turn_id.as_str())
         || app.chat_widget.is_user_turn_pending_or_running()
         || app.chat_widget.has_queued_follow_up_messages()

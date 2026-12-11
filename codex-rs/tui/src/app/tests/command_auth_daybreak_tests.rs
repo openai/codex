@@ -18,7 +18,7 @@ async fn loaded_threads_keep_their_own_model_access_metadata() -> Result<()> {
         .enable(Feature::ApiKeyCyberAccessPrograms)?;
     let parent = ThreadId::new();
     let agent = ThreadId::new();
-    app.primary_thread_id = Some(parent);
+    app.bind_task_root(parent);
     for id in [parent, agent] {
         let mut model = crate::test_support::TEST_MODEL_PRESETS[0].clone();
         model.available_access_programs =
@@ -42,7 +42,7 @@ async fn loaded_threads_keep_their_own_model_access_metadata() -> Result<()> {
             app.model_catalog = widget.model_catalog();
             app.chat_widget = widget;
         } else {
-            app.insert_attached_widget(app.thread_view_key(id), widget);
+            app.insert_attached_widget(app.thread_view_key(id), widget, app.task_root);
         }
     }
 

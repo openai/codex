@@ -1251,7 +1251,7 @@ async fn switching_after_voice_ends_keeps_the_caption_for_display_and_replay() {
 
     let key = app.thread_view_key(ThreadId::new());
     let (child, _, _, _) = make_chatwidget_manual_with_sender().await;
-    app.insert_attached_widget(key, child);
+    app.insert_attached_widget(key, child, app.task_root);
     app.select_loaded_view(key);
 
     assert_eq!(

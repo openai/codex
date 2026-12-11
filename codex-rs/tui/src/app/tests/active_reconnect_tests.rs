@@ -34,7 +34,7 @@ async fn reconnect_restores_launch_reviewer_without_a_profile_override() -> Resu
     let (mut app, _events, _ops) = make_test_app_with_channels().await;
     let mut cached = test_thread_session(ThreadId::new(), app.config.cwd.to_path_buf());
     cached.approvals_reviewer = ApprovalsReviewer::AutoReview;
-    app.primary_thread_id = Some(cached.thread_id);
+    app.bind_task_root(cached.thread_id);
     app.config.approvals_reviewer = ApprovalsReviewer::AutoReview;
     app.harness_overrides.approvals_reviewer = Some(ApprovalsReviewer::AutoReview);
     app.remember_launch_permissions();
@@ -77,7 +77,7 @@ async fn reconnect_restores_history_permissions_and_resumes_unsent_input() -> Re
         app.runtime_permission_profile_override =
             Some(RuntimePermissionProfileOverride::from_config(&app.config));
         app.bind_thread_view(Some(id));
-        app.primary_thread_id = Some(id);
+        app.bind_task_root(id);
         let mut thread_session = test_thread_session(id, cwd.to_path_buf());
         thread_session.approval_policy = AskForApproval::OnRequest;
         thread_session.permission_profile = PermissionProfile::read_only();
@@ -610,7 +610,7 @@ async fn reconnect_reconciles_offscreen_pending_profile_before_restoring_permiss
         .set_permission_profile(PermissionProfile::Disabled)?;
     app.runtime_permission_profile_override =
         Some(RuntimePermissionProfileOverride::from_config(&app.config));
-    app.primary_thread_id = Some(primary);
+    app.bind_task_root(primary);
     app.bind_thread_view(Some(displayed));
     for id in [primary, displayed] {
         let mut session = test_thread_session(id, cwd.clone());
@@ -995,7 +995,7 @@ async fn reconnect_allows_slow_hydration_but_bounds_a_stalled_server() -> Result
         if delay == 15 {
             app.app_server_target = AppServerTarget::Remote { endpoint };
             app.bind_thread_view(Some(id));
-            app.primary_thread_id = Some(id);
+            app.bind_task_root(id);
             let cached = test_thread_session(id, app.config.cwd.to_path_buf());
             app.ensure_thread_channel(id)
                 .store

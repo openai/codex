@@ -208,7 +208,7 @@ async fn monthly_provider_notice_waits_for_fresh_spend_after_a_thread_switch() -
             app.config.clone(),
             /*initial_user_message*/ None,
         );
-        app.install_thread_widget(id, init, Some(&session), id == second);
+        app.install_thread_widget(id, init, Some(&session), app.task_root, id == second);
         app.chat_widget.handle_thread_session_quiet(session);
         assert!(app.chat_widget.usage_notice(/*width*/ 88).is_none());
         if id == second {
@@ -378,7 +378,7 @@ experimental_bearer_token = "fake-provider-token"
     session.model_provider_id = "codex".into();
     let mut widget = super::view_routing_tests::widget(&app, &mut tui);
     widget.handle_thread_session_quiet(session);
-    app.insert_attached_widget(peer, widget);
+    app.insert_attached_widget(peer, widget, app.task_root);
     app.select_loaded_view(peer);
     assert!(!render_status_output(&mut app, &mut events).contains("Monthly spend"));
     app.select_loaded_view(first_key);

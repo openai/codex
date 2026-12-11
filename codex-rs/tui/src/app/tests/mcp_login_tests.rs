@@ -68,7 +68,7 @@ async fn mcp_login_retry_suppresses_old_completion_and_late_browser_open() {
         .unwrap();
     let mut tui = crate::tui::test_support::make_test_tui().unwrap();
     let thread_id = ThreadId::new();
-    app.primary_thread_id = Some(thread_id);
+    app.bind_task_root(thread_id);
     app.bind_thread_view(Some(thread_id));
     app.active_mcp_login_ids = HashMap::from([
         ("old".into(), ("enterprise".into(), Some("env-a".into()))),
@@ -204,7 +204,7 @@ async fn mcp_login_results_survive_thread_switch_and_session_refresh() {
             .await
             .unwrap();
         let origin = ThreadId::new();
-        app.primary_thread_id = Some(origin);
+        app.bind_task_root(origin);
         app.bind_thread_view(Some(ThreadId::new()));
         app.active_mcp_login_ids
             .insert("login".into(), ("enterprise".into(), None));
@@ -254,7 +254,7 @@ async fn rejected_mcp_login_retry_preserves_previous_result() {
         .unwrap();
     let mut tui = crate::tui::test_support::make_test_tui().unwrap();
     let thread_id = ThreadId::new();
-    app.primary_thread_id = Some(thread_id);
+    app.bind_task_root(thread_id);
     app.bind_thread_view(Some(thread_id));
     app.active_mcp_login_ids
         .insert("old".into(), ("enterprise".into(), None));

@@ -747,7 +747,11 @@ size 123
         /*initial_user_message*/ None,
     );
     app.install_thread_widget(
-        child, init, /*session*/ None, /*retain_previous*/ true,
+        child,
+        init,
+        /*session*/ None,
+        app.task_root,
+        /*retain_previous*/ true,
     );
     assert!(
         !app.view_for_thread(parent)

@@ -113,11 +113,11 @@ impl App {
             blank.session = session.clone();
         }
 
-        let Some(id) = self.primary_thread_id else {
+        let Some(key) = self.task_root else {
             return;
         };
-        let key = self.thread_view_key(id);
-        if self.selected_backend_id() != key.backend_id {
+        let id = key.thread_id;
+        if self.check_thread_owner(key).is_err() {
             return;
         }
         for (child, entry) in self.threads.agent_navigation.ordered_threads() {
@@ -399,7 +399,6 @@ impl App {
         }
         self.feedback_audience = root.feedback_audience;
         self.threads.agent_navigation = root.navigation;
-        self.primary_thread_id = Some(id);
         self.threads.overview.hidden_threads.remove(&id);
         self.local_settings = root.settings.local_settings;
         self.config = if root.settings.target.uses_remote_workspace() {
@@ -513,7 +512,7 @@ impl App {
     /// An agent can be resumed as a root while its ancestor is parked.
     pub(super) fn shares_parked_child(&mut self, parent: ThreadKey, child: ThreadId) -> bool {
         let navigation = &self.threads.agent_navigation;
-        let owns = |id| self.primary_thread_id == Some(id) || navigation.get(&id).is_some();
+        let owns = |id| self.root_thread_id() == Some(id) || navigation.get(&id).is_some();
         parent.backend_id == self.selected_backend_id()
             && (owns(parent.thread_id) || owns(child))
             && self

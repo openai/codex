@@ -499,11 +499,11 @@ pub(crate) enum AppEvent {
     /// Open the agent picker for switching active threads.
     OpenAgentPicker,
     /// Discover saved subagents on the owning backend after attaching a primary thread.
-    DiscoverSidebarAgents(ThreadId),
+    DiscoverSidebarAgents(crate::backend_id::ThreadKey),
     ReplayAgentApprovals(crate::backend_id::ThreadKey),
     /// Merge a completed root-scoped agent-picker refresh without blocking terminal input.
     AgentPickerThreadsLoaded {
-        primary_thread_id: ThreadId,
+        root: crate::backend_id::ThreadKey,
         request_id: Uuid,
         result: Result<AgentPickerThreadRefresh, String>,
     },

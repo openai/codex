@@ -244,7 +244,7 @@ async fn returning_to_a_parked_task_releases_its_first_prompt_on_the_recovered_m
 
         let second = app.thread_view_key(ThreadId::new());
         let widget = super::view_routing_tests::widget(&app, &mut tui);
-        app.insert_attached_widget(second, widget);
+        app.insert_attached_widget(second, widget, app.task_root);
         app.select_loaded_view(second);
         configure_fallback_model(&mut app);
         if fallback {

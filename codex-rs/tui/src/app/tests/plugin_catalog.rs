@@ -18,7 +18,7 @@ async fn successful_plugin_uninstall_dispatches_plugin_list_refresh() -> Result<
     let peer = crate::backend_id::BackendId::new().thread(ThreadId::new());
     let widget = super::view_routing_tests::widget(&app, &mut tui);
     let generation = widget.plugin_account_generation;
-    app.insert_attached_widget(peer, widget);
+    app.insert_attached_widget(peer, widget, app.task_root);
     let control = Box::pin(app.handle_event(
         &mut tui,
         &mut app_server,

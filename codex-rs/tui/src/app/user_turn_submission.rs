@@ -31,7 +31,7 @@ pub(super) async fn try_submit_user_turn(
             CloudSubmissionIntent::StartOrSteer | CloudSubmissionIntent::StartIfIdle
         );
     if is_user_prompt
-        && app.primary_thread_id == Some(thread_id)
+        && app.root_thread_id() == Some(thread_id)
         && app.active_thread_id() == Some(thread_id)
         && app.chat_widget.thread_id() == Some(thread_id)
     {

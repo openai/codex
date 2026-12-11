@@ -74,7 +74,7 @@ pub(super) async fn resume_displayed_thread(
     app_server: &mut AppServerSession,
     thread_id: ThreadId,
 ) {
-    if app.primary_thread_id != Some(thread_id) {
+    if app.root_thread_id() != Some(thread_id) {
         if let Some(channel) = app.threads.thread_event_channels.get_mut(&thread_id) {
             channel.archived = false;
         }

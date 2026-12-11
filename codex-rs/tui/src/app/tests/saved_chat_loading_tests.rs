@@ -128,7 +128,7 @@ async fn saved_chat_retry_and_supersession_with_pending_requests() -> Result<()>
     );
     while events.try_recv().is_ok() {}
     app.bind_thread_view(Some(parent));
-    app.primary_thread_id = Some(parent);
+    app.bind_task_root(parent);
     app.sidebar_mut().show(
         sidebar::SidebarContent::Chooser,
         sidebar::PaneFocus::Sidebar,

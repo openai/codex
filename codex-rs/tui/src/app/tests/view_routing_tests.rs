@@ -62,7 +62,7 @@ pub(super) async fn park_root(
     assert!(requests.contains_key(&child));
     let next = crate::backend_id::BackendId::new().thread(ThreadId::new());
     assert!(app.reset_thread_event_state_for(Some(next)).await);
-    app.insert_attached_widget(next, widget(app, tui));
+    app.insert_attached_widget(next, widget(app, tui), /*task_root*/ None);
     app.select_loaded_view(next);
     Ok(child)
 }
@@ -123,7 +123,7 @@ async fn check_idle_root_eviction(retain_current: bool) -> Result<()> {
         app.detach_idle_threads_for_navigation(&mut server, next)
             .await;
         assert!(app.reset_thread_event_state_for(Some(next)).await);
-        app.insert_attached_widget(next, widget(&app, &mut tui));
+        app.insert_attached_widget(next, widget(&app, &mut tui), /*task_root*/ None);
         app.select_loaded_view(next);
 
         if completed {
@@ -316,7 +316,7 @@ fn add_parked_widget(app: &mut App, tui: &mut tui::Tui) -> (ThreadKey, AppEventS
     let key = app.thread_view_key(ThreadId::new());
     let widget = widget(app, tui);
     let sender = widget.event_sender().clone();
-    app.insert_attached_widget(key, widget);
+    app.insert_attached_widget(key, widget, app.task_root);
     (key, sender)
 }
 
@@ -1052,7 +1052,11 @@ async fn detached_peer_keeps_callbacks_pages_and_the_active_command() -> Result<
         /*initial_user_message*/ None,
     );
     app.install_thread_widget(
-        child, init, /*session*/ None, /*retain_previous*/ true,
+        child,
+        init,
+        /*session*/ None,
+        app.task_root,
+        /*retain_previous*/ true,
     );
     sender.send(row("late callback"));
     app.chat_widget.event_sender().send(row("child"));
@@ -1113,7 +1117,7 @@ async fn stream_loss_stops_passive_turns_only_on_the_affected_backend() -> Resul
     let connected = crate::backend_id::BackendId::new().thread(ThreadId::new());
     let peers = [disconnected, connected];
     for key in peers {
-        app.insert_attached_widget(key, widget(&app, &mut tui));
+        app.insert_attached_widget(key, widget(&app, &mut tui), app.task_root);
         app.handle_background_notification(key, turn_started_notification(key.thread_id, "turn"));
     }
     let working = |app: &App| {
@@ -1210,7 +1214,7 @@ async fn parked_command_requires_full_history_when_its_completion_is_missing() -
             );
             chat.apply_parked_notification(ServerNotification::ItemCompleted(completed));
         }
-        app.insert_attached_widget(key, chat);
+        app.insert_attached_widget(key, chat, app.task_root);
         let mut turn = test_turn("turn", turn_status, Vec::new());
         if full {
             turn.items.push(ThreadItem::untimed(command));
@@ -1412,7 +1416,7 @@ async fn server_permission_confirmation_settles_its_editor_after_switching() -> 
     let second = app.thread_view_key(destination.session.thread_id);
     let mut other = widget(&app, &mut tui);
     other.handle_thread_session(destination.session);
-    app.insert_attached_widget(second, other);
+    app.insert_attached_widget(second, other, app.task_root);
     let prompt = "after confirmation";
     for key in [first, second] {
         let chat = &mut app.thread_views.get_mut(key).unwrap().chat_widget;

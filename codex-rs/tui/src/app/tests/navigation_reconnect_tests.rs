@@ -36,7 +36,7 @@ async fn reconnect_daemon_command_center_after_socket_replacement_without_a_conv
         };
         app.config.model = Some("gpt-test".into());
         app.bind_thread_view(previous_thread);
-        app.primary_thread_id = previous_thread;
+        app.task_root = previous_thread.map(|id| app.selected_backend_id().thread(id));
         if let Some(id) = previous_thread {
             app.config
                 .permissions
@@ -573,7 +573,7 @@ async fn reconnect_daemon_command_center_after_socket_replacement_without_a_conv
             app.select_agent_thread(&mut tui, &mut session, child)
                 .await?;
             assert_eq!(app.recap.progress(), child_recap);
-            assert_eq!(app.primary_thread_id, Some(id));
+            assert_eq!(app.root_thread_id(), Some(id));
             assert_eq!(
                 app.chat_widget
                     .config_ref()

@@ -644,7 +644,7 @@ async fn daemon_ctrl_c_closes_running_side_thread_and_returns_to_parent() -> Res
         prepare_background_exit_test(&app, &mut app_event_rx, &mut op_rx).await?;
     let started = app_server.start_thread(&app.config).await?;
     let parent_thread_id = started.session.thread_id;
-    app.primary_thread_id = Some(parent_thread_id);
+    app.bind_task_root(parent_thread_id);
     app.threads
         .side_threads
         .insert(side_thread_id, SideThreadState::new(parent_thread_id));

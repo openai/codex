@@ -514,7 +514,7 @@ async fn temporary_recap_threads_disable_memories_and_remote_mcp_servers() -> Re
         .temporary_structured_requests
         .insert(thread_id, (TemporaryThreadKind::Recap, sender));
     // Even if a hidden thread reaches visible routing, it must not prompt.
-    app.primary_thread_id = Some(thread_id);
+    app.bind_task_root(thread_id);
     app.bind_thread_view(Some(thread_id));
     for request in [
         exec_approval_request(thread_id, "turn", "item", /*approval_id*/ None),

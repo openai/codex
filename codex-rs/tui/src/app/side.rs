@@ -285,7 +285,7 @@ impl App {
         {
             side = format!("Side {index}/{}", tabs.choices.len());
         }
-        let parent_is_main = self.primary_thread_id == Some(parent_thread_id);
+        let parent_is_main = self.root_thread_id() == Some(parent_thread_id);
         if parent_is_main {
             label_parts.push("from main thread".to_string());
         } else {
@@ -819,7 +819,7 @@ impl App {
     }
 
     pub(super) fn side_start_block_message(&self) -> Option<&'static str> {
-        if self.primary_thread_id.is_none() {
+        if self.task_root.is_none() {
             Some(SIDE_MAIN_THREAD_UNAVAILABLE_MESSAGE)
         } else if self.active_side_parent_thread_id().is_some() {
             Some(SIDE_ALREADY_OPEN_MESSAGE)
@@ -870,7 +870,7 @@ impl App {
         let side_thread_to_discard = self.side_thread_to_discard_after_switch(thread_id);
         // Finish the linked root's replay before checking whether its child is resident.
         if self.pending_thread_switch_resets != 0
-            && self.primary_thread_id == self.active_thread_id()
+            && self.root_thread_id() == self.active_thread_id()
             && side_thread_to_discard.is_none()
             && self.view_for_thread(thread_id).is_some()
         {

@@ -50,7 +50,7 @@ async fn inactive_thread_user_verification_replays_queued_request_once() -> Resu
     };
     params.environment_id = Some("env-b".to_string());
 
-    app.primary_thread_id = Some(primary_thread_id);
+    app.bind_task_root(primary_thread_id);
     app.bind_thread_view(Some(side_thread_id));
     app.threads
         .side_threads
@@ -227,7 +227,7 @@ async fn inactive_thread_user_verification_preserves_foreground_stream() -> Resu
     let (mut app, mut app_event_rx, _op_rx) = make_test_app_with_channels().await;
     let foreground_thread_id = ThreadId::new();
     let thread_id = ThreadId::new();
-    app.primary_thread_id = Some(foreground_thread_id);
+    app.bind_task_root(foreground_thread_id);
     app.bind_thread_view(Some(foreground_thread_id));
     app.chat_widget.handle_thread_session(test_thread_session(
         foreground_thread_id,

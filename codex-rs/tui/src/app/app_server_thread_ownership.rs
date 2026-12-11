@@ -59,7 +59,7 @@ fn subagent_parent(source: &SessionSource) -> Option<ThreadId> {
 
 impl App {
     pub(super) fn owns_thread_for_routing(&self, thread_id: ThreadId) -> bool {
-        self.primary_thread_id == Some(thread_id)
+        self.root_thread_id() == Some(thread_id)
             || self.threads.thread_event_channels.contains_key(&thread_id)
             || self.threads.side_threads.contains_key(&thread_id)
             || self.threads.agent_navigation.get(&thread_id).is_some()

@@ -221,7 +221,7 @@ impl App {
     }
 
     pub(super) fn docked_agent(&self) -> Option<(ThreadId, ThreadId)> {
-        let parent = self.primary_thread_id?;
+        let parent = self.root_thread_id()?;
         let pane = self.threads.sidebars.get(&Some(parent))?;
         (pane.visible_content() == Some(SidebarContent::Subagents))
             .then_some((parent, pane.agents.detail?))
@@ -233,7 +233,7 @@ impl App {
         server: &mut AppServerSession,
         agent: ThreadId,
     ) -> Result<()> {
-        let Some(parent) = self.primary_thread_id else {
+        let Some(parent) = self.root_thread_id() else {
             return Ok(());
         };
         if self.chat_widget.has_misalignment_policy_violation()
@@ -275,7 +275,7 @@ impl App {
         tui: &tui::Tui,
         source: ThreadId,
     ) -> Option<ThreadId> {
-        let root = self.primary_thread_id?;
+        let root = self.root_thread_id()?;
         if self.sidebar_parent() != Some(root) || !self.conversation_focus_available(tui) {
             return None;
         }
@@ -299,7 +299,7 @@ impl App {
     }
 
     pub(super) fn confirm_sidebar_agent(&mut self, parent: ThreadId, agent: ThreadId) -> bool {
-        let Some(root) = self.primary_thread_id else {
+        let Some(root) = self.root_thread_id() else {
             return false;
         };
         if (parent == root || self.is_confirmed_sidebar_agent(root, parent))
@@ -318,7 +318,7 @@ impl App {
     }
 
     pub(super) fn is_sidebar_agent(&self, id: ThreadId) -> bool {
-        self.primary_thread_id
+        self.root_thread_id()
             .and_then(|root| self.threads.sidebars.get(&Some(root)))
             .is_some_and(|pane| pane.agents.members.contains(&id))
     }
@@ -391,7 +391,7 @@ impl App {
         parent: ThreadId,
         child: ThreadId,
     ) -> bool {
-        let Some(root) = self.primary_thread_id else {
+        let Some(root) = self.root_thread_id() else {
             return false;
         };
         if !self.local_settings.workspace_enabled(&self.config) || root == child {
@@ -412,18 +412,21 @@ impl App {
         true
     }
 
-    pub(super) fn queue_sidebar_agent_discovery(&mut self, root: ThreadId) {
+    pub(super) fn queue_sidebar_agent_discovery(&mut self) {
+        let Some(root) = self.task_root else {
+            return;
+        };
         self.threads.agent_navigation.needs_discovery = true;
         self.app_event_tx
             .send(AppEvent::DiscoverSidebarAgents(root));
     }
 
     fn discover_observed_sidebar_agent(&mut self, child: ThreadId) {
-        if let Some(root) = self.primary_thread_id
+        if let Some(root) = self.root_thread_id()
             && !self.is_confirmed_sidebar_agent(root, child)
             && !self.threads.agent_navigation.queue_picker_refresh(root)
         {
-            self.queue_sidebar_agent_discovery(root);
+            self.queue_sidebar_agent_discovery();
         }
     }
 

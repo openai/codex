@@ -230,7 +230,7 @@ async fn unarchived_child_writer_conflict_preserves_retry_notice_and_draft() -> 
     app.enqueue_primary_thread_session(started.session, started.turns)
         .await?;
     // Exercise child recovery while its owning root remains the primary session.
-    app.primary_thread_id = Some(ThreadId::new());
+    app.bind_task_root(ThreadId::new());
     app.upsert_agent_picker_thread(
         child, /*agent_nickname*/ None, /*agent_role*/ None, /*is_closed*/ false,
     );

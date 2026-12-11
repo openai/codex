@@ -10,7 +10,7 @@
 //! set of descendants. It intentionally has no async, no I/O, and no side effects so it can be
 //! unit-tested in isolation.
 //!
-//! The walk starts from `primary_thread_id` and repeatedly follows
+//! The walk starts from `root_thread_id` and repeatedly follows
 //! `SessionSource::SubAgent(ThreadSpawn { parent_thread_id, .. })` edges until no new children are
 //! found. The primary thread itself is never included in the output.
 
@@ -36,11 +36,11 @@ pub(crate) struct LoadedSubagentThread {
     pub(crate) is_closed: bool,
 }
 
-/// Walks the spawn tree rooted at `primary_thread_id` and returns every descendant subagent.
+/// Walks the spawn tree rooted at `root_thread_id` and returns every descendant subagent.
 ///
 /// The walk is breadth-first over `SessionSource::SubAgent(ThreadSpawn { parent_thread_id })` edges.
 /// Threads whose `source` is not a `ThreadSpawn`, or whose `parent_thread_id` does not chain back
-/// to `primary_thread_id`, are excluded. The primary thread itself is never included.
+/// to `root_thread_id`, are excluded. The primary thread itself is never included.
 ///
 /// Results are sorted by stringified thread id for deterministic output in tests and in the
 /// navigation cache. Callers should not rely on this ordering for anything semantic; it exists
@@ -49,9 +49,9 @@ pub(crate) struct LoadedSubagentThread {
 /// If two threads claim the same parent, both are included. Cycles in the parent chain are not
 /// possible because `ThreadId`s are server-assigned UUIDs and the server enforces acyclicity, but
 /// the `included` set guards against re-visiting regardless.
-pub(crate) fn find_loaded_subagent_threads_for_primary(
+pub(crate) fn find_loaded_subagent_threads(
     threads: Vec<Thread>,
-    primary_thread_id: ThreadId,
+    root_thread_id: ThreadId,
 ) -> Vec<LoadedSubagentThread> {
     let mut threads_by_id = HashMap::new();
     for thread in threads {
@@ -62,7 +62,7 @@ pub(crate) fn find_loaded_subagent_threads_for_primary(
     }
 
     let mut included = HashSet::new();
-    let mut pending = vec![primary_thread_id];
+    let mut pending = vec![root_thread_id];
     while let Some(parent_thread_id) = pending.pop() {
         for (thread_id, thread) in &threads_by_id {
             if included.contains(thread_id) {
@@ -124,7 +124,7 @@ pub(super) fn thread_spawn_parent_thread_id(source: &SessionSource) -> Option<Th
 #[cfg(test)]
 mod tests {
     use super::LoadedSubagentThread;
-    use super::find_loaded_subagent_threads_for_primary;
+    use super::find_loaded_subagent_threads;
     use codex_app_server_protocol::SessionSource;
     use codex_app_server_protocol::Thread;
     use codex_app_server_protocol::ThreadStatus;
@@ -193,7 +193,7 @@ mod tests {
 
     #[test]
     fn finds_loaded_subagent_tree_for_primary_thread() {
-        let primary_thread_id =
+        let root_thread_id =
             ThreadId::from_string("00000000-0000-0000-0000-000000000001").expect("valid thread");
         let child_thread_id =
             ThreadId::from_string("00000000-0000-0000-0000-000000000002").expect("valid thread");
@@ -206,7 +206,7 @@ mod tests {
 
         let mut child = test_thread(
             child_thread_id,
-            thread_spawn_source(primary_thread_id, /*depth*/ 1, "Scout", "explorer"),
+            thread_spawn_source(root_thread_id, /*depth*/ 1, "Scout", "explorer"),
         );
         child.agent_nickname = Some("Scout".to_string());
         child.agent_role = Some("explorer".to_string());
@@ -228,14 +228,14 @@ mod tests {
             thread_spawn_source(unrelated_parent_id, /*depth*/ 1, "Other", "researcher"),
         );
 
-        let loaded = find_loaded_subagent_threads_for_primary(
+        let loaded = find_loaded_subagent_threads(
             vec![
-                test_thread(primary_thread_id, SessionSource::Cli),
+                test_thread(root_thread_id, SessionSource::Cli),
                 child,
                 grandchild,
                 unrelated_child,
             ],
-            primary_thread_id,
+            root_thread_id,
         );
 
         assert_eq!(

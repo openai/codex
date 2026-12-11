@@ -32,7 +32,7 @@ impl App {
         let Some((owner, thread_id)) = self.threads.overview.unused_startup_thread else {
             return;
         };
-        if self.primary_thread_id.is_none_or(|id| id == thread_id)
+        if self.root_thread_id().is_none_or(|id| id == thread_id)
             || self.agents_overview.pending_pin_change.is_some()
             || self.threads.overview.removed_threads.contains(&thread_id)
         {

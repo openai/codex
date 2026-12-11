@@ -31,9 +31,7 @@ impl App {
 
     /// Return the original subscription to normal agent routing before replaying approvals.
     pub(super) fn restore_parked_agents(&mut self, root: ThreadKey) {
-        if self.primary_thread_id != Some(root.thread_id)
-            || self.selected_backend_id() != root.backend_id
-        {
+        if self.task_root != Some(root) {
             return;
         }
         for (id, entry) in self.threads.agent_navigation.visible_threads() {
@@ -221,7 +219,7 @@ impl App {
         for (key, parent) in idle.into_iter().map(|(_, key)| (key, None)).chain(agents) {
             if let Some(root) = parent
                 && (root == destination
-                    || self.primary_thread_id == Some(root.thread_id)
+                    || self.task_root == Some(root)
                     || self.threads.parked_stores.contains_key(&root))
             {
                 continue;

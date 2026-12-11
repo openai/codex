@@ -796,7 +796,7 @@ async fn overview_right_opens_current_or_highlighted_task() {
     app.app_event_tx = AppEventSender::new(tx);
     let current = ThreadId::new();
     let other = ThreadId::new();
-    app.primary_thread_id = Some(current);
+    app.bind_task_root(current);
     let threads = vec![
         overview_thread(
             current,
@@ -1264,7 +1264,7 @@ async fn shared_overview_seeds_once_and_retains_locally_resumed_history() -> Res
 
     let created = app_server.start_thread(&config).await?.session.thread_id;
     // Closing the view must not cancel a metadata refresh or forget unloaded entries.
-    app.primary_thread_id = Some(ids[0]);
+    app.bind_task_root(ids[0]);
     app.open_agents_overview(&app_server);
     let visible: HashSet<_> = app
         .agents_overview
@@ -1329,7 +1329,7 @@ async fn shared_overview_seeds_once_and_retains_locally_resumed_history() -> Res
     .map_err(std::io::Error::other)?;
     let mut tui = crate::tui::test_support::make_test_tui()?;
     Box::pin(app.select_agents_overview_thread(&mut tui, &mut app_server, ids[2])).await?;
-    assert_eq!(app.primary_thread_id, Some(ids[2]));
+    assert_eq!(app.root_thread_id(), Some(ids[2]));
     app_server.shutdown().await?;
 
     // A fresh TUI/server has no in-memory additions; read-only resumes did not promote history.
@@ -1497,7 +1497,7 @@ async fn check_hidden_thread_does_not_refresh_shared_overview(source: &str) {
     app.agents_overview.active_refresh = Some((request_id, app_server.backend_id()));
 
     let parent_thread_id = ThreadId::new();
-    app.primary_thread_id = Some(parent_thread_id);
+    app.bind_task_root(parent_thread_id);
     app.bind_thread_view(Some(parent_thread_id));
     app.ensure_thread_channel(parent_thread_id);
     app.threads
@@ -2210,7 +2210,7 @@ async fn shared_overview_shows_only_root_sessions() {
     let unloaded_root = ThreadId::from_string("00000000-0000-0000-0000-000000000102").unwrap();
     let [child, second_root, side_thread] = std::array::from_fn(|_| ThreadId::new());
     attach_thread(&mut app, first_root);
-    app.primary_thread_id = Some(first_root);
+    app.bind_task_root(first_root);
 
     let mut threads = vec![
         overview_thread(
@@ -2487,7 +2487,7 @@ async fn failed_root_switch_keeps_background_requests_on_the_active_session() ->
     let mut app = make_test_app().await;
     let mut app_server =
         crate::start_embedded_app_server_for_picker(app.chat_widget.config_ref()).await?;
-    app.primary_thread_id = Some(ThreadId::new());
+    app.bind_task_root(ThreadId::new());
     app.ensure_thread_channel(ThreadId::new())
         .store
         .lock()
@@ -3016,7 +3016,7 @@ async fn overview_selection_applies_user_permissions_only_to_unloaded_threads() 
         .session;
         assert_eq!(
             (
-                app.primary_thread_id,
+                app.root_thread_id(),
                 observed.permission_profile,
                 observed.approval_policy,
                 observed.approvals_reviewer,
@@ -3040,7 +3040,7 @@ async fn overview_selection_applies_user_permissions_only_to_unloaded_threads() 
     Box::pin(app.select_agents_overview_thread(&mut tui, &mut app_server, thread_ids[4])).await?;
     assert_eq!(
         (
-            app.primary_thread_id,
+            app.root_thread_id(),
             app_server
                 .thread_read(thread_ids[4], /*include_turns*/ false)
                 .await?
@@ -3075,7 +3075,7 @@ async fn overview_selection_applies_user_permissions_only_to_unloaded_threads() 
         },
     ))
     .await?;
-    assert_eq!(app.primary_thread_id, Some(thread_ids[3]));
+    assert_eq!(app.root_thread_id(), Some(thread_ids[3]));
     assert_eq!(
         app_server
             .thread_read(thread_ids[4], /*include_turns*/ false)
@@ -3293,7 +3293,7 @@ async fn cancelling_resume_picker_preserves_command_center_state() -> Result<()>
         app.config.disable_paste_burst = true;
         let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel();
         app.app_event_tx = crate::app_event_sender::AppEventSender::new(event_tx);
-        app.primary_thread_id = primary_thread_id;
+        app.task_root = primary_thread_id.map(|id| app.selected_backend_id().thread(id));
         let threads = ["First task", "Second task"].map(|name| {
             overview_thread(
                 ThreadId::new(),
@@ -3413,7 +3413,7 @@ async fn resuming_active_session_closes_command_center() -> Result<()> {
     let mut app = make_test_app().await;
     let thread_id = ThreadId::new();
     app.bind_thread_view(Some(thread_id));
-    app.primary_thread_id = Some(thread_id);
+    app.bind_task_root(thread_id);
     let view = app.agents_overview_view(Vec::new(), /*selected_thread_id*/ None);
     app.chat_widget.show_bottom_pane_view(Box::new(view));
     let mut tui = crate::tui::test_support::make_test_tui()?;
@@ -4373,7 +4373,7 @@ async fn command_center_action_failures_remain_visible() -> Result<()> {
         );
     }
     // The retained primary task can also fail in the nested agent-attachment path.
-    app.primary_thread_id = Some(thread_id);
+    app.bind_task_root(thread_id);
     Box::pin(app.handle_event(
         &mut tui,
         &mut server,

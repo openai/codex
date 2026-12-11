@@ -111,7 +111,7 @@ async fn chooser_lists_subagents_by_observed_outcome() -> color_eyre::Result<()>
     enable_side_retention(&mut app)?;
     let root = ThreadId::new();
     attach_thread(&mut app, root);
-    app.primary_thread_id = Some(root);
+    app.bind_task_root(root);
     app.local_settings.tui.animations = false;
     let first = ThreadId::new();
     let second = ThreadId::new();
@@ -218,7 +218,7 @@ async fn discovery_updates_provisional_status_without_overwriting_newer_outcomes
     let mut completed_thread = thread.clone();
     completed_thread.id = completed.to_string();
     attach_thread(&mut app, root);
-    app.primary_thread_id = Some(root);
+    app.bind_task_root(root);
     let failed = ThreadId::new();
     let mut failed_thread = thread.clone();
     failed_thread.id = failed.to_string();
@@ -261,7 +261,7 @@ async fn discovery_updates_provisional_status_without_overwriting_newer_outcomes
     ));
     assert!(
         std::iter::from_fn(|| events.try_recv().ok()).any(|event| {
-            matches!(event, crate::app_event::AppEvent::DiscoverSidebarAgents(id) if id == root)
+            matches!(event, crate::app_event::AppEvent::DiscoverSidebarAgents(key) if key.thread_id == root)
         }),
         "a live status update must start discovery even without chooser input"
     );
@@ -287,7 +287,7 @@ async fn discovery_updates_provisional_status_without_overwriting_newer_outcomes
     ));
     assert!(
         std::iter::from_fn(|| events.try_recv().ok()).any(|event| {
-            matches!(event, crate::app_event::AppEvent::DiscoverSidebarAgents(id) if id == root)
+            matches!(event, crate::app_event::AppEvent::DiscoverSidebarAgents(key) if key.thread_id == root)
         }),
         "a later active update must retry discovery for a running unconfirmed agent"
     );

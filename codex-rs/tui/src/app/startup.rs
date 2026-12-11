@@ -308,7 +308,7 @@ impl App {
                         store.side_parent_pending_status().is_some()
                     })
             }) || self
-                .pending_primary_events
+                .startup_events
                 .iter()
                 .any(|event| matches!(event, ThreadBufferedEvent::Request(_))))
     }
@@ -1238,9 +1238,7 @@ See the Codex keymap documentation for supported actions and examples."
             pane_resize: None,
             passive_link_drag: None,
             sidebar_press: None,
-            primary_thread_id: None,
             last_subagent_backfill_attempt: None,
-            pending_primary_events: VecDeque::new(),
             dynamic_tool_status_updates,
             pending_startup_thread_start,
             pending_server_version_notice: if pending_startup_thread_start {
@@ -1649,7 +1647,7 @@ See the Codex keymap documentation for supported actions and examples."
                         && has_pending_app_events))
                     .then_some(displayed_owner);
                 let initial_session_header_pending = waiting_for_initial_session_header
-                    && app.primary_thread_id.is_some()
+                    && app.root_thread_id().is_some()
                     && has_pending_app_events;
                 let block_terminal_input_for_pending_startup_events =
                     (!matches!(app.app_server_target, AppServerTarget::Embedded)
@@ -1880,7 +1878,7 @@ See the Codex keymap documentation for supported actions and examples."
                                 && !app.startup_pending_protected_request
                                 && !app.chat_widget.has_pending_protected_request()
                                 && !app.has_queued_thread_events()
-                                && !app.pending_primary_events.iter().any(|event| {
+                                && !app.startup_events.iter().any(|event| {
                                     matches!(event, ThreadBufferedEvent::Request(_))
                                 })
                             {
@@ -2089,7 +2087,7 @@ See the Codex keymap documentation for supported actions and examples."
                 };
                 if App::should_stop_waiting_for_initial_session(
                     waiting_for_initial_session_configured,
-                    app.primary_thread_id,
+                    app.root_thread_id(),
                 ) {
                     waiting_for_initial_session_configured = false;
                     let had_active_modal = app.chat_widget.has_active_modal();

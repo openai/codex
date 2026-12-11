@@ -78,7 +78,7 @@ impl App {
 
     pub(super) async fn exit_info(&self, exit_reason: ExitReason) -> AppExitInfo {
         let displayed_thread_id = self.chat_widget.thread_id();
-        let displayed = displayed_thread_id.or(self.primary_thread_id);
+        let displayed = displayed_thread_id.or(self.root_thread_id());
         let (thread_id, thread_name, rollout_path) =
             if matches!(self.app_server_target, AppServerTarget::Embedded)
                 && displayed.is_some_and(|id| self.threads.agent_navigation.is_parent_owned(id))
@@ -92,7 +92,7 @@ impl App {
                 let (name, path) = root
                     .map(|session| (session.thread_name, session.rollout_path))
                     .unwrap_or_default();
-                (self.primary_thread_id.or(displayed), name, path)
+                (self.root_thread_id().or(displayed), name, path)
             } else {
                 (
                     displayed,

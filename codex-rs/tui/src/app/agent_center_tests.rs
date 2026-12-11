@@ -680,7 +680,7 @@ async fn live_center_status_order_tracks_updates_while_filtered_and_pinned() {
 async fn live_center_columns() {
     let mut app = make_test_app().await;
     let current = ThreadId::from_u128(/*value*/ 42);
-    app.primary_thread_id = Some(current);
+    app.bind_task_root(current);
     let cloud = crate::backend_id::BackendId::new();
     app.backend_registry = crate::app::backend_registry::BackendRegistry::new([cloud].into());
     assert!(app.backend_registry.observe(cloud, current));
@@ -977,7 +977,7 @@ async fn live_center_pages_visible_rows_without_wrapping() {
             assert!(view.scroll_mouse(WHEEL_DOWN));
             assert_eq!(page(&view), next_page);
 
-            app.primary_thread_id = Some(first);
+            app.bind_task_root(first);
             let mut current = app.agents_overview_view(threads, Some(first));
             current.follow_changed_conversation(&view);
             assert_eq!(page(&current), first_page);
@@ -1715,7 +1715,7 @@ async fn overview_clears_voice_badge_after_async_close() -> Result<()> {
     app.chat_widget.park_voice();
     let (visible, _, _, _) = crate::chatwidget::tests::make_chatwidget_manual_with_sender().await;
     app.background_voice = Some(std::mem::replace(&mut app.chat_widget, visible).into());
-    app.primary_thread_id = Some(owner);
+    app.bind_task_root(owner);
     let thread = overview_thread(
         owner,
         /*parent_thread_id*/ None,

@@ -27,7 +27,7 @@ async fn lost_mutation_reply_preserves_work_without_resubmitting() -> Result<()>
     let (mut app, mut events, mut ops) = make_test_app_with_channels().await;
     let id = ThreadId::new();
     app.bind_thread_view(Some(id));
-    app.primary_thread_id = Some(id);
+    app.bind_task_root(id);
     app.configure_test_thread(id);
     app.ensure_thread_channel(id)
         .store
@@ -521,7 +521,7 @@ async fn reconnect_rechecks_managed_statusline_before_resuming_a_saved_provider(
         let id = ThreadId::new();
         app.config.model = Some("gpt-test".into());
         app.bind_thread_view(Some(id));
-        app.primary_thread_id = Some(id);
+        app.bind_task_root(id);
         app.local_settings.tui.status_line_provider =
             Some(Box::new(StatusLineSelection::Mcp(StatusLineProviderId {
                 server: "fixture".into(),
@@ -799,7 +799,7 @@ async fn rejected_initial_thread_start_reconnects_and_submits_prompt_once() -> R
                     .contains("startup prompt")
             );
         } else {
-            assert_eq!(app.primary_thread_id, Some(thread_id));
+            assert_eq!(app.root_thread_id(), Some(thread_id));
             assert_snapshot!(
                 "rejected_startup_reconnected",
                 normalize_snapshot_paths(render_bottom_popup(&app.chat_widget, /*width*/ 80))

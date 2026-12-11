@@ -61,7 +61,7 @@ async fn unavailable_thread_routes_local_and_recovery_commands() -> Result<()> {
     let (mut app, mut events, mut ops) = make_test_app_with_channels().await;
     let id = ThreadId::new();
     app.bind_thread_view(Some(id));
-    app.primary_thread_id = Some(id);
+    app.bind_task_root(id);
     app.app_server_target = AppServerTarget::Remote {
         endpoint: crate::resolve_remote_addr("ws://127.0.0.1:1")?,
     };
@@ -198,7 +198,7 @@ async fn unavailable_thread_new_and_clear_start_a_writable_session() -> Result<(
         let (mut app, mut events, _) = make_test_app_with_channels().await;
         let id = ThreadId::new();
         app.bind_thread_view(Some(id));
-        app.primary_thread_id = Some(id);
+        app.bind_task_root(id);
         app.app_server_target = AppServerTarget::Remote {
             endpoint: crate::resolve_remote_addr("ws://127.0.0.1:1")?,
         };
@@ -263,7 +263,7 @@ async fn argument_popup_tracks_thread_availability_before_the_next_key() -> Resu
     let (mut app, _events, _ops) = make_test_app_with_channels().await;
     let id = ThreadId::new();
     app.bind_thread_view(Some(id));
-    app.primary_thread_id = Some(id);
+    app.bind_task_root(id);
     app.app_server_target = AppServerTarget::Remote {
         endpoint: crate::resolve_remote_addr("ws://127.0.0.1:1")?,
     };

@@ -8,10 +8,9 @@ use codex_protocol::models::PermissionProfile;
 
 impl App {
     pub(super) fn root_channel(&self) -> Option<&super::ThreadEventChannel> {
-        let id = self.primary_thread_id?;
-        self.check_thread_owner(self.selected_backend_id().thread(id))
-            .ok()?;
-        self.threads.thread_event_channels.get(&id)
+        let root = self.task_root?;
+        self.check_thread_owner(root).ok()?;
+        self.threads.thread_event_channels.get(&root.thread_id)
     }
 
     pub(super) async fn root_session(&self) -> Option<ThreadSessionState> {
@@ -216,7 +215,7 @@ mod tests {
             ..test_thread_session(side_thread_id, test_path_buf("/tmp/side"))
         };
 
-        app.primary_thread_id = Some(main_thread_id);
+        app.bind_task_root(main_thread_id);
         app.bind_thread_view(Some(main_thread_id));
         app.threads.thread_event_channels.insert(
             main_thread_id,
@@ -323,7 +322,7 @@ mod tests {
             ..test_thread_session(thread_id, test_path_buf("/tmp/main"))
         };
 
-        app.primary_thread_id = Some(thread_id);
+        app.bind_task_root(thread_id);
         app.bind_thread_view(Some(thread_id));
         app.threads.thread_event_channels.insert(
             thread_id,
@@ -365,7 +364,7 @@ mod tests {
             ..test_thread_session(thread_id, test_path_buf("/tmp/main"))
         };
 
-        app.primary_thread_id = Some(thread_id);
+        app.bind_task_root(thread_id);
         app.bind_thread_view(Some(thread_id));
         app.threads.thread_event_channels.insert(
             thread_id,
@@ -398,7 +397,7 @@ mod tests {
     #[tokio::test]
     async fn reconstructed_session_uses_target_lineage_and_active_permissions() {
         let mut app = make_test_app().await;
-        let primary_thread_id =
+        let root_thread_id =
             ThreadId::from_string("00000000-0000-0000-0000-000000000404").expect("valid thread");
         let read_thread_id =
             ThreadId::from_string("00000000-0000-0000-0000-000000000405").expect("valid thread");
@@ -407,7 +406,7 @@ mod tests {
             forked_from_id: Some(ThreadId::new()),
             fork_parent_title: Some("Previous parent".into()),
             permission_profile: PermissionProfile::workspace_write(),
-            ..test_thread_session(primary_thread_id, test_path_buf("/tmp/primary"))
+            ..test_thread_session(root_thread_id, test_path_buf("/tmp/primary"))
         };
         let mut read_thread = Thread {
             originator: None,

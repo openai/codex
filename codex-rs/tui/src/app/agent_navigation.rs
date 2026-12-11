@@ -310,10 +310,9 @@ impl AgentNavigationState {
     /// `App` uses this to decide whether the picker should be available even when the collaboration
     /// feature flag is currently disabled, because already-existing sub-agent threads should remain
     /// inspectable.
-    pub(crate) fn has_non_primary_thread(&self, primary_thread_id: Option<ThreadId>) -> bool {
+    pub(crate) fn has_child_thread(&self, root_thread_id: Option<ThreadId>) -> bool {
         self.threads.keys().any(|thread_id| {
-            Some(*thread_id) != primary_thread_id
-                && !self.picker_excluded_threads.contains(thread_id)
+            Some(*thread_id) != root_thread_id && !self.picker_excluded_threads.contains(thread_id)
         })
     }
 
@@ -367,12 +366,12 @@ impl AgentNavigationState {
 
     pub(crate) fn ordered_path_backed_subagent_threads(
         &self,
-        primary_thread_id: Option<ThreadId>,
+        root_thread_id: Option<ThreadId>,
     ) -> Vec<(ThreadId, &AgentPickerThreadEntry)> {
         self.visible_threads()
             .into_iter()
             .filter(|(thread_id, entry)| {
-                Some(*thread_id) != primary_thread_id
+                Some(*thread_id) != root_thread_id
                     && entry
                         .agent_path
                         .as_deref()
@@ -428,14 +427,14 @@ impl AgentNavigationState {
     pub(crate) fn active_agent_label(
         &self,
         current_displayed_thread_id: Option<ThreadId>,
-        primary_thread_id: Option<ThreadId>,
+        root_thread_id: Option<ThreadId>,
     ) -> Option<String> {
         if self.threads.len() <= 1 {
             return None;
         }
 
         let thread_id = current_displayed_thread_id?;
-        let is_primary = primary_thread_id == Some(thread_id);
+        let is_primary = root_thread_id == Some(thread_id);
         Some(
             self.threads
                 .get(&thread_id)

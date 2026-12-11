@@ -268,7 +268,7 @@ impl App {
     }
 
     pub(super) fn thread_label(&self, thread_id: ThreadId) -> String {
-        let is_primary = self.primary_thread_id == Some(thread_id);
+        let is_primary = self.root_thread_id() == Some(thread_id);
         let anonymous = |label: &str| {
             // Agents spawned together share the timestamp prefix of their UUIDv7 IDs.
             let id = thread_id.to_string();
@@ -343,7 +343,7 @@ impl App {
         let label = self
             .threads
             .agent_navigation
-            .active_agent_label(self.current_displayed_thread_id(), self.primary_thread_id);
+            .active_agent_label(self.current_displayed_thread_id(), self.root_thread_id());
         self.chat_widget.set_active_agent_label(label);
         self.sync_side_thread_ui();
     }
@@ -1285,8 +1285,8 @@ impl App {
             ServerNotification::ThreadSettingsUpdated(_)
                 | ServerNotification::ThreadArchived(_)
                 | ServerNotification::ThreadAttachmentUpdated(_)
-        ) && self.primary_thread_id.is_some()
-            && self.primary_thread_id != Some(thread_id)
+        ) && self.task_root.is_some()
+            && self.root_thread_id() != Some(thread_id)
             && !self.threads.thread_event_channels.contains_key(&thread_id)
         {
             return Ok(());
@@ -1333,7 +1333,7 @@ impl App {
             }
         }
         let inferred_session = if let ServerNotification::ThreadStarted(started) = &notification
-            && self.primary_thread_id.is_some()
+            && self.task_root.is_some()
         {
             self.upsert_agent_picker_thread(
                 thread_id,
@@ -1472,7 +1472,7 @@ impl App {
                 // Also adopt changed custom definitions and settings from another client
                 // after a no-op re-selection that needed no pending request.
                 self.adopt_server_permissions();
-            } else if self.primary_thread_id == Some(thread_id)
+            } else if self.root_thread_id() == Some(thread_id)
                 && !self.chat_widget.is_read_only_view()
             {
                 self.reconcile_local_permissions().await;
@@ -1768,10 +1768,7 @@ impl App {
             .overview
             .requested_permission_profiles
             .remove(&thread_id);
-        if self.primary_thread_id != Some(thread_id) {
-            self.recap.reset_for_new_thread(Instant::now());
-        }
-        self.primary_thread_id = Some(thread_id);
+        let key = self.bind_task_root(thread_id);
         if self.local_settings.workspace_enabled(&self.config)
             && matches!(
                 presentation,
@@ -1784,7 +1781,7 @@ impl App {
                 &turns,
                 super::sidebar_subagents::OutcomeReplay::History,
             );
-            self.queue_sidebar_agent_discovery(thread_id);
+            self.queue_sidebar_agent_discovery();
         }
         self.threads.overview.hidden_threads.remove(&thread_id);
         self.threads.overview.threads.entry(thread_id).or_default();
@@ -1793,7 +1790,6 @@ impl App {
             /*is_closed*/ false,
         );
         self.sync_agent_picker_thread(thread_id);
-        let key = self.selected_backend_id().thread(thread_id);
         let parked = self
             .threads
             .parked_stores
@@ -1887,7 +1883,7 @@ impl App {
     }
 
     async fn finish_primary_session(&mut self, thread_id: ThreadId) -> Result<()> {
-        let pending = std::mem::take(&mut self.pending_primary_events);
+        let pending = std::mem::take(&mut self.startup_events);
         for pending_event in pending {
             match pending_event {
                 ThreadBufferedEvent::Notification(notification) => {
@@ -1912,32 +1908,6 @@ impl App {
         self.chat_widget
             .set_initial_user_message_submit_suppressed(/*suppressed*/ false);
         self.chat_widget.submit_initial_user_message_if_pending();
-        Ok(())
-    }
-
-    pub(super) async fn enqueue_primary_thread_notification(
-        &mut self,
-        notification: ServerNotification,
-    ) -> Result<()> {
-        if let Some(thread_id) = self.primary_thread_id {
-            return self
-                .enqueue_thread_notification(thread_id, notification)
-                .await;
-        }
-        self.pending_primary_events
-            .push_back(ThreadBufferedEvent::Notification(Box::new(notification)));
-        Ok(())
-    }
-
-    pub(super) async fn enqueue_primary_thread_request(
-        &mut self,
-        request: ServerRequest,
-    ) -> Result<()> {
-        if let Some(thread_id) = self.primary_thread_id {
-            return self.enqueue_thread_request(thread_id, request).await;
-        }
-        self.pending_primary_events
-            .push_back(ThreadBufferedEvent::Request(Box::new(request)));
         Ok(())
     }
 
@@ -1991,7 +1961,7 @@ impl App {
             && snapshot.session.as_ref().is_none_or(|session| {
                 session.model.trim().is_empty()
                     || session.rollout_path.is_none()
-                    || (self.primary_thread_id != Some(thread_id)
+                    || (self.root_thread_id() != Some(thread_id)
                         && session
                             .active_permission_profile
                             .as_ref()
@@ -2048,18 +2018,9 @@ impl App {
         Ok(())
     }
 
-    /// Returns `(closed_thread_id, primary_thread_id)` when a non-primary active
-    /// thread has died and we should fail over to the primary thread.
-    ///
-    /// A user-requested shutdown (`ExitMode::ShutdownFirst`) sets
-    /// `pending_shutdown_exit_thread_id`; matching shutdown completions are ignored
-    /// here so Ctrl+C-like exits don't accidentally resurrect the main thread.
-    ///
-    /// Failover is only eligible when all of these are true:
-    /// 1. the event is `thread/closed`;
-    /// 2. the active thread differs from the primary thread;
-    /// 3. the active thread is not the pending shutdown-exit thread.
-    pub(super) fn active_non_primary_shutdown_target(
+    /// An agent closing unexpectedly returns to the task it was opened from.
+    /// A matching shutdown requested by the user must still exit the TUI.
+    pub(super) fn closed_agent_return_target(
         &self,
         notification: &ServerNotification,
     ) -> Option<(ThreadId, ThreadId)> {
@@ -2067,11 +2028,11 @@ impl App {
             return None;
         }
         let active_thread_id = self.active_thread_id()?;
-        let primary_thread_id = self.primary_thread_id?;
+        let root_thread_id = self.root_thread_id()?;
         if self.pending_shutdown_exit_thread_id == Some(active_thread_id) {
             return None;
         }
-        (active_thread_id != primary_thread_id).then_some((active_thread_id, primary_thread_id))
+        (active_thread_id != root_thread_id).then_some((active_thread_id, root_thread_id))
     }
 
     pub(super) fn replay_thread_snapshot(
@@ -2079,7 +2040,7 @@ impl App {
         mut snapshot: ThreadEventSnapshot,
         resume_restored_queue: bool,
     ) {
-        if let Some(root) = self.primary_thread_id
+        if let Some(root) = self.root_thread_id()
             && snapshot
                 .session
                 .as_ref()
@@ -2243,9 +2204,9 @@ impl App {
 
     pub(super) fn should_stop_waiting_for_initial_session(
         waiting_for_initial_session_configured: bool,
-        primary_thread_id: Option<ThreadId>,
+        root_thread_id: Option<ThreadId>,
     ) -> bool {
-        waiting_for_initial_session_configured && primary_thread_id.is_some()
+        waiting_for_initial_session_configured && root_thread_id.is_some()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2401,11 +2362,6 @@ impl App {
         }
     }
 
-    /// Handles an event emitted by the currently active thread.
-    ///
-    /// This function enforces shutdown intent routing: unexpected non-primary
-    /// thread shutdowns fail over to the primary thread, while user-requested
-    /// app exits consume only the tracked shutdown completion and then proceed.
     pub(super) async fn handle_active_thread_event(
         &mut self,
         tui: &mut tui::Tui,
@@ -2421,25 +2377,17 @@ impl App {
         ) && self.pending_shutdown_exit_thread_id
             == self.active_thread_id();
 
-        // Processing order matters:
-        //
-        // 1. handle unexpected non-primary shutdown failover first;
-        // 2. clear pending exit marker for matching shutdown;
-        // 3. forward the event through normal handling.
-        //
-        // This preserves the mental model that user-requested exits do not trigger
-        // failover, while true sub-agent deaths still do.
         if let ThreadBufferedEvent::Notification(notification) = &event
-            && let Some((closed_thread_id, primary_thread_id)) =
-                self.active_non_primary_shutdown_target(notification.as_ref())
+            && let Some((closed_thread_id, root_thread_id)) =
+                self.closed_agent_return_target(notification.as_ref())
         {
             self.mark_agent_picker_thread_closed(closed_thread_id);
             if self.threads.side_threads.contains_key(&closed_thread_id) {
                 self.discard_closed_side_thread(closed_thread_id).await;
             }
-            self.select_agent_thread(tui, app_server, primary_thread_id)
+            self.select_agent_thread(tui, app_server, root_thread_id)
                 .await?;
-            if self.active_thread_id() == Some(primary_thread_id) {
+            if self.active_thread_id() == Some(root_thread_id) {
                 self.chat_widget.add_info_message(
                     format!(
                         "Agent thread {closed_thread_id} closed. Switched back to main thread."
@@ -2449,7 +2397,7 @@ impl App {
             } else {
                 self.clear_active_thread().await;
                 self.chat_widget.add_error_message(format!(
-                    "Agent thread {closed_thread_id} closed. Failed to switch back to main thread {primary_thread_id}.",
+                    "Agent thread {closed_thread_id} closed. Failed to switch back to main thread {root_thread_id}.",
                 ));
             }
             return Ok(());

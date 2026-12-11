@@ -69,7 +69,7 @@ pub(super) async fn open_thread_link(
     if let Some(child) = &child {
         app.thread_views.linked_child = Arc::downgrade(child);
     }
-    if app.primary_thread_id != Some(root) || thread_id == root {
+    if app.root_thread_id() != Some(root) || thread_id == root {
         // Keep the requested child on this stack until its cloud root has attached.
         let control = if thread_id != root
             && app.backend_registry.owner(root) == Some(app_server.backend_id())
@@ -90,7 +90,7 @@ pub(super) async fn open_thread_link(
             return Ok(control);
         }
     }
-    if thread_id != root && app.primary_thread_id == Some(root) {
+    if thread_id != root && app.root_thread_id() == Some(root) {
         for ancestor in ancestors.into_iter().rev().skip(1) {
             if app.threads.agent_navigation.get(&ancestor).is_none()
                 && matches!(

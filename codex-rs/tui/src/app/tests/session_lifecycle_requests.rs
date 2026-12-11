@@ -2305,8 +2305,10 @@ async fn cloud_startup_loss_holds_input_and_preserves_event_order() -> Result<()
             crate::ThreadParamsMode::Cloud,
         );
         if !will_retry {
-            app.enqueue_primary_thread_notification(turn_started_notification(id, "interrupted"))
-                .await?;
+            app.startup_events
+                .push_back(ThreadBufferedEvent::Notification(Box::new(
+                    turn_started_notification(id, "interrupted"),
+                )));
         }
         if stale {
             app.handle_app_server_event(&server, cloud_stream_loss(id, will_retry))
@@ -5573,7 +5575,7 @@ async fn delete_current_thread_navigates_only_after_success() -> Result<()> {
         assert_eq!(
             (
                 app.active_thread_id(),
-                app.primary_thread_id,
+                app.root_thread_id(),
                 app.chat_widget.thread_id()
             ),
             (None, None, None)
@@ -6121,7 +6123,7 @@ async fn archive_current_thread_returns_to_agents() -> Result<()> {
         assert_eq!(
             (
                 app.active_thread_id(),
-                app.primary_thread_id,
+                app.root_thread_id(),
                 app.chat_widget.thread_id()
             ),
             (None, None, None)
@@ -8823,7 +8825,7 @@ terminal_visualization_instructions = true
         .1
         .cwd
         .clone();
-    app.primary_thread_id = Some(ThreadId::new());
+    app.bind_task_root(ThreadId::new());
     crate::boxed_future!(app.handle_event(
         &mut tui,
         &mut server,
@@ -8835,7 +8837,7 @@ terminal_visualization_instructions = true
         .take()
         .expect("deferred checkout completion");
     app.finish_managed_worktree(*created).await;
-    app.primary_thread_id = Some(original);
+    app.bind_task_root(original);
     assert_eq!(app.chat_widget.thread_id(), Some(original));
     assert!(!app.pending_managed_worktree_creation);
     let stale_error = std::iter::from_fn(|| events.try_recv().ok())
@@ -10218,7 +10220,7 @@ async fn external_writer_escape_preserves_snapshot_and_explicit_quits() -> Resul
         .await?;
         app.app_server_target = target;
         app.bind_thread_view(Some(thread_id));
-        app.primary_thread_id = Some(thread_id);
+        app.bind_task_root(thread_id);
         app.ensure_thread_channel(thread_id).mark_external_writer();
         app.chat_widget.show_external_writer_thread();
         app.chat_widget.insert_str("Retained draft");

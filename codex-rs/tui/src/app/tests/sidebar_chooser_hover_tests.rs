@@ -14,7 +14,7 @@ async fn hovering_a_saved_chat_highlights_both_lines_without_moving_selection() 
         crate::chatwidget::ReplayKind::ResumeInitialMessages,
     );
     app.bind_thread_view(Some(parent));
-    app.primary_thread_id = Some(parent);
+    app.bind_task_root(parent);
     let pane = app.sidebar_mut();
     pane.show(
         sidebar::SidebarContent::Chooser,

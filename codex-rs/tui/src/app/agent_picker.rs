@@ -61,7 +61,7 @@ impl App {
             *cell = updated;
         }
         if !self.reconnect.offline
-            && let Some(root) = self.primary_thread_id
+            && let Some(root) = self.root_thread_id()
             && cell.needs_names()
             && (self.initial_history_replay_buffer.is_some()
                 || !self.threads.agent_navigation.queue_picker_refresh(root))
@@ -102,6 +102,7 @@ impl App {
         let Some(request_id) = self.threads.agent_navigation.begin_picker_refresh(root) else {
             return;
         };
+        let key = app_server.backend_id().thread(root);
         let request_handle = app_server.request_handle();
         let app_event_tx = self.app_event_tx.clone();
         tokio::spawn(async move {
@@ -180,7 +181,7 @@ impl App {
             .await;
 
             app_event_tx.send(AppEvent::AgentPickerThreadsLoaded {
-                primary_thread_id: root,
+                root: key,
                 request_id,
                 result,
             });
@@ -203,7 +204,7 @@ impl App {
             .sidebars
             .get_mut(&Some(root))
             .and_then(|pane| pane.agents.pending_link.take());
-        if self.primary_thread_id != Some(root) {
+        if self.root_thread_id() != Some(root) {
             return None;
         }
         let refresh = match result {
@@ -361,13 +362,13 @@ impl App {
             && self.threads.agent_navigation.get(&thread_id).is_none();
         self.set_agent_picker_thread_visibility(thread_id, visibility);
         if refresh_uncached_thread
-            && let Some(primary_thread_id) = self.primary_thread_id
+            && let Some(root_thread_id) = self.root_thread_id()
             && !self
                 .threads
                 .agent_navigation
-                .queue_picker_refresh(primary_thread_id)
+                .queue_picker_refresh(root_thread_id)
         {
-            self.refresh_agent_picker_threads(app_server, primary_thread_id);
+            self.refresh_agent_picker_threads(app_server, root_thread_id);
         }
     }
 

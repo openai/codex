@@ -243,13 +243,13 @@ impl App {
                 self.agents_overview.usage_disabled = false;
                 self.repaint_agents_overview();
                 self.refresh_agents_overview_threads(app_server_client);
-                if let Some(primary_thread_id) = self.primary_thread_id
+                if let Some(root_thread_id) = self.root_thread_id()
                     && !self
                         .threads
                         .agent_navigation
-                        .queue_picker_refresh(primary_thread_id)
+                        .queue_picker_refresh(root_thread_id)
                 {
-                    self.refresh_agent_picker_threads(app_server_client, primary_thread_id);
+                    self.refresh_agent_picker_threads(app_server_client, root_thread_id);
                 }
             }
             AppServerEvent::ServerNotification(notification) => {
@@ -323,7 +323,7 @@ impl App {
                     return;
                 };
                 let owner = app_server_client.backend_id();
-                if self.pending_startup_thread_start && self.primary_thread_id.is_none() {
+                if self.pending_startup_thread_start && self.task_root.is_none() {
                     self.reconnect
                         .startup_cloud_losses
                         .insert((owner, id), error);
@@ -413,7 +413,7 @@ impl App {
         if let ServerNotification::TurnModerationMetadata(metadata) = &mut notification
             && (!super::safety_recourse::supports_server(app_server_client)
                 || self
-                    .primary_thread_id
+                    .root_thread_id()
                     .is_none_or(|id| id.to_string() != metadata.thread_id))
             && let Some(metadata) = metadata.metadata.as_object_mut()
         {
@@ -579,7 +579,7 @@ impl App {
                 }
                 let notification_thread_id =
                     codex_protocol::ThreadId::from_string(&notification.thread_id).ok();
-                self.pending_primary_events.retain(|event| {
+                self.startup_events.retain(|event| {
                     !matches!(event, ThreadBufferedEvent::Request(request)
                         if request.id() == &notification.request_id
                             && server_request_thread_id(request) == notification_thread_id)
@@ -798,7 +798,7 @@ impl App {
                 let background_voice = self.background_voice.as_ref().is_some_and(|owner| {
                     owner.thread_id() == Some(thread_id) && owner.realtime_conversation_is_running()
                 });
-                if self.primary_thread_id.is_none()
+                if self.task_root.is_none()
                     && !self.pending_startup_thread_start
                     && !background_voice
                 {
@@ -808,7 +808,7 @@ impl App {
                     return;
                 }
                 let untracked_thread =
-                    self.primary_thread_id.is_some() && !self.owns_thread_for_routing(thread_id);
+                    self.task_root.is_some() && !self.owns_thread_for_routing(thread_id);
                 if untracked_thread
                     && !self
                         .owns_untracked_notification(app_server_client, thread_id, &notification)
@@ -816,14 +816,13 @@ impl App {
                 {
                     return;
                 }
-                let result = if self.primary_thread_id.is_none() && !background_voice {
-                    self.enqueue_primary_thread_notification(notification).await
-                } else {
-                    self.enqueue_thread_notification(thread_id, notification)
-                        .await
-                };
-
-                if let Err(err) = result {
+                if self.task_root.is_none() && !background_voice {
+                    self.startup_events
+                        .push_back(ThreadBufferedEvent::Notification(Box::new(notification)));
+                } else if let Err(err) = self
+                    .enqueue_thread_notification(thread_id, notification)
+                    .await
+                {
                     tracing::warn!("failed to enqueue app-server notification: {err}");
                 }
                 return;
@@ -1089,7 +1088,7 @@ impl App {
             return;
         }
         if thread_id.is_some()
-            && self.primary_thread_id.is_none()
+            && self.task_root.is_none()
             && !background_voice
             && self.pending_startup_thread_start
         {
@@ -1106,7 +1105,7 @@ impl App {
                 .await;
                 return;
             }
-            self.pending_primary_events
+            self.startup_events
                 .push_back(ThreadBufferedEvent::Request(Box::new(
                     buffered_request.request,
                 )));
@@ -1141,7 +1140,7 @@ impl App {
             return;
         }
         if let Some(thread_id) = thread_id
-            && self.primary_thread_id != Some(thread_id)
+            && self.root_thread_id() != Some(thread_id)
             && self.active_thread_id() != Some(thread_id)
             && !unsupported_request
             && !background_voice
@@ -1155,7 +1154,7 @@ impl App {
             return;
         }
         if thread_id.is_some()
-            && self.primary_thread_id.is_none()
+            && self.task_root.is_none()
             && !background_voice
             && !self.pending_startup_thread_start
             && !unsupported_request
@@ -1163,8 +1162,8 @@ impl App {
             return;
         }
         if let Some(thread_id) = thread_id
-            && self.primary_thread_id.is_some()
-            && self.primary_thread_id != Some(thread_id)
+            && self.task_root.is_some()
+            && self.root_thread_id() != Some(thread_id)
             && !self.threads.thread_event_channels.contains_key(&thread_id)
             && self.threads.agent_navigation.get(&thread_id).is_none()
             && !self.threads.side_threads.contains_key(&thread_id)
@@ -1238,14 +1237,15 @@ impl App {
             return;
         };
 
-        let result = if self.primary_thread_id.is_none() && !background_voice {
-            self.enqueue_primary_thread_request(buffered_request.request)
-                .await
-        } else {
-            self.enqueue_thread_request(thread_id, buffered_request.request)
-                .await
-        };
-        if let Err(err) = result {
+        if self.task_root.is_none() && !background_voice {
+            self.startup_events
+                .push_back(ThreadBufferedEvent::Request(Box::new(
+                    buffered_request.request,
+                )));
+        } else if let Err(err) = self
+            .enqueue_thread_request(thread_id, buffered_request.request)
+            .await
+        {
             tracing::warn!("failed to enqueue app-server request: {err}");
         }
     }

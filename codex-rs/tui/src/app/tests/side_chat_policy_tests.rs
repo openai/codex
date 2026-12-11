@@ -601,7 +601,7 @@ async fn reopening_a_saved_side_chat_restores_search_only_on_cold_resume() -> Re
         ResumeModelSettings::PreserveSideConversation,
     ))
     .await?;
-    app.primary_thread_id = Some(parent);
+    app.bind_task_root(parent);
     app.threads.side_threads.insert(
         child,
         SideThreadState {

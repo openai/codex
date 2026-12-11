@@ -92,7 +92,7 @@ async fn run_verification_rpc_scenario(scenario: RpcScenario) -> color_eyre::Res
     let mut tui = crate::tui::test_support::make_test_tui()?;
     let foreground_thread_id = ThreadId::new();
     app.bind_thread_view(Some(foreground_thread_id));
-    app.primary_thread_id = Some(foreground_thread_id);
+    app.bind_task_root(foreground_thread_id);
     let request = verification_request();
     let ServerRequest::McpServerElicitationRequest { request_id, params } = &request else {
         unreachable!()

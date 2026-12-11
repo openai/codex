@@ -120,7 +120,7 @@ async fn direct_and_buffered_colliding_ids_reply_on_their_origin() -> color_eyre
     let (mut patch_server, mut patch_replies, patch_task) = connection().await?;
     let command_thread = ThreadId::new();
     let patch_thread = ThreadId::new();
-    app.primary_thread_id = Some(command_thread);
+    app.bind_task_root(command_thread);
     app.bind_thread_view(Some(command_thread));
     app.ensure_thread_channel(command_thread);
     app.ensure_thread_channel(patch_thread);
@@ -151,7 +151,7 @@ async fn direct_and_buffered_colliding_ids_reply_on_their_origin() -> color_eyre
         },
     )
     .await?;
-    app.primary_thread_id = Some(patch_thread);
+    app.bind_task_root(patch_thread);
     app.bind_thread_view(Some(patch_thread));
     app.replay_agents_overview_requests(&command_server, patch_thread)
         .await;

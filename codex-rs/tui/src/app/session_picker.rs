@@ -69,8 +69,7 @@ impl App {
                     backends.picker_views(displayed_owner),
                     displayed_owner,
                 ),
-                self.primary_thread_id
-                    .or(self.current_displayed_thread_id()),
+                self.root_thread_id().or(self.current_displayed_thread_id()),
             )
             .await;
         match selection {

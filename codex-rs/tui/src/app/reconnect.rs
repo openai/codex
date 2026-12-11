@@ -200,7 +200,7 @@ impl App {
         cached: &ThreadSessionState,
     ) {
         if self.current_displayed_thread_id() != Some(session.thread_id)
-            && self.primary_thread_id != Some(session.thread_id)
+            && self.root_thread_id() != Some(session.thread_id)
         {
             return;
         }
@@ -695,7 +695,7 @@ impl App {
             }
             self.runtime_permission_profile_override = None;
         }
-        self.pending_primary_events.clear();
+        self.thread_views.current_mut().startup_events.clear();
         self.reconnect.startup_cloud_losses.clear();
         self.pending_plugin_enabled_writes.clear();
         self.pending_hook_enabled_writes.clear();
@@ -797,7 +797,7 @@ impl App {
             } else {
                 self.threads.agent_navigation.mark_stopped(id);
             }
-            if self.primary_thread_id == Some(id) {
+            if self.root_thread_id() == Some(id) {
                 self.restore_sidebar_agent_outcomes(
                     id,
                     &started.turns,
@@ -843,7 +843,7 @@ impl App {
             }
         } else {
             self.thread_views.detach();
-            self.primary_thread_id = None;
+            self.task_root = None;
             self.park_dot();
             let init = self.chatwidget_init_for_forked_or_resumed_thread(
                 tui,

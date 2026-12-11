@@ -318,9 +318,9 @@ impl App {
             || app_server.thread_params_mode()
                 != crate::app_server_session::ThreadParamsMode::Cloud;
         // The overview may lack intermediate ancestors, or even the primary's metadata.
-        let mut removes_primary = self.primary_thread_id == Some(thread_id);
+        let mut removes_primary = self.root_thread_id() == Some(thread_id);
         let mut attempted = false;
-        let primary_thread_id = self.primary_thread_id;
+        let root_thread_id = self.root_thread_id();
         let events = tui.event_stream();
         self.prepare_agents_overview_removal(&HashSet::from([thread_id]));
         let hidden = self.threads.overview.hidden_threads.insert(thread_id);
@@ -345,7 +345,7 @@ impl App {
             let result = async {
                 voice_result?;
                 if removes_subtree
-                    && let Some(primary) = primary_thread_id
+                    && let Some(primary) = root_thread_id
                     && primary != thread_id
                 {
                     removes_primary = app_server
@@ -368,7 +368,7 @@ impl App {
             let mut detach_primary = removes_primary && attempted;
             if detach_primary
                 && result.is_err()
-                && let Some(primary) = primary_thread_id
+                && let Some(primary) = root_thread_id
             {
                 // A rejected operation may have left the attachment alive. Ask the server directly.
                 let mut cursor = None;
@@ -406,7 +406,7 @@ impl App {
             } else {
                 HashSet::from([thread_id])
             };
-            if let Some(primary) = self.primary_thread_id
+            if let Some(primary) = self.root_thread_id()
                 && removes_primary
             {
                 removed.insert(primary);

@@ -582,7 +582,7 @@ async fn returning_to_a_running_task_restores_its_partial_reply() -> Result<()> 
         let deleted = ThreadId::new();
         app.threads.agent_navigation.mark_closed(deleted);
         if switch_backend {
-            app.queue_sidebar_agent_discovery(app.primary_thread_id.unwrap());
+            app.queue_sidebar_agent_discovery();
             let other = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
             let id = other.backend_id();
             backends.settings.insert(id, app.backend_settings());
@@ -703,7 +703,7 @@ async fn returning_to_a_running_task_restores_its_partial_reply() -> Result<()> 
                 };
                 let navigation = &root.navigation;
                 assert_eq!(navigation.get(&child_id).unwrap().is_running, running);
-                let visible = navigation.has_non_primary_thread(Some(thread_id));
+                let visible = navigation.has_child_thread(Some(thread_id));
                 assert_eq!(visible, !archived);
             }
             let request =
@@ -711,7 +711,7 @@ async fn returning_to_a_running_task_restores_its_partial_reply() -> Result<()> 
             let mut interactions = vec![(request.clone(), false)];
             if !switch_backend {
                 // The displayed root can itself be a descendant of the parked task.
-                let primary = app.primary_thread_id.unwrap();
+                let primary = app.root_thread_id().unwrap();
                 let leaf = ThreadId::new();
                 for (parent, id) in [(thread_id, primary), (primary, leaf)] {
                     let thread =
@@ -1709,7 +1709,7 @@ goals = true
     }
 
     let primary_thread_id = ThreadId::new();
-    app.primary_thread_id = Some(primary_thread_id);
+    app.bind_task_root(primary_thread_id);
     let voice_owner = ThreadId::new();
     let (mut owner, _, _, _) = crate::chatwidget::tests::make_chatwidget_manual_with_sender().await;
     crate::chatwidget::activate_voice_for_thread(&mut owner, voice_owner);
@@ -1728,10 +1728,10 @@ goals = true
     ))
     .await;
 
-    assert_eq!(app.primary_thread_id, Some(primary_thread_id));
+    assert_eq!(app.root_thread_id(), Some(primary_thread_id));
     assert_eq!(app.active_thread_id(), Some(source_thread_id));
     assert_eq!(app.chat_widget.thread_id(), Some(source_thread_id));
-    app.primary_thread_id = Some(source_thread_id);
+    app.bind_task_root(source_thread_id);
     while app_event_rx.try_recv().is_ok() {}
 
     if scenario == SafetyRetryScenario::UnsupportedPermissions {
@@ -1873,7 +1873,7 @@ goals = true
 
     if scenario == SafetyRetryScenario::UnsupportedPermissions {
         assert_eq!(app.active_thread_id(), Some(source_thread_id));
-        assert_eq!(app.primary_thread_id, Some(source_thread_id));
+        assert_eq!(app.root_thread_id(), Some(source_thread_id));
         assert_eq!(app.chat_widget.thread_id(), Some(source_thread_id));
         assert!(
             app.chat_widget
