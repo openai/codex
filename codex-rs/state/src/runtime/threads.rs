@@ -814,6 +814,24 @@ WHERE id = ?
         Ok(result.rows_affected() > 0)
     }
 
+    /// Save an already allocated timestamp. A delayed write or retry must never
+    /// advance the thread past a newer action.
+    pub async fn apply_allocated_thread_recency_at(
+        &self,
+        thread_id: ThreadId,
+        recency_at: DateTime<Utc>,
+    ) -> anyhow::Result<bool> {
+        let result = sqlx::query(
+            "UPDATE threads SET recency_at = MAX(recency_at, ?), recency_at_ms = MAX(recency_at_ms, ?) WHERE id = ?",
+        )
+        .bind(datetime_to_epoch_seconds(recency_at))
+        .bind(datetime_to_epoch_millis(recency_at))
+        .bind(thread_id.to_string())
+        .execute_with_busy_retry(self.pool.as_ref())
+        .await?;
+        Ok(result.rows_affected() > 0)
+    }
+
     /// Allocate a persisted `updated_at` value for thread-list cursor ordering.
     ///
     /// We keep a process-local high-water mark so hot rollout writes can get unique,
@@ -827,7 +845,8 @@ WHERE id = ?
         allocate_thread_timestamp(self.thread_updated_at_millis.as_ref(), updated_at)
     }
 
-    fn allocate_thread_recency_at(
+    /// Reserve the ordering timestamp before scheduling a deferred recency write.
+    pub fn allocate_thread_recency_at(
         &self,
         recency_at: DateTime<Utc>,
     ) -> anyhow::Result<DateTime<Utc>> {
@@ -3731,6 +3750,17 @@ mod tests {
             datetime_to_epoch_millis(persisted.recency_at),
             datetime_to_epoch_millis(touched_at) + 1
         );
+
+        // A delayed steer and its retry cannot pass a newer action.
+        let earlier = runtime.allocate_thread_recency_at(Utc::now()).unwrap();
+        let later = runtime.allocate_thread_recency_at(earlier).unwrap();
+        let apply = |at| runtime.apply_allocated_thread_recency_at(thread_id, at);
+        apply(later).await.unwrap();
+        apply(earlier).await.unwrap();
+        apply(earlier).await.unwrap();
+        let mut expected = persisted;
+        expected.recency_at = later;
+        assert_eq!(runtime.get_thread(thread_id).await.unwrap(), Some(expected));
     }
 
     #[tokio::test]
