@@ -61,7 +61,8 @@ pub(super) async fn try_submit_user_turn(
     let original_active = app.active_turn_id_for_thread(thread_id).await;
     let mut active = original_active.clone();
     let preflight = |model: &str| app.daybreak_program_for_turn(thread_id, model);
-    let start_settings = || turn_start_settings(app, thread_id, op);
+    let settings_supported = app_server.thread_settings_update_supported;
+    let start_settings = || turn_start_settings(app, thread_id, op, settings_supported);
     let result = app_server
         .submit_user_message(
             thread_id,
@@ -222,10 +223,16 @@ pub(super) async fn try_submit_user_turn(
     Ok(true)
 }
 
-fn turn_start_settings(app: &App, thread_id: ThreadId, op: &AppCommand) -> TurnStartSettings {
+fn turn_start_settings(
+    app: &App,
+    thread_id: ThreadId,
+    op: &AppCommand,
+    settings_supported: bool,
+) -> TurnStartSettings {
     let AppCommand::UserTurn {
         approval_policy,
         approvals_reviewer,
+        active_permission_profile,
         ..
     } = op
     else {
@@ -242,7 +249,7 @@ fn turn_start_settings(app: &App, thread_id: ThreadId, op: &AppCommand) -> TurnS
                 .requested_permission_profiles
                 .get(&thread_id)
         });
-    let selected_active =
+    let mut selected_active =
         selected_profile.map(|profile| ActivePermissionProfile::new(profile.profile_id.clone()));
     // Ordinary turns inherit the server reviewer; echoing its effective value loses the request.
     let (turn_approval_policy, turn_approvals_reviewer) = if let Some(profile) = selected_profile {
@@ -250,6 +257,32 @@ fn turn_start_settings(app: &App, thread_id: ThreadId, op: &AppCommand) -> TurnS
             profile.approval_policy,
             profile.approvals_reviewer.map(Into::into),
         )
+    } else if app.chat_widget.thread_id() != Some(thread_id) {
+        (None, approvals_reviewer.map(Into::into))
+    } else if let Some(confirmed) = &app.chat_widget.confirmed_permissions {
+        // Legacy servers receive policy changes on a turn, including after a tab switch.
+        // A queued turn may predate a newer setting, so check the displayed policy too.
+        if !settings_supported
+            && *active_permission_profile != confirmed.active
+            && *active_permission_profile == config.permissions.active_permission_profile()
+        {
+            selected_active.clone_from(active_permission_profile);
+        }
+        let policy = match app.runtime_approval_policy_override {
+            Some(RuntimeApprovalPolicyOverride::Explicit(policy)) => Some(policy),
+            _ if !settings_supported => Some(*approval_policy),
+            _ => None,
+        }
+        .filter(|policy| {
+            *policy != confirmed.policy
+                && policy.to_core() == config.permissions.approval_policy.value()
+        });
+        let reviewer = app.runtime_approvals_reviewer_override.filter(|reviewer| {
+            !settings_supported
+                && *reviewer != confirmed.reviewer
+                && *reviewer == config.approvals_reviewer
+        });
+        (policy, reviewer.or(*approvals_reviewer).map(Into::into))
     } else if app.app_server_target.thread_params_mode()
         == crate::app_server_session::ThreadParamsMode::Remote
     {
@@ -265,7 +298,18 @@ fn turn_start_settings(app: &App, thread_id: ThreadId, op: &AppCommand) -> TurnS
         .runtime_permission_profile_override
         .as_ref()
         .filter(|profile| {
-            profile.turn_override == RuntimePermissionProfileTurnOverride::LegacySandbox
+            app.chat_widget.thread_id() == Some(thread_id)
+                && profile.turn_override == RuntimePermissionProfileTurnOverride::LegacySandbox
+                && app
+                    .chat_widget
+                    .confirmed_permissions
+                    .as_ref()
+                    .is_none_or(|confirmed| {
+                        profile.matches_config(config)
+                            && (profile.active_permission_profile != confirmed.active
+                                || (confirmed.active.is_none()
+                                    && profile.permission_profile != confirmed.profile))
+                    })
         });
     let permissions_override = App::turn_permissions_override_from_config(
         config,

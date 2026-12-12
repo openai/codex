@@ -1,4 +1,4 @@
-//! Active recovery keeps local input and policy while reusing ordinary thread resume.
+//! Active recovery keeps local input and adopts live policy while reusing ordinary thread resume.
 
 use super::*;
 use crate::app::reconnect::ReconnectPresentation;
@@ -30,22 +30,6 @@ async fn disconnect_releases_pending_editor_input() {
 }
 
 #[tokio::test]
-async fn reconnect_restores_launch_reviewer_without_a_profile_override() -> Result<()> {
-    let (mut app, _events, _ops) = make_test_app_with_channels().await;
-    let mut cached = test_thread_session(ThreadId::new(), app.config.cwd.to_path_buf());
-    cached.approvals_reviewer = ApprovalsReviewer::AutoReview;
-    app.bind_task_root(cached.thread_id);
-    app.config.approvals_reviewer = ApprovalsReviewer::AutoReview;
-    app.harness_overrides.approvals_reviewer = Some(ApprovalsReviewer::AutoReview);
-    app.remember_launch_permissions();
-    let mut resumed = cached.clone();
-    resumed.approvals_reviewer = ApprovalsReviewer::User;
-    app.restore_runtime_permissions(&mut resumed, &cached);
-    assert_eq!(resumed, cached);
-    Ok(())
-}
-
-#[tokio::test]
 async fn reconnect_restores_history_permissions_and_resumes_unsent_input() -> Result<()> {
     for (recovered_queue, edit_offline, resume_error_code, deferred_notice, notice_enabled) in [
         (true, false, -32603, false, false),
@@ -57,6 +41,7 @@ async fn reconnect_restores_history_permissions_and_resumes_unsent_input() -> Re
         (true, true, -32600, false, false),
         (true, false, -32603, true, true),
     ] {
+        let legacy_preset = recovered_queue && !edit_offline && resume_error_code == -32600;
         let pending_profile = !recovered_queue && resume_error_code == -32600;
         let (mut app, mut events, mut ops) = make_test_app_with_channels().await;
         app.local_settings.tui.show_server_version_notice = notice_enabled;
@@ -81,6 +66,9 @@ async fn reconnect_restores_history_permissions_and_resumes_unsent_input() -> Re
         let mut thread_session = test_thread_session(id, cwd.to_path_buf());
         thread_session.approval_policy = AskForApproval::OnRequest;
         thread_session.permission_profile = PermissionProfile::read_only();
+        if legacy_preset {
+            thread_session.active_permission_profile = Some(ActivePermissionProfile::read_only());
+        }
         app.ensure_thread_channel(id)
             .store
             .lock()
@@ -184,8 +172,9 @@ async fn reconnect_restores_history_permissions_and_resumes_unsent_input() -> Re
                         assert!(!edit_offline);
                         let params = request.params.as_ref().unwrap();
                         assert_eq!(params["input"][0]["text"], if recovered_queue { "old queued input" } else { "fresh follow-up" });
-                        assert_eq!(params["approvalPolicy"], if pending_profile { "never" } else { "on-request" });
-                        assert_eq!(params["sandboxPolicy"]["type"], if pending_profile { json!(null) } else { json!("readOnly") });
+                        assert!(params["approvalPolicy"].is_null());
+                        assert!(params["sandboxPolicy"].is_null());
+                        assert!(params["permissions"].is_null());
                         assert_eq!(params["collaborationMode"], json!(expected_submitted_mode));
                         Some(json!({"result": {"turn": {"id": "fresh", "items": [], "status": "inProgress"}}}))
                     }
@@ -346,6 +335,7 @@ async fn reconnect_restores_history_permissions_and_resumes_unsent_input() -> Re
             .creating_worktree = true;
         let old_sender = app.app_event_tx.clone();
         let backend_id = session.backend_id();
+        session.thread_settings_update_supported = !legacy_preset;
         session = session.with_thread_tool_transport(transport);
         let connected = app.prepare_reconnect(&session).await?;
         let paused = call_mcp().send().await?.text().await?;
@@ -432,15 +422,22 @@ async fn reconnect_restores_history_permissions_and_resumes_unsent_input() -> Re
                 .requested_permission_profiles
                 .is_empty()
         );
-        if pending_profile {
+        for config in [&app.config, app.chat_widget.config_ref()] {
             assert_eq!(
-                app.resume_permission_overrides(&app.config),
-                crate::resume_permissions::ResumePermissions {
-                    approvals_reviewer: true,
-                    ..Default::default()
-                }
+                config.permissions.permission_profile(),
+                &PermissionProfile::Disabled
             );
+            assert_eq!(
+                config.permissions.approval_policy.value(),
+                AskForApproval::Never.to_core()
+            );
+            assert_eq!(config.approvals_reviewer, ApprovalsReviewer::User);
         }
+        let primary = app.root_session().await.unwrap();
+        assert_eq!(primary.permission_profile, PermissionProfile::Disabled);
+        assert_eq!(primary.approval_policy, AskForApproval::Never);
+        assert_eq!(app.runtime_permission_profile_override, None);
+        assert_eq!(app.runtime_approvals_reviewer_override, None);
         assert!(!app.pending_managed_worktree_creation);
         assert!(
             !app.agents_overview
@@ -548,6 +545,10 @@ async fn reconnect_restores_history_permissions_and_resumes_unsent_input() -> Re
                 "unacknowledged prompt"
             );
             assert!(ops.try_recv().is_err());
+        } else if legacy_preset {
+            assert!(!app.chat_widget.maybe_send_next_queued_input());
+            assert!(app.chat_widget.has_queued_follow_up_messages());
+            assert_snapshot!(history.lines().find(|line| line.contains("Check /permissions")).unwrap(), @"■ The server did not confirm your permission change. Check /permissions before sending.");
         } else if recovered_queue {
             assert!(!app.chat_widget.has_queued_follow_up_messages());
             assert_snapshot!(
@@ -582,7 +583,7 @@ async fn reconnect_restores_history_permissions_and_resumes_unsent_input() -> Re
                 .iter()
                 .filter(|method| *method == "turn/start")
                 .count(),
-            usize::from(!edit_offline)
+            usize::from(!edit_offline && !legacy_preset)
         );
     }
     Ok(())
@@ -658,7 +659,7 @@ async fn reconnect_reconciles_offscreen_pending_profile_before_restoring_permiss
                 "turn/start" => {
                     let params = request.params.as_ref().unwrap();
                     assert_eq!(params["permissions"], serde_json::Value::Null);
-                    assert_eq!(params["approvalPolicy"], "on-request");
+                    assert!(params["approvalPolicy"].is_null());
                     assert_eq!(params["sandboxPolicy"], json!(null));
                     json!({"result": {"turn": {"id": "fresh", "items": [], "status": "inProgress"}}})
                 }

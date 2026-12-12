@@ -231,15 +231,14 @@ sandbox = "unelevated"
     )?;
     app.change_working_directory(&mut tui, &mut server, untrusted.path().abs())
         .await;
+    assert_eq!(app.config.cwd.as_path(), untrusted.path());
     assert_eq!(
-        (
-            app.config.cwd.as_path(),
-            app.config.permissions.approval_policy.value()
-        ),
-        (
-            untrusted.path(),
-            codex_protocol::protocol::AskForApproval::UnlessTrusted
-        )
+        app.config.permissions.approval_policy.value(),
+        codex_protocol::protocol::AskForApproval::UnlessTrusted
+    );
+    assert_eq!(
+        app.config.permissions.active_permission_profile(),
+        Some(ActivePermissionProfile::read_only())
     );
     // A new task in a marked project still gets implicit defaults when leaving it.
     std::fs::create_dir(untrusted.path().join(".codex"))?;

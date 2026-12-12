@@ -9664,6 +9664,29 @@ async fn change_directory_scenario() -> Result<()> {
     );
     let picker = render_bottom_popup(&app.chat_widget, /*width*/ 80);
     assert!(picker.contains("1.75× (current)"));
+
+    // Moving up must keep the nested project's metadata protected, even if the
+    // server can accept the move with a read-only profile.
+    crate::legacy_core::config::set_project_trust_level(
+        codex_home.path(),
+        codex_home.path(),
+        T::Trusted,
+    )
+    .map_err(|error| color_eyre::eyre::eyre!(error.to_string()))?;
+    requests.lock().expect("request recorder lock").clear();
+    app.change_working_directory(&mut tui, &mut server, codex_home.path().abs())
+        .await;
+    assert_eq!(rec(req, "thread/fork").len(), 1);
+    let confirmed = app.chat_widget.confirmed_permissions.as_ref().unwrap();
+    assert!(
+        !confirmed
+            .profile
+            .file_system_sandbox_policy()
+            .can_write_local_path_with_cwd(
+                &trusted.join(".codex/config.toml"),
+                &confirmed.cwd.to_path_buf()
+            )
+    );
     server.shutdown().await?;
     proxy.await??;
     Ok(())

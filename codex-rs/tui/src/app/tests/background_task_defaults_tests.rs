@@ -1089,7 +1089,7 @@ async fn command_center_new_restores_blank_drafts_and_builtin_permissions() -> R
         ),
         (
             &serde_json::Value::Null,
-            &serde_json::json!("on-request"),
+            &serde_json::Value::Null,
             &serde_json::json!("gpt-5.5")
         )
     );

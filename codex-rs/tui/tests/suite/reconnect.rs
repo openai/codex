@@ -158,7 +158,7 @@ async fn automatic_reconnect_restores_draft_and_routes_new_notifications() -> Re
                                 params["sandboxPolicy"],
                                 params["permissions"]
                             ]),
-                            json!(["on-request", {"type": "readOnly", "networkAccess": false}, null])
+                            json!([null, null, null])
                         );
                         json!({"turn": {"id": "fresh", "items": [], "status": "inProgress", "error": null}})
                     }

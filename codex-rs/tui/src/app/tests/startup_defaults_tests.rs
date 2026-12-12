@@ -719,10 +719,7 @@ requires_openai_auth = false
             assert!(turn["approvalsReviewer"].is_null());
             assert!(turn["runtimeWorkspaceRoots"].is_null());
             assert!(turn["cwd"].is_null());
-            assert_eq!(
-                turn["approvalPolicy"],
-                serde_json::json!(expected_turn_policy)
-            );
+            assert!(turn["approvalPolicy"].is_null());
         }
         server.shutdown().await?;
         proxy.await??;

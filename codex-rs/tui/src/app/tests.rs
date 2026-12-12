@@ -6114,15 +6114,22 @@ async fn server_only_profile_selection_keeps_turns_on_the_selected_profile() -> 
         Some(ApprovalsReviewer::User),
     );
     let endpoint = crate::resolve_remote_addr("ws://127.0.0.1:8765")?;
-    app.app_server_target = crate::AppServerTarget::Remote { endpoint };
+    for target in [
+        crate::AppServerTarget::Embedded,
+        crate::AppServerTarget::Remote { endpoint },
+    ] {
+        app.app_server_target = target;
+        while events.try_recv().is_ok() {}
+        app.change_working_directory(&mut tui, &mut server, home.path().abs())
+            .await;
+        insta::allow_duplicates! {
+            insta::assert_snapshot!(
+                next_history_message(&mut events),
+                @"■ Changing directories with a named profile is not supported."
+            );
+        }
+    }
     assert!(app.selected_server_profile(thread_id).is_none());
-    while events.try_recv().is_ok() {}
-    app.change_working_directory(&mut tui, &mut server, home.path().abs())
-        .await;
-    insta::assert_snapshot!(
-        next_history_message(&mut events),
-        @"■ Changing directories with a named profile is not supported."
-    );
     app.handle_thread_event_now(ThreadBufferedEvent::Notification(Box::new(
         turn_completed_notification(thread_id, "first", TurnStatus::Interrupted),
     )));
@@ -6393,7 +6400,12 @@ async fn update_feature_flags_enabling_guardian_selects_auto_review() -> Result<
         app.chat_widget.config_ref().approvals_reviewer,
         auto_review.approvals_reviewer
     );
-    assert_eq!(app.runtime_approval_policy_override, None);
+    assert_eq!(
+        app.runtime_approval_policy_override,
+        Some(RuntimeApprovalPolicyOverride::Explicit(
+            auto_review.approval_policy
+        ))
+    );
     assert_eq!(
         app.runtime_permission_profile_override,
         Some(RuntimePermissionProfileOverride::from_config(&app.config))

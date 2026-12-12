@@ -495,6 +495,30 @@ impl App {
         })
     }
 
+    // Clear the outgoing thread's choices before the new view can release queued input.
+    pub(super) fn clear_runtime_permission_overrides(&mut self) {
+        self.runtime_approval_policy_override = None;
+        self.runtime_approvals_reviewer_override = None;
+        self.runtime_permission_profile_override = None;
+    }
+
+    /// Keep an explicit selection for new tasks only if this attachment confirmed it.
+    pub(super) fn adopt_attached_permissions(&mut self, thread_id: ThreadId) {
+        let widget = &self.thread_views.current().chat_widget;
+        self.config.permissions = widget.config_ref().permissions.clone();
+        self.config.approvals_reviewer = widget.config_ref().approvals_reviewer;
+        let selected = &mut self.threads.overview.selected_permission_profiles;
+        let confirmed = widget.confirmed_permissions.as_ref();
+        if let Some(active) = confirmed.and_then(|p| p.active.as_ref())
+            && selected.get(&thread_id) == Some(&active.id)
+        {
+            self.runtime_permission_profile_override =
+                Some(RuntimePermissionProfileOverride::from_config(&self.config));
+        } else {
+            selected.remove(&thread_id);
+        }
+    }
+
     /// Adopt authoritative widget settings before deriving overrides for subsequent turns.
     pub(super) fn adopt_server_permissions(&mut self) {
         self.chat_widget.set_permission_network(/*network*/ None);
@@ -961,12 +985,10 @@ impl App {
             self.set_approvals_reviewer_in_app_and_widget(self.config.approvals_reviewer);
         }
         if approval_policy_override.is_some() {
-            self.thread_views
-                .current_mut()
-                .chat_widget
-                .set_approval_policy(AskForApproval::from(
-                    self.config.permissions.approval_policy.value(),
-                ));
+            let policy = AskForApproval::from(self.config.permissions.approval_policy.value());
+            self.runtime_approval_policy_override =
+                Some(RuntimeApprovalPolicyOverride::Explicit(policy));
+            self.chat_widget.set_approval_policy(policy);
         }
         let permission_profile_override_value = permission_profile_override
             .is_some()
@@ -988,10 +1010,8 @@ impl App {
             self.chat_widget
                 .add_error_message(format!("Failed to enable Approve for me: {err}"));
         }
-        if permission_profile_override.is_some() {
-            self.runtime_approvals_reviewer_override = Some(self.config.approvals_reviewer);
-            self.runtime_permission_profile_override =
-                Some(RuntimePermissionProfileOverride::from_config(&self.config));
+        if let Some(active) = &active_permission_profile_override {
+            self.remember_auto_review_profile(active);
         }
 
         if approval_policy_override.is_some()
@@ -1372,6 +1392,16 @@ impl App {
         }
     }
 
+    fn remember_auto_review_profile(&mut self, active: &ActivePermissionProfile) {
+        if let Some(id) = self.chat_widget.thread_id() {
+            let selected = &mut self.threads.overview.selected_permission_profiles;
+            selected.insert(id, active.id.clone());
+        }
+        self.runtime_approvals_reviewer_override = Some(self.config.approvals_reviewer);
+        self.runtime_permission_profile_override =
+            Some(RuntimePermissionProfileOverride::from_config(&self.config));
+    }
+
     async fn sync_auto_review_runtime_state_from_effective_config(
         &mut self,
         effective_config: &ConfigReadResponse,
@@ -1415,9 +1445,7 @@ impl App {
             return;
         }
 
-        self.runtime_approvals_reviewer_override = Some(self.config.approvals_reviewer);
-        self.runtime_permission_profile_override =
-            Some(RuntimePermissionProfileOverride::from_config(&self.config));
+        self.remember_auto_review_profile(&auto_review_preset.active_permission_profile);
         self.sync_active_thread_permission_settings_to_cached_session()
             .await;
 

@@ -234,8 +234,8 @@ async fn reconnect_daemon_command_center_after_socket_replacement_without_a_conv
                         }
                         "turn/start" => {
                             let params = request.params.as_ref().unwrap();
-                            assert_eq!(params["approvalPolicy"], "on-request");
-                            assert_eq!(params["sandboxPolicy"]["type"], if changed_child_permissions { json!(null) } else { json!("readOnly") });
+                            assert!(params["approvalPolicy"].is_null());
+                            assert!(params["sandboxPolicy"].is_null());
                             assert_eq!(params["input"][0]["text"], "latest draft!");
                             Some(json!({"result": {"turn": {"id": "fresh", "items": [], "status": "inProgress"}}}))
                         }
@@ -588,7 +588,7 @@ async fn reconnect_daemon_command_center_after_socket_replacement_without_a_conv
                 app.runtime_permission_profile_override = Some(
                     RuntimePermissionProfileOverride::from_config(app.chat_widget.config_ref()),
                 );
-                app.select_agent_thread(&mut tui, &mut session, id).await?;
+                crate::boxed_future!(app.select_agent_thread(&mut tui, &mut session, id)).await?;
                 assert!(app.thread_unavailable(id));
                 assert_eq!(app.current_displayed_thread_id(), Some(id));
                 assert_eq!(

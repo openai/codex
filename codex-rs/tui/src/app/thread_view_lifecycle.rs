@@ -153,7 +153,7 @@ impl App {
         self.startup_protected_input_boundary = true;
         self.resume_thread_view_events().await;
         self.restore_thread_rename();
-        self.adopt_selected_permission_profile();
+        self.adopt_attached_permissions(thread_id);
         self.refresh_status_line();
 
         self.overlay = None;
@@ -233,7 +233,6 @@ impl App {
         self.replay_thread_snapshot(snapshot, resume_restored_queue);
         self.app_event_tx
             .send(AppEvent::RestoreBackgroundTerminals(thread_id));
-        self.adopt_selected_permission_profile();
         archived_thread::show_cached_read_only_thread(self, thread_id);
         if retain_side_view {
             self.chat_widget
@@ -248,24 +247,6 @@ impl App {
         self.pending_thread_switch_resets += 1;
         self.app_event_tx
             .send(AppEvent::ThreadReplayFinished(thread_id));
-    }
-
-    fn adopt_selected_permission_profile(&mut self) {
-        if let Some(thread_id) = self.chat_widget.thread_id()
-            && let Some(active) = self
-                .chat_widget
-                .config_ref()
-                .permissions
-                .active_permission_profile()
-            && self
-                .threads
-                .overview
-                .selected_permission_profiles
-                .get(&thread_id)
-                == Some(&active.id)
-        {
-            self.adopt_server_permissions();
-        }
     }
 
     fn selection_side_parent(&self, id: ThreadId) -> Option<ThreadId> {

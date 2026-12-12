@@ -708,21 +708,6 @@ impl App {
             return Ok(());
         }
 
-        let pending_profile_on_unavailable_thread = self.thread_unavailable(thread_id)
-            && self
-                .threads
-                .pending_server_profiles
-                .contains_key(&thread_id);
-        let cached_session = if self.thread_unavailable(thread_id) {
-            self.threads.thread_event_channels[&thread_id]
-                .store
-                .lock()
-                .await
-                .session
-                .clone()
-        } else {
-            None
-        };
         if self.active_thread_id() == Some(thread_id)
             && !self.thread_unavailable(thread_id)
             && !self.chat_widget.is_read_only_view()
@@ -763,9 +748,9 @@ impl App {
             ));
             return Ok(());
         }
-        let mode = if self.should_attach_live_thread_for_selection(thread_id)
-            || (self.active_thread_id() == Some(thread_id) && self.chat_widget.is_read_only_view())
-        {
+        let reattaching = self.should_attach_live_thread_for_selection(thread_id)
+            || (self.active_thread_id() == Some(thread_id) && self.chat_widget.is_read_only_view());
+        let mode = if reattaching {
             match self
                 .attach_live_thread_for_selection(app_server, thread_id)
                 .await
@@ -791,17 +776,8 @@ impl App {
         } else {
             SelectionMode::Live
         };
-        self.commit_thread_selection(
-            tui,
-            app_server,
-            thread_id,
-            Selection {
-                mode,
-                cached_session,
-                pending_profile_on_unavailable_thread,
-            },
-        )
-        .await
+        self.commit_thread_selection(tui, app_server, thread_id, Selection { mode, reattaching })
+            .await
     }
 
     pub(super) fn can_select_thread(&mut self) -> bool {
@@ -843,6 +819,7 @@ impl App {
             if selection.mode == SelectionMode::Live && self.can_select_resident_view(thread_id) {
                 self.recap.note_focus_gained();
                 self.save_dot_bookmark();
+                self.clear_runtime_permission_overrides();
                 self.show_resident_thread_view(tui, app_server, thread_id)
                     .await;
                 SelectionMode::Live
@@ -870,8 +847,7 @@ impl App {
     ) -> Result<Option<SelectionMode>> {
         let Selection {
             mut mode,
-            cached_session,
-            pending_profile_on_unavailable_thread,
+            reattaching,
         } = selection;
         let Some(channel) = self.threads.thread_event_channels.get(&thread_id) else {
             self.add_agents_overview_error(format!(
@@ -932,18 +908,13 @@ impl App {
             mode = SelectionMode::ReplayOnly;
         }
         let is_replay_only = mode != SelectionMode::Live;
-        if pending_profile_on_unavailable_thread && !is_replay_only && session_verified {
+        if reattaching && !is_replay_only && session_verified {
             self.threads.pending_server_profiles.remove(&thread_id);
         }
         // Refresh updates this store in place. Seed the recap from its updated turns.
         let recap_progress = {
             let mut store = store.lock().await;
-            if let (Some(cached), Some(session)) =
-                (cached_session.as_ref(), snapshot.session.as_mut())
-            {
-                if !pending_profile_on_unavailable_thread {
-                    self.restore_runtime_permissions(session, cached);
-                }
+            if reattaching && let Some(session) = snapshot.session.as_ref() {
                 store.session = Some(session.clone());
             }
             store.recap_progress()
@@ -967,12 +938,26 @@ impl App {
             session.read_only_history = true;
         }
         self.save_dot_bookmark();
+        if reattaching && !is_replay_only {
+            self.threads
+                .overview
+                .requested_permission_profiles
+                .remove(&thread_id);
+        }
+        let adopt_settings =
+            !is_replay_only && (reattaching || self.active_thread_id() != Some(thread_id));
+        if adopt_settings {
+            self.clear_runtime_permission_overrides();
+        }
         let rendered = self
             .render_thread_snapshot(tui, app_server, thread_id, snapshot, !is_replay_only)
             .await;
         // Rendering can fail to clear the terminal after installing the destination.
         self.recap = recap;
         rendered?;
+        if adopt_settings {
+            self.adopt_attached_permissions(thread_id);
+        }
         if self.threads.dots.saved_views.contains_key(&thread_id) {
             self.app_event_tx
                 .send(AppEvent::Dot(crate::dot::Event::RestoreCodingView(
