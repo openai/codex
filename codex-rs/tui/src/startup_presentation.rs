@@ -39,6 +39,7 @@ pub(super) async fn load(
     loader_overrides: LoaderOverrides,
     cli_kv_overrides: Vec<(String, TomlValue)>,
     config_cwd: Option<AbsolutePathBuf>,
+    motion_ready: impl std::future::Future<Output = std::io::Result<crate::motion::MotionMode>>,
 ) -> io::Result<StartupPresentation> {
     let bootstrap_config = load_config_toml_with_layer_stack(
         codex_home,
@@ -54,6 +55,7 @@ pub(super) async fn load(
     let local_settings = crate::local_settings::LocalSettings::from_bootstrap(
         &bootstrap_config,
         AbsolutePathBuf::from_absolute_path(codex_home)?,
+        motion_ready.await?,
     )
     .map_err(io::Error::other)?;
     let settings = &local_settings.tui;

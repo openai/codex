@@ -36,6 +36,7 @@ async fn selected_profile_controls_submit_before_the_first_frame() -> anyhow::Re
             },
             Vec::new(),
             /*config_cwd*/ None,
+            std::future::ready(Ok(crate::motion::MotionMode::Animated)),
         )
         .await?;
         assert_eq!(
@@ -89,6 +90,7 @@ async fn first_frame_respects_screen_and_status_line_overrides() -> anyhow::Resu
             },
             Vec::new(),
             /*config_cwd*/ None,
+            std::future::ready(Ok(crate::motion::MotionMode::Animated)),
         )
         .await?;
         assert_eq!(
@@ -100,5 +102,51 @@ async fn first_frame_respects_screen_and_status_line_overrides() -> anyhow::Resu
             expected,
         );
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn bootstrap_precedes_motion_but_first_frame_respects_it() -> anyhow::Result<()> {
+    use crate::motion::MotionMode;
+
+    let home = tempfile::tempdir()?;
+    let cli = Cli::try_parse_from(["codex"])?;
+    let config = home.path().join("config.toml");
+    let overrides = LoaderOverrides {
+        ignore_project_config: true,
+        ..LoaderOverrides::without_managed_config_for_tests()
+    };
+    std::fs::write(&config, "[tui]\nanimations = true\n")?;
+    let presentation = load(
+        &cli,
+        home.path(),
+        overrides.clone(),
+        Vec::new(),
+        /*config_cwd*/ None,
+        async {
+            // The bootstrap snapshot must already have been read when we wait for motion.
+            std::fs::write(&config, "[invalid")?;
+            tokio::task::yield_now().await;
+            Ok(MotionMode::Reduced)
+        },
+    )
+    .await?;
+    assert_eq!(
+        (
+            presentation.local_settings.tui.animations,
+            presentation.screen.welcome_motion
+        ),
+        (false, MotionMode::Reduced)
+    );
+    let invalid = load(
+        &cli,
+        home.path(),
+        overrides,
+        Vec::new(),
+        /*config_cwd*/ None,
+        async { panic!("invalid config must not wait for motion") },
+    )
+    .await;
+    assert!(invalid.is_err());
     Ok(())
 }

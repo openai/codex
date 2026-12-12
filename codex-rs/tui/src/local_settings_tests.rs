@@ -215,7 +215,11 @@ fast_default_opt_out = true
             },
         )
         .await?;
-        let early = LocalSettings::from_bootstrap(&bootstrap, config.codex_home.clone())?;
+        let early = LocalSettings::from_bootstrap(
+            &bootstrap,
+            config.codex_home.clone(),
+            crate::system_motion::mode(),
+        )?;
         assert_eq!(early.tui.disable_paste_burst, Some(true));
         let mut expected = early;
         expected.history = if config_text.is_empty() {
