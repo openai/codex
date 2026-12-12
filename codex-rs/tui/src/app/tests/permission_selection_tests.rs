@@ -477,7 +477,7 @@ async fn custom_permission_selection_scenario() -> Result<()> {
         server.fork_side_thread(
             &app.local_settings,
             app.config.clone(),
-            /*workspace_roots*/ None,
+            /*parent_permissions*/ None,
             thread_id,
             app.threads
                 .overview

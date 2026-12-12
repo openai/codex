@@ -924,7 +924,7 @@ impl App {
                     let fork = app_server.fork_thread_at(
                         &self.local_settings,
                         fork_config,
-                        app_server.uses_remote_workspace().then(|| self.chat_widget.session_workspace_roots()),
+                        self.chat_widget.fork_parent_permissions().as_ref().filter(|_| !from_locked_thread),
                         thread_id,
                         /*last_turn_id*/ None,
                         /*before_turn_id*/ None,

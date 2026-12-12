@@ -419,42 +419,13 @@ impl App {
         if self.chat_widget.thread_id() != Some(thread_id) {
             return None;
         }
-        if let Some(selection) = self
-            .threads
+        // Only a still-pending selection needs to be sent explicitly. The server handles
+        // confirmed parent settings, including re-resolution of named profiles.
+        self.threads
             .overview
             .requested_permission_profiles
             .get(&thread_id)
-        {
-            return Some(selection.clone());
-        }
-        if self.app_server_target.thread_params_mode()
-            == crate::app_server_session::ThreadParamsMode::Remote
-        {
-            return None;
-        }
-        let config = self.chat_widget.config_ref();
-        let active = config.permissions.active_permission_profile()?;
-        if active.id.starts_with(':')
-            || (self
-                .threads
-                .overview
-                .selected_permission_profiles
-                .get(&thread_id)
-                != Some(&active.id)
-                && self
-                    .config
-                    .custom_permission_profiles
-                    .iter()
-                    .any(|profile| profile.id == active.id))
-        {
-            return None;
-        }
-        Some(PermissionProfileSelection {
-            profile_id: active.id.clone(),
-            approval_policy: Some(config.permissions.approval_policy.value().into()),
-            approvals_reviewer: Some(config.approvals_reviewer),
-            display_label: active.id,
-        })
+            .cloned()
     }
 
     // Clear the outgoing thread's choices before the new view can release queued input.
@@ -517,7 +488,12 @@ impl App {
                 .selected_permission_profiles
                 .insert(thread_id, active.id);
         }
-        self.adopt_server_permissions();
+        self.config.permissions = self.chat_widget.config_ref().permissions.clone();
+        self.config.approvals_reviewer = self.chat_widget.config_ref().approvals_reviewer;
+        self.runtime_permission_profile_override =
+            Some(RuntimePermissionProfileOverride::from_config(&self.config));
+        self.runtime_approval_policy_override = None;
+        self.runtime_approvals_reviewer_override = None;
     }
 
     pub(super) async fn refresh_in_memory_config_from_disk(&mut self) -> Result<()> {

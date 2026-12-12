@@ -3233,7 +3233,7 @@ async fn reopen_saved_side_chat(during: DuringOpen) -> Result<()> {
         .fork_side_thread(
             &app.local_settings,
             config.clone(),
-            /*workspace_roots*/ None,
+            /*parent_permissions*/ None,
             parent,
             /*selected_profile*/ None,
             SideChatStorage::Attached,
@@ -3245,7 +3245,7 @@ async fn reopen_saved_side_chat(during: DuringOpen) -> Result<()> {
         .sidebar_fork(
             app.local_settings.clone(),
             config.clone(),
-            /*workspace_roots*/ None,
+            /*parent_permissions*/ None,
             parent,
             /*profile*/ None,
             SideChatStorage::Attached,
@@ -3256,7 +3256,7 @@ async fn reopen_saved_side_chat(during: DuringOpen) -> Result<()> {
         .fork_side_thread(
             &app.local_settings,
             config.clone(),
-            /*workspace_roots*/ None,
+            /*parent_permissions*/ None,
             parent,
             /*selected_profile*/ None,
             SideChatStorage::Attached,

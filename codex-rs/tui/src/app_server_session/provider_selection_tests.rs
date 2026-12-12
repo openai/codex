@@ -100,7 +100,7 @@ async fn starts_and_forks_use_server_provider_unless_explicitly_selected() -> Re
         .fork_thread_at(
             &local_settings,
             server_config,
-            /*workspace_roots*/ None,
+            /*parent_permissions*/ None,
             parent,
             /*last_turn_id*/ None,
             /*before_turn_id*/ None,

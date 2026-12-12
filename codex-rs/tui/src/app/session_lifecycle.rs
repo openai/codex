@@ -1897,6 +1897,24 @@ impl App {
         });
         let destination = self.selected_backend_id().thread(started.session.thread_id);
         let retained_source = self.reset_thread_event_state_for(Some(destination)).await;
+        if started.session.forked_from_id.is_some() {
+            // Preserve the directory transition's existing restrictions, but never replay
+            // a launch or session choice as an override on the child's first turn.
+            self.runtime_permission_profile_override = self
+                .runtime_permission_profile_override
+                .take()
+                .filter(|profile| {
+                    profile.turn_override == RuntimePermissionProfileTurnOverride::Preserve
+                });
+            self.runtime_approval_policy_override =
+                self.runtime_approval_policy_override.filter(|policy| {
+                    matches!(policy, RuntimeApprovalPolicyOverride::Restored(_))
+                        || policy.policy() == started.session.approval_policy
+                });
+            self.runtime_approvals_reviewer_override = self
+                .runtime_approvals_reviewer_override
+                .filter(|reviewer| *reviewer == started.session.approvals_reviewer);
+        }
         let mut init = self.chatwidget_init_for_forked_or_resumed_thread(
             tui,
             self.config.clone(),

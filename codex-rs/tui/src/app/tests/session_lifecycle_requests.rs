@@ -5541,7 +5541,7 @@ async fn delete_current_thread_navigates_only_after_success() -> Result<()> {
             .fork_side_thread(
                 &app.local_settings,
                 side_config.clone(),
-                /*workspace_roots*/ None,
+                /*parent_permissions*/ None,
                 thread_id,
                 /*selected_profile*/ None,
                 crate::app_server_session::SideChatStorage::Temporary,
@@ -5559,13 +5559,11 @@ async fn delete_current_thread_navigates_only_after_success() -> Result<()> {
         side_config.cwd = side_config.cwd.join("failure");
         assert!(
             server
-                .fork_side_thread(
+                .fork_thread_for_directory_change(
                     &app.local_settings,
                     side_config,
-                    /*workspace_roots*/ None,
                     thread_id,
                     /*selected_profile*/ None,
-                    crate::app_server_session::SideChatStorage::Temporary,
                 )
                 .await
                 .is_err()
@@ -6100,7 +6098,7 @@ async fn archive_current_thread_returns_to_agents() -> Result<()> {
                 .fork_side_thread(
                     &app.local_settings,
                     side_config,
-                    /*workspace_roots*/ None,
+                    /*parent_permissions*/ None,
                     thread_id,
                     /*selected_profile*/ None,
                     crate::app_server_session::SideChatStorage::Temporary,
@@ -8196,7 +8194,7 @@ async fn paginated_workflows_never_request_full_thread_history() -> Result<()> {
     Box::pin(app_server.fork_side_thread(
         &crate::test_support::client_settings(&side_config),
         side_config,
-        /*workspace_roots*/ None,
+        /*parent_permissions*/ None,
         paginated_thread_id,
         /*selected_profile*/ None,
         crate::app_server_session::SideChatStorage::Temporary,
@@ -9627,20 +9625,29 @@ async fn change_directory_scenario() -> Result<()> {
     assert_eq!(rec(req, "thread/fork")[0]["approvalPolicy"], "untrusted");
     let warning = "Project-local config, hooks, and exec policies are disabled";
     assert!(history().iter().any(|line| line.contains(warning)));
-    let untrusted_permissions = app.config.permissions.permission_profile().clone();
+    let untrusted_permissions = app
+        .config
+        .permissions
+        .permission_profile()
+        .to_legacy_sandbox_policy(&untrusted)?;
     assert_eq!(app.chat_widget.config_panel_tui.mouse_scroll_speed, None);
     app.change_working_directory(&mut tui, &mut server, trusted.clone().abs())
         .await;
-    assert_eq!(app.config.cwd, trusted.abs());
+    assert_eq!(app.config.cwd.as_path(), trusted);
     assert_eq!(
-        (
-            app.config.permissions.approval_policy.value(),
-            app.config.permissions.permission_profile()
-        ),
-        (
-            AskForApproval::UnlessTrusted.to_core(),
-            &untrusted_permissions
-        )
+        app.config.permissions.approval_policy.value(),
+        AskForApproval::UnlessTrusted.to_core()
+    );
+    // The protected .codex directory follows the destination.
+    let profile = app.config.permissions.permission_profile();
+    assert_eq!(
+        profile.to_legacy_sandbox_policy(&trusted)?,
+        untrusted_permissions
+    );
+    assert!(
+        !profile
+            .file_system_sandbox_policy()
+            .can_write_local_path_with_cwd(&trusted.join(".codex/config.toml"), &trusted)
     );
     app.chat_widget.open_config_panel();
     app.chat_widget.handle_key_event(KeyCode::Char('/').into());

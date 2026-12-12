@@ -207,13 +207,15 @@ stream_max_retries = 0
                 );
                 std::fs::write(config_path, updated_config)?;
                 let mut session_config = chat.config_ref().clone();
+                // Navigation has left a launch directory that belongs to a different thread.
+                app_server.remote_cwd_override = Some(client_home.path().to_path_buf());
                 // A foreign session has no host-local workspace roots.
                 session_config.workspace_roots.clear();
                 let forked = app_server
                     .fork_thread_at(
                         &local_settings,
                         session_config.clone(),
-                        Some(chat.session_workspace_roots()),
+                        chat.fork_parent_permissions().as_ref(),
                         thread_id,
                         /*last_turn_id*/ None,
                         /*before_turn_id*/ None,
@@ -222,17 +224,19 @@ stream_max_retries = 0
                     )
                     .await?;
                 assert_eq!(forked.session.runtime_workspace_roots, expected_uris);
+                assert_eq!(forked.session.cwd, PathUri::from_abs_path(&remote_cwd));
                 let side = app_server
                     .fork_side_thread(
                         &local_settings,
                         session_config,
-                        Some(chat.session_workspace_roots()),
+                        chat.fork_parent_permissions().as_ref(),
                         thread_id,
                         /*selected_profile*/ None,
                         crate::app_server_session::SideChatStorage::Temporary,
                     )
                     .await?;
                 assert_eq!(side.session.runtime_workspace_roots, expected_uris);
+                assert_eq!(side.session.cwd, PathUri::from_abs_path(&remote_cwd));
 
                 app_server.remote_cwd_override = None;
                 let started = app_server.start_thread(&client_config).await?;

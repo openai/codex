@@ -130,21 +130,43 @@ async fn resume_with_saved_server_profile() -> Result<()> {
                 crate::resume_permissions::ResumePermissions::default(),
             )
             .await?;
-        assert_eq!(
-            (
-                resumed
-                    .session
-                    .active_permission_profile
-                    .map(|profile| profile.id),
-                resumed.session.approval_policy,
-                resumed.session.approvals_reviewer,
-            ),
-            (
-                Some("server-only".to_string()),
-                codex_app_server_protocol::AskForApproval::Never,
-                codex_protocol::config_types::ApprovalsReviewer::AutoReview,
-            ),
-        );
+        let forked = server
+            .fork_thread_at(
+                &local_settings,
+                client_config.clone(),
+                /*parent_permissions*/ None,
+                thread_id,
+                /*last_turn_id*/ None,
+                /*before_turn_id*/ None,
+                ForkGoalContinuation::StartIfIdle,
+                /*selected_profile*/ None,
+            )
+            .await?;
+        let side = server
+            .fork_side_thread(
+                &local_settings,
+                client_config.clone(),
+                /*parent_permissions*/ None,
+                thread_id,
+                /*selected_profile*/ None,
+                crate::app_server_session::SideChatStorage::Temporary,
+            )
+            .await?;
+        for thread in [resumed, forked, side] {
+            let session = thread.session;
+            assert_eq!(
+                (
+                    session.active_permission_profile.map(|profile| profile.id),
+                    session.approval_policy,
+                    session.approvals_reviewer,
+                ),
+                (
+                    Some("server-only".to_string()),
+                    codex_app_server_protocol::AskForApproval::Never,
+                    codex_protocol::config_types::ApprovalsReviewer::AutoReview,
+                ),
+            );
+        }
     }
     // A local CLI fork also leaves the saved reviewer to the server.
     server.thread_params_mode = ThreadParamsMode::Embedded;
@@ -161,49 +183,6 @@ async fn resume_with_saved_server_profile() -> Result<()> {
         codex_protocol::config_types::ApprovalsReviewer::AutoReview
     );
     server.thread_params_mode = ThreadParamsMode::Remote;
-    // With no new selection, remote forks retain the saved profile.
-    let forked = server
-        .fork_thread_at(
-            &local_settings,
-            client_config.clone(),
-            /*workspace_roots*/ None,
-            thread_id,
-            /*last_turn_id*/ None,
-            /*before_turn_id*/ None,
-            ForkGoalContinuation::StartIfIdle,
-            /*selected_profile*/ None,
-        )
-        .await?;
-    assert_eq!(
-        forked
-            .session
-            .active_permission_profile
-            .as_ref()
-            .map(|profile| profile.id.as_str()),
-        Some("server-only")
-    );
-    assert_eq!(
-        forked.session.approval_policy,
-        codex_app_server_protocol::AskForApproval::Never
-    );
-    assert_eq!(
-        forked.session.approvals_reviewer,
-        codex_protocol::config_types::ApprovalsReviewer::AutoReview
-    );
-    let side = server
-        .fork_side_thread(
-            &local_settings,
-            client_config,
-            /*workspace_roots*/ None,
-            thread_id,
-            /*selected_profile*/ None,
-            crate::app_server_session::SideChatStorage::Temporary,
-        )
-        .await?;
-    assert_eq!(
-        side.session.active_permission_profile.unwrap().id,
-        "server-only"
-    );
     let explicit_config = ConfigBuilder::default()
         .codex_home(home.path().to_path_buf())
         .harness_overrides(crate::legacy_core::config::ConfigOverrides {

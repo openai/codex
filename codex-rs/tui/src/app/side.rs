@@ -993,7 +993,7 @@ impl App {
         let fork = app_server.sidebar_fork(
             self.local_settings.clone(),
             self.side_fork_config(),
-            Some(self.chat_widget.session_workspace_roots().to_vec()),
+            self.chat_widget.fork_parent_permissions(),
             parent_thread_id,
             self.selected_server_profile(parent_thread_id),
             if save_chat {

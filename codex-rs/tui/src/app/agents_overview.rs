@@ -1082,7 +1082,10 @@ impl App {
                 codex_app_server_protocol::ThreadStatus::NotLoaded
             );
             let (prepared, started) = started.unzip();
-            let preserve_explicit_permissions = started.is_some();
+            let fresh_start = started
+                .as_ref()
+                .is_some_and(|thread| thread.session.forked_from_id.is_none());
+            let preserve_explicit_permissions = fresh_start;
             let (mut resume_config, mut local_settings) = if let Some(settings) = prepared {
                 settings
             } else if unloaded {
@@ -1296,7 +1299,7 @@ impl App {
                     .set_workspace_roots(self.config.permissions.workspace_roots().to_vec());
             }
             self.config = destination_config;
-            if is_new_session {
+            if fresh_start {
                 self.remember_launch_permissions();
             }
             if view.is_interactive() {
