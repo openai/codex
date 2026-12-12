@@ -674,6 +674,56 @@ async fn exec_resume_includes_output_schema_in_request() -> anyhow::Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn exec_resume_and_fork_append_piped_stdin_to_prompt() -> anyhow::Result<()> {
+    skip_if_no_network!(Ok(()));
+
+    let test = test_codex_exec();
+    let server = responses::start_sse_server().await;
+    let responses = mount_exec_responses(&server, /*count*/ 4).await;
+    test.cmd_with_server(&server)
+        .args(["--skip-git-repo-check", "seed thread"])
+        .assert()
+        .success();
+    let path =
+        find_session_file_containing_marker(&test.home_path().join("sessions"), "seed thread")
+            .context("missing seed thread")?;
+    let id = extract_conversation_id(&path);
+
+    for (command, prompt, stdin, expected) in [
+        (
+            "resume",
+            "continue",
+            "details",
+            "continue\n\n<stdin>\ndetails\n</stdin>",
+        ),
+        (
+            "fork",
+            "branch",
+            "context\n",
+            "branch\n\n<stdin>\ncontext\n</stdin>",
+        ),
+        ("resume", "-", "stdin only", "stdin only"),
+    ] {
+        test.cmd_with_server(&server)
+            .args(["--skip-git-repo-check", command, &id, prompt])
+            .write_stdin(stdin)
+            .assert()
+            .success();
+        let requests = responses.requests();
+        let request = requests.last().context("missing turn request")?;
+        assert_eq!(
+            request
+                .message_input_texts("user")
+                .last()
+                .map(String::as_str),
+            Some(expected),
+            "{command} {prompt}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn exec_resume_by_id_appends_to_existing_file() -> anyhow::Result<()> {
     skip_if_no_network!(Ok(()));
 
