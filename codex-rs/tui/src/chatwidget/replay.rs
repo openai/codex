@@ -436,7 +436,8 @@ impl ChatWidget {
             }
             // Defer terminal transcript rows until their page loads. Active
             // turns must restore their lifecycle even before any items are available.
-            if matches!(turn.status, TurnStatus::Completed | TurnStatus::Interrupted)
+            if (matches!(turn.status, TurnStatus::Completed | TurnStatus::Interrupted)
+                || (turn.status == TurnStatus::Failed && self.cloud_connection_pending()))
                 && turn.items_view == codex_app_server_protocol::TurnItemsView::NotLoaded
                 && turn.items.is_empty()
                 && !was_active
@@ -517,7 +518,7 @@ impl ChatWidget {
                         .recovered_cloud_partials
                         .insert((turn_id.clone(), item.id().to_owned()));
                 }
-                if self.thread_stream_disconnected
+                if (self.thread_stream_disconnected || self.cloud_connection_pending())
                     && (entry.completed_at_ms.is_some() || entry.started_at_ms.is_none())
                     && status == TurnStatus::InProgress
                     && let ThreadItemPayload::AgentMessage {

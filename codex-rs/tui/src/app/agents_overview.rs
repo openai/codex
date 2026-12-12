@@ -878,6 +878,7 @@ impl App {
 
     pub(super) fn viewing_overview_thread(&self, thread_id: ThreadId) -> bool {
         self.current_displayed_thread_id() == Some(thread_id)
+            && !self.chat_widget.cloud_connection_pending()
             && (!self.thread_unavailable(thread_id) || self.chat_widget.is_read_only_view())
     }
 

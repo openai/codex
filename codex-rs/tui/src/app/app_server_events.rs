@@ -1137,8 +1137,9 @@ impl App {
             return;
         }
         if let Some(thread_id) = thread_id
-            && self.root_thread_id() != Some(thread_id)
-            && self.active_thread_id() != Some(thread_id)
+            && ((self.root_thread_id() != Some(thread_id)
+                && self.active_thread_id() != Some(thread_id))
+                || self.chat_widget.cloud_connection_pending())
             && !unsupported_request
             && !background_voice
             && let Some(requests) = self

@@ -2066,6 +2066,30 @@ impl App {
             .session
             .as_ref()
             .is_some_and(|session| session.collaboration_mode.is_some());
+        let keep_composer = self.chat_widget.cloud_connection_pending();
+        let live = snapshot.events.iter().filter_map(|event| match event {
+            ThreadBufferedEvent::Notification(n) => match n.as_ref() {
+                ServerNotification::TurnStarted(n) => Some(&n.turn),
+                ServerNotification::TurnCompleted(n) => Some(&n.turn),
+                _ => None,
+            },
+            _ => None,
+        });
+        let turns = snapshot.turns.iter().chain(live);
+        if keep_composer {
+            let editor = &mut self.chat_widget;
+            let id = editor.cloud_input_turn();
+            let owner = id.and_then(|id| turns.clone().rfind(|t| t.id == id));
+            // The owner can be interrupted elsewhere, or fall outside the preload.
+            let missing_or_aborted = owner.is_none_or(|t| t.status == TurnStatus::Interrupted);
+            if let Some(id) = id.filter(|_| missing_or_aborted).map(str::to_owned) {
+                editor.record_cloud_interrupt(&id);
+            }
+            if editor.thread_stream_disconnected || editor.needs_question_answer_history() {
+                let ended = owner.is_none_or(|t| t.status != TurnStatus::InProgress);
+                editor.recover_questions(&snapshot.turns, ended);
+            }
+        }
         if let Some(session) = snapshot.session {
             if session.reasoning_effort != Some(ReasoningEffortConfig::Ultra) {
                 self.thread_views
@@ -2099,13 +2123,18 @@ impl App {
             })
             .then(|| snapshot.input_state.take())
             .flatten();
-        self.chat_widget.restore_thread_input_state(
-            snapshot.input_state,
-            ThreadInputStateRestoreMode {
+        if keep_composer {
+            let editor = &mut self.chat_widget;
+            editor.reconcile_cloud_input(&confirmed_message_ids);
+            editor.restore_interrupted_cloud_queue(turns);
+        } else {
+            let mode = ThreadInputStateRestoreMode {
                 preserve_in_flight_turn: true,
-            },
-        );
-        if !snapshot.turns.is_empty() {
+            };
+            self.chat_widget
+                .restore_thread_input_state(snapshot.input_state, mode);
+        }
+        if keep_composer || !snapshot.turns.is_empty() {
             self.thread_views
                 .current_mut()
                 .chat_widget
@@ -2129,7 +2158,7 @@ impl App {
             self.app_event_tx
                 .send(AppEvent::EndInitialHistoryReplayBuffer);
         }
-        let recovered = recovered_input.is_some();
+        let recovered = !keep_composer && recovered_input.is_some();
         if recovered {
             let mode = has_resumed_collaboration_mode
                 .then(|| self.chat_widget.effective_collaboration_mode());

@@ -58,6 +58,13 @@ impl ChatWidget {
     }
 
     pub(crate) fn prepare_automatic_question_recovery(&mut self, turns: &[Turn]) {
+        let ended = turns.iter().any(|turn| {
+            Some(turn.id.as_str()) == self.last_turn_id() && turn.status != TurnStatus::InProgress
+        });
+        self.recover_questions(turns, ended);
+    }
+
+    pub(crate) fn recover_questions(&mut self, turns: &[Turn], ended: bool) {
         let confirmed: Vec<_> = turns
             .iter()
             .flat_map(Turn::item_payloads)
@@ -70,17 +77,28 @@ impl ChatWidget {
             .flatten()
             .map(|answer| answer.question_item_id)
             .collect();
-        if turns.iter().any(|turn| {
-            Some(turn.id.as_str()) == self.last_turn_id()
-                && turn.status != codex_app_server_protocol::TurnStatus::InProgress
-        }) && let Some(drafts) = self.take_question_drafts()
-        {
-            self.bottom_pane.append_question_drafts(&drafts);
+        if ended && let Some(drafts) = self.take_question_drafts() {
+            self.restore_question_drafts(&drafts);
         }
         self.bottom_pane
             .question_editor()
             .resolve_answers(&confirmed);
         self.prune_recovered_answers();
+    }
+
+    pub(super) fn restore_question_drafts(&mut self, drafts: &[String]) {
+        if !drafts.is_empty() && self.protects_cloud_draft() {
+            // Never append an old answer to the draft being edited during Cloud setup.
+            let answer = drafts.join("\n\n").into();
+            let message = QueuedUserMessage::new(answer, QueuedInputAction::Literal);
+            let queue = &mut self.input_queue;
+            queue.queued_user_messages.push_back(message);
+            let history = UserMessageHistoryRecord::UserMessageText;
+            queue.queued_user_message_history_records.push_back(history);
+            queue.recovered_queue = true;
+        } else {
+            self.bottom_pane.append_question_drafts(drafts);
+        }
     }
 
     pub(super) fn prune_recovered_answers(&mut self) {
@@ -139,7 +157,7 @@ impl ChatWidget {
         }
         // Preserve queue order in the draft, with previously rejected steers first.
         drafts.reverse();
-        self.bottom_pane.append_question_drafts(&drafts);
+        self.restore_question_drafts(&drafts);
         self.input_queue.recovered_answers = self.has_queued_question_answer();
         self.refresh_pending_input_preview();
     }
@@ -215,6 +233,7 @@ impl ChatWidget {
             if expanded
                 && forward
                 && !self.blocks_direct_input
+                && !self.block_recovered_recall()
                 && let Some(composer) = self.pop_latest_queued_composer_state()
             {
                 if let Some(questions) = &mut self.bottom_pane.questions {

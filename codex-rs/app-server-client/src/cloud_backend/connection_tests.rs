@@ -2007,6 +2007,14 @@ async fn successful_reopen_supersedes_only_earlier_losses_for_that_thread() -> R
     Ok(())
 }
 
+#[test]
+fn a_cloud_send_blocked_by_policy_is_a_preflight_rejection() {
+    let error = send_rejection(eyre!(CLOUD_RECOVERY_NETWORK_BLOCKED));
+    let rejected = request_result(Err(error.into())).unwrap_err();
+    assert_eq!(rejected.code, -32602);
+    assert_eq!(rejected.message, CLOUD_RECOVERY_NETWORK_BLOCKED);
+}
+
 #[tokio::test]
 async fn accepted_idle_reconnect_reports_changed_login() -> Result<()> {
     let server = MockServer::start().await;
@@ -2048,6 +2056,45 @@ async fn accepted_idle_reconnect_reports_changed_login() -> Result<()> {
         stream_losses: client.stream_losses.clone(),
         ..Default::default()
     };
+    // The attachment is still live, but the saved login disappeared before a queued send.
+    let mut requests = requests::Requests {
+        client: Arc::clone(&replies.idle.as_ref().unwrap().client),
+        account: serde_json::from_value(serde_json::json!({"requiresOpenaiAuth": true}))?,
+        user_config_files: vec![],
+        loaded: None,
+        warned_partial_history: None,
+    };
+    replies.active.as_mut().unwrap().stream = stream::pending().boxed();
+    for mode in [
+        cloud::SubmissionMode::Steer,
+        cloud::SubmissionMode::StartIfIdle,
+    ] {
+        let send = protocol::ClientRequest::TurnStart {
+            request_id: protocol::RequestId::Integer(0),
+            params: serde_json::from_value(serde_json::json!({
+                "threadId": "t", "clientUserMessageId": "queued",
+                "input": [{"type": "text", "text": "Hello"}]
+            }))?,
+        };
+        let denied = handle_request(
+            send,
+            mode,
+            /*environment*/ None,
+            /*download*/ None,
+            &mut requests,
+            &mut replies,
+            &output,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            denied.to_string(),
+            "Not sent. Check your Cloud login. If it changed, save your draft and restart Codex."
+        );
+        assert!(denied.is::<PreflightRejection>());
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
+    replies.active.as_mut().unwrap().stream = stream::empty().boxed();
     replies.forward_next(&output).await;
     assert!(matches!(
         client.next_event().await,

@@ -1365,6 +1365,7 @@ impl App {
         }
         if let TuiEvent::Key(key_event) = &event
             && key_event.kind == KeyEventKind::Press
+            && !self.chat_widget.cloud_connection_pending()
             && self
                 .active_keymap_contexts()
                 .contains(crate::keymap::KeymapContext::Voice)

@@ -30,8 +30,11 @@ impl ChatWidget {
         turn: &AppCommand,
         client_id: &str,
     ) {
-        if let UserMessageAdmission::Started(turn_id) | UserMessageAdmission::Steered(turn_id) =
-            &receipt
+        if let UserMessageAdmission::Started(turn_id)
+        | UserMessageAdmission::Steered(turn_id)
+        | UserMessageAdmission::StartResponse(turn_id) = &receipt
+            && (!matches!(receipt, UserMessageAdmission::StartResponse(_))
+                || self.thread_params_mode == crate::ThreadParamsMode::Cloud)
             && (!self.turn_lifecycle.agent_turn_running
                 || self.last_turn_id() != Some(turn_id.as_str()))
         {
@@ -111,6 +114,11 @@ impl ChatWidget {
     }
 
     pub(crate) fn hold_unconfirmed_user_message(&mut self, client_id: &str) {
+        // A later echo confirms the prompt but cannot rule out a missed interruption.
+        let queue = &mut self.input_queue;
+        queue.recovered_queue |= self.thread_params_mode == crate::ThreadParamsMode::Cloud
+            && queue.user_turn_pending_start
+            && queue.has_queued_follow_up_messages();
         self.queue_submitted_message(
             client_id,
             MessageDelivery::Unconfirmed(Some(client_id.to_owned())),
@@ -164,7 +172,15 @@ impl ChatWidget {
     }
 
     pub(crate) fn restore_rejected_user_message(&mut self, client_id: &str, message: String) {
-        if let Some((draft, history, _)) = self.take_submitted_message(client_id) {
+        if self.thread_params_mode == crate::ThreadParamsMode::Cloud
+            && !self.composer_is_empty()
+            && self.queue_submitted_message(client_id, MessageDelivery::Unsent)
+        {
+            self.input_queue.recovered_queue = true;
+            if let Some(queued) = self.input_queue.queued_user_messages.front_mut() {
+                queued.action = QueuedInputAction::Literal;
+            }
+        } else if let Some((draft, history, _)) = self.take_submitted_message(client_id) {
             // A rejected model turn (e.g. a /side question) is not a shell command on retry.
             let mut composer =
                 self.composer_state_with_user_message(user_message_for_restore(draft, &history));

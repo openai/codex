@@ -1588,6 +1588,19 @@ async fn replayed_turn_complete_submits_restored_queued_follow_up() {
         .capture_thread_input_state()
         .expect("expected queued follow-up state");
 
+    // Another client interrupted the task while it was out of view.
+    let chat = &mut app.chat_widget;
+    chat.thread_params_mode = crate::ThreadParamsMode::Cloud;
+    chat.begin_cloud_connection(thread_id, /*thread_name*/ None);
+    let mut store = ThreadEventStore::new(THREAD_EVENT_CHANNEL_CAPACITY);
+    let interrupt = turn_completed_notification(thread_id, "turn-1", TurnStatus::Interrupted);
+    store.push_notification(interrupt);
+    app.replay_thread_snapshot(store.snapshot(), /*resume_restored_queue*/ false);
+    let chat = &mut app.chat_widget;
+    chat.finish_cloud_connection(thread_id);
+    assert!(!chat.maybe_send_next_queued_input());
+    assert_eq!(chat.composer_text_with_pending(), "queued follow-up");
+
     let (chat_widget, _app_event_tx, _rx, mut new_op_rx) =
         make_chatwidget_manual_with_sender().await;
     app.chat_widget = chat_widget;

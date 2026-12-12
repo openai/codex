@@ -254,6 +254,8 @@ async fn cloud_recovery_settles_an_admitted_turn_before_its_stream_start() {
         chat.thread_params_mode = crate::ThreadParamsMode::Cloud;
         chat.thread_stream_disconnected = true;
         chat.turn_lifecycle.admitted_turn_id = Some("admitted".into());
+        let saved = chat.capture_thread_input_state().unwrap();
+        assert_eq!(saved.input_turn_id.as_deref(), Some("admitted"));
         chat.update_task_running_state();
         chat.queue_user_message("next prompt".to_owned().into());
         let mut turn = app_server_turn(
@@ -312,6 +314,36 @@ async fn cloud_recovery_settles_an_admitted_turn_before_its_stream_start() {
         assert!(chat.maybe_send_next_queued_input());
         assert!(chat.queued_user_message_texts().is_empty());
     }
+}
+
+#[tokio::test]
+async fn cloud_connection_keeps_the_editable_draft_until_its_session_arrives() {
+    let (mut chat, _events, mut ops) = make_chatwidget_manual(/*model_override*/ None).await;
+    let id = ThreadId::new();
+    chat.begin_cloud_connection(id, /*thread_name*/ None);
+    let alt_v = KeyEvent::new(KeyCode::Char('v'), KeyModifiers::ALT);
+    assert_matches!(chat.handle_key_event(alt_v), KeyEventAction::None);
+    chat.handle_paste("abc".into());
+    chat.handle_key_event(KeyCode::Enter.into());
+    let popup = render_bottom_popup(&chat, /*width*/ 80);
+    let hint = popup.lines().find(|line| line.contains("Cloud")).unwrap();
+    insta::assert_snapshot!(hint.trim(), @"Connecting to Cloud…");
+    chat.handle_key_event(KeyCode::Tab.into());
+    chat.handle_thread_session_quiet(super::app_server::configured_thread_session(ThreadId::new()));
+    chat.bottom_pane.question_editor();
+    chat.pause_unavailable_thread();
+    chat.handle_thread_session_quiet(super::app_server::configured_thread_session(id));
+    chat.handle_key_event(KeyCode::Enter.into());
+    chat.finish_cloud_connection(ThreadId::new());
+    assert!(chat.cloud_connection_pending());
+    assert!(!chat.bottom_pane.question_editor().delivery_enabled);
+    chat.finish_cloud_connection(id);
+    assert!(chat.bottom_pane.question_editor().delivery_enabled);
+    assert!(!chat.cloud_connection_pending());
+    assert_eq!(chat.composer_draft_snapshot().text, "abc");
+    assert_no_submit_op(&mut ops);
+    chat.handle_key_event(KeyCode::Enter.into());
+    next_submit_op(&mut ops);
 }
 
 #[tokio::test]
@@ -2889,6 +2921,28 @@ async fn cloud_follow_up_returns_to_draft_when_either_interrupt_succeeds() {
 }
 
 #[tokio::test]
+async fn rejected_cloud_follow_up_keeps_the_new_draft_separate() {
+    let (mut chat, _rx, mut ops) = make_chatwidget_manual(/*model_override*/ None).await;
+    chat.thread_params_mode = crate::ThreadParamsMode::Cloud;
+    chat.input_queue.pending_user_message_client_id = Some("A".into());
+    chat.safety_buffering_prompt = Some("!first".to_string().into());
+    chat.handle_paste("unfinished".into());
+    chat.handle_key_event(KeyCode::Left.into());
+    let before = chat.composer_draft_snapshot();
+
+    chat.restore_rejected_user_message("A", "Prompt not sent.".into());
+
+    assert_eq!(chat.composer_draft_snapshot(), before);
+    assert_eq!(chat.queued_user_message_texts(), ["!first"]);
+    let queued = &chat.input_queue.queued_user_messages[0];
+    assert_eq!(queued.delivery, MessageDelivery::Unsent);
+    assert!(queued.has_literal_prefix_on_recall());
+    assert!(chat.input_queue.recovered_queue);
+    assert!(!chat.maybe_send_next_queued_input());
+    assert_no_submit_op(&mut ops);
+}
+
+#[tokio::test]
 async fn resumed_steers_reconcile_by_client_id_and_hold_unmatched_admissions() {
     let (mut chat, _rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
     chat.thread_id = Some(ThreadId::new());
@@ -2911,6 +2965,7 @@ async fn resumed_steers_reconcile_by_client_id_and_hold_unmatched_admissions() {
     chat.input_queue
         .queued_user_message_history_records
         .push_back(UserMessageHistoryRecord::UserMessageText);
+    let pending = chat.input_queue.pending_steers.clone();
     let mut input = chat
         .capture_thread_input_state()
         .expect("saved session input");
@@ -2931,6 +2986,54 @@ async fn resumed_steers_reconcile_by_client_id_and_hold_unmatched_admissions() {
     );
     assert!(!chat.maybe_send_next_queued_input());
     assert_no_submit_op(&mut op_rx);
+
+    let id = chat.thread_id.unwrap();
+    chat.begin_cloud_connection(id, /*thread_name*/ None);
+    chat.input_queue.pending_steers = pending;
+    chat.handle_paste("editing".into());
+    let draft = chat.composer_draft_snapshot();
+    let status = AppServerTurnStatus::Interrupted;
+    let earlier = app_server_turn(
+        "old", status, /*duration_ms*/ None, /*error*/ None,
+    );
+    chat.replay_thread_turns(vec![earlier], ReplayKind::ThreadSnapshot);
+    assert_eq!(chat.input_queue.pending_steers.len(), 2);
+    chat.thread_stream_disconnected = true;
+    // The user pressed Esc, but both steers can still commit.
+    chat.input_queue.submit_pending_steers_after_interrupt = true;
+    chat.record_cloud_interrupt("finished");
+    chat.reconcile_cloud_input(&["unmatched".into()]);
+    chat.restore_interrupted_cloud_queue(&[]);
+    chat.finish_cloud_connection(id);
+    let queued = chat.queued_user_message_texts();
+    assert_eq!(queued, ["same text", "next draft"]);
+    assert!(chat.input_queue.has_unconfirmed_messages());
+    chat.thread_params_mode = crate::ThreadParamsMode::Cloud;
+    let recall = KeyEvent::new(KeyCode::Left, KeyModifiers::SHIFT);
+    chat.input_queue.recovered_queue = false;
+    chat.thread_stream_disconnected = true;
+    chat.handle_key_event(recall);
+    assert_eq!(chat.composer_draft_snapshot(), draft);
+    assert_eq!(chat.queued_user_message_texts(), queued);
+    chat.thread_stream_disconnected = false;
+    chat.input_queue.recovered_queue = true;
+    chat.reconcile_recovered_messages(&["confirmed".into()]);
+    assert_eq!(chat.queued_user_message_texts(), ["next draft"]);
+    assert!(chat.input_queue.recovered_queue);
+    assert_eq!(chat.composer_draft_snapshot(), draft);
+    assert!(!chat.maybe_send_next_queued_input());
+
+    for recovered_answers in [false, true] {
+        chat.input_queue.recovered_queue = !recovered_answers;
+        chat.input_queue.recovered_answers = recovered_answers;
+        chat.handle_key_event(recall);
+        assert_eq!(chat.composer_draft_snapshot(), draft);
+        assert_eq!(chat.queued_user_message_texts(), ["next draft"]);
+    }
+    chat.bottom_pane
+        .set_composer_text(String::new(), Vec::new(), Vec::new());
+    chat.handle_key_event(recall);
+    assert_eq!(chat.composer_text_with_pending(), "next draft");
 }
 
 #[tokio::test]
@@ -2981,6 +3084,7 @@ async fn restore_thread_input_state_applies_running_state_policy() {
         status_surface_overrides: StatusSurfaceOverrides::default(),
         task_running: true,
         agent_turn_running: true,
+        input_turn_id: None,
     };
     chat.restore_thread_input_state(
         Some(input_state.clone()),

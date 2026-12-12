@@ -738,6 +738,9 @@ pub(crate) struct ChatWidget {
     #[cfg(test)]
     pet_image_support_override: Option<crate::pets::PetImageSupport>,
     thread_id: Option<ThreadId>,
+    /// Selected Cloud thread before its first session arrives. Keep the configured ID
+    /// empty so startup and queued input continue to wait for server settings.
+    pending_cloud_thread: Option<ThreadId>,
     thread_name: Option<String>,
     thread_rename_block_message: Option<String>,
     active_side_conversation: bool,
@@ -1975,7 +1978,7 @@ impl ChatWidget {
         T: Into<AppCommand>,
     {
         let op: AppCommand = op.into();
-        if self.rejects_misalignment_policy_op(&op) {
+        if self.cloud_connection_pending() || self.rejects_misalignment_policy_op(&op) {
             return false;
         }
         if self.blocks_direct_input
@@ -2129,7 +2132,7 @@ impl ChatWidget {
     }
 
     pub(crate) fn thread_id(&self) -> Option<ThreadId> {
-        self.thread_id
+        self.thread_id.or(self.pending_cloud_thread)
     }
 
     pub(crate) fn thread_name(&self) -> Option<String> {

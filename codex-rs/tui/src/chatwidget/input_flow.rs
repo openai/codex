@@ -351,7 +351,7 @@ impl ChatWidget {
 
     /// If idle and there are queued inputs, submit exactly one to start the next turn.
     pub(crate) fn maybe_send_next_queued_input(&mut self) -> bool {
-        if !self.app_event_tx.view_focused() {
+        if self.cloud_connection_pending() || !self.app_event_tx.view_focused() {
             return false;
         }
         if self.thread_stream_disconnected
@@ -516,6 +516,8 @@ impl ChatWidget {
             self.input_queue.recovered_answers = false;
         }
         let has_queued = self.has_queued_follow_up_messages();
+        self.input_queue.recovered_queue &=
+            has_queued || !self.input_queue.pending_steers.is_empty();
         if let Some(questions) = &mut self.bottom_pane.questions {
             questions.has_queued_messages = has_queued;
         }

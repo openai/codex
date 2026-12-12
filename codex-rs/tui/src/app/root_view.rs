@@ -420,9 +420,11 @@ impl App {
             self.focus_workspace_composer(tui);
             self.repaint_agents_overview();
         }
-        self.replay_agents_overview_requests(server, id).await;
-        self.maybe_prompt_resume_paused_goal_after_resume(server, id)
-            .await;
+        if !self.chat_widget.cloud_connection_pending() {
+            self.replay_agents_overview_requests(server, id).await;
+            self.maybe_prompt_resume_paused_goal_after_resume(server, id)
+                .await;
+        }
         let mode = super::thread_attachment::SelectionMode::Live;
         self.finish_thread_selection(tui, /*previous_thread_id*/ None, id, mode)
             .await;

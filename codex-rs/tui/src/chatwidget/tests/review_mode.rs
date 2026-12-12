@@ -445,6 +445,7 @@ async fn restore_thread_input_state_restores_pending_steers_without_downgrading_
             status_surface_overrides: StatusSurfaceOverrides::default(),
             task_running: false,
             agent_turn_running: false,
+            input_turn_id: None,
         }),
         ThreadInputStateRestoreMode {
             preserve_in_flight_turn: true,

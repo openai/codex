@@ -216,7 +216,7 @@ impl ChatWidget {
             }
             return;
         }
-        self.dispatch_initial_user_message(/*queue*/ false);
+        self.dispatch_initial_user_message(self.cloud_connection_pending());
     }
 
     pub(crate) fn dispatch_initial_user_message(&mut self, queue: bool) {
@@ -426,6 +426,11 @@ impl ChatWidget {
     /// When there are queued user messages, restore them into the composer
     /// separated by newlines rather than auto-submitting the next one.
     pub(super) fn on_interrupted_server_turn(&mut self, reason: TurnAbortReason, turn_id: &str) {
+        if self.cloud_connection_pending() && self.thread_usage.replaying_turn_completion {
+            self.finalize_turn();
+            self.show_interrupt(reason, Some(turn_id), /*steer*/ false);
+            return;
+        }
         let queue = &mut self.input_queue;
         // Recovery for the interrupted turn must leave other admitted steers and
         // unresolved submissions alone until their own events arrive.
@@ -492,8 +497,13 @@ impl ChatWidget {
             self.request_redraw();
             return;
         }
+        self.show_interrupt(reason, turn_id, send_pending_steers_immediately);
+        self.recover_interrupted_input(send_pending_steers_immediately);
+    }
+
+    fn show_interrupt(&mut self, reason: TurnAbortReason, turn_id: Option<&str>, steer: bool) {
         if self.interrupted_turn_notice_mode != InterruptedTurnNoticeMode::Suppress {
-            if send_pending_steers_immediately && !self.thread_stream_disconnected {
+            if steer && !self.thread_stream_disconnected {
                 self.add_to_history(history_cell::new_info_event(
                     "Model interrupted to submit steer instructions.".to_owned(),
                     /*hint*/ None,
@@ -511,12 +521,23 @@ impl ChatWidget {
                 }
             }
         }
+    }
 
+    fn recover_interrupted_input(&mut self, send_pending_steers_immediately: bool) {
         // The server has already discarded pending input by the time the
         // interrupted turn reaches the UI, so any unacknowledged steers still
         // tracked here must be restored locally instead of waiting for a later commit.
         if self.thread_stream_disconnected && self.thread_usage.replaying_turn_completion {
             // Input queued during the outage belongs to the next turn.
+            return;
+        }
+        let retry = send_pending_steers_immediately && !self.input_queue.pending_steers.is_empty();
+        if !retry && self.protects_cloud_draft() {
+            while let Some(steer) = self.input_queue.pending_steers.back() {
+                let id = steer.client_id.clone();
+                self.hold_unconfirmed_user_message(&id);
+            }
+            self.input_queue.recovered_queue |= self.has_queued_follow_up_messages();
             return;
         }
         if self.thread_stream_disconnected {
@@ -534,7 +555,8 @@ impl ChatWidget {
                 self.restore_user_message_to_composer(merge_user_messages(interrupted));
             }
         } else if send_pending_steers_immediately {
-            let defer_retry = self.input_queue.resume_handoff.strong_count() > 0
+            let defer_retry = self.cloud_connection_pending()
+                || self.input_queue.resume_handoff.strong_count() > 0
                 || !self.app_event_tx.view_focused()
                 || matches!(
                     self.pending_cloud_status,
@@ -644,6 +666,11 @@ impl ChatWidget {
 
     /// Preserve normal interrupt behavior if history supplies the terminal event.
     pub(crate) fn record_cloud_interrupt(&mut self, turn_id: &str) {
+        if self.cloud_connection_pending() {
+            // Only steers marked by the original interrupt may retry after replay.
+            self.input_queue.submit_pending_steers_after_interrupt = false;
+            self.input_queue.recovered_queue |= !self.input_queue.rejected_steers_queue.is_empty();
+        }
         let retry = self.input_queue.submit_pending_steers_after_interrupt;
         if retry {
             for steer in &mut self.input_queue.pending_steers {
@@ -687,24 +714,39 @@ impl ChatWidget {
         }
     }
 
-    pub(super) fn restore_interrupted_cloud_queue(
+    pub(crate) fn restore_interrupted_cloud_queue<'a>(
         &mut self,
-        turns: &[codex_app_server_protocol::Turn],
+        turns: impl IntoIterator<Item = &'a codex_app_server_protocol::Turn> + Clone,
     ) {
+        let pending = self.cloud_connection_pending();
         let restore = |message: &QueuedUserMessage| {
             let MessageDelivery::RestoreIfInterrupted(ids) = &message.delivery else {
                 return false;
             };
-            turns.iter().any(|turn| {
+            turns.clone().into_iter().any(|turn| {
                 turn.status == codex_app_server_protocol::TurnStatus::Interrupted
                     && ids.iter().any(|id| turn.id == id.as_ref())
             })
         };
-        if self.input_queue.queued_user_messages.iter().any(restore)
+        if (!pending || self.composer_is_empty())
+            && self.input_queue.queued_user_messages.iter().any(restore)
             && let Some(combined) = self.drain_queued_messages_for_restore(Vec::new(), restore)
         {
             self.restore_composer_state(combined);
             self.refresh_pending_input_preview();
+        }
+        if pending {
+            // A live draft or unknown outcome means the user needs to review the queue.
+            use codex_app_server_protocol::TurnStatus::Completed;
+            use codex_app_server_protocol::TurnStatus::Failed;
+            let settled = |id: &Arc<str>| {
+                let mut history = turns.clone().into_iter();
+                history.any(|t| t.id == id.as_ref() && matches!(t.status, Completed | Failed))
+            };
+            let queue = &mut self.input_queue;
+            queue.recovered_queue |= queue.queued_user_messages.iter().any(|m|
+                restore(m) || matches!(&m.delivery, MessageDelivery::RestoreIfInterrupted(ids) if !ids.iter().all(settled))
+            );
         }
     }
 
@@ -947,6 +989,7 @@ impl ChatWidget {
             status_surface_overrides: self.status_surface_overrides.clone(),
             task_running: self.bottom_pane.is_task_running(),
             agent_turn_running: self.turn_lifecycle.agent_turn_running,
+            input_turn_id: self.cloud_input_turn().map(str::to_owned),
         })
     }
 
@@ -1011,7 +1054,10 @@ impl ChatWidget {
                 preserve_in_flight_turn && input_state.submit_pending_steers_after_interrupt;
             self.update_collaboration_mode_indicator();
             self.refresh_model_dependent_surfaces();
-            self.restore_composer_state(input_state.composer.unwrap_or_default());
+            // Restore saved input on first mount. Reconciliation must leave a live caret alone.
+            if !self.cloud_connection_pending() || self.thread_id.is_none() {
+                self.restore_composer_state(input_state.composer.unwrap_or_default());
+            }
             let pending_steers = input_state.pending_steers;
             let mut queued_user_messages = input_state.queued_user_messages;
             for message in &mut queued_user_messages {

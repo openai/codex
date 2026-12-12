@@ -385,7 +385,9 @@ impl App {
             .collect();
         let selected = self.thread_views.selected;
         self.thread_views.views.retain(|key, view| {
-            if *key == selected {
+            if *key == selected
+                || (keep_subscribed_views && view.chat_widget.cloud_connection_pending())
+            {
                 return true;
             }
             if keep_subscribed_views

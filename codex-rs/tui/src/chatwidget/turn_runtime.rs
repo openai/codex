@@ -611,7 +611,7 @@ impl ChatWidget {
         if let Some(drafts) = question_drafts
             && !self.has_misalignment_policy_violation()
         {
-            self.bottom_pane.append_question_drafts(&drafts);
+            self.restore_question_drafts(&drafts);
             self.refresh_pending_input_preview();
             self.request_redraw();
         }

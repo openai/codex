@@ -660,7 +660,7 @@ impl ChatWidget {
             && !self.has_misalignment_policy_violation()
         {
             // Interruption can restore queued input into the composer during finalization.
-            self.bottom_pane.append_question_drafts(&drafts);
+            self.restore_question_drafts(&drafts);
             self.refresh_pending_input_preview();
             self.request_redraw();
         }

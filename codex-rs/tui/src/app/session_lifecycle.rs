@@ -1207,7 +1207,8 @@ impl App {
                     })
             };
         let retain_current = self.thread_views.current_key().filter(subscribed).is_some()
-            || (destination.is_some() && self.retains_current_side());
+            || (destination.is_some()
+                && (self.retains_current_side() || self.chat_widget.cloud_connection_pending()));
         // A running task can keep its subscription without a reusable editor.
         self.threads.agents.pending.clear();
         self.threads

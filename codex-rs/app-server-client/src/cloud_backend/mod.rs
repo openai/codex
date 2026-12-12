@@ -1267,6 +1267,14 @@ async fn advance_prepared_resume(
     None
 }
 
+fn send_rejection(error: color_eyre::Report) -> PreflightRejection {
+    PreflightRejection(if error.to_string() == CLOUD_RECOVERY_NETWORK_BLOCKED {
+        CLOUD_RECOVERY_NETWORK_BLOCKED
+    } else {
+        "Not sent. Check your Cloud login. If it changed, save your draft and restart Codex."
+    })
+}
+
 async fn handle_request(
     request: protocol::ClientRequest,
     mode: cloud::SubmissionMode,
@@ -1324,17 +1332,33 @@ async fn handle_request(
     let mut skill_files = Vec::new();
     let selected_mutation = match &request {
         protocol::ClientRequest::TurnStart { params, .. } => {
+            let login = replies.idle.as_ref().map(|idle| Arc::clone(&idle.login));
+            let verify = async {
+                if let Some(login) = login.filter(|login| login.supports_recovery()) {
+                    visible::check_login(Some(&login), &requests.client)
+                        .await
+                        .map_err(send_rejection)?;
+                }
+                Ok::<_, PreflightRejection>(())
+            };
             if let Some(mut download) = download {
                 let catalog = replies.plugin_catalog.clone().ok_or(PreflightRejection(
                     "Reopen Cloud to load the selected ChatGPT skill.",
                 ))?;
                 let selected = std::mem::take(&mut download.selected);
-                let files = Box::pin(catalog.builtin_skill_files(&selected));
+                // Keep cancellation open through the final login check, after the download.
+                let files = Box::pin(async {
+                    let files = catalog.builtin_skill_files(&selected).await?;
+                    verify.await?;
+                    Ok::<_, color_eyre::Report>(files)
+                });
                 let canceled = PreflightRejection("Skill download canceled. Prompt not sent.");
                 skill_files = download
                     .run(replies.while_listening(files, output))
                     .await
                     .ok_or(canceled)??;
+            } else {
+                replies.while_listening(Box::pin(verify), output).await?;
             }
             replies.admit_turn(&params.thread_id, output)?;
             true
