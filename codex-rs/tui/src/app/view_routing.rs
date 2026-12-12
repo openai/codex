@@ -358,6 +358,8 @@ impl ThreadView {
             // Accepted editor work keeps its order until this same editor returns.
             AppEvent::FetchMcpInventory { .. }
             | AppEvent::McpInventoryLoaded { .. }
+            | AppEvent::CheckPlugins { .. }
+            | AppEvent::PluginsChecked { .. }
             | AppEvent::FetchPluginsList { .. }
             | AppEvent::PluginsLoaded { .. }
             | AppEvent::PluginRemoteSectionsLoaded { .. }

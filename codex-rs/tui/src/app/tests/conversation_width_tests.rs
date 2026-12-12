@@ -240,10 +240,16 @@ async fn max_conversation_width_reloads_on_resume_picker_exit() -> Result<()> {
     let size = Size::new(/*width*/ 160, /*height*/ 24);
     let mut tui = crate::tui::test_support::make_test_tui_with_size(size)?;
     tui.set_owned_screen(/*owned*/ true)?;
-    for (config, expected_width) in [
-        ("[tui]\nmax_conversation_width = 80\n", 80),
-        ("[tui]\nmax_conversation_width = 120\n", 120),
-        ("[tui]\n", 160),
+    app.harness_overrides.show_raw_agent_reasoning = Some(true);
+    app.config.show_raw_agent_reasoning = true;
+    for (config, expected_width, show_raw) in [
+        (
+            "default_permissions = 'server-only'\nshow_raw_agent_reasoning = false\n[tui]\nmax_conversation_width = 80\n",
+            80,
+            false,
+        ),
+        ("[tui]\nmax_conversation_width = 120\n", 120, true),
+        ("[tui]\n", 160, true),
     ] {
         std::fs::write(app.config.codex_home.join("config.toml"), config)?;
         Box::pin(app.apply_resume_picker_selection(
@@ -252,6 +258,7 @@ async fn max_conversation_width_reloads_on_resume_picker_exit() -> Result<()> {
             crate::resume_picker::SessionSelection::Exit,
         ))
         .await?;
+        assert_eq!(app.config.show_raw_agent_reasoning, show_raw);
         let composer_area = app.render_chat_widget_frame(&mut tui, size)?;
         assert_eq!(
             (

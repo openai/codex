@@ -1209,6 +1209,16 @@ pub(crate) enum AppEvent {
         generation: ConnectorScopeGeneration,
     },
 
+    /// Check the current chat's plugin setting before exposing cached actions.
+    CheckPlugins {
+        thread_id: ThreadId,
+        request_id: uuid::Uuid,
+    },
+    PluginsChecked {
+        request_id: uuid::Uuid,
+        enabled: Result<bool, String>,
+    },
+
     /// Fetch plugin marketplace state for the provided working directory.
     FetchPluginsList {
         cwd: PathBuf,

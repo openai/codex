@@ -189,9 +189,10 @@ impl App {
             {
                 return self.working_directory_error(message);
             }
+            let source_cwd = self.chat_widget.config_ref().cwd.clone();
             let setup = async {
                 anyhow::ensure!(
-                    !self.worktree_source_is_untrusted(&self.config.cwd).await?,
+                    !self.worktree_source_is_untrusted(&source_cwd).await?,
                     "Cannot create a worktree from an explicitly untrusted source."
                 );
                 let host = crate::legacy_core::config::load_config_toml_with_layer_stack(
@@ -212,7 +213,6 @@ impl App {
             match setup {
                 Ok(manager) => {
                     self.pending_managed_worktree_creation = true;
-                    let source_cwd = self.config.cwd.clone();
                     let sender = self.app_event_tx.clone();
                     tokio::spawn(async move {
                         let create_cwd = source_cwd.to_path_buf();
@@ -259,7 +259,7 @@ impl App {
             )
             && self.root_thread_id() == Some(created.source_thread_id)
             && !crate::session_resume::cwds_differ(
-                self.config.cwd.as_path(),
+                self.chat_widget.config_ref().cwd.as_path(),
                 created.source_cwd.as_path(),
             )
             && self

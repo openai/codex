@@ -1804,6 +1804,25 @@ impl App {
             AppEvent::PluginInstallAuthAbandon => {
                 self.chat_widget.abandon_plugin_install_auth_flow();
             }
+            AppEvent::CheckPlugins { thread_id, request_id } => {
+                // A global catalog can have entries even when this project disables plugins.
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                crate::experimental_features::fetch(
+                    app_server.request_handle(), Some(thread_id), format!("tui-plugins-{thread_id}"), tx,
+                );
+                let sender = self.chat_widget.event_sender().clone();
+                tokio::spawn(async move {
+                    let enabled = rx.await
+                        .unwrap_or_else(|_| Err("Plugin check was interrupted".to_string()))
+                        .map(|features| features.iter()
+                            .find(|feature| feature.name == Feature::Plugins.key())
+                            .is_none_or(|feature| feature.enabled));
+                    sender.send(AppEvent::PluginsChecked { request_id, enabled });
+                });
+            }
+            AppEvent::PluginsChecked { request_id, enabled } => {
+                self.chat_widget.on_plugins_checked(request_id, enabled);
+            }
             AppEvent::FetchPluginsList { cwd } => {
                 self.fetch_plugins_list(app_server, cwd);
             }

@@ -8898,6 +8898,8 @@ terminal_visualization_instructions = true
         cwd: stale_cwd,
         owner: crate::worktree_browser::Owner::None,
     });
+    // Another client can move the active chat while the app still caches the previous cwd.
+    app.config.cwd = home.clone().abs();
     // Only the dirty source names this profile. The checkout uses its committed settings.
     app.harness_overrides.permission_profile = None;
     fs::write(

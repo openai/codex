@@ -85,7 +85,7 @@ impl App {
             return Ok(());
         }
         if self.root_thread_id() != Some(source_thread_id)
-            || self.config.cwd.as_path() != source_cwd.as_path()
+            || self.chat_widget.config_ref().cwd.as_path() != source_cwd.as_path()
             || !self
                 .chat_widget
                 .can_change_working_directory(source_thread_id)

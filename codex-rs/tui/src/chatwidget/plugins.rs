@@ -28,18 +28,22 @@ use codex_app_server_protocol::PluginMarketplaceEntry;
 use codex_app_server_protocol::PluginReadResponse;
 use codex_app_server_protocol::PluginUninstallResponse;
 use codex_features::Feature;
+use codex_protocol::ThreadId;
+use codex_utils_path_uri::PathUri;
 use crossterm::event::KeyCode;
 use crossterm::event::KeyEvent;
 use crossterm::event::KeyEventKind;
 use ratatui::style::Stylize;
 use ratatui::text::Line;
 
+pub(super) const PLUGINS_CHECK_VIEW_ID: &str = "plugins-check";
 pub(super) const PLUGINS_SELECTION_VIEW_ID: &str = "plugins-selection";
 pub(super) const ALL_PLUGINS_TAB_ID: &str = "all-plugins";
 pub(super) const ADD_MARKETPLACE_TAB_ID: &str = "add-marketplace";
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct PluginListFetchState {
+    check_request: Option<(uuid::Uuid, ThreadId, PathUri)>,
     pub(super) cache_cwd: Option<PathBuf>,
     pub(super) in_flight_cwd: Option<PathBuf>,
     pub(super) vertical_section_requested: bool,
@@ -62,7 +66,62 @@ pub(super) enum PluginsCacheState {
 
 impl ChatWidget {
     pub(crate) fn add_plugins_output(&mut self) {
-        if !self.config.features.enabled(Feature::Plugins) {
+        let Some(thread_id) = self.thread_id() else {
+            return self.show_plugins(self.config.features.enabled(Feature::Plugins));
+        };
+        let mut loading = self.plugins_loading_popup_params();
+        loading.view_id = Some(PLUGINS_CHECK_VIEW_ID);
+        self.bottom_pane.show_selection_view(loading);
+        // Esc dismisses the view, but discovery can still be waiting on the server.
+        if let Some((_, pending_thread, cwd)) = &self.plugins_fetch_state.check_request
+            && *pending_thread == thread_id
+            && cwd == self.session_cwd()
+        {
+            return;
+        }
+        let request_id = uuid::Uuid::new_v4();
+        self.plugins_fetch_state.check_request =
+            Some((request_id, thread_id, self.session_cwd().clone()));
+        self.app_event_tx.send(AppEvent::CheckPlugins {
+            thread_id,
+            request_id,
+        });
+    }
+
+    pub(crate) fn on_plugins_checked(
+        &mut self,
+        request_id: uuid::Uuid,
+        enabled: Result<bool, String>,
+    ) {
+        let Some((_, thread_id, cwd)) = self
+            .plugins_fetch_state
+            .check_request
+            .take_if(|(id, ..)| *id == request_id)
+        else {
+            return;
+        };
+        let active = self.bottom_pane.active_view_id() == Some(PLUGINS_CHECK_VIEW_ID);
+        self.bottom_pane.dismiss_view_by_id(PLUGINS_CHECK_VIEW_ID);
+        if !active {
+            return;
+        }
+        if self.thread_id() == Some(thread_id) && self.session_cwd() == &cwd {
+            match enabled {
+                Ok(enabled) => {
+                    self.show_plugins(enabled && self.config.features.enabled(Feature::Plugins))
+                }
+                Err(err) => {
+                    self.add_error_message(format!("Could not check plugin availability: {err}"))
+                }
+            }
+        }
+        if self.no_modal_or_popup_active() {
+            self.on_modal_or_popup_closed();
+        }
+    }
+
+    fn show_plugins(&mut self, enabled: bool) {
+        if !enabled {
             self.add_info_message(
                 "Plugins are disabled.".to_string(),
                 Some("Enable the plugins feature to use /plugins.".to_string()),

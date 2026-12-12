@@ -171,7 +171,10 @@ impl LocalSettings {
 
     /// Refresh editable preferences without changing this launch's terminal ownership.
     pub(crate) fn reloaded(&self, layers: &ConfigLayerStack) -> std::io::Result<Self> {
-        let mut settings = Self::from_layers(&self.codex_home, layers)?;
+        Ok(self.preserve_live_settings(Self::from_layers(&self.codex_home, layers)?))
+    }
+
+    pub(crate) fn preserve_live_settings(&self, mut settings: Self) -> Self {
         settings.transcript_mode = self.transcript_mode;
         settings.tui.alternate_screen = self.tui.alternate_screen;
         // Generic reloads do not update these values in the live UI. The config panel updates
@@ -181,7 +184,7 @@ impl LocalSettings {
         settings.tui.effects.starfield = self.tui.effects.starfield;
         settings.tui.disable_paste_burst = self.tui.disable_paste_burst;
         settings.tui.show_tooltips = self.tui.show_tooltips;
-        Ok(settings)
+        settings
     }
 
     /// Copy on release unless the default copy shortcut reaches the application.

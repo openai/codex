@@ -5886,6 +5886,22 @@ async fn update_memory_settings_persists_and_updates_widget_config() -> Result<(
     app.config.codex_home = codex_home.path().to_path_buf().abs();
     let mut app_server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
 
+    // Disabling generation outside the TUI must survive changing only "Use memories".
+    let path = codex_home.path().join("config.toml");
+    std::fs::write(&path, "[memories]\ngenerate_memories = false\n")?;
+    Box::pin(app.update_memory_settings_with_app_server(
+        &mut app_server,
+        /*use_memories*/ false,
+        /*generate_memories*/ true,
+    ))
+    .await;
+    let saved = toml::from_str::<TomlValue>(&std::fs::read_to_string(&path)?)?;
+    assert_eq!(saved["memories"]["use_memories"].as_bool(), Some(false));
+    assert_eq!(
+        saved["memories"]["generate_memories"].as_bool(),
+        Some(false)
+    );
+
     Box::pin(app.update_memory_settings_with_app_server(
         &mut app_server,
         /*use_memories*/ false,
@@ -5898,7 +5914,7 @@ async fn update_memory_settings_persists_and_updates_widget_config() -> Result<(
     assert!(!app.chat_widget.config_ref().memories.use_memories);
     assert!(!app.chat_widget.config_ref().memories.generate_memories);
 
-    let config = std::fs::read_to_string(codex_home.path().join("config.toml"))?;
+    let config = std::fs::read_to_string(path)?;
     let config_value = toml::from_str::<TomlValue>(&config)?;
     let memories = config_value
         .as_table()

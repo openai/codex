@@ -176,8 +176,8 @@ async fn settings_picker_save_failures_reveal_their_errors() -> Result<()> {
         },
         AppEvent::PersistPlanModeReasoningEffort(Some(ReasoningEffortConfig::High)),
         AppEvent::UpdateMemorySettings {
-            use_memories: true,
-            generate_memories: true,
+            use_memories: !app.chat_widget.config_ref().memories.use_memories,
+            generate_memories: app.chat_widget.config_ref().memories.generate_memories,
         },
         AppEvent::EnableFeatureForNewThreads(Feature::MemoryTool),
         AppEvent::KeymapCaptured {

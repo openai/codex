@@ -302,6 +302,13 @@ impl ChatWidget {
         self.plugin_install_apps_needing_auth.clear();
         self.bottom_pane
             .dismiss_view_by_id(super::plugins::PLUGINS_SELECTION_VIEW_ID);
+        if self
+            .bottom_pane
+            .dismiss_view_by_id(super::plugins::PLUGINS_CHECK_VIEW_ID)
+            && self.no_modal_or_popup_active()
+        {
+            self.app_event_tx.send(AppEvent::SettingsSelectionClosed);
+        }
     }
 
     pub(crate) fn invalidate_account_state(&mut self) {
