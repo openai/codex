@@ -271,6 +271,7 @@ impl StatsigEvaluations {
                 let (auth, factory) = auth_manager
                     .auth_with_http_client_factory()
                     .await
+                    .filter(|(auth, _)| auth_manager.refresh_failure_for_auth(auth).is_none())
                     .context(telemetry::WAITING_AUTH)?;
                 let owner = auth_manager
                     .auth_owner_for(&auth)
