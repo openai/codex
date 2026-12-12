@@ -30,7 +30,7 @@ async fn resize_reflow_preserves_configured_scrollback_beyond_the_visible_viewpo
     let chat_height = app.with_chat_widget_frame(
         screen_size.width,
         app.inline_backdrop_width(screen_size.width),
-        |height, _| height,
+        |height, _, _| height,
     );
     let visible_history_rows = screen_size
         .height

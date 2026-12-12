@@ -275,6 +275,8 @@ pub(super) async fn prepare_startup_tooltip_override(
     config: &mut crate::local_settings::LocalSettings,
     available_models: &[ModelPreset],
     is_first_run: bool,
+    owned_screen: bool,
+    selected: Option<&str>,
 ) -> Option<String> {
     if is_first_run || !config.tui.show_tooltips {
         return None;
@@ -282,6 +284,19 @@ pub(super) async fn prepare_startup_tooltip_override(
 
     let tooltip_override =
         select_model_availability_nux(available_models, &config.tui.model_availability_nux)?;
+    use super::model_welcome::target;
+    if tooltip_override.model_slug == target::ASTRA
+        && (selected == Some(target::ASTRA)
+            || target::announced_model(available_models).is_none()
+            || !target::eligible(available_models, selected?, chrono::Utc::now().timestamp()))
+    {
+        return None;
+    }
+    // The fullscreen header hides tips. Retain the message for scrollback without
+    // charging the hidden tip against its display limit.
+    if owned_screen {
+        return Some(tooltip_override.message);
+    }
 
     let shown_count = config
         .tui

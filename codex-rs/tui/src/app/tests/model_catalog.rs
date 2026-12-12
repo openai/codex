@@ -463,12 +463,27 @@ async fn prepare_startup_tooltip_override_persists_model_availability_nux_count(
     });
 
     let mut local_settings = crate::test_support::client_settings(&config);
+    let stored = std::fs::read(&local_settings.user_config_path).ok();
+    let hidden = prepare_startup_tooltip_override(
+        &mut local_settings,
+        &presets,
+        /*is_first_run*/ false,
+        /*owned_screen*/ true,
+        /*selected*/ None,
+    )
+    .await;
+    let counts = &local_settings.tui.model_availability_nux.shown_count;
+    assert!(counts.is_empty());
+    assert_eq!(std::fs::read(&local_settings.user_config_path).ok(), stored);
     let tooltip = prepare_startup_tooltip_override(
         &mut local_settings,
         &presets,
         /*is_first_run*/ false,
+        /*owned_screen*/ false,
+        /*selected*/ None,
     )
     .await;
+    assert_eq!(hidden, tooltip);
 
     assert_eq!(tooltip.as_deref(), Some("gpt-5.6-terra is available"));
     assert_eq!(

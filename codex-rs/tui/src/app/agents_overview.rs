@@ -1422,6 +1422,7 @@ impl App {
                 .await;
         }
         if !read_only && !is_new_session && !self.chat_widget.fork_in_progress {
+            self.offer_resumed_model(root_thread_id);
             self.maybe_prompt_resume_paused_goal_after_resume(app_server, root_thread_id)
                 .await;
         }

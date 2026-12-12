@@ -64,7 +64,7 @@ fn new_startup_decoration_tracks_draft_and_session_action() {
     }
     assert_eq!(
         blossom_visible,
-        [true, false, true, false, false, false, true]
+        [true, true, true, false, false, false, true]
     );
 }
 

@@ -171,6 +171,7 @@ pub(crate) async fn make_test_app() -> Box<App> {
         backend_registry: Default::default(),
         local_settings: chat_widget.local_settings.clone(),
         app_event_tx,
+        model_offers: Default::default(),
         thread_views: ThreadViews::new(Default::default(), chat_widget),
         workspace_command_runner: None,
         backend_preference_context: backend_selection::BackendPreferenceContext::new(

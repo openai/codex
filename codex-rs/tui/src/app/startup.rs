@@ -224,6 +224,8 @@ impl App {
             && self.pending_thread_switch_resets == 0
             && (app_event_rx.is_empty()
                 || (!self.chat_widget.has_pending_submission()
+                    // Apply earlier effort changes before a trial can switch models.
+                    && self.presented_trial().is_none()
                     && !self.backtrack.revert_queued
                     && !self.config.features.enabled(Feature::TuiMultiBackend)
                     && !self.side_retention_enabled(tui)
@@ -777,6 +779,7 @@ impl App {
                     );
                 }
                 // Count a startup tooltip once the initial chat widget can render it.
+                let owned_screen = tui.is_owned_screen();
                 let startup_tooltip_override = if start_in_agents_overview {
                     None
                 } else {
@@ -787,6 +790,8 @@ impl App {
                                 &mut local_settings,
                                 &available_models,
                                 is_first_run,
+                                owned_screen,
+                                model.as_deref(),
                             ),
                         )
                         .await
@@ -1183,6 +1188,7 @@ See the Codex keymap documentation for supported actions and examples."
                 initial_generation,
             )]),
             app_event_tx,
+            model_offers: Default::default(),
             thread_views: ThreadViews::new(app_server.backend_id(), chat_widget),
             workspace_command_runner: Some(workspace_command_runner),
             backend_preference_context,
@@ -1326,6 +1332,7 @@ See the Codex keymap documentation for supported actions and examples."
         }
         app.update_visible_history_rows(tui.terminal.last_known_screen_size);
         let initial_session_started_at = Instant::now();
+        let mut resumed_welcome = None;
         if let Some(started) = initial_started_thread {
             let thread_id = started.session.thread_id;
             app.chat_widget
@@ -1351,6 +1358,9 @@ See the Codex keymap documentation for supported actions and examples."
                 app.refresh_saved_chats(&app_server, thread_id);
             }
             view.apply(&mut app, thread_id);
+            if view.is_interactive() && resuming_thread {
+                resumed_welcome = Some(thread_id);
+            }
             if view.is_interactive()
                 && should_prompt_for_paused_goal_after_startup_resume
                 && let Err(err) = startup_draft
@@ -1398,6 +1408,9 @@ See the Codex keymap documentation for supported actions and examples."
         // Keep cancelled resume/fork text editable, but never carry confirmation to another session.
         let mut pending_startup_submission =
             startup_draft.take_submission_intent() && !startup_session_cancelled;
+        if pending_startup_submission || startup_session_cancelled {
+            resumed_welcome = None;
+        }
         let mut pending_startup_draft = Some(startup_draft.into_draft());
         if app_event_rx.is_empty() && !app.has_queued_startup_protected_request() {
             app.chat_widget.restore_startup_input_when_ready(
@@ -1673,6 +1686,14 @@ See the Codex keymap documentation for supported actions and examples."
                             && has_pending_app_events
                         || (!waiting_for_initial_session_configured
                             && app.has_queued_startup_protected_request());
+                // An early scrollback frame can paint an empty composer before draft handoff.
+                if !block_terminal_input_for_pending_startup_events
+                    && pending_startup_draft.is_none()
+                    && let Some(thread) = resumed_welcome.take()
+                {
+                    app.offer_resumed_model(thread);
+                    tui.frame_requester().schedule_frame();
+                }
                 // The screen cache is physical geometry, not the inline viewport. This also
                 // notices the final size after returning from a standalone nested screen.
                 let size = tui.terminal.last_known_screen_size;

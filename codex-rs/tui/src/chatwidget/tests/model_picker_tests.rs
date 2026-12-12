@@ -31,12 +31,14 @@ async fn model_picker_opens_after_discovery_populates_an_empty_catalog() {
     let loading_title = loading.lines().find(|line| line.contains("Loading models"));
     insta::assert_snapshot!(loading_title.unwrap().trim(), @"Loading models…");
     let obsolete = chat.model_popup_request_id.unwrap();
+    assert!(chat.welcome_models().is_none());
     chat.handle_key_event(KeyCode::Esc.into());
     assert!(chat.no_modal_or_popup_active());
     chat.open_model_popup();
     assert!(!chat.on_models_loaded(obsolete, Ok(presets.clone())));
     let request_id = chat.model_popup_request_id.unwrap();
     assert!(chat.on_models_loaded(request_id, Ok(presets)));
+    assert!(chat.welcome_models().is_some());
     let popup = render_bottom_popup(&chat, /*width*/ 80);
     assert_chatwidget_snapshot!("model_selection_popup", popup);
 }
@@ -121,6 +123,7 @@ async fn legacy_remote_picker_keeps_the_server_catalog_unscoped() {
     let mut session = configured_thread_session(ThreadId::new());
     session.model_provider_id = "alternate".into();
     chat.handle_thread_session(session);
+    assert!(chat.welcome_models().is_none());
     chat.open_model_popup();
     assert_eq!(chat.model_catalog.provider(), None);
     assert_eq!(chat.model_catalog.models(), &[preset]);

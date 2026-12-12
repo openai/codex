@@ -2,6 +2,7 @@
 
 use crate::color::is_light;
 
+#[derive(Clone, PartialEq)]
 pub(super) struct Lighting {
     pub(super) background: [f64; 3],
     pub(super) key: [f64; 3],

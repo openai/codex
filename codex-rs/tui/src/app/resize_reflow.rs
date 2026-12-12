@@ -299,7 +299,7 @@ impl App {
             .with_chat_widget_frame(
                 viewport_width,
                 self.inline_backdrop_width(viewport_width),
-                |desired_height, _| desired_height,
+                |desired_height, _, _| desired_height,
             )
             .min(screen_size.height);
         self.transcript_reflow.set_visible_history_rows(

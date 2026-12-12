@@ -24,6 +24,9 @@ impl ChatWidget {
 
     pub(crate) fn park_view(&mut self, key: crate::backend_id::ThreadKey) {
         self.view_id().set_parked_key(Some(key));
+        if let Some(welcome) = &mut self.model_welcome {
+            welcome.park();
+        }
         self.statusline_read = None;
     }
 
@@ -162,6 +165,7 @@ impl ChatWidget {
         );
         let config_panel_tui = local_settings.tui.clone();
         let mut widget = Self {
+            model_welcome: (!is_first_run).then(crate::app::ModelWelcome::default),
             empty_state_animation: std::cell::RefCell::new(empty_state_animation),
             daybreak_enabled: false,
             app_event_tx: app_event_tx.clone(),

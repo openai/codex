@@ -264,13 +264,14 @@ async fn submitting_a_draft_dismisses_logo_even_after_clear() -> Result<()> {
         .apply_external_edit("first prompt".to_string());
     draw(&mut app, &mut tui, size)?;
     let drafting = crate::custom_terminal::test_support::last_rendered_buffer(&tui.terminal);
-    assert!(!has_blossom(&tui));
+    assert!(has_blossom(&tui));
     assert!(text(drafting).contains("first prompt"));
     app.chat_widget.apply_external_edit(String::new());
     draw(&mut app, &mut tui, size)?;
     assert!(has_blossom(&tui));
-    app.chat_widget
-        .apply_external_edit("first prompt".to_string());
+    app.chat_widget.handle_paste("first prompt".to_string());
+    draw(&mut app, &mut tui, size)?;
+    assert!(has_blossom(&tui));
     app.chat_widget
         .handle_key_event(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
     draw(&mut app, &mut tui, size)?;

@@ -261,8 +261,16 @@ impl App {
         {
             return false;
         }
+        let track = thread_id == self.active_thread_id()
+            && thread_id == self.chat_widget.thread_id()
+            && self.selected_backend_id() == app_server.backend_id()
+            && self.chat_widget.model_welcome.is_some();
+        let sent = track.then(|| Box::new(params.clone()));
         match app_server.thread_settings_update(params).await {
             Ok(settings_updated) => {
+                if settings_updated && let Some(sent) = sent {
+                    self.track_welcome_write(sent);
+                }
                 if settings_updated
                     && changes_permissions
                     && let Some(thread_id) = thread_id

@@ -491,7 +491,7 @@ async fn chat_widget_frame_reuses_active_cell_height_across_frame_passes() {
     app.with_chat_widget_frame(
         width,
         app.inline_backdrop_width(width),
-        |desired_height, chat_widget| {
+        |desired_height, chat_widget, _| {
             let area = Rect::new(/*x*/ 0, /*y*/ 0, width, desired_height);
             let mut buffer = Buffer::empty(area);
 
@@ -504,7 +504,7 @@ async fn chat_widget_frame_reuses_active_cell_height_across_frame_passes() {
     assert_eq!(desired_height_calls.load(Ordering::Relaxed), 1);
 }
 
-async fn next_thread_settings_updated(
+pub(super) async fn next_thread_settings_updated(
     app_server: &mut AppServerSession,
     thread_id: ThreadId,
 ) -> ThreadSettingsUpdatedNotification {
@@ -9186,6 +9186,7 @@ async fn make_test_app() -> Box<App> {
         terminal_size_tags: Vec::new(),
         backend_event_generations: HashMap::new(),
         app_event_tx,
+        model_offers: Default::default(),
         thread_views: ThreadViews::new(Default::default(), chat_widget),
         workspace_command_runner: None,
         backend_preference_context: backend_selection::BackendPreferenceContext::new(
@@ -9298,6 +9299,7 @@ pub(super) async fn make_test_app_with_channels() -> (
             terminal_size_tags: Vec::new(),
             backend_event_generations: HashMap::new(),
             app_event_tx,
+            model_offers: Default::default(),
             thread_views: ThreadViews::new(Default::default(), chat_widget),
             workspace_command_runner: None,
             backend_preference_context: backend_selection::BackendPreferenceContext::new(

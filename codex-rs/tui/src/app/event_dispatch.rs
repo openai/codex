@@ -3850,7 +3850,7 @@ impl App {
                 user_message,
                 mode,
             } => {
-                return Box::pin(self.handle_start_side(tui, app_server, parent_thread_id, user_message, mode)).await;
+                return crate::boxed_future!(self.handle_start_side(tui, app_server, parent_thread_id, user_message, mode)).await;
             }
             AppEvent::SideCreated {
                 backend_id: _,

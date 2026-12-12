@@ -37,6 +37,7 @@ pub(super) struct Renderer {
     depth: Vec<f32>,
     colors: Vec<u32>,
     cells: Vec<Cell>,
+    pose: Option<([usize; 2], [f64; 2], f64, Lighting)>,
 }
 
 impl Default for Renderer {
@@ -44,6 +45,7 @@ impl Default for Renderer {
         let samples = usize::from(MAX_COLUMNS) * usize::from(MAX_ROWS) * 8;
         Self {
             window_size: None,
+            pose: None,
             shape: vec![0.0; GRID * GRID],
             depth: vec![f32::NEG_INFINITY; samples],
             colors: vec![0; samples],
@@ -94,6 +96,11 @@ impl Renderer {
             let fit = pixels_per_x.min(pixels_per_y);
             scale_x *= fit / pixels_per_x;
             scale_y *= fit / pixels_per_y;
+        }
+        // Editing a draft repeatedly requests the same settled projection.
+        let pose = ([columns, rows], [scale_x, scale_y], phase, light.clone());
+        if self.pose.as_ref() == Some(&pose) {
+            return &self.cells[..rows * columns];
         }
         self.depth.fill(f32::NEG_INFINITY);
         for (i, value) in self.shape.iter_mut().enumerate() {
@@ -200,6 +207,7 @@ impl Renderer {
                 self.cells[row * columns + column] = Cell { dots, rgb };
             }
         }
+        self.pose = Some(pose);
         &self.cells[..rows * columns]
     }
 }

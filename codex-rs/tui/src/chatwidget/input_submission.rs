@@ -165,7 +165,7 @@ impl ChatWidget {
         if self.has_misalignment_policy_violation() {
             return (false, None);
         }
-        self.dismiss_empty_state();
+        self.dismiss_turn_welcome(/*replay_kind*/ None);
         if !self.app_event_tx.view_focused()
             || self.input_queue.rate_limit_recovery_pending
             || (self.daybreak_refresh_pending && !self.turn_lifecycle.agent_turn_running)

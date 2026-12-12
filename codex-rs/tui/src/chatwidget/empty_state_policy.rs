@@ -6,6 +6,24 @@ use crate::empty_state_animation::ComposerState;
 use crate::empty_state_animation::is_startup_cell;
 
 impl ChatWidget {
+    pub(crate) fn welcome_models(&self) -> Option<&[ModelPreset]> {
+        let catalog = &self.model_catalog;
+        (self.model_popup_request_id.is_none()
+            && catalog.provider() == Some(self.config.model_provider_id.as_str())
+            && !catalog.provider_may_have_changed())
+        .then(|| catalog.models())
+    }
+
+    /// Replaying history ends the blank screen and leaves the resumed-thread offer available.
+    pub(super) fn dismiss_turn_welcome(&mut self, replay_kind: Option<ReplayKind>) {
+        if replay_kind.is_none()
+            && let Some(welcome) = &mut self.model_welcome
+        {
+            welcome.dismiss();
+        }
+        self.dismiss_empty_state();
+    }
+
     pub(crate) fn on_history_cell_inserted(&mut self, cell: &dyn HistoryCell) {
         if is_startup_cell(cell) {
             return;

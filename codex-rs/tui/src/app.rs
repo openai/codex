@@ -254,6 +254,8 @@ mod loaded_threads;
 mod managed_worktree_creation;
 mod misalignment_policy;
 mod model_defaults;
+mod model_welcome;
+pub(crate) use model_welcome::ModelWelcome;
 mod new_session;
 mod quick_dials;
 pub(crate) mod remote_control;
@@ -604,6 +606,7 @@ pub(crate) struct App {
     backend_event_generations: HashMap<crate::backend_id::BackendId, uuid::Uuid>,
     backend_registry: backend_registry::BackendRegistry,
     pub(crate) thread_views: ThreadViews,
+    model_offers: model_welcome::Introductions,
     workspace_command_runner: Option<WorkspaceCommandRunner>,
     /// Legacy bootstrap and server-setting inputs; local preferences live in `local_settings`.
     pub(crate) config: Config,
@@ -1326,6 +1329,12 @@ impl App {
             return Ok(AppRunControl::Continue);
         }
         self.cancel_primed_browsing_for_event(&event);
+        // Route against the last presented frame, before transcript input can redraw it.
+        if matches!(event, TuiEvent::Key(_) | TuiEvent::Mouse(_))
+            && self.try_model_welcome(tui, app_server, &event).await
+        {
+            return Ok(AppRunControl::Continue);
+        }
         // Transcript interactions consume otherwise-unhandled keys; let enabled voice controls
         // reach App.
         if !matches!(&event, TuiEvent::Key(key)
@@ -1722,7 +1731,7 @@ impl App {
         // Rebuild it once when returning to a content-height chat viewport.
         let restoring_inline_viewport = !tui.is_alt_screen_active()
             && tui.terminal.viewport_area.height == screen_size.height
-            && self.with_chat_widget_frame(screen_size.width, width, |height, _| height)
+            && self.with_chat_widget_frame(screen_size.width, width, |height, _, _| height)
                 < screen_size.height;
         if !dashboard_visible && (dashboard_was_visible || restoring_inline_viewport) {
             self.schedule_immediate_resize_reflow(tui);
@@ -1731,11 +1740,13 @@ impl App {
         let hud = self.workspace_hud(tui, screen_size.into());
         self.chat_widget.begin_steer_hint_draw();
         let mut rendered_area = Rect::default();
-        self.with_chat_widget_frame(screen_size.width, width, |desired_height, chat_widget| {
+        let mut welcome = None;
+        let viewport = screen_size.width;
+        self.with_chat_widget_frame(viewport, width, |height, chat_widget, hint| {
             let desired_height = if dashboard_visible {
                 screen_size.height
             } else {
-                desired_height
+                height
             };
             tui.draw_with_resize_reflow(desired_height, screen_size, hud, |frame| {
                 let area = Rect {
@@ -1745,6 +1756,11 @@ impl App {
                 rendered_area = area;
                 let widget_area = frame.area();
                 chat_widget.render(widget_area, frame.buffer);
+                if let Some((offer, gap)) = hint {
+                    let mut row = gap.area.get();
+                    row.width = row.width.min(self.chat_widget.history_wrap_width(width));
+                    welcome = offer.render_inline(row, frame.buffer);
+                }
                 if let Some(previews) = &self.chat_widget.composer_images {
                     frame.image_placements = previews.placements.take();
                 }
@@ -1755,6 +1771,7 @@ impl App {
                 }
             })
         })?;
+        self.present_model_welcome(welcome);
         self.chat_widget.finish_steer_hint_draw();
         Ok(rendered_area)
     }
@@ -1771,21 +1788,40 @@ impl App {
         &self,
         viewport_width: u16,
         width: u16,
-        render: impl FnOnce(u16, &dyn Renderable) -> T,
+        render: impl FnOnce(
+            u16,
+            &dyn Renderable,
+            Option<(model_welcome::Offer, &crate::bottom_pane::ComposerGap)>,
+        ) -> T,
     ) -> T {
         let footer = self.scrollback_cycle_footer(width);
+        let hint_width = usize::from(self.chat_widget.history_wrap_width(width));
+        let offer = self
+            .model_offer(/*fresh*/ None, /*owned*/ false)
+            .filter(|offer| footer.is_none() && offer.compact_hint().width() + 2 <= hint_width);
+        let gap = crate::bottom_pane::ComposerGap {
+            needs_separator: true,
+            ..Default::default()
+        };
         let options = match &footer {
             Some(footer) => crate::bottom_pane::ComposerRenderOptions {
                 footer: Some(footer),
                 command_popup_placement: crate::bottom_pane::CommandPopupPlacement::Hidden,
                 ..Default::default()
             },
-            None => Default::default(),
+            None => crate::bottom_pane::ComposerRenderOptions {
+                composer_gap: offer.as_ref().map(|_| &gap),
+                ..Default::default()
+            },
         };
         let chat_widget = self
             .chat_widget
             .as_renderable_with_options(options, viewport_width.saturating_sub(width));
-        render(chat_widget.desired_height(viewport_width), &chat_widget)
+        render(
+            chat_widget.desired_height(viewport_width),
+            &chat_widget,
+            offer.map(|offer| (offer, &gap)),
+        )
     }
 }
 

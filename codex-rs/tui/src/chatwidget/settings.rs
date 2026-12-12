@@ -532,7 +532,7 @@ impl ChatWidget {
         Some(mask)
     }
 
-    pub(super) fn active_mode_kind(&self) -> ModeKind {
+    pub(crate) fn active_mode_kind(&self) -> ModeKind {
         self.active_collaboration_mask
             .as_ref()
             .and_then(|mask| mask.mode)

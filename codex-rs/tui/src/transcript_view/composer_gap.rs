@@ -5,6 +5,7 @@ use super::*;
 use crate::clipboard_copy::CopyStatus;
 use crate::footer_hint::first_fitting_line;
 use crate::terminal_hyperlinks::HyperlinkParagraph;
+use ratatui::layout::Alignment;
 use ratatui::style::Style;
 use std::time::Duration;
 use std::time::Instant;
@@ -16,6 +17,10 @@ pub(super) struct CopyFeedback {
 }
 
 impl TranscriptView {
+    pub(crate) fn rendered_composer_hint(&self) -> Option<Rect> {
+        self.composer_tip.as_ref().map(|(area, _)| *area)
+    }
+
     pub(crate) fn composer_gap_has_content(
         &self,
         width: u16,
@@ -105,7 +110,11 @@ impl TranscriptView {
         self.render_follow_control(Some(area), buffer);
         if let Some(hint) = self.fitting_composer_hint(area.width, hint) {
             let width = hint.width() as u16;
-            let target = Rect::new(area.right() - width - 1, area.y, width, /*height*/ 1);
+            let x = match hint.line.alignment {
+                Some(Alignment::Left) => area.x,
+                _ => area.right() - width - 1,
+            };
+            let target = Rect::new(x, area.y, width, /*height*/ 1);
             HyperlinkParagraph::new(std::slice::from_ref(hint), Style::default())
                 .render(target, buffer);
             self.composer_tip = Some((target, hint.clone()));

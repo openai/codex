@@ -277,7 +277,7 @@ impl ChatWidget {
             action,
             QueuedInputAction::ParseSlash | QueuedInputAction::PersistentCommand
         ) {
-            self.dismiss_empty_state();
+            self.dismiss_turn_welcome(/*replay_kind*/ None);
         }
         if !should_run_now || action != QueuedInputAction::Plain {
             let queued_slash_prompt = action == QueuedInputAction::ParseSlash

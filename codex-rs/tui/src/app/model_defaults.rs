@@ -233,6 +233,22 @@ impl App {
             }
             return;
         }
+        if let Some(message) = self
+            .apply_local_session_model(app_server, model, effort, service_tier)
+            .await
+        {
+            self.chat_widget.add_info_message(message, /*hint*/ None);
+        }
+    }
+
+    /// The picker writes a receipt to history. The welcome confirms in place.
+    pub(super) async fn apply_local_session_model(
+        &mut self,
+        app_server: &mut AppServerSession,
+        model: String,
+        effort: Option<ReasoningEffort>,
+        service_tier: Option<String>,
+    ) -> Option<String> {
         // Changing effort or speed for the effective model must preserve permissions.
         let model_changed = self.chat_widget.current_model() != model;
         let params = if model_changed {
@@ -242,7 +258,7 @@ impl App {
         };
         if let Some(mut params) = params {
             if params.permissions.is_some() && self.reject_pending_permission_change() {
-                return;
+                return None;
             }
             params.effort = effort.clone();
             params.collaboration_mode = Some(
@@ -266,14 +282,14 @@ impl App {
             };
             if !self.send_model_settings_update(app_server, params).await {
                 if app_server.thread_settings_update_supported {
-                    return;
+                    return None;
                 }
                 if app_server.thread_params_mode().settings_owner() == ThreadSettingsOwner::Server {
                     self.chat_widget.add_error_message(
                         "This cloud conversation does not support changing its model from the TUI."
                             .into(),
                     );
-                    return;
+                    return None;
                 }
                 if service_tier
                     .as_deref()
@@ -283,7 +299,7 @@ impl App {
                         "Model selection requires an app server with thread/settings/update support."
                             .into(),
                     );
-                    return;
+                    return None;
                 }
             }
         }
@@ -327,7 +343,7 @@ impl App {
         self.sync_active_thread_service_tier_to_cached_session()
             .await;
         let message = session_model_confirmation(&model, effort.as_ref(), service_tier.as_deref());
-        self.chat_widget.add_info_message(message, /*hint*/ None);
+        Some(message)
     }
 
     pub(super) async fn persist_model_defaults(

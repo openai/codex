@@ -207,12 +207,16 @@ impl ChatWidget {
                 .clone_from(&self.config.service_tier);
             return;
         }
-        self.effective_service_tier = service_tier_resolution::effective_service_tier(
+        self.effective_service_tier = self.service_tier_for(self.current_model());
+    }
+
+    pub(crate) fn service_tier_for(&self, model: &str) -> Option<String> {
+        service_tier_resolution::effective_service_tier(
             self.config.service_tier.as_deref(),
             self.local_settings.notices.fast_default_opt_out,
             self.config.features.get(),
-            self.current_model(),
-            &self.model_catalog.try_list_models().unwrap_or_default(),
-        );
+            model,
+            self.model_catalog.models(),
+        )
     }
 }

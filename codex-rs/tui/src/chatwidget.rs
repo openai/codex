@@ -556,6 +556,7 @@ pub(crate) enum PendingCloudStatus {
 /// active work, arming the double-press quit shortcut, and requesting shutdown-first exit.
 pub(crate) struct ChatWidget {
     pub(crate) bidi_layout: bool,
+    pub(crate) model_welcome: Option<crate::app::ModelWelcome>,
     pub(crate) empty_state_animation:
         std::cell::RefCell<crate::empty_state_animation::EmptyStateAnimation>,
     /// Saved thread preference. A model that requires Daybreak overrides this for its turns.

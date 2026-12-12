@@ -185,8 +185,9 @@ fn first_screen_single_click_replays_the_visible_blossom() {
     assert!(animation.handle_mouse(click));
     assert_eq!(
         draw(&mut animation, &mut buffer, Some(ComposerState::Draft)),
-        None
+        Some(FRAME_INTERVAL)
     );
+    animation.spin_elapsed = sequence::SPIN_DURATION + sequence::STATIC_FADE;
     assert!(!animation.handle_mouse(click));
     assert_eq!(
         draw(&mut animation, &mut buffer, Some(ComposerState::Empty)),
