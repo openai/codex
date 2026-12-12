@@ -21,6 +21,7 @@ use codex_history::VerifiedAnswer;
 use codex_history::VerifiedQuestionAnswer;
 use codex_login::CodexAuth;
 use codex_protocol::config_types::ApprovalsReviewer;
+use codex_protocol::models::ResponseItem;
 use codex_protocol::protocol::AskForApproval;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::Op;
@@ -28,7 +29,10 @@ use codex_protocol::protocol::ThreadHistoryMode;
 use codex_protocol::protocol::ThreadRolledBackEvent;
 use codex_protocol::protocol::ThreadSettingsOverrides;
 use codex_protocol::user_input::UserInput;
+use codex_thread_store::ForkBoundary;
+use codex_thread_store::InheritedHistoryVisibility;
 use codex_thread_store::LoadThreadHistoryParams;
+use codex_thread_store::PrepareForkParams;
 use core_test_support::AnswerPrompt;
 use core_test_support::responses;
 use core_test_support::skip_if_no_network;
@@ -122,7 +126,7 @@ async fn independent_history_resume_filters_rolled_back_sources(compaction: &str
         .build_with_auto_env(&server)
         .await?;
     // The assistant source was accepted after the queued input but persisted before it.
-    let history = [
+    let mut history = [
         ("user", "Staging only.", 0),
         ("assistant", "Deploy staging?", 2),
         ("user", "Also run tests.", 1),
@@ -137,6 +141,11 @@ async fn independent_history_resume_filters_rolled_back_sources(compaction: &str
         unreachable!()
     };
     let original = original.item.clone();
+    let mut reasoning: ResponseItem = serde_json::from_value(
+        responses::ev_reasoning_item("rs_staging", &["Check the target."], &[])["item"].take(),
+    )?;
+    history.insert(1, RolloutItem::ResponseItem(reasoning.clone().into()));
+    reasoning.clear_encrypted_content();
     test.codex.ensure_rollout_materialized().await;
     test.codex.append_rollout_items(&history).await?;
     let thread = resume(&test, &test.codex, history).await?;
@@ -163,6 +172,35 @@ async fn independent_history_resume_filters_rolled_back_sources(compaction: &str
     // Paginated replay starts at the compacted window, where the queued assistant
     // source is gone. Its ordering must survive in the separate Guardian checkpoint.
     let mut history = saved_history(&test, &thread).await?;
+    let checkpoint = history
+        .iter()
+        .find_map(|item| match item {
+            RolloutItem::Compacted(item) => item.guardian_history.as_ref(),
+            _ => None,
+        })
+        .expect("independent review checkpoint");
+    assert_eq!(checkpoint.0[1].item, reasoning);
+    let prepared = test
+        .thread_store
+        .prepare_fork(PrepareForkParams {
+            thread_id: thread.startup_metadata().thread_id,
+            boundary: ForkBoundary::Latest,
+        })
+        .await?;
+    let fork = test
+        .thread_manager
+        .fork_prepared_thread(
+            StartThreadOptions::new(test.config.clone()),
+            prepared,
+            InheritedHistoryVisibility::Full,
+        )
+        .await?;
+    let fork_history = fork.thread.conversation_history_snapshot().await;
+    assert_eq!(
+        fork_history.review_items().collect::<Vec<_>>(),
+        snapshot.review_items().collect::<Vec<_>>()
+    );
+    fork.thread.shutdown_and_wait().await?;
     let rollback = RolloutItem::EventMsg(EventMsg::ThreadRolledBack(ThreadRolledBackEvent {
         num_turns: 1,
     }));
@@ -174,7 +212,7 @@ async fn independent_history_resume_filters_rolled_back_sources(compaction: &str
     let snapshot = thread.conversation_history_snapshot().await;
     assert_eq!(
         snapshot.review_items().cloned().collect::<Vec<_>>(),
-        vec![original]
+        vec![original, reasoning]
     );
     thread.shutdown_and_wait().await?;
     Ok(())

@@ -134,18 +134,120 @@ fn byte_limits_are_independent_and_oversized_items_do_not_clear_history() {
     let oversized = "x".repeat(MAX_BYTES_PER_KIND);
     history.record(&message(&oversized).into());
     history.record(&tool(&oversized).into());
-    history.record(
-        &ResponseItem::Reasoning {
-            id: None,
-            summary: Vec::new(),
-            // Serialization omits this content, but retention must still count it.
-            content: Some(vec![ReasoningItemContent::Text { text: oversized }]),
-            encrypted_content: None,
-            internal_chat_message_metadata_passthrough: None,
-        }
-        .into(),
-    );
+    let mut reasoning = ResponseItemEnvelope::new(ResponseItem::Reasoning {
+        id: None,
+        summary: Vec::new(),
+        // Serialization omits this content, but retention must still count it.
+        content: Some(vec![ReasoningItemContent::Text { text: oversized }]),
+        encrypted_content: Some("opaque".to_owned()),
+        internal_chat_message_metadata_passthrough: None,
+    });
+    history.record(&reasoning);
+    reasoning.item.clear_encrypted_content();
+    history.record(&reasoning);
     assert_eq!(history.items().collect::<Vec<_>>(), vec![&keep, &large]);
+}
+
+#[test]
+fn reasoning_projection_preserves_checkpoint_provenance_and_review_inputs() {
+    let legacy: GuardianHistoryCheckpoint = serde_json::from_value(json!([
+        message("Check the build."),
+        {
+            "type": "reasoning", "id": "rs_item042",
+            "id_allocation": {"prefix": "rs", "salt": "item", "ordinal": 9, "value": 42},
+            "summary": [{"type": "summary_text", "text": "Check the logs."}],
+            "content": [
+                {"type": "reasoning_text", "text": "Read the build log."},
+                {"type": "text", "text": "Look for failures."}
+            ],
+            "encrypted_content": "parent ciphertext",
+            "internal_chat_message_metadata_passthrough": {"turn_id": "turn-1"},
+            "guardian_metadata": {"history_sequence": 7}
+        },
+        {"type": "reasoning", "id": "rs_empty", "summary": [], "encrypted_content": "parent ciphertext"},
+        {
+            "type": "function_call", "name": "check", "arguments": "{}",
+            "call_id": "call", "encrypted_content": "tool ciphertext"
+        }
+    ])).unwrap();
+    let mut history = TranscriptHistory::default();
+    history.reset(&legacy.0);
+    let mut expected = legacy.clone();
+    for entry in &mut expected.0 {
+        if let ResponseItem::Reasoning {
+            encrypted_content, ..
+        } = &mut entry.item
+        {
+            *encrypted_content = None;
+        }
+    }
+    let projected = history.checkpoint();
+    assert_eq!(projected, expected);
+    let wire = serde_json::to_value(projected).unwrap();
+    // ResponseItemId equality only compares wire IDs.
+    assert_eq!(wire[1]["id_allocation"]["ordinal"], 9);
+    let checkpoint: GuardianHistoryCheckpoint = serde_json::from_value(wire).unwrap();
+    assert_eq!(checkpoint, expected);
+    let mut restored = TranscriptHistory::default();
+    restored.reset(&checkpoint.0);
+
+    let original = legacy
+        .0
+        .into_iter()
+        .map(|entry| entry.item)
+        .collect::<Vec<_>>();
+    for mut profile in [
+        crate::ContextProfile::synchronous(),
+        crate::ContextProfile::asynchronous(),
+    ] {
+        for include_reasoning in [false, true] {
+            profile.transcript.options.include_reasoning = include_reasoning;
+            let prepare = |source: &dyn SectionHistory| {
+                let entries = crate::collect_transcript(source, &profile.transcript);
+                profile
+                    .prepare_transcript(&entries, /*entry_number_offset*/ 0)
+                    .items
+            };
+            let before = prepare(&original);
+            assert_eq!(prepare(&history), before);
+            assert_eq!(prepare(&restored), before);
+        }
+    }
+}
+
+#[test]
+fn reasoning_uses_projected_bytes_before_and_after_resume() {
+    let user = ResponseItemEnvelope::new(message("Keep this instruction."));
+    let older = ResponseItemEnvelope::new(tool(&"x".repeat(MAX_BYTES_PER_KIND - 8192)));
+    let reasoning = ResponseItemEnvelope::new(ResponseItem::Reasoning {
+        id: None,
+        summary: Vec::new(),
+        content: Some(vec![ReasoningItemContent::ReasoningText {
+            text: "Check the result.".into(),
+        }]),
+        encrypted_content: Some("x".repeat(MAX_BYTES_PER_KIND)),
+        internal_chat_message_metadata_passthrough: None,
+    });
+    let next = ResponseItemEnvelope::new(tool(&"y".repeat(8192)));
+    for budgeting in [ContextBudgeting::Fixed, ContextBudgeting::Elastic] {
+        let mut live = TranscriptHistory::new(/*generation*/ 0, budgeting);
+        live.record(&user);
+        live.record(&older);
+        live.record(&reasoning);
+        assert_eq!(live.items.len(), 3);
+        let encoded = serde_json::to_vec(&live.checkpoint()).unwrap();
+        let checkpoint: GuardianHistoryCheckpoint = serde_json::from_slice(&encoded).unwrap();
+        let mut resumed = TranscriptHistory::new(/*generation*/ 0, budgeting);
+        resumed.reset(&checkpoint.0);
+        assert_eq!(live.items, resumed.items);
+        live.record(&next);
+        resumed.record(&next);
+        assert_eq!(live.items, resumed.items);
+        assert_eq!(
+            live.reviewable_items().collect::<Vec<_>>(),
+            vec![&user, &checkpoint.0[2], &next]
+        );
+    }
 }
 
 #[test]

@@ -8,6 +8,7 @@
 //! Fixed storage bounds entry counts; elastic storage uses byte limits only.
 //! Non-user overflow evicts whole entries in chunks to leave room for appends.
 //! User messages retain as much history as their separate limits allow.
+//! Reasoning retains only reviewable fields and provenance, never the parent's ciphertext.
 
 use std::borrow::Cow;
 use std::collections::VecDeque;
@@ -32,7 +33,7 @@ use codex_history::RetainedInputSource;
 
 const MAX_ITEMS_PER_KIND: usize = 128;
 const NON_USER_RETENTION_DIVISOR: usize = 2;
-// Encoded payloads (including omitted reasoning) plus the fixed ResponseItem size.
+// Encoded projections (including plaintext omitted by serde) plus the fixed envelope size.
 // Each kind gets half the storage budget; tool traffic cannot evict user messages.
 const MAX_BYTES_PER_KIND: usize = 4 * 1024 * 1024;
 const NON_USER_LOW_WATERMARK_BYTES: usize = MAX_BYTES_PER_KIND / NON_USER_RETENTION_DIVISOR;
@@ -111,6 +112,41 @@ impl TranscriptHistory {
             let Some(projection) = audio_projection(envelope, &mut size) else {
                 return;
             };
+            Cow::Owned(projection)
+        } else if let ResponseItem::Reasoning {
+            id,
+            summary,
+            content,
+            encrypted_content: Some(_),
+            internal_chat_message_metadata_passthrough,
+        } = item
+        {
+            // Check the borrowed fields before cloning. Measure the projected
+            // envelope below just like a checkpoint that already lacks ciphertext.
+            let fields = (
+                id.as_deref(),
+                summary,
+                content,
+                internal_chat_message_metadata_passthrough,
+                &envelope.metadata,
+            );
+            if serde_json::to_writer(BoundedSize { ..size }, &fields).is_err() {
+                return;
+            }
+            let projection = ResponseItemEnvelope {
+                item: ResponseItem::Reasoning {
+                    id: id.clone(),
+                    summary: summary.clone(),
+                    content: content.clone(),
+                    encrypted_content: None,
+                    internal_chat_message_metadata_passthrough:
+                        internal_chat_message_metadata_passthrough.clone(),
+                },
+                metadata: envelope.metadata.clone(),
+            };
+            if size.measure_envelope(&projection).is_err() {
+                return;
+            }
             Cow::Owned(projection)
         } else if size.measure_envelope(envelope).is_ok() {
             Cow::Borrowed(envelope)
