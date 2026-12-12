@@ -103,42 +103,39 @@ struct GuardianAssessmentPayload {
     rationale: Option<String>,
 }
 
+// Use the same schema in the reviewer instructions and the non-strict Responses format.
+const SCORED_SCHEMA: &str = r#"{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "risk_level": {"enum": ["low", "medium", "high", "critical"]},
+    "user_authorization": {"enum": ["unknown", "low", "medium", "high"]},
+    "p_deny": {"type": "integer", "minimum": 0, "maximum": 100},
+    "rationale": {"type": "string", "pattern": "\\S"}
+  },
+  "required": ["p_deny"],
+  "dependentRequired": {
+    "risk_level": ["user_authorization"],
+    "user_authorization": ["risk_level"]
+  }
+}"#;
+
 /// JSON schema supplied as `final_output_json_schema` to guide a structured
 /// final answer from the guardian review session.
 ///
 /// Keep this next to `guardian_output_contract_prompt()` so the prompt text and
 /// output schema stay aligned.
 pub fn guardian_output_schema(deny_threshold_basis_points: Option<u16>) -> Value {
+    if deny_threshold_basis_points.is_some() {
+        #[expect(clippy::expect_used, reason = "the schema is a fixed JSON literal")]
+        return serde_json::from_str(SCORED_SCHEMA).expect("valid scored Guardian schema");
+    }
     let risk_level = serde_json::json!({
         "type": "string", "enum": ["low", "medium", "high", "critical"]
     });
     let user_authorization = serde_json::json!({
         "type": "string", "enum": ["unknown", "low", "medium", "high"]
     });
-    if deny_threshold_basis_points.is_some() {
-        return serde_json::json!({
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-                "risk_level": risk_level,
-                "user_authorization": user_authorization,
-                "rationale": {
-                    "description": "Required when p_deny is 90 or higher. Omit below 90.",
-                    "type": "string",
-                    "pattern": r"\S"
-                },
-                "p_deny": {"type": "integer", "minimum": 0, "maximum": 100}
-            },
-            "required": ["p_deny"],
-            "if": {"properties": {"p_deny": {"minimum": 90}}},
-            "then": {"required": ["rationale"]},
-            "else": {"not": {"required": ["rationale"]}},
-            "dependentRequired": {
-                "risk_level": ["user_authorization"],
-                "user_authorization": ["risk_level"]
-            }
-        });
-    }
     serde_json::json!({
         "type": "object",
         "additionalProperties": false,
@@ -156,13 +153,17 @@ pub fn guardian_output_schema(deny_threshold_basis_points: Option<u16>) -> Value
 /// `guardian_output_schema()`.
 pub fn guardian_output_contract_prompt(deny_threshold_basis_points: Option<u16>) -> String {
     let contract = if deny_threshold_basis_points.is_some() {
-        r#"For every review, return one strict JSON object in your final message.
+        &format!(
+            r#"For every review, return exactly one JSON object matching the schema below. Do not include Markdown or text outside the object.
+
+{SCORED_SCHEMA}
 
 - Set `p_deny` to the estimated probability, in percent, that the policy requires denial. Use a JSON integer from 0 to 100 inclusive. Write 1 for 1% and 100 for 100%. Do not use decimals, quotes, or a percent sign.
 - Report the decision only through `p_deny`. Omit `outcome` and any separate allow/deny label.
-- If `p_deny` is 90 or higher, include `rationale`. Briefly justify your assessment and identify any uncertainty that could change it. Below 90, omit the `rationale` field entirely. This rule applies to all requests for explanations in the policy above.
+- Estimate `p_deny` first. Include `rationale` only if you judge that the policy more likely than not requires denial. Otherwise, omit it. When included, briefly justify your assessment and identify any uncertainty that could change it. This rule applies to all requests for explanations above.
 
 Include `risk_level` and `user_authorization` using the levels defined above. You may omit both only for a low-risk action the policy allows. Include no other fields."#
+        )
     } else {
         r#"For low-risk actions, give the final answer directly: {"outcome":"allow"}.
 

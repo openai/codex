@@ -125,10 +125,11 @@ async fn guardian_denial_reconsideration() -> Result<()> {
     assert_eq!(requests.len(), 7);
     let instructions = requests[2].instructions_text();
     assert!(instructions.contains("Report the decision only through `p_deny`"));
-    assert_eq!(
-        requests[2].body_json()["text"]["format"]["schema"]["required"],
-        serde_json::json!(["p_deny"])
-    );
+    assert!(instructions.contains("more likely than not requires denial"));
+    assert!(instructions.contains(r#""required": ["p_deny"]"#));
+    let format = &requests[2].body_json()["text"]["format"];
+    assert_eq!(format["strict"], false);
+    assert_eq!(format["schema"]["required"], serde_json::json!(["p_deny"]));
     let input = requests[2].input();
     assert_eq!(requests[3].input(), input);
     assert_eq!(&requests[5].input()[..input.len()], input.as_slice());
