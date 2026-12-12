@@ -6181,76 +6181,6 @@ async fn server_only_profile_selection_keeps_turns_on_the_selected_profile() -> 
 }
 
 #[tokio::test]
-async fn remote_resume_rejects_explicit_permission_override() -> Result<()> {
-    let (mut app, mut events, _ops) = make_test_app_with_channels().await;
-    let endpoint = crate::resolve_remote_addr("ws://127.0.0.1:8765")?;
-
-    let home = tempdir()?;
-    std::fs::write(
-        home.path().join("config.toml"),
-        "default_permissions = \":workspace\"\n",
-    )?;
-    app.config.codex_home = home.path().to_path_buf().abs();
-    let mut server = crate::start_embedded_app_server_for_picker(&app.config).await?;
-    let backend_id = server.backend_id();
-    app.cli_kv_overrides
-        .push(("default_permissions".into(), ":workspace".into()));
-    assert!(
-        !config_persistence::has_explicit_resume_permission_override(
-            &app.config,
-            &app.harness_overrides
-        )
-    );
-    let refreshed = app
-        .rebuild_config_for_cwd(app.config.cwd.to_path_buf())
-        .await?;
-    assert!(config_persistence::has_explicit_resume_permission_override(
-        &refreshed,
-        &app.harness_overrides
-    ));
-    let mut tui = crate::tui::test_support::make_test_tui()?;
-    let mut settings = app.backend_settings();
-    settings.target = crate::AppServerTarget::Remote { endpoint };
-    let result = app
-        .prepare_target_session(
-            &mut tui,
-            &mut server,
-            &SessionTarget {
-                backend_id,
-                thread_id: ThreadId::new(),
-                path: None,
-                cwd: None,
-                history_mode: None,
-            },
-            super::resume_preparation::ResumeSource::Backend(&settings),
-        )
-        .await;
-    assert!(matches!(result, Err(AppRunControl::Continue)));
-    assert_eq!(app.active_thread_id(), None);
-    let cell = std::iter::from_fn(|| events.try_recv().ok())
-        .find_map(|event| match event {
-            AppEvent::InsertHistoryCell(cell) => Some(cell),
-            _ => None,
-        })
-        .expect("permission override error");
-    insta::assert_snapshot!(
-        lines_to_single_string(&cell.display_lines(/*width*/ 80)),
-        @"■ Permission overrides are not supported when resuming a remote task."
-    );
-    let key = backend_id.thread(ThreadId::new());
-    app.app_server_target = settings.target.clone();
-    app.refresh_in_memory_config_from_disk().await?;
-    app.chat_widget = view_routing_tests::widget(&app, &mut tui);
-    view_routing_tests::park_root(&mut app, &mut tui, key).await?;
-    let loaded = app
-        .prepare_loaded_root(&mut tui, &mut server, key, &settings, /*picker*/ true)
-        .await;
-    assert!(matches!(loaded, Err(AppRunControl::Continue)));
-    server.shutdown().await?;
-    Ok(())
-}
-
-#[tokio::test]
 async fn apply_permission_profile_selection_preserves_loader_overrides() -> Result<()> {
     let (mut app, mut app_event_rx, _op_rx) = make_test_app_with_channels().await;
     let codex_home = tempdir()?;
@@ -6305,10 +6235,6 @@ default_permissions = "locked-down"
     destination.approvals_reviewer = ApprovalsReviewer::User;
     app.apply_runtime_policy_overrides(&mut destination, RuntimePolicyOverrideScope::ExplicitOnly)?;
     assert_eq!(destination.approvals_reviewer, ApprovalsReviewer::User);
-    assert!(
-        !app.resume_permission_overrides(&destination)
-            .approvals_reviewer
-    );
     let op = match app_event_rx.try_recv() {
         Ok(AppEvent::CodexOp(op)) => op,
         other => panic!("expected CodexOp event, got {other:?}"),
@@ -11290,16 +11216,11 @@ async fn remote_resume_keeps_server_only_cwd_out_of_local_config() -> Result<()>
     use codex_config::types::StatusLineSelection;
 
     // Keep the large setup and resume futures off the Windows test stack.
-    let (mut app, _app_event_rx, _op_rx) = Box::pin(make_test_app_with_channels()).await;
+    let (mut app, mut events, _op_rx) = Box::pin(make_test_app_with_channels()).await;
     let local_cwd = app.config.cwd.to_path_buf();
     let local_workspace_roots = Box::pin(app.rebuild_config_for_cwd(local_cwd.clone()))
         .await?
         .workspace_roots;
-    let remote_cwd = if cfg!(windows) {
-        PathBuf::from("/srv/remote/project")
-    } else {
-        PathBuf::from(r"C:\remote\project")
-    };
     let filename_timestamp = "2025-01-05T12-00-00";
     let thread_id = app_test_support::create_fake_rollout(
         app.config.codex_home.as_path(),
@@ -11316,23 +11237,32 @@ async fn remote_resume_keeps_server_only_cwd_out_of_local_config() -> Result<()>
         &thread_id,
     );
     app.app_server_target = crate::AppServerTarget::Remote {
-        endpoint: crate::RemoteAppServerEndpoint::WebSocket {
-            websocket_url: "ws://127.0.0.1:4500".to_string(),
-            auth_token: None,
-        },
+        endpoint: crate::resolve_remote_addr("ws://127.0.0.1:4500")?,
     };
-    app.harness_overrides.cwd = Some(remote_cwd.clone());
-    let mut app_server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
+    let remote_workspace = tempdir()?;
+    let remote_cwd = remote_workspace.path().canonicalize()?;
+    crate::legacy_core::config::set_project_trust_level(
+        app.config.codex_home.as_path(),
+        &remote_cwd,
+        codex_protocol::config_types::TrustLevel::Trusted,
+    )
+    .map_err(std::io::Error::other)?;
+    let mut server_config = app.config.clone();
+    server_config.cwd = remote_cwd.clone().abs();
+    let (server, _requests, proxy) =
+        Box::pin(session_lifecycle_requests::start_recording_remote_app_server(&server_config))
+            .await?;
+    let mut app_server = server.with_remote_cwd_override(Some(remote_cwd.clone()));
     let backend_id = app_server.backend_id();
     Box::pin(app_server.resume_thread(
         &app.local_settings,
-        app.config.clone(),
+        server_config,
         ThreadId::from_string(&thread_id)?,
         crate::app_server_session::ResumeModelSettings::RestoreFromThread,
     ))
     .await?;
     let mut tui = crate::tui::test_support::make_test_tui()?;
-    app.runtime_approval_policy_override = Some(RuntimeApprovalPolicyOverride::Restored(
+    app.runtime_approval_policy_override = Some(RuntimeApprovalPolicyOverride::Explicit(
         AskForApproval::Never,
     ));
     let mut prior_config = app.config.clone();
@@ -11350,10 +11280,19 @@ async fn remote_resume_keeps_server_only_cwd_out_of_local_config() -> Result<()>
         cwd: None,
         history_mode: None,
     };
+    app.harness_overrides.cwd = Some(local_cwd.clone());
+    Box::pin(app.resume_target_session(&mut tui, &mut app_server, target.clone())).await?;
+    assert_eq!(app.active_thread_id(), None);
+    insta::assert_snapshot!(
+        next_history_message(&mut events),
+        @"■ Cannot verify saved permissions when resuming in a different remote directory."
+    );
+    app.harness_overrides.cwd = Some(remote_cwd.clone());
     let control =
         Box::pin(app.resume_target_session(&mut tui, &mut app_server, target.clone())).await?;
 
     assert!(matches!(control, AppRunControl::Continue));
+    assert_eq!(app.active_thread_id(), Some(target.thread_id));
     assert_eq!(app.harness_overrides.cwd, Some(remote_cwd));
     assert!(!crate::session_resume::cwds_differ(
         app.config.cwd.as_path(),
@@ -11406,6 +11345,7 @@ async fn remote_resume_keeps_server_only_cwd_out_of_local_config() -> Result<()>
         Some(&StatusLineSelection::Builtin(BuiltinStatusLine::Default)),
     );
     app_server.shutdown().await?;
+    proxy.await??;
     Ok(())
 }
 

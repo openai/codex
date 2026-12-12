@@ -194,6 +194,48 @@ pub(crate) async fn read_mcp_servers(
     })
 }
 
+// PathUri equality folds case even on case-sensitive Windows volumes.
+pub(crate) fn directory_spelling(cwd: PathUri) -> String {
+    cwd.to_string().trim_end_matches('/').to_owned()
+}
+
+pub(crate) async fn resolve_remote_cwd(
+    request_handle: &AppServerRequestHandle,
+    cwd_string: String,
+) -> Result<PathUri> {
+    let path = LegacyAppPathString::from_string(cwd_string);
+    let convention = codex_utils_path_uri::Platform::from_platform_os(request_handle.platform_os())
+        .path_convention();
+    if let Some(platform) = convention
+        && let Ok(cwd) = path.to_path_uri(platform)
+    {
+        return Ok(cwd);
+    }
+    let environment = request_handle
+        .request_typed(ClientRequest::EnvironmentInfo {
+            request_id: RequestId::String(format!("tui-environment-info-{}", Uuid::new_v4())),
+            params: EnvironmentInfoParams {
+                environment_id: LOCAL_ENVIRONMENT_ID.to_string(),
+            },
+        })
+        .await;
+    // Older servers can lack both platformOs and environment/info.
+    if convention.is_none()
+        && let Err(error) = &environment
+        && crate::app_server_session::is_method_not_found(error)
+        && let Some(cwd) = path.to_inferred_path_uri()
+    {
+        return Ok(cwd);
+    }
+    let environment: EnvironmentInfoResponse =
+        environment.wrap_err("environment/info failed while resolving the remote directory")?;
+    environment
+        .cwd
+        .ok_or_else(|| color_eyre::eyre::eyre!("remote app server did not provide a cwd"))?
+        .join(path.as_str())
+        .wrap_err("failed to resolve the remote project directory")
+}
+
 pub(crate) async fn read_remote_project_trust(
     request_handle: AppServerRequestHandle,
     cwd: &Path,
@@ -205,27 +247,7 @@ pub(crate) async fn read_remote_project_trust(
             color_eyre::eyre::eyre!("Cannot check folder trust: directory path is not valid UTF-8")
         })?
         .to_owned();
-    let cwd = match LegacyAppPathString::from_string(cwd_string.clone()).to_inferred_path_uri() {
-        Some(cwd) => cwd,
-        None => {
-            let request_id = RequestId::String(format!("tui-environment-info-{}", Uuid::new_v4()));
-            let environment: EnvironmentInfoResponse = request_handle
-                .request_typed(ClientRequest::EnvironmentInfo {
-                    request_id,
-                    params: EnvironmentInfoParams {
-                        environment_id: LOCAL_ENVIRONMENT_ID.to_string(),
-                    },
-                })
-                .await
-                .wrap_err("environment/info failed while resolving remote project trust")?;
-            environment
-                .cwd
-                .ok_or_else(|| color_eyre::eyre::eyre!("remote app server did not provide a cwd"))?
-                .join(&cwd_string)
-                .wrap_err("failed to resolve the remote project directory")?
-        }
-    };
-    let cwd_uri = cwd;
+    let cwd_uri = resolve_remote_cwd(&request_handle, cwd_string).await?;
     let cwd = cwd_uri.inferred_native_path_string();
     let request_id = RequestId::String(format!("tui-project-trust-read-{}", Uuid::new_v4()));
     let response: JsonValue = request_handle

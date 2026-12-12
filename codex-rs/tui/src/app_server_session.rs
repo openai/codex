@@ -531,6 +531,8 @@ pub(crate) enum ResumeModelSettings {
     },
     /// Omits those overrides so app-server restores the settings saved with the thread.
     RestoreFromThread,
+    /// The picker can select a directory, but launch flags belong to the initial conversation.
+    Navigate,
     /// Rejoins a loaded thread without changing any of its existing settings.
     PreserveExistingThread,
     /// Reconnect a conversation, restoring launch search on a cold daemon.
@@ -3187,13 +3189,17 @@ fn thread_resume_params_from_config(
     if thread_params_mode.settings_owner() == ThreadSettingsOwner::Server
         || matches!(
             model_settings,
-            ResumeModelSettings::PreserveExistingThread
+            ResumeModelSettings::Navigate
+                | ResumeModelSettings::PreserveExistingThread
                 | ResumeModelSettings::Reconnect
                 | ResumeModelSettings::PreserveSideConversation
         )
     {
         return ThreadResumeParams {
             thread_id: thread_id.to_string(),
+            cwd: (model_settings == ResumeModelSettings::Navigate
+                && thread_params_mode == ThreadParamsMode::Embedded)
+                .then(|| config.cwd.to_string_lossy().into_owned()),
             developer_instructions: if model_settings
                 == ResumeModelSettings::PreserveSideConversation
             {
@@ -3224,6 +3230,7 @@ fn thread_resume_params_from_config(
             effort,
         ),
         ResumeModelSettings::RestoreFromThread
+        | ResumeModelSettings::Navigate
         | ResumeModelSettings::PreserveExistingThread
         | ResumeModelSettings::Reconnect
         | ResumeModelSettings::PreserveSideConversation => (None, None, None),

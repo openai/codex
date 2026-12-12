@@ -1686,11 +1686,7 @@ impl App {
     // A live blank skips thread/resume, and a subscribed thread may ignore its
     // overrides. A delayed settings notification can also supersede them after attach.
     pub(super) async fn reconcile_local_permissions(&mut self) {
-        if self.app_server_target.uses_remote_workspace()
-            || (self.runtime_permission_profile_override.is_none()
-                && self.runtime_approval_policy_override.is_none()
-                && self.runtime_approvals_reviewer_override.is_none())
-        {
+        if self.app_server_target.uses_remote_workspace() {
             return;
         }
         let thread_view = self.thread_views.current_mut();

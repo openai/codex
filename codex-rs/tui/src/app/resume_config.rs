@@ -80,7 +80,7 @@ impl App {
             }
             super::resume_preparation::ResumeSource::Backend(settings) => {
                 let refreshed = async {
-                    let mut config = self
+                    let config = self
                         .rebuild_config_for_cwd_from(
                             &settings.config,
                             &settings.local_settings,
@@ -88,12 +88,6 @@ impl App {
                             settings.config.cwd.to_path_buf(),
                         )
                         .await?;
-                    self.apply_runtime_policy_overrides_from(
-                        &mut config,
-                        RuntimePolicyOverrideScope::All,
-                        settings.config.approvals_reviewer,
-                        &settings.runtime,
-                    )?;
                     let local_settings = settings
                         .local_settings
                         .reloaded(&config.config_layer_stack)?;
@@ -126,6 +120,40 @@ impl App {
             );
             return Err(AppRunControl::Continue);
         };
+        if matches!(target, AppServerTarget::Remote { .. })
+            && let Some(requested) = self
+                .harness_overrides
+                .cwd
+                .as_deref()
+                .or(remote_cwd.as_deref())
+        {
+            let requested = crate::config_update::resolve_remote_cwd(
+                &app_server.request_handle(),
+                requested.to_string_lossy().into_owned(),
+            )
+            .await
+            .ok()
+            .map(crate::config_update::directory_spelling);
+            let saved = app_server
+                .thread_read(target_session.thread_id, /*include_turns*/ false)
+                .await
+                .ok()
+                .and_then(|thread| {
+                    crate::app_server_session::decode_thread_cwd(
+                        &thread.cwd,
+                        app_server.path_convention(),
+                    )
+                    .ok()
+                })
+                .map(crate::config_update::directory_spelling);
+            if requested.is_none() || requested != saved {
+                self.add_session_picker_error(
+                    "Cannot verify saved permissions when resuming in a different remote directory."
+                        .to_string(),
+                );
+                return Err(AppRunControl::Continue);
+            }
+        }
         let resume_cwd = if target.uses_remote_workspace() {
             current_cwd.to_path_buf()
         } else {
@@ -179,9 +207,6 @@ impl App {
                 return Err(AppRunControl::Continue);
             }
         };
-        if self.reject_remote_resume_permission_override(&resume_config.0, &target, &runtime) {
-            return Err(AppRunControl::Continue);
-        }
         let resumed_thread = if matches!(target, AppServerTarget::LocalDaemon { .. }) {
             Some(
                 self.wait_for_opening_task(

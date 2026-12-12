@@ -3,7 +3,7 @@
 //! Owns the main app run loop from app-server bootstrap through terminal shutdown. Startup input
 //! remains isolated from protected interactive requests until the initialized composer owns it.
 //! Queued resume history replaces the provisional loading frame only when it is ready to render.
-//! Explicit local launch permissions remain runtime overrides across new sessions and reconnects.
+//! Explicit local launch permissions remain runtime overrides across new sessions only.
 
 use super::backend_selection::NewBackendSession;
 use super::reconnect::ReconnectState;
@@ -173,7 +173,7 @@ pub(super) fn startup_model(
 }
 
 impl App {
-    /// Keep explicit local launch choices available for new sessions and reconnect recovery.
+    /// Keep explicit local launch choices available for new sessions.
     pub(super) fn remember_launch_permissions(&mut self) {
         if self.app_server_target.thread_params_mode()
             == crate::app_server_session::ThreadParamsMode::Remote

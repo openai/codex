@@ -2596,10 +2596,7 @@ async fn check_retained_draft_handoff(
                 config.permissions.active_permission_profile(),
                 Some(ActivePermissionProfile::new(":workspace"))
             );
-            assert_eq!(
-                app.backend_settings().runtime.permission_profile,
-                Some(RuntimePermissionProfileOverride::from_config(config))
-            );
+            assert_eq!(app.backend_settings().runtime.permission_profile, None);
             assert!(
                 destination
                     .thread_settings_update(ThreadSettingsUpdateParams {
@@ -2631,7 +2628,7 @@ async fn check_retained_draft_handoff(
         );
         if saved_history {
             let resumes = recorded_params(&requests, "thread/resume");
-            assert_eq!(resumes.last().unwrap()["permissions"], ":workspace");
+            assert!(resumes.last().unwrap()["permissions"].is_null());
         }
         let op = app
             .chat_widget

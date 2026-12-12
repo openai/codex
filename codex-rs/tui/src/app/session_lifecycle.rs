@@ -2281,6 +2281,9 @@ impl App {
         self.local_settings = local_settings;
         self.refresh_server_version_overview_notice(CODEX_CLI_VERSION);
         self.config = resume_config;
+        if view.is_interactive() {
+            self.clear_runtime_permission_overrides();
+        }
         tui.set_notification_settings(
             self.local_settings.tui.notification_settings.method,
             self.local_settings.tui.notification_settings.condition,
@@ -2373,21 +2376,6 @@ impl App {
                     self.repaint_agents_overview();
                 }
                 self.backfill_loaded_subagent_threads(app_server).await;
-                if matches!(
-                    self.runtime_approval_policy_override,
-                    Some(RuntimeApprovalPolicyOverride::Restored(_))
-                ) {
-                    self.runtime_approval_policy_override = None;
-                }
-                if self
-                    .runtime_permission_profile_override
-                    .as_ref()
-                    .is_some_and(|profile| {
-                        profile.turn_override == RuntimePermissionProfileTurnOverride::Preserve
-                    })
-                {
-                    self.runtime_permission_profile_override = None;
-                }
                 if view.is_interactive() {
                     self.replay_agents_overview_requests(app_server, resumed_thread_id)
                         .await;

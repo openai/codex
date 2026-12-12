@@ -199,7 +199,6 @@ impl AppServerSession {
         config: Config,
         thread_id: ThreadId,
         model_settings: ResumeModelSettings,
-        permission_overrides: crate::resume_permissions::ResumePermissions,
         scope: HistoryHydrationScope<'_>,
     ) -> Result<PreparedNavigation> {
         let visible = scope == HistoryHydrationScope::VisibleCloud;
@@ -207,14 +206,9 @@ impl AppServerSession {
             (self.thread_params_mode(), self.request_handle())
         else {
             color_eyre::eyre::ensure!(!visible, "expected a Cloud task");
-            let thread = Box::pin(self.resume_thread_with_permission_overrides(
-                local_settings,
-                config,
-                thread_id,
-                model_settings,
-                permission_overrides,
-            ))
-            .await?;
+            let thread =
+                Box::pin(self.resume_thread(local_settings, config, thread_id, model_settings))
+                    .await?;
             return Ok(PreparedNavigation::Attached(Box::new(NavigationResume {
                 thread,
                 replaced_stream: false,
@@ -304,6 +298,7 @@ impl AppServerSession {
         let model = match &model_settings {
             ResumeModelSettings::Launch { model, .. } => model.as_deref(),
             ResumeModelSettings::RestoreFromThread
+            | ResumeModelSettings::Navigate
             | ResumeModelSettings::PreserveExistingThread
             | ResumeModelSettings::Reconnect
             | ResumeModelSettings::PreserveSideConversation => None,
@@ -448,6 +443,22 @@ impl AppServerSession {
             *subscribed = true;
         }
         Self::validate_thread_response(&response.thread, thread_id)?;
+        if model_settings == ResumeModelSettings::Navigate
+            && self.thread_params_mode() == ThreadParamsMode::Remote
+            && let Some(path) = self.remote_cwd_override()
+        {
+            let path = path.to_string_lossy().into_owned();
+            let requested =
+                crate::config_update::resolve_remote_cwd(&self.request_handle, path).await?;
+            let saved = super::decode_thread_cwd(&response.cwd, self.path_convention())?;
+            if crate::config_update::directory_spelling(requested)
+                != crate::config_update::directory_spelling(saved)
+            {
+                color_eyre::eyre::bail!(
+                    "The resumed conversation is outside the requested directory."
+                );
+            }
+        }
         // A shared daemon may already have a subscriber on this thread and ignore
         // resume overrides. Check before changing its permissions or releasing a prompt.
         let check_provider = |response: &ThreadResumeResponse| -> Result<()> {

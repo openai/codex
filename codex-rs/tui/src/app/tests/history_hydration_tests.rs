@@ -257,7 +257,6 @@ async fn history_hydration_metadata_tracks_missing_turns_and_stale_completions_k
         (&settings.config, &settings.local_settings),
         key.thread_id,
         crate::app_server_session::ResumeModelSettings::RestoreFromThread,
-        Default::default(),
     )
     .await?;
     let page = server.begin_older_history_page(key.thread_id);

@@ -2909,7 +2909,7 @@ async fn root_switch_preserves_idle_root_with_running_subagent() -> Result<()> {
 }
 
 #[tokio::test]
-async fn overview_selection_applies_user_permissions_only_to_unloaded_threads() -> Result<()> {
+async fn overview_resumes_without_reapplying_launch_permissions() -> Result<()> {
     let mut app = Box::pin(make_test_app()).await;
     trust_fixture_folders(&mut app);
     std::fs::write(
@@ -2925,7 +2925,7 @@ async fn overview_selection_applies_user_permissions_only_to_unloaded_threads() 
         .approval_policy
         .set(codex_protocol::protocol::AskForApproval::Never)?;
     let mut thread_ids = Vec::new();
-    for day in 1..=5 {
+    for day in 1..=2 {
         thread_ids.push(ThreadId::from_string(
             &app_test_support::create_fake_rollout(
                 &server_config.codex_home,
@@ -2948,64 +2948,22 @@ async fn overview_selection_applies_user_permissions_only_to_unloaded_threads() 
     ))
     .await?
     .session;
-    app.runtime_approvals_reviewer_override = Some(ApprovalsReviewer::AutoReview);
-    app.harness_overrides.sandbox_mode = Some(codex_protocol::config_types::SandboxMode::ReadOnly);
-    app.harness_overrides.approval_policy =
-        Some(codex_protocol::protocol::AskForApproval::UnlessTrusted);
-    app.config
-        .permissions
-        .set_permission_profile(PermissionProfile::read_only())?;
-    app.runtime_permission_profile_override =
-        Some(RuntimePermissionProfileOverride::from_config(&app.config));
-    app.runtime_approval_policy_override = Some(RuntimeApprovalPolicyOverride::Explicit(
-        AskForApproval::UnlessTrusted,
-    ));
     let mut tui = crate::tui::test_support::make_test_tui()?;
-    for (thread_id, expected_permissions, expected_approval) in [
-        (
-            loaded.thread_id,
-            loaded.permission_profile,
-            loaded.approval_policy,
-        ),
-        (
-            thread_ids[1],
-            PermissionProfile::read_only(),
-            codex_app_server_protocol::AskForApproval::UnlessTrusted,
-        ),
-        (
-            thread_ids[2],
-            PermissionProfile::read_only(),
-            codex_app_server_protocol::AskForApproval::UnlessTrusted,
-        ),
-        (
-            thread_ids[3],
-            PermissionProfile::read_only(),
-            codex_app_server_protocol::AskForApproval::UnlessTrusted,
-        ),
-    ] {
-        if thread_id == thread_ids[2] {
-            // A session-only /permissions choice must survive subsequent cold resumes.
-            std::fs::write(
-                app.config.codex_home.join("config.toml"),
-                "approvals_reviewer = \"auto_review\"\n[tui]\nresume_cwd = \"session\"\n",
-            )?;
-            app.harness_overrides.sandbox_mode =
-                Some(codex_protocol::config_types::SandboxMode::WorkspaceWrite);
-            app.harness_overrides.approval_policy =
-                Some(codex_protocol::protocol::AskForApproval::Never);
-            app.runtime_approvals_reviewer_override = Some(app.config.approvals_reviewer);
-            app.runtime_permission_profile_override =
-                Some(RuntimePermissionProfileOverride::from_config(&app.config));
-            app.runtime_approval_policy_override = Some(RuntimeApprovalPolicyOverride::Explicit(
-                AskForApproval::UnlessTrusted,
-            ));
-        }
+    for thread_id in thread_ids {
+        app.runtime_approvals_reviewer_override = Some(ApprovalsReviewer::AutoReview);
+        app.harness_overrides.sandbox_mode =
+            Some(codex_protocol::config_types::SandboxMode::ReadOnly);
+        app.harness_overrides.approval_policy =
+            Some(codex_protocol::protocol::AskForApproval::UnlessTrusted);
+        app.config
+            .permissions
+            .set_permission_profile(PermissionProfile::read_only())?;
+        app.runtime_permission_profile_override =
+            Some(RuntimePermissionProfileOverride::from_config(&app.config));
+        app.runtime_approval_policy_override = Some(RuntimeApprovalPolicyOverride::Explicit(
+            AskForApproval::UnlessTrusted,
+        ));
         Box::pin(app.select_agents_overview_thread(&mut tui, &mut app_server, thread_id)).await?;
-        assert_eq!(
-            app.runtime_approvals_reviewer_override,
-            (thread_id == thread_ids[2] || thread_id == thread_ids[3])
-                .then_some(ApprovalsReviewer::User)
-        );
         let observed = Box::pin(app_server.resume_thread(
             &app.local_settings,
             app.config.clone(),
@@ -3019,93 +2977,25 @@ async fn overview_selection_applies_user_permissions_only_to_unloaded_threads() 
                 app.root_thread_id(),
                 observed.permission_profile,
                 observed.approval_policy,
-                observed.approvals_reviewer,
+                observed.approvals_reviewer
             ),
             (
                 Some(thread_id),
-                expected_permissions,
-                expected_approval,
-                ApprovalsReviewer::User
+                loaded.permission_profile.clone(),
+                loaded.approval_policy,
+                loaded.approvals_reviewer
             ),
         );
+        assert_eq!(app.runtime_approvals_reviewer_override, None);
+        assert_eq!(
+            app.chat_widget
+                .config_ref()
+                .permissions
+                .approval_policy
+                .value(),
+            loaded.approval_policy.to_core()
+        );
     }
-    let requirements = app.config.codex_home.join("requirements.toml");
-    std::fs::write(
-        &requirements,
-        "allowed_approvals_reviewers = [\"auto_review\"]\n",
-    )?;
-    app.loader_overrides.system_requirements_path = Some(requirements.to_path_buf());
-    let view = app.agents_overview_view(Vec::new(), /*selected_thread_id*/ None);
-    app.chat_widget.show_bottom_pane_view(Box::new(view));
-    Box::pin(app.select_agents_overview_thread(&mut tui, &mut app_server, thread_ids[4])).await?;
-    assert_eq!(
-        (
-            app.root_thread_id(),
-            app_server
-                .thread_read(thread_ids[4], /*include_turns*/ false)
-                .await?
-                .status
-        ),
-        (
-            Some(thread_ids[3]),
-            codex_app_server_protocol::ThreadStatus::NotLoaded
-        ),
-    );
-    let mut rendered =
-        crate::chatwidget::tests::helpers::render_bottom_popup(&app.chat_widget, /*width*/ 96);
-    let start = rendered.find("(set by ").expect("requirement source");
-    let end = start + rendered[start..].find(')').expect("source end") + 1;
-    rendered.replace_range(start..end, "(set by <requirements>)");
-    insta::with_settings!({snapshot_path => "../snapshots"}, {
-        insta::assert_snapshot!("agents_overview_reviewer_conflict", rendered);
-    });
-    // The picker must also abort when a session-only choice violates destination policy.
-    std::fs::write(&requirements, "allowed_approval_policies = [\"never\"]\n")?;
-    app.harness_overrides.approval_policy = Some(codex_protocol::protocol::AskForApproval::Never);
-    let backend_id = app_server.backend_id();
-    Box::pin(app.resume_target_session(
-        &mut tui,
-        &mut app_server,
-        SessionTarget {
-            backend_id,
-            path: None,
-            thread_id: thread_ids[4],
-            cwd: None,
-            history_mode: None,
-        },
-    ))
-    .await?;
-    assert_eq!(app.root_thread_id(), Some(thread_ids[3]));
-    assert_eq!(
-        app_server
-            .thread_read(thread_ids[4], /*include_turns*/ false)
-            .await?
-            .status,
-        codex_app_server_protocol::ThreadStatus::NotLoaded,
-    );
-
-    app.loader_overrides.system_requirements_path = None;
-    app.runtime_permission_profile_override = None;
-    Box::pin(app.handle_event(
-        &mut tui,
-        &mut app_server,
-        AppEvent::UpdateApprovalsReviewer(ApprovalsReviewer::AutoReview),
-    ))
-    .await?;
-    app.select_agents_overview_thread(&mut tui, &mut app_server, thread_ids[4])
-        .await?;
-    let resumed = app_server
-        .resume_thread(
-            &app.local_settings,
-            app.config.clone(),
-            thread_ids[4],
-            crate::app_server_session::ResumeModelSettings::PreserveExistingThread,
-        )
-        .await?;
-    assert_eq!(
-        resumed.session.approvals_reviewer,
-        ApprovalsReviewer::AutoReview
-    );
     app_server.shutdown().await?;
     Ok(())
 }
