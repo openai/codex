@@ -155,6 +155,7 @@ impl Default for ThreadState {
             goal_resume_lock: Default::default(),
             pending_interrupts: Default::default(),
             network_approvals: HashMap::new(),
+            response_tasks: Default::default(),
             turn_summaries: HashMap::new(),
             last_started_turn_id: None,
             forwarded_turn_id: None,
