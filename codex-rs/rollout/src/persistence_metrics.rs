@@ -34,7 +34,10 @@ const ROLLOUT_BYTES_BOUNDARIES: &[f64] = &[
     64.0 * KIB,
     256.0 * KIB,
     MIB,
+    1.5 * MIB,
+    3.0 * MIB,
     4.0 * MIB,
+    5.0 * MIB,
     16.0 * MIB,
     64.0 * MIB,
 ];
