@@ -645,11 +645,19 @@ impl ChatWidget {
             self.config.cwd = local;
             self.permission_discovery = None;
         }
-        crate::session_state::retarget_workspace_root(
-            &mut self.current_workspace_roots,
-            &self.current_cwd,
-            &cwd,
-        );
+        if replay_kind.is_none()
+            && let Some(envs) = settings.environments.as_deref()
+            && !matches!(envs, [env] if env.environment_id != codex_exec_server::LOCAL_ENVIRONMENT_ID)
+            && let Some(confirmed) = &self.confirmed_permissions
+        {
+            self.current_workspace_roots.clone_from(&confirmed.roots);
+        } else {
+            crate::session_state::retarget_workspace_root(
+                &mut self.current_workspace_roots,
+                &self.current_cwd,
+                &cwd,
+            );
+        }
         crate::session_state::sync_local_workspace_roots(
             &mut self.config,
             &self.current_workspace_roots,

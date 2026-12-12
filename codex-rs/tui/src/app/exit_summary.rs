@@ -26,7 +26,7 @@ impl App {
     /// Restore the displayed local conversation, including when its sidebar has focus.
     pub(super) async fn terminal_resume_candidate(
         &self,
-    ) -> Option<tokio::sync::MappedMutexGuard<'_, ThreadSessionState>> {
+    ) -> Option<(tokio::sync::MappedMutexGuard<'_, ThreadSessionState>, bool)> {
         let id = self.sidebar_parent()?;
         if self.app_server_target.uses_remote_workspace()
             || self.is_offline()
@@ -42,6 +42,7 @@ impl App {
         // A worker can briefly hold the store. Contention must not withdraw
         // a verified resume record or discard a pending save check.
         let store = self.root_channel()?.store.lock().await;
+        let running = store.active_turn_id().is_some();
         tokio::sync::MutexGuard::try_map(store, |store| {
             store.session.as_mut().filter(|session| {
                 session.thread_id == id
@@ -54,6 +55,7 @@ impl App {
             })
         })
         .ok()
+        .map(|session| (session, running))
     }
 
     pub(super) async fn finish_pending_archives(

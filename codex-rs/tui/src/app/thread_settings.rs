@@ -325,6 +325,12 @@ pub(super) fn apply_thread_settings_to_session(
             crate::session_state::default_environment_cwd(environments);
     }
     session.set_cwd_retargeting_implicit_runtime_workspace_root(cwd.clone());
+    if let Some(envs) = settings.environments.as_deref()
+        && !matches!(envs, [env] if env.environment_id != codex_exec_server::LOCAL_ENVIRONMENT_ID)
+        && let Some(confirmed) = &session.confirmed_permissions
+    {
+        session.runtime_workspace_roots.clone_from(&confirmed.roots);
+    }
     let mut collaboration_mode = settings.collaboration_mode.clone();
     collaboration_mode
         .settings

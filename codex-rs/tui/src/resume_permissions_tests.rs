@@ -55,7 +55,6 @@ async fn only_direct_launch_choices_override_saved_permissions() -> color_eyre::
         ResumePermissions {
             approval_policy: true,
             profile: true,
-            workspace_roots: true,
             ..Default::default()
         },
     );

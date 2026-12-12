@@ -4319,7 +4319,7 @@ async fn returning_from_side_chat_reads_parent_only_when_reattaching() -> Result
             .await?;
         assert_eq!(app.current_displayed_thread_id(), Some(child));
         assert_eq!(
-            app.terminal_resume_candidate().await.unwrap().thread_id,
+            app.terminal_resume_candidate().await.unwrap().0.thread_id,
             parent
         );
         if needs_reattach {
@@ -4340,7 +4340,7 @@ async fn returning_from_side_chat_reads_parent_only_when_reattaching() -> Result
             .await?;
         assert_eq!(app.current_displayed_thread_id(), Some(parent));
         if needs_reattach {
-            let session = app.terminal_resume_candidate().await.unwrap();
+            let (session, _) = app.terminal_resume_candidate().await.unwrap();
             assert_eq!(session.thread_name.as_deref(), Some("Saved parent"));
             assert_eq!(
                 session
@@ -5382,7 +5382,7 @@ async fn read_only_history_hides_the_statusline_until_interactive_resume() -> Re
         .await?;
     assert!(app.chat_widget.statusline_state().is_some());
     assert_eq!(
-        app.terminal_resume_candidate().await.unwrap().thread_id,
+        app.terminal_resume_candidate().await.unwrap().0.thread_id,
         thread_id
     );
     let footer = render_bottom_popup(&app.chat_widget, /*width*/ 100);

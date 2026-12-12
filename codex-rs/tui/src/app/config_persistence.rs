@@ -71,7 +71,8 @@ pub(super) fn has_explicit_resume_permission_override(
             ..overrides.clone()
         },
     );
-    selected.approval_policy
+    !overrides.additional_writable_roots.is_empty()
+        || selected.approval_policy
         || selected.approvals_reviewer
         || selected.profile
         || selected.workspace_roots

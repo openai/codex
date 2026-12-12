@@ -231,39 +231,34 @@ async fn resume_with_saved_server_profile() -> Result<()> {
     );
     server.shutdown().await?;
     let extra = tempfile::tempdir()?;
-    let mut overrides = crate::legacy_core::config::ConfigOverrides {
-        default_permissions: Some(":workspace".into()),
+    let overrides = crate::legacy_core::config::ConfigOverrides {
         additional_writable_roots: vec![extra.path().to_path_buf()],
         ..Default::default()
     };
-    let config = ConfigBuilder::default()
-        .codex_home(home.path().to_path_buf())
-        .harness_overrides(overrides.clone())
-        .build()
-        .await?;
     let mut server = crate::start_embedded_app_server_for_picker(&config).await?;
-    overrides.default_permissions = None; // Exercise --add-dir without a profile flag.
-    let permissions =
-        crate::resume_permissions::ResumePermissions::from_overrides(&config, &overrides);
     let resumed = server
         .resume_thread_with_permission_overrides(
             &local_settings,
             config.clone(),
             thread_id,
             ResumeModelSettings::RestoreFromThread,
-            permissions,
+            crate::resume_permissions::ResumePermissions::from_overrides(&config, &overrides),
         )
         .await?;
+    let err = super::super::confirm_added_directories(
+        &resumed.session,
+        &overrides.additional_writable_roots,
+    )
+    .unwrap_err();
     assert_eq!(
-        resumed.session.runtime_workspace_roots,
-        config
-            .workspace_roots
-            .iter()
-            .map(codex_utils_path_uri::PathUri::from_abs_path)
-            .collect::<Vec<_>>()
+        err.to_string(),
+        format!(
+            "The app server did not confirm --add-dir {}.",
+            extra.path().display()
+        )
     );
     assert!(
-        resumed
+        !resumed
             .session
             .permission_profile
             .file_system_sandbox_policy()

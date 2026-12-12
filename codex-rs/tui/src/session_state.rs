@@ -58,16 +58,18 @@ impl ConfirmedPermissions {
         previous: Option<&Self>,
     ) -> Arc<Self> {
         // TODO(anp): Track confirmed permissions and workspace roots per environment.
-        let roots = match &settings.environments {
-            Some(environments) => environments
-                .first()
-                .map(|env| {
-                    env.runtime_workspace_roots
-                        .iter()
-                        .cloned()
-                        .map(PathUri::try_from)
-                        .collect::<Result<Vec<_>, _>>()
-                        .unwrap_or_default()
+        let roots = match settings.environments.as_deref() {
+            Some(envs) => envs
+                .iter()
+                .find(|env| {
+                    envs.len() == 1 || env.environment_id == codex_exec_server::LOCAL_ENVIRONMENT_ID
+                })
+                .and_then(|env| {
+                    crate::app_server_session::decode_workspace_roots(
+                        &env.runtime_workspace_roots,
+                        env.environment_id == codex_exec_server::LOCAL_ENVIRONMENT_ID,
+                    )
+                    .ok()
                 })
                 .unwrap_or_default(),
             None => previous

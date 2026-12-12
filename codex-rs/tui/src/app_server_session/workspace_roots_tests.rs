@@ -297,16 +297,18 @@ approval_policy = "on-request"
 ":workspace_roots" = "deny"
 "#,
     )?;
+    let overrides = ConfigOverrides {
+        default_permissions: Some("dev".into()),
+        additional_writable_roots: vec![home.path().to_path_buf()],
+        ..Default::default()
+    };
     let config = ConfigBuilder::default()
         .codex_home(home.path().to_path_buf())
         .loader_overrides(codex_config::LoaderOverrides {
             system_requirements_path: Some(requirements),
             ..codex_config::LoaderOverrides::without_managed_config_for_tests()
         })
-        .harness_overrides(ConfigOverrides {
-            additional_writable_roots: vec![home.path().to_path_buf()],
-            ..Default::default()
-        })
+        .harness_overrides(overrides.clone())
         .build()
         .await?;
     let expected = Some(LegacyAppPathString::from_abs_paths(&config.workspace_roots));
@@ -332,7 +334,7 @@ approval_policy = "on-request"
         ThreadParamsMode::Embedded,
         /*remote_cwd_override*/ None,
         ResumeModelSettings::RestoreFromThread,
-        crate::resume_permissions::ResumePermissions::CURRENT_CONFIG,
+        crate::resume_permissions::ResumePermissions::from_overrides(&config, &overrides),
     );
     let fork = thread_fork_params_from_config(
         crate::app_server_session::LaunchOverrides::for_session(
@@ -357,7 +359,7 @@ approval_policy = "on-request"
             resume.runtime_workspace_roots,
             fork.runtime_workspace_roots
         ],
-        [expected.clone(), expected.clone(), expected]
+        [expected.clone(), None, expected]
     );
     Ok(())
 }

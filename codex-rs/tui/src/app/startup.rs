@@ -10,6 +10,7 @@ use super::reconnect::ReconnectState;
 use super::startup_bootstrap::bootstrap_server_owned_start;
 use super::startup_bootstrap::uses_server_owned_fresh_bootstrap;
 use super::*;
+use crate::app_server_session::confirm_added_directories;
 use crate::session_start::SessionStartAction;
 use crate::session_start::SessionStartConfig;
 use crate::session_start::SessionStartOutcome;
@@ -892,6 +893,28 @@ impl App {
                         &harness_overrides,
                     )
                 };
+                let additions = &harness_overrides.additional_writable_roots;
+                // Resume can dispatch queued work or unarchive the thread before we see its reply.
+                if !additions.is_empty() {
+                    let read = app_server
+                        .thread_read(target_session.thread_id, /*include_turns*/ false);
+                    let result = startup_try!(startup_draft.run_until(tui, read).await);
+                    let parent = startup_try!(result);
+                    let saved = parent.cwd.as_path();
+                    let confirmed = matches!(parent.environments.as_deref(), Some([env])
+                        if env.environment_id == codex_exec_server::LOCAL_ENVIRONMENT_ID
+                            && (!additions.iter().any(|dir| dir == saved)
+                                || startup_config_cwd(initial_config, &app_server, &app_server_target, Some(saved)) == saved)
+                            && additions.iter().all(|dir| env.runtime_workspace_roots.iter()
+                                .any(|root| root.as_path() == dir)));
+                    if !confirmed || permissions.workspace_roots || permissions.profile {
+                        let error = color_eyre::eyre::eyre!(
+                            "Cannot confirm --add-dir in the current workspace before resuming."
+                        );
+                        return shutdown_on_startup_error(app_server, &mut other_backends, error)
+                            .await;
+                    }
+                }
                 let resumed = match startup_draft
                     .run_until(
                         tui,
@@ -907,7 +930,8 @@ impl App {
                 {
                     Ok(Ok(resumed)) => Ok(resumed),
                     Ok(Err(err))
-                        if !permissions.confirm_preset
+                        if additions.is_empty()
+                            && !permissions.confirm_preset
                             && let Some(restriction) =
                                 ThreadOpenState::from_error(&err, target_session.thread_id)
                             && (app_server.thread_params_mode()
@@ -982,6 +1006,9 @@ impl App {
                         }
                     }
                 };
+                if let Some(thread) = &resumed {
+                    startup_try!(confirm_added_directories(&thread.session, additions));
+                }
                 let init = crate::chatwidget::ChatWidgetInit {
                     local_settings: local_settings.clone(),
                     config: config.clone(),

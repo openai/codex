@@ -2777,7 +2777,10 @@ pub(crate) async fn start_thread_with_request_handle(
     Ok(started)
 }
 
-fn confirm_added_directories(session: &ThreadSessionState, additions: &[PathBuf]) -> Result<()> {
+pub(crate) fn confirm_added_directories(
+    session: &ThreadSessionState,
+    additions: &[PathBuf],
+) -> Result<()> {
     for path in additions {
         let root = PathUri::from(AbsolutePathBuf::from_absolute_path(path)?);
         if !session.runtime_workspace_roots.contains(&root) {
@@ -3565,7 +3568,7 @@ fn display_permission_profile_from_thread_response(
     }
 }
 
-fn decode_workspace_roots(
+pub(crate) fn decode_workspace_roots(
     roots: &[LegacyAppPathString],
     local_start: bool,
 ) -> Result<Vec<PathUri>, String> {

@@ -37,15 +37,14 @@ impl ResumePermissions {
             profile: overrides.sandbox_mode.is_some()
                 || overrides.permission_profile.is_some()
                 || overrides.default_permissions.is_some()
-                || !overrides.additional_writable_roots.is_empty()
                 || has("default_permissions")
                 || has("sandbox_mode")
                 || has("sandbox_workspace_write")
                 || has("permissions")
                 || has("network"),
-            workspace_roots: overrides.cwd.is_some()
-                || overrides.workspace_roots.is_some()
-                || !overrides.additional_writable_roots.is_empty()
+            // A resume root list replaces every saved root. Neither --cd nor --add-dir
+            // supplies that list.
+            workspace_roots: overrides.workspace_roots.is_some()
                 || has("sandbox_workspace_write.writable_roots"),
         }
     }

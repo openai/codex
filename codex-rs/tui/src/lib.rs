@@ -2225,6 +2225,18 @@ async fn run_ratatui_app(
     #[cfg(not(target_os = "windows"))]
     let should_prompt_windows_sandbox_nux_at_startup = false;
 
+    if matches!(
+        session_selection,
+        resume_picker::SessionSelection::StartFresh
+    ) && (cli.resume_last || cli.resume_picker || cli.resume_session_id.is_some())
+        && let Some(warning) = add_dir_warning_message(
+            &cli.add_dir,
+            &config.permissions.effective_permission_profile(),
+            config.cwd.as_path(),
+        )
+    {
+        color_eyre::eyre::bail!("Error adding directories: {warning}");
+    }
     let initial_permission_config = if let Some(preset) = &cli.initial_approval_preset {
         let resuming = cli.resume_picker || cli.resume_last || cli.resume_session_id.is_some();
         if resuming
