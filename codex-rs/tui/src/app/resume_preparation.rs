@@ -515,8 +515,9 @@ impl App {
                     .as_ref()
                     .map(|_| order.keys().map(String::as_str).collect());
                 const LAST_SAMPLE_MS: u64 = 1000;
-                // Terminal scrollback can only install complete history.
-                let require_complete = !local_settings.transcript_mode.is_owned();
+                // Only eager terminal scrollback requires complete history.
+                let require_complete = !local_settings.transcript_mode.is_owned()
+                    && !view.pages_on_demand(Some(thread_id));
                 let mut scan_beyond_viewport = scan_for_receipt;
                 for delay_ms in [0, 500, LAST_SAMPLE_MS] {
                     if delay_ms != 0 {
@@ -1059,6 +1060,7 @@ impl App {
             thread_id,
             model,
             permissions,
+            crate::app_server_session::HistoryHydrationScope::PreparedCloud,
         ));
         let prepared = self.wait_for_opening_task(tui, resume).await;
         let resumed = match prepared {

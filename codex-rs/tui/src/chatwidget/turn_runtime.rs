@@ -11,7 +11,7 @@ const LEGACY_SAFETY_ACCESS_BLOCK_PREFIX: &str =
 const BIO_POLICY_SAFETY_ACCESS_BLOCK_PREFIX: &str =
     "This content was flagged for possible biological risk.";
 
-pub(super) fn is_bio_policy_error(message: &str) -> bool {
+pub(crate) fn is_bio_policy_error(message: &str) -> bool {
     is_safety_access_block_message(message)
         || serde_json::from_str::<serde_json::Value>(message).is_ok_and(|response| {
             response["error"]["code"].as_str() == Some("bio_policy")

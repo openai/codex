@@ -651,6 +651,7 @@ impl App {
                 if self.chat_widget.thread_id() == Some(thread_id)
                     && self.overlay.is_none()
                     && self.scrollback_has_older_history
+                    && !app_server.pages_on_demand(Some(thread_id))
                 {
                     self.request_older_history_page(app_server, thread_id);
                 }

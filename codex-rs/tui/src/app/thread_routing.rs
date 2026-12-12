@@ -1221,32 +1221,11 @@ impl App {
             )
             && (focused || retained)
             && let Some(channel) = self.threads.thread_event_channels.get(&thread_id)
-            && channel.recovered_cloud_history
         {
             let store = channel.store.lock().await;
-            if store.turns.iter().any(|turn| match &mut notification {
-                ServerNotification::TurnStarted(event) => turn.id == event.turn.id,
-                ServerNotification::TurnCompleted(event) => {
-                    turn.id == event.turn.id
-                        && turn.status != TurnStatus::InProgress
-                        && turn.status == event.turn.status
-                }
-                ServerNotification::ItemCompleted(event) if turn.id == event.turn_id => {
-                    match &mut event.item.payload {
-                        ThreadItemPayload::UserMessage { .. } => {
-                            turn.items.iter().any(|item| item.id() == event.item.id())
-                        }
-                        ThreadItemPayload::AgentMessage { questions, .. }
-                            if turn.status != TurnStatus::InProgress =>
-                        {
-                            *questions = None;
-                            false
-                        }
-                        _ => false,
-                    }
-                }
-                _ => false,
-            }) {
+            if (channel.recovered_cloud_history || store.preloaded)
+                && store.repeats_cloud_history(&mut notification)
+            {
                 return Ok(());
             }
         }

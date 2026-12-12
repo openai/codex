@@ -1564,6 +1564,9 @@ impl App {
                         self.finish_thread_input_drain(tui, ThreadTransition::DiscardTypeahead);
                     }
                     if tui.is_owned_screen()
+                        && (!app_server.pages_on_demand(self.chat_widget.thread_id())
+                            || self.browsing_needs_history()
+                            || self.transcript_view.has_active_interaction())
                         && self.transcript_view.history
                             != crate::pager_overlay::TranscriptHistoryState::Failed
                     {

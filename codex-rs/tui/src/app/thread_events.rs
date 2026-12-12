@@ -131,6 +131,8 @@ pub(super) struct ThreadEventStore {
     pub(super) pending_cloud_turn: Option<tokio::sync::oneshot::Receiver<String>>,
     // Replay still needs the current turn's start after it falls out of the event buffer.
     pub(super) evicted_active_turn: Option<Box<Turn>>,
+    /// This snapshot was read after opening the live stream.
+    pub(super) preloaded: bool,
     pub(super) buffer_truncated: bool,
     // Retain the active item even if its start falls out of the bounded replay buffer.
     pub(super) active_reasoning_item: Option<codex_app_server_protocol::ItemStartedNotification>,
@@ -187,6 +189,7 @@ impl ThreadEventStore {
             parked_cloud_probe: None,
             pending_cloud_turn: None,
             evicted_active_turn: None,
+            preloaded: false,
             buffer_truncated: false,
             active_reasoning_item: None,
             latest_turn_id: None,
@@ -210,6 +213,27 @@ impl ThreadEventStore {
         store.session = Some(session);
         store.set_turns(turns);
         store
+    }
+
+    /// Ignore overlapping lifecycle events and don't reopen questions from completed turns.
+    pub(super) fn repeats_cloud_history(&self, notification: &mut ServerNotification) -> bool {
+        let saved = |id: &str| self.turns.iter().rev().find(|turn| turn.id == id);
+        match notification {
+            ServerNotification::TurnStarted(n) => saved(&n.turn.id).is_some(),
+            ServerNotification::TurnCompleted(n) => saved(&n.turn.id).is_some_and(|turn| {
+                turn.status != TurnStatus::InProgress && turn.status == n.turn.status
+            }),
+            ServerNotification::ItemCompleted(n) => saved(&n.turn_id).is_some_and(|turn| {
+                if let ThreadItemPayload::AgentMessage { questions, .. } = &mut n.item.payload
+                    && turn.status != TurnStatus::InProgress
+                {
+                    *questions = None;
+                }
+                matches!(n.item.payload, ThreadItemPayload::UserMessage { .. })
+                    && turn.items.iter().any(|item| item.id() == n.item.id())
+            }),
+            _ => false,
+        }
     }
 
     pub(super) fn set_session(&mut self, session: ThreadSessionState, turns: Vec<Turn>) {
@@ -336,6 +360,26 @@ impl ThreadEventStore {
                 }
             }
             ServerNotification::TurnCompleted(turn) => {
+                if self.preloaded && turn.turn.status != TurnStatus::InProgress {
+                    let retire_questions = |item: &mut ThreadItemPayload| {
+                        if let ThreadItemPayload::AgentMessage { questions, .. } = item {
+                            *questions = None;
+                        }
+                    };
+                    if let Some(saved) = self.turns.iter_mut().find(|t| t.id == turn.turn.id) {
+                        for item in &mut saved.items {
+                            retire_questions(&mut item.payload);
+                        }
+                    }
+                    for event in &mut self.buffer {
+                        if let ThreadBufferedEvent::Notification(n) = event
+                            && let ServerNotification::ItemCompleted(n) = n.as_mut()
+                            && n.turn_id == turn.turn.id
+                        {
+                            retire_questions(&mut n.item.payload);
+                        }
+                    }
+                }
                 if self
                     .active_reasoning_item
                     .as_ref()
@@ -564,6 +608,14 @@ impl ThreadEventStore {
             .chain(self.delegated_turns.iter().cloned())
             .collect::<std::collections::HashSet<_>>();
         for turn in &mut snapshot.turns {
+            // Keep the failure in the store for the page that owns its notice.
+            if self.preloaded
+                && turn.status == TurnStatus::Failed
+                && turn.items_view == codex_app_server_protocol::TurnItemsView::NotLoaded
+                && turn.items.is_empty()
+            {
+                turn.error = None;
+            }
             hide_private_items_after_voice_handoff(&mut turn.items, delegated.contains(&turn.id));
         }
         let buffered_markers = snapshot
@@ -1213,6 +1265,24 @@ mod tests {
     }
 
     #[test]
+    fn preloaded_failure_waits_for_its_history_page() {
+        use codex_app_server_protocol::TurnItemsView;
+
+        let mut store = ThreadEventStore::new(/*capacity*/ 8);
+        let mut failure = test_turn("failed", TurnStatus::Failed, vec![]);
+        failure.error =
+            Some(serde_json::from_value(serde_json::json!({"message":"failure"})).unwrap());
+        failure.items_view = TurnItemsView::NotLoaded;
+        store.set_turns(vec![failure.clone()]);
+        assert_eq!(store.snapshot().turns, [failure.clone()]);
+        store.preloaded = true;
+        assert!(store.snapshot().turns[0].error.is_none());
+        store.turns[0].items_view = TurnItemsView::Summary;
+        failure.items_view = TurnItemsView::Summary;
+        assert_eq!(store.snapshot().turns, [failure]);
+    }
+
+    #[test]
     fn refresh_retains_live_questions_without_replaying_their_text() {
         let mut expected = serde_json::json!({
             "method": "item/completed", "params": {
@@ -1227,6 +1297,8 @@ mod tests {
             }
         });
         let mut store = ThreadEventStore::new(/*capacity*/ 8);
+        let item = serde_json::from_value(expected["params"]["item"].clone()).unwrap();
+        store.set_turns(vec![test_turn("turn", TurnStatus::InProgress, vec![item])]);
         store.push_notification(serde_json::from_value(expected.clone()).unwrap());
         store.rebase_buffer_after_session_refresh();
         expected["params"]["item"]["text"] = serde_json::json!("");
@@ -1235,6 +1307,16 @@ mod tests {
             panic!("missing live question");
         };
         assert_eq!(serde_json::to_value(actual).unwrap(), expected);
+        store.preloaded = true;
+        let done = turn_completed_notification(ThreadId::new(), "turn", TurnStatus::Completed);
+        store.push_notification(done);
+        let ThreadBufferedEvent::Notification(actual) = &store.snapshot().events[0] else {
+            panic!("missing completed item");
+        };
+        assert!(serde_json::to_value(actual).unwrap()["params"]["item"]["questions"].is_null());
+        let saved = serde_json::to_value(&store.turns[0].items[0]).unwrap();
+        assert!(saved["questions"].is_null());
+        assert_eq!(saved["text"], "already in the snapshot");
     }
 
     #[test]

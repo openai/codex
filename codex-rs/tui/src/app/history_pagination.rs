@@ -28,6 +28,7 @@ impl App {
         app_server: &mut AppServerSession,
         thread_id: ThreadId,
     ) -> bool {
+        app_server.stage_preloaded_items(thread_id);
         if self.resume_parked_history(app_server, thread_id) {
             return true;
         }
@@ -149,9 +150,23 @@ impl App {
                 store.turns.clone(),
             )
         };
+        use codex_app_server_protocol::TurnItemsView;
+        let rendered = turns
+            .iter()
+            .filter(|turn| turn.items.is_empty() && turn.items_view != TurnItemsView::NotLoaded)
+            .map(|turn| turn.id.clone())
+            .collect::<HashSet<_>>();
         let items = app_server
             .apply_older_history_page(thread_id, cursor, page, &mut turns)
             .await?;
+        // Only project newly loaded notices. The store retains its existing loaded markers.
+        for turn in &mut turns {
+            if rendered.contains(&turn.id) {
+                // Interleaved items can arrive after this notice was shown.
+                turn.error = None;
+                turn.items_view = TurnItemsView::NotLoaded;
+            }
+        }
         let hidden_item_ids = hidden_review_item_ids(&turns);
         let visibility = if self.config.show_raw_agent_reasoning {
             RawReasoningVisibility::Visible
@@ -181,6 +196,7 @@ impl App {
             &cwd,
             visibility,
             split_insertion.is_some(),
+            app_server.pages_on_demand(Some(thread_id)),
         );
         for cell in &mut cells {
             if let Some(cell) = Arc::get_mut(cell) {
@@ -239,6 +255,7 @@ impl App {
         cwd: &std::path::Path,
         visibility: RawReasoningVisibility,
         relocate_split_images: bool,
+        preloaded: bool,
     ) -> (TranscriptCells, TranscriptCells) {
         let mut unfinished = HashSet::new();
         if matches!(self.app_server_target, AppServerTarget::Cloud)
@@ -264,6 +281,9 @@ impl App {
                     unfinished.insert(key);
                 }
             }
+        }
+        if items.is_empty() && !preloaded {
+            return Default::default();
         }
         let mut cells = Vec::new();
         let mut split_images = Vec::new();
@@ -323,11 +343,20 @@ impl App {
                 cells[start..].sort_by_key(|cell| generated_image(cell.as_ref()).is_some());
             }
             if turn.status == TurnStatus::Interrupted
+                && (!preloaded
+                    || turn.items_view != codex_app_server_protocol::TurnItemsView::NotLoaded)
                 && !self.threads.side_threads.contains_key(&thread_id)
             {
                 cells.push(Arc::new(history_cell::InterruptionNotice(Some(
                     turn.id.clone(),
                 ))));
+            }
+            if preloaded && let Some(error) = &turn.error {
+                cells.push(if crate::chatwidget::is_bio_policy_error(&error.message) {
+                    Arc::new(history_cell::new_safety_access_block_event())
+                } else {
+                    Arc::new(history_cell::new_error_event(error.message.clone()))
+                });
             }
             if turn.status == TurnStatus::Completed
                 && let Some(completion) = self.view_for_thread_mut(thread_id).and_then(|target| {
@@ -486,7 +515,8 @@ impl App {
                 .render_transcript_lines_for_reflow(wrap_width)
                 .lines
                 .len();
-            if self.scrollback_history_needs_top_up(rendered_rows)
+            if !app_server.pages_on_demand(Some(thread_id))
+                && self.scrollback_history_needs_top_up(rendered_rows)
                 && self.request_older_history_page(app_server, thread_id)
             {
                 // Bound the wait from the first buffered page, even if later requests stall.

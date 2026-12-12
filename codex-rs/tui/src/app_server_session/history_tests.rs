@@ -71,6 +71,31 @@ async fn cloud_history_overlaps_initial_pages_only_during_prepared_navigation()
     turns.response.send(Ok(Ok(turns_page))).unwrap();
     load.await?;
     assert_eq!(thread.turns[0].items[0].id(), "reply");
+
+    // Items can end before metadata. Page an older failure without asking for items again.
+    let id = codex_protocol::ThreadId::from_string(&id)?;
+    let mut state = super::ThreadHistoryPagination {
+        preloaded: true,
+        next_turn_cursor: Some("older".into()),
+        ..Default::default()
+    };
+    super::mark_loaded_notices(&mut thread.turns, &mut state);
+    session.restore_history_pagination(id, Some(state));
+    assert!(session.has_older_history(id));
+    assert_eq!(session.older_item_cursor(id), None);
+    session.stage_preloaded_items(id);
+    let (cursor, page) = session.take_deferred_history_page(id).unwrap();
+    let mut older =
+        Box::pin(session.apply_older_history_page(id, &cursor, page.unwrap(), &mut thread.turns));
+    assert!(futures::poll!(&mut older).is_pending());
+    let request = commands.try_recv()?;
+    assert!(matches!(request.operation, CloudOperation::Request(r)
+        if matches!(&*r, ClientRequest::ThreadTurnsList { params, .. } if params.cursor.as_deref() == Some("older"))));
+    let page = json!({"data": [{"id": "earlier", "status": "failed", "items": [], "itemsView": "notLoaded"}]});
+    request.response.send(Ok(Ok(page))).unwrap();
+    assert!(older.await?.is_empty());
+    assert_eq!(thread.turns[0].items_view, super::TurnItemsView::Summary);
+    assert!(!session.has_older_history(id));
     Ok(())
 }
 
@@ -157,6 +182,13 @@ fn owned_initial_history_stops_after_viewport_or_scan_budget() {
         /*terminal_height*/ 10,
     );
     assert_eq!((recovery.rows, recovery.items), (budget.rows, budget.items));
+
+    let prepared =
+        |scope| HistoryLoadBudget::new(scope, Some(&local_settings), /*terminal_height*/ 10);
+    let preload = prepared(HistoryHydrationScope::VisibleCloud);
+    let manual = prepared(HistoryHydrationScope::PreparedCloud);
+    assert_eq!((preload.rows, preload.items), (budget.rows, budget.items));
+    assert_eq!((manual.rows, manual.items), (None, None));
 
     let complete = HistoryLoadBudget::new(
         HistoryHydrationScope::Complete,

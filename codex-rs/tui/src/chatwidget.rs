@@ -426,6 +426,7 @@ mod turn_lifecycle;
 mod turn_runtime;
 use self::turn_lifecycle::SteerHint;
 use self::turn_lifecycle::TurnLifecycleState;
+pub(crate) use turn_runtime::is_bio_policy_error;
 mod usage;
 mod user_messages;
 mod working_directory;

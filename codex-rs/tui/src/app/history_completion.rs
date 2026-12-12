@@ -19,14 +19,15 @@ pub(super) fn group_turn_items<'a>(
     let first = turns
         .iter()
         .find_map(|turn| turn.items.first().map(|item| (turn.id.as_str(), item.id())));
-    // Itemless interruptions follow the preceding turn, or precede the first item in history.
-    let mut end = first.filter(|key| offsets.get(key) == Some(&1)).map(|_| 0);
+    // An empty last page can also reveal leading itemless notices.
+    let leading = items.is_empty() || first.is_some_and(|key| offsets.get(&key) == Some(&1));
+    let mut end = leading.then_some(0);
     let mut start = 0;
     let mut groups = Vec::new();
     for turn in turns {
         if let Some(last) = turn.items.last() {
             end = offsets.get(&(turn.id.as_str(), last.id())).copied();
-        } else if turn.status != TurnStatus::Interrupted
+        } else if !matches!(turn.status, TurnStatus::Interrupted | TurnStatus::Failed)
             || turn.items_view == TurnItemsView::NotLoaded
         {
             continue;
