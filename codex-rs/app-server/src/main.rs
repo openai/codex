@@ -100,6 +100,7 @@ fn main() -> anyhow::Result<()> {
             managed_daemon,
             plugin_mcp_launch,
         } = AppServerArgs::parse();
+        config_overrides.legacy_keys().map_err(anyhow::Error::msg)?;
         let loader_overrides = if disable_managed_config_from_debug_env() {
             LoaderOverrides::without_managed_config_for_tests()
         } else {

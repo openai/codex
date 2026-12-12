@@ -39,6 +39,30 @@ foo = "bar"
 }
 
 #[test]
+fn startup_helpers_report_unknown_overrides_as_json() -> Result<()> {
+    let home = TempDir::new()?;
+    let args = ["-c", "features.future_toggle=true", "app-server"];
+    let print = codex_command(home.path())?
+        .args(args)
+        .arg("--print-startup-config")
+        .assert()
+        .failure();
+    let response: serde_json::Value = serde_json::from_slice(&print.get_output().stdout)?;
+    assert_eq!(response["error"]["data"]["reason"], "configLoad");
+
+    let oauth = codex_command(home.path())?
+        .args(args)
+        .arg("--startup-oauth")
+        .write_stdin(r#"{"id":"probe","method":"configRequirements/read"}"#)
+        .assert()
+        .success();
+    let reply: serde_json::Value = serde_json::from_slice(&oauth.get_output().stdout)?;
+    assert_eq!(reply["id"], "probe");
+    assert_eq!(reply["error"], response["error"]);
+    Ok(())
+}
+
+#[test]
 fn app_server_preserves_config_overrides_across_subcommand() -> Result<()> {
     let home = TempDir::new()?;
     codex_command(home.path())?

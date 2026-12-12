@@ -108,3 +108,23 @@ fn fork_keeps_explicit_overrides_in_a_single_prefix_for_usage_counting() {
         ["model=example", "features.unified_exec=false"]
     );
 }
+
+#[test]
+fn legacy_daemon_can_replay_saved_toggles_on_the_control_socket() {
+    for (listen, accepted) in [("unix://", true), ("unix://other.sock", false)] {
+        let args = [
+            "codex",
+            "app-server",
+            "--listen",
+            listen,
+            "-c",
+            "features.retired_toggle=true",
+        ];
+        let cli = try_parse_from(args).unwrap();
+        let Some(Subcommand::AppServer(server)) = cli.subcommand else {
+            panic!("expected app-server");
+        };
+        let result = super::validate_server_overrides(&server, &cli.config_overrides);
+        assert_eq!(result.is_ok(), accepted);
+    }
+}

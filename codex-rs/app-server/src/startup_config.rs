@@ -66,20 +66,25 @@ struct StartupConfig {
 /// Runs the selected early startup operation before the regular app server initializes.
 pub async fn print_startup_config(
     arg0_paths: Arg0DispatchPaths,
-    cli_config_overrides: CliConfigOverrides,
+    cli_config_overrides: Result<CliConfigOverrides, String>,
     loader_overrides: LoaderOverrides,
     strict_config: bool,
     startup: StartupConfigArgs,
 ) -> io::Result<()> {
-    let manager = startup_manager(
-        arg0_paths,
-        cli_config_overrides,
-        loader_overrides,
-        strict_config,
-        startup.startup_client_info,
-    );
+    let manager = match cli_config_overrides {
+        Ok(overrides) => startup_manager(
+            arg0_paths,
+            overrides,
+            loader_overrides,
+            strict_config,
+            startup.startup_client_info,
+        ),
+        Err(message) => Err(startup_error(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            message,
+        ))),
+    };
     if startup.startup_oauth {
-        let manager = manager.map_err(|error| io::Error::other(error.message))?;
         return oauth::serve(manager, tokio::io::stdin(), tokio::io::stdout()).await;
     }
     let result = match manager {

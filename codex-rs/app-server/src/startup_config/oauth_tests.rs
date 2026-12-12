@@ -64,7 +64,7 @@ client_id = "desktop"
             LoaderOverrides::with_managed_config_path_for_tests(managed),
             Default::default(),
         );
-        serve(manager, read, write).await
+        serve(Ok(manager), read, write).await
     });
     let (read, input) = tokio::io::split(client);
     let mut client = Client {
