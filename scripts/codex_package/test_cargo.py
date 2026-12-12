@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 
 from pathlib import Path
+import os
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -92,6 +94,49 @@ class SourceBinariesForTargetTest(unittest.TestCase):
             ),
             ["codex-code-mode-host", "codex-exec-server"],
         )
+
+    def test_only_a_source_built_host_requests_the_bazel_pair(self) -> None:
+        spec = TARGET_SPECS["aarch64-apple-darwin"]
+        pair = {"RUSTY_V8_ARCHIVE": "built.a", "RUSTY_V8_SRC_BINDING_PATH": "built.rs"}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            output = root / spec.target / "debug"
+            output.mkdir(parents=True)
+            for name in ("codex", "codex-code-mode-host", "codex-exec-server"):
+                touch_file(output / name)
+            for host in (None, output / "codex-code-mode-host"):
+                with (
+                    self.subTest(host=host),
+                    patch.dict(
+                        os.environ,
+                        {"CARGO_TARGET_DIR": directory, "RUSTY_V8_ARCHIVE": "old.a"},
+                    ),
+                    patch(
+                        "codex_package.cargo.cargo_v8_env",
+                        return_value=pair,
+                    ) as resolve,
+                    patch("codex_package.cargo.subprocess.run") as cargo_run,
+                ):
+                    build_source_binaries(
+                        spec,
+                        PACKAGE_VARIANTS["codex"],
+                        cargo="cargo",
+                        profile="dev",
+                        entrypoint_bin=None,
+                        code_mode_host_bin=host,
+                        exec_server_bin=None,
+                        bwrap_bin=None,
+                        codex_command_runner_bin=None,
+                        codex_windows_sandbox_setup_bin=None,
+                    )
+                    env = cargo_run.call_args.kwargs["env"]
+                    if host is None:
+                        resolve.assert_called_once_with(spec.target)
+                        self.assertEqual({key: env[key] for key in pair}, pair)
+                        self.assertEqual(os.environ["RUSTY_V8_ARCHIVE"], "old.a")
+                    else:
+                        resolve.assert_not_called()
+                        self.assertIsNone(env)
 
     def test_build_uses_prebuilt_windows_helpers_without_running_cargo(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

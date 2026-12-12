@@ -1,0 +1,34 @@
+name: Set up V8 for Cargo
+description: Supply the archive and generated binding from the prepared Bazel workspace.
+inputs:
+  target:
+    description: Rust target triple of the Cargo build.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    # prepare-bazel-ci initializes an x64 SDK even on native ARM64 runners.
+    - uses: ./.github/actions/setup-msvc-env
+      if: runner.os == 'Windows'
+      with:
+        target: ${{ inputs.target }}
+
+    - name: Refresh SDK paths for Bazel
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: ./.github/scripts/compute-bazel-windows-path.ps1
+
+    - name: Build the V8 pair for Cargo
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+      run: |
+        set -euo pipefail
+        cd "$GITHUB_WORKSPACE"
+        python=python3
+        if [[ "$RUNNER_OS" == Windows ]]; then
+          python=python
+          export CODEX_V8_GIT_BASH="$(cygpath -aw "$BASH")"
+        fi
+        "$python" codex-rs/scripts/build_cargo_v8.py "$TARGET"

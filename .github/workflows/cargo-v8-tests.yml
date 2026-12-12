@@ -1,0 +1,82 @@
+name: Verify Cargo V8 inputs
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  CODEX_BAZEL_GCS_BUCKET: ${{ secrets.CODEX_BAZEL_GCS_BUCKET }}
+  CODEX_BAZEL_GCS_WORKLOAD_IDENTITY_PROVIDER: ${{ secrets.CODEX_BAZEL_GCS_WORKLOAD_IDENTITY_PROVIDER }}
+  CARGO_PROFILE_TEST_DEBUG: "0"
+
+jobs:
+  cargo-v8-tests:
+    name: Cargo with Bazel V8 on ${{ matrix.target }}
+    timeout-minutes: 240
+    environment:
+      name: bazel
+      deployment: false
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+          - runner: macos-15-xlarge
+            target: aarch64-apple-darwin
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+          - runner:
+              group: ${{ github.event.repository.name }}-runners
+              labels: ${{ github.event.repository.name }}-windows-x64
+            target: x86_64-pc-windows-msvc
+          - runner:
+              group: ${{ github.event.repository.name }}-runners
+              labels: ${{ github.event.repository.name }}-windows-arm64
+            target: aarch64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/prepare-bazel-ci
+        id: prepare
+        with:
+          target: ${{ matrix.target }}
+          cache-scope: cargo-v8
+
+      - name: Set up Rust toolchain for Cargo smoke
+        uses: dtolnay/rust-toolchain@d124f86f28ff42855784ff3319f48ac182c248f8 # 1.99.1
+        with:
+          toolchain: "1.99.1"
+          targets: ${{ matrix.target }}
+
+      - uses: ./.github/actions/build-cargo-v8
+        with:
+          target: ${{ matrix.target }}
+
+      - uses: ./.github/actions/test-cargo-v8
+        with:
+          target: ${{ matrix.target }}
+
+      - name: Check for a clean worktree
+        if: always() && !cancelled()
+        uses: ./.github/actions/check-clean-worktree
+
+      - name: Save Bazel repository cache
+        if: success() && steps.prepare.outputs.repository-cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+        with:
+          path: ${{ steps.prepare.outputs.repository-cache-path }}
+          key: ${{ steps.prepare.outputs.repository-cache-key }}

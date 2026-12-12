@@ -18,31 +18,52 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 # These patterns replace the old pull_request/push path filters. Include parent
 # workflow changes because they can alter whether the canary is invoked.
-CANARY_PATH_PATTERNS = {
+# Match public workflows both before and after the public/ overlay is applied.
+V8_INPUTS = {
     ".bazelrc",
+    ".cargo/config.toml",
     ".github/actions/prepare-bazel-ci/**",
     ".github/actions/setup-ci/**",
+    ".github/actions/setup-msvc-env/**",
+    ".github/scripts/compute-bazel-windows-path.ps1",
+    ".github/scripts/run-bazel-ci.sh",
     ".github/scripts/run_bazel.py",
-    ".github/scripts/rusty_v8_bazel.py",
-    ".github/scripts/rusty_v8_module_bazel.py",
     ".github/scripts/setup-dev-drive.ps1",
     ".github/scripts/v8_canary_changes.py",
     ".github/workflows/postmerge-ci.yml",
-    ".github/workflows/rusty-v8-release.yml",
     ".github/workflows/v8-canary.yml",
+    "BUILD.bazel",
     "MODULE.bazel",
     "MODULE.bazel.lock",
+    "codex-rs/.cargo/config.toml",
     "codex-rs/Cargo.toml",
     "codex-rs/v8-poc/**",
     "patches/BUILD.bazel",
+    "patches/abseil_windows_*.patch",
     "patches/llvm_*.patch",
+    "patches/rules_*windows*.patch",
     "patches/rules_cc_*.patch",
+    "patches/rusty_v8_*.patch",
     "patches/v8_*.patch",
+    "patches/windows-support-*.patch",
     "third_party/v8/**",
+}
+CANARY_PATH_PATTERNS = V8_INPUTS | {
+    ".github/scripts/rusty_v8_bazel.py",
+    ".github/scripts/rusty_v8_module_bazel.py",
+    ".github/workflows/rusty-v8-release.yml",
+}
+CARGO_PATH_PATTERNS = V8_INPUTS | {
+    ".github/actions/build-cargo-v8/**",
+    ".github/actions/test-cargo-v8/**",
+    ".github/workflows/cargo-v8-tests.yml",
+    "codex-rs/scripts/build_cargo_v8.py",
 }
 # Windows source builds are a narrower, more expensive subset of the canary.
 # A V8 version change also requires them even when no path below changed.
 WINDOWS_SOURCE_BUILD_PATHS = {
+    ".cargo/config.toml",
+    "codex-rs/.cargo/config.toml",
     ".github/actions/setup-ci/**",
     ".github/scripts/rusty_v8_bazel.py",
     ".github/scripts/rusty_v8_module_bazel.py",
@@ -54,13 +75,21 @@ WINDOWS_SOURCE_BUILD_PATHS = {
 }
 
 
-def matching_canary_paths(changed_files: set[str]) -> set[str]:
-    """Return changed paths that require the general V8 build matrix."""
+def matching_paths(changed_files: set[str], patterns: set[str]) -> set[str]:
     return {
         path
         for path in changed_files
-        if any(fnmatchcase(path, pattern) for pattern in CANARY_PATH_PATTERNS)
+        if any(
+            fnmatchcase(path.removeprefix("public/"), pattern) for pattern in patterns
+        )
     }
+
+
+def cargo_required(files: set[str], base_v8_version: str, head_v8_version: str) -> bool:
+    """Return whether to check the native inputs used by Cargo."""
+    return base_v8_version != head_v8_version or bool(
+        matching_paths(files, CARGO_PATH_PATTERNS)
+    )
 
 
 def canary_required(
@@ -70,27 +99,18 @@ def canary_required(
     *,
     force: bool = False,
 ) -> bool:
-    """Return whether the general V8 build matrix should run."""
+    """Return whether to exercise staged archives for the publisher."""
     return (
         force
         or base_v8_version != head_v8_version
-        or bool(matching_canary_paths(changed_files))
+        or bool(matching_paths(changed_files, CANARY_PATH_PATTERNS))
     )
-
-
-def matching_windows_source_paths(changed_files: set[str]) -> set[str]:
-    """Return changed paths that require Windows rusty_v8 source builds."""
-    return {
-        path
-        for path in changed_files
-        if any(fnmatchcase(path, pattern) for pattern in WINDOWS_SOURCE_BUILD_PATHS)
-    }
 
 
 def resolved_v8_version(cargo_lock: bytes) -> str:
     versions = sorted(
         {
-            package["version"]
+            f"{package['version']} {package.get('source', '')}".strip()
             for package in tomllib.loads(cargo_lock.decode())["package"]
             if package["name"] == "v8"
         }
@@ -111,7 +131,7 @@ def windows_source_required(
     return (
         force
         or base_v8_version != head_v8_version
-        or bool(matching_windows_source_paths(changed_files))
+        or bool(matching_paths(changed_files, WINDOWS_SOURCE_BUILD_PATHS))
     )
 
 
@@ -156,6 +176,7 @@ def main() -> None:
         # workflow_dispatch has no comparison range, and callers use it as a
         # manual retry path, so it intentionally runs every variant.
         canary = True
+        cargo = True
         canary_reason = "manual workflow dispatch"
         windows_source = True
         windows_source_reason = "manual workflow dispatch"
@@ -166,8 +187,9 @@ def main() -> None:
         base_version = v8_version_at_revision(merge_base(args.base, args.head))
         head_version = v8_version_at_revision(args.head)
 
-        matched_canary_paths = sorted(matching_canary_paths(files))
+        matched_canary_paths = sorted(matching_paths(files, CANARY_PATH_PATTERNS))
         canary = canary_required(files, base_version, head_version)
+        cargo = cargo_required(files, base_version, head_version)
         windows_source = windows_source_required(files, base_version, head_version)
         if base_version != head_version:
             canary_reason = f"v8 version changed from {base_version} to {head_version}"
@@ -178,13 +200,16 @@ def main() -> None:
                 if matched_canary_paths
                 else "no relevant changes"
             )
-            matched_windows_paths = sorted(matching_windows_source_paths(files))
+            matched_windows_paths = sorted(
+                matching_paths(files, WINDOWS_SOURCE_BUILD_PATHS)
+            )
             windows_source_reason = (
                 ", ".join(matched_windows_paths)
                 if matched_windows_paths
                 else "no relevant changes"
             )
 
+    print(f"cargo_required={str(cargo).lower()}")
     print(f"canary_required={str(canary).lower()}")
     print(f"canary_reason={canary_reason}")
     print(f"windows_source_required={str(windows_source).lower()}")

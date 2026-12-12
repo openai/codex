@@ -25,6 +25,7 @@ jobs:
       # Missing must mean "run" so they cannot silently skip the expensive V8
       # coverage while reporting success.
       canary_required: ${{ steps.changes.outputs.canary_required || 'true' }}
+      cargo_required: ${{ steps.changes.outputs.cargo_required || 'true' }}
       v8_version: ${{ steps.v8_version.outputs.version }}
       windows_source_required: ${{ steps.changes.outputs.windows_source_required }}
 
@@ -72,6 +73,15 @@ jobs:
       - name: Check for a clean worktree
         if: always() && !cancelled()
         uses: ./.github/actions/check-clean-worktree
+
+  cargo-v8-tests:
+    needs: metadata
+    if: ${{ needs.metadata.outputs.cargo_required == 'true' }}
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/cargo-v8-tests.yml
+    secrets: inherit
 
   build:
     name: Build ${{ matrix.variant }} ${{ matrix.target }}

@@ -3,6 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from v8_canary_changes import cargo_required
 from v8_canary_changes import changed_files
 from v8_canary_changes import canary_required
 from v8_canary_changes import merge_base
@@ -24,6 +25,64 @@ version = "149.2.0"
 
         self.assertEqual(resolved_v8_version(cargo_lock), "149.2.0")
 
+    def test_cargo_config_changes_require_native_checks(self) -> None:
+        for path in (
+            ".cargo/config.toml",
+            "public/.cargo/config.toml",
+            "codex-rs/.cargo/config.toml",
+        ):
+            with self.subTest(path=path):
+                self.assertTrue(cargo_required({path}, "152.2.0", "152.2.0"))
+                self.assertTrue(canary_required({path}, "152.2.0", "152.2.0"))
+                self.assertTrue(windows_source_required({path}, "152.2.0", "152.2.0"))
+
+    def test_unrelated_changes_skip_native_builds(self) -> None:
+        for path in (
+            "scripts/codex_package/v8.py",
+            "public/scripts/codex_package/test_v8.py",
+            "public/.github/workflows/rust-release.yml",
+            ".github/workflows/standalone-package.yml",
+            "codex-rs/code-mode-host/src/main.rs",
+            "codex-rs/code-mode-runtime/tests/array_sort.rs",
+        ):
+            with self.subTest(path=path):
+                self.assertFalse(canary_required({path}, "152.2.0", "152.2.0"))
+                self.assertFalse(cargo_required({path}, "152.2.0", "152.2.0"))
+
+    def test_native_inputs_require_the_full_matrix(self) -> None:
+        for path in (
+            ".github/actions/setup-ci/action.yml",
+            ".github/actions/setup-msvc-env/setup-msvc-env.ps1",
+            "patches/rules_rs_windows_msvc_linker.patch",
+            "MODULE.bazel",
+            "codex-rs/v8-poc/src/lib.rs",
+        ):
+            with self.subTest(path=path):
+                self.assertTrue(canary_required({path}, "152.2.0", "152.2.0"))
+                self.assertTrue(cargo_required({path}, "152.2.0", "152.2.0"))
+
+    def test_cargo_changes_skip_publisher(self) -> None:
+        for path in (
+            "codex-rs/scripts/build_cargo_v8.py",
+            ".github/actions/build-cargo-v8/action.yml",
+            "public/.github/actions/build-cargo-v8/action.yml",
+            "public/.github/actions/test-cargo-v8/action.yml",
+            ".github/workflows/cargo-v8-tests.yml",
+        ):
+            with self.subTest(path=path):
+                self.assertTrue(cargo_required({path}, "152.2.0", "152.2.0"))
+                self.assertFalse(canary_required({path}, "152.2.0", "152.2.0"))
+                self.assertFalse(windows_source_required({path}, "152.2.0", "152.2.0"))
+
+    def test_lockfile_fork_revision_change_requires_canary(self) -> None:
+        template = '[[package]]\nname = "v8"\nversion = "152.2.0"\nsource = "git+https://example.org/v8#{}"'
+        base = resolved_v8_version(template.format("aaaa").encode())
+        head = resolved_v8_version(template.format("bbbb").encode())
+        self.assertTrue(cargo_required({"codex-rs/Cargo.lock"}, base, head))
+        self.assertFalse(cargo_required({"codex-rs/Cargo.lock"}, head, head))
+        self.assertTrue(canary_required({"codex-rs/Cargo.lock"}, base, head))
+        self.assertFalse(canary_required({"codex-rs/Cargo.lock"}, head, head))
+
     def test_unrelated_cargo_manifest_change_does_not_require_source_build(
         self,
     ) -> None:
@@ -39,6 +98,11 @@ version = "149.2.0"
         self.assertTrue(windows_source_required(set(), "149.2.0", "150.0.0"))
 
     def test_module_helper_change_requires_source_build(self) -> None:
+        self.assertFalse(
+            cargo_required(
+                {".github/scripts/rusty_v8_module_bazel.py"}, "149.2.0", "149.2.0"
+            )
+        )
         self.assertTrue(
             windows_source_required(
                 {".github/scripts/rusty_v8_module_bazel.py"},

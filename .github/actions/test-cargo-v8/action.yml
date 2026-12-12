@@ -1,0 +1,49 @@
+name: Test Cargo with sandboxed V8
+description: Check the native ABI on each target and run the Code Mode tests on GNU Linux x64.
+inputs:
+  target:
+    description: Rust target triple to test.
+    required: true
+runs:
+  using: composite
+  steps:
+    # Larger Linux runner images may omit the host linker used by Cargo build scripts.
+    - name: Install native Linux Cargo smoke dependencies
+      if: ${{ runner.os == 'Linux' }}
+      env:
+        TARGET: ${{ inputs.target }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        packages=(build-essential)
+        if [[ "${TARGET}" == x86_64-unknown-linux-gnu ]]; then
+          packages+=(pkg-config libcap-dev libasound2-dev libssl-dev bubblewrap)
+        fi
+        if [[ "${TARGET}" == *-musl ]]; then
+          packages+=(musl-tools)
+        fi
+        sudo apt-get update -y
+        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${packages[@]}"
+        if [[ "${TARGET}" == *-musl ]]; then
+          # Use musl only for target links; Cargo build scripts still link on the glibc host.
+          linker_var="CARGO_TARGET_${TARGET^^}_LINKER"
+          echo "${linker_var//-/_}=$(command -v musl-gcc)" >> "${GITHUB_ENV}"
+        fi
+
+    - name: Exercise the sandbox, CppGC alignment and runtime ABI
+      working-directory: codex-rs
+      env:
+        TARGET: ${{ inputs.target }}
+      shell: bash
+      run: cargo test --locked -p codex-v8-poc --lib --target "$TARGET" --features sandbox -- --include-ignored
+
+    - name: Test Code Mode runtime and host stdio with the same V8 pair
+      if: inputs.target == 'x86_64-unknown-linux-gnu'
+      working-directory: codex-rs
+      env:
+        TARGET: ${{ inputs.target }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        cargo test --locked -p codex-code-mode-runtime --lib --test array_sort --target "$TARGET"
+        cargo test --locked -p codex-code-mode-host --test stdio --target "$TARGET"
