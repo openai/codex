@@ -345,8 +345,7 @@ impl App {
                         &self.environment_manager,
                         &defaults,
                     );
-                    destination_defaults =
-                        Some((defaults.config.model_provider, defaults.config.model));
+                    destination_defaults = Some(defaults);
                 }
                 Ok(None) => {}
                 Err(error) => {
@@ -490,6 +489,11 @@ impl App {
                 )
                 .await
         } else {
+            let choices = &mut Default::default();
+            let prefs = destination_defaults.as_ref();
+            self.stage_new_model(app_server, &mut config, choices, &local_settings, prefs);
+            let destination_defaults =
+                destination_defaults.map(|d| (d.config.model_provider, d.config.model));
             // Evaluate the actual destination after applying managed model defaults.
             let destination_allows_persistent =
                 destination_defaults.is_some_and(|(default_provider, default_model)| {

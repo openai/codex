@@ -87,8 +87,10 @@ impl App {
         &self,
         config: &mut Config,
         server: &AppServerSession,
-        defaults: Option<&codex_app_server_protocol::Config>,
+        local_settings: &LocalSettings,
+        response: Option<&crate::config_update::EffectiveConfig>,
     ) -> StartupLaunchChoices {
+        let defaults = response.map(|d| &d.config);
         let mut choices = StartupLaunchChoices::from_launch(
             &self.cli_kv_overrides,
             &self.harness_overrides,
@@ -157,6 +159,7 @@ impl App {
         if let Some(defaults) = defaults {
             overlay_model_providers(config, defaults);
         }
+        self.stage_new_model(server, config, &mut choices, local_settings, response);
         choices.persistent_available = server.persistent_available_for_new_chat(
             config,
             &config.model_provider_id,
@@ -170,6 +173,30 @@ impl App {
                 && (self.chat_widget.restrict_model_picker_to_luna_reserve()
                     || self.chat_widget.waiting_for_luna_reserve()));
         choices
+    }
+
+    pub(super) fn stage_new_model(
+        &self,
+        server: &AppServerSession,
+        config: &mut Config,
+        choices: &mut StartupLaunchChoices,
+        settings: &LocalSettings,
+        response: Option<&crate::config_update::EffectiveConfig>,
+    ) {
+        let widget = &self.chat_widget;
+        if self.harness_overrides.model.is_none()
+            && !server.model_upgrades_blocked
+            && response.is_some_and(super::ModelWelcome::can_promote)
+            && server.thread_params_mode() == crate::ThreadParamsMode::Embedded
+            && self.loader_overrides.user_config_profile.is_none()
+            && server.backend_id() == self.selected_backend_id()
+            && widget.has_chatgpt_account()
+            && widget.config_ref().model_provider_id == config.model_provider_id
+            && let Some(models) = widget.welcome_models()
+        {
+            use super::model_welcome::launch;
+            launch::new_thread(config, choices, settings, models, widget.account_plan);
+        }
     }
 
     pub(super) async fn load_new_session_config(
@@ -266,11 +293,8 @@ impl App {
             }
             return Err(error);
         }
-        let choices = self.new_session_execution(
-            &mut config,
-            app_server,
-            defaults.as_ref().map(|d| &d.config),
-        );
+        let choices =
+            self.new_session_execution(&mut config, app_server, &local_settings, defaults.as_ref());
         Ok(Some((config, local_settings, choices)))
     }
 }

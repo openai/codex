@@ -4,9 +4,11 @@
 //! replacing the active task's explicit selection with launch-time configuration.
 
 use super::App;
+use super::model_welcome::launch::skipped_upgrade;
 use crate::app_server_session::AppServerSession;
 use crate::app_server_session::ThreadParamsMode;
 use crate::app_server_session::ThreadSettingsOwner;
+use crate::config_update::replace_config_value;
 use crate::legacy_core::config::edit::ConfigEditsBuilder;
 use crate::service_tier_resolution;
 use codex_app_server_client::AppServerRequestHandle;
@@ -98,7 +100,7 @@ impl App {
             || self.cli_kv_overrides.iter().any(|(key, _)| key == "model")
     }
 
-    async fn save_cloud_model_default(
+    pub(super) async fn save_cloud_model_default(
         &mut self,
         model: &str,
         mut effort: Option<ReasoningEffort>,
@@ -140,7 +142,12 @@ impl App {
                 return Ok(None);
             }
         }
-        ConfigEditsBuilder::for_config_path(self.local_settings.user_config_path.as_path())
+        let path = self.local_settings.user_config_path.as_path();
+        let mut edits = ConfigEditsBuilder::for_config_path(path);
+        if let Some(to) = skipped_upgrade(self.model_catalog.models(), model) {
+            edits = edits.record_model_migration_seen(model, to);
+        }
+        edits
             .set_model(Some(model), effort.clone())
             .apply()
             .await
@@ -233,8 +240,9 @@ impl App {
             }
             return;
         }
+        let upgrade = false;
         if let Some(message) = self
-            .apply_local_session_model(app_server, model, effort, service_tier)
+            .apply_local_session_model(app_server, model, effort, service_tier, upgrade)
             .await
         {
             self.chat_widget.add_info_message(message, /*hint*/ None);
@@ -248,6 +256,7 @@ impl App {
         model: String,
         effort: Option<ReasoningEffort>,
         service_tier: Option<String>,
+        upgrade: bool,
     ) -> Option<String> {
         // Changing effort or speed for the effective model must preserve permissions.
         let model_changed = self.chat_widget.current_model() != model;
@@ -280,6 +289,12 @@ impl App {
                     self.model_catalog.models(),
                 ),
             };
+            if upgrade {
+                // A restore can hide an unsupported paid tier. Pin Standard in that case.
+                params.collaboration_mode = None;
+                let standard = Some(SERVICE_TIER_DEFAULT_REQUEST_VALUE);
+                params.service_tier = params.service_tier.filter(|s| s.as_deref() == standard);
+            }
             if !self.send_model_settings_update(app_server, params).await {
                 if app_server.thread_settings_update_supported {
                     return None;
@@ -294,6 +309,7 @@ impl App {
                 if service_tier
                     .as_deref()
                     .is_some_and(|tier| tier != SERVICE_TIER_DEFAULT_REQUEST_VALUE)
+                    || upgrade
                 {
                     self.chat_widget.add_error_message(
                         "Model selection requires an app server with thread/settings/update support."
@@ -346,13 +362,30 @@ impl App {
         Some(message)
     }
 
+    /// Saving an older model opts out atomically, even mid-refresh or through Ultra.
+    fn opt_out_edit(&self, edits: &mut Vec<ConfigEdit>) -> Option<(String, String)> {
+        let choice = edits.iter().find(|e| e.key_path == "model")?;
+        let model = choice.value.as_str()?;
+        let target = skipped_upgrade(self.chat_widget.model_catalog().models(), model)?;
+        if !self.can_choose_launch_default(Some(model)) {
+            return None;
+        }
+        let key = format!(r#"notice.model_migrations."{model}""#);
+        let skipped = (model.to_owned(), target.to_owned());
+        edits.push(replace_config_value(key, target.into()));
+        Some(skipped)
+    }
+
     pub(super) async fn persist_model_defaults(
         &mut self,
         request_handle: AppServerRequestHandle,
-        edits: Vec<ConfigEdit>,
+        mut edits: Vec<ConfigEdit>,
         setting: &str,
     ) -> Result<()> {
+        let declined = self.opt_out_edit(&mut edits);
         let response = crate::config_update::write_config_batch(request_handle, edits).await?;
+        let notices = &mut self.local_settings.notices;
+        notices.model_migrations.extend(declined);
         if response.status == WriteStatus::OkOverridden {
             self.chat_widget.add_warning_message(format!(
                 "Saved {setting}, but a higher-priority configuration layer overrides the saved value."

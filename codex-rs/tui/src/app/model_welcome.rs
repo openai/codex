@@ -1,5 +1,6 @@
-//! Count each model introduction once per surface and accept only a visible session trial.
+//! One-time model introductions and catalog-gated upgrades for restored threads.
 
+pub(super) mod launch;
 mod star;
 pub(super) mod target;
 #[cfg(test)]
@@ -28,6 +29,8 @@ pub(super) struct Introductions {
 #[derive(Default)]
 #[cfg_attr(test, derive(Clone))]
 pub(crate) struct ModelWelcome {
+    blocked: bool,
+    save_pinned: bool,
     resumed: bool,
     dismissed: bool,
     seen: Option<String>,
@@ -70,6 +73,8 @@ pub(super) struct Offer {
     name: String,
     effort: Option<ReasoningEffort>,
     other_effort: Option<ReasoningEffort>,
+    save_default: bool,
+    tier: Option<String>,
     shortcut: Option<ShortcutHint>,
     pointer: bool,
     pub(super) resumed: bool,
@@ -78,20 +83,35 @@ pub(super) struct Offer {
     drift: Option<Rect>,
 }
 
+enum Candidate {
+    Screen { owned: bool },
+    Restore,
+}
+
 impl App {
     /// Call only after restoring the chosen thread's settings and draft.
-    pub(super) fn offer_resumed_model(&mut self, thread: ThreadId) {
+    pub(super) async fn resume_welcome(&mut self, server: &mut AppServerSession, thread: ThreadId) {
         if self.active_thread_id() == Some(thread)
             && !self.chat_widget.is_user_turn_pending_or_running()
             && let Some(welcome) = &mut self.chat_widget.model_welcome
+            && !welcome.dismissed
+            && !welcome.resumed
         {
             welcome.resumed = true;
+            self.refresh_model_policy(server);
+            Box::pin(self.upgrade_restored_model(server)).await;
         }
     }
 
     pub(super) fn model_offer(&self, fresh: Option<ComposerState>, owned: bool) -> Option<Offer> {
+        self.model_candidate(fresh, Candidate::Screen { owned })
+    }
+
+    fn model_candidate(&self, fresh: Option<ComposerState>, context: Candidate) -> Option<Offer> {
         let widget = &self.chat_widget;
         let welcome = widget.model_welcome.as_ref().filter(|w| !w.dismissed)?;
+        let owned = matches!(context, Candidate::Screen { owned: true });
+        let automatic = matches!(context, Candidate::Restore);
         let resumed = welcome.resumed;
         let (composer, surface) = if resumed {
             (self.ordinary_composer()?, "resume")
@@ -107,7 +127,7 @@ impl App {
         let permissions = &self.threads.overview.requested_permission_profiles;
         let source = widget.current_model();
         if (resumed && source.ends_with("-sol"))
-            || !self.local_settings.tui.show_tooltips
+            || (!automatic && !self.local_settings.tui.show_tooltips)
             || self.active_thread_id() != Some(id)
             || widget.thread_id() != Some(id)
             || widget.thread_params_mode == crate::ThreadParamsMode::Cloud
@@ -136,10 +156,22 @@ impl App {
         let now = chrono::Utc::now().timestamp();
         #[cfg(test)]
         let now = self.model_offers.now.unwrap_or(now);
-        if model == target::ASTRA && !target::eligible(models, source, now) {
+        if !automatic && model == target::ASTRA && !target::eligible(models, source, now) {
             return None;
         }
-        if !shown && (active || self.model_offers.seen.contains(&key)) {
+        if !automatic && !shown && (active || self.model_offers.seen.contains(&key)) {
+            return None;
+        }
+        let upgrading = !active && model == launch::ASTRA;
+        let plan = widget.account_plan;
+        let save_default = upgrading
+            && (automatic || !welcome.save_pinned)
+            && self.can_choose_launch_default((!automatic).then_some(model))
+            && (automatic
+                || launch::compatible(&self.config, &self.local_settings, models, target, plan));
+        let same_effort = upgrading && target::older_astra(source);
+        let smaller = !resumed && upgrading && target::SMALLER.contains(&source);
+        if resumed && upgrading && !same_effort {
             return None;
         }
         let (effort, other_effort) = if active {
@@ -154,15 +186,23 @@ impl App {
                 return None;
             }
             // Both modes share the model. Keep their separate efforts when supported.
-            let choose = |effort| target::trial_effort(source, effort, target);
+            let choose = |effort| {
+                if same_effort {
+                    launch::same_effort(models, source, effort, target)
+                } else if smaller {
+                    target::light(target)
+                } else {
+                    target::trial_effort(source, effort, target)
+                }
+            };
             let effort = choose(widget.current_reasoning_effort())?;
-            let other = if source.ends_with("-sol") {
+            let other = if smaller || source.ends_with("-sol") {
                 Some(effort.clone())
             } else if widget.active_mode_kind() == ModeKind::Plan {
                 // An unset Default effort uses the target's default. Check it before switching.
                 let default = widget.current_collaboration_mode().reasoning_effort();
                 let resolved = choose(default.clone())?;
-                default.map(|_| resolved)
+                (same_effort || default.is_some()).then_some(resolved)
             } else if let Some(plan) = &widget.config_ref().plan_mode_reasoning_effort {
                 Some(choose(Some(plan.clone()))?)
             } else if let Some(preset) = widget
@@ -197,6 +237,8 @@ impl App {
             pointer: owned && !tui::mouse_capture_disabled(),
             effort,
             other_effort,
+            save_default,
+            tier: widget.configured_service_tier(),
             resumed,
         })
     }
@@ -228,6 +270,7 @@ impl App {
         server: &mut AppServerSession,
         event: &TuiEvent,
     ) -> bool {
+        self.refresh_model_policy(server);
         let Some((offer, action)) = self.presented_trial() else {
             return false;
         };
@@ -257,23 +300,33 @@ impl App {
         let mut shown = offer.clone();
         shown.effort.clone_from(&pick.effort);
         shown.other_effort.clone_from(&pick.other_effort);
+        shown.tier.clone_from(&pick.tier);
         if shown != pick {
             return false;
         }
+        if self.apply_model_change(server, shown).await && pick.save_default {
+            self.save_launch_choice(server, &pick.target).await;
+        }
+        tui.frame_requester().schedule_frame();
+        true
+    }
+
+    async fn apply_model_change(&mut self, server: &mut AppServerSession, pick: Offer) -> bool {
         // Writes before the last switch may confirm an identical earlier pick.
         let welcome = &self.chat_widget.model_welcome;
         let prior = welcome.as_ref().map_or(0, |w| w.before_switch);
         let mode = self.chat_widget.active_mode_kind();
-        let (model, effort) = (shown.target, shown.effort);
+        let (model, effort) = (pick.target.clone(), pick.effort.clone());
+        let tier = None;
         let applied = self
-            .apply_local_session_model(server, model, effort, /*service_tier*/ None)
+            .apply_local_session_model(server, model, effort, tier, pick.save_default)
             .await;
         if applied.is_some() {
             let widget = &mut self.chat_widget;
             if mode == ModeKind::Plan {
-                widget.set_reasoning_effort(shown.other_effort);
+                widget.set_reasoning_effort(pick.other_effort.clone());
             } else {
-                widget.set_plan_mode_reasoning_effort(shown.other_effort);
+                widget.set_plan_mode_reasoning_effort(pick.other_effort.clone());
             }
             widget.on_sparkle_model_selected_from_picker(&pick.target);
             if let Some(welcome) = &mut widget.model_welcome {
@@ -283,8 +336,7 @@ impl App {
                 .then(|| Box::new(Trial { pick, mode, acks }));
             }
         }
-        tui.frame_requester().schedule_frame();
-        true
+        applied.is_some()
     }
 
     /// The server skips notifications for repeat selections, even across controls.
@@ -352,8 +404,12 @@ impl App {
             (local && newer && welcome.seen.is_some(), None)
         };
         if earlier || confirmed.is_some() {
-            // An older reply can arrive on either side of Tab and undo a Fast opt-out.
-            settings.service_tier = widget.configured_service_tier();
+            // A promotion omits speed. Honor the confirmed tier unless a newer
+            // local choice or earlier reply would undo a Fast opt-out.
+            let tier = widget.configured_service_tier();
+            if earlier || confirmed.is_none_or(|p| !p.save_default || p.tier != tier) {
+                settings.service_tier = tier;
+            }
             let mut live = widget.effective_collaboration_mode();
             if mode.mode == live.mode {
                 live.settings.developer_instructions = mode.settings.developer_instructions.take();
@@ -373,7 +429,8 @@ impl Offer {
     }
 
     fn action_line(&self) -> Line<'static> {
-        let label = "Try in this thread".fg(crate::style::accent_color());
+        let (save, trial) = ("Use and set as default", "Try in this thread");
+        let label = if self.save_default { save } else { trial }.fg(crate::style::accent_color());
         match (&self.effort, self.shortcut) {
             (None, _) => "Active in this thread".dim().into(),
             (_, Some(key)) => vec![key.into(), "  ".into(), label].into(),

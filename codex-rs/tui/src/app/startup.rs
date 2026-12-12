@@ -588,6 +588,24 @@ impl App {
                 &harness_overrides,
             );
         }
+        let defaults = startup_config.as_ref();
+        let retry_model = (launch_choices.model.clone(), launch_choices.effort.clone());
+        if fresh_start
+            && defaults.is_some_and(ModelWelcome::can_promote)
+            && !app_server.model_upgrades_blocked
+            && app_server.thread_params_mode() == crate::ThreadParamsMode::Embedded
+            && loader_overrides.user_config_profile.is_none()
+            && bootstrap.has_chatgpt_account
+            && bootstrap.catalog_provider.as_deref() == Some(config.model_provider_id.as_str())
+        {
+            super::model_welcome::launch::new_thread(
+                &mut config,
+                &mut launch_choices,
+                &local_settings,
+                &bootstrap.available_models,
+                bootstrap.plan_type,
+            );
+        }
         let cloud = app_server_target == AppServerTarget::Cloud;
         let mut model = if cloud {
             launch_choices
@@ -777,6 +795,10 @@ impl App {
                         managed_worktree.clone(),
                         backend_preference_context.clone(),
                     );
+                    // A replacement daemon owns its defaults. Retry only explicit choices.
+                    if !launch_choices.accepted_model_migration {
+                        (launch_choices.model, launch_choices.effort) = retry_model;
+                    }
                 }
                 // Count a startup tooltip once the initial chat widget can render it.
                 let owned_screen = tui.is_owned_screen();
@@ -1521,6 +1543,7 @@ See the Codex keymap documentation for supported actions and examples."
                 }
                 let displayed_owner = app.selected_backend_id();
                 let displayed_session = backends.registered_slot(displayed_owner);
+                app.refresh_model_policy(backends.session_at(displayed_session));
                 if let Some(events) = parked_side_completions.remove(&displayed_owner) {
                     for event in events {
                         app.app_event_tx.send(event);
@@ -1691,7 +1714,8 @@ See the Codex keymap documentation for supported actions and examples."
                     && pending_startup_draft.is_none()
                     && let Some(thread) = resumed_welcome.take()
                 {
-                    app.offer_resumed_model(thread);
+                    app.resume_welcome(backends.session_at_mut(displayed_session), thread)
+                        .await;
                     tui.frame_requester().schedule_frame();
                 }
                 // The screen cache is physical geometry, not the inline viewport. This also

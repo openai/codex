@@ -223,9 +223,10 @@ async fn model_picker_refresh_updates_app_catalog_from_app_server() -> Result<()
     assert_eq!(app.model_catalog.models(), vec![alternate]);
 
     Arc::make_mut(&mut app.model_catalog).backend = Some(app_server.backend_id());
-    let defaults = serde_json::from_value(serde_json::json!({"model_provider": "alternate"}))?;
+    let cfg = serde_json::from_value(serde_json::json!({"config":{"model_provider":"alternate"}}))?;
     let mut destination = app.config.clone();
-    let choices = app.new_session_execution(&mut destination, &app_server, Some(&defaults));
+    let prefs = &app.local_settings;
+    let choices = app.new_session_execution(&mut destination, &app_server, prefs, Some(&cfg));
     assert!(choices.persistent_available);
 
     let mut config = app.config.clone();

@@ -1422,7 +1422,7 @@ impl App {
                 .await;
         }
         if !read_only && !is_new_session && !self.chat_widget.fork_in_progress {
-            self.offer_resumed_model(root_thread_id);
+            self.resume_welcome(app_server, root_thread_id).await;
             self.maybe_prompt_resume_paused_goal_after_resume(app_server, root_thread_id)
                 .await;
         }
@@ -1604,7 +1604,7 @@ impl App {
                     &self.environment_manager,
                     &defaults,
                 );
-                Some(defaults.config)
+                Some(defaults)
             }
             Ok(None) => None,
             Err(error) => {
@@ -1621,7 +1621,8 @@ impl App {
             self.add_agents_overview_error(format!("{error:#}"));
             return None;
         }
-        let choices = self.new_session_execution(&mut config, app_server, defaults.as_ref());
+        let choices =
+            self.new_session_execution(&mut config, app_server, &local_settings, defaults.as_ref());
         Some((config, local_settings, remote_cwd, choices))
     }
 

@@ -444,6 +444,8 @@ pub(crate) struct AppServerSession {
     prefetched_model_list: Option<RemoteHandle<Result<models::StartupModels>>>,
     daybreak_api_key_compat: Arc<tokio::sync::Semaphore>,
     managed_new_thread_defaults: Option<NewThreadModelDefaults>,
+    pub(crate) model_upgrades_blocked: bool,
+    pub(crate) save_pinned: bool,
     external_agent_config_import_id: Mutex<Option<String>>,
     dynamic_tool_mcp: Option<Arc<DynamicToolMcpServer>>,
 }
@@ -744,6 +746,8 @@ impl AppServerSession {
             prefetched_model_list: None,
             daybreak_api_key_compat: Arc::new(tokio::sync::Semaphore::new(/*permits*/ 1)),
             managed_new_thread_defaults: None,
+            model_upgrades_blocked: false,
+            save_pinned: false,
             external_agent_config_import_id: Mutex::default(),
             dynamic_tool_mcp: None,
         }
@@ -1189,6 +1193,24 @@ impl AppServerSession {
             .as_ref()
             .and_then(|requirements| requirements.allowed_approval_policies.clone());
         let required_statusline_enabled = statusline::required(requirements.as_ref());
+        use crate::app::ModelWelcome as Launch;
+        self.model_upgrades_blocked = requirements.as_ref().is_some_and(Launch::protected);
+        let daemon = !self.uses_remote_workspace() && !self.uses_embedded_app_server();
+        let eligible = matches!(account.account, Some(Account::Chatgpt { .. }))
+            && available_models.iter().any(|m| m.model == Launch::TARGET);
+        self.model_upgrades_blocked |= daemon && !eligible;
+        if daemon && !self.model_upgrades_blocked {
+            use crate::config_update::read_effective_config_if_supported as read;
+            let config = Box::pin(read(self.request_handle(), &config.codex_home));
+            let result = tokio::time::timeout(Duration::from_secs(/*secs*/ 2), config).await;
+            let cfg = result.ok().and_then(Result::ok).flatten();
+            self.model_upgrades_blocked |= !cfg.as_ref().is_some_and(Launch::can_promote);
+            let layers = cfg.and_then(|c| c.layers).unwrap_or_default();
+            self.save_pinned = layers.iter().any(|l| {
+                let has = |k: &str| l["config"].get(k).is_some();
+                l["name"]["type"] == "sessionFlags" && (has("daybreak") || has("service_tier"))
+            });
+        }
         self.managed_new_thread_defaults = requirements
             .and_then(|requirements| requirements.models)
             .and_then(|models| models.new_thread);

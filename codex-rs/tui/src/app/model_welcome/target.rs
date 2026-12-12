@@ -52,6 +52,12 @@ pub(in crate::app) fn announced_model(models: &[ModelPreset]) -> Option<&ModelPr
     .then_some(target)
 }
 
+pub(super) fn light(model: &ModelPreset) -> Option<ReasoningEffort> {
+    let levels = &model.supported_reasoning_efforts;
+    let at = |name| levels.iter().find(|l| l.effort.as_str() == name);
+    at("light").or_else(|| at("low")).map(|l| l.effort.clone())
+}
+
 pub(super) fn trial_effort(
     current: &str,
     effort: Option<ReasoningEffort>,
@@ -60,8 +66,7 @@ pub(super) fn trial_effort(
     let (source, next) = (version(current)?, version(&target.model)?);
     let levels = &target.supported_reasoning_efforts;
     if source <= next && current.ends_with("-sol") {
-        let at = |name| levels.iter().find(|l| l.effort.as_str() == name);
-        return at("light").or_else(|| at("low")).map(|l| l.effort.clone());
+        return light(target);
     }
     if source >= next || !BottomPane::is_sparkle_model(current) {
         return None;

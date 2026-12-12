@@ -5,12 +5,17 @@ use super::*;
 use crate::app::owned_transcript::tests::buffer_text;
 use crate::app::owned_transcript::tests::mouse;
 use crate::app::owned_transcript::tests::user_cell;
+use crate::chatwidget::tests::helpers::set_chatgpt_auth;
 use crate::chatwidget::tests::helpers::set_test_model_catalog;
 use crate::custom_terminal::test_support::last_rendered_buffer;
+use ReasoningEffort::High;
+use ReasoningEffort::Low;
+use codex_protocol::account::PlanType;
 use codex_protocol::openai_models::ModelAccessPrograms;
 use codex_protocol::turn_input::CyberAccessProgram::DaybreakBlue;
 use codex_protocol::turn_input::CyberAccessProgram::Standard;
 use pretty_assertions::assert_eq;
+use serde_json::json;
 
 #[test]
 fn blossom_dots_arrive_before_the_star_stops() {
@@ -164,7 +169,10 @@ async fn fresh_and_resumed_trials_only_accept_a_visible_action() -> Result<()> {
     let started = server.start_thread(&app.config).await?;
     app.enqueue_primary_thread_session(started.session, started.turns)
         .await?;
-    let (model, older) = examples();
+    let (mut model, older) = examples();
+    // Check ordinary trial fallback independently of the exact rollout pair.
+    model.model.push_str("-preview");
+    model.id.clone_from(&model.model);
     let widget = &mut app.chat_widget;
     widget.model_welcome = Some(ModelWelcome::default());
     widget.empty_state_animation.borrow_mut().start_fresh();
@@ -338,7 +346,7 @@ async fn fresh_and_resumed_trials_only_accept_a_visible_action() -> Result<()> {
     // Submit after reselecting the same target. The first identical reply may be stale.
     *welcome(&mut app) = armed;
     welcome(&mut app).dismiss();
-    app.offer_resumed_model(id);
+    app.resume_welcome(&mut server, id).await;
     assert!(app.model_offer(/*fresh*/ None, /*owned*/ true).is_none());
     let w = welcome(&mut app);
     w.pending.as_mut().unwrap().acks.start = w.writes.start + 1;
@@ -367,7 +375,7 @@ async fn fresh_and_resumed_trials_only_accept_a_visible_action() -> Result<()> {
     );
     app.model_offers.seen = seen;
     app.transcript_cells.push(user_cell("Previous question"));
-    app.offer_resumed_model(id);
+    app.resume_welcome(&mut server, id).await;
     assert!(app.model_offer(/*fresh*/ None, /*owned*/ true).is_none());
     app.chat_widget.set_model(older);
     // In Plan, an unset Default override can otherwise hide an expensive model default.
@@ -436,7 +444,9 @@ async fn fresh_and_resumed_trials_only_accept_a_visible_action() -> Result<()> {
     assert!(app.try_model_welcome(&mut tui, &mut server, &click).await);
     let accepted = crate::app::tests::next_thread_settings_updated(&mut server, id).await;
     assert_eq!(app.chat_widget.config_ref().plan_mode_reasoning_effort, low);
-    app.apply_local_session_model(&mut server, older.into(), high.clone(), speed.clone())
+    let old = older.into();
+    let upgrade = false;
+    app.apply_local_session_model(&mut server, old, high.clone(), speed.clone(), upgrade)
         .await
         .unwrap();
     assert_eq!(welcome(&mut app).before_switch, 1);
@@ -467,4 +477,247 @@ async fn fresh_and_resumed_trials_only_accept_a_visible_action() -> Result<()> {
     assert_eq!(app.model_offers.seen, HashSet::from(expected));
     tui.set_owned_screen(/*owned*/ false)?;
     server.shutdown().await.map_err(Into::into)
+}
+
+fn launch_models() -> Vec<ModelPreset> {
+    let (target, old) = examples();
+    let previous = |id: &str| ModelPreset {
+        id: id.into(),
+        model: id.into(),
+        availability_nux: None,
+        default_reasoning_effort: High,
+        ..target.clone()
+    };
+    vec![target.clone(), previous(old), previous("gpt-6.2-sol")]
+}
+
+#[tokio::test]
+async fn new_threads_follow_access_and_preserve_deliberate_choices() -> Result<()> {
+    let (mut app, _events, _ops) = crate::app::tests::make_test_app_with_channels().await;
+    let mut server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
+    app.bind_test_backend(server.backend_id());
+    set_chatgpt_auth(&mut app.chat_widget);
+    let mut models = launch_models();
+    models[0].availability_nux = None;
+    set_test_model_catalog(&mut app.chat_widget, models.clone());
+    server.set_available_models(models.clone());
+    let saved_model = |model| serde_json::from_value(json!({"config":{"model":model},"layers":[]}));
+    let mut config = app.config.clone();
+    let (old, sol) = ("gpt-6.2-astra", "gpt-6.2-sol");
+    for (plan, saved, model, effort) in [
+        (PlanType::Plus, None, launch::ASTRA, Low),
+        (PlanType::Business, None, launch::ASTRA, Low),
+        (PlanType::Enterprise, None, sol, ReasoningEffort::Medium),
+        (PlanType::Enterprise, Some(old), launch::ASTRA, High),
+    ] {
+        app.chat_widget.account_plan = Some(plan);
+        let defaults = saved_model(saved)?;
+        let choices =
+            app.new_session_execution(&mut config, &server, &app.local_settings, Some(&defaults));
+        assert_eq!(choices.model.as_deref(), Some(model));
+        assert_eq!(choices.effort, Some(json!(effort)));
+    }
+    let session = server.start_thread(&config).await?.session;
+    assert_eq!(session.model, launch::ASTRA);
+    assert_eq!(session.reasoning_effort, Some(High));
+    let unchanged = |app: &App, defaults: &crate::config_update::EffectiveConfig| {
+        let mut config = app.config.clone();
+        app.new_session_execution(&mut config, &server, &app.local_settings, Some(defaults));
+        assert_eq!(config.model, defaults.config.model);
+    };
+    let mut next = models.clone();
+    next[2].model = "gpt-99-test".into();
+    set_test_model_catalog(&mut app.chat_widget, next);
+    unchanged(&app, &saved_model(Some(old))?);
+    unchanged(&app, &saved_model(None)?);
+    let mut paid = models.clone();
+    paid.iter_mut().for_each(|m| m.is_default = false);
+    paid[2].default_service_tier = Some("priority".into());
+    for marked in [false, true] {
+        paid[1].is_default = marked;
+        set_test_model_catalog(&mut app.chat_widget, paid.clone());
+        unchanged(&app, &saved_model(None)?);
+        paid.swap(0, 2);
+    }
+    paid[0].default_service_tier = Some("priority".into());
+    config.model = None;
+    config.service_tier = Some("ultrafast".into());
+    let safe = |m: &[_], i: usize, p| launch::compatible(&config, &app.local_settings, m, &m[i], p);
+    assert!(!safe(&paid, 0, Some(PlanType::Enterprise)));
+    assert!(!safe(&paid, 2, None));
+    paid[2].service_tiers.clear();
+    paid[1].service_tiers[0].id = "ultrafast".into();
+    assert!(safe(&paid, 2, None));
+    set_test_model_catalog(&mut app.chat_widget, models.clone());
+    for model in [sol, "gpt-6-luna", "gpt-6-astra-wm"] {
+        unchanged(&app, &saved_model(Some(model))?);
+    }
+    for response in [
+        json!({"layers":[{"name":{"type":"project"}, "config":{"model":old}}], "config":{"model":old}}),
+        json!({"config":{"model":old}}),
+        json!({"layers":[{"name":{"type":"sessionFlags"}, "config":{"model":old}}],"config":{"model":old}}),
+        json!({"layers":[], "config":{"model":old, "openai_base_url":"custom"}}),
+        json!({"layers":[], "config":{"model":old, "model_reasoning_effort":"unsupported"}}),
+    ] {
+        unchanged(&app, &serde_json::from_value(response)?);
+    }
+    app.config.features.disable(Feature::CliDaybreak)?;
+    models[0].available_access_programs = serde_json::from_value(json!({"cyber":[DaybreakBlue]}))?;
+    set_test_model_catalog(&mut app.chat_widget, models.clone());
+    let saved = json!({"layers":[], "config":{"model":old, "daybreak":true}});
+    unchanged(&app, &serde_json::from_value(saved)?);
+    models[0].available_access_programs = None;
+    models[0].show_in_picker = false;
+    set_test_model_catalog(&mut app.chat_widget, models);
+    unchanged(&app, &saved_model(Some(old))?);
+    set_test_model_catalog(&mut app.chat_widget, launch_models());
+    app.harness_overrides.model = Some(old.into());
+    unchanged(&app, &saved_model(Some(old))?);
+    let flags = toml::from_str("model_reasoning_effort = 'high'")?;
+    config.config_layer_stack = config.config_layer_stack.with_session_config(flags)?;
+    app.chat_widget.sync_plugin_mentions_config(&config);
+    app.persist_default_model_selection(server.request_handle(), old.into(), Some(High))
+        .await;
+    app.harness_overrides.model = None;
+    // A later launch has no flags or cached notices. Keep the saved opt-out.
+    let view = app.thread_views.current_mut();
+    view.chat_widget.sync_plugin_mentions_config(&app.config);
+    app.local_settings.notices.model_migrations.clear();
+    let (config, settings, _) = app.load_new_session_config(&server).await?;
+    assert_eq!(config.model.as_deref(), Some(old));
+    assert_eq!(settings.notices.model_migrations[old], launch::ASTRA);
+    // A Cloud picker choice becomes the same local default.
+    std::fs::write(app.config.codex_home.join("config.toml"), "")?;
+    app.model_catalog = app.chat_widget.model_catalog();
+    app.save_cloud_model_default(old, Some(High)).await.unwrap();
+    let (mut config, _, _) = app.load_new_session_config(&server).await?;
+    assert_eq!(config.model.as_deref(), Some(old));
+    let flags = toml::from_str("features.fast_mode = false")?;
+    config.config_layer_stack = config.config_layer_stack.with_session_config(flags)?;
+    app.chat_widget.sync_plugin_mentions_config(&config);
+    assert!(app.can_choose_launch_default(/*save*/ None));
+    assert!(!app.can_choose_launch_default(Some(launch::ASTRA)));
+    Ok(())
+}
+
+#[tokio::test]
+async fn restored_threads_preserve_effort_and_require_enterprise_opt_in() -> Result<()> {
+    let pro = check_restored_thread(PlanType::Pro).await?;
+    assert_eq!(check_restored_thread(PlanType::Business).await?, pro);
+    insta::assert_snapshot!(pro.0, @"• Upgraded this thread to GPT-6.3 Astra. Use /model to change it.");
+    insta::assert_snapshot!(pro.1, @"✶ GPT-6.3 Astra · tab  Use and set as default");
+    Ok(())
+}
+
+async fn check_restored_thread(plan: PlanType) -> Result<(String, String)> {
+    let (mut app, mut events, _ops) = crate::app::tests::make_test_app_with_channels().await;
+    let old = "gpt-6.2-astra";
+    let config_path = app.config.codex_home.join("config.toml");
+    let original = "model = 'gpt-6-luna'\nplan_mode_reasoning_effort = 'low'\n";
+    std::fs::write(&config_path, original)?;
+    app.config.model = Some(old.into());
+    let mut server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
+    app.bind_test_backend(server.backend_id());
+    let home = &app.config.codex_home;
+    let (date, time) = ("2026-01-02T00-00-00", "2026-01-02T00:00:00Z");
+    let (provider, git) = (Some("openai"), None);
+    let id =
+        app_test_support::create_fake_rollout(home, date, time, "Hello", provider, git).unwrap();
+    let id = ThreadId::from_string(&id)?;
+    let restore = crate::app_server_session::ResumeModelSettings::RestoreFromThread;
+    let resume = server.resume_thread(&app.local_settings, app.config.clone(), id, restore);
+    let started = resume.await?;
+    app.enqueue_primary_thread_session(started.session, started.turns)
+        .await?;
+    set_chatgpt_auth(&mut app.chat_widget);
+    app.chat_widget.account_plan = Some(plan);
+    app.chat_widget.set_model(old);
+    app.chat_widget.set_reasoning_effort(Some(High));
+    app.chat_widget.set_plan_mode_reasoning_effort(Some(Low));
+    let mut models = launch_models();
+    models[0].availability_nux = None;
+    set_test_model_catalog(&mut app.chat_widget, models);
+    app.chat_widget.model_welcome = Some(ModelWelcome::default());
+    app.resume_welcome(&mut server, id).await;
+    assert_eq!(app.chat_widget.current_model(), old);
+    set_test_model_catalog(&mut app.chat_widget, launch_models());
+    app.model_catalog = app.chat_widget.model_catalog();
+    app.chat_widget.model_welcome = Some(ModelWelcome::default());
+    while events.try_recv().is_ok() {}
+    app.local_settings.tui.show_tooltips = false;
+    app.resume_welcome(&mut server, id).await;
+    let receipt = crate::app::tests::next_history_message(&mut events);
+    let changed = crate::app::tests::next_thread_settings_updated(&mut server, id).await;
+    let mut confirmed = changed.thread_settings;
+    assert_eq!(confirmed.model, launch::ASTRA);
+    assert_eq!(confirmed.effort, Some(High));
+    // A filtered tier on restore must not become paid on the new model.
+    assert_eq!(confirmed.service_tier.as_deref(), Some("default"));
+    let state = app.chat_widget.model_welcome.as_ref().unwrap();
+    assert!(state.pending.is_some());
+    app.reconcile_model_trial(&mut confirmed);
+    assert_eq!(confirmed.service_tier.as_deref(), Some("default"));
+    assert_eq!(std::fs::read_to_string(&config_path)?, original);
+
+    app.local_settings.tui.show_tooltips = true;
+    // Reopening after a thread-only downgrade must not apply the upgrade again.
+    app.chat_widget.set_model(old);
+    assert!(app.model_offer(/*fresh*/ None, /*owned*/ true).is_none());
+    app.chat_widget.model_welcome = Some(ModelWelcome::default());
+    app.resume_welcome(&mut server, id).await;
+    assert_eq!(app.chat_widget.current_model(), old);
+    assert!(app.chat_widget.model_welcome.is_none());
+
+    app.model_offers.now = Some(target::END - 1);
+    app.chat_widget.account_plan = Some(PlanType::Enterprise);
+    app.config.model_reasoning_effort = Some(High);
+    app.on_apply_advanced_reasoning(old, ReasoningEffort::Ultra);
+    app.chat_widget.model_welcome = Some(ModelWelcome::default());
+    app.resume_welcome(&mut server, id).await;
+    assert_eq!(app.chat_widget.current_model(), old);
+    let size = Size::new(/*width*/ 80, /*height*/ 38);
+    let mut tui = tui::test_support::make_test_tui_with_size(size)?;
+    let frame = draw(&mut app, &mut tui, size.width)?;
+    let hint = frame.lines().find(|s| s.contains("as default")).unwrap();
+    let tab = TuiEvent::Key(KeyCode::Tab.into());
+    let offer = |app: &App| app.model_offer(/*fresh*/ None, /*owned*/ true);
+    app.config.daybreak_enabled = true;
+    assert!(!offer(&app).unwrap().save_default);
+    app.config.daybreak_enabled = false;
+    let mut faster = launch_models();
+    faster[0].is_default = true;
+    faster[0].default_service_tier = Some("priority".into());
+    set_test_model_catalog(&mut app.chat_widget, faster);
+    assert!(!app.try_model_welcome(&mut tui, &mut server, &tab).await);
+    // /agents copies the restored tier. A later launch still has no saved speed.
+    app.chat_widget.set_service_tier(Some("default".into()));
+    app.config.service_tier = app.chat_widget.configured_service_tier();
+    assert!(!offer(&app).unwrap().save_default);
+    app.config.service_tier = None;
+    app.chat_widget.set_service_tier(/*service_tier*/ None);
+    set_test_model_catalog(&mut app.chat_widget, launch_models());
+    server.save_pinned = true;
+    assert!(!app.try_model_welcome(&mut tui, &mut server, &tab).await);
+    server.save_pinned = false;
+    app.chat_widget.account_plan = None;
+    assert!(!app.try_model_welcome(&mut tui, &mut server, &tab).await);
+    app.chat_widget.account_plan = Some(PlanType::Enterprise);
+    server.thread_settings_update_supported = false;
+    assert!(app.try_model_welcome(&mut tui, &mut server, &tab).await);
+    assert_eq!(app.chat_widget.current_model(), old);
+    assert_eq!(std::fs::read_to_string(&config_path)?, original);
+    server.thread_settings_update_supported = true;
+    assert!(app.try_model_welcome(&mut tui, &mut server, &tab).await);
+    let active = app.chat_widget.current_reasoning_effort();
+    assert_eq!(active, Some(ReasoningEffort::Ultra));
+    let saved: toml::Value = toml::from_str(&std::fs::read_to_string(config_path)?)?;
+    assert_eq!(saved["model"].as_str(), Some(launch::ASTRA));
+    assert_eq!(saved["model_reasoning_effort"].as_str(), Some("high"));
+    assert_eq!(saved["plan_mode_reasoning_effort"].as_str(), Some("low"));
+    // Accepting Light must also change the normal effort that Ultra preserves.
+    app.chat_widget.set_reasoning_effort(Some(Low));
+    app.save_launch_choice(&server, launch::ASTRA).await;
+    let restored = app.on_apply_advanced_reasoning(launch::ASTRA, ReasoningEffort::Ultra);
+    assert_eq!(restored, Some(Low));
+    Ok((receipt, hint.to_owned()))
 }
