@@ -130,3 +130,34 @@ async fn legacy_remote_picker_keeps_the_server_catalog_unscoped() {
     let popup = render_bottom_popup(&chat, /*width*/ 80);
     assert_chatwidget_snapshot!("unscoped_remote_model_picker", popup);
 }
+
+#[tokio::test]
+async fn initial_session_catalog_refresh_restores_reasoning_shortcuts() {
+    let (mut chat, mut events, _ops) = make_chatwidget_manual(Some("gpt-5.5")).await;
+    set_chatgpt_auth(&mut chat);
+    let presets = chat.model_catalog.models().to_vec();
+    chat.clear_account_models();
+    chat.refresh_account_scoped_models();
+    let stale = chat.model_popup_request_id.unwrap();
+
+    let mut session = configured_thread_session(ThreadId::new());
+    session.model = "gpt-5.5".into();
+    session.reasoning_effort = Some(ReasoningEffortConfig::Medium);
+    chat.handle_thread_session(session);
+    assert!(!chat.on_models_loaded(stale, Ok(presets.clone())));
+    let current = std::iter::from_fn(|| events.try_recv().ok())
+        .find_map(|event| match event {
+            AppEvent::FetchModels { request_id } if request_id != stale => Some(request_id),
+            _ => None,
+        })
+        .expect("replacement catalog request");
+    assert!(chat.on_models_loaded(current, Ok(presets)));
+
+    chat.handle_key_event(KeyEvent::new(KeyCode::Up, KeyModifiers::SHIFT));
+    assert!(
+        std::iter::from_fn(|| events.try_recv().ok()).any(|event| matches!(
+            event,
+            AppEvent::UpdateReasoningEffort(Some(ReasoningEffortConfig::High))
+        ))
+    );
+}

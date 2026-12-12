@@ -144,6 +144,9 @@ impl ChatWidget {
         self.set_cloud_account_skills(Vec::new());
         self.session_network_proxy = session.network_proxy.clone();
         let previous_thread_id = self.thread_id;
+        // Initial thread setup can dismiss an account refresh before its model list arrives.
+        let initial_refresh_pending =
+            previous_thread_id.is_none() && self.model_popup_request_id.is_some();
         let needs_catalog_check = self.daybreak_refresh_pending;
         if self.provider_usage_changed(Some(&session)) {
             self.rate_limit_snapshots_by_limit_id.clear();
@@ -195,9 +198,10 @@ impl ChatWidget {
                 || provider_changed
                 || needs_catalog_check)
                 && self.daybreak_uses_api_key_auth();
-            let load_cloud_models = self.thread_params_mode == crate::ThreadParamsMode::Cloud
-                && self.model_catalog.models().is_empty();
-            if self.model_popup_request_id.is_none() && (refresh_provider || load_cloud_models) {
+            let load_missing_models = self.model_catalog.models().is_empty()
+                && (initial_refresh_pending
+                    || self.thread_params_mode == crate::ThreadParamsMode::Cloud);
+            if self.model_popup_request_id.is_none() && (refresh_provider || load_missing_models) {
                 self.refresh_account_scoped_models();
             }
             self.backend_banner_notice_model = None;
