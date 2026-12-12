@@ -75,7 +75,11 @@ fn token_response() -> Value {
     json!({"access_token":"resource-token","token_type":"Bearer","expires_in":300})
 }
 
-async fn exchange(server: &MockServer, refresh_token: &str) -> Result<EmaAccessToken> {
+async fn exchange(
+    server: &MockServer,
+    refresh_token: &str,
+    scopes: &[String],
+) -> Result<EmaAccessToken> {
     let issuer = format!("{}/idp", server.uri());
     let audience = format!("{}/as", server.uri());
     exchange_id_jag(
@@ -83,7 +87,7 @@ async fn exchange(server: &MockServer, refresh_token: &str) -> Result<EmaAccessT
             idp_client_authentication: EmaClientAuthentication::None,
             resource_client_authentication: EmaClientAuthentication::None,
             resource: &format!("{}/mcp", server.uri()),
-            scopes: &[],
+            scopes,
             mcp_client_id: "mcp-client",
             authorization_server_issuer: &audience,
             authorization_server_token_endpoint: &format!("{audience}/token"),
@@ -301,6 +305,67 @@ async fn client_round_trip_preserves_signed_narrowing() -> Result<()> {
 }
 
 #[tokio::test]
+async fn bearer_scopes_are_bounded_by_the_id_jag() -> Result<()> {
+    let requested = ["files.read".to_string(), "files.write".to_string()];
+    for (grant, bearer, allowed) in [
+        (None, None, true),
+        (None, Some("files.read"), false),
+        (Some("files.read"), None, true),
+        (Some("files.read"), Some("files.read"), true),
+        (Some("files.read files.write"), Some("files.read"), true),
+        (Some("files.read"), Some("files.read files.write"), false),
+        (Some("files.read"), Some("files.admin"), false),
+    ] {
+        let server = MockServer::start().await;
+        let mut assertion = claims(
+            &format!("{}/idp", server.uri()),
+            &format!("{}/as", server.uri()),
+            &format!("{}/mcp", server.uri()),
+        );
+        let scopes = if let Some(scope) = grant {
+            assertion["scope"] = json!(scope);
+            requested.as_slice()
+        } else {
+            assertion
+                .as_object_mut()
+                .expect("ID-JAG claims")
+                .remove("scope");
+            &[]
+        };
+        let mut token = token_response();
+        if let Some(scope) = bearer {
+            token["scope"] = json!(scope);
+        }
+        for (endpoint, response) in [
+            ("/idp/token", jag_response(&assertion)),
+            ("/as/token", token),
+        ] {
+            Mock::given(method("POST"))
+                .and(path(endpoint))
+                .respond_with(ResponseTemplate::new(200).set_body_json(response))
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        let result = exchange(&server, "refresh-token", scopes).await;
+        if allowed {
+            assert_eq!(result?.access_token, "resource-token");
+        } else {
+            let error = result.expect_err("resource AS widened the IdP grant");
+            assert_eq!(
+                error.downcast_ref::<EmaError>(),
+                Some(&EmaError::InvalidResponse {
+                    stage: EmaExchangeStage::ResourceAuthorizationServer,
+                    message: "access token scope exceeds ID-JAG scope",
+                }),
+                "grant {grant:?}, bearer {bearer:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn sdk_validation_rejects_unsupported_authorization_before_returning_a_bearer() {
     for location in [
         "signed claims",
@@ -343,7 +408,7 @@ async fn sdk_validation_rejects_unsupported_authorization_before_returning_a_bea
                 .mount(&server)
                 .await;
         }
-        let error = exchange(&server, "refresh-token")
+        let error = exchange(&server, "refresh-token", &[])
             .await
             .expect_err("SDK must reject unsupported authorization");
         assert_eq!(
@@ -446,7 +511,7 @@ async fn provider_errors_preserve_credential_policy_without_reflecting_credentia
                 .expect(1)
                 .mount(&server)
                 .await;
-            let error = exchange(&server, SENTINEL)
+            let error = exchange(&server, SENTINEL, &[])
                 .await
                 .expect_err("provider error should fail");
             let expected = match code {

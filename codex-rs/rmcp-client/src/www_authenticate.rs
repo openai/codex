@@ -1,5 +1,62 @@
 use codex_exec_server::HttpHeader;
 use http::header::WWW_AUTHENTICATE;
+use url::Url;
+
+/// Keep metadata discovery on the configured resource's origin before rmcp parses or
+/// logs a pointer. The trusted document may still identify a separate issuer.
+/// Keep each Bearer challenge separate so its scopes stay with its metadata.
+pub(crate) fn discovery_challenges(header: &str, resource: &Url) -> Vec<String> {
+    // A malformed trailing parameter must not hide an earlier complete pointer.
+    let (segments, _) = split_unquoted_segments(header);
+    segments
+        // A scheme starts a challenge and the following parameters belong to it.
+        .chunk_by(|_, next| next.trim().is_empty() || parse_auth_param(next).is_some())
+        .filter_map(|challenge| discovery_challenge(challenge, resource))
+        .collect()
+}
+
+fn discovery_challenge(segments: &[&str], resource: &Url) -> Option<String> {
+    let scheme = segments.first()?.split_ascii_whitespace().next()?;
+    if !scheme.eq_ignore_ascii_case("Bearer") {
+        return None;
+    }
+    let fields: Vec<_> = segments
+        .iter()
+        .filter_map(|segment| {
+            let (key, raw) = segment.split_once('=')?;
+            let name = key.split_ascii_whitespace().last()?;
+            let raw = raw.trim();
+            let value = if raw.starts_with('"') {
+                parse_auth_param_value(raw)?
+            } else {
+                // rmcp accepts unquoted URIs and scopes such as mcp:read.
+                raw.split_ascii_whitespace().next()?.to_owned()
+            };
+            let value = if name.eq_ignore_ascii_case("resource_metadata") {
+                let value = value.trim();
+                let url = Url::parse(value).or_else(|_| resource.join(value)).ok()?;
+                if value.is_empty()
+                    || !matches!(url.scheme(), "http" | "https")
+                    || url.origin() != resource.origin()
+                {
+                    return None;
+                }
+                url.to_string()
+            } else if name.eq_ignore_ascii_case("scope") {
+                value
+            } else {
+                return None;
+            };
+            // Quoted pairs keep '=' inside a value from starting another rmcp parameter.
+            let value = value
+                .replace('\\', "\\\\")
+                .replace('"', "\\\"")
+                .replace('=', "\\=");
+            Some(format!(r#"{name}="{value}""#))
+        })
+        .collect();
+    (!fields.is_empty()).then(|| format!("Bearer {}", fields.join(", ")))
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct InsufficientScopeChallenge {
@@ -96,7 +153,10 @@ pub(crate) fn insufficient_scope_challenge(
 ///
 /// RMCP has related parsing logic, but it is private to that crate.
 fn parse_bearer_insufficient_scope(header: &str) -> Option<BearerInsufficientScope> {
-    let segments = split_unquoted_segments(header)?;
+    let (segments, complete) = split_unquoted_segments(header);
+    if !complete {
+        return None;
+    }
     let mut bearer_challenge: Option<BearerChallenge> = None;
 
     for segment in segments {
@@ -165,7 +225,7 @@ fn parse_auth_param_value(value: &str) -> Option<String> {
     }
 }
 
-fn split_unquoted_segments(header: &str) -> Option<Vec<&str>> {
+fn split_unquoted_segments(header: &str) -> (Vec<&str>, bool) {
     let mut segments = Vec::new();
     let mut segment_start = 0;
     let mut in_quotes = false;
@@ -187,12 +247,10 @@ fn split_unquoted_segments(header: &str) -> Option<Vec<&str>> {
         }
     }
 
-    if in_quotes || escaped {
-        None
-    } else {
+    if !in_quotes {
         segments.push(&header[segment_start..]);
-        Some(segments)
     }
+    (segments, !in_quotes)
 }
 
 fn valid_scope(scope: &str) -> bool {

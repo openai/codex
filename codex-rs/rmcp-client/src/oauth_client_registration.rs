@@ -2,7 +2,6 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use anyhow::bail;
-use rmcp::transport::AuthorizationManager;
 use rmcp::transport::AuthorizationRequest;
 use rmcp::transport::AuthorizationSession;
 use rmcp::transport::auth::OAuthHttpClient;
@@ -14,6 +13,7 @@ use crate::oauth_callback::McpOAuthCallbackMode;
 use crate::oauth_callback::append_callback_id_to_redirect_uri;
 use crate::oauth_callback::callback_mode;
 use crate::oauth_callback::validate_callback_redirect;
+use crate::perform_oauth_login::resolve_mcp_authorization_manager;
 
 /// OAuth client-registration strategy for one interactive HTTP MCP login.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -42,10 +42,8 @@ pub(crate) async fn start_authorization(
     callback_id: &str,
     client_registration: McpOAuthClientRegistration,
 ) -> Result<PreparedOAuthLogin> {
-    let mut auth_manager =
-        AuthorizationManager::new_with_oauth_http_client(server_url, http_client).await?;
-    auth_manager.set_allow_missing_issuer(true);
-    let metadata = auth_manager.resolve_metadata().await?.metadata;
+    let (mut auth_manager, metadata) =
+        resolve_mcp_authorization_manager(server_url, http_client).await?;
     validate_authorization_server_endpoints(&metadata)?;
     let authorization_server_issuer = metadata.issuer.clone();
     let callback_mode = callback_mode(&metadata)?;

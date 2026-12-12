@@ -261,6 +261,8 @@ impl CodexFeedback {
                     .with_target("codex_otel.log_only", LevelFilter::OFF)
                     .with_target("codex_http_client::transport", LevelFilter::DEBUG)
                     .with_target("codex_api::sse", LevelFilter::DEBUG)
+                    // rmcp can log untrusted OAuth metadata, including signed URLs.
+                    .with_target("rmcp::transport::auth", LevelFilter::INFO)
                     // `tracing-log` checks legacy log records against their original
                     // target before re-emitting them as `log`; tungstenite TRACE
                     // includes full websocket frames and authenticated handshakes.

@@ -19,20 +19,25 @@ use http::header::CONTENT_TYPE;
 use http::header::LOCATION;
 use http::header::TRANSFER_ENCODING;
 use http::header::USER_AGENT;
+use http::header::WWW_AUTHENTICATE;
 use oauth2::HttpRequest;
 use oauth2::HttpResponse;
+use oauth2::basic::BasicErrorResponse;
+use oauth2::basic::BasicErrorResponseType;
 use rmcp::transport::auth::AuthorizationMetadata;
 use rmcp::transport::auth::OAuthHttpClient;
 use rmcp::transport::auth::OAuthHttpClientError;
 use rmcp::transport::auth::OAuthHttpClientFuture;
 use rmcp::transport::auth::OAuthHttpRedirectPolicy;
 use rmcp::transport::auth::OAuthHttpRequest;
+use rmcp::transport::common::http_header::HEADER_MCP_PROTOCOL_VERSION;
 use url::Origin;
 use url::Url;
 
 use crate::auth_status::OAuthDiscoveryTimeout;
 use crate::http_client_adapter::StreamableHttpRedirectMode;
 use crate::utils::MCP_USER_AGENT;
+use crate::www_authenticate::discovery_challenges;
 
 const MAX_OAUTH_HTTP_RESPONSE_BODY_BYTES: usize = 1024 * 1024;
 const MAX_OAUTH_HTTP_REDIRECTS: usize = 10;
@@ -44,7 +49,7 @@ tokio::task_local! {
 }
 
 #[derive(Debug, thiserror::Error)]
-enum OAuthHttpClientAdapterError {
+pub(super) enum OAuthHttpClientAdapterError {
     #[error("unsupported OAuth HTTP redirect policy")]
     UnsupportedRedirectPolicy,
     #[error("OAuth HTTP request timed out")]
@@ -229,6 +234,9 @@ impl OAuthHttpClientAdapter {
         let mut request_url =
             Url::parse(&parts.uri.to_string()).map_err(oauth_http_client_error)?;
         let is_resource_origin = request_url.origin() == self.resource_origin;
+        let is_discovery = parts.method == Method::GET
+            && parts.headers.contains_key(HEADER_MCP_PROTOCOL_VERSION)
+            && is_resource_origin;
         let mut headers = if is_resource_origin {
             self.default_headers.clone()
         } else {
@@ -315,6 +323,16 @@ impl OAuthHttpClientAdapter {
             let Ok(status) = StatusCode::from_u16(response.status) else {
                 break (response, body);
             };
+            if status == StatusCode::BAD_REQUEST
+                && params.method == Method::POST.as_str()
+                && let Some(unscoped) = refresh_without_unsupported_scope(&params, &body)
+            {
+                params.body = Some(unscoped.into());
+                params
+                    .headers
+                    .retain(|header| !header.name.eq_ignore_ascii_case(CONTENT_LENGTH.as_str()));
+                continue;
+            }
             if !follow_same_origin_redirects
                 || !matches!(
                     status,
@@ -391,10 +409,41 @@ impl OAuthHttpClientAdapter {
         }
         let mut builder = oauth2::http::Response::builder().status(response.status);
         for header in response.headers {
-            builder = builder.header(header.name, header.value);
+            if is_discovery
+                && response.status == StatusCode::UNAUTHORIZED.as_u16()
+                && header.name.eq_ignore_ascii_case(WWW_AUTHENTICATE.as_str())
+            {
+                for value in discovery_challenges(&header.value, &request_url) {
+                    builder = builder.header(WWW_AUTHENTICATE, value);
+                }
+            } else {
+                builder = builder.header(header.name, header.value);
+            }
         }
         builder.body(body).map_err(oauth_http_client_error)
     }
+}
+
+// Salesforce rejects scoped refreshes (rust-sdk#1408). Retry only this explicit
+// refusal, never an ambiguous failure that might have rotated the refresh token.
+fn refresh_without_unsupported_scope(params: &HttpRequestParams, body: &[u8]) -> Option<Vec<u8>> {
+    let error = serde_json::from_slice::<BasicErrorResponse>(body).ok()?;
+    if error.error() != &BasicErrorResponseType::InvalidRequest
+        || !error
+            .error_description()?
+            .eq_ignore_ascii_case("scope parameter not supported")
+    {
+        return None;
+    }
+    // Keep the SDK's form encoding intact. A request without scope cannot retry.
+    let form = std::str::from_utf8(params.body.as_ref()?.as_ref()).ok()?;
+    let mut fields = form.split('&').collect::<Vec<_>>();
+    if !fields.contains(&"grant_type=refresh_token") {
+        return None;
+    }
+    let count = fields.len();
+    fields.retain(|field| !field.starts_with("scope="));
+    (fields.len() < count).then(|| fields.join("&").into_bytes())
 }
 
 fn oauth_redirect_policy(

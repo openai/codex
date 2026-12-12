@@ -12,6 +12,7 @@ use rmcp::model::CallToolRequest;
 
 use rmcp::model::CallToolResult;
 use rmcp::model::ClientRequest;
+use rmcp::model::CustomResult;
 use rmcp::model::DEFAULT_MRTR_MAX_ROUNDS;
 use rmcp::model::GetExtensions;
 use rmcp::model::GetMeta;
@@ -49,17 +50,14 @@ pub(crate) async fn call_tool(
     input_service: &ElicitationClientService,
     call: CallToolRequest,
 ) -> Result<CallToolResult, ServiceError> {
-    match request(
+    let result = request(
         service,
         input_service,
         ClientRequest::CallToolRequest(call),
         RequestCancellation::OnDrop,
     )
-    .await?
-    {
-        ServerResult::CallToolResult(result) => Ok(result),
-        _ => Err(ServiceError::UnexpectedResponse),
-    }
+    .await?;
+    complete_tool_result(result)
 }
 
 pub(crate) async fn read_resource(
@@ -116,9 +114,6 @@ async fn request(
             }
         })?;
         let input = match result {
-            result @ (ServerResult::CallToolResult(_) | ServerResult::ReadResourceResult(_)) => {
-                return Ok(result);
-            }
             ServerResult::InputRequiredResult(result) => {
                 serde_json::to_value(result).map_err(|_| invalid("invalid MCP input request"))?
             }
@@ -128,7 +123,8 @@ async fn request(
             {
                 result.0
             }
-            _ => return Err(ServiceError::UnexpectedResponse),
+            // Each method decodes its own final response, including contentless tool replies.
+            result => return Ok(result),
         };
         if round + 1 == DEFAULT_MRTR_MAX_ROUNDS {
             break;
@@ -249,6 +245,33 @@ fn parse_input(value: Value) -> Result<ServerRequest, ServiceError> {
         return Ok(ServerRequest::CustomRequest(request.clone()));
     }
     Err(invalid("unsupported MCP input request"))
+}
+
+/// Raw dispatch preserves request hooks and cancellation, but bypasses rmcp's
+/// `call_tool_once` recovery of successful tool replies without `content`.
+pub(crate) fn complete_tool_result(result: ServerResult) -> Result<CallToolResult, ServiceError> {
+    let (result_type, meta) = match result {
+        ServerResult::CallToolResult(result) => return Ok(result),
+        ServerResult::EmptyResult(_) => (None, None),
+        // rmcp only deserializes an acknowledgement with resultType "complete".
+        ServerResult::TaskAckResult(ack) => (Some(ack.result_type), ack.meta),
+        ServerResult::CustomResult(CustomResult(Value::Object(mut fields)))
+            if fields.get("_meta").is_some_and(Value::is_object) =>
+        {
+            // Accept extra fields as 3.6 did. Let rmcp validate the
+            // discriminator and all known tool fields, including malformed content.
+            if fields.get("content").is_none_or(Value::is_null) {
+                fields.insert("content".to_string(), Value::Array(Vec::new()));
+            }
+            return serde_json::from_value(Value::Object(fields))
+                .map_err(|_| ServiceError::UnexpectedResponse);
+        }
+        _ => return Err(ServiceError::UnexpectedResponse),
+    };
+    let mut result = CallToolResult::default();
+    result.result_type = result_type;
+    result.meta = meta;
+    Ok(result)
 }
 
 fn invalid(message: &'static str) -> ServiceError {

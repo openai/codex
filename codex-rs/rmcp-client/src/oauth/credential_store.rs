@@ -26,7 +26,6 @@ use codex_config::types::AuthKeyringBackendKind;
 use codex_keyring_store::DefaultKeyringStore;
 use codex_keyring_store::KeyringStore;
 use futures::future::BoxFuture;
-use oauth2::Scope;
 use oauth2::TokenResponse;
 use rmcp::transport::auth::AuthError;
 use rmcp::transport::auth::AuthorizationManager;
@@ -47,6 +46,7 @@ use super::normalized_oauth_credentials;
 use super::refresh_expires_in_from_timestamp;
 use super::refresh_transaction::REFRESH_REQUEST_TIMEOUT;
 use super::resolved_store::Backend;
+use super::runtime::AccessTokenOperation;
 use super::token_needs_refresh;
 use super::validate_refresh_token_issuer;
 
@@ -94,18 +94,15 @@ impl<K: KeyringStore + Clone + 'static> OAuthCredentialStore<K> {
     }
 
     pub(crate) async fn refresh_if_needed(&self, manager: &mut AuthorizationManager) -> Result<()> {
-        let guard = self.acquire_transaction_guard().await?;
-        let tokens = self
-            .inner
-            .last_credentials
-            .lock()
-            .await
-            .clone()
-            .ok_or(AuthError::AuthorizationRequired)?;
+        let (guard, tokens) = self.lock_credentials(/*cached_access_token*/ None).await?;
         if !token_needs_refresh(tokens.expires_at) {
             return Ok(());
         }
-        let metadata = manager.resolve_metadata().await?.metadata;
+        let metadata = manager
+            .resolve_metadata()
+            .await
+            .map_err(crate::perform_oauth_login::login_discovery_error)?
+            .metadata;
         validate_refresh_token_issuer(&metadata, &tokens)?;
         manager.set_metadata(metadata);
         manager.configure_client_id(&tokens.client_id)?;
@@ -115,6 +112,7 @@ impl<K: KeyringStore + Clone + 'static> OAuthCredentialStore<K> {
             &tokens.client_id,
         )?;
         // Reuse the guard for RMCP's exchange and save after the locked freshness check.
+        manager.set_refresh_scopes(tokens.granted_scopes());
         manager.set_credential_store(Self {
             inner: Arc::clone(&self.inner),
             held_refresh_guard: Some(guard),
@@ -130,20 +128,42 @@ impl<K: KeyringStore + Clone + 'static> OAuthCredentialStore<K> {
         }
     }
 
-    pub(crate) async fn reuse_access_token(
+    pub(super) async fn access_token(
         &self,
         manager: &mut AuthorizationManager,
-        cached_access_token: &str,
+        operation: AccessTokenOperation,
     ) -> Result<String, AuthError> {
-        let guard = self
-            .acquire_transaction_guard_matching(Some(cached_access_token))
-            .await?;
-        // RMCP may refresh on expiry, so it must reuse the lock already held here.
+        let reuse = {
+            let cache = self.inner.last_credentials.lock().await;
+            let tokens = cache.as_ref().ok_or(AuthError::AuthorizationRequired)?;
+            let current = tokens.token_response.0.access_token().secret();
+            match &operation {
+                AccessTokenOperation::Get if !token_needs_refresh(tokens.expires_at) => {
+                    return Ok(current.clone());
+                }
+                AccessTokenOperation::Get => None,
+                AccessTokenOperation::Refresh {
+                    rejected_access_token,
+                } => (current != rejected_access_token).then(|| current.clone()),
+            }
+        };
+        // Both get_access_token and refresh_token may rotate credentials. Select
+        // scopes from the same locked read that supplies rmcp's refresh token.
+        let (guard, tokens) = self.lock_credentials(reuse.as_deref()).await?;
+        manager.set_refresh_scopes(tokens.granted_scopes());
         manager.set_credential_store(Self {
             inner: Arc::clone(&self.inner),
             held_refresh_guard: Some(guard),
         });
-        let result = manager.get_access_token().await;
+        let result = if matches!(operation, AccessTokenOperation::Refresh { .. }) && reuse.is_none()
+        {
+            manager
+                .refresh_token()
+                .await
+                .map(|tokens| tokens.access_token().secret().clone())
+        } else {
+            manager.get_access_token().await
+        };
         manager.set_credential_store(self.clone());
         result
     }
@@ -155,14 +175,15 @@ impl<K: KeyringStore + Clone + 'static> OAuthCredentialStore<K> {
     pub(crate) async fn acquire_transaction_guard(
         &self,
     ) -> Result<Arc<RefreshCredentialLock>, AuthError> {
-        self.acquire_transaction_guard_matching(/*cached_access_token*/ None)
+        self.lock_credentials(/*cached_access_token*/ None)
             .await
+            .map(|(guard, _)| guard)
     }
 
-    async fn acquire_transaction_guard_matching(
+    async fn lock_credentials(
         &self,
         cached_access_token: Option<&str>,
-    ) -> Result<Arc<RefreshCredentialLock>, AuthError> {
+    ) -> Result<(Arc<RefreshCredentialLock>, StoredOAuthTokens), AuthError> {
         let guard = Arc::new(
             RefreshCredentialLock::acquire_for_server(&self.inner.server_name, &self.inner.url)
                 .await
@@ -187,9 +208,9 @@ impl<K: KeyringStore + Clone + 'static> OAuthCredentialStore<K> {
             return Err(AuthError::AuthorizationRequired);
         }
         self.validate_connection(&tokens)?;
-        *self.inner.last_credentials.lock().await = Some(tokens);
+        *self.inner.last_credentials.lock().await = Some(tokens.clone());
         *self.inner.refresh_guard.lock().await = Arc::downgrade(&guard);
-        Ok(guard)
+        Ok((guard, tokens))
     }
 
     fn validate_connection(&self, tokens: &StoredOAuthTokens) -> Result<(), AuthError> {
@@ -242,15 +263,13 @@ impl<K: KeyringStore + Clone + 'static> CredentialStore for OAuthCredentialStore
             let mut token_response = credentials
                 .token_response
                 .ok_or(AuthError::AuthorizationRequired)?;
-            // Codex stores granted scopes in the token response rather than a separate field.
-            if token_response.scopes().is_none() && !credentials.granted_scopes.is_empty() {
-                token_response.set_scopes(Some(
-                    credentials
-                        .granted_scopes
-                        .into_iter()
-                        .map(Scope::new)
-                        .collect(),
-                ));
+            let expected = self.inner.last_credentials.lock().await.clone();
+            if token_response.scopes().is_none() {
+                token_response.set_scopes(
+                    expected
+                        .as_ref()
+                        .and_then(|tokens| tokens.token_response.0.scopes().cloned()),
+                );
             }
             // The SDK's receipt time, rather than the time this save completes, owns expiry.
             if credentials.token_received_at.is_none() {
@@ -281,7 +300,6 @@ impl<K: KeyringStore + Clone + 'static> CredentialStore for OAuthCredentialStore
                 .upgrade()
                 .context("OAuth credential mutation requires an active refresh guard")
                 .map_err(credential_store_error)?;
-            let expected = self.inner.last_credentials.lock().await.clone();
             let tokens = tokio::task::spawn_blocking(move || -> Result<StoredOAuthTokens> {
                 let _guard = guard;
                 inner.store.save_with_refresh_telemetry(
@@ -459,14 +477,10 @@ fn rmcp_credentials(tokens: &StoredOAuthTokens) -> StoredCredentials {
     if token_received_at.is_none() {
         tokens.token_response.0.set_expires_in(None);
     }
-    let token_response = tokens.token_response.0;
-    let granted_scopes = token_response
-        .scopes()
-        .map(|scopes| scopes.iter().map(|scope| scope.to_string()).collect())
-        .unwrap_or_default();
+    let granted_scopes = tokens.granted_scopes();
     StoredCredentials::new(
         tokens.client_id,
-        Some(token_response),
+        Some(tokens.token_response.0),
         granted_scopes,
         token_received_at,
     )

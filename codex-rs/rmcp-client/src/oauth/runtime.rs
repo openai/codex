@@ -31,7 +31,7 @@ pub(crate) enum OAuthRuntime {
     },
 }
 
-enum AccessTokenOperation {
+pub(super) enum AccessTokenOperation {
     Get,
     Refresh { rejected_access_token: String },
 }
@@ -119,11 +119,17 @@ impl OAuthRuntime {
         };
         let runtime = self.clone();
         let access_token = async move {
-            let result = match operation {
-                AccessTokenOperation::Get => manager.get_access_token().await,
-                AccessTokenOperation::Refresh {
-                    rejected_access_token,
-                } => {
+            let result = match (&runtime, operation) {
+                (Self::Coordinated { store, .. }, operation) => {
+                    store.access_token(&mut manager, operation).await
+                }
+                (Self::Legacy(_), AccessTokenOperation::Get) => manager.get_access_token().await,
+                (
+                    Self::Legacy(_),
+                    AccessTokenOperation::Refresh {
+                        rejected_access_token,
+                    },
+                ) => {
                     let (_client_id, credentials) = manager.get_credentials().await?;
                     let current_access_token = credentials
                         .ok_or(AuthError::AuthorizationRequired)?
@@ -131,14 +137,7 @@ impl OAuthRuntime {
                         .secret()
                         .to_string();
                     if current_access_token != rejected_access_token {
-                        match &runtime {
-                            Self::Coordinated { store, .. } => {
-                                store
-                                    .reuse_access_token(&mut manager, &current_access_token)
-                                    .await
-                            }
-                            Self::Legacy(_) => manager.get_access_token().await,
-                        }
+                        manager.get_access_token().await
                     } else {
                         manager
                             .refresh_token()
@@ -159,7 +158,7 @@ impl OAuthRuntime {
                 (&runtime, credential_guard.as_ref())
             {
                 persistor
-                    .persist_with_manager(&manager, credential_guard)
+                    .persist_with_manager(&mut manager, credential_guard)
                     .await
                     .map_err(|_| {
                         AuthError::CredentialStoreError(

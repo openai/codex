@@ -1,10 +1,77 @@
 use codex_exec_server::HttpHeader;
 use pretty_assertions::assert_eq;
+use rmcp::transport::auth::WWWAuthenticateParams;
+use tracing_test::traced_test;
+use url::Url;
 
 use super::BearerInsufficientScope;
 use super::InsufficientScopeChallenge;
+use super::discovery_challenges;
 use super::insufficient_scope_challenge;
 use super::parse_bearer_insufficient_scope;
+
+#[test]
+#[traced_test]
+fn discovery_keeps_scope_and_the_local_pointer_without_logging_rejected_urls() {
+    let resource = Url::parse("https://mcp.example/mcp?test-resource-canary").unwrap();
+    let header = r#"Bearer resource_metadata=http://other.example/info?test-pointer-canary, scope="read resource_metadata=value", resource_metadata="/info?v=1""#;
+    let projected = discovery_challenges(header, &resource);
+    let fields = WWWAuthenticateParams::parse(&projected[0], &resource);
+    assert_eq!(
+        fields.scope.as_deref(),
+        Some("read resource_metadata=value")
+    );
+    assert_eq!(
+        fields.resource_metadata_url,
+        Some(resource.join("/info?v=1").unwrap())
+    );
+    assert!(!logs_contain("test-resource-canary"));
+    assert!(!logs_contain("test-pointer-canary"));
+}
+
+#[test]
+fn discovery_only_accepts_the_configured_scheme_host_and_port() {
+    let resource = Url::parse("https://mcp.example/mcp").unwrap();
+    for pointer in [
+        "http://mcp.example/info",
+        "https://other.example/info",
+        "https://mcp.example:8443/info",
+        "//other.example/info",
+    ] {
+        let header = format!(r#"Bearer resource_metadata="{pointer}", scope="read""#);
+        assert_eq!(
+            discovery_challenges(&header, &resource),
+            [r#"Bearer scope="read""#],
+        );
+    }
+    assert_eq!(
+        discovery_challenges(
+            r#"Bearer resource_metadata="https://mcp.example:443/info""#,
+            &resource
+        ),
+        [r#"Bearer resource_metadata="https://mcp.example/info""#],
+    );
+}
+
+#[test]
+fn discovery_keeps_a_complete_local_pointer_before_an_unterminated_parameter() {
+    let resource = Url::parse("https://mcp.example/mcp").unwrap();
+    let header = r#"Bearer resource_metadata="/metadata", scope="read", realm="unfinished"#;
+    assert_eq!(
+        discovery_challenges(header, &resource),
+        [r#"Bearer resource_metadata="https://mcp.example/metadata", scope="read""#],
+    );
+}
+
+#[test]
+fn discovery_keeps_scopes_with_their_bearer_challenge() {
+    let resource = Url::parse("https://mcp.example").unwrap();
+    let header = r#"Basic scope="basic", bEaReR scope="read", Bearer realm="tools", scope="list", Digest scope="digest""#;
+    assert_eq!(
+        discovery_challenges(header, &resource),
+        [r#"Bearer scope="read""#, r#"Bearer scope="list""#],
+    );
+}
 
 #[test]
 fn extracts_scope_from_bearer_insufficient_scope_challenges() {

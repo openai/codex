@@ -11,14 +11,19 @@ use anyhow::anyhow;
 use anyhow::bail;
 use codex_config::McpEmaTokenEndpointAuthMethod;
 use codex_config::McpServerOAuthConfig;
+use codex_exec_server::ExecServerError;
 use codex_exec_server::HttpClient;
+use codex_http_client::NetworkPolicyDenied;
 use codex_otel::auth_storage::AuthStorageOriginator;
+use http::StatusCode;
 use rmcp::transport::AuthorizationManager;
 use rmcp::transport::AuthorizationSession;
+use rmcp::transport::auth::AuthError;
 use rmcp::transport::auth::AuthorizationMetadata;
 use rmcp::transport::auth::OAuthClientConfig;
 use rmcp::transport::auth::OAuthHttpClient;
 use rmcp::transport::auth::OAuthState;
+use rmcp::transport::auth::ProtectedResourceMetadataInvalidReason;
 use tiny_http::Response;
 use tiny_http::Server;
 use tokio::sync::oneshot;
@@ -46,6 +51,7 @@ use crate::oauth_client_registration::McpOAuthClientRegistration;
 use crate::oauth_client_registration::PreparedOAuthLogin;
 use crate::oauth_client_registration::start_authorization as start_client_registration;
 use crate::oauth_http_client::OAuthHttpClientAdapter;
+use crate::oauth_http_client::OAuthHttpClientAdapterError;
 use crate::save_oauth_tokens;
 use crate::utils::build_default_headers;
 use codex_config::types::AuthKeyringBackendKind;
@@ -280,6 +286,82 @@ pub async fn perform_oauth_login_return_url(
     let completion = flow.spawn();
 
     Ok(OauthLoginHandle::new(authorization_url, completion))
+}
+
+// The CLI and auth-status logs print the entire error chain. Return a fresh
+// diagnostic for URL-bearing SDK errors so a signed URL cannot appear as a cause.
+pub(super) fn login_discovery_error(error: AuthError) -> anyhow::Error {
+    let source = match error {
+        AuthError::DiscoveryRequestFailed { source, .. } => source,
+        AuthError::ProtectedResourceMetadataInvalid { reason, .. } => {
+            // The reason itself can also contain a URL supplied by the server.
+            let message = match reason.as_ref() {
+                ProtectedResourceMetadataInvalidReason::MissingResource => "missing resource field",
+                ProtectedResourceMetadataInvalidReason::ResourceNotAUrl { .. } => {
+                    "invalid resource URL"
+                }
+                ProtectedResourceMetadataInvalidReason::ResourceHasFragment { .. } => {
+                    "resource URL contains a fragment"
+                }
+                ProtectedResourceMetadataInvalidReason::ResourceMismatch { .. } => {
+                    "resource mismatch"
+                }
+                _ => "invalid document",
+            };
+            return anyhow!("Invalid OAuth protected resource metadata: {message}");
+        }
+        AuthError::AuthorizationServersUnavailable { .. } => {
+            return anyhow!("No advertised OAuth authorization server published usable metadata");
+        }
+        AuthError::AuthorizationServerMismatch { .. } => {
+            return anyhow!("Authorization server issuer mismatch");
+        }
+        AuthError::AuthorizationServerMissingIssuer { .. } => {
+            return anyhow!("Authorization server response missing required issuer");
+        }
+        other => return other.into(),
+    };
+    if let Some(adapter_error) = source.downcast_ref::<OAuthHttpClientAdapterError>() {
+        // These adapter diagnostics contain only fixed text and numeric limits.
+        return anyhow!("OAuth metadata discovery failed: {adapter_error}");
+    }
+    let reason = match source.downcast_ref::<ExecServerError>() {
+        Some(
+            ExecServerError::RpcTimedOut { .. } | ExecServerError::WebSocketConnectTimeout { .. },
+        ) => "executor request timed out".to_string(),
+        Some(ExecServerError::ApplicationNetworkPolicy(denial)) => denial.to_string(),
+        // RouteAwareHttpClient flattens the policy denial into an HTTP error.
+        // Only restore its fixed diagnostic, never the arbitrary HTTP message.
+        Some(ExecServerError::HttpRequest(message))
+            if *message == format!("http/request failed: {}", NetworkPolicyDenied::Destination) =>
+        {
+            NetworkPolicyDenied::Destination.to_string()
+        }
+        Some(_) => "HTTP transport error".to_string(),
+        None => {
+            // rmcp's UnexpectedStatus type is private. Only expose a status
+            // reconstructed from the code, never the source's original text.
+            let detail = source.to_string();
+            if let Some(status) = detail
+                .strip_prefix("unexpected HTTP status ")
+                .and_then(|s| s.split_ascii_whitespace().next())
+                .and_then(|code| code.parse::<StatusCode>().ok())
+            {
+                format!("HTTP {status}")
+            } else if detail.starts_with("OAuth request exceeded ")
+                && detail.ends_with(" redirects")
+            {
+                "redirect limit exceeded".to_string()
+            } else if detail
+                .starts_with("OAuth discovery redirect to non-same-origin URL rejected:")
+            {
+                "cross-origin redirect rejected".to_string()
+            } else {
+                "HTTP transport error".to_string()
+            }
+        }
+    };
+    anyhow!("OAuth metadata discovery failed: {reason}")
 }
 
 fn spawn_callback_server(
@@ -890,11 +972,23 @@ async fn resolve_authorization_manager(
         )
         .await;
     }
+    let (manager, metadata) = resolve_mcp_authorization_manager(server_url, http_client).await?;
+    validate_authorization_server_endpoints(&metadata)?;
+    Ok((manager, metadata))
+}
+
+pub(super) async fn resolve_mcp_authorization_manager(
+    server_url: &str,
+    http_client: Arc<dyn OAuthHttpClient>,
+) -> Result<(AuthorizationManager, AuthorizationMetadata)> {
     let mut auth_manager =
         AuthorizationManager::new_with_oauth_http_client(server_url, http_client).await?;
     auth_manager.set_allow_missing_issuer(true);
-    let metadata = auth_manager.resolve_metadata().await?.metadata;
-    validate_authorization_server_endpoints(&metadata)?;
+    let metadata = auth_manager
+        .resolve_metadata()
+        .await
+        .map_err(login_discovery_error)?
+        .metadata;
     Ok((auth_manager, metadata))
 }
 
@@ -983,9 +1077,16 @@ mod tests {
     use http::HeaderMap;
     use oauth2::TokenResponse;
     use pretty_assertions::assert_eq;
+    use rmcp::transport::auth::AuthError;
+    use rmcp::transport::auth::ProtectedResourceMetadataInvalidReason;
     use serde_json::json;
     use tokio::net::TcpListener;
     use url::Url;
+    use wiremock::Mock;
+    use wiremock::MockServer;
+    use wiremock::ResponseTemplate;
+
+    use wiremock::matchers::path;
 
     use super::CallbackOutcome;
     use super::McpOAuthClientRegistration;
@@ -999,6 +1100,7 @@ mod tests {
     use super::append_query_param;
     use super::callback_id_from_server_url;
     use super::callback_path_from_redirect_uri;
+    use super::login_discovery_error;
     use super::parse_oauth_callback;
     use super::perform_oauth_login;
     use super::perform_oauth_login_silent;
@@ -1404,12 +1506,62 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn login_discovery_errors_omit_metadata_and_issuer_urls() {
+        let url = Url::parse("https://example.com/metadata?key=private").unwrap();
+        for (cause, expected) in [
+            (
+                AuthError::ProtectedResourceMetadataInvalid {
+                    url: url.clone(),
+                    reason: Box::new(ProtectedResourceMetadataInvalidReason::MissingResource),
+                },
+                "Invalid OAuth protected resource metadata: missing resource field",
+            ),
+            (
+                AuthError::ProtectedResourceMetadataInvalid {
+                    url: url.clone(),
+                    reason: Box::new(ProtectedResourceMetadataInvalidReason::ResourceNotAUrl {
+                        resource: "private resource".to_string(),
+                    }),
+                },
+                "Invalid OAuth protected resource metadata: invalid resource URL",
+            ),
+            (
+                AuthError::AuthorizationServersUnavailable {
+                    resource_metadata_url: url,
+                    authorization_servers: vec![
+                        "https://issuer.example.com/?key=private".to_string(),
+                    ],
+                },
+                "No advertised OAuth authorization server published usable metadata",
+            ),
+            (
+                AuthError::AuthorizationServerMismatch {
+                    expected_issuer: "https://issuer.example.com/?key=private".to_string(),
+                    received_issuer: "https://issuer.example.com/".to_string(),
+                },
+                "Authorization server issuer mismatch",
+            ),
+            (
+                AuthError::AuthorizationServerMissingIssuer {
+                    expected_issuer: "https://issuer.example.com/?key=private".to_string(),
+                },
+                "Authorization server response missing required issuer",
+            ),
+        ] {
+            let error = login_discovery_error(cause);
+            assert_eq!(error.to_string(), expected);
+            assert!(!format!("{error:?}").contains("private"));
+            assert_eq!(format!("{error:#}"), expected);
+        }
+    }
+
     #[tokio::test]
     async fn interactive_oauth_login_uses_supplied_http_client() {
         let http_client = Arc::new(RecordingHttpClient::default());
-        perform_oauth_login(
+        let error = perform_oauth_login(
             "configured-client",
-            "http://127.0.0.1:1/mcp",
+            "http://127.0.0.1:1/mcp?key=private",
             OAuthCredentialsStoreMode::default(),
             AuthKeyringBackendKind::default(),
             /*http_headers*/ None,
@@ -1426,7 +1578,65 @@ mod tests {
         .await
         .expect_err("OAuth metadata discovery should fail through the supplied client");
 
+        assert!(!format!("{error:?}").contains("private"));
+        assert_eq!(
+            format!("{error:#}"),
+            "OAuth metadata discovery failed: HTTP transport error"
+        );
         assert!(http_client.requests.load(Ordering::SeqCst) > 0);
+    }
+
+    #[tokio::test]
+    async fn silent_login_omits_signed_metadata_urls_for_both_registration_modes() {
+        let server = MockServer::start().await;
+        let challenge = format!(
+            r#"Bearer resource_metadata="{}/metadata?key=private""#,
+            server.uri()
+        );
+        Mock::given(path("/mcp"))
+            .respond_with(ResponseTemplate::new(401).insert_header("WWW-Authenticate", challenge))
+            .mount(&server)
+            .await;
+        Mock::given(path("/metadata"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "authorization_servers": [server.uri()]
+            })))
+            .expect(2)
+            .mount(&server)
+            .await;
+        let config = McpServerOAuthConfig {
+            client_id: Some("test-client".to_string()),
+            ..Default::default()
+        };
+        for oauth_config in [None, Some(&config)] {
+            let error = perform_oauth_login_silent(
+                "plugin-login",
+                &format!("{}/mcp", server.uri()),
+                OAuthCredentialsStoreMode::File,
+                AuthKeyringBackendKind::default(),
+                /*http_headers*/ None,
+                /*env_http_headers*/ None,
+                &[],
+                oauth_config,
+                McpOAuthClientRegistration::Auto,
+                /*oauth_resource*/ None,
+                /*callback_port*/ None,
+                /*callback_url*/ None,
+                /*global_callback_url*/ None,
+                Arc::new(RouteAwareHttpClient::new(HttpClientFactory::new(
+                    OutboundProxyPolicy::ReqwestDefault,
+                ))),
+                StreamableHttpRedirectMode::Legacy,
+            )
+            .await
+            .expect_err("the metadata document has no resource");
+            assert_eq!(
+                error.to_string(),
+                "Invalid OAuth protected resource metadata: missing resource field"
+            );
+            assert!(!format!("{error:?}").contains("private"));
+            assert!(!format!("{error:#}").contains("private"));
+        }
     }
 
     #[tokio::test]

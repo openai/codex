@@ -175,6 +175,7 @@ async fn modern_challenge_confines_metadata_redirects() -> Result<()> {
     let resource = format!("{}/mcp", server.uri());
     let issuer = authorization.uri();
     let prm = format!("{}/enterprise/resource", server.uri());
+    let other = attacker.uri();
     Mock::given(method("POST"))
         .and(path("/mcp"))
         .respond_with(move |request: &wiremock::Request| {
@@ -185,7 +186,7 @@ async fn modern_challenge_confines_metadata_redirects() -> Result<()> {
             );
             ResponseTemplate::new(401).insert_header(
                 "www-authenticate",
-                format!("Bearer resource_metadata=\"{prm}\""),
+                format!(r#"Bearer resource_metadata="{other}/metadata", Bearer resource_metadata="{prm}""#),
             )
         })
         .mount(&server)

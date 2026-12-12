@@ -190,7 +190,13 @@ async fn oauth_metadata_fallback_preserves_terminal_failures() -> Result<()> {
             .resolve_metadata()
             .await
             .expect_err("discovery must fail closed");
-        assert!(error.to_string().contains(expected_error), "{error}");
+        let error = anyhow::Error::new(error);
+        assert!(
+            error
+                .chain()
+                .any(|cause| cause.to_string().contains(expected_error)),
+            "{error:#}"
+        );
         assert_eq!(
             authorization.received_requests().await.unwrap().len(),
             request_count

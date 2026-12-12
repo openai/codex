@@ -49,6 +49,7 @@ use crate::http_client_adapter::StreamableHttpRedirectMode;
 use crate::http_client_adapter::legacy_discovery_fallback_response;
 use crate::oauth_http_client::OAuthHttpClientAdapter;
 use crate::utils::build_default_headers;
+use crate::www_authenticate::discovery_challenges;
 
 const MAX_EMA_AUTHORIZATION_SERVERS: usize = 16;
 const MAX_EMA_DISCOVERY_REDIRECTS: usize = 10;
@@ -353,8 +354,9 @@ pub(super) async fn discover_ema_resource(request: EmaDiscoveryRequest<'_>) -> R
                 .get_all(WWW_AUTHENTICATE)
                 .iter()
                 .filter_map(|value| value.to_str().ok())
+                .flat_map(|value| discovery_challenges(value, &server))
                 .find_map(|value| {
-                    WWWAuthenticateParams::parse(value, &server).resource_metadata_url
+                    WWWAuthenticateParams::parse(&value, &server).resource_metadata_url
                 });
             if let Some(url) = challenge_url {
                 response = client.get(url).await?;

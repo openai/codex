@@ -60,6 +60,8 @@ fn logger_layer_filters_noisy_trace_payloads() {
     tracing::trace!(target: "codex_api::sse::responses", "nested-sse-trace");
     tracing::debug!(target: "codex_http_client::transport", "transport-debug");
     tracing::debug!(target: "codex_api::sse::responses", "sse-debug");
+    tracing::debug!(target: "rmcp::transport::auth", "malformed-resource-secret");
+    tracing::info!(target: "rmcp::transport::auth", "oauth-info");
     tracing::trace!(target: "codex_feedback_test", "unrelated-trace");
     log::trace!(target: "codex_feedback_test", "unrelated-log-trace");
     log::trace!(
@@ -83,6 +85,7 @@ fn logger_layer_filters_noisy_trace_payloads() {
         assert!(!logs.contains(excluded));
     }
     for retained in [
+        "oauth-info",
         "transport-debug",
         "sse-debug",
         "unrelated-trace",

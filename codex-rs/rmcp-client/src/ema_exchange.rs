@@ -86,8 +86,7 @@ pub(crate) async fn exchange_id_jag<L: Send, R: Send>(
         /*has_configured_headers*/ false,
         StreamableHttpRedirectMode::Legacy,
     )?;
-    // Discovery has already verified each registration's authentication method. The SDK owns
-    // token validation and the two exchanges; Codex retains routing and credential policy.
+    // Discovery has already verified each registration's authentication method.
     let idp = EmaAuthorizationServer::new(
         request.idp_issuer,
         request.idp_token_endpoint,
@@ -116,10 +115,19 @@ pub(crate) async fn exchange_id_jag<L: Send, R: Send>(
     drop(request.subject_token);
     // Only the IdP uses the subject token. Release its lease before resource-AS I/O.
     let receipt = finish_idp(credentials);
+    // rmcp consumes the assertion and allows the resource AS to add scopes. Codex binds
+    // the bearer to the IdP's grant, which can be narrower than the requested scopes.
+    let granted_scopes = assertion.scopes().clone();
     let token = assertion
         .exchange(&resource_http)
         .await
         .map_err(exchange_error)?;
+    if !token.scopes.is_subset(&granted_scopes) {
+        return Err(exchange_error(EmaError::InvalidResponse {
+            stage: EmaExchangeStage::ResourceAuthorizationServer,
+            message: "access token scope exceeds ID-JAG scope",
+        }));
+    }
     Ok((
         EmaAccessToken {
             access_token: token.access_token.secret().to_owned(),

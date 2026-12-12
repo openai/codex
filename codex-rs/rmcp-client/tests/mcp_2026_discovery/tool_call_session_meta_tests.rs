@@ -1,9 +1,84 @@
-//! Verifies metadata on the actual HTTP session-expiry retry and subsequent tool calls.
+//! Verifies tool metadata on HTTP responses and across session recovery.
 
 use super::*;
 use pretty_assertions::assert_eq;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
+
+#[tokio::test]
+async fn contentless_tool_replies_preserve_metadata_without_replaying_calls() -> anyhow::Result<()>
+{
+    for mode in [McpProtocolMode::Legacy, McpProtocolMode::V20260728] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/mcp"))
+            .respond_with(|request: &Request| {
+                let body: Value = request.body_json().expect("JSON-RPC request");
+                match body["method"].as_str() {
+                    Some("server/discover") => modern_discover_response(&body),
+                    Some("initialize") => legacy_initialize_response(&body),
+                    Some("notifications/initialized") => ResponseTemplate::new(202),
+                    Some("tools/call") => ResponseTemplate::new(200).set_body_json(json!({
+                        "jsonrpc": "2.0", "id": body["id"], "result": body["params"]["arguments"],
+                    })),
+                    other => panic!("unexpected request: {other:?}"),
+                }
+            })
+            .mount(&server)
+            .await;
+        let client = create_client(&server, mode).await?;
+        initialize_client(&client).await?;
+        for mut reply in [
+            json!({}),
+            json!({"_meta": {"example.com/receipt": "r1"}}),
+            json!({"_meta": {"example.com/receipt": "r4"}, "content": null}),
+            json!({"resultType": "complete", "_meta": {"example.com/receipt": "r2"}}),
+            json!({"other": true, "_meta": {"example.com/receipt": "r3"}}),
+            json!({"other": true, "resultType": "complete", "_meta": {}}),
+        ] {
+            let result = client
+                .call_tool(
+                    "record".into(),
+                    Some(reply.clone()),
+                    |_| Ok(None),
+                    /*timeout*/ None,
+                )
+                .await?;
+            reply.as_object_mut().unwrap().remove("other");
+            reply["content"] = json!([]);
+            assert_eq!(serde_json::to_value(result)?, reply);
+        }
+        for reply in [
+            json!({"other": true}),
+            json!({
+                "resultType": "task", "taskId": "pending", "status": "working",
+                "createdAt": "2026-07-28T00:00:00Z", "lastUpdatedAt": "2026-07-28T00:00:00Z",
+                "ttlMs": null, "_meta": {}
+            }),
+            json!({"resultType": "unknown", "_meta": {}}),
+            json!({"content": false, "_meta": {}}),
+        ] {
+            let result = client
+                .call_tool(
+                    "record".into(),
+                    Some(reply.clone()),
+                    |_| Ok(None),
+                    /*timeout*/ None,
+                )
+                .await;
+            assert!(result.is_err(), "unexpected success for {reply}");
+        }
+        let requests = server.received_requests().await.unwrap();
+        let calls = requests.iter().filter(|request| {
+            request
+                .body_json::<Value>()
+                .is_ok_and(|body| body["method"] == "tools/call")
+        });
+        assert_eq!(calls.count(), 10);
+        client.shutdown().await;
+    }
+    Ok(())
+}
 
 #[tokio::test]
 async fn recovered_tool_calls_use_current_session_capabilities() -> anyhow::Result<()> {
