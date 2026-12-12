@@ -22,7 +22,6 @@ use crate::context::ModelSwitchInstructions;
 use crate::context::is_guardian_context_message;
 use crate::context::world_state::PersistentModeState;
 use crate::context::world_state::WorldState;
-use crate::context::world_state::WorldStateSection;
 use crate::context::world_state::WorldStateSnapshot;
 use crate::context::world_state::WorldStateUpdate;
 use crate::context_manager::normalize;
@@ -725,17 +724,14 @@ impl ContextManager {
 
     pub(crate) fn render_input_world_state(
         &self,
-        section: impl WorldStateSection,
+        state: &WorldState,
     ) -> (
         WorldStateSnapshot,
         Vec<WorldStateUpdate>,
         Option<WorldStateItem>,
     ) {
-        let (snapshot, updates) = WorldState::render_section(
-            section,
-            self.world_state_baseline.as_ref(),
-            self.raw_items(),
-        );
+        let (snapshot, updates) =
+            state.render_input(self.world_state_baseline.as_ref(), self.raw_items());
         let rollout_item = self.world_state_item(&snapshot);
         (snapshot, updates, rollout_item)
     }

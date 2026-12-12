@@ -898,11 +898,13 @@ async fn tree_suspension_leaves_an_ephemeral_turn_running() -> Result<()> {
     Ok(())
 }
 
-#[test_case::test_case(/*before_roster*/ true; "before roster preparation")]
-#[test_case::test_case(/*before_roster*/ false; "during roster read")]
+#[test_case::test_case(/*before_roster*/ true, /*with_instructions*/ false; "before roster preparation")]
+#[test_case::test_case(/*before_roster*/ false, /*with_instructions*/ false; "during roster read")]
+#[test_case::test_case(/*before_roster*/ false, /*with_instructions*/ true; "during roster read with instructions")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn suspending_root_with_host_roster_preserves_the_recoverable_prompt(
     before_roster: bool,
+    with_instructions: bool,
 ) -> Result<()> {
     skip_if_no_network!(Ok(()));
     let server = responses::start_mock_server().await;
@@ -923,6 +925,11 @@ async fn suspending_root_with_host_roster_preserves_the_recoverable_prompt(
     } else {
         (builder, &roster.roster_read_entered)
     };
+    let builder = builder.with_pre_build_hook(move |home| {
+        if with_instructions {
+            std::fs::write(home.join("AGENTS.md"), "Project guidance.").expect("write AGENTS.md");
+        }
+    });
     let (test, mut attempts) = root_with_admission(&server, builder, Some(roster.clone())).await?;
     test.codex
         .thread_extension_data()

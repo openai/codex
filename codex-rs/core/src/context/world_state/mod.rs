@@ -491,6 +491,10 @@ fn hash_component(hasher: &mut Sha1, value: &str) {
 pub(crate) struct WorldState {
     pub(crate) host_roster_reader: Option<Arc<dyn AgentSessionReader>>,
     sections: IndexMap<&'static str, Box<dyn ErasedWorldStateSection>>,
+    pub(crate) with_input: bool,
+    input_step: Option<Arc<WorldState>>,
+    // Initialized only when the step leaves an environment update for input.
+    input_roster: std::sync::OnceLock<Option<String>>,
 }
 
 /// Compact comparison state for each model-visible world-state section.
@@ -612,25 +616,45 @@ enum RenderScope {
 }
 
 impl WorldState {
+    async fn read_roster(reader: &dyn AgentSessionReader) -> Option<String> {
+        match reader.children().await {
+            Ok(children) => {
+                let roster = format_agent_paths(children.into_iter().map(|agent| agent.path));
+                (!roster.is_empty()).then_some(roster)
+            }
+            Err(_) => {
+                tracing::warn!("failed to read host agent roster for prompt context");
+                None
+            }
+        }
+    }
+
+    /// Finish the host read while the initial prompt is still parked for recovery.
+    pub(crate) async fn prepare_input_roster(&mut self) {
+        if let Some(roster) = self.input_roster.get_mut()
+            && let Some(reader) = &self.host_roster_reader
+        {
+            *roster = Self::read_roster(reader.as_ref()).await;
+        }
+    }
+
     /// Attach the host roster before discarding empty environment updates.
     pub(crate) async fn resolve_host_roster(&self, updates: &mut Vec<WorldStateUpdate>) {
-        if let Some(reader) = &self.host_roster_reader
-            && let Some(environment) =
-                updates
-                    .iter_mut()
-                    .find_map(|update| match &mut update.content {
-                        WorldStateUpdateContent::Environment(environment) => Some(environment),
-                        WorldStateUpdateContent::Fragment(_) | WorldStateUpdateContent::Item(_) => {
-                            None
-                        }
-                    })
+        if let Some(environment) = updates
+            .iter_mut()
+            .find_map(|update| match &mut update.content {
+                WorldStateUpdateContent::Environment(environment) => Some(environment),
+                WorldStateUpdateContent::Fragment(_) | WorldStateUpdateContent::Item(_) => None,
+            })
         {
-            match reader.children().await {
-                Ok(children) => {
-                    let roster = format_agent_paths(children.into_iter().map(|agent| agent.path));
-                    environment.subagents = (!roster.is_empty()).then_some(roster);
-                }
-                Err(_) => tracing::warn!("failed to read host agent roster for prompt context"),
+            if let Some(reader) = &self.host_roster_reader {
+                environment.subagents = Self::read_roster(reader.as_ref()).await;
+            } else if let Some(roster) = self
+                .input_step
+                .as_ref()
+                .and_then(|step| step.input_roster.get())
+            {
+                environment.subagents.clone_from(roster);
             }
         }
         updates.retain(|update| match &update.content {
@@ -687,7 +711,28 @@ impl WorldState {
         (snapshot, updates)
     }
 
-    /// Render a single input-driven section without dropping unrelated step state.
+    pub(crate) fn for_input(step: Arc<Self>) -> Self {
+        Self {
+            input_step: Some(step),
+            ..Self::default()
+        }
+    }
+
+    /// Input renders its own additional context first, then borrows the user
+    /// instructions and environment from the complete step used for compaction.
+    fn sections(&self) -> impl Iterator<Item = (&'static str, &dyn ErasedWorldStateSection)> {
+        let contextual = self.input_step.iter().flat_map(|step| {
+            [AgentsMdState::ID, EnvironmentsState::ID]
+                .into_iter()
+                .filter_map(move |id| step.sections.get_key_value(id))
+        });
+        self.sections
+            .iter()
+            .chain(contextual)
+            .map(|(id, section)| (*id, section.as_ref()))
+    }
+
+    #[cfg(test)]
     pub(crate) fn render_section<'a, S: WorldStateSection>(
         section: S,
         previous: Option<&WorldStateSnapshot>,
@@ -695,9 +740,19 @@ impl WorldState {
     ) -> (WorldStateSnapshot, Vec<WorldStateUpdate>) {
         let mut state = Self::default();
         state.add_section(section);
-        let (current, updates) = state.render_history_diff(previous, items);
+        state.render_input(previous, items)
+    }
+
+    pub(crate) fn render_input<'a>(
+        &self,
+        previous: Option<&WorldStateSnapshot>,
+        items: impl IntoIterator<Item = &'a ResponseItem, IntoIter: DoubleEndedIterator> + Clone,
+    ) -> (WorldStateSnapshot, Vec<WorldStateUpdate>) {
+        let (current, updates) = self.render_history_diff(previous, items);
         let mut snapshot = previous.cloned().unwrap_or_default();
-        snapshot.remove_section(S::ID);
+        for (id, _) in self.sections() {
+            snapshot.remove_section(id);
+        }
         snapshot.sections.extend(current.sections);
         (snapshot, updates)
     }
@@ -768,12 +823,29 @@ impl WorldState {
     ) -> (WorldStateSnapshot, Vec<WorldStateUpdate>) {
         let mut snapshot = WorldStateSnapshot::default();
         let mut updates = Vec::new();
-        for (id, section) in &self.sections {
+        let mut group_environment = false;
+        for (id, section) in self.sections() {
             if matches!(scope, RenderScope::FullContext) && !section.include_in_full_context() {
                 continue;
             }
-            let (prior, retained) = previous(id, section.as_ref());
+            let (prior, retained) = previous(id, section);
             let (section_snapshot, section_updates) = section.render_diff(prior, retained);
+            // Only move the environment when it shares a message with new instructions.
+            if self.with_input && id == AgentsMdState::ID && !section_updates.is_empty() {
+                group_environment = true;
+            }
+            let (section_snapshot, section_updates) =
+                if group_environment && matches!(id, AgentsMdState::ID | EnvironmentsState::ID) {
+                    if id == EnvironmentsState::ID
+                        && !section_updates.is_empty()
+                        && self.host_roster_reader.is_some()
+                    {
+                        self.input_roster.get_or_init(|| None);
+                    }
+                    (None, Vec::new())
+                } else {
+                    (section_snapshot, section_updates)
+                };
             // A skipped snapshot retains stored state even if history required a fresh render.
             let section_snapshot = section_snapshot
                 .or_else(|| stored.and_then(|snapshot| snapshot.section(id)).cloned());

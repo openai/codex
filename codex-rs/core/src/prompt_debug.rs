@@ -101,7 +101,7 @@ async fn build_prompt_input_from_session(
     let step_context = sess
         .capture_step_context(Arc::clone(&turn_context), &CancellationToken::new())
         .await?;
-    sess.record_context_updates_and_set_reference_context_item(step_context.as_ref())
+    sess.record_step_context(step_context.as_ref(), /*with_input*/ false)
         .await?;
 
     if !input.is_empty() {

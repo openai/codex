@@ -751,7 +751,7 @@ pub(super) async fn prepare_verdict_session(
                 .await?;
             review_session
                 .session
-                .record_context_updates_and_set_reference_context_item(step_context.as_ref())
+                .record_step_context(step_context.as_ref(), /*with_input*/ false)
                 .await?;
             Ok(())
         });

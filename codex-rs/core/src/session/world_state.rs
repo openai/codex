@@ -57,18 +57,37 @@ use codex_tools::ToolName;
 use codex_tools::ToolSpec;
 
 impl Session {
+    pub(super) async fn record_submission_context(
+        &self,
+        turn_context: &TurnContext,
+        model_info: &ModelInfo,
+        section: Option<AdditionalContextState>,
+    ) {
+        let input = turn_context.extension_data.remove::<WorldState>();
+        if input.is_none() && section.is_none() {
+            return;
+        }
+        let mut input = input.map(WorldState::for_input).unwrap_or_default();
+        if let Some(section) = section {
+            input.add_section(section);
+        }
+        self.record_input_world_state(turn_context, model_info, input)
+            .await;
+    }
+
     pub(super) async fn record_input_world_state(
         &self,
         turn_context: &TurnContext,
         model_info: &ModelInfo,
-        section: AdditionalContextState,
+        input: WorldState,
     ) {
-        let (snapshot, updates, patch) = self
+        let (snapshot, mut updates, patch) = self
             .state
             .lock()
             .await
             .history
-            .render_input_world_state(section);
+            .render_input_world_state(&input);
+        input.resolve_host_roster(&mut updates).await;
         let items = crate::context_manager::updates::merge_world_state_updates(updates)
             .into_iter()
             .map(|item| {

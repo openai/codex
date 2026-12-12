@@ -381,12 +381,20 @@ pub(crate) async fn run_turn(
         }
         Err(err) => return Err(err),
     };
+    // Reopened turns can reuse the extension store after a blocked prompt.
+    turn_context
+        .extension_data
+        .remove::<crate::context::world_state::WorldState>();
     let mut world_state = preserve_initial_input_during(
         &sess,
         &turn_context,
         &mut input,
         reads_host_roster,
-        sess.record_context_updates_and_set_reference_context_item(first_step_context.as_ref()),
+        sess.record_step_context(
+            first_step_context.as_ref(),
+            first_step_context.loaded_agents_md.is_some()
+                && !crate::guardian::is_basic_session_source(&turn_context.session_source),
+        ),
     )
     .await??;
 
@@ -429,7 +437,7 @@ pub(crate) async fn run_turn(
         )
         .await?;
         world_state = sess
-            .record_context_updates_and_set_reference_context_item(first_step_context.as_ref())
+            .record_step_context(first_step_context.as_ref(), /*with_input*/ false)
             .await?;
         crate::guardian::finalize_guardian_input(
             &sess,
@@ -595,6 +603,13 @@ pub(crate) async fn run_turn(
             break;
         }
 
+        // A continuation can sample without any input to carry instructions.
+        sess.record_submission_context(
+            &turn_context,
+            &turn_context.capture_current_model_info(),
+            /*section*/ None,
+        )
+        .await;
         turn_context
             .extension_data
             .get_or_init(|| RecordedTurnInput);
@@ -1271,7 +1286,9 @@ pub(crate) async fn run_hooks_and_record_input_entries(
     {
         let sections = std::mem::take(&mut *pending.lock().await);
         for section in sections {
-            sess.record_input_world_state(turn_context, model_info, section)
+            let mut input = crate::context::world_state::WorldState::default();
+            input.add_section(section);
+            sess.record_input_world_state(turn_context, model_info, input)
                 .await;
         }
     }
@@ -1339,6 +1356,9 @@ pub(crate) async fn run_hooks_and_record_input_entries(
         } else {
             if let Some(context) = additional_context {
                 record_delivered_additional_context(sess, turn_context, model_info, context).await;
+            } else {
+                sess.record_submission_context(turn_context, model_info, /*section*/ None)
+                    .await;
             }
             if batch_hosted_mail
                 && let TurnInput::InterAgentCommunication(mail) = input_item.as_ref()
@@ -1403,7 +1423,7 @@ pub(crate) async fn record_delivered_additional_context(
         &turn_context.session_telemetry,
         &sess.context_ids,
     );
-    sess.record_input_world_state(turn_context, model_info, section)
+    sess.record_submission_context(turn_context, model_info, Some(section))
         .await;
 }
 

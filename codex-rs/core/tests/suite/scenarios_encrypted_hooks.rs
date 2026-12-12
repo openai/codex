@@ -52,6 +52,7 @@ async fn encrypted_session_start_context_survives_resume() -> Result<()> {
     let test = test_codex()
         .with_model("gpt-6-astra")
         .with_pre_build_hook(|home| {
+            fs::write(home.join("AGENTS.md"), "Project guidance.").expect("write AGENTS.md");
             fs::write(
                 home.join("hooks.json"),
                 json!({"hooks": {"SessionStart": [{
@@ -68,10 +69,19 @@ async fn encrypted_session_start_context_survives_resume() -> Result<()> {
         .build_with_auto_env(&server)
         .await?;
     test.codex
-        .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
-            text: "Load the context.".to_string(),
-            text_elements: Vec::new(),
-        }]))
+        .start_or_steer_turn(
+            TurnInputRequest::user_input(vec![UserInput::Text {
+                text: "Load the context.".to_string(),
+                text_elements: Vec::new(),
+            }])
+            .with_additional_context(std::collections::BTreeMap::from([(
+                "project".to_owned(),
+                AdditionalContextEntry::new(
+                    "active".to_owned(),
+                    AdditionalContextKind::Application,
+                ),
+            )])),
+        )
         .await?;
     let mut hook_entries = Vec::new();
     loop {

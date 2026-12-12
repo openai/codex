@@ -127,7 +127,8 @@ impl Session {
             let step = self
                 .capture_step_context(Arc::clone(&turn), &CancellationToken::new())
                 .await?;
-            self.try_publish_initial_context(step.as_ref()).await?;
+            self.try_publish_initial_context(step.as_ref(), /*with_input*/ false)
+                .await?;
         }
         Ok(turn)
     }

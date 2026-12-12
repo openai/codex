@@ -549,7 +549,7 @@ async fn record_initial_history_restores_world_state_baseline(input: BaselineTur
     );
     let step_context = StepContext::for_test(Arc::clone(&turn_context));
     session
-        .record_context_updates_and_set_reference_context_item(&step_context)
+        .record_step_context(&step_context, /*with_input*/ false)
         .await
         .expect("world state should build");
 

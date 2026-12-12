@@ -3066,6 +3066,7 @@ async fn blocked_user_prompt_submit_persists_additional_context_for_next_turn() 
 
     let mut builder = test_codex()
         .with_pre_build_hook(|home| {
+            fs::write(home.join("AGENTS.md"), "Project guidance.").expect("write AGENTS.md");
             write_user_prompt_submit_hook(home, "blocked first prompt", BLOCKED_PROMPT_CONTEXT)
                 .expect("failed to write user prompt submit hook test fixture");
         })
@@ -3105,6 +3106,10 @@ async fn blocked_user_prompt_submit_persists_additional_context_for_next_turn() 
     assert!(rollout.contains("second prompt"));
 
     let request = response.single_request();
+    let input = request.body_json()["input"].to_string();
+    let hook = input.find(BLOCKED_PROMPT_CONTEXT).expect("hook context");
+    let instructions = input.find("Project guidance.").expect("AGENTS.md");
+    assert!(hook < instructions);
     assert!(!request.body_json().to_string().contains("blocked by hook"));
     assert!(
         request
@@ -3209,6 +3214,7 @@ async fn blocked_queued_prompt_does_not_strand_earlier_accepted_prompt() -> Resu
         .with_extensions(Arc::new(extensions.build()))
         .with_model("gpt-5.4")
         .with_pre_build_hook(|home| {
+            fs::write(home.join("AGENTS.md"), "Project guidance.").expect("write AGENTS.md");
             write_user_prompt_submit_hook(home, "blocked queued prompt", BLOCKED_PROMPT_CONTEXT)
                 .expect("failed to write user prompt submit hook test fixture");
         })
@@ -3260,6 +3266,7 @@ async fn blocked_queued_prompt_does_not_strand_earlier_accepted_prompt() -> Resu
 
     let requests = responses.requests();
     assert_eq!(requests.len(), 2);
+    assert!(requests[1].input().starts_with(&requests[0].input()));
 
     logs_assert(|lines| {
         let prompts: Vec<_> = lines

@@ -61,6 +61,10 @@ async fn additional_context_is_model_visible_but_not_a_user_message_item() -> Re
     )
     .await;
     let test = test_codex()
+        .with_pre_build_hook(|home| {
+            std::fs::write(home.join("AGENTS.md"), "Use concise answers.")
+                .expect("write global instructions");
+        })
         .with_config(|config| {
             config.update_plan_enabled = true;
             config.include_environment_context = false;
@@ -75,6 +79,13 @@ async fn additional_context_is_model_visible_but_not_a_user_message_item() -> Re
                 text_elements: Vec::new(),
             }])
             .with_additional_context(BTreeMap::from([
+                (
+                    "workspace_info".to_string(),
+                    AdditionalContextEntry::new(
+                        "project one".to_string(),
+                        AdditionalContextKind::Application,
+                    ),
+                ),
                 (
                     "browser_info".to_string(),
                     AdditionalContextEntry::new(
@@ -136,10 +147,19 @@ async fn additional_context_is_model_visible_but_not_a_user_message_item() -> Re
         developer_context_texts,
         vec!["<automation_info>run one</automation_info>"]
     );
-    assert_eq!(
-        request.message_input_texts("user"),
-        vec!["inspect the active tab"]
-    );
+    let user_texts = request.message_input_texts("user");
+    assert!(user_texts[0].contains("Use concise answers."));
+    assert_eq!(user_texts[1..], ["inspect the active tab"]);
+
+    // Check the durable transcript independently of any model-request projection.
+    let rollout = std::fs::read_to_string(test.codex.rollout_path().expect("rollout path"))?;
+    let context = rollout
+        .find("<workspace_info>project one</workspace_info>")
+        .expect("recorded developer context");
+    let instructions = rollout
+        .find("Use concise answers.")
+        .expect("recorded AGENTS.md");
+    assert!(context < instructions);
 
     Ok(())
 }
