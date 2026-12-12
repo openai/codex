@@ -46,16 +46,19 @@ async fn resume_with_saved_server_profile() -> Result<()> {
         "default_permissions = \":workspace\"\n[permissions.server-only]\nextends = \":read-only\"\n",
     )?;
     let config = build_config(&home).await;
+    let overrides = crate::legacy_core::config::ConfigOverrides {
+        sandbox_mode: Some(codex_protocol::config_types::SandboxMode::ReadOnly),
+        approval_policy: Some(codex_protocol::protocol::AskForApproval::OnRequest),
+        ..Default::default()
+    };
     let client_config = ConfigBuilder::default()
+        .loader_overrides(codex_config::LoaderOverrides::without_managed_config_for_tests())
         .codex_home(home.path().to_path_buf())
         .cli_overrides(vec![(
             "default_permissions".to_string(),
             ":workspace".into(),
         )])
-        .harness_overrides(crate::legacy_core::config::ConfigOverrides {
-            default_permissions: Some(":read-only".into()),
-            ..Default::default()
-        })
+        .harness_overrides(overrides.clone())
         .build()
         .await?;
     let thread_id = ThreadId::from_string(
@@ -118,7 +121,6 @@ async fn resume_with_saved_server_profile() -> Result<()> {
     server.shutdown().await?;
 
     let mut server = crate::start_embedded_app_server_for_picker(&config).await?;
-    server.thread_params_mode = ThreadParamsMode::Remote;
     for mode in [ThreadParamsMode::Embedded, ThreadParamsMode::Remote] {
         server.thread_params_mode = mode;
         let resumed = server
@@ -152,7 +154,15 @@ async fn resume_with_saved_server_profile() -> Result<()> {
                 crate::app_server_session::SideChatStorage::Temporary,
             )
             .await?;
-        for thread in [resumed, forked, side] {
+        let cli = server
+            .fork_thread_with_permission_mode(
+                &local_settings,
+                client_config.clone(),
+                thread_id,
+                ForkPermissionMode::Launch(Default::default()),
+            )
+            .await?;
+        for thread in [resumed, forked, side, cli] {
             let session = thread.session;
             assert_eq!(
                 (
@@ -168,36 +178,14 @@ async fn resume_with_saved_server_profile() -> Result<()> {
             );
         }
     }
-    // A local CLI fork also leaves the saved reviewer to the server.
-    server.thread_params_mode = ThreadParamsMode::Embedded;
-    let local_fork = server
-        .fork_thread_with_permission_mode(
-            &local_settings,
-            client_config.clone(),
-            thread_id,
-            ForkPermissionMode::InheritSaved,
-        )
-        .await?;
-    assert_eq!(
-        local_fork.session.approvals_reviewer,
-        codex_protocol::config_types::ApprovalsReviewer::AutoReview
-    );
-    server.thread_params_mode = ThreadParamsMode::Remote;
-    let explicit_config = ConfigBuilder::default()
-        .codex_home(home.path().to_path_buf())
-        .harness_overrides(crate::legacy_core::config::ConfigOverrides {
-            sandbox_mode: Some(codex_protocol::config_types::SandboxMode::ReadOnly),
-            approval_policy: Some(codex_protocol::protocol::AskForApproval::OnRequest),
-            ..Default::default()
-        })
-        .build()
-        .await?;
+    let choices =
+        crate::resume_permissions::ForkPermissions::from_overrides(&client_config, &overrides)?;
     let explicit_fork = server
         .fork_thread_with_permission_mode(
             &local_settings,
-            explicit_config,
+            client_config,
             thread_id,
-            ForkPermissionMode::OverrideFromCurrentConfig,
+            ForkPermissionMode::Launch(choices),
         )
         .await?;
     assert_eq!(

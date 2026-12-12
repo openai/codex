@@ -6,6 +6,8 @@ use anyhow::Context;
 use anyhow::Result;
 use anyhow::ensure;
 use app_test_support::create_fake_rollout;
+use app_test_support::rollout_path;
+use std::io::Write;
 use std::time::Duration;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -27,21 +29,35 @@ async fn resume_lists_all_providers_and_fork_keeps_provider_filter() -> Result<(
             std::fs::write(
                 config_path,
                 format!(
-                    "{config}\n[model_providers.server-provider]\nname = 'Server provider'\nbase_url = 'http://127.0.0.1:9/v1'\nwire_api = 'responses'\nrequires_openai_auth = false\n[projects.'/']\ntrust_level = 'trusted'\n"
+                    "{config}\n[model_providers.server-provider]\nname = 'Server provider'\nbase_url = 'http://127.0.0.1:9/v1'\nwire_api = 'responses'\nrequires_openai_auth = false\n"
                 ),
             )?;
             for (hour, provider, preview) in [
                 ("10", "openai", "Client provider history"),
                 ("11", "server-provider", "Server provider history"),
             ] {
-                create_fake_rollout(
+                let timestamp = format!("2025-01-02T{hour}-00-00");
+                let id = create_fake_rollout(
                     home.path(),
-                    &format!("2025-01-02T{hour}-00-00"),
+                    &timestamp,
                     &format!("2025-01-02T{hour}:00:00Z"),
                     preview,
                     Some(provider),
                     /*git_info*/ None,
                 )?;
+                // The PTY passes -C. Keep this provider-selection fixture in its saved directory.
+                let path = rollout_path(home.path(), &timestamp, &id);
+                let contents = std::fs::read_to_string(&path)?;
+                let (meta, events) = contents
+                    .split_once('\n')
+                    .context("missing session metadata")?;
+                let mut meta: serde_json::Value = serde_json::from_str(meta)?;
+                meta["payload"]["cwd"] = serde_json::to_value(&cwd)?;
+                // --last orders the fixtures by the timestamps set by create_fake_rollout.
+                let modified = path.metadata()?.modified()?;
+                let mut file = std::fs::File::create(path)?;
+                write!(file, "{meta}\n{events}")?;
+                file.set_modified(modified)?;
             }
             let (mut daemon, remote_endpoint) = super::unix_daemon::start(
                 home.path(),

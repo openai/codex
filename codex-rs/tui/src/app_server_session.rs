@@ -209,9 +209,11 @@ pub(crate) enum ForkGoalContinuation {
     DeferUntilNextTurn,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum ForkPermissionMode {
     InheritSaved,
+    Launch(crate::resume_permissions::ForkPermissions),
+    Worktree(Option<codex_protocol::config_types::ApprovalsReviewer>),
     OverrideFromCurrentConfig,
 }
 
@@ -1856,7 +1858,14 @@ impl AppServerSession {
         };
         // Locked views and CLI forks cannot use local launch roots.
         params.runtime_workspace_roots = match config_source {
-            ForkConfigSource::Local => params.runtime_workspace_roots.take(),
+            ForkConfigSource::Local
+                if matches!(
+                    permission_mode,
+                    ForkPermissionMode::OverrideFromCurrentConfig | ForkPermissionMode::Worktree(_)
+                ) =>
+            {
+                params.runtime_workspace_roots.take()
+            }
             ForkConfigSource::Directory => {
                 Some(LegacyAppPathString::from_abs_paths(&config.workspace_roots))
             }
@@ -1868,30 +1877,57 @@ impl AppServerSession {
                     .map(LegacyAppPathString::from)
                     .collect(),
             ),
-            ForkConfigSource::Session(None) => fork_parent.as_ref().and_then(|parent| match parent
-                .environments
-                .as_deref()?
-            {
-                [] => Some(Vec::new()),
-                envs => envs
-                    .iter()
-                    .find(|env| env.environment_id == codex_exec_server::LOCAL_ENVIRONMENT_ID)
-                    .map(|env| env.runtime_workspace_roots.clone()),
-            }),
+            ForkConfigSource::Local | ForkConfigSource::Session(None) => fork_parent
+                .as_ref()
+                .and_then(|parent| match parent.environments.as_deref()? {
+                    [] => Some(Vec::new()),
+                    envs => envs
+                        .iter()
+                        .find(|env| env.environment_id == codex_exec_server::LOCAL_ENVIRONMENT_ID)
+                        .map(|env| env.runtime_workspace_roots.clone()),
+                }),
         };
-        if permission_mode == ForkPermissionMode::InheritSaved && selected_profile.is_none() {
-            params.approvals_reviewer = None;
+        let mut expected_cwd = None;
+        if let ForkPermissionMode::Launch(choices) = &permission_mode {
+            let parent = fork_parent
+                .as_ref()
+                .ok_or_else(|| color_eyre::eyre::eyre!("Cannot verify the fork parent."))?;
+            if let Some(cwd) = params.cwd.take() {
+                let destination = if self.thread_params_mode() == ThreadParamsMode::Remote {
+                    crate::config_update::resolve_remote_cwd(&self.request_handle, cwd).await?
+                } else {
+                    PathUri::from_abs_path(&config.cwd)
+                };
+                expected_cwd = Some(crate::config_update::directory_spelling(destination));
+                if decode_thread_cwd(&parent.cwd, self.path_convention())
+                    .ok()
+                    .map(crate::config_update::directory_spelling)
+                    != expected_cwd
+                {
+                    color_eyre::eyre::bail!(
+                        "Cannot verify saved permissions when forking into another directory."
+                    );
+                }
+            }
+            params.approval_policy = choices.approval_policy.map(Into::into);
+            params.approvals_reviewer = choices.approvals_reviewer.map(Into::into);
+            params.permissions = choices.profile_id.clone();
+            params.sandbox = choices
+                .workspace_write
+                .as_ref()
+                .map(|_| codex_app_server_protocol::SandboxMode::WorkspaceWrite);
             if let Some(overrides) = params.config.as_mut() {
-                overrides.remove("approvals_reviewer");
+                overrides.remove("default_permissions");
             }
-            if config_source != ForkConfigSource::Local
-                || self.thread_params_mode() == ThreadParamsMode::Remote
-            {
-                params.approval_policy = None;
-                params.sandbox = None;
-                params.permissions = None;
-                remove_permission_config_overrides(&mut params.config);
-            }
+        } else if let ForkPermissionMode::Worktree(reviewer) = permission_mode {
+            params.approvals_reviewer = reviewer.map(Into::into);
+        } else if permission_mode == ForkPermissionMode::InheritSaved && selected_profile.is_none()
+        {
+            params.approval_policy = None;
+            params.approvals_reviewer = None;
+            params.sandbox = None;
+            params.permissions = None;
+            remove_permission_config_overrides(&mut params.config);
         } else if let Some(selected_profile) = selected_profile {
             params.permissions = Some(selected_profile.profile_id.clone());
             params.sandbox = None;
@@ -1950,10 +1986,78 @@ impl AppServerSession {
                             .sandbox
                             .permission_profile_for_cwd(&parent.cwd)
                             .is_ok_and(|child| child == parent.profile)))
+        } else if let ForkPermissionMode::Launch(choices) = &permission_mode {
+            let layers = &config.config_layer_stack;
+            let requirements = layers.requirements();
+            let managed = layers.requirements_toml();
+            let allowed = &managed.allowed_permission_profiles;
+            let policy = response.approval_policy.to_core();
+            let reviewer = response.approvals_reviewer.to_core();
+            let active = response.active_permission_profile.as_ref().map(|p| &p.id);
+            let profile = response.sandbox.permission_profile_template();
+            let workspace = choices.workspace_write.as_ref();
+            // The legacy sandbox also lists the parent’s runtime roots, checked below.
+            let mut sandbox = response.sandbox.clone();
+            if let codex_app_server_protocol::SandboxPolicy::WorkspaceWrite {
+                writable_roots, ..
+            } = &mut sandbox
+                && let Some([env]) = fork_parent.as_ref().and_then(|p| p.environments.as_deref())
+            {
+                writable_roots.retain(|root| !env.runtime_workspace_roots.contains(root));
+            }
+            let auto_review = requirements.auto_review_required_for_model(&response.model);
+            // A matching reviewer alone doesn't prevent prefix rules from bypassing review.
+            let requires_ignore = managed
+                .auto_review
+                .as_ref()
+                .and_then(|r| r.ignore_rules.as_ref())
+                .is_some_and(|models| models.contains(&response.model));
+            let missing_rule = requires_ignore
+                && !self
+                    .request_handle()
+                    .request_typed::<ConfigRequirementsReadResponse>(
+                        ClientRequest::ConfigRequirementsRead {
+                            request_id: self.next_request_id(),
+                            params: None,
+                        },
+                    )
+                    .await
+                    .ok()
+                    .and_then(|r| r.requirements?.auto_review?.ignore_rules)
+                    .is_some_and(|models| models.contains(&response.model));
+            !profile.is_ok_and(|p| {
+                requirements.permission_profile.can_set(&p).is_ok()
+                    && !(auto_review && p.file_system_sandbox_policy().has_full_disk_write_access())
+            }) || missing_rule
+                || requirements.approval_policy.can_set(&policy).is_err()
+                || requirements.approvals_reviewer.can_set(&reviewer).is_err()
+                || (auto_review
+                    && reviewer != codex_protocol::config_types::ApprovalsReviewer::AutoReview)
+                || choices.approval_policy.is_some_and(|value| policy != value)
+                || choices.approvals_reviewer.is_some_and(|r| r != reviewer)
+                || (choices.profile_id.is_some() && choices.profile_id.as_ref() != active)
+                || allowed
+                    .as_ref()
+                    .is_some_and(|ids| active.and_then(|id| ids.get(id)) != Some(&true))
+                || workspace.is_some_and(|expected| &sandbox != expected)
         } else {
             false
         };
-        if mismatch {
+        // Locked views and CLI forks both rely on thread/read for per-executor roots.
+        let changed_environments = (matches!(config_source, ForkConfigSource::Session(None))
+            || matches!(permission_mode, ForkPermissionMode::Launch(_)))
+            && fork_parent
+                .as_ref()
+                .and_then(|parent| parent.environments.as_deref())
+                .is_some_and(|envs| response.thread.environments.as_deref() != Some(envs));
+        let changed_cwd = expected_cwd.is_some()
+            && cwd
+                .as_ref()
+                .ok()
+                .cloned()
+                .map(crate::config_update::directory_spelling)
+                != expected_cwd;
+        if mismatch || changed_environments || changed_cwd {
             if let Ok(child) = ThreadId::from_string(&response.thread.id)
                 && child != thread_id
             {

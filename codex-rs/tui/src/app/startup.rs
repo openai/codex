@@ -782,6 +782,8 @@ impl App {
         });
         let initial_config = scoped.as_deref().unwrap_or(&config);
         let resuming_thread = matches!(&session_selection, SessionSelection::Resume(_));
+        let forking_thread =
+            matches!(&session_selection, SessionSelection::Fork(_)) && managed_worktree.is_none();
         let (mut chat_widget, initial_started_thread) = match session_selection {
             SessionSelection::StartFresh
             | SessionSelection::Exit
@@ -861,12 +863,17 @@ impl App {
                 (chat_widget, None)
             }
             SessionSelection::Resume(target_session) => {
-                if app_server_target.thread_params_mode()
-                    == crate::app_server_session::ThreadParamsMode::Remote
-                    && config_persistence::has_explicit_resume_permission_override(
+                let permissions = if has_preset {
+                    crate::resume_permissions::ResumePermissions::PRESET
+                } else {
+                    crate::resume_permissions::ResumePermissions::from_overrides(
                         &config,
                         &harness_overrides,
                     )
+                };
+                if app_server_target.thread_params_mode()
+                    == crate::app_server_session::ThreadParamsMode::Remote
+                    && permissions != Default::default()
                 {
                     return shutdown_on_startup_error(
                         app_server,
@@ -885,14 +892,6 @@ impl App {
                     &harness_overrides,
                     Some(&launch_choices),
                 );
-                let permissions = if has_preset {
-                    crate::resume_permissions::ResumePermissions::PRESET
-                } else {
-                    crate::resume_permissions::ResumePermissions::from_overrides(
-                        &config,
-                        &harness_overrides,
-                    )
-                };
                 let additions = &harness_overrides.additional_writable_roots;
                 // Resume can dispatch queued work or unarchive the thread before we see its reply.
                 if !additions.is_empty() {
@@ -1041,12 +1040,9 @@ impl App {
                 (ChatWidget::new_with_app_event(init), resumed)
             }
             SessionSelection::Fork(target_session) => {
-                let explicit_permission_override = has_preset
-                    || config_persistence::has_explicit_resume_permission_override(
-                        &config,
-                        &harness_overrides,
-                    );
-                if explicit_permission_override
+                // A managed CLI checkout already has its own launch configuration. The server
+                // cannot inspect a cold parent's policy and roots without activating it.
+                if has_preset
                     && app_server_target.thread_params_mode()
                         == crate::app_server_session::ThreadParamsMode::Remote
                 {
@@ -1059,10 +1055,27 @@ impl App {
                     )
                     .await;
                 }
-                let permission_mode = if explicit_permission_override {
+                let permission_mode = if has_preset {
                     crate::app_server_session::ForkPermissionMode::OverrideFromCurrentConfig
+                } else if managed_worktree.is_some() {
+                    crate::app_server_session::ForkPermissionMode::Worktree(
+                        harness_overrides.approvals_reviewer.or_else(|| {
+                            crate::app_server_session::launch_value(
+                                &config.config_layer_stack,
+                                "approvals_reviewer",
+                            )?
+                            .clone()
+                            .try_into()
+                            .ok()
+                        }),
+                    )
                 } else {
-                    crate::app_server_session::ForkPermissionMode::InheritSaved
+                    crate::app_server_session::ForkPermissionMode::Launch(startup_try!(
+                        crate::resume_permissions::ForkPermissions::from_overrides(
+                            &config,
+                            &harness_overrides,
+                        )
+                    ))
                 };
                 session_telemetry.counter(
                     "codex.thread.fork",
@@ -1076,7 +1089,7 @@ impl App {
                             &local_settings,
                             initial_config.clone(),
                             target_session.thread_id,
-                            permission_mode,
+                            permission_mode.clone(),
                         ),
                     )
                     .await
@@ -1349,7 +1362,7 @@ See the Codex keymap documentation for supported actions and examples."
         }
         // The confirmed server settings own the first turn. Replaying a different
         // launch profile here could undo the preset. /new reloads the launch flags.
-        if !has_preset {
+        if !has_preset && !forking_thread {
             app.remember_launch_permissions();
         }
         if !tui.is_terminal_focused() {

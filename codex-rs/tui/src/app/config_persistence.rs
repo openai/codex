@@ -59,25 +59,6 @@ pub(super) fn resume_model_settings_for_overrides(
     }
 }
 
-pub(super) fn has_explicit_resume_permission_override(
-    config: &Config,
-    overrides: &ConfigOverrides,
-) -> bool {
-    // A directory choice is supported remotely even when permission overrides are not.
-    let selected = crate::resume_permissions::ResumePermissions::from_overrides(
-        config,
-        &ConfigOverrides {
-            cwd: None,
-            ..overrides.clone()
-        },
-    );
-    !overrides.additional_writable_roots.is_empty()
-        || selected.approval_policy
-        || selected.approvals_reviewer
-        || selected.profile
-        || selected.workspace_roots
-}
-
 impl App {
     pub(super) async fn rebuild_config_for_cwd(&self, cwd: PathBuf) -> Result<Config> {
         self.rebuild_config_for_cwd_from(

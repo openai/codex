@@ -118,7 +118,13 @@ stream_max_retries = 0
                     })
                     .build()
                     .await?;
+                let requirements = client_home.path().join("requirements.toml");
+                std::fs::write(&requirements, r#"auto_review.ignore_rules = ["gpt-5.2"]"#)?;
                 let client_config = ConfigBuilder::default()
+                    .loader_overrides(codex_config::LoaderOverrides {
+                        system_requirements_path: Some(requirements),
+                        ..codex_config::LoaderOverrides::without_managed_config_for_tests()
+                    })
                     .codex_home(client_home.path().to_path_buf())
                     .harness_overrides(ConfigOverrides {
                         cwd: Some(client_home.path().to_path_buf()),
@@ -199,6 +205,11 @@ stream_max_retries = 0
                     .await?;
                 assert_eq!(forked.session.runtime_workspace_roots, expected_uris);
 
+                let error = app_server.fork_thread_with_permission_mode(
+                    &local_settings, client_config.clone(), thread_id, ForkPermissionMode::Launch(Default::default())
+                ).await.expect_err("server honors prefix rules for the protected model");
+                assert!(error.to_string().contains("did not confirm"));
+
                 // Existing tasks may retain roots that are no longer in the server defaults.
                 let config_path = server_home.path().join("config.toml");
                 let updated_config = std::fs::read_to_string(&config_path)?.replace(
@@ -209,6 +220,19 @@ stream_max_retries = 0
                 let mut session_config = chat.config_ref().clone();
                 // Navigation has left a launch directory that belongs to a different thread.
                 app_server.remote_cwd_override = Some(client_home.path().to_path_buf());
+                let error = app_server
+                    .fork_thread_with_permission_mode(
+                        &local_settings,
+                        client_config.clone(),
+                        thread_id,
+                        ForkPermissionMode::Launch(Default::default()),
+                    )
+                    .await
+                    .expect_err("CLI fork cannot verify a different destination");
+                insta::assert_snapshot!(
+                    error.to_string(),
+                    @"Cannot verify saved permissions when forking into another directory."
+                );
                 // A foreign session has no host-local workspace roots.
                 session_config.workspace_roots.clear();
                 let forked = app_server
