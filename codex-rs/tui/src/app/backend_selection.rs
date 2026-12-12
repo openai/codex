@@ -493,6 +493,12 @@ impl App {
                     .blank_sessions
                     .contains_key(&thread_id)
             {
+                let source = outgoing_owner.thread(thread_id);
+                let center = &self.agents_overview;
+                if center.cloud_rows.contains(source) {
+                    center.view().rendered_threads.retain(|k| *k != source);
+                    self.update_cloud_rows(tui, backends);
+                }
                 let outgoing = backends.session_at_mut(outgoing_slot);
                 self.cancel_cloud_inventory_refresh(outgoing).await;
                 match self.unsubscribe_idle_thread(outgoing, thread_id).await {

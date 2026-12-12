@@ -157,6 +157,7 @@ impl App {
         };
         for (&key, parked) in &self.threads.parked_stores {
             if key == destination
+                || self.agents_overview.cloud_rows.contains(key)
                 || key.backend_id != owner
                 || self.thread_views.current_key() == Some(key)
                 || self

@@ -1194,6 +1194,9 @@ async fn cycling_from_a_blank_cloud_task_releases_its_page_before_unsubscribe() 
     let mut backends = BackendSessions::from_initial(cloud, vec![local]);
     backends.settings.insert(local_owner, local_settings);
     let mut tui = crate::tui::test_support::make_test_tui()?;
+    app.agents_overview.view().rendered_threads = vec![owner.thread(id)];
+    app.update_cloud_rows(&tui, &backends);
+    assert!(app.agents_overview.cloud_rows.contains(owner.thread(id)));
     let (switched, ()) = tokio::time::timeout(Duration::from_secs(/*secs*/ 10), async {
         tokio::join!(
             Box::pin(app.start_new_session_on_other_backend(
@@ -1218,6 +1221,7 @@ async fn cycling_from_a_blank_cloud_task_releases_its_page_before_unsubscribe() 
     })
     .await?;
     switched.expect("switch backend");
+    assert!(!app.agents_overview.cloud_rows.contains(owner.thread(id)));
     assert_eq!(app.selected_backend_id(), local_owner);
     let (shutdown, ()) = tokio::join!(backends.shutdown(), async {
         let command = commands.recv().await.expect("Cloud shutdown");

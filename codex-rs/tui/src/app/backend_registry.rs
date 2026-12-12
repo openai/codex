@@ -57,6 +57,10 @@ impl BackendRegistry {
         self.connections.keys().copied()
     }
 
+    pub(super) fn is_cloud(&self, owner: BackendId) -> bool {
+        self.cloud_backends.contains(&owner)
+    }
+
     pub(super) fn connected_cloud_owner(&self) -> Option<BackendId> {
         self.connections.iter().find_map(|(&owner, handle)| {
             matches!(handle, AppServerRequestHandle::Cloud(_)).then_some(owner)

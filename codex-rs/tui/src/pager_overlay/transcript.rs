@@ -22,7 +22,7 @@ pub(crate) struct TranscriptOverlay {
     keymap: PagerKeymap,
     pub(super) highlight_cell: Option<usize>,
     pending_highlight: Option<usize>,
-    content_area: Rect,
+    pub(crate) content_area: Rect,
     // Keep the last painted mouse target even when the next scroll needs a fresh layout.
     scroll_layout_current: bool,
     cursor: Option<(u16, u16)>,
@@ -103,6 +103,11 @@ impl TranscriptOverlay {
         }
     }
 
+    pub(crate) fn render_body(&mut self, area: Rect, buf: &mut Buffer) {
+        self.content_area = area;
+        self.view.render(area, buf, &self.cells);
+    }
+
     pub(crate) fn render(&mut self, area: Rect, buf: &mut Buffer) {
         Clear.render(area, buf);
         let browsing = self.browsing_footer.is_some()
@@ -120,9 +125,8 @@ impl TranscriptOverlay {
             body.y = area.y.saturating_add(/*rhs*/ 1);
             body.height = area.height.saturating_sub(if browsing { 2 } else { 5 });
         }
-        self.content_area = body;
         self.scroll_layout_current = !browsing && !self.has_active_interaction();
-        self.view.render(self.content_area, buf, &self.cells);
+        self.render_body(body, buf);
         if self.pending_select_mode {
             self.pending_select_mode = false;
             if self.view.begin_select_mode(&self.cells) {

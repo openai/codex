@@ -207,6 +207,10 @@ impl App {
                         input.reconcile_confirmed_messages(std::slice::from_ref(client_id));
                     }
                     if lifecycle_changed
+                        || (matches!(notification, ServerNotification::ThreadNameUpdated(_))
+                            && self.agents_overview.cloud_rows.manages(event.backend_id))
+                        || (matches!(notification, ServerNotification::TurnStarted(_))
+                            && self.agents_overview.cloud_rows.contains(key))
                         || self.threads.overview.is_unused_startup(thread_id)
                         || matches!(
                             notification,

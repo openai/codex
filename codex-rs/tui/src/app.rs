@@ -227,6 +227,7 @@ pub(crate) mod backend_sessions;
 mod background_requests;
 mod cloud_environments;
 mod cloud_open;
+mod cloud_rows;
 mod cloud_switch_wait;
 mod dynamic_tool_tasks;
 #[cfg(test)]
@@ -1704,6 +1705,7 @@ impl App {
         if tui.is_owned_screen() {
             return self.render_owned_frame(tui, screen_size, preserve_pet);
         }
+        self.agents_overview.view().rendered_threads.clear();
         self.prepare_frame_images(tui);
         self.chat_widget
             .empty_state_animation

@@ -21,6 +21,7 @@ use super::agents_overview_discovery::is_visible_in_agents_overview;
 use super::agents_overview_view::AgentsOverviewGroup;
 use super::agents_overview_view::AgentsOverviewRow;
 use super::agents_overview_view::AgentsOverviewView;
+use super::agents_overview_view::AgentsOverviewViewState;
 use super::app_server_requests::BufferedServerRequest;
 use super::session_lifecycle::ThreadAttachPresentation;
 use super::*;
@@ -75,6 +76,11 @@ pub(super) struct OverviewThreads {
 }
 
 impl OverviewThreads {
+    pub(super) fn listed(&self, id: ThreadId) -> Option<&Thread> {
+        let row = self.threads.get(&id).and_then(Option::as_ref);
+        row.or_else(|| self.search_matches.get(&id))
+    }
+
     pub(super) fn is_unused_startup(&self, id: ThreadId) -> bool {
         self.unused_startup_thread
             .is_some_and(|(_, startup)| startup == id)
@@ -100,6 +106,7 @@ impl OverviewThreads {
 
 #[derive(Default)]
 pub(super) struct AgentsOverviewState {
+    pub(super) cloud_rows: super::cloud_rows::CloudRows,
     pub(super) workspace: super::conversation_workspace::Workspace,
     pub(super) cloud_previews: super::agents_overview_preload::CloudPreviews,
     pub(super) cloud_open: Option<Box<super::cloud_open::CloudOpen>>,
@@ -135,6 +142,11 @@ pub(super) struct AgentsOverviewState {
 }
 
 impl AgentsOverviewState {
+    pub(super) fn view(&self) -> std::sync::MutexGuard<'_, AgentsOverviewViewState> {
+        let lock = self.view_state.lock();
+        lock.unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     pub(super) fn cloud_refresh_pending(&self, owner: BackendId) -> bool {
         (self.active_refresh_recent && self.active_refresh.is_some_and(|(_, id)| id == owner))
             || self
@@ -501,6 +513,7 @@ impl App {
         let selected = self.selected_backend_id();
         let overview = &mut self.agents_overview;
         overview.cloud_previews.clear();
+        overview.cloud_rows.clear_previews();
         if let Some(opening) = &mut overview.cloud_open {
             opening.preview = None;
         }

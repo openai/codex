@@ -7,6 +7,7 @@
 //! geometry unchanged. Turn tips remain outside transcript history; their painted rows are selectable.
 //! Plain Enter returns an empty composer to latest after transcript interactions and prompt editing.
 
+use super::cloud_open::preview_reader;
 use super::side_focus::SidebarTarget;
 #[path = "dots/panel.rs"]
 mod dot_panel;
@@ -318,6 +319,7 @@ impl App {
         screen_size: Size,
         preserve_pet: bool,
     ) -> Result<Rect> {
+        self.agents_overview.view().rendered_threads.clear();
         self.transcript_view.image_protocol = self.prepare_frame_images(tui);
         if self.chat_widget.dot_room.is_some() {
             // Dot pixels come from the TUI even with a remote executor.
@@ -989,6 +991,8 @@ impl App {
                     ..
                 })
             );
+        let rows = &mut self.agents_overview.cloud_rows;
+        let reader = preview_reader(rows, &self.thread_views, &self.config, &self.keymap.pager);
         let thread_view = self.thread_views.current_mut();
         let chat_widget = &thread_view.chat_widget;
         let view = &mut thread_view.transcript_view;
@@ -1094,6 +1098,10 @@ impl App {
                 composer,
                 MotionMode::from_animations_enabled(self.local_settings.tui.animations),
             );
+        // Revocable history belongs only to this frame, never to scrollback or exports.
+        if let Some(reader) = reader {
+            reader.render_body(transcript_area, frame.buffer);
+        }
         bottom.render(bottom_area, frame.buffer);
         if let (Some(tip), Some(area)) = (completion_tip, completion_tip_area) {
             tip.render(area, frame.buffer);
@@ -1628,6 +1636,18 @@ impl App {
             })
         {
             return Ok(false);
+        }
+        let page = matches!(event, TuiEvent::Key(k) if k.kind != KeyEventKind::Release
+            && matches!(k.code, KeyCode::PageUp | KeyCode::PageDown) && k.modifiers.is_empty());
+        let rows = &mut self.agents_overview.cloud_rows;
+        if (is_vertical_wheel || page)
+            && let Some(reader) =
+                preview_reader(rows, &self.thread_views, &self.config, &self.keymap.pager)
+            && (page
+                || matches!(event, TuiEvent::Mouse(m) if reader.content_area.contains((m.column, m.row).into())))
+        {
+            reader.handle_input(tui, event.clone());
+            return Ok(true);
         }
         let thread_view = self.thread_views.current_mut();
         let was_select_mode = thread_view.transcript_view.is_select_mode();

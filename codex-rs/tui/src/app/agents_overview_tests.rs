@@ -179,7 +179,7 @@ use ratatui::layout::Rect;
 static OVERVIEW_TIMESTAMP: std::sync::LazyLock<i64> =
     std::sync::LazyLock::new(|| chrono::Utc::now().timestamp() - 120);
 
-fn overview_session_stub(
+pub(in crate::app) fn overview_session_stub(
     owner: BackendId,
     mode: ThreadParamsMode,
 ) -> (

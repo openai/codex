@@ -328,6 +328,7 @@ async fn cloud_connection_keeps_the_editable_draft_until_its_session_arrives() {
     let popup = render_bottom_popup(&chat, /*width*/ 80);
     let hint = popup.lines().find(|line| line.contains("Cloud")).unwrap();
     insta::assert_snapshot!(hint.trim(), @"Connecting to Cloud…");
+    chat.fail_cloud_connection();
     chat.handle_key_event(KeyCode::Tab.into());
     chat.handle_thread_session_quiet(super::app_server::configured_thread_session(ThreadId::new()));
     chat.bottom_pane.question_editor();

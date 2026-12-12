@@ -164,6 +164,7 @@ impl Renderable for AgentsOverviewView {
         }
         let mut state = self.state();
         state.row_hits.clear();
+        state.rendered_threads.clear();
         let header_active = self.hint_focus.is_active() && !help;
         let filter_keys = if header_active && !state.editing_metadata() {
             self.center_filter_hint()

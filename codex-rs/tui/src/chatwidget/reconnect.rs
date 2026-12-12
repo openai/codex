@@ -64,6 +64,11 @@ impl ChatWidget {
         (self.cloud_connection_pending() || handoff) && !self.composer_is_empty()
     }
 
+    pub(crate) fn fail_cloud_connection(&mut self) {
+        let reason = "Cloud conversation did not open";
+        self.set_footer_hint_override(Some(vec![(reason.into(), "draft kept".into())]));
+    }
+
     pub(crate) fn record_realtime_disconnect_failure(&mut self) {
         if matches!(
             self.realtime_conversation.phase,

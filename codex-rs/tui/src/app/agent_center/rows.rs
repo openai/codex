@@ -463,6 +463,22 @@ impl AgentsOverviewView {
                 line(format!("{group}  {count}").dim(), rect, buf);
                 continue;
             }
+            // A task's title row needs room for at least its status icon. A heading
+            // or continuation line alone does not expose the task.
+            if state.connection_notice.is_none()
+                && !task.archived
+                && rect.width > 2
+                && !rect.is_empty()
+                && let Some(backend_id) = task.backend_id
+            {
+                let key = backend_id.thread(task.thread_id);
+                if index == self.selected {
+                    state.rendered_threads.retain(|&earlier| earlier != key);
+                    state.rendered_threads.insert(0, key);
+                } else if !state.rendered_threads.contains(&key) {
+                    state.rendered_threads.push(key);
+                }
+            }
             state
                 .row_hits
                 .push((RowTarget::Thread(task.thread_id), background));

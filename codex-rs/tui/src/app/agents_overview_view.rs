@@ -185,6 +185,7 @@ pub(super) struct AgentsOverviewViewState {
     filter_hits: Vec<(usize, Rect)>,
     workspace_groups: WorkspaceGroups,
     row_hits: Vec<(RowTarget, Rect)>,
+    pub(super) rendered_threads: Vec<crate::backend_id::ThreadKey>,
     // The two layout regions from the last frame. A key can switch views
     // and another can page the destination before the next frame.
     list_area: Rect,
