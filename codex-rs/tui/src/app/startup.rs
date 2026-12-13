@@ -1794,6 +1794,10 @@ See the Codex keymap documentation for supported actions and examples."
                     app.can_read_terminal_after_thread_switch(tui, &app_event_rx);
                 let thread_view = app.thread_views.current_mut();
                 let control = select! {
+                    (key, result) = app.agents_overview.cloud_rows.next() => {
+                        crate::boxed_future!(app.finish_cloud_row(tui, &mut backends, key, result)).await;
+                        AppRunControl::Continue
+                    }
                     // Leave the previous frame visible and let other app work run between batches.
                     Some(transition) = std::future::ready(app.pending_input_drain), if app.pending_input_drain.is_some() => {
                         app.finish_thread_input_drain(tui, transition);

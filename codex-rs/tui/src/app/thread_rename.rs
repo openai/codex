@@ -209,6 +209,8 @@ impl App {
         }
         self.track_agents_overview_notification(&update);
         self.track_side_chat_title(thread_id, &update);
+        let event = AppServerEvent::ServerNotification(Box::new(update));
+        self.observe_cloud_row(key.backend_id, &event);
         self.repaint_agents_overview();
         if let Some((_, error)) = failure {
             match origin {

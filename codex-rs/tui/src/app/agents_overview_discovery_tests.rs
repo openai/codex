@@ -2600,3 +2600,40 @@ async fn relevance_reranks_on_show_more_without_paging_again_for_a_visible_pin()
     assert_eq!(opened, Some(newer));
     Ok(())
 }
+
+#[tokio::test]
+async fn scrolling_past_stalled_cloud_tasks_releases_their_open_slots() {
+    let mut app = make_test_app().await;
+    let owner = BackendId::new();
+    let (cloud, mut commands, _events) = overview_session_stub(owner, ThreadParamsMode::Cloud);
+    app.app_server_target = AppServerTarget::Cloud;
+    app.bind_test_backend(owner);
+    app.backend_registry.connect(&cloud);
+    let keys: [_; 5] = std::array::from_fn(|_| {
+        let id = ThreadId::new();
+        assert!(app.backend_registry.observe(owner, id));
+        owner.thread(id)
+    });
+    let backends = BackendSessions::new(cloud);
+    let tui = crate::tui::test_support::make_test_tui().unwrap();
+    let mut show = |visible: &[_]| {
+        app.agents_overview.view().rendered_threads = visible.to_vec();
+        app.update_cloud_rows(&tui, &backends);
+        let mut keys = visible.iter();
+        std::iter::from_fn(|| {
+            let loads = app.agents_overview.cloud_rows.next();
+            assert!(loads.now_or_never().is_none());
+            let command = commands.try_recv().ok()?;
+            let CloudOperation::PrepareVisibleThread { params, .. } = command.operation else {
+                panic!("expected a background open")
+            };
+            assert_eq!(params.thread_id, keys.next().unwrap().thread_id.to_string());
+            Some(command.response)
+        })
+        .collect::<Vec<_>>()
+    };
+    let held = show(&keys);
+    assert_eq!(held.len(), 4);
+    assert_eq!(show(&keys[4..]).len(), 1);
+    assert!(held.iter().all(tokio::sync::oneshot::Sender::is_closed));
+}

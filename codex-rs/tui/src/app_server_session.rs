@@ -378,6 +378,7 @@ pub(crate) fn is_method_unsupported(source: &JSONRPCErrorError, method: &str) ->
 /// Rate-limit snapshots are intentionally **not** included here; they are
 /// fetched asynchronously after bootstrap returns so that the TUI can render
 /// its first frame without waiting for the rate-limit round-trip.
+#[derive(Clone)]
 pub(crate) struct AppServerBootstrap {
     pub(crate) duration: Duration,
     pub(crate) account_email: Option<String>,

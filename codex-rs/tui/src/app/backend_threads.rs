@@ -373,6 +373,18 @@ impl App {
     ) {
         use super::app_server_event_targets::ServerNotificationThreadTarget;
         use super::app_server_event_targets::server_notification_thread_target;
+        self.observe_cloud_row(owner, event);
+        if let AppServerEvent::CloudInventoryChanged(Some(event)) = event
+            && let ServerNotification::ThreadClosed(closed) = event.as_ref()
+            && let Ok(id) = ThreadId::from_string(&closed.thread_id)
+            && self.agents_overview.cloud_rows.contains(owner.thread(id))
+            && let Some(channel) = self.threads.thread_event_channels.get_mut(&id)
+            && channel.backend_id.is_none_or(|backend| backend == owner)
+        {
+            // A foreground stream may predate its settings snapshot. Once
+            // parked it needs a new snapshot before local-only promotion.
+            channel.history_may_be_incomplete = true;
+        }
         if self.threads.parked_stores.is_empty() {
             return;
         }

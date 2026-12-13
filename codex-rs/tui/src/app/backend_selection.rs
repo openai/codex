@@ -717,11 +717,15 @@ impl App {
             return;
         };
         self.bind_backend_workspace(destination, cwd);
+        self.bind_account(destination, bootstrap);
+    }
+
+    pub(super) fn bind_account(&mut self, host: &AppServerSession, bootstrap: AppServerBootstrap) {
         self.chat_widget.statusline_blocked_by_policy =
             bootstrap.required_statusline_enabled == Some(false);
         self.model_catalog = Arc::new(
             ModelCatalog::new(bootstrap.available_models, bootstrap.catalog_provider)
-                .for_backend(destination.backend_id(), &mut self.provider_writes)
+                .for_backend(host.backend_id(), &mut self.provider_writes)
                 .with_collaboration_modes(bootstrap.collaboration_modes),
         );
         self.feedback_audience = bootstrap.feedback_audience;

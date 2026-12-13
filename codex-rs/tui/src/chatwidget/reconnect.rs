@@ -10,7 +10,6 @@ impl ChatWidget {
     pub(crate) const RECONNECT_DISCARD_VIEW_ID: &str = "reconnect-discard";
 
     /// Select the destination on its own widget before its app-server session is available.
-    #[cfg(test)]
     pub(crate) fn begin_cloud_connection(&mut self, id: ThreadId, thread_name: Option<String>) {
         self.pending_cloud_thread = Some(id);
         self.thread_name = thread_name;
@@ -19,7 +18,6 @@ impl ChatWidget {
     }
 
     /// Release this editor only after the worker acknowledges the exact conversation.
-    #[cfg(test)]
     pub(crate) fn finish_cloud_connection(&mut self, thread_id: ThreadId) {
         if self.pending_cloud_thread == Some(thread_id) && self.thread_id == Some(thread_id) {
             self.review_recovered_question_answers();

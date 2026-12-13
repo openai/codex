@@ -25,6 +25,12 @@ impl App {
         let Some(thread_id) = self.overview_selected_thread_id() else {
             return;
         };
+        let key = self.thread_view_key(thread_id);
+        let rows = &self.agents_overview.cloud_rows;
+        let preview = self.local_settings.transcript_mode.is_owned() && rows.needs_preview(key);
+        if rows.manages(key.backend_id) && !preview {
+            return;
+        }
         self.bind_cloud_preview(thread_id, frames);
     }
 

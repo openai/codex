@@ -481,6 +481,11 @@ impl App {
                 .parked_stores
                 .get(&key)
                 .is_some_and(|parked| self.thread_views.owns_parked_view(key, &parked.store))
+                || (self.agents_overview.cloud_rows.preparing(key)
+                    && !self.threads.thread_event_channels.contains_key(&id))
+                || (self.thread_views.current_key() == Some(key)
+                    && self.chat_widget.cloud_connection_pending()
+                    && self.active_thread_id().is_none())
         } else {
             false
         };
