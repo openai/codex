@@ -1997,7 +1997,7 @@ pub(crate) enum AppEvent {
     /// Open the feedback note entry overlay after the user selects a category.
     OpenFeedbackNote {
         category: FeedbackCategory,
-        include_logs: bool,
+        consent: FeedbackConsent,
     },
 
     /// Open the attachment consent popup for feedback after selecting a category.
@@ -2010,9 +2010,12 @@ pub(crate) enum AppEvent {
         category: FeedbackCategory,
         reason: Option<String>,
         turn_id: Option<String>,
-        include_logs: bool,
+        consent: FeedbackConsent,
         destination: FeedbackDestination,
     },
+
+    /// A Cloud receipt or error can outlive the editor that requested it.
+    CloudFeedbackReady(crate::backend_id::ThreadKey, Box<dyn HistoryCell>),
 
     /// Delivery result for the thread that requested feedback.
     FeedbackSubmitted {
@@ -2237,6 +2240,13 @@ pub(crate) enum FeedbackCategory {
 pub(crate) enum FeedbackDestination {
     OpenAi,
     LocalZip,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum FeedbackConsent {
+    NoteOnly,
+    SessionLogs,
+    CloudHistory(ThreadId),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

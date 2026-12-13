@@ -1,0 +1,18 @@
+---
+source: tui/src/chatwidget/tests/popups_and_settings.rs
+expression: "pages.join(\"\\n\\n\")"
+---
+    Share Cloud history with OpenAI?
+    Cloud feedback includes saved
+›   history from this thread and related
+    pgdn continue · esc cancel
+
+    threads. It may contain prompts,
+    commands, and tool output. OpenAI
+›   may use it for safety and model
+    pgdn continue · esc cancel
+
+    training.
+  › 1. Share this and related threads
+›   2. Cancel
+    enter select · esc back

@@ -25,6 +25,20 @@ use uuid::Uuid;
 const MAX_CLIENT_LOG_SIZE: usize = 1024 * 1024;
 const FEEDBACK_DIR: &str = "feedback";
 
+pub(super) async fn upload_feedback(
+    handle: &AppServerRequestHandle,
+    params: FeedbackUploadParams,
+) -> Result<String> {
+    handle
+        .request_typed::<FeedbackUploadResponse>(ClientRequest::FeedbackUpload {
+            request_id: RequestId::String(format!("feedback-upload-{}", Uuid::new_v4())),
+            params,
+        })
+        .await
+        .map(|response| response.thread_id)
+        .wrap_err("Failed to upload feedback")
+}
+
 pub(super) async fn deliver_feedback(
     request_handle: AppServerRequestHandle,
     codex_home: Option<AppServerPath>,
@@ -72,17 +86,9 @@ pub(super) async fn deliver_feedback(
         }
     }
     let result = match destination {
-        FeedbackDestination::OpenAi => fs
-            .request_handle
-            .request_typed::<FeedbackUploadResponse>(ClientRequest::FeedbackUpload {
-                request_id: RequestId::String(format!("feedback-upload-{}", Uuid::new_v4())),
-                params,
-            })
+        FeedbackDestination::OpenAi => upload_feedback(&fs.request_handle, params)
             .await
-            .map(|response| FeedbackReceipt::Uploaded {
-                thread_id: response.thread_id,
-            })
-            .wrap_err("Failed to upload feedback"),
+            .map(|thread_id| FeedbackReceipt::Uploaded { thread_id }),
         FeedbackDestination::LocalZip => save_feedback_zip(&fs, codex_home.as_ref(), params)
             .await
             .wrap_err("Failed to save feedback ZIP"),

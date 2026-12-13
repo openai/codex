@@ -839,6 +839,43 @@ impl CloudRequestHandle {
         if let ClientRequest::TurnInterrupt { params, .. } = &request {
             self.cancel_skill_download(&params.thread_id);
         }
+        // Exporting saved history can take a while. Keep it off the live turn queue.
+        if let (Some(client), ClientRequest::FeedbackUpload { params, .. }) =
+            (&self.native, &request)
+        {
+            let consent = params
+                .tags
+                .as_ref()
+                .and_then(|tags| tags.get("internal_safety_share_consent"));
+            if !params.include_logs
+                || consent.map(String::as_str) != Some("v1")
+                || params
+                    .extra_log_files
+                    .as_ref()
+                    .is_some_and(|files| !files.is_empty())
+            {
+                return Ok(Err(JSONRPCErrorError {
+                    code: -32602,
+                    message: "Cloud feedback requires consent to share saved history and cannot include local files.".into(),
+                    data: None,
+                }));
+            }
+            if !Box::pin(self.preview_login_is_current()).await {
+                return Err(io::Error::other(crate::CloudRecoverySignInChanged));
+            }
+            let result = Box::pin(client.upload_feedback_with_history(
+                params.thread_id.as_deref().unwrap_or_default(),
+                &params.classification,
+                params.reason.as_deref(),
+            ))
+            .await;
+            // Cloud's feedback/upload response carries the Sentry event ID in threadId.
+            return Ok(crate::cloud_backend::request_result(
+                result
+                    .map(|id| serde_json::json!({ "threadId": id }))
+                    .map_err(Into::into),
+            ));
+        }
         // Prepared turn metadata is stateless. Read it alongside the worker's item
         // page, which owns partial-history warnings. Retiring the scope cancels the read.
         if let (Some((id, client)), ClientRequest::ThreadTurnsList { params, .. }) =

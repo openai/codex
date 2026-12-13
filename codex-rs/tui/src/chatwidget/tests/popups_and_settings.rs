@@ -4679,18 +4679,59 @@ async fn feedback_selection_popup_snapshot() {
 }
 
 #[tokio::test]
+async fn cloud_feedback_requires_rendering_each_disclosure_page_before_sharing() {
+    let (mut chat, mut events, _ops) = make_chatwidget_manual(/*model_override*/ None).await;
+    let id = ThreadId::new();
+    chat.thread_id = Some(id);
+    chat.open_feedback_consent(
+        crate::app_event::FeedbackCategory::Bug,
+        crate::ThreadParamsMode::Cloud,
+    );
+    let mut pages = Vec::new();
+    for _ in 0..3 {
+        // Repeated presses between frames must not skip text or authorize sharing.
+        for code in [
+            KeyCode::Enter,
+            KeyCode::Char('1'),
+            KeyCode::PageDown,
+            KeyCode::PageDown,
+        ] {
+            chat.handle_key_event(code.into());
+        }
+        assert!(!chat.no_modal_or_popup_active());
+        pages.push(super::helpers::render_bottom_popup_at_size(
+            &chat, /*width*/ 44, /*height*/ 4,
+        ));
+    }
+    assert_chatwidget_snapshot!("cloud_feedback_compact_consent", pages.join("\n\n"));
+    chat.handle_key_event(KeyCode::Enter.into());
+    assert!(
+        std::iter::from_fn(|| events.try_recv().ok()).any(|event| matches!(
+            event, AppEvent::OpenFeedbackNote {
+                consent: crate::app_event::FeedbackConsent::CloudHistory(thread), ..
+            } if thread == id
+        ))
+    );
+}
+
+#[tokio::test]
 async fn feedback_stops_before_collecting_a_note_when_no_destination_is_available() {
     use crate::ThreadParamsMode;
 
     let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+    chat.thread_id = None;
     chat.open_feedback(ThreadParamsMode::Cloud);
     chat.config.feedback_enabled = false;
+    chat.thread_id = Some(ThreadId::new());
+    chat.open_feedback(ThreadParamsMode::Cloud);
     chat.open_feedback(ThreadParamsMode::Remote);
 
     assert!(chat.bottom_pane.no_modal_or_popup_active());
     let messages = lines_to_single_string(&drain_insert_history(&mut rx).concat());
     insta::assert_snapshot!(messages.trim(), @"
-    • Feedback is unavailable in Cloud threads.
+    • Open a Cloud thread to send feedback.
+
+    • Feedback uploads are disabled, and saving a ZIP requires a local app server.
 
     • Feedback uploads are disabled, and saving a ZIP requires a local app server.
     ");

@@ -1,0 +1,10 @@
+---
+source: tui/src/app/tests/cloud_feedback_tests.rs
+expression: lines_to_single_string(&receipt.display_lines(80))
+---
+• Feedback uploaded. Please open an issue using the following URL:
+
+  https://github.com/openai/codex/issues/new?template=3-cli.yml&steps=Uploaded%20thread:%20019b0000-0000-7000-8000-000000000001
+
+  Or mention your thread ID 019b0000-0000-7000-8000-000000000001 in an existing issue.
+  Feedback ID: 1234567890abcdef1234567890abcdef

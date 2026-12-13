@@ -277,6 +277,7 @@ pub(super) struct BackendThreads {
     /// In-flight remote selections; confirmed settings live in each task's server snapshot.
     pub(super) pending_server_profiles: HashMap<ThreadId, PermissionProfileSelection>,
     pub(super) rename_errors: HashMap<ThreadKey, String>,
+    pub(super) pending_feedback: HashMap<ThreadKey, Vec<Box<dyn HistoryCell>>>,
     pub(super) renames:
         HashMap<ThreadKey, (super::RenameOrigin, crate::reactive::edits::Edits<String>)>,
     pub(super) side_threads: HashMap<ThreadId, SideThreadState>,

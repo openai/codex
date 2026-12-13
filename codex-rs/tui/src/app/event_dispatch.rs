@@ -164,6 +164,7 @@ impl App {
                     | AppEvent::ThreadInterruptFailed(_)
                     | AppEvent::OlderThreadHistoryLoaded { .. }
                     | AppEvent::InsertHistoryCell(_)
+                    | AppEvent::CloudFeedbackReady(..)
                     | AppEvent::InsertRecoveredHistoryCell { .. }
                     | AppEvent::CompleteBackgroundCommand(_)
                     | AppEvent::CommitRealtimeTranscriptHistory
@@ -2996,26 +2997,29 @@ impl App {
             AppEvent::OpenFeedback => self.chat_widget.open_feedback(app_server.thread_params_mode()),
             AppEvent::OpenFeedbackNote {
                 category,
-                include_logs,
+                consent,
             } => {
                 self.thread_views.current_mut().chat_widget.open_feedback_note(
                     category,
-                    include_logs,
+                    consent,
                     self.feedback_audience,
                     !app_server.uses_remote_workspace(),
                 );
             }
             AppEvent::OpenFeedbackConsent { category } => {
-                self.chat_widget.open_feedback_consent(category, !app_server.uses_remote_workspace());
+                self.chat_widget.open_feedback_consent(category, app_server.thread_params_mode());
             }
             AppEvent::SubmitFeedback {
                 category,
                 reason,
                 turn_id,
-                include_logs,
+                consent,
                 destination,
             } => {
-                self.submit_feedback(app_server, category, reason, turn_id, include_logs, destination);
+                self.submit_feedback(app_server, category, reason, turn_id, consent, destination);
+            }
+            AppEvent::CloudFeedbackReady(key, cell) => {
+                self.threads.pending_feedback.entry(key).or_default().push(cell);
             }
             AppEvent::FeedbackSubmitted {
                 origin_thread_id,

@@ -8,6 +8,7 @@ use super::feedback_upload::deliver_feedback;
 use super::plugin_mentions::fetch_plugin_mentions;
 use super::*;
 use crate::app_event::ConnectorsSnapshot;
+use crate::app_event::FeedbackConsent;
 use crate::app_event::FeedbackDestination;
 use crate::app_event::FeedbackReceipt;
 use crate::app_event::RateLimitReadError;
@@ -812,7 +813,7 @@ impl App {
         category: FeedbackCategory,
         reason: Option<String>,
         turn_id: Option<String>,
-        include_logs: bool,
+        consent: FeedbackConsent,
         destination: FeedbackDestination,
     ) {
         if destination == FeedbackDestination::LocalZip && app_server.uses_remote_workspace() {
@@ -822,18 +823,56 @@ impl App {
             );
             return;
         }
-        let request_handle = app_server.request_handle();
-        let app_event_tx = self.app_event_tx.clone();
         let origin_thread_id = self.chat_widget.thread_id();
+        let cloud = app_server.thread_params_mode() == crate::ThreadParamsMode::Cloud;
+        let consent_matches = match consent {
+            FeedbackConsent::CloudHistory(id) => {
+                cloud
+                    && origin_thread_id == Some(id)
+                    && self.chat_widget.config_ref().feedback_enabled
+            }
+            FeedbackConsent::SessionLogs | FeedbackConsent::NoteOnly => !cloud,
+        };
+        if !consent_matches {
+            self.chat_widget.add_error_message(
+                "The thread or feedback settings changed. Reopen /feedback to send a report."
+                    .into(),
+            );
+            return;
+        }
+        let request_handle = app_server.request_handle();
         let params = build_feedback_params(
             origin_thread_id,
             self.chat_widget.rollout_path(),
             category,
             reason,
             turn_id,
-            include_logs,
+            consent,
             destination,
         );
+        let include_logs = params.include_logs;
+        if let FeedbackConsent::CloudHistory(id) = consent {
+            // Cloud collects saved history itself. Never stage client diagnostics.
+            let key = app_server.backend_id().thread(id);
+            let audience = self.feedback_audience;
+            let tx = self.saved_openings.tx.clone();
+            tokio::spawn(async move {
+                let result = super::feedback_upload::upload_feedback(&request_handle, params).await;
+                let cell: Box<dyn HistoryCell> = match result {
+                    Ok(report) => Box::new(crate::bottom_pane::feedback_success_cell(
+                        category,
+                        include_logs,
+                        &id.to_string(),
+                        Some(&report),
+                        audience,
+                    )),
+                    Err(err) => Box::new(history_cell::new_error_event(format!("{err:#}"))),
+                };
+                tx.send(AppEvent::CloudFeedbackReady(key, cell));
+            });
+            return;
+        }
+        let app_event_tx = self.app_event_tx.clone();
         let codex_home = app_server.codex_home_path(&self.config.codex_home);
         let feedback = self.feedback.clone();
         tokio::spawn(async move {
@@ -849,6 +888,28 @@ impl App {
             });
         });
     }
+
+    /// Let queued navigation settle, then commit directly so retiring an editor
+    /// cannot discard an in-flight receipt or its history insertion.
+    pub(super) fn flush_cloud_feedback(
+        &mut self,
+        tui: &mut tui::Tui,
+        has_pending_app_events: bool,
+    ) {
+        if !self.threads.pending_feedback.is_empty()
+            && !has_pending_app_events
+            && self.pending_thread_switch_resets == 0
+            // A successful reconnect rebuilds the transcript. On failure the displayed
+            // thread stays readable even if its subscription has been detached.
+            && (self.reconnect.failed || (!self.reconnect.offline && self.active_thread_id().is_some()))
+            && let Some(key) = self.thread_views.current_key()
+            && let Some(cells) = self.threads.pending_feedback.remove(&key)
+        {
+            for cell in cells {
+                self.insert_history_cell(tui, cell);
+            }
+        }
+    }
 }
 
 impl super::thread_views::ThreadView {
@@ -860,6 +921,7 @@ impl super::thread_views::ThreadView {
                         event.category,
                         event.include_logs,
                         &thread_id,
+                        /*cloud_feedback_id*/ None,
                         event.feedback_audience,
                     ))
             }
@@ -1504,22 +1566,29 @@ pub(super) fn build_feedback_params(
     category: FeedbackCategory,
     reason: Option<String>,
     turn_id: Option<String>,
-    include_logs: bool,
+    consent: FeedbackConsent,
     destination: FeedbackDestination,
 ) -> FeedbackUploadParams {
     // The app-server `feedback/save` RPC handler selects persisted transcripts by thread ID.
     // The TUI can already know a future rollout path before the first turn writes it.
-    let extra_log_files = if include_logs && destination == FeedbackDestination::OpenAi {
+    let session_logs = consent == FeedbackConsent::SessionLogs;
+    let extra_log_files = if session_logs && destination == FeedbackDestination::OpenAi {
         rollout_path.map(|rollout_path| vec![rollout_path])
     } else {
         None
     };
-    let tags = turn_id.map(|turn_id| BTreeMap::from([(String::from("turn_id"), turn_id)]));
+    let tag = match consent {
+        FeedbackConsent::CloudHistory(_) => Some(("internal_safety_share_consent", "v1".into())),
+        FeedbackConsent::NoteOnly | FeedbackConsent::SessionLogs => {
+            turn_id.map(|id| ("turn_id", id))
+        }
+    };
+    let tags = tag.map(|(key, value)| BTreeMap::from([(key.to_string(), value)]));
     FeedbackUploadParams {
         classification: crate::bottom_pane::feedback_classification(category).to_string(),
         reason,
         thread_id: origin_thread_id.map(|thread_id| thread_id.to_string()),
-        include_logs,
+        include_logs: consent != FeedbackConsent::NoteOnly,
         extra_log_files,
         tags,
     }
@@ -1805,7 +1874,7 @@ mod tests {
             FeedbackCategory::SafetyCheck,
             Some("needs follow-up".to_string()),
             Some("turn-123".to_string()),
-            /*include_logs*/ true,
+            FeedbackConsent::SessionLogs,
             FeedbackDestination::OpenAi,
         );
 
@@ -1832,7 +1901,7 @@ mod tests {
             FeedbackCategory::GoodResult,
             /*reason*/ None,
             /*turn_id*/ None,
-            /*include_logs*/ false,
+            FeedbackConsent::NoteOnly,
             FeedbackDestination::OpenAi,
         );
 

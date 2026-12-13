@@ -42,7 +42,7 @@ fn make_view(category: FeedbackCategory) -> FeedbackNoteView {
         category,
         /*turn_id*/ None,
         tx,
-        /*include_logs*/ true,
+        FeedbackConsent::SessionLogs,
         Some(FeedbackAudience::External),
         /*can_save*/ true,
     )
@@ -212,14 +212,14 @@ fn feedback_disclosure_keeps_editor_visible_in_four_rows() {
 
 #[test]
 fn feedback_paste_burst_preserves_multiline_note_until_submit() {
-    for include_logs in [false, true] {
+    for consent in [FeedbackConsent::NoteOnly, FeedbackConsent::SessionLogs] {
         for note in ["x\nrest", "id\n\nbody", "foo\nbar", "x\t\nrest"] {
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
             let mut view = FeedbackNoteView::new(
                 FeedbackCategory::Bug,
                 /*turn_id*/ None,
                 AppEventSender::new(tx),
-                include_logs,
+                consent,
                 Some(FeedbackAudience::External),
                 /*can_save*/ true,
             );
@@ -239,7 +239,7 @@ fn feedback_paste_burst_preserves_multiline_note_until_submit() {
             }
             let expected_note = note.replace('\t', "");
             assert_eq!(view.textarea.text(), expected_note);
-            if !include_logs && note == "foo\nbar" {
+            if consent == FeedbackConsent::NoteOnly && note == "foo\nbar" {
                 insta::assert_snapshot!("feedback_multiline_paste", render(&view, /*width*/ 60));
             }
 
@@ -252,20 +252,15 @@ fn feedback_paste_burst_preserves_multiline_note_until_submit() {
                 category,
                 reason,
                 turn_id,
-                include_logs: submitted_logs,
+                consent: submitted_consent,
                 destination: FeedbackDestination::OpenAi,
             } = rx.try_recv().expect("submit feedback event")
             else {
                 panic!("expected feedback submission");
             };
             assert_eq!(
-                (category, reason, turn_id, submitted_logs),
-                (
-                    FeedbackCategory::Bug,
-                    Some(expected_note),
-                    None,
-                    include_logs
-                )
+                (category, reason, turn_id, submitted_consent),
+                (FeedbackCategory::Bug, Some(expected_note), None, consent)
             );
             assert!(view.is_complete());
             assert!(rx.try_recv().is_err());
@@ -275,7 +270,7 @@ fn feedback_paste_burst_preserves_multiline_note_until_submit() {
 
 #[test]
 fn feedback_bracketed_paste_does_not_reach_chat_composer() {
-    for include_logs in [false, true] {
+    for consent in [FeedbackConsent::NoteOnly, FeedbackConsent::SessionLogs] {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let tx = AppEventSender::new(tx);
         let mut pane = super::super::tests::test_pane(tx.clone());
@@ -283,7 +278,7 @@ fn feedback_bracketed_paste_does_not_reach_chat_composer() {
             FeedbackCategory::Bug,
             /*turn_id*/ None,
             tx,
-            include_logs,
+            consent,
             Some(FeedbackAudience::External),
             /*can_save*/ true,
         )));
@@ -297,15 +292,15 @@ fn feedback_bracketed_paste_does_not_reach_chat_composer() {
         ));
         let AppEvent::SubmitFeedback {
             reason,
-            include_logs: submitted_logs,
+            consent: submitted_consent,
             ..
         } = rx.try_recv().expect("submit feedback event")
         else {
             panic!("expected feedback submission");
         };
         assert_eq!(
-            (reason, submitted_logs),
-            (Some("x\nrest".into()), include_logs)
+            (reason, submitted_consent),
+            (Some("x\nrest".into()), consent)
         );
         assert!(pane.composer_is_empty());
         assert!(rx.try_recv().is_err());
@@ -320,7 +315,7 @@ fn remote_save_shortcut_keeps_the_note_for_explicit_upload() {
         FeedbackCategory::Bug,
         Some("turn-123".to_string()),
         tx,
-        /*include_logs*/ true,
+        FeedbackConsent::SessionLogs,
         Some(FeedbackAudience::OpenAiEmployee),
         /*can_save*/ false,
     );
@@ -338,7 +333,7 @@ fn remote_save_shortcut_keeps_the_note_for_explicit_upload() {
             category: FeedbackCategory::Bug,
             reason: Some(reason),
             turn_id: Some(turn_id),
-            include_logs: true,
+            consent: FeedbackConsent::SessionLogs,
             destination: FeedbackDestination::OpenAi,
         } if reason == "something broke" && turn_id == "turn-123"
     ));
@@ -353,7 +348,7 @@ fn submit_feedback_omits_empty_note() {
         FeedbackCategory::GoodResult,
         /*turn_id*/ None,
         tx,
-        /*include_logs*/ false,
+        FeedbackConsent::NoteOnly,
         Some(FeedbackAudience::External),
         /*can_save*/ true,
     );
@@ -367,7 +362,7 @@ fn submit_feedback_omits_empty_note() {
             category: FeedbackCategory::GoodResult,
             reason: None,
             turn_id: None,
-            include_logs: false,
+            consent: FeedbackConsent::NoteOnly,
             destination: FeedbackDestination::OpenAi,
         }
     ));
@@ -381,7 +376,7 @@ fn save_shortcut_keeps_note_and_consent_with_or_without_uploads() {
             FeedbackCategory::Bug,
             Some("turn-123".into()),
             AppEventSender::new(tx),
-            /*include_logs*/ false,
+            FeedbackConsent::NoteOnly,
             audience,
             /*can_save*/ true,
         );
@@ -401,7 +396,7 @@ fn save_shortcut_keeps_note_and_consent_with_or_without_uploads() {
             category: FeedbackCategory::Bug,
             reason: Some(note),
             turn_id: Some(turn),
-            include_logs: false,
+            consent: FeedbackConsent::NoteOnly,
         }) if note == "Review before sharing" && turn == "turn-123"));
         assert!(view.is_complete());
     }
@@ -414,7 +409,7 @@ fn feedback_note_cancel_does_not_submit() {
         FeedbackCategory::Bug,
         /*turn_id*/ None,
         AppEventSender::new(tx_raw),
-        /*include_logs*/ false,
+        FeedbackConsent::NoteOnly,
         Some(FeedbackAudience::OpenAiEmployee),
         /*can_save*/ true,
     );

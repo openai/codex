@@ -1301,7 +1301,7 @@ async fn live_app_server_turn_started_sets_feedback_turn_id() {
 
     chat.open_feedback_note(
         crate::app_event::FeedbackCategory::Bug,
-        /*include_logs*/ false,
+        crate::app_event::FeedbackConsent::NoteOnly,
         crate::bottom_pane::FeedbackAudience::External,
         /*can_save*/ true,
     );
@@ -1313,7 +1313,7 @@ async fn live_app_server_turn_started_sets_feedback_turn_id() {
             category: crate::app_event::FeedbackCategory::Bug,
             reason: None,
             turn_id: Some(turn_id),
-            include_logs: false,
+            consent: crate::app_event::FeedbackConsent::NoteOnly,
             destination: crate::app_event::FeedbackDestination::OpenAi,
         }) if turn_id == "turn-1"
     );

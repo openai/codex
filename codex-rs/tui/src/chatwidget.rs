@@ -1054,9 +1054,11 @@ impl ChatWidget {
     pub(crate) fn open_feedback(&mut self, mode: crate::ThreadParamsMode) {
         use crate::ThreadParamsMode;
         let unavailable = match mode {
-            ThreadParamsMode::Cloud => "Feedback is unavailable in Cloud threads.",
-            ThreadParamsMode::Remote if !self.config.feedback_enabled => {
+            ThreadParamsMode::Remote | ThreadParamsMode::Cloud if !self.config.feedback_enabled => {
                 "Feedback uploads are disabled, and saving a ZIP requires a local app server."
+            }
+            ThreadParamsMode::Cloud if self.thread_id.is_none() => {
+                "Open a Cloud thread to send feedback."
             }
             _ => {
                 return self.show_selection_view(crate::bottom_pane::feedback_selection_params(
@@ -1070,7 +1072,7 @@ impl ChatWidget {
     pub(crate) fn open_feedback_note(
         &mut self,
         category: crate::app_event::FeedbackCategory,
-        include_logs: bool,
+        consent: crate::app_event::FeedbackConsent,
         feedback_audience: crate::bottom_pane::FeedbackAudience,
         can_save: bool,
     ) {
@@ -1078,7 +1080,7 @@ impl ChatWidget {
             category,
             self.turn_lifecycle.last_turn_id.clone(),
             self.app_event_tx.clone(),
-            include_logs,
+            consent,
             self.config.feedback_enabled.then_some(feedback_audience),
             can_save,
         );
@@ -1125,8 +1127,24 @@ impl ChatWidget {
     pub(crate) fn open_feedback_consent(
         &mut self,
         category: crate::app_event::FeedbackCategory,
-        can_save: bool,
+        mode: crate::ThreadParamsMode,
     ) {
+        if mode == crate::ThreadParamsMode::Cloud {
+            if let Some(id) = self.thread_id
+                && self.config.feedback_enabled
+            {
+                let view = crate::bottom_pane::CloudFeedbackConsentView::new(
+                    category,
+                    id,
+                    self.app_event_tx.clone(),
+                    self.bottom_pane.list_keymap(),
+                );
+                self.show_bottom_pane_view(Box::new(view));
+            } else {
+                self.open_feedback(mode);
+            }
+            return;
+        }
         let snapshot = self.feedback.snapshot(self.thread_id);
         #[cfg(target_os = "windows")]
         let include_windows_sandbox_log =
@@ -1143,7 +1161,7 @@ impl ChatWidget {
             self.thread_id
                 .map(|thread_id| format!("auto-review-rollout-{thread_id}.jsonl")),
             include_windows_sandbox_log,
-            can_save,
+            mode == crate::ThreadParamsMode::Embedded,
             snapshot.feedback_diagnostics(),
         );
         self.bottom_pane.show_selection_view(params);

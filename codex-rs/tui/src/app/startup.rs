@@ -1725,6 +1725,7 @@ See the Codex keymap documentation for supported actions and examples."
                 // widgets before those app events have been applied.
                 let has_deferred_view_events = !app.focus_updates.is_empty();
                 let has_pending_app_events = has_deferred_view_events || !app_event_rx.is_empty();
+                app.flush_cloud_feedback(tui, has_pending_app_events);
                 // An installed stream can emit events before the install result is consumed.
                 // Apply the recovered history before accepting those events.
                 let paused_backend = ((app.reconnect.offline && !app.pending_startup_thread_start)

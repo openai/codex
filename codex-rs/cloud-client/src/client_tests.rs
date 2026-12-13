@@ -110,6 +110,47 @@ async fn activation_sends_only_identity_and_excludes_turns() {
 }
 
 #[tokio::test]
+async fn feedback_shares_history_once_and_requires_a_valid_receipt() {
+    let id = "1234567890abcdef1234567890abcdef";
+    let mut fixture = fixture_responses(vec![
+        response(
+            vec![frame(format!("\x0a\x20{id}").as_bytes())],
+            tonic::Status::ok(""),
+        ),
+        response(vec![frame(&[])], tonic::Status::ok("")),
+    ])
+    .await;
+    assert_eq!(
+        fixture
+            .client
+            .upload_feedback_with_history("t", "bug", Some("note"))
+            .await
+            .unwrap(),
+        id
+    );
+    assert_request(
+        &mut fixture,
+        "UploadFeedback",
+        b"\x0a\x01t\x12\x03bug\x1a\x04note\x20\x01\x2a\x02v1",
+    )
+    .await;
+    assert!(matches!(
+        fixture
+            .client
+            .upload_feedback_with_history("u", "bug", /*reason*/ None)
+            .await,
+        Err(MutationError::OutcomeUnknown(Error::InvalidResponse))
+    ));
+    assert_request(
+        &mut fixture,
+        "UploadFeedback",
+        b"\x0a\x01u\x12\x03bug\x20\x01\x2a\x02v1",
+    )
+    .await;
+    assert!(fixture.requests.try_recv().is_err());
+}
+
+#[tokio::test]
 async fn archive_addresses_the_requested_thread_and_requires_acknowledgment() {
     let mut fixture = fixture_responses(vec![
         response(vec![frame(&[])], tonic::Status::ok("")),

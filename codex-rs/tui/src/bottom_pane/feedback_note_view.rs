@@ -20,6 +20,7 @@ use std::time::Instant;
 
 use crate::app_event::AppEvent;
 use crate::app_event::FeedbackCategory;
+use crate::app_event::FeedbackConsent;
 use crate::app_event::FeedbackDestination;
 use crate::app_event_sender::AppEventSender;
 use crate::key_hint;
@@ -51,7 +52,7 @@ pub(crate) struct FeedbackNoteView {
     category: FeedbackCategory,
     turn_id: Option<String>,
     app_event_tx: AppEventSender,
-    include_logs: bool,
+    consent: FeedbackConsent,
     upload_audience: Option<FeedbackAudience>,
     can_save: bool,
 
@@ -69,7 +70,7 @@ impl FeedbackNoteView {
         category: FeedbackCategory,
         turn_id: Option<String>,
         app_event_tx: AppEventSender,
-        include_logs: bool,
+        consent: FeedbackConsent,
         upload_audience: Option<FeedbackAudience>,
         can_save: bool,
     ) -> Self {
@@ -77,7 +78,7 @@ impl FeedbackNoteView {
             category,
             turn_id,
             app_event_tx,
-            include_logs,
+            consent,
             upload_audience,
             can_save,
             textarea: TextArea::new(),
@@ -96,7 +97,7 @@ impl FeedbackNoteView {
             category: self.category,
             reason,
             turn_id: self.turn_id.clone(),
-            include_logs: self.include_logs,
+            consent: self.consent,
             destination,
         });
         self.complete = true;

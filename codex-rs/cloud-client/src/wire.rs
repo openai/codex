@@ -24,6 +24,27 @@ pub(crate) struct SetThreadNameRequest {
     pub name: String,
 }
 
+#[derive(prost::Message)]
+#[prost(skip_debug)]
+pub(crate) struct UploadFeedbackRequest {
+    #[prost(string, tag = "1")]
+    pub thread_id: String,
+    #[prost(string, tag = "2")]
+    pub classification: String,
+    #[prost(string, optional, tag = "3")]
+    pub reason: Option<String>,
+    #[prost(bool, tag = "4")]
+    pub include_logs: bool,
+    #[prost(string, tag = "5")]
+    pub internal_safety_share_consent: String,
+}
+
+#[derive(prost::Message)]
+pub(crate) struct UploadFeedbackResponse {
+    #[prost(string, tag = "1")]
+    pub sentry_event_id: String,
+}
+
 #[derive(Clone, prost::Message)]
 pub(crate) struct ReadThreadResponse {
     #[prost(message, optional, tag = "1")]

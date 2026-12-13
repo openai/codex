@@ -36,6 +36,8 @@ mod background_task_defaults_tests;
 mod browsing_pagination_tests;
 #[path = "tests/buffered_replay.rs"]
 mod buffered_replay;
+#[path = "tests/cloud_feedback_tests.rs"]
+mod cloud_feedback;
 #[path = "tests/command_auth_daybreak_tests.rs"]
 mod command_auth_daybreak;
 #[path = "tests/connector_policy.rs"]
@@ -10462,6 +10464,8 @@ fn request_user_input_request(thread_id: ThreadId, turn_id: &str, item_id: &str)
 
 #[tokio::test]
 async fn feedback_submission_stages_logs_cleans_up_and_emits_error_history_cell() -> Result<()> {
+    use crate::app_event::FeedbackConsent::NoteOnly;
+    use crate::app_event::FeedbackConsent::SessionLogs;
     use base64::Engine;
     use base64::engine::general_purpose::STANDARD;
     use std::io::Write;
@@ -10487,7 +10491,7 @@ async fn feedback_submission_stages_logs_cleans_up_and_emits_error_history_cell(
             FeedbackCategory::Bug,
             /*reason*/ None,
             /*turn_id*/ None,
-            include_logs,
+            if include_logs { SessionLogs } else { NoteOnly },
             crate::app_event::FeedbackDestination::OpenAi,
         );
         // Reject before network upload, after the client has staged its diagnostics.
@@ -10569,6 +10573,8 @@ async fn feedback_submission_stages_logs_cleans_up_and_emits_error_history_cell(
 
 #[tokio::test]
 async fn local_feedback_saves_a_zip_with_only_consented_logs_and_never_uploads() -> Result<()> {
+    use crate::app_event::FeedbackConsent::NoteOnly;
+    use crate::app_event::FeedbackConsent::SessionLogs;
     use crate::app_event::FeedbackDestination;
     use crate::app_event::FeedbackReceipt;
 
@@ -10581,7 +10587,7 @@ async fn local_feedback_saves_a_zip_with_only_consented_logs_and_never_uploads()
         FeedbackCategory::Bug,
         /*reason*/ None,
         /*turn_id*/ None,
-        /*include_logs*/ true,
+        SessionLogs,
         FeedbackDestination::LocalZip,
     );
     assert!(next_history_message(&mut events).contains("requires a local app server"));
@@ -10594,7 +10600,7 @@ async fn local_feedback_saves_a_zip_with_only_consented_logs_and_never_uploads()
             FeedbackCategory::Bug,
             Some("Review before sharing".into()),
             /*turn_id*/ None,
-            include_logs,
+            if include_logs { SessionLogs } else { NoteOnly },
             FeedbackDestination::LocalZip,
         );
         feedback_upload::deliver_feedback(

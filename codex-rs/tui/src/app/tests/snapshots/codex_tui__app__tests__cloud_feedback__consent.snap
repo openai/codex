@@ -1,0 +1,14 @@
+---
+source: tui/src/app/tests/cloud_feedback_tests.rs
+expression: "render_bottom_popup(&app.chat_widget, 80)"
+---
+      Share Cloud history with OpenAI?
+› As  Cloud feedback includes saved history from this thread and related
+      threads. It may contain prompts, commands, and tool output. OpenAI
+  gp  may use it for safety and model training.
+
+
+    › 1. Share this and related threads
+      2. Cancel
+
+      enter select · esc back

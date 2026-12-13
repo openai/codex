@@ -250,7 +250,7 @@ async fn daybreak_refusal_offers_enable_for_the_next_turn() {
     );
     chat.open_feedback_consent(
         crate::app_event::FeedbackCategory::SafetyCheck,
-        /*can_save*/ true,
+        crate::ThreadParamsMode::Embedded,
     );
     assert!(render_bottom_popup(&chat, /*width*/ 80).contains("Include logs and session history?"));
     chat.handle_key_event(KeyCode::Esc.into());
