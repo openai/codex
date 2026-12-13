@@ -13,11 +13,25 @@ and its interaction with the app server.
 
 ## Eligible for automatic approval
 
-- Local rendering or copy fixes with focused snapshots that show the intended
-  change and preserve input behavior.
+The entire PR must meet every condition below.
 
-## Request human approval
+- The change does not touch `codex-rs/core`.
+- The change does not touch `codex-rs/app-server`.
+- The change does not touch `codex-rs/app-server-protocol`.
+- The change does not alter the app-server API.
+- The change does not alter how the TUI sends or handles app-server requests,
+  responses, or notifications.
+- The entire TUI change is limited to local rendering or copy fixes and their
+  supporting tests and snapshots.
+- Focused snapshots show each intended change.
+- Input behavior is unchanged.
 
+If any condition is unmet or uncertain, require human approval even if the
+tests pass and you find no defect.
+
+## Examples that require human approval
+
+- Changes to keyboard navigation, including which item a shortcut selects.
 - Changes to submission, cancellation, paste, or focus that alter which actions
   a user can take or what gets sent to the app server.
 - Changes to thread or turn state that depend on notification ordering,
