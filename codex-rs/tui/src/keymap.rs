@@ -35,6 +35,7 @@ use std::sync::Arc;
 mod bindings;
 mod chords;
 mod leader;
+mod navigation;
 mod vim_search;
 pub(crate) use vim_search::VimSearchKeymap;
 

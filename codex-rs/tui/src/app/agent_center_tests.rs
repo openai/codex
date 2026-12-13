@@ -256,7 +256,7 @@ async fn dot_row_shares_task_columns_before_the_pinned_group() {
     let loading = render(&app.agents_overview_view(vec![task.clone()], Some(id)));
     app.threads.dots.directory.discovery = crate::app::dots::Discovery::Idle;
     let mut view = app.agents_overview_view(vec![task], Some(id));
-    view.set_dot_rows(
+    let dot_rows = || {
         vec![
             DotRow {
                 id: "personal".into(),
@@ -278,9 +278,9 @@ async fn dot_row_shares_task_columns_before_the_pinned_group() {
                 created_at: None,
                 updated_at: None,
             },
-        ],
-        /*previous*/ None,
-    );
+        ]
+    };
+    view.set_dot_rows(dot_rows(), /*previous*/ None);
     view.handle_key_event(KeyCode::Home.into());
     let expanded = render(&view);
     view.handle_key_event(KeyCode::Down.into());
@@ -327,6 +327,17 @@ async fn dot_row_shares_task_columns_before_the_pinned_group() {
         _ => None,
     });
     assert_eq!(selected.as_deref(), Some("shared"));
+
+    // Opening a Dot can return directly to its existing Insert-mode draft.
+    app.chat_widget.toggle_vim_mode_and_notify();
+    let mut dock = app.agents_overview_view(Vec::new(), /*selected_thread_id*/ None);
+    dock.set_dot_rows(dot_rows(), /*previous*/ None);
+    dock.handle_key_event(KeyCode::Home.into());
+    assert_docked_vim_open_guard(&mut app, &mut dock);
+    assert!(
+        std::iter::from_fn(|| events.try_recv().ok())
+            .any(|event| matches!(event, AppEvent::Dot(crate::dot::Event::Open(Some(_)))))
+    );
 }
 
 #[tokio::test]
@@ -1985,6 +1996,9 @@ async fn workspace_navigation_preserves_the_draft_and_reading_position() -> Resu
     assert_ne!(center[2].fg, conversation[2].fg);
     assert_ne!(center[2].bg, conversation[2].bg);
 
+    let previous_mode = app.agents_overview.view().vim_enabled;
+    app.chat_widget.toggle_vim_mode_and_notify();
+
     crate::boxed_future!(app.handle_tui_event(
         &mut tui,
         &mut server,
@@ -1993,6 +2007,8 @@ async fn workspace_navigation_preserves_the_draft_and_reading_position() -> Resu
     .await?;
     app.render_chat_widget_frame(&mut tui, wide)?;
     assert!(buffer_text(tui.terminal.previous_buffer()).contains("No matching tasks"));
+    assert_eq!(app.agents_overview.view().vim_enabled, !previous_mode);
+    app.chat_widget.toggle_vim_mode_and_notify();
     insta::assert_snapshot!("workspace_responsive_focus", screens.join("\n\n"));
     crate::boxed_future!(app.handle_tui_event(
         &mut tui,

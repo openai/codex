@@ -540,9 +540,15 @@ impl BottomPane {
         self.composer.set_image_paste_enabled(/*enabled*/ true);
     }
 
-    pub(crate) fn agents_navigation_key_available(&self) -> bool {
-        let left = KeyEvent::from(KeyCode::Left);
-        self.composer.agents_navigation_key_available()
+    pub(crate) fn agents_navigation_hint_for(
+        &self,
+        available: impl Fn(KeyEvent) -> bool,
+    ) -> Option<KeyBinding> {
+        self.composer.agents_navigation_hint_for(available)
+    }
+
+    pub(crate) fn agents_navigation_key_available(&self, key: KeyEvent) -> bool {
+        self.composer.agents_navigation_key_available(key)
             && !crate::keymap::keymap_action_ids()
                 .filter(|action| {
                     matches!(
@@ -556,13 +562,13 @@ impl BottomPane {
                         action.context.config_name(),
                         action.action,
                     )
-                    .is_some_and(|bindings| bindings.is_pressed(left))
+                    .is_some_and(|bindings| bindings.is_pressed(key))
                 })
             && !self.keymap.chords.bindings.iter().any(|binding| {
                 matches!(
                     binding.action.context,
                     KeymapContext::Global | KeymapContext::Chat | KeymapContext::Voice
-                ) && binding.chord.prefix.is_press(left)
+                ) && binding.chord.prefix.is_press(key)
             })
     }
 

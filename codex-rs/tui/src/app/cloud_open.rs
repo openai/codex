@@ -166,6 +166,12 @@ impl App {
     }
 
     fn handle_cloud_open_event(&mut self, tui: &mut Tui, mut event: TuiEvent) -> Result<()> {
+        if let TuiEvent::Key(key) = &event
+            && key.kind == KeyEventKind::Release
+            && self.chat_widget.consume_view_transition_key_event(*key)
+        {
+            return Ok(());
+        }
         let Some(opening) = self.agents_overview.cloud_open.as_mut() else {
             return Ok(());
         };

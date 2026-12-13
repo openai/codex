@@ -60,7 +60,7 @@
 //!
 //! # Key Event Routing
 //!
-//! Plain Left opens agents from an empty, active composer connected to a local daemon or remote App Server.
+//! Move Left (including Vim Normal h) opens agents from an empty, active composer.
 //! Explicit editor remaps take precedence.
 //! Most key handling goes through [`ChatComposer::handle_key_event`], which dispatches to a
 //! popup-specific handler if a popup is visible and otherwise to

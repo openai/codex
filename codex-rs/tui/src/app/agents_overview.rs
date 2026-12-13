@@ -204,6 +204,26 @@ impl App {
             || self.chat_widget.active_view_is(AGENTS_OVERVIEW_VIEW_ID)
     }
 
+    pub(super) fn open_agents_overview_from_key(
+        &mut self,
+        app_server: &AppServerSession,
+        key: crate::key_hint::KeyBinding,
+    ) {
+        // Preserve existing arrow and offline Escape behavior. A Vim motion can
+        // also be a task action, including Stop, on the newly focused list.
+        if key != crate::key_hint::plain(crossterm::event::KeyCode::Left)
+            && key != crate::key_hint::plain(crossterm::event::KeyCode::Esc)
+        {
+            self.chat_widget.set_view_transition_key_guard(
+                crate::activation_key_guard::ActivationKeyGuard::for_task_action(
+                    key,
+                    std::time::Instant::now(),
+                ),
+            );
+        }
+        self.open_agents_overview(app_server);
+    }
+
     pub(super) fn open_agents_overview(&mut self, app_server: &AppServerSession) {
         self.discover_dot_for_agents(app_server);
         let dock = self.local_settings.workspace_enabled(&self.config);

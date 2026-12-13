@@ -377,6 +377,10 @@ pub(crate) enum AppEvent {
     CloseMisalignmentReview,
     /// Open the live command center for recent and locally retained root sessions.
     OpenAgentsOverview,
+    /// Carry the opening motion so a held key cannot act on the highlighted task.
+    OpenAgentsOverviewFromKey(crate::key_hint::KeyBinding),
+    /// Suppress held navigation while the modal hands focus back to a task.
+    GuardAgentsTaskKey(crate::key_hint::KeyBinding),
     ShowMoreAgentsOverview,
     SearchAgentsOverview(Uuid, usize),
     AgentsOverviewSearchPage {

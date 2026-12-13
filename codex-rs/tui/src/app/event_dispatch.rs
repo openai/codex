@@ -189,6 +189,7 @@ impl App {
                     | AppEvent::ThreadNameSaved { .. }
                     | AppEvent::ArchiveFinished { .. }
                     | AppEvent::OpenAgentsOverview
+                    | AppEvent::OpenAgentsOverviewFromKey(_)
                     | AppEvent::ShowMoreAgentsOverview
                     | AppEvent::AgentsOverviewGroupsUpdated
                     | AppEvent::AgentsOverviewThreadsLoaded { .. }
@@ -3608,6 +3609,14 @@ impl App {
             }
             AppEvent::Dot(_) => unreachable!("Dot events have a separate dispatch path"),
             AppEvent::OpenAgentsOverview => self.open_agents_overview(app_server),
+            AppEvent::GuardAgentsTaskKey(key) => {
+                self.chat_widget.set_view_transition_key_guard(
+                    crate::activation_key_guard::ActivationKeyGuard::for_task_action(key, std::time::Instant::now()),
+                );
+            }
+            AppEvent::OpenAgentsOverviewFromKey(key) => {
+                self.open_agents_overview_from_key(app_server, key);
+            }
             AppEvent::SearchAgentsOverview(id, limit) => {
                 self.search_agents_overview(tui.frame_requester(), app_server, id, limit);
             }

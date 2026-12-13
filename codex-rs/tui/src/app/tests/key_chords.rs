@@ -835,6 +835,17 @@ async fn legacy_terminal_recovers_vim_escape_before_normal_commands() -> Result<
         )
         .await?;
 
+        let opener = crate::key_hint::KeyBinding::from_event(key);
+        let guard = crate::activation_key_guard::ActivationKeyGuard::for_task_action(
+            opener,
+            std::time::Instant::now(),
+        );
+        app.chat_widget.set_view_transition_key_guard(guard);
+        press(&mut app, &mut tui, &mut app_server, key).await?;
+        assert_eq!(app.chat_widget.composer_text_with_pending(), "abc");
+        let other = KeyCode::Down.into();
+        assert!(!app.chat_widget.consume_view_transition_key_event(other));
+
         press(&mut app, &mut tui, &mut app_server, key).await?;
 
         assert_eq!(app.chat_widget.composer_text_with_pending(), expected);

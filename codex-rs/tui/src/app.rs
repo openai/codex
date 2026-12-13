@@ -1242,6 +1242,13 @@ impl App {
                 && !(tui.is_owned_screen()
                     && crate::transcript_view::JumpTarget::from_key(key_event).is_some())
             {
+                // A held Alt motion is one physical key, not Escape followed by a command.
+                if self
+                    .chat_widget
+                    .consume_view_transition_key_event(key_event)
+                {
+                    return Ok(AppRunControl::Continue);
+                }
                 // Restore both strokes before chords or global shortcuts can consume them.
                 if let Some(escape) = self.route_key_chord_event(tui, escape) {
                     self.handle_key_event(tui, app_server, escape).await;
@@ -1403,7 +1410,10 @@ impl App {
                         .chat_widget
                         .blocked_thread_command_center_key_pressed(*key))
             {
-                self.open_agents_overview(app_server);
+                self.open_agents_overview_from_key(
+                    app_server,
+                    crate::key_hint::KeyBinding::from_event(*key),
+                );
             } else if self
                 .chat_widget
                 .active_view_accepts_input_when_disconnected()

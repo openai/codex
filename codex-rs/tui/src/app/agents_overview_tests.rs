@@ -830,6 +830,154 @@ async fn overview_right_opens_current_or_highlighted_task() {
     assert!(!app.chat_widget.no_modal_or_popup_active());
 }
 
+fn assert_docked_vim_open_guard(app: &mut App, view: &mut AgentsOverviewView) {
+    use crossterm::event::KeyEventKind;
+
+    view.hosted_in_dock = true;
+    let key = KeyCode::Char('l');
+    crate::app::conversation_workspace::dispatch_docked_key(
+        view,
+        &mut app.chat_widget,
+        key.into(),
+        /*activation*/ None,
+    );
+    let held = KeyEvent::new_with_kind(key, KeyModifiers::NONE, KeyEventKind::Repeat);
+    assert!(app.chat_widget.consume_view_transition_key_event(held));
+    let other = KeyCode::Char('a').into();
+    assert!(!app.chat_widget.consume_view_transition_key_event(other));
+}
+
+fn single_task_overview(app: &App, id: ThreadId) -> AgentsOverviewView {
+    let task = overview_thread(
+        id,
+        /*parent_thread_id*/ None,
+        "Task",
+        ThreadStatus::Idle,
+    );
+    app.agents_overview_view(vec![task], Some(id))
+}
+
+#[tokio::test]
+async fn overview_vim_l_opens_highlighted_task() {
+    for vim in [false, true] {
+        let mut app = make_test_app().await;
+        if vim {
+            app.chat_widget.toggle_vim_mode_and_notify();
+        }
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        app.app_event_tx = AppEventSender::new(tx);
+        let thread_id = ThreadId::new();
+        let view = single_task_overview(&app, thread_id);
+        app.chat_widget.show_bottom_pane_view(Box::new(view));
+        if vim {
+            app.chat_widget.handle_key_event(KeyCode::Char('?').into());
+            let help = render_bottom_popup(&app.chat_widget, /*width*/ 96);
+            let shortcuts = help
+                .lines()
+                .filter(|line| line.contains("Open") || line.contains("Hide"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            insta::assert_snapshot!("overview_vim_open_hint", shortcuts);
+            app.chat_widget.handle_key_event(KeyCode::Char('?').into());
+        }
+        app.chat_widget.handle_key_event(KeyCode::Char('l').into());
+        if vim {
+            assert!(
+                matches!(rx.try_recv(), Ok(AppEvent::GuardAgentsTaskKey(key)) if key == crate::key_hint::plain(KeyCode::Char('l')))
+            );
+            assert!(
+                matches!(rx.try_recv(), Ok(AppEvent::SelectAgentsOverviewThread { thread_id: selected }) if selected == thread_id)
+            );
+        } else {
+            assert!(rx.try_recv().is_err());
+        }
+    }
+}
+
+#[tokio::test]
+async fn overview_hide_preserves_vim_navigation_and_explicit_bindings() {
+    for (vim, hide, rename, pressed, expected) in [
+        (true, None, None, 'h', true),
+        (true, None, None, 'H', false),
+        (false, None, None, 'h', true),
+        (true, Some("h"), None, 'h', true),
+        (true, Some("l"), None, 'l', true),
+        (true, None, Some("shift-h"), 'h', true),
+        (true, None, Some("shift-h r"), 'H', false),
+    ] {
+        let mut app = make_test_app().await;
+        if vim {
+            app.chat_widget.toggle_vim_mode_and_notify();
+        }
+        let config = &mut app.local_settings.tui.keymap;
+        config.agents.hide = hide.map(|key| KeybindingsSpec::One(KeybindingSpec(key.into())));
+        config.agents.rename = rename.map(|key| KeybindingsSpec::One(KeybindingSpec(key.into())));
+        app.keymap = crate::keymap::RuntimeKeymap::from_config(config).unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        app.app_event_tx = AppEventSender::new(tx);
+        let thread_id = ThreadId::new();
+        let mut view = single_task_overview(&app, thread_id);
+        view.handle_key_event(KeyEvent::new_with_kind(
+            KeyCode::Char(pressed),
+            KeyModifiers::NONE,
+            crossterm::event::KeyEventKind::Repeat,
+        ));
+        assert_eq!(
+            matches!(rx.try_recv(), Ok(AppEvent::HideAgentsOverviewThread { thread_id: hidden }) if hidden == thread_id),
+            !vim && expected
+        );
+        for _ in 0..2 {
+            view.handle_key_event(KeyCode::Char(pressed).into());
+            assert_eq!(
+                matches!(rx.try_recv(), Ok(AppEvent::HideAgentsOverviewThread { thread_id: hidden }) if hidden == thread_id),
+                expected
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn overview_vim_l_preserves_rename_and_offline_state() {
+    let mut app = make_test_app().await;
+    app.chat_widget.toggle_vim_mode_and_notify();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    app.app_event_tx = AppEventSender::new(tx);
+    let mut view = single_task_overview(&app, ThreadId::new());
+    view.handle_key_event(KeyCode::Char('r').into());
+    view.handle_key_event(KeyCode::Char('l').into());
+    assert_eq!(app.agents_overview.view().input.text(), "Taskl");
+    view.handle_key_event(KeyCode::Esc.into());
+    view.handle_key_event(KeyCode::Esc.into());
+    app.agents_overview.view().connection_notice = Some("Offline");
+    view.handle_key_event(KeyCode::Char('l').into());
+    assert!(rx.try_recv().is_err());
+
+    app.agents_overview.view().connection_notice = None;
+    assert_docked_vim_open_guard(&mut app, &mut view);
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(AppEvent::SelectAgentsOverviewThread { .. })
+    ));
+}
+
+#[tokio::test]
+async fn overview_vim_l_respects_list_and_vim_remaps() {
+    for remap in [
+        "[list]\nmove_right = 'f6'",
+        "[vim_normal]\nmove_right = 'right'",
+    ] {
+        let mut app = make_test_app().await;
+        app.chat_widget.toggle_vim_mode_and_notify();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        app.app_event_tx = AppEventSender::new(tx);
+        let config = toml::from_str(remap).unwrap();
+        app.keymap = crate::keymap::RuntimeKeymap::from_config(&config).unwrap();
+        let mut view = single_task_overview(&app, ThreadId::new());
+        view.handle_key_event(KeyCode::Char('l').into());
+        assert!(rx.try_recv().is_err());
+    }
+}
+
 #[tokio::test]
 async fn overview_right_preserves_editors_and_offline_state() {
     let mut app = make_test_app().await;

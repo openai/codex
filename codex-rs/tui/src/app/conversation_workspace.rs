@@ -263,6 +263,10 @@ impl App {
             tui.frame_requester().schedule_frame();
             return;
         }
+        // A dock can stay mounted while the composer switches Vim mode.
+        if self.agents_overview.view().vim_enabled != self.chat_widget.composer_is_vim_enabled() {
+            self.repaint_agents_overview();
+        }
         if self.should_recover_vim_insert_escape(tui, key)
             && let Some(view) = &mut self.agents_overview.workspace.view
         {

@@ -49,6 +49,14 @@ impl ActivationKeyGuard {
         }
     }
 
+    /// Input may have queued while resuming a task. Keep reported-repeat-only
+    /// guards (such as Enter) from swallowing a new press.
+    pub(crate) fn resume_task_input(&mut self, now: Instant) {
+        if self.legacy_repeat_fallback {
+            self.extend_for_protected_view(now);
+        }
+    }
+
     pub(crate) fn extend_for_protected_view(&mut self, now: Instant) {
         self.legacy_repeat_fallback = true;
         self.block_until = self.block_until.max(now + INITIAL_GUARD);
