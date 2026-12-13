@@ -19,6 +19,8 @@ pub(crate) struct SystemSleepSender {
 struct SleepState {
     sender: UnboundedSender<AppEvent>,
     first: Option<Instant>,
+    #[cfg(target_os = "macos")]
+    started: Option<Instant>,
 }
 
 impl SystemSleepSender {
@@ -27,6 +29,8 @@ impl SystemSleepSender {
             state: Arc::new(Mutex::new(SleepState {
                 sender,
                 first: None,
+                #[cfg(target_os = "macos")]
+                started: None,
             })),
             #[cfg(target_os = "linux")]
             linux: linux::Control::default(),
@@ -51,10 +55,22 @@ impl SystemSleepSender {
     pub(crate) fn begin_active_session(&self) -> Instant {
         let mut state = self.state();
         state.first = None;
-        Instant::now()
+        let start = Instant::now();
+        #[cfg(target_os = "macos")]
+        {
+            state.started = Some(start);
+        }
+        start
     }
 
     pub(crate) fn observed_at(&self) -> Option<Instant> {
+        #[cfg(target_os = "macos")]
+        {
+            let mut state = self.state();
+            macos::observe(&mut state, macos::last_sleep);
+            state.first
+        }
+        #[cfg(not(target_os = "macos"))]
         self.state().first
     }
 }
@@ -70,10 +86,15 @@ pub(crate) fn publish(app_event_tx: &SystemSleepSender) {
 
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
 #[cfg(all(target_os = "windows", not(test)))]
 mod windows;
 
-#[cfg(all(not(target_os = "linux"), any(test, not(target_os = "windows"))))]
+#[cfg(all(
+    not(any(target_os = "linux", target_os = "macos")),
+    any(test, not(target_os = "windows"))
+))]
 mod fallback {
     use super::*;
 
@@ -85,10 +106,15 @@ mod fallback {
     }
 }
 
-#[cfg(all(not(target_os = "linux"), any(test, not(target_os = "windows"))))]
+#[cfg(all(
+    not(any(target_os = "linux", target_os = "macos")),
+    any(test, not(target_os = "windows"))
+))]
 use fallback as platform;
 #[cfg(target_os = "linux")]
 use linux as platform;
+#[cfg(target_os = "macos")]
+use macos as platform;
 #[cfg(all(target_os = "windows", not(test)))]
 use windows as platform;
 
