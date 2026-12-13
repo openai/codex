@@ -24,6 +24,10 @@ const CONCURRENT_PRELOADS: usize = 4;
 
 #[derive(Default)]
 pub(super) struct CloudRows {
+    /// Only a Command Center handoff can defer an outgoing unsubscribe.
+    pub(super) switching: std::sync::Weak<()>,
+    // Resetting the bound connection revokes every editor's unsent confirmation.
+    login: Arc<()>,
     owner: Option<BackendId>,
     sign_in_required: bool,
     manual: HashSet<ThreadKey>,
@@ -137,6 +141,14 @@ impl CloudRows {
 }
 
 impl App {
+    fn cancel_archived_cloud_send(&mut self, key: ThreadKey) {
+        if let Some(view) = self.thread_views.get_mut(key)
+            && view.chat_widget.has_cloud_task_submission()
+        {
+            view.chat_widget.cancel_startup_submission();
+        }
+    }
+
     pub(super) fn observe_cloud_row(&mut self, owner: BackendId, event: &AppServerEvent) {
         let rows = &mut self.agents_overview.cloud_rows;
         if rows.owner != Some(owner) || rows.sign_in_required {
@@ -159,7 +171,7 @@ impl App {
                     }
                     rows.manual.insert(key);
                     rows.rows.remove(&key);
-                    self.chat_widget.fail_cloud_connection();
+                    self.prompt_cloud_retry(key);
                 }
                 return;
             }
@@ -174,6 +186,10 @@ impl App {
             return;
         };
         let key = owner.thread(id);
+        if matches!(notification.as_ref(), ServerNotification::ThreadArchived(_)) {
+            self.cancel_archived_cloud_send(key);
+        }
+        let rows = &mut self.agents_overview.cloud_rows;
         let Some(row) = rows.rows.get_mut(&key) else {
             return;
         };
@@ -423,16 +439,16 @@ impl App {
                 rows.rows.remove(&key);
             }
         }
-        let reason = rows.check_access(owner).err().or_else(|| {
-            (editing && rows.manual.contains(&key))
-                .then_some("Cloud couldn’t confirm the connection. Reopen this task to retry.")
-        });
-        if let Some(reason) = reason {
+        if let Err(reason) = rows.check_access(owner) {
             if self.chat_widget.cloud_connection_pending() && self.selected_backend_id() == owner {
+                self.chat_widget.cancel_startup_submission();
                 self.chat_widget
                     .set_footer_hint_override(Some(vec![(reason.into(), String::new())]));
             }
             return;
+        }
+        if editing && rows.manual.contains(&key) {
+            return self.prompt_cloud_retry(key);
         }
         let Some(row) = rows.rows.get_mut(&key) else {
             return;
@@ -470,6 +486,7 @@ impl App {
             }
             Ok(Progress::Selected | Progress::Committed) => row.retry = Duration::ZERO,
             Err(err) if crate::session_start::is_archived_session_error(&err, id) => {
+                self.cancel_archived_cloud_send(key);
                 self.archive_agents_overview_thread(id);
                 self.repaint_agents_overview();
             }
@@ -481,8 +498,10 @@ impl App {
                 tracing::warn!(%err, id = %id, "failed to prepare visible Cloud thread");
                 row.retry();
                 tui.frame_requester().schedule_frame_in(row.retry);
-                if editing {
-                    self.chat_widget.fail_cloud_connection();
+                if editing && !selecting {
+                    rows.manual.insert(key);
+                    rows.rows.remove(&key);
+                    self.prompt_cloud_retry(key);
                 }
             }
         }

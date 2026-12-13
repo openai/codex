@@ -882,6 +882,10 @@ pub(crate) enum AppEvent {
     /// Reattach an externally unarchived thread only while it remains displayed and unarchived.
     ResumeUnarchivedThread(ThreadId),
 
+    /// Focus a Command Center conversation while its Cloud subscription prepares.
+    FocusCloudTask(crate::resume_picker::SessionTarget),
+    RetryCloudTask(crate::backend_id::ThreadKey),
+
     /// Attach a conversation through the registered backend that owns it.
     ResumeBackendSession(crate::resume_picker::SessionTarget),
 

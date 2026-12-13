@@ -637,7 +637,7 @@ impl App {
     }
 
     // Both create and resume call this after the destination thread is ready.
-    async fn switch_backend_context(
+    pub(super) async fn switch_backend_context(
         &mut self,
         tui: &mut tui::Tui,
         backends: &mut BackendSessions,

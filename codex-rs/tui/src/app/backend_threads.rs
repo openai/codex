@@ -145,6 +145,10 @@ impl App {
         }
         let owner = session.backend_id();
 
+        // Parked agents need their root's acknowledgment. Defer this sweep to ordinary navigation.
+        if self.agents_overview.cloud_rows.switching.strong_count() > 0 {
+            return;
+        }
         // Keep the newest idle root and its agents warm. Never evict active work.
         let mut idle = Vec::new();
         let mut agents = Vec::new();

@@ -742,6 +742,7 @@ pub(crate) struct ChatWidget {
     /// Selected Cloud thread before its first session arrives. Keep the configured ID
     /// empty so startup and queued input continue to wait for server settings.
     pending_cloud_thread: Option<ThreadId>,
+    pub(crate) cloud_task_login: std::sync::Weak<()>,
     thread_name: Option<String>,
     thread_rename_block_message: Option<String>,
     active_side_conversation: bool,

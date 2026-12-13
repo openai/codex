@@ -834,7 +834,9 @@ impl App {
                     }
                 }
             }
-            AppEvent::ResumeBackendSession(_)
+            AppEvent::RetryCloudTask(key) => self.retry_cloud_task(key),
+            AppEvent::FocusCloudTask(_)
+            | AppEvent::ResumeBackendSession(_)
             | AppEvent::CycleNewConversationBackend
             | AppEvent::ChooseCloudEnvironment
             | AppEvent::StartCloudConversation { .. } => {
@@ -4742,6 +4744,7 @@ impl App {
         mode: ExitMode,
     ) -> AppRunControl {
         self.reconnect.cloud_resume = None;
+        self.agents_overview.cloud_rows.reset();
         for (_, task) in std::mem::take(&mut self.threads.dynamic_tool_tasks) {
             if ThreadId::from_string(&task.source)
                 .is_ok_and(|id| self.threads.overview.pending_archives.contains_key(&id))

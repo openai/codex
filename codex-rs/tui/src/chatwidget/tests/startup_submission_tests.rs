@@ -456,6 +456,27 @@ async fn voice_shortcut_cancels_startup_submission_before_app_dispatch() -> colo
 }
 
 #[tokio::test]
+async fn connecting_task_steers_once_after_admission() {
+    let (mut chat, _events, mut ops) = make_chatwidget_manual(/*model_override*/ None).await;
+    let id = ThreadId::new();
+    chat.app_event_tx = chat
+        .app_event_tx
+        .for_widget(Some(crate::backend_id::BackendId::new()));
+    let login = std::sync::Arc::new(());
+    chat.cloud_task_login = std::sync::Arc::downgrade(&login);
+    chat.begin_cloud_connection(id, /*thread_name*/ None);
+    chat.handle_paste("steer".into());
+    chat.handle_key_event(KeyCode::Enter.into());
+    chat.thread_id = Some(id);
+    chat.on_task_started();
+    chat.finish_cloud_connection(id);
+    chat.restore_startup_input_when_ready(&mut None, &mut false);
+    next_submit_op(&mut ops);
+    chat.restore_startup_input_when_ready(&mut None, &mut false);
+    assert_no_submit_op(&mut ops);
+}
+
+#[tokio::test]
 async fn cloud_pending_submission_waits_for_destination_and_protected_input_once() {
     let (mut chat, _events, mut ops) = make_chatwidget_manual(/*model_override*/ None).await;
     let backend = crate::backend_id::BackendId::new();

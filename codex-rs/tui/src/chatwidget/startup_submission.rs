@@ -15,6 +15,7 @@ enum SubmissionTarget {
     Startup,
     Connecting,
     Cloud(ThreadKey),
+    CloudTask(ThreadKey),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -57,13 +58,25 @@ impl ChatWidget {
             });
             self.show_startup_submission_hint();
         }
+        let task = self.has_cloud_task_submission();
+        let waiting = self.cloud_connection_pending() || (task && self.thread_stream_disconnected);
+        let blocked = !waiting && (self.read_only_history || self.is_read_only_view());
+        if task && (self.cloud_task_login.strong_count() == 0 || blocked) {
+            self.cancel_startup_submission();
+            return;
+        }
+        if waiting {
+            return;
+        }
         if let Some(pending) = &self.input_queue.startup_submission {
             match pending.target {
                 SubmissionTarget::Startup => {}
-                SubmissionTarget::Cloud(key)
+                SubmissionTarget::Cloud(key) | SubmissionTarget::CloudTask(key)
                     if self.view_id().backend_id == Some(key.backend_id)
                         && self.thread_id == Some(key.thread_id) => {}
-                SubmissionTarget::Connecting | SubmissionTarget::Cloud(_) => return,
+                SubmissionTarget::Connecting
+                | SubmissionTarget::Cloud(_)
+                | SubmissionTarget::CloudTask(_) => return,
             }
         }
         if pending_draft.is_some()
@@ -76,7 +89,8 @@ impl ChatWidget {
             || !self.bottom_pane.composer_input_enabled()
             || self.startup_submission_has_protected_input()
             || self.is_plan_streaming_in_tui()
-            || self.is_user_turn_pending_or_running()
+            || (self.is_user_turn_pending_or_running() && !task)
+            || (task && self.input_queue.user_turn_pending_start)
             || self.input_queue.submissions_paused()
             || self.input_queue.rate_limit_recovery_pending
             || self.input_queue.recovered_queue
@@ -129,6 +143,9 @@ impl ChatWidget {
         {
             return false;
         }
+        if self.has_cloud_task_submission() && self.bottom_pane.is_startup_cursor_key(key) {
+            return false;
+        }
         if self.cloud_submission_freezes_composer() {
             if key.code == KeyCode::Esc || key_hint::ctrl(KeyCode::Char('c')).is_press(key) {
                 self.cancel_startup_submission();
@@ -149,6 +166,13 @@ impl ChatWidget {
             self.cancel_startup_submission();
         }
         false
+    }
+
+    pub(crate) fn has_cloud_task_submission(&self) -> bool {
+        self.input_queue
+            .startup_submission
+            .as_ref()
+            .is_some_and(|s| matches!(s.target, SubmissionTarget::CloudTask(_)))
     }
 
     pub(crate) fn cloud_submission_pending(&self) -> bool {
@@ -172,7 +196,10 @@ impl ChatWidget {
     pub(crate) fn confirm_cloud_draft(&mut self, draft: ComposerDraftSnapshot) {
         self.input_queue.startup_submission = Some(StartupSubmission {
             draft,
-            target: SubmissionTarget::Connecting,
+            target: match (self.pending_cloud_thread, self.view_id().backend_id) {
+                (Some(id), Some(owner)) => SubmissionTarget::CloudTask(owner.thread(id)),
+                _ => SubmissionTarget::Connecting,
+            },
         });
         self.show_startup_submission_hint();
     }

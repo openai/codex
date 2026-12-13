@@ -607,6 +607,8 @@ impl App {
     ) {
         let activation_key = self.routed_key_activation.take();
         if self.overlay.is_none()
+            && !self.workspace_center_owns_input()
+            && !self.keymap.app.open_agents.is_pressed(key_event)
             && self.chat_widget.cloud_submission_pending()
             && self.chat_widget.handle_startup_submission_key(key_event)
         {

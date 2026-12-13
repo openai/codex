@@ -951,6 +951,14 @@ impl App {
                 cwd: Some(thread.cwd.to_path_buf()),
                 history_mode: Some(thread.history_mode),
             };
+            // Terminal scrollback needs the full resume history policy.
+            if tui.is_owned_screen()
+                && self.agents_overview.cloud_rows.manages(owner)
+                && self.eligible_cloud_row(owner.thread(thread_id))
+            {
+                self.app_event_tx.send(AppEvent::FocusCloudTask(target));
+                return Ok(AppRunControl::Continue);
+            }
             self.paint_docked_task_opening(tui, thread_id)?;
             self.app_event_tx
                 .send(AppEvent::ResumeBackendSession(target));

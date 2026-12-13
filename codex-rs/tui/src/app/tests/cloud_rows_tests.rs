@@ -1,0 +1,313 @@
+#![cfg(test)]
+//! A visible Cloud task keeps its editor while history and live events arrive.
+
+use super::*;
+use crate::app::agents_overview::tests::overview_session_stub;
+use crate::app::agents_overview::tests::overview_thread;
+use crate::app::backend_sessions::BackendSessions;
+use crate::backend_id::BackendId;
+use codex_app_server_client::CloudCommand;
+use codex_app_server_client::CloudOperation;
+use codex_app_server_protocol::ThreadStatus::Idle;
+use pretty_assertions::assert_eq;
+use serde_json::json;
+
+async fn next_command(app: &mut App, commands: &mut mpsc::Receiver<CloudCommand>) -> CloudCommand {
+    loop {
+        let command = tokio::select! {
+            _ = app.agents_overview.cloud_rows.next() => panic!("Cloud row finished too soon"),
+            command = commands.recv() => command.expect("Cloud row command"),
+        };
+        // The editor may ask for @-mention targets, but never more history.
+        if let CloudOperation::Request(request) = &command.operation
+            && matches!(request.as_ref(), ClientRequest::PluginInstalled { .. })
+        {
+            let _ = command.response.send(Ok(Ok(json!({"marketplaces": []}))));
+        } else {
+            return command;
+        }
+    }
+}
+
+async fn finish_row(app: &mut App, tui: &mut tui::Tui, hosts: &mut BackendSessions, id: ThreadKey) {
+    let (key, result) = app.agents_overview.cloud_rows.next().await;
+    assert_eq!(key, id);
+    app.finish_cloud_row(tui, hosts, key, result).await;
+}
+
+#[tokio::test]
+async fn held_visible_cloud_row_opens_a_real_editor_and_reuses_its_history() -> Result<()> {
+    let open = exercise_cloud_navigation(/*archived*/ false);
+    tokio::time::timeout(Duration::from_secs(15), open).await?
+}
+
+#[tokio::test]
+async fn archived_cloud_task_opens_read_only_and_cancels_only_the_send() -> Result<()> {
+    let open = exercise_cloud_navigation(/*archived*/ true);
+    tokio::time::timeout(Duration::from_secs(15), open).await?
+}
+
+async fn exercise_cloud_navigation(archived: bool) -> Result<()> {
+    let (mut app, mut events, _) = make_test_app_with_channels().await;
+    let owner = BackendId::new();
+    let (source_id, id) = (ThreadId::new(), ThreadId::new());
+    let (key, source) = (owner.thread(id), owner.thread(source_id));
+    let (cloud, mut commands, inbox) = overview_session_stub(owner, crate::ThreadParamsMode::Cloud);
+    crate::app::test_support::use_modal_agents_overview(&mut app);
+    app.app_server_target = AppServerTarget::Cloud;
+    app.bind_test_backend(owner);
+    let sender = app.app_event_tx.clone();
+    app.chat_widget.rebind_parked_view(&sender, source);
+    app.bind_thread_view(Some(source_id));
+    app.chat_widget
+        .begin_cloud_connection(source_id, /*thread_name*/ None);
+    app.backend_registry = crate::app::backend_registry::BackendRegistry::new([owner].into());
+    app.backend_registry.connect(&cloud);
+    assert!(app.backend_registry.observe(owner, id));
+
+    let mut row = overview_thread(id, /*parent_thread_id*/ None, "Task", Idle);
+    let prompts = ["first prompt", "last prompt"];
+    let answers = ["saved response", "live response"];
+    let [first, last] = prompts.map(|s| test_user_message(s, s));
+    let [reply, live] = answers.map(|s| test_agent_message(s, s));
+    let items = vec![first.clone(), last, reply.clone()];
+    row.turns = vec![test_turn("saved-turn", TurnStatus::Completed, items)];
+    let ok = async |_: &codex_app_server_client::CloudRequestHandle| true;
+    app.ensure_thread_channel(id); // A notification can arrive before the session.
+    app.threads.overview.threads.insert(id, Some(row.clone()));
+    app.agents_overview.view().rendered_threads = vec![key];
+
+    let hosts = &mut BackendSessions::new(cloud);
+    let slot = hosts.registered_slot(owner);
+    let tui = &mut crate::tui::test_support::make_test_tui()?;
+    app.update_cloud_rows(tui, hosts);
+    let mut held = Some(next_command(&mut app, &mut commands).await);
+
+    let server = hosts.session_at_mut(slot);
+    let event = |n| AppServerEvent::ServerNotification(Box::new(n));
+    tui.set_owned_screen(/*owned*/ false)?;
+    app.select_agents_overview_thread(tui, server, id).await?;
+    assert!(
+        std::iter::from_fn(|| events.try_recv().ok())
+            .any(|e| matches!(e, AppEvent::ResumeBackendSession(t) if t.thread_id == id))
+    );
+
+    tui.set_owned_screen(/*owned*/ true)?;
+    app.select_agents_overview_thread(tui, server, id).await?;
+    let target = loop {
+        if let AppEvent::FocusCloudTask(target) = events.recv().await.unwrap() {
+            break target;
+        }
+    };
+    assert!(app.backend_registry.observe(owner, source_id));
+    let mut previous = target.clone();
+    previous.thread_id = source_id;
+    app.focus_cloud(tui, hosts, &target, ok).await.unwrap();
+    let widget = app.chat_widget.view_id().clone();
+    app.chat_widget.handle_paste("abc".into());
+    app.chat_widget.handle_key_event(KeyCode::Left.into());
+    let draft = app.chat_widget.composer_draft_snapshot();
+    assert_eq!((draft.text.as_str(), draft.cursor), ("abc", 2));
+    app.agents_overview.cloud_rows.preview(key).unwrap().preview = None;
+    app.refresh_owned_transcript(tui)?;
+    let frame = crate::app::owned_transcript::tests::buffer_text(tui.terminal.previous_buffer());
+    assert!(!frame.contains("T R A N S C R I P T"));
+    insta::assert_snapshot!(frame.lines().find(|l| l.contains("Loading")).unwrap().trim(), @"│    Loading…    │");
+    app.chat_widget.handle_key_event(KeyCode::Enter.into());
+    assert!(app.chat_widget.cloud_submission_pending());
+    let popup = render_bottom_popup(&app.chat_widget, /*width*/ 80);
+    assert!(popup.contains("Queued for Cloud"), "{popup}");
+    app.chat_widget.read_only_history = true;
+    app.chat_widget
+        .restore_startup_input_when_ready(&mut None, &mut false);
+    assert!(app.chat_widget.cloud_submission_pending());
+    app.chat_widget.read_only_history = false;
+    app.chat_widget.handle_key_event(KeyCode::Esc.into());
+    assert!(!app.chat_widget.cloud_submission_pending());
+    assert_eq!(app.chat_widget.composer_draft_snapshot().cursor, 2);
+    let items = Arc::new(row.turns[0].items.clone());
+    let preview =
+        crate::reactive::Resource::load(Some(items), tui.frame_requester(), std::future::pending());
+    app.agents_overview.cloud_rows.preview(key).unwrap().preview = Some(preview);
+    app.refresh_owned_transcript(tui)?;
+    let frame = crate::app::owned_transcript::tests::buffer_text(tui.terminal.previous_buffer());
+    let mut lines = frame.lines().map(str::trim);
+    insta::assert_snapshot!(lines.find(|l| l.contains(answers[0])).unwrap(), @"• saved response");
+    insta::assert_snapshot!(lines.find(|l| l.contains(&draft.text)).unwrap(), @"› abc");
+
+    let config = toml::from_str("[editor]\nmove_line_start = 'pagedown'")?;
+    let keymap = RuntimeKeymap::from_config(&config).unwrap();
+    let original = std::mem::replace(&mut app.keymap, keymap);
+    let server = hosts.session_at_mut(slot);
+    let page_down = TuiEvent::Key(KeyCode::PageDown.into());
+    let page_up = TuiEvent::Key(KeyCode::PageUp.into());
+    assert!(!app.handle_owned_transcript_event(tui, server, &page_down)?);
+    assert!(app.handle_owned_transcript_event(tui, server, &page_up)?);
+    app.keymap = original;
+    app.chat_widget.handle_key_event(KeyCode::Enter.into());
+    let draft = app.chat_widget.composer_draft_snapshot();
+    if archived {
+        let error = codex_app_server_protocol::JSONRPCErrorError {
+            code: -32600,
+            message: "Archived".into(),
+            data: Some(json!({"errorType": "thread_archived", "threadId": row.id})),
+        };
+        held.take().unwrap().response.send(Ok(Err(error))).unwrap();
+        let serve = async {
+            let read = commands.recv().await.unwrap();
+            assert!(
+                matches!(read.operation, CloudOperation::Request(req) if matches!(req.as_ref(), ClientRequest::ThreadRead { .. }))
+            );
+            read.response.send(Ok(Ok(json!({"thread": row})))).unwrap();
+        };
+        finish_row(&mut app, tui, hosts, key).await;
+        assert_eq!(app.archived_cloud_selection(), Some(key));
+        tokio::join!(app.open_archived(tui, hosts, key, ok), serve);
+        drain_app_events(&mut app, tui, hosts.session_at_mut(slot), &mut events).await?;
+        assert!(app.chat_widget.is_archived_view());
+        assert!(!app.chat_widget.cloud_submission_pending());
+        assert!(!app.chat_widget.cloud_connection_pending());
+        assert_eq!(app.chat_widget.composer_draft_snapshot(), draft);
+        let history = app.render_transcript_lines_for_reflow(/*width*/ 80);
+        let transcript: String = history.lines.iter().map(rendered_line_text).collect();
+        assert!(transcript.contains(answers[0]));
+        return Ok(());
+    }
+    app.focus_cloud(tui, hosts, &previous, ok).await.unwrap();
+    app.focus_cloud(tui, hosts, &target, ok).await.unwrap();
+    let saved = |item: &ThreadItemPayload| event(completed_item(id, "saved-turn", item.clone()));
+    use CloudOperation::*;
+    for visit in ["initial", "revisit", "retry"] {
+        let revisit = visit == "revisit";
+        if visit == "retry" {
+            let done = test_turn("running", TurnStatus::Completed, vec![]);
+            row.turns.push(done);
+            app.update_cloud_rows(tui, hosts);
+            held = Some(next_command(&mut app, &mut commands).await);
+        }
+        if let Some(prepare) = held.take() {
+            let PrepareVisibleThread { mut history, .. } = prepare.operation else {
+                panic!("expected preparation for {id}");
+            };
+            let settings = json!({
+                "thread": &row, "model": "gpt-5.5", "modelProvider": row.model_provider,
+                "cwd": row.cwd, "approvalPolicy": "never", "approvalsReviewer": "user",
+                "sandbox": {"type": "readOnly"},
+            });
+            prepare.response.send(Ok(Ok(settings))).unwrap();
+            finish_row(&mut app, tui, hosts, key).await;
+            let server = hosts.session_at(slot);
+            for item in [&first, &reply, &live] {
+                app.handle_app_server_event(server, saved(item)).await;
+            }
+            let commit = next_command(&mut app, &mut history).await;
+            assert!(matches!(commit.operation, CommitPreparedResume));
+            commit.response.send(Ok(Ok(json!(null)))).unwrap();
+            finish_row(&mut app, tui, hosts, key).await;
+
+            // Speculative history stays private until the worker validates the login.
+            if visit == "initial" {
+                let details = app.agents_overview_details(&row, &Default::default());
+                assert!(app.transcript_cells.is_empty() && details.last_message.is_none());
+            }
+        } else {
+            app.focus_cloud(tui, hosts, &previous, ok).await.unwrap();
+            app.observe_parked_root_event(owner, &saved(&first)).await;
+            app.focus_cloud(tui, hosts, &target, ok).await.unwrap();
+        }
+        assert!(app.chat_widget.cloud_connection_pending());
+        app.update_cloud_rows(tui, hosts);
+        let select = next_command(&mut app, &mut commands).await;
+        assert!(matches!(select.operation, SelectLoadedThread(key) if key == id.to_string()));
+        select.response.send(Ok(Ok(json!(true)))).unwrap();
+        if revisit {
+            // Admission must not override a later stream loss already in the inbox.
+            let delta = agent_message_delta_notification(source_id, "other", "item", "text");
+            for _ in 0..8 {
+                inbox.send(event(delta.clone()))?;
+            }
+            finish_row(&mut app, tui, hosts, key).await;
+            assert!(app.chat_widget.cloud_connection_pending());
+            app.update_cloud_rows(tui, hosts);
+            let again = next_command(&mut app, &mut commands).await;
+            assert!(matches!(again.operation, SelectLoadedThread(_)));
+            again.response.send(Ok(Ok(json!(true)))).unwrap();
+            inbox.send(event(turn_started_notification(id, "running")))?;
+            let loss = serde_json::from_value(json!({
+                "threadId": id.to_string(), "turnId": "running", "willRetry": false,
+                "error": { "message": "Cloud reply stream disconnected." }
+            }))?;
+            inbox.send(AppServerEvent::ThreadStreamDisconnected(loss))?;
+        }
+        finish_row(&mut app, tui, hosts, key).await;
+        app.drain_active_thread_events(tui).await?;
+        drain_app_events(&mut app, tui, hosts.session_at_mut(slot), &mut events).await?;
+        let rendered = app.render_transcript_lines_for_reflow(/*width*/ 80);
+        let transcript: String = rendered.lines.iter().map(rendered_line_text).collect();
+        for text in prompts.into_iter().chain(answers) {
+            assert_eq!(transcript.matches(text).count(), 1, "{transcript}");
+        }
+
+        if visit == "initial" {
+            assert!(app.chat_widget.cloud_submission_pending());
+            app.chat_widget.handle_key_event(KeyCode::Esc.into());
+        }
+        assert_eq!(app.thread_unavailable(id), revisit);
+        assert_eq!(app.chat_widget.cloud_connection_pending(), revisit);
+        assert_eq!(app.task_root, Some(key));
+        assert_eq!(*app.chat_widget.view_id(), widget);
+        assert_eq!(app.chat_widget.composer_draft_snapshot(), draft);
+        assert!(commands.is_empty(), "selection must not reread history");
+        let view = app.agents_overview_view(vec![row.clone()], Some(id));
+        app.chat_widget.show_bottom_pane_view(Box::new(view));
+        app.focus_cloud(tui, hosts, &target, ok).await.unwrap();
+        assert!(!app.agents_overview_present());
+    }
+    app.focus_cloud(tui, hosts, &previous, ok).await.unwrap();
+    app.update_cloud_rows(tui, hosts);
+    app.chat_widget.handle_paste("keep this".into());
+    app.chat_widget.handle_key_event(KeyCode::Enter.into());
+    assert!(app.chat_widget.cloud_submission_pending());
+    let held = next_command(&mut app, &mut commands).await;
+    let error = std::io::ErrorKind::Unsupported.into();
+    held.response.send(Err(error)).unwrap();
+    finish_row(&mut app, tui, hosts, owner.thread(source_id)).await;
+    let popup = render_bottom_popup(&app.chat_widget, /*width*/ 80);
+    assert!(popup.contains("Try again"), "{popup}");
+    app.chat_widget.handle_key_event(KeyCode::Enter.into());
+    while let Some(event) = events.recv().await {
+        if let AppEvent::RetryCloudTask(retry) = event {
+            assert_eq!(retry, owner.thread(source_id));
+            app.retry_cloud_task(retry);
+            break;
+        }
+    }
+    assert!(app.chat_widget.cloud_submission_pending());
+    assert_eq!(app.chat_widget.composer_draft_snapshot().text, "keep this");
+
+    app.focus_cloud(tui, hosts, &target, ok).await.unwrap();
+    app.update_cloud_rows(tui, hosts);
+    assert_eq!(app.chat_widget.composer_draft_snapshot().text, draft.text);
+    app.chat_widget.handle_key_event(KeyCode::Left.into());
+    app.chat_widget.handle_key_event(KeyCode::Enter.into());
+    assert!(app.chat_widget.cloud_submission_pending());
+    let draft = app.chat_widget.composer_draft_snapshot();
+    let select = next_command(&mut app, &mut commands).await;
+    let error = std::io::Error::other(codex_app_server_client::CloudRecoverySignInChanged);
+    select.response.send(Err(error)).unwrap();
+    finish_row(&mut app, tui, hosts, key).await;
+    app.update_cloud_rows(tui, hosts);
+    assert!(app.chat_widget.cloud_connection_pending());
+    assert_eq!(app.chat_widget.composer_draft_snapshot(), draft);
+    assert!(!app.chat_widget.cloud_submission_pending());
+    assert!(!app.agents_overview.cloud_rows.preparing(key));
+    let popup = render_bottom_popup(&app.chat_widget, /*width*/ 80);
+    insta::assert_snapshot!(popup.lines().find(|line| line.contains("sign-in")).unwrap().trim(),
+        @"Cloud sign-in changed. Sign in again and reopen Codex.");
+    app.agents_overview.cloud_rows.reset();
+    app.update_cloud_rows(tui, hosts);
+    let no = codex_app_server_client::CloudRequestHandle::preview_login_is_current;
+    app.focus_cloud(tui, hosts, &previous, no).await.unwrap();
+    assert_eq!(app.thread_views.current_key(), Some(key));
+    Ok(())
+}

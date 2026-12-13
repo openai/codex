@@ -14,7 +14,12 @@ impl ChatWidget {
         self.pending_cloud_thread = Some(id);
         self.thread_name = thread_name;
         self.set_composer_restricted_input_mode(/*mode*/ None);
-        self.set_footer_hint_override(Some(vec![("Connecting to Cloud…".into(), String::new())]));
+        if self.has_cloud_task_submission() {
+            self.show_startup_submission_hint();
+        } else {
+            let hint = ("Connecting to Cloud…".into(), String::new());
+            self.set_footer_hint_override(Some(vec![hint]));
+        }
     }
 
     /// Release this editor only after the worker acknowledges the exact conversation.
@@ -28,8 +33,15 @@ impl ChatWidget {
             self.thread_stream_disconnected = false;
             self.pending_cloud_thread = None;
             self.set_composer_restricted_input_mode(/*mode*/ None);
-            self.set_footer_hint_override(/*items*/ None);
+            if !self.has_cloud_task_submission() {
+                self.set_footer_hint_override(/*items*/ None);
+            }
         }
+    }
+
+    pub(crate) fn archive_cloud_connection(&mut self) {
+        self.thread_id = self.pending_cloud_thread.take();
+        self.set_footer_hint_override(/*items*/ None);
     }
 
     pub(crate) fn cloud_input_turn(&self) -> Option<&str> {
@@ -399,10 +411,16 @@ impl ChatWidget {
             {
                 return action;
             }
-            let allow_submit = mode == RestrictedInputMode::CloudHandoff && !protected;
+            let task = self.cloud_connection_pending()
+                && self.view_id().backend_id.is_some()
+                && self.cloud_task_login.strong_count() > 0
+                && self.bottom_pane.is_startup_submit_key(key);
+            let allow_submit = !protected && (mode == RestrictedInputMode::CloudHandoff || task);
             if self.bottom_pane.handle_draft_handoff_key(key, allow_submit) {
                 let draft = self.composer_draft_snapshot();
-                self.confirm_cloud_draft(draft);
+                if !task || !draft.text.trim_start().starts_with('/') {
+                    self.confirm_cloud_draft(draft);
+                }
             }
             self.refresh_startup_recovery();
             return KeyEventAction::None;

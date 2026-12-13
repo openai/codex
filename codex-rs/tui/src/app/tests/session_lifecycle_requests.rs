@@ -1,5 +1,7 @@
 #[path = "archived_thread_tests.rs"]
 mod archived_thread_tests;
+#[path = "cloud_rows_tests.rs"]
+mod cloud_rows;
 
 use super::realtime_requests::test_agent_message;
 use super::realtime_requests::test_user_message;

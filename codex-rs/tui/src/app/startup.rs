@@ -1789,6 +1789,11 @@ See the Codex keymap documentation for supported actions and examples."
                     .recheck_statusline_input(backends.session_at(displayed_session))
                     .await;
                 let title_refresh = app.chat_widget.terminal_title_next_refresh;
+                let verify = codex_app_server_client::CloudRequestHandle::preview_login_is_current;
+                if let Some(key) = app.archived_cloud_selection() {
+                    crate::boxed_future!(app.open_archived(tui, &mut backends, key, verify)).await;
+                }
+                app.update_cloud_rows(tui, &backends);
                 let has_queued_thread_events = app.has_queued_thread_events();
                 let can_read_terminal =
                     app.can_read_terminal_after_thread_switch(tui, &app_event_rx);
@@ -1885,6 +1890,12 @@ See the Codex keymap documentation for supported actions and examples."
                                 app.chat_widget.add_error_message(message);
                             }
                             continue;
+                        }
+                        if let AppEvent::FocusCloudTask(target) = event {
+                            let result = crate::boxed_future!(app.focus_cloud(tui, &mut backends, &target, verify)).await;
+                            app.chat_widget.resume_task_input();
+                            let Err(AppRunControl::Exit(reason)) = result else { continue };
+                            break Ok(reason);
                         }
                         if let AppEvent::ResumeBackendSession(target) = event {
                             let thread_id = target.thread_id;

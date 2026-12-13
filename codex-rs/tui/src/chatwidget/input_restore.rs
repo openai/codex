@@ -966,7 +966,10 @@ impl ChatWidget {
                 .map(crate::bottom_pane::AsyncQuestions::capture),
             pending_thread_settings: None,
             initial_user_message: self.initial_user_message.clone(),
-            startup_submission: queue.startup_submission,
+            // Task confirmations belong to the resident editor and its login only.
+            startup_submission: queue
+                .startup_submission
+                .filter(|_| !self.has_cloud_task_submission()),
             composer: composer.has_content().then_some(composer),
             safety_buffering_prompt: prompt,
             safety_buffering_source: self.safety_buffering_source,
@@ -1019,6 +1022,10 @@ impl ChatWidget {
         let provider_error = input_state
             .as_ref()
             .and_then(|state| state.provider_error.clone());
+        let queued = self
+            .has_cloud_task_submission()
+            .then(|| self.input_queue.startup_submission.take())
+            .flatten();
         let preserve_in_flight_turn = restore_mode.preserve_in_flight_turn;
         let restored_task_running = preserve_in_flight_turn
             && (self.bottom_pane.is_task_running()
@@ -1146,6 +1153,10 @@ impl ChatWidget {
         if restored_task_running && !self.bottom_pane.is_task_running() {
             self.bottom_pane.set_task_running(/*running*/ true);
             self.refresh_status_surfaces();
+        }
+        if let Some(queued) = queued {
+            self.input_queue.startup_submission = Some(queued);
+            self.show_startup_submission_hint();
         }
         if let Some(error) = provider_error {
             self.show_provider_error(error, /*rejected_message_id*/ None);
