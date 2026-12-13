@@ -43,6 +43,8 @@ pub(crate) struct ModelCatalog {
     // None keeps Cloud and unsupported or unidentified server catalogs unscoped.
     provider: Option<String>,
     default_provider: Option<String>,
+    // Temporary choices for the active provider while its routing refresh is pending.
+    pub(crate) retained_for_routing: bool,
     models_by_provider: HashMap<Option<String>, Arc<[ModelPreset]>>,
     pub(crate) collaboration_modes: Vec<CollaborationModeMask>,
 }
@@ -51,6 +53,7 @@ impl ModelCatalog {
     pub(crate) fn new(models: Vec<ModelPreset>, provider: Option<String>) -> Self {
         Self {
             default_provider: provider.clone(),
+            retained_for_routing: false,
             models_by_provider: HashMap::from([(provider.clone(), models.into())]),
             provider,
             backend: None,
@@ -71,6 +74,7 @@ impl ModelCatalog {
     }
 
     pub(crate) fn set_models(&mut self, models: Vec<ModelPreset>) {
+        self.retained_for_routing = false;
         self.models_by_provider
             .insert(self.provider.clone(), models.into());
     }
@@ -80,6 +84,10 @@ impl ModelCatalog {
     }
 
     pub(crate) fn select_provider(&mut self, provider: String) {
+        if self.retained_for_routing && self.provider() != Some(provider.as_str()) {
+            self.models_by_provider.remove(&self.provider);
+            self.retained_for_routing = false;
+        }
         self.provider = Some(provider);
     }
 
@@ -99,8 +107,11 @@ impl ModelCatalog {
             .unwrap_or_default()
     }
 
-    pub(crate) fn clear_models(&mut self) {
-        self.models_by_provider.clear();
+    pub(crate) fn clear_models(&mut self, except_provider: Option<&str>) {
+        self.models_by_provider.retain(|provider, _| {
+            except_provider.is_some() && provider.as_deref() == except_provider
+        });
+        self.retained_for_routing = !self.models().is_empty();
     }
 
     pub(crate) fn for_backend(

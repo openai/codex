@@ -105,10 +105,57 @@ async fn model_picker_restores_provider_models_and_ignores_late_replies() {
     chat.open_model_popup();
     assert!(chat.model_popup_request_id.is_some());
 
-    chat.clear_account_models();
+    chat.clear_account_models(/*except_provider*/ None);
     assert!(chat.model_catalog.models().is_empty());
     chat.handle_thread_session(session);
     assert!(chat.model_catalog.models().is_empty());
+}
+
+#[tokio::test]
+async fn first_remote_thread_checks_the_catalog_provider_not_the_local_default() {
+    for provider in [Some("remote"), None] {
+        let (mut chat, _events, _ops) = make_chatwidget_manual(Some("gpt-5.5")).await;
+        chat.thread_params_mode = crate::ThreadParamsMode::Remote;
+        chat.has_chatgpt_account = true;
+        let mut preset = get_available_model(&chat, "gpt-5.5");
+        chat.model_catalog = Arc::new(ModelCatalog::new(
+            vec![preset.clone()],
+            provider.map(str::to_owned),
+        ));
+        preset.description = "Updated model details".into();
+        chat.refresh_account_scoped_models();
+        let request = chat.model_popup_request_id.expect("startup refresh");
+        let mut session = configured_thread_session(ThreadId::new());
+        session.model_provider_id = provider
+            .unwrap_or(&chat.config.model_provider_id)
+            .to_owned();
+        chat.handle_thread_session(session);
+
+        assert_eq!(
+            chat.on_models_loaded(request, Ok(vec![preset])),
+            provider.is_some()
+        );
+    }
+}
+
+#[tokio::test]
+async fn switching_threads_restarts_a_pending_refresh_for_the_same_provider() {
+    let (mut chat, _events, _ops) = make_chatwidget_manual(Some("gpt-5.5")).await;
+    set_chatgpt_auth(&mut chat);
+    chat.handle_thread_session(configured_thread_session(ThreadId::new()));
+    let cached = chat.model_catalog.models().to_vec();
+    assert!(!cached.is_empty());
+    chat.refresh_account_scoped_models();
+    let stale = chat.model_popup_request_id.unwrap();
+
+    chat.handle_thread_session(configured_thread_session(ThreadId::new()));
+    let current = chat.model_popup_request_id.expect("replacement refresh");
+    assert_eq!(chat.model_catalog.models(), cached);
+    let mut refreshed = cached;
+    refreshed[0].description = "Updated model details".into();
+    assert!(!chat.on_models_loaded(stale, Ok(refreshed.clone())));
+    assert!(chat.on_models_loaded(current, Ok(refreshed.clone())));
+    assert_eq!(chat.model_catalog.models(), refreshed);
 }
 
 #[tokio::test]
@@ -136,7 +183,7 @@ async fn initial_session_catalog_refresh_restores_reasoning_shortcuts() {
     let (mut chat, mut events, _ops) = make_chatwidget_manual(Some("gpt-5.5")).await;
     set_chatgpt_auth(&mut chat);
     let presets = chat.model_catalog.models().to_vec();
-    chat.clear_account_models();
+    chat.clear_account_models(/*except_provider*/ None);
     chat.refresh_account_scoped_models();
     let stale = chat.model_popup_request_id.unwrap();
 

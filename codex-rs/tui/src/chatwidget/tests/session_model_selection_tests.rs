@@ -229,7 +229,7 @@ async fn model_speed_completion_and_submission_follow_the_target_model() {
 
     chat.bottom_pane
         .set_composer_text("/model gpt-5.2 --speed=f".into(), vec![], vec![]);
-    chat.clear_account_models();
+    chat.clear_account_models(/*except_provider*/ None);
     assert!(chat.bottom_pane.no_modal_or_popup_active());
 }
 

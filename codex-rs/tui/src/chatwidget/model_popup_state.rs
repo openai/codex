@@ -119,12 +119,12 @@ impl ChatWidget {
         self.refresh_model_dependent_surfaces();
     }
 
-    pub(crate) fn clear_account_models(&mut self) {
-        Arc::make_mut(&mut self.model_catalog).clear_models();
+    pub(crate) fn clear_account_models(&mut self, except_provider: Option<&str>) {
+        Arc::make_mut(&mut self.model_catalog).clear_models(except_provider);
         self.sync_model_commands();
     }
 
-    pub(super) fn refresh_account_scoped_models(&mut self) {
+    pub(crate) fn refresh_account_scoped_models(&mut self) {
         if self.model_catalog.provider_may_have_changed() {
             return;
         }
@@ -198,7 +198,11 @@ impl ChatWidget {
         let Ok(presets) = result else {
             return false;
         };
-        if presets.is_empty() || self.model_catalog.models() == presets {
+        // A successful routing refresh supersedes the temporary list, even when
+        // there are no models. Ordinary picker discovery keeps its existing fallback.
+        if !self.model_catalog.retained_for_routing
+            && (presets.is_empty() || self.model_catalog.models() == presets)
+        {
             return false;
         }
         Arc::make_mut(&mut self.model_catalog).set_models(presets);

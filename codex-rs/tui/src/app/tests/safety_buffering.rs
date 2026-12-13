@@ -777,7 +777,7 @@ async fn returning_to_a_running_task_restores_its_partial_reply() -> Result<()> 
         }
         let refreshed_catalog = (!switch_backend).then(|| {
             let mut catalog = (*app.chat_widget.model_catalog()).clone();
-            catalog.clear_models();
+            catalog.clear_models(/*except_provider*/ None);
             let catalog = Arc::new(catalog);
             app.model_catalog = Arc::clone(&catalog);
             catalog

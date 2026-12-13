@@ -156,7 +156,18 @@ impl ChatWidget {
         if previous_thread_id != Some(session.thread_id) {
             self.effort_before_persistent.clear();
         }
-        if previous_thread_id != Some(session.thread_id) || self.cloud_picker_selection.is_some() {
+        // Before the first thread, /model cannot open. Keep a populated catalog's
+        // matching refresh. Later switches dismiss the old picker and restart the request.
+        let scoped_refresh_pending = self.model_popup_request_id.is_some()
+            && self.has_chatgpt_account()
+            && self.thread_params_mode != crate::ThreadParamsMode::Cloud
+            && self.model_catalog.provider() == Some(session.model_provider_id.as_str());
+        let keep_startup_catalog_refresh = initial_refresh_pending
+            && scoped_refresh_pending
+            && !self.model_catalog.models().is_empty();
+        if self.cloud_picker_selection.is_some()
+            || (previous_thread_id != Some(session.thread_id) && !keep_startup_catalog_refresh)
+        {
             self.dismiss_stale_model_picker();
         }
         let cwd_changed = self.current_cwd != session.cwd;
@@ -201,7 +212,9 @@ impl ChatWidget {
             let load_missing_models = self.model_catalog.models().is_empty()
                 && (initial_refresh_pending
                     || self.thread_params_mode == crate::ThreadParamsMode::Cloud);
-            if self.model_popup_request_id.is_none() && (refresh_provider || load_missing_models) {
+            if self.model_popup_request_id.is_none()
+                && (refresh_provider || load_missing_models || scoped_refresh_pending)
+            {
                 self.refresh_account_scoped_models();
             }
             self.backend_banner_notice_model = None;

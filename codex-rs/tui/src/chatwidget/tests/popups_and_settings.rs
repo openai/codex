@@ -3941,12 +3941,20 @@ async fn model_picker_refresh_preserves_dismissal_and_reasoning_submenu() {
 
 #[tokio::test]
 async fn model_picker_refresh_dismisses_empty_choices() {
-    for (explicit_all_models, reasoning_submenu) in
-        [(false, false), (true, false), (false, true), (true, true)]
-    {
+    for (explicit_all_models, reasoning_submenu, routing_refresh) in [
+        (false, false, false),
+        (true, false, false),
+        (false, true, false),
+        (true, true, false),
+        (false, false, true),
+    ] {
         let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(Some("gpt-5.5")).await;
         chat.thread_id = Some(ThreadId::new());
         let mut preset = get_available_model(&chat, "gpt-5.5");
+        if routing_refresh {
+            chat.clear_account_models(Some("openai"));
+            assert!(!chat.model_catalog.models().is_empty());
+        }
         chat.open_model_popup();
         if explicit_all_models {
             chat.handle_key_event(KeyEvent::from(KeyCode::Esc));
@@ -3962,7 +3970,12 @@ async fn model_picker_refresh_dismisses_empty_choices() {
             preset.show_in_picker = false;
         }
         while rx.try_recv().is_ok() {}
-        apply_model_list_response(&mut chat, vec![preset]);
+        if routing_refresh {
+            apply_model_list_response(&mut chat, Vec::new());
+            assert!(chat.model_catalog.models().is_empty());
+        } else {
+            apply_model_list_response(&mut chat, vec![preset]);
+        }
         if reasoning_submenu {
             assert_eq!(render_bottom_popup(&chat, /*width*/ 80), before);
             chat.handle_key_event(KeyEvent::from(KeyCode::Esc));

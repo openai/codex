@@ -3623,7 +3623,8 @@ async fn cloud_resume_picker_case(prefix: Option<&'static str>) -> Result<()> {
             crate::bottom_pane::QueuedInputAction::Plain,
             Vec::new(),
         );
-        app.chat_widget.clear_account_models();
+        app.chat_widget
+            .clear_account_models(/*except_provider*/ None);
         app.chat_widget
             .dispatch_command(crate::slash_command::SlashCommand::Model);
         let request = std::iter::from_fn(|| events.try_recv().ok())

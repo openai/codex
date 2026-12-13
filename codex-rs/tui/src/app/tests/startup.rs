@@ -1499,7 +1499,7 @@ async fn startup_thread_started_submits_queued_startup_input() {
 async fn fresh_startup_notice_follows_session_attachment() {
     let (mut app, mut events, _ops) = make_test_app_with_channels().await;
     set_chatgpt_auth(&mut app.chat_widget);
-    Arc::make_mut(&mut app.model_catalog).clear_models();
+    Arc::make_mut(&mut app.model_catalog).clear_models(/*except_provider*/ None);
     let mut session = test_thread_session(ThreadId::new(), test_path_buf("/tmp/project"));
     session.model = "accepted-model".into();
     session.model_provider_id = "openai".into();

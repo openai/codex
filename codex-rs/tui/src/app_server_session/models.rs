@@ -5,6 +5,7 @@ use super::ThreadParamsMode;
 use super::model_preset_from_api_model;
 use crate::app_event::AppEvent;
 use crate::app_event_sender::AppEventSender;
+use crate::model_catalog::ModelCatalog;
 use codex_app_server_client::AppServerRequestHandle;
 use codex_app_server_client::TypedRequestError;
 use codex_app_server_protocol::ClientRequest;
@@ -122,23 +123,33 @@ impl AppServerSession {
     }
 
     pub(crate) fn set_available_models(&mut self, models: Vec<ModelPreset>) {
-        if let Some(default) = models
+        self.default_model = models
             .iter()
             .find(|model| model.is_default)
             .or(models.first())
-        {
-            self.default_model = Some(default.model.clone());
-        }
+            .map(|model| model.model.clone());
         self.available_models = models;
     }
 
     pub(crate) fn fetch_models(
-        &self,
+        &mut self,
         request_id: Uuid,
-        provider: Option<&str>,
+        catalog: &ModelCatalog,
         timeout: Option<std::time::Duration>,
         app_event_tx: AppEventSender,
     ) {
+        let provider = catalog.provider();
+        // Account updates invalidate the session's new-chat defaults. During a routing
+        // refresh only the selected provider's cache survives, and it may not be ours.
+        if self.available_models.is_empty()
+            && provider.is_some()
+            && provider == self.catalog_provider.as_deref()
+            && catalog.backend == Some(self.backend_id())
+            && !catalog.models().is_empty()
+            && !catalog.provider_may_have_changed()
+        {
+            self.set_available_models(catalog.models().to_vec());
+        }
         if self.has_daemon_provider_override() && provider.is_none() {
             app_event_tx.send(AppEvent::ModelsLoaded {
                 request_id,

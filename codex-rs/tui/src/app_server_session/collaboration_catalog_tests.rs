@@ -125,7 +125,7 @@ async fn collaboration_catalog_is_optional_and_refetched_on_bootstrap() -> Resul
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
             session.fetch_models(
                 uuid::Uuid::new_v4(),
-                /*provider*/ None,
+                &crate::model_catalog::ModelCatalog::new(Vec::new(), /*provider*/ None),
                 /*timeout*/ None,
                 crate::app_event_sender::AppEventSender::new(tx),
             );
