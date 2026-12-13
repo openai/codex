@@ -1,6 +1,10 @@
 ---
 source: tui/src/chatwidget/realtime_tests/lifecycle.rs
 assertion_line: 2510
-expression: rendered
+expression: "cases.join(\"\\n\\n\")"
 ---
+normal:
 • Voice conversation ended: transport_closed
+
+system sleep:
+<none>

@@ -3,6 +3,8 @@
 use super::super::session_lock::SessionLock;
 use super::*;
 use crate::app_event::RealtimeWebrtcStartupFailure;
+use crate::chatwidget::tests::helpers::drain_insert_history;
+use crate::system_sleep::publish;
 use pretty_assertions::assert_eq;
 
 #[tokio::test]
@@ -337,28 +339,144 @@ async fn voice_becomes_active_only_after_backend_and_current_peer_are_ready() {
 }
 
 #[tokio::test]
-async fn normal_voice_close_renders_the_ended_message() {
+async fn voice_close_history_distinguishes_system_sleep() {
+    let mut cases = Vec::new();
+    for (name, reason) in [
+        ("normal", "transport_closed"),
+        ("system sleep", "requested"),
+    ] {
+        let (mut chat, _, mut events, _ops) = make_chatwidget_manual_with_sender().await;
+        activate_voice(&mut chat);
+        while events.try_recv().is_ok() {}
+        if reason == "requested" {
+            publish(&chat.app_event_tx.system_sleep);
+        }
+        chat.on_realtime_conversation_closed(Some(reason.into()));
+        assert!(!chat.realtime_conversation_is_running());
+        commit_realtime_history_events(&mut chat, &mut events);
+        let lines = drain_insert_history(&mut events);
+        let rendered = lines
+            .iter()
+            .flatten()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        let body = if rendered.is_empty() {
+            "<none>"
+        } else {
+            &rendered
+        };
+        cases.push(format!("{name}:\n{body}"));
+    }
+    insta::assert_snapshot!("voice_ended_message", cases.join("\n\n"));
+}
+
+#[tokio::test]
+async fn system_sleep_stop_error_accounts_for_old_close_in_either_order() {
+    for reason in [None, Some("transport_closed")] {
+        for close_first in [true, false] {
+            let (mut chat, _, _, _ops) = make_chatwidget_manual_with_sender().await;
+            activate_voice(&mut chat);
+            publish(&chat.app_event_tx.system_sleep);
+            chat.on_system_sleep();
+            if close_first {
+                chat.on_realtime_conversation_closed(reason.map(str::to_owned));
+            } else {
+                chat.on_realtime_stop_request_error("stop failed".into());
+            }
+            assert!(chat.waiting_for_sleep_stop());
+            if close_first {
+                chat.on_realtime_stop_request_error("stop failed".into());
+            } else {
+                chat.on_realtime_conversation_closed(reason.map(str::to_owned));
+            }
+            assert!(!chat.realtime_conversation_is_running());
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn sleep_stop_recovers_when_cleanup_fails_or_never_reports_a_close() {
+    for failure in ["rejected", "async", "silent", "history_recovery_required"] {
+        let (mut chat, _, mut events, _ops) = make_chatwidget_manual_with_sender().await;
+        let thread_id = activate_voice(&mut chat);
+        publish(&chat.app_event_tx.system_sleep);
+        chat.on_system_sleep();
+        if failure == "rejected" {
+            chat.on_realtime_stop_request_error("rejected".into());
+        } else {
+            chat.realtime_stop_submitted();
+            if failure == "async" {
+                chat.on_realtime_error("cleanup failed".into(), RealtimeFailureCause::Backend);
+            } else if failure == "history_recovery_required" {
+                chat.on_realtime_conversation_closed(Some(failure.into()));
+                assert!(!chat.realtime_conversation_is_running());
+            }
+        }
+        if failure != "history_recovery_required" {
+            assert!(chat.waiting_for_sleep_stop());
+        }
+        let attempt = tokio::time::timeout(super::super::SLEEP_STOP_TIMEOUT * 2, async {
+            loop {
+                if let AppEvent::RealtimeSleepStopTimeout {
+                    thread_id: id,
+                    attempt_id,
+                } = events.recv().await.unwrap()
+                    && id == thread_id
+                {
+                    break attempt_id;
+                }
+            }
+        })
+        .await
+        .expect("bounded cleanup");
+        chat.on_realtime_sleep_stop_timeout(attempt);
+        assert!(!chat.realtime_conversation_is_running());
+
+        start_voice_attempt_for_test(&mut chat, thread_id, attempt + 1);
+        chat.on_realtime_conversation_closed(Some("requested".into()));
+        assert_eq!(
+            chat.realtime_conversation.phase,
+            RealtimeConversationPhase::Starting
+        );
+        activate_voice_for_thread(&mut chat, thread_id);
+        chat.on_system_sleep();
+        assert_eq!(
+            chat.realtime_conversation.phase,
+            RealtimeConversationPhase::Active
+        );
+        publish(&chat.app_event_tx.system_sleep);
+        chat.on_system_sleep();
+        chat.on_realtime_sleep_stop_timeout(attempt);
+        assert!(chat.waiting_for_sleep_stop());
+    }
+}
+
+#[tokio::test]
+async fn realtime_error_observed_before_sleep_remains_visible_if_dispatched_after_sleep() {
     let (mut chat, _sender, mut events, _ops) = make_chatwidget_manual_with_sender().await;
     activate_voice(&mut chat);
     while events.try_recv().is_ok() {}
-
-    chat.on_realtime_conversation_closed(Some("transport_closed".into()));
-
+    let error = ServerNotification::ThreadRealtimeError(
+        codex_app_server_protocol::ThreadRealtimeErrorNotification {
+            thread_id: chat.thread_id().unwrap().to_string(),
+            message: "Voice conversation failed before sleep".into(),
+        },
+    );
+    chat.observe_realtime_terminal(&error);
+    publish(&chat.app_event_tx.system_sleep);
+    chat.on_system_sleep();
+    chat.handle_server_notification(error, /*replay_kind*/ None);
     commit_realtime_history_events(&mut chat, &mut events);
-    let rendered = std::iter::from_fn(|| events.try_recv().ok())
-        .filter_map(|event| match event {
-            AppEvent::InsertHistoryCell(cell) => Some(
-                cell.display_lines(/*width*/ 80)
-                    .into_iter()
-                    .map(|line| line.to_string())
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-            ),
-            _ => None,
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    insta::assert_snapshot!("voice_ended_message", rendered);
+    assert!(
+        drain_insert_history(&mut events)
+            .iter()
+            .flatten()
+            .any(|line| {
+                line.to_string()
+                    .contains("Voice conversation failed before sleep")
+            })
+    );
 }
 
 #[tokio::test]

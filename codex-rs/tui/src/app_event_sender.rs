@@ -38,6 +38,7 @@ enum ViewRouting {
 #[derive(Clone, Debug)]
 pub(crate) struct AppEventSender {
     channel: Arc<Mutex<UnboundedSender<AppEvent>>>,
+    pub(crate) system_sleep: crate::system_sleep::SystemSleepSender,
     pub(crate) pasted_images: Arc<crate::clipboard_paste::PastedImages>,
     pub(crate) voice_only: Arc<AtomicBool>,
     pub(crate) backend_id: Option<crate::backend_id::BackendId>,
@@ -58,6 +59,7 @@ impl AppEvent {
                 | AppEvent::RealtimeWebrtcConnected { .. }
                 | AppEvent::StopRealtimeConversation { .. }
                 | AppEvent::RealtimeSessionLockStopped { .. }
+                | AppEvent::RealtimeSleepStopTimeout { .. }
                 | AppEvent::RealtimeConversationStateChanged
                 | AppEvent::BackgroundVoiceError { .. }
                 | AppEvent::SyncThreadGitBranch { .. }
@@ -69,6 +71,7 @@ impl AppEvent {
 impl AppEventSender {
     pub(crate) fn new(app_event_tx: UnboundedSender<AppEvent>) -> Self {
         Self {
+            system_sleep: crate::system_sleep::SystemSleepSender::new(app_event_tx.clone()),
             channel: Arc::new(Mutex::new(app_event_tx)),
             voice_only: Arc::default(),
             pasted_images: Arc::default(),
@@ -162,6 +165,7 @@ impl AppEventSender {
         Self {
             channel: Arc::new(Mutex::new(app_event_tx)),
             voice_only: Arc::default(),
+            system_sleep: self.system_sleep.clone(),
             pasted_images: self.pasted_images.clone(),
             backend_id: None,
             generation: None,

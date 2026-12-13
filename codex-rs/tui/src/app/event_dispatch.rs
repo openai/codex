@@ -314,6 +314,14 @@ impl App {
             event => (event, None),
         };
         match event {
+            AppEvent::SystemSleep => {
+                if let Some(thread_id) = self.voice_owner_thread_id()
+                    && let Some(owner) = self.voice_widget_for_thread(thread_id)
+                {
+                    owner.on_system_sleep();
+                }
+                self.repaint_agents_overview();
+            }
             AppEvent::ThreadViewEvent { .. } | AppEvent::BackendCompletion { .. } => {}
             AppEvent::ThreadInterruptFailed(failure) => {
                 self.report_interrupt_failure(failure);
@@ -1578,8 +1586,7 @@ impl App {
                         let message = format!("Voice conversation failed: {err:#}");
                         if is_realtime_stop {
                             if chat_widget.thread_id() == voice_thread {
-                                chat_widget.reset_realtime_conversation();
-                                chat_widget.add_realtime_error(message);
+                                chat_widget.on_realtime_stop_request_error(message);
                             }
                         } else {
                             chat_widget.on_realtime_error(
@@ -2688,6 +2695,11 @@ impl App {
             AppEvent::VoiceControl { thread_id, control } => {
                 if thread_id == self.chat_widget.thread_id() || self.voice_owner_thread_id().is_some() {
                     crate::boxed_future!(self.control_voice(control)).await;
+                }
+            }
+            AppEvent::RealtimeSleepStopTimeout { thread_id, attempt_id } => {
+                if let Some(owner) = self.voice_widget_for_thread(thread_id) {
+                    owner.on_realtime_sleep_stop_timeout(attempt_id);
                 }
             }
             AppEvent::RealtimeSessionLockStopped { thread_id } => {

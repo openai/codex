@@ -976,7 +976,20 @@ impl App {
             AppCommand::RealtimeConversationStop {
                 thread_id: realtime_thread_id,
             } => {
-                app_server.thread_realtime_stop(*realtime_thread_id).await?;
+                let stop = app_server.thread_realtime_stop(*realtime_thread_id);
+                if self
+                    .voice_widget_for_thread(*realtime_thread_id)
+                    .is_some_and(|owner| owner.waiting_for_sleep_stop())
+                {
+                    // Keep the event loop free to process the logical close or the sleep deadline.
+                    // A missing acknowledgement doesn't tell us whether the stop was accepted.
+                    let Ok(result) = tokio::time::timeout(REALTIME_STOP_TIMEOUT, stop).await else {
+                        return Ok(true);
+                    };
+                    result?;
+                } else {
+                    stop.await?;
+                }
                 if let Some(owner) = self.voice_widget_for_thread(*realtime_thread_id) {
                     owner.realtime_stop_submitted();
                 }

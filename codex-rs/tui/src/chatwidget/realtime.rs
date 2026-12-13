@@ -2,6 +2,8 @@
 //! Completed captions and both speakers' partials stay bounded across widget replacement.
 //! Interleaved speakers retain separate displays so settled caption text never reanimates.
 //! Speech recovery suppresses stale queued answers while preserving unspoken text fallbacks.
+//! The first terminal notification or OS suspend fixes the active session's outcome
+//! at ingress, before queued presentation or a reconnect can reorder them.
 
 mod failure_metrics;
 mod recording_controls;
@@ -22,6 +24,7 @@ use crate::bottom_pane::VoiceStripPhase;
 use crate::bottom_pane::VoiceStripState;
 use crate::history_cell;
 use crate::motion::MotionMode;
+use codex_app_server_protocol::ServerNotification;
 use codex_app_server_protocol::ThreadItemPayload;
 use codex_app_server_protocol::UserInput;
 use codex_protocol::ThreadId;
@@ -61,6 +64,8 @@ const AUDIO_METER_SEGMENTS: usize = 5;
 const AUDIO_METER_NOISE_FLOOR: u16 = 512;
 const AUDIO_METER_FULL_SCALE: u16 = 8192;
 const MAX_REALTIME_AUDIO_METER_FRAMES: usize = 12;
+// Allow core's 30-second hangup deadline to report recovery before releasing the UI.
+const SLEEP_STOP_TIMEOUT: Duration = Duration::from_secs(/*secs*/ 35);
 const MICROPHONE_METER_INTERVAL: Duration = Duration::from_millis(100);
 const SPEAKER_ACTIVITY_HOLD: Duration = Duration::from_millis(500);
 const INTERRUPTION_ACKNOWLEDGMENT: Duration = Duration::from_millis(400);
@@ -105,6 +110,22 @@ pub(super) enum RealtimeConversationPhase {
     Starting,
     Active,
     Stopping,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum RealtimeEnd {
+    #[default]
+    Pending,
+    Backend,
+    SystemSleep,
+}
+
+#[derive(Default, PartialEq, Eq)]
+enum SleepStop {
+    #[default]
+    Waiting,
+    Rejected,
+    TransportClosed,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -155,7 +176,9 @@ pub(super) struct RealtimeConversationUiState {
     webrtc_connected: bool,
     active_since: Option<Instant>,
     finished_duration: Option<Duration>,
+    pub(super) end: RealtimeEnd,
     failure_recorded: bool,
+    sleep_stop: SleepStop,
     microphone_muted: bool,
     microphone_level: usize,
     speaker_level: usize,
@@ -417,6 +440,8 @@ impl ChatWidget {
         ) {
             return;
         }
+        // A stop between the OS callback and app event must preserve observation-time duration.
+        let system_sleep = self.accept_pending_system_sleep();
         self.capture_realtime_session_duration();
         self.restore_all_undelivered_realtime_speech();
 
@@ -426,8 +451,16 @@ impl ChatWidget {
         if self.realtime_conversation.startup_abort.is_some() {
             // Core has no attachment to stop until the provider answer is accepted.
             self.reset_realtime_conversation();
-        } else if let Some(handle) = self.realtime_conversation.handle.take() {
+            self.request_redraw();
+            return;
+        }
+        let had_handle = if let Some(handle) = self.realtime_conversation.handle.take() {
             handle.close();
+            true
+        } else {
+            false
+        };
+        if had_handle || (system_sleep && self.realtime_conversation.backend_started) {
             self.realtime_conversation.phase = RealtimeConversationPhase::Stopping;
             self.refresh_terminal_title();
             self.bottom_pane.set_voice_strip(/*state*/ None);
@@ -438,6 +471,19 @@ impl ChatWidget {
             if !self.submit_op(AppCommand::RealtimeConversationStop { thread_id }) {
                 self.record_realtime_failure(RealtimeFailureCause::LocalRequest);
                 self.reset_realtime_conversation();
+            } else if system_sleep {
+                // Stop only acknowledges submission. Cleanup may fail asynchronously
+                // or finish without a close, even when the RPC succeeded.
+                let tx = self.app_event_tx.clone();
+                let attempt_id = self.realtime_conversation.attempt_id;
+                let timeout = tokio::time::sleep(SLEEP_STOP_TIMEOUT);
+                tokio::spawn(async move {
+                    timeout.await;
+                    tx.send(AppEvent::RealtimeSleepStopTimeout {
+                        thread_id,
+                        attempt_id,
+                    });
+                });
             }
         } else {
             if let Some(thread_id) = self.reset_realtime_conversation() {
@@ -618,8 +664,9 @@ impl ChatWidget {
         {
             return;
         }
+        let active_since = self.app_event_tx.system_sleep.begin_active_session();
+        self.realtime_conversation.active_since = Some(active_since);
         self.realtime_conversation.phase = RealtimeConversationPhase::Active;
-        self.realtime_conversation.active_since = Some(Instant::now());
         self.session_telemetry
             .counter("codex.voice.session.connected", /*inc*/ 1, &[]);
         let running_delegation =
@@ -1792,8 +1839,40 @@ impl ChatWidget {
         self.realtime_conversation.startup_retry == StartupRetry::WaitingForStop
     }
 
+    pub(crate) fn observe_realtime_terminal(&mut self, notification: &ServerNotification) {
+        if self.realtime_conversation.phase != RealtimeConversationPhase::Active
+            || self.realtime_conversation.end != RealtimeEnd::Pending
+        {
+            return;
+        }
+        let cause = match notification {
+            ServerNotification::ThreadRealtimeError(_) => Some(RealtimeFailureCause::Backend),
+            ServerNotification::ThreadRealtimeClosed(close) => {
+                RealtimeFailureCause::from_close(close.reason.as_deref())
+            }
+            _ => return,
+        };
+        if !self.accept_pending_system_sleep() {
+            self.realtime_conversation.end = RealtimeEnd::Backend;
+            self.capture_realtime_session_duration();
+            if let Some(cause) = cause {
+                self.record_realtime_failure(cause);
+            }
+        }
+    }
+
     pub(crate) fn on_realtime_error(&mut self, message: String, cause: RealtimeFailureCause) {
         if self.realtime_conversation.phase == RealtimeConversationPhase::Inactive {
+            return;
+        }
+        if self.accept_pending_system_sleep() {
+            if self.realtime_conversation.phase == RealtimeConversationPhase::Active {
+                self.stop_realtime_conversation();
+            } else if cause == RealtimeFailureCause::Backend
+                && self.realtime_conversation.stop_submitted
+            {
+                self.on_realtime_stop_request_error(message);
+            }
             return;
         }
         if self.realtime_conversation.phase != RealtimeConversationPhase::Stopping
@@ -1821,6 +1900,17 @@ impl ChatWidget {
         {
             return;
         }
+        let system_sleep = self.accept_pending_system_sleep();
+        if system_sleep
+            && reason.as_deref() == Some("transport_closed")
+            && self.realtime_conversation.phase == RealtimeConversationPhase::Active
+        {
+            // A V3 transport can detach without closing the logical session.
+            self.stop_realtime_conversation();
+            if self.realtime_conversation.phase != RealtimeConversationPhase::Stopping {
+                return;
+            }
+        }
         let retry_after_stop =
             self.realtime_conversation.startup_retry == StartupRetry::WaitingForStop;
         let retry_after_early_close = self.realtime_conversation.phase
@@ -1830,7 +1920,17 @@ impl ChatWidget {
         if self.realtime_conversation.phase == RealtimeConversationPhase::Stopping
             && reason.as_deref() != Some("requested")
         {
-            return;
+            if !system_sleep {
+                return;
+            }
+            if !matches!(
+                reason.as_deref(),
+                Some("error" | "history_recovery_required")
+            ) && self.realtime_conversation.sleep_stop != SleepStop::Rejected
+            {
+                self.realtime_conversation.sleep_stop = SleepStop::TransportClosed;
+                return;
+            }
         }
         // A transport close may arrive without final transcript events. Recover
         // answers before flushing partial captions, which do not prove delivery.
@@ -1843,16 +1943,13 @@ impl ChatWidget {
         } else {
             None
         };
-        if retry_thread_id.is_none()
-            && (reason.is_none() || matches!(reason.as_deref(), Some("transport_closed" | "error")))
-        {
-            let cause = match reason.as_deref() {
-                Some("transport_closed") => RealtimeFailureCause::TransportClosed,
-                Some("error") => RealtimeFailureCause::Backend,
-                None => RealtimeFailureCause::UnknownClose,
-                Some(_) => RealtimeFailureCause::Backend,
-            };
-            self.record_realtime_failure(cause);
+        if !system_sleep {
+            self.realtime_conversation.end = RealtimeEnd::Backend;
+            if retry_thread_id.is_none()
+                && let Some(cause) = RealtimeFailureCause::from_close(reason.as_deref())
+            {
+                self.record_realtime_failure(cause);
+            }
         }
         let stop_explained =
             self.realtime_conversation.failure_recorded || self.realtime_conversation.taken_over;
@@ -1875,7 +1972,8 @@ impl ChatWidget {
             self.start_realtime_conversation(thread_id);
             return;
         }
-        if let Some(reason) = reason
+        if !system_sleep
+            && let Some(reason) = reason
             && reason != "error"
             && !(stop_explained && reason == "requested")
         {
@@ -1897,6 +1995,54 @@ impl ChatWidget {
         }
     }
 
+    pub(super) fn accept_pending_system_sleep(&mut self) -> bool {
+        let session = &mut self.realtime_conversation;
+        if session.end == RealtimeEnd::Pending
+            && session.phase == RealtimeConversationPhase::Active
+            && !session.failure_recorded
+            && let Some(start) = session.active_since
+            && let Some(sleep) = self.app_event_tx.system_sleep.observed_at()
+            && let Some(duration) = sleep.checked_duration_since(start)
+        {
+            session.end = RealtimeEnd::SystemSleep;
+            session.finished_duration = Some(duration);
+        }
+        session.end == RealtimeEnd::SystemSleep
+    }
+
+    pub(crate) fn on_realtime_stop_request_error(&mut self, message: String) {
+        if self.accept_pending_system_sleep() {
+            if self.realtime_conversation.sleep_stop == SleepStop::TransportClosed {
+                self.reset_realtime_conversation();
+            } else {
+                self.realtime_conversation.sleep_stop = SleepStop::Rejected;
+            }
+            return;
+        }
+        self.reset_realtime_conversation();
+        self.add_realtime_error(message);
+    }
+
+    pub(crate) fn waiting_for_sleep_stop(&self) -> bool {
+        self.realtime_conversation.phase == RealtimeConversationPhase::Stopping
+            && self.realtime_conversation.end == RealtimeEnd::SystemSleep
+    }
+
+    pub(crate) fn on_realtime_sleep_stop_timeout(&mut self, attempt_id: u64) {
+        if self.realtime_conversation.attempt_id == attempt_id && self.waiting_for_sleep_stop() {
+            self.reset_realtime_conversation();
+            self.request_redraw();
+        }
+    }
+
+    pub(crate) fn on_system_sleep(&mut self) {
+        if self.realtime_conversation.phase == RealtimeConversationPhase::Active
+            && self.accept_pending_system_sleep()
+        {
+            self.stop_realtime_conversation();
+        }
+    }
+
     fn finish_realtime_session_metrics(&mut self) {
         self.capture_realtime_session_duration();
         if let Some(duration) = self.realtime_conversation.finished_duration.take() {
@@ -1907,15 +2053,22 @@ impl ChatWidget {
             };
             self.session_telemetry
                 .counter("codex.voice.session.ended", /*inc*/ 1, &[]);
+            let attributes: &[(&str, &str)] =
+                if self.realtime_conversation.end == RealtimeEnd::SystemSleep {
+                    &[("outcome", outcome), ("end_reason", "system_sleep")]
+                } else {
+                    &[("outcome", outcome)]
+                };
             self.session_telemetry.record_duration(
                 "codex.voice.session.duration",
                 duration,
-                &[("outcome", outcome)],
+                attributes,
             );
         }
     }
 
     pub(crate) fn reset_realtime_conversation(&mut self) -> Option<ThreadId> {
+        self.accept_pending_system_sleep();
         if self.realtime_conversation_is_running() {
             self.app_event_tx
                 .send(AppEvent::RealtimeConversationStateChanged);

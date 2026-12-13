@@ -335,6 +335,8 @@ impl std::fmt::Debug for OriginRequestHandle {
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, IntoStaticStr)]
 pub(crate) enum AppEvent {
+    /// The local operating system is entering sleep.
+    SystemSleep,
     ThreadViewEvent {
         view_id: crate::backend_id::ThreadViewId,
         event: Box<AppEvent>,
@@ -1530,6 +1532,10 @@ pub(crate) enum AppEvent {
         control: VoiceControl,
     },
     RealtimeConversationStateChanged,
+    RealtimeSleepStopTimeout {
+        thread_id: ThreadId,
+        attempt_id: u64,
+    },
     RealtimeSessionLockStopped {
         thread_id: ThreadId,
     },

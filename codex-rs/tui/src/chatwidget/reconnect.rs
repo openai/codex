@@ -80,6 +80,11 @@ impl ChatWidget {
     }
 
     pub(crate) fn record_realtime_disconnect_failure(&mut self) {
+        if self.realtime_conversation.end == super::realtime::RealtimeEnd::Backend
+            || self.accept_pending_system_sleep()
+        {
+            return;
+        }
         if matches!(
             self.realtime_conversation.phase,
             RealtimeConversationPhase::Starting | RealtimeConversationPhase::Active

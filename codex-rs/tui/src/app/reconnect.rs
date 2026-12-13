@@ -490,6 +490,7 @@ impl App {
         receiver: &mut mpsc::UnboundedReceiver<AppEvent>,
     ) {
         let (tx, rx) = mpsc::unbounded_channel();
+        self.app_event_tx.system_sleep.replace(tx.clone());
         self.app_event_tx = self.app_event_tx.new_scope(tx.clone());
         self.pending_thread_switch_resets = 0;
         self.retain_views_for_reset(/*keep_subscribed_views*/ false);

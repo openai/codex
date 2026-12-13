@@ -193,6 +193,16 @@ impl App {
             owner.reset_realtime_conversation();
             owner.finish_closed_turn();
         }
+        // Capture ordering before foreground delivery is queued or a parked owner runs.
+        if matches!(
+            notification,
+            ServerNotification::ThreadRealtimeError(_)
+                | ServerNotification::ThreadRealtimeClosed(_)
+        ) && self.voice_owner_thread_id() == Some(thread_id)
+            && let Some(owner) = self.voice_widget_for_thread(thread_id)
+        {
+            owner.observe_realtime_terminal(notification);
+        }
         if let Some(owner) = self.background_voice.as_mut()
             && owner.thread_id() == Some(thread_id)
         {

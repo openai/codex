@@ -243,6 +243,7 @@ mod streaming;
 mod style;
 mod subscription;
 mod system_motion;
+mod system_sleep;
 mod task_mentions;
 mod temporary_structured_request;
 mod terminal_capabilities;
