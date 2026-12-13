@@ -1172,10 +1172,16 @@ mod tests {
             StreamController::new(Some(usize::from(width) - 2), cwd, HistoryRenderMode::Rich);
         stream.push("افتح `--file.rs` ثم ش");
         stream.push("غل Codex 123 (مَرْحَبًا)");
-        let preview = stream.current_tail_lines();
-        let tail = StreamingAgentTailCell::new(preview, stream.tail_starts_stream());
-        let mut live = tail.display_hyperlink_lines(width);
-        bidi::paint_rows(&mut live, width.into());
+        let live_last_line = |stream: &StreamController| {
+            let preview = stream.current_tail_lines();
+            let tail = StreamingAgentTailCell::new(preview, stream.tail_starts_stream());
+            let mut live = tail.display_hyperlink_lines(width);
+            bidi::paint_rows(&mut live, width.into());
+            live.last().unwrap().line.to_string()
+        };
+        let live_paragraph = live_last_line(&stream);
+        stream.push("\n\n### اكتب شرح Google Gemini هنا");
+        let live_heading = live_last_line(&stream);
         let (committed, source) = stream.finalize();
         let finalized = AgentMarkdownCell::new(source.unwrap(), cwd);
         let question = "مرحبا https://example.org/?a=1&b=2#help";
@@ -1205,10 +1211,10 @@ mod tests {
             .rows(/*start*/ 0, width)
             .filter(|row| !row.trim().is_empty())
             .collect::<Vec<_>>();
-        assert_eq!(rows.len(), 3);
-        assert_eq!(rows[1], rows[2]);
-        assert_eq!(live[0].line.to_string(), rows[1]);
-        insta::assert_snapshot!(rows[..2].join("\n"));
+        assert_eq!(rows.len(), 5);
+        assert_eq!(rows[1..3], rows[3..]);
+        assert_eq!([live_paragraph, live_heading], rows[1..3]);
+        insta::assert_snapshot!(rows[..3].join("\n"));
     }
 
     #[test]
