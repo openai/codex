@@ -35,6 +35,27 @@ fn press(view: &mut TranscriptView, cells: &[Arc<dyn HistoryCell>], code: KeyCod
 }
 
 #[test]
+fn select_enter_opens_an_offscreen_link_before_redraw() {
+    let cells: [Arc<dyn HistoryCell>; 2] = [
+        Arc::new(AgentMarkdownCell::new(
+            "[guide](https://example.org)".into(),
+            std::path::Path::new("/"),
+        )),
+        cell(&["more text"; 8]),
+    ];
+    let mut view = TranscriptView::default();
+    render(&mut view, &cells);
+    assert!(view.visible.iter().all(|row| row.index == 1));
+    assert!(view.begin_select_mode(&cells));
+    press(&mut view, &cells, KeyCode::Char('g'));
+    assert!(matches!(
+        view.handle_key(KeyCode::Enter.into(), &cells),
+        Some(ViewAction::OpenLink(url)) if url == "https://example.org"
+    ));
+    assert!(view.is_select_mode());
+}
+
+#[test]
 fn entry_starts_on_the_last_selectable_visible_line() {
     for (cells, expected) in [
         (vec![cell(&["top"]), cell(&["bottom"])], "b"),
@@ -900,6 +921,29 @@ fn select_at_match(cells: &[Arc<dyn HistoryCell>], width: u16, query: &str) -> T
 
 fn mark_markdown(view: &mut TranscriptView, cells: &[Arc<dyn HistoryCell>]) {
     press(view, cells, KeyCode::Char('m'));
+}
+
+#[test]
+fn linked_table_cell_shows_both_shortcuts_when_they_fit() {
+    let cells: [Arc<dyn HistoryCell>; 1] = [Arc::new(AgentMarkdownCell::new(
+        "| Name | Link |\n|---|---|\n| Manual | [guide](https://example.org) |".into(),
+        std::path::Path::new("/"),
+    ))];
+    let mut view = select_at_match(&cells, /*width*/ 40, "guide");
+    let config =
+        serde_json::from_value(serde_json::json!({"pager": {"mark_markdown": "z"}})).unwrap();
+    view.set_keymap_bindings(&crate::keymap::RuntimeKeymap::from_config(&config).unwrap());
+    let hints = [100, 32, 16].map(|width| {
+        view.footer_with_navigation(width, crate::motion::MotionMode::Reduced, "")
+            .unwrap()
+            .text
+            .to_string()
+    });
+    insta::assert_snapshot!(hints.join("\n"), @r"
+    arrows/hjkl move · v mark text · V mark lines · z mark cell · / find · enter open link · q close
+    z mark cell · enter open link
+    enter open link
+    ");
 }
 
 #[test]

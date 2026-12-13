@@ -143,6 +143,10 @@ impl TranscriptView {
     /// Resolve links in the last rendered transcript, sharing geometry with click activation.
     pub(crate) fn reader_link_at(&self, column: u16, row: u16) -> Option<ReaderLink> {
         let (_, link) = self.raw_link_at(ScreenPosition::new(column, row))?;
+        self.reader_destination(link)
+    }
+
+    pub(super) fn reader_destination(&self, link: &TerminalHyperlink) -> Option<ReaderLink> {
         if self.agent_links.is_some()
             && let Some(agent) = link.agent_id()
         {

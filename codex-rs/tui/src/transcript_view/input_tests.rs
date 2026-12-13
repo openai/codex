@@ -175,6 +175,40 @@ fn hover_links_match_wrapped_click_targets_and_refresh_after_scrolling() {
 }
 
 #[test]
+fn select_enter_opens_the_keyboard_cursor_link_unless_text_is_marked() {
+    let (mut view, cells) = transcript(
+        "[first](https://example.com/one) [wide 界 wrapped label](https://example.com/two)",
+        /*width*/ 14,
+    );
+    assert!(view.begin_select_mode(&cells));
+    view.handle_key(KeyCode::Char('g').into(), &cells);
+    view.handle_key(KeyCode::Char('e').into(), &cells);
+    view.render(view.area, &mut Buffer::empty(view.area), &cells);
+    let other = view
+        .area
+        .positions()
+        .find(|p| view.link_at(p.x, p.y).as_deref() == Some("https://example.com/two"))
+        .expect("second link");
+    view.handle_mouse(mouse(MouseEventKind::Moved, other.x, other.y), &cells);
+
+    let footer = view
+        .footer_with_navigation(/*width*/ 32, crate::motion::MotionMode::Reduced, "")
+        .unwrap();
+    insta::assert_snapshot!(footer.text.to_string(), @"enter open link · q close");
+    assert!(matches!(
+        view.handle_key(KeyCode::Enter.into(), &cells),
+        Some(ViewAction::OpenLink(url)) if url == "https://example.com/one"
+    ));
+    assert!(view.is_select_mode());
+
+    view.handle_key(KeyCode::Char('v').into(), &cells);
+    assert!(matches!(
+        view.handle_key(KeyCode::Enter.into(), &cells),
+        Some(ViewAction::CopyAndFollow(text)) if text == "t"
+    ));
+}
+
+#[test]
 fn agent_activity_underlines_the_full_wrapped_label() {
     use codex_app_server_protocol::SubAgentActivityKind;
     use codex_app_server_protocol::ThreadItemPayload;

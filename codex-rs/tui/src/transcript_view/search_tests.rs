@@ -233,6 +233,25 @@ fn dot_beginning_waits_for_the_oldest_page_and_skips_the_room_header() {
 }
 
 #[test]
+fn dot_select_link_hint_keeps_message_actions() {
+    let cells = [dot_message("[guide](https://example.org)")];
+    let mut view = TranscriptView::default();
+    let area = Rect::new(0, 0, 88, 6);
+    view.render(area, &mut Buffer::empty(area), &cells);
+    assert!(view.begin_select_mode(&cells));
+    view.handle_key(KeyCode::Char('s').into(), &cells);
+    let hints = [88, 60].map(|width| view.dot_footer(width).unwrap().text.to_string());
+    insta::assert_snapshot!(hints.join("\n"), @r"
+    Select text · Enter open link · v mark · arrows move · c copy · r reply · Esc back
+    Enter open link · c copy · r reply · v mark · Esc back
+    ");
+    assert!(matches!(
+        view.handle_key(KeyCode::Enter.into(), &cells),
+        Some(ViewAction::OpenLink(url)) if url == "https://example.org"
+    ));
+}
+
+#[test]
 fn dot_raw_mode_exposes_markdown_and_whole_copy_strips_controls() {
     let cells = vec![dot_message(
         "\x1b[31m[Read](https://example.org)\x1b[0m\ttext\nnext\x07",

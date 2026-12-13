@@ -6,6 +6,7 @@
 
 use super::*;
 use crate::key_hint::KeyBindingListExt;
+use crate::terminal_hyperlinks::ReaderLink;
 use crate::text_selection::SelectionUnit;
 use crossterm::event::KeyCode;
 use crossterm::event::KeyEvent;
@@ -131,6 +132,16 @@ impl SelectMode {
         self.mark.map_or(selection.end, |mark| mark.active)
     }
 
+    fn cursor_position(self, cursor: Anchor, layout: &TextLayout) -> (usize, u16) {
+        let row = layout
+            .row_for_offset(cursor.offset)
+            .saturating_add_signed(cursor.row_bias.saturating_neg());
+        let column = self
+            .padding_column(layout.width)
+            .unwrap_or_else(|| layout.column_for_offset_on_row(row, cursor.offset));
+        (row, column)
+    }
+
     fn padding_column(self, width: u16) -> Option<u16> {
         self.mark
             .and_then(|mark| mark.table().map(|table| table.active))
@@ -246,6 +257,13 @@ impl TranscriptView {
         {
             let Some(text) = self.selected_text(cells).filter(|text| !text.is_empty()) else {
                 if code == KeyCode::Enter {
+                    // Motion can take the caret outside the last painted rows before Enter.
+                    if let Some(selection) = &self.selection
+                        && let Some(layout) = self.layout(cells, self.resolve(cells, selection.end))
+                        && let Some(link) = self.select_cursor_link_in(&layout)
+                    {
+                        return Some(ViewAction::from(link));
+                    }
                     return Some(self.exit_select_mode());
                 }
                 return Some(ViewAction::Changed);
@@ -519,21 +537,17 @@ impl TranscriptView {
             return;
         };
         let cursor = mode.cursor(selection);
-        let Some((y, visible)) = self.visible.iter().enumerate().find(|(_, visible)| {
-            visible.key == cursor.key
-                && visible.row
-                    == visible
-                        .layout
-                        .row_for_offset(cursor.offset)
-                        .saturating_add_signed(cursor.row_bias.saturating_neg())
-        }) else {
+        let Some(visible) = self.visible.iter().find(|line| line.key == cursor.key) else {
             return;
         };
-        let column = mode.padding_column(self.area.width).unwrap_or_else(|| {
-            visible
-                .layout
-                .column_for_offset_on_row(visible.row, cursor.offset)
-        });
+        let (row, column) = mode.cursor_position(cursor, &visible.layout);
+        let Some(y) = self
+            .visible
+            .iter()
+            .position(|line| line.key == cursor.key && line.row == row)
+        else {
+            return;
+        };
         if column < self.area.width {
             let area = Rect::new(
                 self.area.x + column,
@@ -543,6 +557,24 @@ impl TranscriptView {
             );
             buf.set_style(area, crate::style::selection_style().not_underlined());
         }
+    }
+
+    fn select_cursor_link_in(&self, layout: &TextLayout) -> Option<ReaderLink> {
+        let mode = self.select_mode?;
+        if mode.mark.is_some() || matches!(self.content, RenderContent::Document) {
+            return None;
+        }
+        let (row, column) = mode.cursor_position(self.selection.as_ref()?.end, layout);
+        if column >= self.area.width {
+            return None;
+        }
+        self.reader_destination(layout.raw_link_at(row, column)?)
+    }
+
+    pub(super) fn select_cursor_link(&self) -> Option<ReaderLink> {
+        let key = self.selection.as_ref()?.end.key;
+        let visible = self.visible.iter().find(|row| row.key == key)?;
+        self.select_cursor_link_in(&visible.layout)
     }
 
     pub(super) fn adopt_select_mouse_range(&mut self) {

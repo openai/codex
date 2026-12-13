@@ -14,6 +14,15 @@ use crossterm::event::KeyCode;
 use unicode_width::UnicodeWidthStr;
 
 impl TranscriptView {
+    fn markdown_mark_hint(&self) -> Option<String> {
+        let label = self.block_hint()?;
+        let mark = self
+            .disclosure
+            .keymap
+            .primary_hint(crate::keymap::KeymapContext::Pager, "mark_markdown")?;
+        Some(format!("{} mark {label}", mark.display_label()))
+    }
+
     pub(crate) fn footer_with_navigation(
         &self,
         width: u16,
@@ -78,21 +87,30 @@ impl TranscriptView {
                         )
                     };
                 [full, short, minimal, "esc clear"].map(str::to_owned)
-            } else if !has_selected_text
-                && let Some(label) = self.block_hint()
-                && let Some(mark) = self
-                    .disclosure
-                    .keymap
-                    .primary_hint(crate::keymap::KeymapContext::Pager, "mark_markdown")
-            {
-                let mark = mark.display_label();
+            } else if self.select_cursor_link().is_some() {
+                let mark = self.markdown_mark_hint().filter(|mark| {
+                    mark.width() + " · enter open link".width() <= usize::from(width)
+                });
+                let (extra, compact) = match mark {
+                    Some(mark) => (format!(" · {mark}"), format!("{mark} · enter open link")),
+                    None => (String::new(), "enter open link · q close".to_owned()),
+                };
                 [
                     format!(
-                        "arrows/hjkl move · v mark text · V mark lines · {mark} mark {label} · / find · q close"
+                        "arrows/hjkl move · v mark text · V mark lines{extra} · / find · enter open link · q close"
                     ),
-                    format!("arrows move · {mark} mark {label} · v mark text"),
-                    format!("{mark} mark {label} · q close"),
-                    format!("{mark} mark {label}"),
+                    format!("arrows/hjkl move · v mark{extra} · enter open link · q close"),
+                    compact,
+                    "enter open link".to_owned(),
+                ]
+            } else if !has_selected_text && let Some(mark) = self.markdown_mark_hint() {
+                [
+                    format!(
+                        "arrows/hjkl move · v mark text · V mark lines · {mark} · / find · q close"
+                    ),
+                    format!("arrows move · {mark} · v mark text"),
+                    format!("{mark} · q close"),
+                    mark,
                 ]
             } else if has_selected_text {
                 let copy = crate::key_hint::ctrl(KeyCode::Char('c')).display_label();
@@ -313,6 +331,7 @@ pub(super) fn navigation_line(navigation: &str) -> Line<'static> {
         let action = [
             " copy & follow",
             " copy & latest",
+            " open link",
             " clear selection",
             " copy+↓",
             " extend cells",

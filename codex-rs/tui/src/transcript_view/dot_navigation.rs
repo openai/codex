@@ -558,6 +558,15 @@ impl TranscriptView {
         } else if focus.is_none() {
             self.reply_focus?;
             "Replies · Esc back".into()
+        } else if self.select_cursor_link().is_some() {
+            let full = format!(
+                "Select text · Enter open link · v mark · arrows move · c copy{reply} · Esc back"
+            );
+            if unicode_width::UnicodeWidthStr::width(full.as_str()) <= usize::from(width) {
+                full
+            } else {
+                format!("Enter open link · c copy{reply} · v mark · Esc back")
+            }
         } else if self.select_mode.is_some() {
             format!("Select text · v mark · arrows move · c copy{reply} · Esc back")
         } else if self.reply_focus.is_some() && width < 60 {
