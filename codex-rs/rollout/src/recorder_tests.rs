@@ -1095,6 +1095,7 @@ async fn creation_meta_is_ready_only_after_the_first_line_is_flushed() -> std::i
             cwd: home.path().to_path_buf(),
             ..Default::default()
         },
+        crate::RolloutGitInfo::CollectOnWrite,
         /*writer_lock*/ None,
     );
     let task = Arc::clone(&state.writer_task);
@@ -1126,7 +1127,6 @@ async fn writer_state_retries_write_error_before_reporting_flush_success() -> st
         directories_to_sync: Vec::new(),
         pending_items: Vec::new(),
         meta: None,
-        cwd: home.path().to_path_buf(),
         rollout_path: rollout_path.clone(),
         ordinal_state: RolloutOrdinalState::Legacy,
         last_logged_error: None,

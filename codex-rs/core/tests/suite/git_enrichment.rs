@@ -256,7 +256,7 @@ async fn startup_prewarm_skips_git_enrichment_and_user_turn_observes_fresh_state
 ) -> Result<()> {
     skip_if_no_network!(Ok(()));
 
-    let (repo, head) = create_git_repo()?;
+    let (repo, initial_head) = create_git_repo()?;
     let saved_git = TempDir::new()?;
     if matches!(git_metadata, GitMetadataAtStartup::RestoredAfterPrewarm) {
         std::fs::rename(repo.path().join(".git"), saved_git.path().join("git"))?;
@@ -299,6 +299,9 @@ async fn startup_prewarm_skips_git_enrichment_and_user_turn_observes_fresh_state
     if matches!(git_metadata, GitMetadataAtStartup::RestoredAfterPrewarm) {
         std::fs::rename(saved_git.path().join("git"), repo.path().join(".git"))?;
     }
+    run_git(repo.path(), &["checkout", "-qb", "next"])?;
+    run_git(repo.path(), &["commit", "--allow-empty", "-qm", "next"])?;
+    let head = run_git(repo.path(), &["rev-parse", "HEAD"])?;
     std::fs::write(repo.path().join("untracked.txt"), "dirty\n")?;
     test.submit_turn("inspect the workspace").await?;
     let turn = server
@@ -311,7 +314,18 @@ async fn startup_prewarm_skips_git_enrichment_and_user_turn_observes_fresh_state
         expected_workspace(repo.path(), &head, /*has_changes*/ true)
     );
 
+    let rollout_path = test.codex.rollout_path().context("rollout path")?;
     test.codex.shutdown_and_wait().await?;
+    let header = codex_rollout::read_session_meta_line(&rollout_path).await?;
+    let expected = match git_metadata {
+        GitMetadataAtStartup::Present => json!({
+            "commit_hash": initial_head,
+            "branch": "main",
+            "repository_url": ORIGIN_URL,
+        }),
+        GitMetadataAtStartup::RestoredAfterPrewarm => Value::Null,
+    };
+    assert_eq!(serde_json::to_value(header.git)?, expected);
     server.shutdown().await;
     Ok(())
 }

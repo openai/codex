@@ -4,8 +4,6 @@ use std::time::Instant;
 use chrono::DateTime;
 use chrono::NaiveDateTime;
 use chrono::Utc;
-use codex_git_utils::collect_git_info;
-use codex_git_utils::get_git_repo_root;
 use codex_protocol::ThreadId;
 use codex_protocol::items::TurnItem;
 use codex_protocol::protocol::EventMsg;
@@ -58,18 +56,10 @@ impl ThreadMetadataSync {
     pub(crate) async fn for_create(
         params: &CreateThreadParams,
         inherited_preview: Option<&str>,
-    ) -> Self {
+    ) -> (Self, Option<GitInfo>) {
         let created_at = Utc::now();
         let cwd = params.metadata.cwd.clone().unwrap_or_default();
-        let git_info = if get_git_repo_root(cwd.as_path()).is_some() {
-            collect_git_info(cwd.as_path()).await.map(|info| GitInfo {
-                commit_hash: info.commit_hash,
-                branch: info.branch,
-                repository_url: info.repository_url,
-            })
-        } else {
-            None
-        };
+        let git_info = codex_rollout::collect_session_git_info(&cwd).await;
         let guardian_review = codex_state::is_guardian_review_source(&params.source);
         let update = ThreadMetadataPatch {
             name: (guardian_review && params.history_mode == ThreadHistoryMode::Paginated)
@@ -89,11 +79,11 @@ impl ThreadMetadataSync {
             agent_path: Some(params.source.get_agent_path().map(Into::into)),
             cwd: Some(cwd.clone()),
             cli_version: Some(env!("CARGO_PKG_VERSION").to_string()),
-            git_info: git_info.map(git_info_patch_from_observation),
+            git_info: git_info.clone().map(git_info_patch_from_observation),
             memory_mode: Some(params.metadata.memory_mode),
             ..Default::default()
         };
-        Self {
+        let sync = Self {
             thread_id: params.thread_id,
             cwd_seen: !cwd.as_os_str().is_empty(),
             preview_seen: guardian_review
@@ -105,7 +95,8 @@ impl ThreadMetadataSync {
             last_touch_persisted_at: None,
             defer_create_update_until_history_exists: true,
             defer_resume_update_until_append: false,
-        }
+        };
+        (sync, git_info)
     }
 
     pub(crate) fn for_resume(
@@ -539,7 +530,7 @@ mod tests {
                 memory_mode: ThreadMemoryMode::Enabled,
             },
         };
-        let sync = ThreadMetadataSync::for_create(&params, /*inherited_preview*/ None).await;
+        let (sync, _) = ThreadMetadataSync::for_create(&params, /*inherited_preview*/ None).await;
 
         let update = sync.take_pending_update().expect("pending metadata update");
         assert_eq!(

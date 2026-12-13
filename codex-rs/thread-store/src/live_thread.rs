@@ -188,7 +188,8 @@ impl LiveThread {
         } else {
             None
         };
-        let metadata_sync =
+        // The first rollout write may happen after the user switches branches.
+        let (metadata_sync, git_info) =
             ThreadMetadataSync::for_create(&params, inherited_preview.as_deref()).await;
         match preparation {
             Some(preparation) => {
@@ -196,7 +197,11 @@ impl LiveThread {
                     .create_thread_with_preparation(params, preparation)
                     .await?;
             }
-            None => thread_store.create_thread(params).await?,
+            None => {
+                thread_store
+                    .create_thread_with_git_info(params, git_info)
+                    .await?
+            }
         }
         Ok(Self {
             thread_id,

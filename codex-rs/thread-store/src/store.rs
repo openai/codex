@@ -1,4 +1,5 @@
 use codex_protocol::ThreadId;
+use codex_protocol::protocol::GitInfo;
 use codex_protocol::protocol::SessionMeta;
 use codex_protocol::protocol::ThreadHistoryMode;
 use codex_protocol::realtime::RealtimeItem;
@@ -206,6 +207,15 @@ pub trait ThreadStore: Any + Send + Sync {
 
     /// Creates a new live thread.
     fn create_thread(&self, params: CreateThreadParams) -> ThreadStoreFuture<'_, ()>;
+
+    /// Stores that write an initial history header can reuse the live thread's Git snapshot.
+    fn create_thread_with_git_info(
+        &self,
+        params: CreateThreadParams,
+        _git_info: Option<GitInfo>,
+    ) -> ThreadStoreFuture<'_, ()> {
+        self.create_thread(params)
+    }
 
     /// Creates a thread using implementation-owned state prepared before Core startup.
     ///
