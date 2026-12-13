@@ -3392,16 +3392,33 @@ async fn slash_mcp_login_targets_the_active_thread() {
     let thread_id = ThreadId::new();
     chat.thread_id = Some(thread_id);
 
-    for (args, expected_name, expected_environment_id) in [
-        ("enterprise", "enterprise", None),
-        ("Team's notes", "Team's notes", None),
+    for (prefix, args, expected_name, expected_environment_id) in [
+        (Some("sam"), "sample-files", "sample-files", None),
+        (Some("-s"), "-sample", "-sample", None),
+        (Some("Team's - "), "Team's - notes", "Team's - notes", None),
         (
+            None,
             "\"Team notes\" --environment env-b",
             "Team notes",
             Some("env-b"),
         ),
     ] {
-        submit_composer_text(&mut chat, &format!("/mcp login {args}"));
+        let completed = format!("/mcp login {args}");
+        if let Some(prefix) = prefix {
+            let draft = format!("/mcp login {prefix}");
+            queue_composer_text_with_tab(&mut chat, &draft);
+            let AppEvent::FetchMcpServerNames { request_id, .. } = rx.try_recv().unwrap() else {
+                panic!()
+            };
+            assert_eq!(chat.bottom_pane.composer_text(), draft);
+            chat.on_mcp_server_names(request_id, Some(vec![args.into()]));
+            chat.handle_key_event(KeyCode::Tab.into());
+            assert_eq!(chat.bottom_pane.composer_text(), completed);
+            assert_matches!(rx.try_recv(), Err(TryRecvError::Empty));
+            chat.handle_key_event(KeyCode::Enter.into());
+        } else {
+            submit_composer_text(&mut chat, &completed);
+        }
         assert_matches!(rx.try_recv(), Ok(AppEvent::FollowTranscript));
         assert_matches!(
             rx.try_recv(),
@@ -3411,6 +3428,35 @@ async fn slash_mcp_login_targets_the_active_thread() {
         );
     }
     assert!(op_rx.try_recv().is_err(), "expected no core op to be sent");
+}
+
+#[tokio::test]
+async fn slash_mcp_login_tab_preserves_collapsed_paste() {
+    let (mut chat, mut rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+    let thread_id = ThreadId::new();
+    chat.thread_id = Some(thread_id);
+    let paste = format!("login sample-files{}", " ".repeat(1024));
+    let expanded = format!("/mcp {paste}");
+
+    for (running, head) in [(true, "lo"), (false, "login"), (true, ""), (false, "")] {
+        chat.bottom_pane.set_task_running(running);
+        chat.bottom_pane
+            .set_composer_text(format!("/mcp {head}"), Vec::new(), Vec::new());
+        chat.handle_paste(paste[head.len()..].to_owned());
+        let collapsed = chat.bottom_pane.composer_text();
+        assert_ne!(collapsed, expanded);
+        chat.handle_key_event(KeyEvent::from(KeyCode::Tab));
+        assert_eq!(chat.bottom_pane.composer_text(), collapsed);
+        assert_eq!(chat.bottom_pane.composer_text_with_pending(), expanded);
+        assert!(chat.input_queue.queued_user_messages.is_empty());
+        assert_matches!(rx.try_recv(), Err(TryRecvError::Empty));
+    }
+
+    submit_current_composer(&mut chat);
+    assert_matches!(rx.try_recv(), Ok(AppEvent::FollowTranscript));
+    assert_matches!(rx.try_recv(), Ok(AppEvent::StartMcpLogin { name, thread_id: actual, .. })
+        if name == "sample-files" && actual == thread_id);
+    assert_no_submit_op(&mut op_rx);
 }
 
 #[tokio::test]

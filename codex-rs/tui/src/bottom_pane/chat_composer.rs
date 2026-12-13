@@ -67,6 +67,9 @@
 //! [`ChatComposer::handle_key_event_without_popup`]. After every handled key, we call
 //! [`ChatComposer::sync_popups`] so UI state follows the latest buffer/cursor.
 //! The composer submit shortcut remains active while slash-argument suggestions are open.
+//! A server-name target opens the argument popup before inventory arrives. Tab accepts a
+//! selection without replacing later lines or stays in the popup when there is no match.
+//! Escape resumes ordinary key routing.
 //! A pending backend handoff uses the basic editor and paste detection while holding submission.
 //! Redraws preserve the paste detector's window so trailing keys stay with the outgoing composer.
 //! Fresh Vim drafts start in Insert; Normal `/` and `?` search the composer.

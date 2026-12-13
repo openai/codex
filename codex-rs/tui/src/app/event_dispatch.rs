@@ -2084,6 +2084,12 @@ impl App {
             AppEvent::FetchMcpInventory { detail, thread_id } => {
                 self.fetch_mcp_inventory(app_server, detail, thread_id);
             }
+            AppEvent::FetchMcpServerNames { request_id, environment_id } => {
+                self.fetch_mcp_server_names(app_server, request_id, environment_id);
+            }
+            AppEvent::McpServerNamesLoaded { request_id, names } => {
+                self.chat_widget.on_mcp_server_names(request_id, names);
+            }
             AppEvent::StartMcpLogin { name, environment_id, thread_id } => {
                 if self.pending_mcp_login_start.is_some() {
                     self.chat_widget.add_info_message(

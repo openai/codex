@@ -110,6 +110,7 @@ impl ChatWidget {
             ..Default::default()
         };
         self.bottom_pane.set_connectors_snapshot(/*snapshot*/ None);
+        self.bottom_pane.invalidate_mcp_server_names();
         self.bottom_pane
             .dismiss_view_by_id(CONNECTORS_SELECTION_VIEW_ID);
     }

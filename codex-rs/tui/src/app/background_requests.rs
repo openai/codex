@@ -94,6 +94,55 @@ impl App {
         });
     }
 
+    pub(super) fn fetch_mcp_server_names(
+        &self,
+        app_server: &AppServerSession,
+        request_id: Uuid,
+        environment_id: Option<String>,
+    ) {
+        let tx = self.chat_widget.event_sender().clone();
+        // A login always targets the active session. Never fall back to global inventory.
+        let Some(thread) = self.mcp_inventory_request_thread_id(self.chat_widget.thread_id())
+        else {
+            tx.send(AppEvent::McpServerNamesLoaded {
+                request_id,
+                names: None,
+            });
+            return;
+        };
+        let handle = app_server.request_handle();
+        let tui_tools = matches!(
+            app_server.thread_tool_transport(),
+            crate::dynamic_tools_mcp::ThreadToolTransport::Mcp(_)
+        );
+        tokio::spawn(async move {
+            let names = fetch_all_mcp_server_statuses(
+                handle,
+                McpServerStatusDetail::ToolsAndAuthOnly,
+                Some(thread),
+            )
+            .await
+            .ok()
+            .map(|rows| {
+                let mut names: Vec<_> = rows
+                    .into_iter()
+                    .filter(|row| environment_id.is_none() || row.environment_id == environment_id)
+                    .filter(|row| {
+                        !tui_tools
+                            || row.environment_id.is_some()
+                            || row.name != crate::dynamic_tools::NAMESPACE
+                    })
+                    .map(|row| row.name)
+                    .filter(|name| !name.trim().is_empty() && !name.contains(char::is_control))
+                    .collect();
+                names.sort_unstable();
+                names.dedup();
+                names
+            });
+            tx.send(AppEvent::McpServerNamesLoaded { request_id, names });
+        });
+    }
+
     fn mcp_inventory_request_thread_id(&self, thread_id: Option<ThreadId>) -> Option<ThreadId> {
         thread_id.filter(|thread_id| {
             self.active_thread_id() == Some(*thread_id)

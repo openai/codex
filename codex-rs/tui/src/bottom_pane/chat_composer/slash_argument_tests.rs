@@ -1,7 +1,9 @@
 #![cfg(test)]
 
 use super::*;
+use crate::app_event::AppEvent;
 use crate::bottom_pane::CommandPrefixHandling;
+use crate::render::renderable::Renderable;
 use pretty_assertions::assert_eq;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -81,6 +83,136 @@ fn slash_argument_completion_preserves_tail_and_enter_submits_literal() {
         composer.handle_key_event(KeyCode::Enter.into()).0,
         InputResult::CommandWithArgs(SlashCommand::Raw, "o".to_owned(), Vec::new())
     );
+}
+
+#[test]
+fn slash_mcp_login_opens_before_names_arrive() {
+    let (mut composer, mut rx) = super::super::tests::new_test_composer();
+    composer.set_disable_paste_burst(/*disabled*/ true);
+    for draft in ["/mc", "/mcp", "/mcp ", "/mcp l", "/mcp login"] {
+        set_named_draft(&mut composer, draft, draft.len());
+        assert!(composer.popup_active(), "{draft}");
+    }
+    assert!(rx.try_recv().is_err());
+    composer.set_task_running(/*running*/ true);
+    let tab = KeyCode::Tab.into();
+    let render = |composer: &ChatComposer| {
+        let width = 40;
+        let mut terminal =
+            Terminal::new(TestBackend::new(width, composer.desired_height(width))).unwrap();
+        terminal
+            .draw(|f| composer.render(f.area(), f.buffer_mut()))
+            .unwrap();
+        terminal.backend().to_string()
+    };
+    composer.handle_key_event(KeyCode::Char(' ').into());
+    let AppEvent::FetchMcpServerNames { request_id, .. } = rx.try_recv().unwrap() else {
+        panic!("expected server lookup");
+    };
+    assert_eq!(composer.handle_key_event(tab).0, InputResult::None);
+    let loading = render(&composer);
+    for ch in "sam".chars() {
+        composer.handle_key_event(KeyCode::Char(ch).into());
+    }
+    assert!(rx.try_recv().is_err());
+    let names = ["other", "sample-db", "sample-files"].map(String::from);
+    composer.on_mcp_server_names(request_id, Some(names.into()));
+    composer.handle_key_event(KeyCode::Down.into());
+    let selected = render(&composer);
+    assert_eq!(composer.handle_key_event(tab).0, InputResult::None);
+    assert_eq!(composer.current_text(), "/mcp login sample-files");
+    assert!(!composer.popup_active());
+
+    let draft = "/mcp login samX\nimportant";
+    set_named_draft(&mut composer, draft, "/mcp login samX\n".len());
+    let AppEvent::FetchMcpServerNames { request_id, .. } = rx.try_recv().unwrap() else {
+        panic!("expected server lookup");
+    };
+    composer.on_mcp_server_names(request_id, Some(vec!["sample-files".into()]));
+    assert_eq!(composer.handle_key_event(tab).0, InputResult::None);
+    assert_eq!(composer.current_text(), draft);
+    set_named_draft(&mut composer, draft, "/mcp login sam".len());
+    assert_eq!(composer.handle_key_event(tab).0, InputResult::None);
+    assert_eq!(
+        composer.current_text(),
+        "/mcp login sample-files\nimportant"
+    );
+    let completed = render(&composer);
+    insta::assert_snapshot!(
+        "mcp_server_picker",
+        format!("{loading}\n{selected}\n{completed}")
+    );
+}
+
+#[test]
+fn slash_mcp_login_empty_and_stale_results_do_not_dismiss_or_reopen_picker() {
+    let tab = KeyCode::Tab.into();
+    for names in [None, Some(vec![]), Some(vec!["other".into()])] {
+        let (mut composer, mut rx) = super::super::tests::new_test_composer();
+        composer.set_task_running(/*running*/ true);
+        let draft = "\n/mcp login sam";
+        set_named_draft(&mut composer, draft, draft.len());
+        let AppEvent::FetchMcpServerNames { request_id, .. } = rx.try_recv().unwrap() else {
+            panic!()
+        };
+        composer.on_mcp_server_names(request_id, names);
+        assert_eq!(composer.handle_key_event(tab).0, InputResult::None);
+        assert!(composer.popup_active());
+        assert_eq!(composer.current_text(), draft);
+        composer.handle_key_event(KeyCode::Esc.into());
+        composer.on_mcp_server_names(request_id, Some(vec!["sample-files".into()]));
+        assert!(!composer.popup_active());
+        let (result, _) = composer.handle_key_event(tab);
+        assert!(matches!(result, InputResult::Queued { .. }));
+    }
+    let (mut composer, _rx) = super::super::tests::new_test_composer();
+    let draft = "/mcp verbose ";
+    set_named_draft(&mut composer, draft, draft.len());
+    assert_eq!(
+        composer.handle_key_event(tab).0,
+        InputResult::CommandWithArgs(SlashCommand::Mcp, "verbose".into(), Vec::new())
+    );
+}
+
+#[test]
+fn slash_mcp_login_scope_change_rejects_old_names_and_preserves_settings() {
+    let (mut composer, mut rx) = super::super::tests::new_test_composer();
+    let empty = "/mcp LOGIN  --environment=env-b";
+    set_named_draft(&mut composer, empty, "/mcp LOGIN ".len());
+    let mut request = || match rx.try_recv().unwrap() {
+        AppEvent::FetchMcpServerNames {
+            request_id,
+            environment_id,
+        } if environment_id.as_deref() == Some("env-b") => request_id,
+        _ => panic!("expected scoped server lookup"),
+    };
+    let old = request();
+    composer.invalidate_mcp_server_names();
+    let draft = "/mcp LOGIN 'Team --ops' --environment=env-b";
+    set_named_draft(&mut composer, draft, "/mcp LOGIN 'Team".len());
+    composer.on_mcp_server_names(old, Some(vec!["Team stale".into()]));
+    composer.handle_key_event(KeyCode::Tab.into());
+    assert_eq!(composer.current_text(), draft);
+    composer.on_mcp_server_names(request(), Some(vec!["Team notes".into()]));
+    composer.handle_key_event(KeyCode::Tab.into());
+    assert_eq!(composer.current_text(), draft.replace("--ops", "notes"));
+    let draft = "/mcp login --environment env-b -- -";
+    set_named_draft(&mut composer, draft, draft.len());
+    composer.on_mcp_server_names(request(), Some(vec!["-sample".into()]));
+    composer.handle_key_event(KeyCode::Tab.into());
+    assert_eq!(composer.current_text(), format!("{draft}sample"));
+    let draft = "/mcp login Team\nnotes --environment=env-b";
+    set_named_draft(&mut composer, draft, "/mcp login Team\nn".len());
+    composer.on_mcp_server_names(request(), Some(vec!["Team notes".into()]));
+    assert_eq!(
+        composer.handle_key_event(KeyCode::Tab.into()).0,
+        InputResult::None
+    );
+    assert_eq!(composer.current_text(), draft);
+    let draft = "/mcp login srv --enX=dev";
+    set_named_draft(&mut composer, draft, draft.find('X').unwrap());
+    composer.handle_key_event(KeyCode::Tab.into());
+    assert_eq!(composer.current_text(), "/mcp login srv --environment=dev");
 }
 
 #[test]
@@ -221,6 +353,7 @@ fn named_setting_completion_preserves_tail_and_respects_shell_context() {
         "/model --speed=flex --speed s",
         "/statusline --colors --no-c",
         "/mcp verbose --env",
+        "/mcp login sample-files --environment env-b",
         "/mcp 'login' server --env",
         "/model __codex_completion_probe__ # --spe",
     ] {

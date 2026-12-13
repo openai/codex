@@ -1,0 +1,22 @@
+---
+source: tui/src/bottom_pane/chat_composer/slash_argument_tests.rs
+expression: "format!(\"{loading}\\n{selected}\\n{completed}\")"
+---
+"Loading MCP servers…                    "
+"                                        "
+"› /mcp login                            "
+"                                        "
+"                     100% context left  "
+
+"  sample-db                             "
+"› sample-files                          "
+"                                        "
+"› /mcp login sam                        "
+"                                        "
+"                     100% context left  "
+
+"                                        "
+"› /mcp login sample-files               "
+"  important                             "
+"                                        "
+"  tab to queue       100% context left  "

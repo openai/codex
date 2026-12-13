@@ -2628,6 +2628,15 @@ impl BottomPane {
         self.request_redraw();
     }
 
+    pub(crate) fn on_mcp_server_names(&mut self, id: uuid::Uuid, names: Option<Vec<String>>) {
+        self.composer.on_mcp_server_names(id, names);
+        self.request_redraw();
+    }
+
+    pub(crate) fn invalidate_mcp_server_names(&mut self) {
+        self.composer.invalidate_mcp_server_names();
+    }
+
     /// Settle typing before an accepted handoff image without starting shell mode.
     pub(crate) fn settle_before_handoff_image(&mut self) {
         self.composer
