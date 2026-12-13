@@ -411,6 +411,14 @@ impl TranscriptView {
         cells: &[Arc<dyn HistoryCell>],
         mode: MouseMode<'_>,
     ) -> Option<ViewAction> {
+        let is_wheel = matches!(
+            event.kind,
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
+        );
+        // A wheel report can arrive before the draw that cancels a lost drag.
+        if is_wheel && crate::tui::mouse_capture_disabled() {
+            self.end_drag();
+        }
         if mode == MouseMode::Interactive
             && let Some(action) = self.handle_follow_control_mouse(event)
         {
@@ -458,11 +466,7 @@ impl TranscriptView {
             return None;
         }
         // Wheel navigation supersedes the last drag position. A real drag event can resume it.
-        if matches!(
-            event.kind,
-            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
-        ) && let Some(selection) = &mut self.selection
-        {
+        if is_wheel && let Some(selection) = &mut self.selection {
             selection.pointer = None;
         }
         match event.kind {

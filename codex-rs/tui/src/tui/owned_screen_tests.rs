@@ -4,15 +4,23 @@
 
 use super::MouseCapture;
 use super::TuiEvent;
+use crate::history_cell::HistoryCell;
+use crate::history_cell::PlainHistoryCell;
 use crate::pager_overlay::Overlay;
+use crate::transcript_view::TranscriptView;
 use crossterm::event::KeyCode;
 use crossterm::event::KeyEvent;
 use crossterm::event::KeyModifiers;
+use crossterm::event::MouseButton;
+use crossterm::event::MouseEvent;
+use crossterm::event::MouseEventKind;
 use pretty_assertions::assert_eq;
+use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::layout::Size;
 use std::io::Write;
 use std::process::Command;
+use std::sync::Arc;
 
 const CHILD_ENV: &str = "CODEX_TUI_OWNED_SCREEN_CHILD";
 const SIXEL_RESIZE_MODE_ENV: &str = "CODEX_TUI_SIXEL_RESIZE_MODE";
@@ -99,6 +107,37 @@ async fn owned_screen_lifecycle_child() {
     tui.enter_alt_screen().expect("startup overlay");
     tui.set_mouse_capture(MouseCapture::Enabled)
         .expect("nested transcript input");
+    // A wheel report can beat the cleanup draw after capture is disabled.
+    let area = Rect::new(
+        /*x*/ 0, /*y*/ 0, /*width*/ 20, /*height*/ 4,
+    );
+    let cells: Vec<Arc<dyn HistoryCell>> = vec![Arc::new(PlainHistoryCell::new(
+        (0..10).map(|row| format!("row {row}").into()).collect(),
+    ))];
+    let screen = &super::ALTERNATE_SCREEN;
+    let policy = screen.mouse_policy();
+    for row in [1, area.bottom()] {
+        let mut view = TranscriptView::default();
+        view.render(area, &mut Buffer::empty(area), &cells);
+        let press = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 1,
+            row: 1,
+            modifiers: KeyModifiers::NONE,
+        };
+        view.handle_mouse(press, &cells);
+        assert!(view.has_pending_latest_selection());
+        screen.set_mouse_policy(crate::terminal_capabilities::MouseCapture::Disabled);
+        let wheel = MouseEvent {
+            kind: MouseEventKind::ScrollUp,
+            row,
+            ..press
+        };
+        view.handle_mouse(wheel, &cells);
+        assert!(!view.has_active_interaction());
+        assert_eq!(view.is_following(), row == area.bottom());
+        screen.set_mouse_policy(policy);
+    }
     tui.leave_alt_screen_for_handoff()
         .expect("yield transcript to editor");
     assert!(tui.mouse_capture == MouseCapture::Enabled);
