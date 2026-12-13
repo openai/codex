@@ -6186,6 +6186,7 @@ dependencies = [
  "codex-git-utils",
  "codex-protocol",
  "codex-utils-cargo-bin",
+ "codex-utils-process",
  "dunce",
  "pretty_assertions",
  "serde",

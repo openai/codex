@@ -3332,7 +3332,9 @@ impl ThreadManagerState {
             inherited_multi_agent_version: startup_context.multi_agent_version,
             git_enrichment_policy: if matches!(
                 &tracked_session_source,
-                SessionSource::Internal(InternalSessionSource::Guardian)
+                SessionSource::Internal(
+                    InternalSessionSource::Guardian | InternalSessionSource::MemoryConsolidation
+                )
             ) {
                 GitEnrichmentPolicy::Skip
             } else {
