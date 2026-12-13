@@ -104,6 +104,7 @@ pub(crate) struct GuardianReviewOptions {
 
 pub(super) struct GuardianReviewSessionConfig {
     pub(super) spawn_config: crate::config::Config,
+    pub(super) reviewer_header_model: Option<String>,
     pub(super) node_repl_policy: GuardianNodeReplPolicy,
     review_model: ReviewModel,
     deny_threshold_basis_points: Option<u16>,
@@ -142,7 +143,6 @@ pub(super) async fn guardian_review_session_config(
         .thread_extension_data
         .get::<codex_guardian_reviewer::ReviewerConfig<crate::config::Config>>()
         .ok_or_else(|| anyhow::anyhow!("Guardian reviewer configuration is not installed"))?;
-    let model_messages = ResolvedModelMessages::from_model(&guardian_model_info);
     let mut reviewer_config = (reviewer_config.0)(turn.config.as_ref())?;
     let inference = super::GuardianInferenceContext::for_config(
         &turn.config,
@@ -154,6 +154,15 @@ pub(super) async fn guardian_review_session_config(
     } else {
         (context.reasoning_summary, context.personality)
     };
+    let managed_reviewer = super::reviewer_config::managed_reviewer(
+        context,
+        session.services.models_manager.as_ref(),
+        &guardian_model_info,
+    );
+    // A refresh can change the template and threshold without changing the reviewer slug.
+    let model_messages = ResolvedModelMessages::from_model(
+        managed_reviewer.as_ref().unwrap_or(&guardian_model_info),
+    );
     let deny_threshold_basis_points = model_messages
         .auto_review()
         .deny_threshold_basis_points
@@ -168,6 +177,7 @@ pub(super) async fn guardian_review_session_config(
         model_messages,
         deny_threshold_basis_points,
         retrieval,
+        managed_reviewer.as_ref(),
     )?;
     if context.model_info.computer_use_review_required() {
         spawn_config
@@ -186,6 +196,9 @@ pub(super) async fn guardian_review_session_config(
     Ok(GuardianReviewSessionConfig {
         spawn_config,
         node_repl_policy: GuardianNodeReplPolicy::from_messages(model_messages),
+        reviewer_header_model: managed_reviewer
+            .filter(|reviewer| reviewer.slug != review_model.default_review_model_id)
+            .map(|reviewer| reviewer.slug),
         deny_threshold_basis_points,
         review_model,
         default_reasoning_effort: guardian_model_info.default_reasoning_level.clone(),
@@ -219,6 +232,7 @@ impl ReviewInput {
             parent_history: self.history,
             parent_context: self.context,
             spawn_config: config.spawn_config,
+            reviewer_header_model: config.reviewer_header_model,
             node_repl_policy: config.node_repl_policy,
             request: self.request,
             category,

@@ -114,11 +114,6 @@ impl Conversation {
             allowed_tools: Some(allowed),
             ..Default::default()
         });
-        options
-            .thread_extension_init
-            .insert(codex_core::guardian_review::reviewer_headers(
-                &options.config,
-            ));
         let stop_guard = stop.clone().drop_guard();
         let until = stop.clone();
         let reset = prepared.history_reset.clone();

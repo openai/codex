@@ -51,6 +51,7 @@ pub fn build_guardian_review_session_config(
     model_messages: ResolvedModelMessages<'_>,
     deny_threshold_basis_points: Option<u16>,
     retrieval: ReviewRetrieval,
+    managed_reviewer: Option<&ModelInfo>,
 ) -> anyhow::Result<Config> {
     guardian_config.model = Some(active_model.to_owned());
     guardian_config.model_reasoning_effort = reasoning_effort;
@@ -59,6 +60,13 @@ pub fn build_guardian_review_session_config(
     // Managed rules need a template with policy slots unless the host supplies its own.
     let policy_template = match guardian_config.guardian_policy_template.as_deref() {
         Some(template) => template,
+        None if let Some(template) = managed_reviewer
+            .map(ResolvedModelMessages::from_model)
+            .map(|messages| messages.auto_review().policy_template)
+            .filter(|template| template.contains("{{ tenant_policy_config }}")) =>
+        {
+            template
+        }
         None if guardian_config.requires_trusted_guardian_template() => {
             ResolvedModelMessages::bundled()
                 .auto_review()
@@ -112,6 +120,69 @@ pub fn build_guardian_review_session_config(
     }
     Ok(guardian_config)
 }
+
+/// Only a live first-party assignment can supply a managed reviewer's metadata.
+/// The header follows the assignment even when the host or bundled template wins.
+pub(super) fn managed_reviewer(
+    context: &super::GuardianReviewContext,
+    manager: &dyn ModelsManager,
+    selected: &CatalogModel,
+) -> Option<ModelInfo> {
+    use codex_config::RequirementSource;
+    use codex_model_provider::provider_uses_first_party_auth_path;
+    use codex_model_provider_info::OPENAI_PROVIDER_ID;
+    use codex_protocol::openai_models::ModelOrigin;
+
+    let turn = context.turn();
+    let config = &turn.config;
+    let parent = &context.model_info;
+    let provider = turn.provider.info();
+    if config.guardian_model_provider.is_some()
+        || !matches!(
+            config
+                .config_layer_stack
+                .requirements()
+                .guardian_policy_config_source,
+            Some(RequirementSource::EnterpriseManaged { .. })
+        )
+        || config.managed_guardian_policy()? != config.guardian_policy_config.as_deref()?
+        || config.model_provider_id != OPENAI_PROVIDER_ID
+        || !provider.is_openai()
+        || !provider_uses_first_party_auth_path(provider)
+        || provider.base_url.is_some()
+        || provider.model_catalog_url.is_some()
+        || config.model_catalog.is_some()
+        || parent.origin != ModelOrigin::Provider
+        || selected.origin != ModelOrigin::Provider
+        || !manager
+            .auth_manager()
+            .is_some_and(AuthManager::current_auth_uses_codex_backend)
+    {
+        return None;
+    }
+    // Provider metadata can come from disk. Verify the assignment and read the
+    // exact reviewer's template from one response for the current credentials.
+    let catalog = manager.refreshed_model_catalog()?;
+    let live_parent = catalog.iter().find(|entry| entry.slug == parent.slug)?;
+    let assigned = live_parent
+        .auto_review_model_override
+        .as_deref()
+        .unwrap_or_else(|| turn.provider.approval_review_preferred_model());
+    if live_parent.auto_review_model_override != parent.auto_review_model_override
+        || assigned != selected.slug
+    {
+        return None;
+    }
+    catalog
+        .iter()
+        .filter(|entry| entry.slug == selected.slug)
+        .min_by_key(|entry| entry.priority)
+        .cloned()
+}
+
+#[cfg(test)]
+#[path = "reviewer_config_tests.rs"]
+mod tests;
 
 /// Resolves the reviewer from its inference provider's catalog.
 /// Inherited routing retries a missing default once before falling back to the parent;

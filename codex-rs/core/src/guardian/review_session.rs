@@ -111,6 +111,7 @@ pub(crate) struct GuardianReviewSessionParams {
     // Checkpoint selection and thread-owned prompt evidence must use the same history.
     pub(crate) parent_history: ContextManager,
     pub(crate) spawn_config: Config,
+    pub(super) reviewer_header_model: Option<String>,
     pub(crate) node_repl_policy: GuardianNodeReplPolicy,
     pub(crate) request: GuardianApprovalRequest,
     pub(crate) category: GuardianScope,
@@ -153,6 +154,7 @@ pub struct GuardianReviewSessionReuseKey {
     node_repl_auto_review_required: bool,
     node_repl_policy: String,
     model: Option<String>,
+    reviewer_header_model: Option<String>,
     model_provider_id: String,
     model_provider: ModelProviderInfo,
     model_context_window: Option<i64>,
@@ -198,6 +200,7 @@ impl GuardianReviewSessionReuseKey {
             node_repl_auto_review_required: false,
             node_repl_policy: String::new(),
             model: spawn_config.model.clone(),
+            reviewer_header_model: None,
             model_provider_id: spawn_config.model_provider_id.clone(),
             model_provider: spawn_config.model_provider.clone(),
             model_context_window: spawn_config.model_context_window,
