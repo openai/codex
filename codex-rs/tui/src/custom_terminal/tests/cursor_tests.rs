@@ -1,6 +1,46 @@
+#![cfg(test)]
+
 use super::*;
 use crate::terminal_palette::rgb_color;
 use pretty_assertions::assert_eq;
+
+#[test]
+fn emoji_redraw_keeps_sidebar_titles_and_resize_guides_in_their_columns() {
+    let size = Size::new(/*width*/ 16, /*height*/ 1);
+    let mut terminal = Terminal::with_options(VT100Backend::new(size.width, size.height)).unwrap();
+    terminal.set_viewport_area(size.into());
+
+    // Ratatui reserves two columns for both. VT100 advances one for ☁️ and two for ☕️.
+    let [cloud_first, coffee_first] = ["☁️☕️ Task…", "☕️☁️ Task…"];
+    let mut screens = Vec::new();
+    for (title, divider) in [
+        ("Research", 11),
+        (cloud_first, 11),
+        ("", 11),
+        (coffee_first, 1),
+        (coffee_first, 3),
+        (cloud_first, 3),
+        (coffee_first, 11),
+    ] {
+        terminal
+            .draw(|frame| {
+                let buf = frame.buffer_mut();
+                buf.set_string(0, 0, title, Style::default());
+                buf[(divider, 0)].set_symbol("│");
+            })
+            .unwrap();
+        screens.push(terminal.backend().to_string());
+    }
+    assert_snapshot!(screens.join("\n"), @r"
+    Research   │
+    ☁️ ☕️ Task… │
+               │
+     │☁️  Task…
+    ☕️☁️│ Task…
+    ☁️  │ Task…
+    ☕️☁️  Task… │
+    ");
+}
 
 #[test]
 fn terminal_draw_keeps_intermediate_cursor_positions_hidden() {
