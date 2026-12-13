@@ -166,6 +166,8 @@ pub(super) struct RealtimeConversationUiState {
     taken_over: bool,
     stop_submitted: bool,
     session_lock: Option<session_lock::SessionLock>,
+    #[cfg(target_os = "linux")]
+    sleep_session: Option<crate::system_sleep::VoiceSession>,
     pub(super) phase: RealtimeConversationPhase,
     recover_late_transcripts: bool,
     attempt_id: u64,
@@ -373,6 +375,11 @@ impl ChatWidget {
         let attempt_id = self.realtime_conversation.attempt_id;
         self.realtime_conversation.phase = RealtimeConversationPhase::Starting;
         self.update_realtime_footer();
+        #[cfg(target_os = "linux")]
+        {
+            self.realtime_conversation.sleep_session =
+                Some(self.app_event_tx.system_sleep.linux.start_voice());
+        }
         let session_lock = self
             .realtime_conversation
             .session_lock
@@ -416,6 +423,8 @@ impl ChatWidget {
         if self.realtime_conversation.phase == RealtimeConversationPhase::Stopping {
             // Core may acknowledge the stop without emitting a close if startup
             // never attached. Only retry cleanup needs to keep the reservation.
+            #[cfg(target_os = "linux")]
+            self.realtime_conversation.sleep_session.take();
             self.realtime_conversation.stop_submitted = true;
             self.realtime_conversation.backend_started = false;
             if self.realtime_conversation.taken_over {
@@ -442,6 +451,10 @@ impl ChatWidget {
         }
         // A stop between the OS callback and app event must preserve observation-time duration.
         let system_sleep = self.accept_pending_system_sleep();
+        #[cfg(target_os = "linux")]
+        if !system_sleep {
+            self.realtime_conversation.sleep_session.take();
+        }
         self.capture_realtime_session_duration();
         self.restore_all_undelivered_realtime_speech();
 
@@ -2005,13 +2018,20 @@ impl ChatWidget {
             && let Some(duration) = sleep.checked_duration_since(start)
         {
             session.end = RealtimeEnd::SystemSleep;
+            session.active_since = None;
             session.finished_duration = Some(duration);
+            // A backend close may arrive only after resume. Record the terminal
+            // outcome once, before acknowledging cleanup to the sleep observer.
+            self.finish_realtime_session_metrics();
+            return true;
         }
         session.end == RealtimeEnd::SystemSleep
     }
 
     pub(crate) fn on_realtime_stop_request_error(&mut self, message: String) {
         if self.accept_pending_system_sleep() {
+            #[cfg(target_os = "linux")]
+            self.realtime_conversation.sleep_session.take();
             if self.realtime_conversation.sleep_stop == SleepStop::TransportClosed {
                 self.reset_realtime_conversation();
             } else {

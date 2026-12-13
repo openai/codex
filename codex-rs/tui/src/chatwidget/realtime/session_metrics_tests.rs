@@ -182,6 +182,11 @@ async fn completed_voice_duration_uses_terminal_success_or_failure_outcome() {
 async fn system_sleep_records_success_duration_with_end_reason() {
     let (mut chat, mut ops) = chat_with_in_memory_metrics().await;
     let thread_id = activate_voice(&mut chat);
+    #[cfg(target_os = "linux")]
+    {
+        chat.realtime_conversation.sleep_session =
+            Some(chat.app_event_tx.system_sleep.linux.start_voice());
+    }
     publish(&chat.app_event_tx.system_sleep);
     let observed = chat.app_event_tx.system_sleep.observed_at().unwrap();
     chat.realtime_conversation.active_since = Some(observed - Duration::from_secs(2));
@@ -199,10 +204,26 @@ async fn system_sleep_records_success_duration_with_end_reason() {
         ops.try_recv(),
         Ok(AppCommand::RealtimeConversationStop { thread_id: stopped }) if stopped == thread_id
     ));
+    assert_system_sleep_duration(&chat);
+    #[cfg(target_os = "linux")]
+    assert!(chat.realtime_conversation.sleep_session.is_some());
+    chat.realtime_stop_submitted();
+    #[cfg(target_os = "linux")]
+    assert!(chat.realtime_conversation.sleep_session.is_none());
     chat.toggle_realtime_conversation();
     assert!(ops.try_recv().is_err());
     chat.on_realtime_conversation_closed(Some("requested".into()));
-    assert_system_sleep_duration(&chat);
+    // The first snapshot drained the delta reader. Close must not count the session twice.
+    let after_close = chat.session_telemetry.snapshot_metrics().unwrap();
+    assert!(
+        !after_close
+            .scope_metrics()
+            .flat_map(opentelemetry_sdk::metrics::data::ScopeMetrics::metrics)
+            .any(|metric| matches!(
+                metric.name(),
+                "codex.voice.session.duration" | "codex.voice.session.ended"
+            ))
+    );
 }
 
 #[tokio::test]

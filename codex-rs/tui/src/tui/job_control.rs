@@ -40,6 +40,8 @@ pub const SUSPEND_KEY: key_hint::KeyBinding = key_hint::ctrl(KeyCode::Char('z'))
 /// and moved into the boxed `'static` event stream without borrowing `self`.
 #[derive(Clone)]
 pub struct SuspendContext {
+    #[cfg(target_os = "linux")]
+    pub(crate) sleep: crate::system_sleep::Control,
     /// Resume intent captured at suspend time; cleared once applied after resume.
     resume_pending: Arc<Mutex<Option<ResumeAction>>>,
     /// Inline viewport cursor row used to place the cursor before yielding during suspend.
@@ -49,6 +51,8 @@ pub struct SuspendContext {
 impl SuspendContext {
     pub(crate) fn new() -> Self {
         Self {
+            #[cfg(target_os = "linux")]
+            sleep: crate::system_sleep::Control::default(),
             resume_pending: Arc::new(Mutex::new(None)),
             suspend_cursor_y: Arc::new(AtomicU16::new(0)),
         }
@@ -84,7 +88,11 @@ impl SuspendContext {
         if let Err(err) = crate::terminal_program_status::clear_terminal_program_status() {
             tracing::debug!(error = %err, "failed to clear terminal program status before suspend");
         }
+        #[cfg(target_os = "linux")]
+        self.sleep.prepare_for_job_control_suspend();
         let suspend_result = suspend_process();
+        #[cfg(target_os = "linux")]
+        self.sleep.resume_after_job_control_suspend();
         crate::terminal_program_status::invalidate_terminal_program_status();
         suspend_result?;
         super::reapply_raw_mode_after_resume()?;
