@@ -231,6 +231,7 @@ impl App {
         let Some((target, overlay)) = self.history_page_target(thread_id) else {
             return;
         };
+        target.transcript_view.cancel_beginning();
         target.transcript_view.history = TranscriptHistoryState::Failed;
         if target.transcript_reflow.refill_deadline.is_some() {
             target.transcript_reflow.schedule_immediate();
@@ -458,11 +459,16 @@ impl App {
     ) {
         let focused = self.current_displayed_thread_id() == Some(thread_id);
         let browsing = focused && self.browsing_needs_history();
+        let active = focused && self.overlay.is_none();
         let has_older = app_server.has_older_history(thread_id);
         let Some(target) = self.view_for_thread_mut(thread_id) else {
             return;
         };
         let view = &mut target.transcript_view;
+        // A page for a parked view must never overwrite the active user's clipboard.
+        if !active && view.is_yanking_history() {
+            view.cancel_beginning();
+        }
         let continue_to_start = view.history == TranscriptHistoryState::LoadingBeginning;
         view.history = if has_older {
             TranscriptHistoryState::Partial
@@ -470,7 +476,15 @@ impl App {
             TranscriptHistoryState::Complete
         };
         if continue_to_start && !has_older {
-            view.finish_jump_to_beginning(&target.transcript_cells);
+            let action = view.finish_jump_to_beginning(&target.transcript_cells);
+            if let Some((characters, result)) = view.copy_action(
+                tui,
+                &target.transcript_cells,
+                &action,
+                crate::clipboard_copy::CopyFormat::Markdown,
+            ) {
+                view.show_copy_feedback(&result, characters);
+            }
         }
         if has_older
             && (continue_to_start || browsing || (focused && self.transcript_needs_history()))
@@ -496,7 +510,8 @@ impl App {
     ) {
         let mut continue_to_start = false;
         if let Some(Overlay::Transcript(overlay)) = self.overlay.as_mut() {
-            let previous_state = overlay.set_history_state(
+            let previous_state = overlay.finish_history_page(
+                tui,
                 if self.thread_views.current().scrollback_has_older_history {
                     TranscriptHistoryState::Partial
                 } else {

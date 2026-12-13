@@ -233,6 +233,34 @@ fn dot_beginning_waits_for_the_oldest_page_and_skips_the_room_header() {
 }
 
 #[test]
+fn dot_yank_uses_the_focused_message_even_with_unloaded_history() {
+    let cells = [
+        dot_message("before"),
+        dot_message("one\ntwo\nthree"),
+        dot_message("after"),
+    ];
+    for (motion, expected) in [('g', "one\ntwo\n"), ('G', "two\nthree")] {
+        let mut view = TranscriptView::default();
+        view.set_presentation(/*detailed*/ false, HistoryRenderMode::Raw);
+        let area = Rect::new(
+            /*x*/ 0, /*y*/ 0, /*width*/ 88, /*height*/ 12,
+        );
+        view.render(area, &mut Buffer::empty(area), &cells);
+        assert!(view.begin_select_mode(&cells));
+        for key in ['k', 's', 'g', 'j', 'y'] {
+            view.handle_key(KeyCode::Char(key).into(), &cells);
+        }
+        view.history = TranscriptHistoryState::Partial;
+        let Some(ViewAction::Copy(text)) = view.handle_key(KeyCode::Char(motion).into(), &cells)
+        else {
+            panic!("y{motion} should copy inside the focused message");
+        };
+        assert_eq!(text, expected);
+        assert_eq!(view.history, TranscriptHistoryState::Partial);
+    }
+}
+
+#[test]
 fn dot_select_link_hint_keeps_message_actions() {
     let cells = [dot_message("[guide](https://example.org)")];
     let mut view = TranscriptView::default();
@@ -240,6 +268,12 @@ fn dot_select_link_hint_keeps_message_actions() {
     view.render(area, &mut Buffer::empty(area), &cells);
     assert!(view.begin_select_mode(&cells));
     view.handle_key(KeyCode::Char('s').into(), &cells);
+    view.handle_key(KeyCode::Char('y').into(), &cells);
+    let footer = view
+        .footer_with_navigation(/*width*/ 88, crate::motion::MotionMode::Reduced, "")
+        .unwrap();
+    insta::assert_snapshot!(footer.text.to_string(), @"y copy line · h/l/w/b/e/0/$ copy text · j/k/g/G copy lines · esc cancel");
+    view.handle_key(KeyCode::Esc.into(), &cells);
     let hints = [88, 60].map(|width| view.dot_footer(width).unwrap().text.to_string());
     insta::assert_snapshot!(hints.join("\n"), @r"
     Select text · Enter open link · v mark · arrows move · c copy · r reply · Esc back

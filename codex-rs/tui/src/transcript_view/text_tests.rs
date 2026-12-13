@@ -59,6 +59,21 @@ fn copying_wrapped_text_preserves_only_hard_newlines() {
     view.begin_selection(&cells, /*column*/ 2, /*row*/ 0, /*clicks*/ 1);
     view.extend_selection(/*column*/ 8, /*row*/ 63);
     assert_eq!(view.selected_text(&cells).as_deref(), Some(expected.text()));
+    // A streamed line can span cells without adding a hard line break.
+    use crossterm::event::KeyCode;
+    for (keys, expected) in [("gwY", "alpha   beta"), ("gwyj", "alpha   beta\n")] {
+        let mut view = crate::transcript_view::TranscriptView::default();
+        view.render(area, &mut Buffer::empty(area), &cells);
+        assert!(view.begin_select_mode(&cells));
+        let mut action = None;
+        for key in keys.chars() {
+            action = view.handle_key(KeyCode::Char(key).into(), &cells);
+        }
+        let Some(crate::transcript_view::ViewAction::Copy(text)) = action else {
+            panic!("{keys} should copy the logical line");
+        };
+        assert_eq!(text, expected, "{keys}");
+    }
 }
 
 #[test]

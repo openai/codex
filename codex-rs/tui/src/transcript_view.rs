@@ -889,6 +889,11 @@ impl TranscriptView {
             // Keep the in-flight page, but let the user's new navigation supersede the jump.
             self.history = TranscriptHistoryState::LoadingOlder;
         }
+        if let Some(mode) = &mut self.select_mode
+            && mode.yank == Some(select_mode::PendingYank::Beginning)
+        {
+            mode.yank = None;
+        }
     }
 
     pub(crate) fn ensure_entry_visible(&mut self, cells: &[Arc<dyn HistoryCell>], index: usize) {

@@ -131,6 +131,12 @@ fn character_motion_crosses_line_and_entry_boundaries_without_invisible_stops() 
     press(&mut view, &cells, KeyCode::Left);
     press(&mut view, &cells, KeyCode::Char('v'));
     assert_eq!(view.selected_text(&cells).as_deref(), Some("0"));
+    press(&mut view, &cells, KeyCode::Esc);
+    press(&mut view, &cells, KeyCode::Char('y'));
+    let Some(ViewAction::Copy(text)) = view.handle_key(KeyCode::Char('w').into(), &cells) else {
+        panic!("yw should copy the last glyph and its wrapped space");
+    };
+    assert_eq!(text, "0 ");
 
     let cells = vec![cell(&["ab"]), cell(&["cd"])];
     let mut view = TranscriptView::default();
@@ -254,6 +260,179 @@ fn reverse_line_selection_copies_complete_lines_in_document_order() {
     press(&mut view, &cells, KeyCode::Char('k'));
 
     assert_eq!(view.selected_text(&cells).as_deref(), Some("second\nthird"));
+    assert!(matches!(
+        view.handle_key(KeyCode::Char('Y').into(), &cells),
+        Some(ViewAction::Copy(text)) if text == "second\nthird"
+    ));
+}
+
+#[test]
+fn visual_yank_lines_expands_both_ends_of_the_displayed_revision() {
+    let cells = vec![
+        cell(&["skip", "first line"]),
+        cell(&["second line", "skip"]),
+    ];
+    let updated = vec![cell(&["replaced"])];
+    for (keys, yank) in [
+        ("gjwvww", KeyCode::Char('Y').into()),
+        (
+            "gjwvwwo",
+            KeyEvent::new(KeyCode::Char('y'), KeyModifiers::SHIFT),
+        ),
+    ] {
+        let mut view = TranscriptView::default();
+        render(&mut view, &cells);
+        assert!(view.begin_select_mode(&cells));
+        for key in keys.chars() {
+            press(&mut view, &cells, KeyCode::Char(key));
+        }
+        assert_eq!(
+            view.selected_text(&cells).as_deref(),
+            Some("line\nsecond l")
+        );
+        let Some(ViewAction::Copy(text)) = view.handle_key(yank, &updated) else {
+            panic!("Y should copy the lines touched by the mark");
+        };
+        assert_eq!(text, "first line\nsecond line\n");
+        view.copy_selected_text_with(
+            &updated,
+            &text,
+            /*clear_selection*/ true,
+            |payload, _| {
+                assert_eq!(payload, text);
+                Ok(CopyStatus::Pending(7))
+            },
+        )
+        .unwrap();
+        assert_eq!(view.selected_text(&updated), Some(text));
+        assert_eq!(
+            view.finish_copy(
+                &updated,
+                &(7, Ok(CopyStatus::Confirmed)),
+                /*current*/ true
+            ),
+            Some(false)
+        );
+        assert!(view.is_select_mode());
+        assert!(!view.has_selection_range());
+    }
+}
+
+#[test]
+fn yank_at_a_caret_uses_logical_lines_and_leaves_the_caret_in_place() {
+    let line = "alpha beta gamma delta epsilon zeta eta theta";
+    let cells = vec![cell(&["before", line, "after"])];
+    for (keys, expected) in [
+        ("Y", format!("{line}\n")),
+        ("yy", format!("{line}\n")),
+        ("yk", format!("before\n{line}\n")),
+        ("yj", format!("{line}\nafter")),
+        ("y$", "zeta eta theta".into()),
+        ("y0", "alpha beta gamma delta epsilon ".into()),
+        ("yw", "zeta ".into()),
+        ("ye", "zeta".into()),
+        ("yb", "epsilon ".into()),
+        ("yl", "z".into()),
+    ] {
+        let mut view = select_at_match(&cells, /*width*/ 16, "zeta");
+        let cursor = view.selection.as_ref().unwrap().end;
+        let position = view.position;
+        let mut sequence = keys.chars();
+        let last = sequence.next_back().unwrap();
+        for key in sequence {
+            press(&mut view, &cells, KeyCode::Char(key));
+        }
+        let Some(ViewAction::Copy(text)) = view.handle_key(KeyCode::Char(last).into(), &cells)
+        else {
+            panic!("{keys} should copy");
+        };
+        assert_eq!(text, expected, "{keys}");
+        view.copy_selected_text_with(
+            &cells,
+            &text,
+            /*clear_selection*/ true,
+            |_, _| Ok(CopyStatus::Confirmed),
+        )
+        .unwrap();
+        assert_eq!(
+            (view.selection.as_ref().unwrap().end, view.position),
+            (cursor, position),
+            "{keys}"
+        );
+    }
+}
+
+#[test]
+fn yank_rows_count_adjacent_blank_lines_within_and_between_entries() {
+    for (left, right, start, motion, expected) in [
+        (vec!["alpha", ""], vec!["beta"], "alpha", 'j', "alpha\n"),
+        (vec!["alpha"], vec!["", "beta"], "alpha", 'j', "alpha\n\n"),
+        (vec!["alpha", ""], vec!["beta"], "beta", 'k', "\nbeta"),
+    ] {
+        let cells = [cell(&left), cell(&right)];
+        let mut view = select_at_match(&cells, /*width*/ 32, start);
+        press(&mut view, &cells, KeyCode::Char('y'));
+        let Some(ViewAction::Copy(text)) = view.handle_key(KeyCode::Char(motion).into(), &cells)
+        else {
+            panic!("y{motion} should copy the adjacent logical line");
+        };
+        assert_eq!(text, expected, "{left:?} {right:?} y{motion}");
+    }
+}
+
+#[test]
+fn empty_yank_preserves_an_unmarked_caret_for_yy() {
+    let cells = [cell(&["abc", "", "z"])];
+    let mut view = select_at_match(&cells, /*width*/ 32, "abc");
+    press(&mut view, &cells, KeyCode::Char('j'));
+    for key in ['y', '$', 'y'] {
+        press(&mut view, &cells, KeyCode::Char(key));
+    }
+    assert!(matches!(
+        view.handle_key(KeyCode::Char('y').into(), &cells),
+        Some(ViewAction::Copy(text)) if text == "\n"
+    ));
+}
+
+#[test]
+fn yank_respects_a_configured_mark_markdown_binding() {
+    let cells: [Arc<dyn HistoryCell>; 1] = [Arc::new(AgentMarkdownCell::new(
+        "- copy me".into(),
+        std::path::Path::new("/"),
+    ))];
+    let mut view = select_at_match(&cells, /*width*/ 32, "copy");
+    let config =
+        serde_json::from_value(serde_json::json!({"pager": {"mark_markdown": "shift-y"}})).unwrap();
+    view.set_keymap_bindings(&crate::keymap::RuntimeKeymap::from_config(&config).unwrap());
+    press(&mut view, &cells, KeyCode::Char('Y'));
+    assert!(view.marked_block().is_some());
+}
+
+#[test]
+fn pending_yank_waits_for_a_press_and_escape_only_cancels_the_operator() {
+    let cells = vec![cell(&["hello"])];
+    let mut view = TranscriptView::default();
+    render(&mut view, &cells);
+    assert!(view.begin_select_mode(&cells));
+    press(&mut view, &cells, KeyCode::Char('y'));
+    for kind in [KeyEventKind::Release, KeyEventKind::Repeat] {
+        let key = KeyEvent::new_with_kind(KeyCode::Char('y'), KeyModifiers::NONE, kind);
+        assert!(matches!(
+            view.handle_key(key, &cells),
+            None | Some(ViewAction::Changed)
+        ));
+    }
+    let footer = view
+        .footer_with_navigation(/*width*/ 80, crate::motion::MotionMode::Reduced, "")
+        .unwrap();
+    insta::assert_snapshot!(footer.text.to_string(), @"y copy line · h/l/w/b/e/0/$ copy text · j/k/g/G copy lines · esc cancel");
+    press(&mut view, &cells, KeyCode::Esc);
+    press(&mut view, &cells, KeyCode::Right);
+    press(&mut view, &cells, KeyCode::Char('v'));
+    assert!(matches!(
+        view.handle_key(KeyCode::Char('y').into(), &cells),
+        Some(ViewAction::Copy(text)) if text == "e"
+    ));
 }
 
 #[test]
@@ -716,6 +895,34 @@ fn accepted_find_pins_an_expanded_match_before_select_mode_exits() {
         expanded
     );
 }
+#[test]
+fn yank_to_beginning_loads_history_without_moving_the_caret() {
+    let mut cells = vec![cell(&["newer", "after"])];
+    let mut view = select_at_match(&cells, /*width*/ 32, "newer");
+    let start = view.selection.as_ref().unwrap().end;
+    view.history = TranscriptHistoryState::Partial;
+    press(&mut view, &cells, KeyCode::Char('y'));
+    press(&mut view, &cells, KeyCode::Char('g'));
+    assert_eq!(view.history, TranscriptHistoryState::LoadingBeginning);
+    let footer = view
+        .footer_with_navigation(/*width*/ 88, crate::motion::MotionMode::Reduced, "")
+        .unwrap();
+    insta::assert_snapshot!(footer.text.to_string(), @"Loading older lines to copy · esc cancel");
+    for line in ["older", "oldest"] {
+        cells.insert(/*index*/ 0, cell(&[line]));
+        view.history_loaded(&cells, 0..1);
+        assert_eq!(view.selected_text(&cells), None);
+    }
+    view.history = TranscriptHistoryState::Complete;
+    let ViewAction::Copy(text) = view.finish_jump_to_beginning(&cells) else {
+        panic!("yg should copy once after paging");
+    };
+    assert_eq!(text, "oldest\nolder\nnewer\n");
+    view.clear_select_mark();
+    let end = view.selection.as_ref().unwrap().end;
+    assert_eq!((end.key, end.offset), (start.key, start.offset));
+}
+
 #[test]
 fn beginning_motion_finishes_at_the_first_grapheme_after_paging() {
     let mut cells = vec![cell(&["newer"])];

@@ -119,6 +119,7 @@ impl TranscriptView {
         }
         if let (Some(mode), Some(selection)) = (&mut self.select_mode, &mut self.selection) {
             let cursor = mode.cursor(selection);
+            mode.yank = None;
             mode.search_origin = Some(SelectSearchOrigin {
                 mark: mode.mark,
                 preferred_column: mode.preferred_column,

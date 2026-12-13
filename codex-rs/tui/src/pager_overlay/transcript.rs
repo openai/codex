@@ -394,17 +394,43 @@ impl TranscriptOverlay {
         &mut self,
         state: TranscriptHistoryState,
     ) -> TranscriptHistoryState {
+        // Only a page delivered to the active overlay may write to the clipboard.
+        if state == TranscriptHistoryState::Complete && self.view.is_yanking_history() {
+            self.view.cancel_beginning();
+        }
+        self.update_history(state).0
+    }
+
+    /// Only a completed page in the active reader may finish a clipboard operation.
+    pub(crate) fn finish_history_page(
+        &mut self,
+        tui: &mut tui::Tui,
+        state: TranscriptHistoryState,
+    ) -> TranscriptHistoryState {
+        let (previous, action) = self.update_history(state);
+        if let ViewAction::Copy(_) = action {
+            self.apply_action(tui, action);
+        }
+        previous
+    }
+
+    fn update_history(
+        &mut self,
+        state: TranscriptHistoryState,
+    ) -> (TranscriptHistoryState, ViewAction) {
+        if state == TranscriptHistoryState::Failed {
+            self.view.cancel_beginning();
+        }
         let previous = std::mem::replace(&mut self.view.history, state);
         if previous == TranscriptHistoryState::LoadingBeginning
             && state == TranscriptHistoryState::Complete
         {
             if self.view.is_select_mode() {
-                self.view.finish_jump_to_beginning(&self.cells);
-            } else {
-                self.view.jump_to_entry(&self.cells, /*index*/ 0);
+                return (previous, self.view.finish_jump_to_beginning(&self.cells));
             }
+            self.view.jump_to_entry(&self.cells, /*index*/ 0);
         }
-        previous
+        (previous, ViewAction::Changed)
     }
 
     pub(crate) fn should_load_older(&mut self, key: KeyEvent) -> bool {
@@ -732,7 +758,10 @@ impl TranscriptOverlay {
     }
 
     pub(crate) fn cancel_pending_jump(&mut self) {
-        self.view.cancel_beginning();
+        // The select-mode handler consumes Escape to cancel the yank, not leave the reader.
+        if !self.view.is_yanking_history() {
+            self.view.cancel_beginning();
+        }
     }
 
     fn finish_select_follow(&mut self, close_overlay: bool) {

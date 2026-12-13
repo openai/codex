@@ -67,6 +67,56 @@ fn user_cell(message: &str) -> Arc<dyn HistoryCell> {
 }
 
 #[tokio::test]
+async fn owned_paged_yank_only_copies_for_the_focused_thread() -> Result<()> {
+    use crate::clipboard_copy::worker::PasteSource;
+    use crate::history_cell::PlainHistoryCell;
+    use crossterm::event::KeyCode;
+    use ratatui::buffer::Buffer;
+    use ratatui::layout::Rect;
+
+    let mut app = make_test_app().await;
+    let mut server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
+    let mut tui = crate::tui::test_support::make_test_tui()?;
+    let current = ThreadId::new();
+    app.bind_thread_view(Some(current));
+    let other = app.thread_view_key(ThreadId::new());
+    let widget = ChatWidget::new_with_app_event(app.chatwidget_init_for_forked_or_resumed_thread(
+        &mut tui,
+        app.config.clone(),
+        /*initial_user_message*/ None,
+    ));
+    app.insert_attached_widget(other, widget, app.task_root);
+    for (id, expected) in [(other.thread_id, ""), (current, "old\nnew")] {
+        let (target, overlay) = app.history_page_target(id).unwrap();
+        target.transcript_cells = vec![Arc::new(PlainHistoryCell::new(vec!["new".into()]))];
+        let area = Rect::new(
+            /*x*/ 0, /*y*/ 0, /*width*/ 60, /*height*/ 8,
+        );
+        let cells = &target.transcript_cells;
+        let view = &mut target.transcript_view;
+        view.history = TranscriptHistoryState::Partial;
+        view.render(area, &mut Buffer::empty(area), cells);
+        assert!(view.begin_select_mode(cells));
+        for key in ['y', 'g'] {
+            view.handle_key(KeyCode::Char(key).into(), cells);
+        }
+        assert_eq!(view.history, TranscriptHistoryState::LoadingBeginning);
+        target.insert_older_page(
+            overlay,
+            vec![Arc::new(PlainHistoryCell::new(vec!["old".into()]))],
+            Vec::new(),
+            /*split_insertion*/ None,
+            &[],
+            /*has_older*/ false,
+        );
+        app.finish_owned_history_page(&mut tui, &mut server, id);
+        assert_eq!(tui.clipboard.copied_text(PasteSource::Clipboard), expected);
+    }
+    server.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn fork_lineage_stays_before_repeated_older_history_pages() {
     let mut app = make_test_app().await;
     app.transcript_cells = vec![
