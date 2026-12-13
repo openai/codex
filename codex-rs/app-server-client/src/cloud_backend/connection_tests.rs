@@ -1192,6 +1192,55 @@ async fn native_reply_events() -> Result<(Box<cloud::TranscriptEvent>, cloud::Ev
 }
 
 #[tokio::test]
+async fn initial_voice_event_preserves_the_running_coding_snapshot() -> Result<()> {
+    let (mut event, _) = native_reply_events().await?;
+    event.update = cloud::TranscriptUpdate::Voice(cloud::VoiceEvent::Started {
+        session_id: Some("call".into()),
+        version: 3,
+    });
+    let server = MockServer::start().await;
+    let home = tempfile::tempdir()?;
+    let mut requests = requests::Requests {
+        client: Arc::new(cloud::Client::new(
+            &codex_http_client::HttpClientFactory::new(
+                codex_http_client::OutboundProxyPolicy::ReqwestDefault,
+            ),
+            &server.uri(),
+            cloud::Credentials::new("synthetic-bearer", "synthetic-account")?,
+        )?),
+        account: serde_json::from_value(serde_json::json!({"requiresOpenaiAuth": true}))?,
+        user_config_files: vec![],
+        loaded: None,
+        warned_partial_history: None,
+    };
+    let settings = serde_json::from_value(serde_json::json!({
+        "thread": {
+            "id": "t", "sessionId": "t", "preview": "", "ephemeral": false,
+            "modelProvider": "openai", "createdAt": 0, "updatedAt": 0,
+            "status": {"type": "active", "activeFlags": []}, "cwd": home.path(),
+            "cliVersion": "", "source": "cli", "turns": [],
+        },
+        "model": "test", "modelProvider": "openai", "cwd": home.path(),
+        "approvalPolicy": "never", "approvalsReviewer": "user", "sandbox": {"type": "readOnly"},
+    }))?;
+    let (output, _events) = mpsc::unbounded_channel();
+    let mut replies = Replies::default();
+    replies.install(
+        "t",
+        futures::stream::pending().boxed(),
+        Some(cloud::Event::Transcript(event)),
+        /*restored_turn_id*/ None,
+        &output,
+    );
+    replies.set_loaded(&mut requests, settings);
+    replies.install_replacement("next", (futures::stream::pending().boxed(), None), &output);
+    assert_eq!(replies.parked.len(), 1);
+    assert_eq!(replies.parked[0].attachment.thread_id, "t");
+    assert!(replies.parked[0].attachment.turn.is_some());
+    Ok(())
+}
+
+#[tokio::test]
 async fn outgoing_burst_retains_only_live_native_replies() -> Result<()> {
     let (delta, _) = native_reply_events().await?;
     let idle = b"\x1a\x09\x12\x07\x0a\x02\x12\x00\x12\x01t";

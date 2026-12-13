@@ -301,3 +301,77 @@ mod history;
 
 #[path = "turns_tests.rs"]
 mod turns_tests;
+
+#[test]
+fn voice_captions_follow_native_field_order_and_attached_thread() {
+    let pending = notification(/*tag*/ 75, b"\x0a\x02hi\x12\x04user\x1a\x01t");
+    let done = notification(/*tag*/ 76, b"\x0a\x04user\x12\x03hi!\x1a\x01t");
+    let close = notification(/*tag*/ 80, b"\x12\x01t");
+    for (wire, expected) in [
+        (
+            pending,
+            VoiceEvent::TranscriptDelta {
+                role: "user".into(),
+                delta: "hi".into(),
+            },
+        ),
+        (
+            done,
+            VoiceEvent::TranscriptDone {
+                role: "user".into(),
+                text: "hi!".into(),
+            },
+        ),
+        (close, VoiceEvent::Closed { reason: None }),
+    ] {
+        assert_eq!(TranscriptEvent::decode("other", &wire).unwrap(), None);
+        assert_eq!(
+            TranscriptEvent::decode("t", &wire).unwrap(),
+            Some(TranscriptEvent {
+                thread_id: "t".into(),
+                emitted_at_ms: None,
+                update: TranscriptUpdate::Voice(expected)
+            })
+        );
+    }
+}
+
+#[tokio::test]
+async fn malformed_voice_traffic_does_not_interrupt_cloud_text() {
+    let frames = [
+        // Invalid caption (string role encoded as a varint).
+        notification(/*tag*/ 75, b"\x10\x01"),
+        // Same invalid Started.version, first on another thread, then on ours.
+        notification(/*tag*/ 70, b"\x12\x01x\x1a\x00"),
+        notification(/*tag*/ 70, b"\x12\x01t\x1a\x00"),
+        // Closed has *no* declared field 3; a server extension is not a parse failure.
+        notification(/*tag*/ 80, b"\x12\x01t\x1a\x00"),
+        notification(/*tag*/ 32, DELTA),
+    ];
+    let wire = frames
+        .iter()
+        .map(|e| frame(&message(/*tag*/ 1, e)))
+        .collect();
+    let fixture = fixture(response(wire, tonic::Status::ok(""))).await;
+    let mut stream = fixture.client.attach("t").await.unwrap();
+    for expected in frames.iter().take(3) {
+        let Some(Ok(Event::Notification(actual))) = stream.next().await else {
+            panic!("expected opaque voice event")
+        };
+        assert_eq!(&actual[..], expected.as_slice());
+    }
+    let Some(Ok(Event::Transcript(event))) = stream.next().await else {
+        panic!("expected voice close")
+    };
+    assert_eq!(
+        event.update,
+        TranscriptUpdate::Voice(VoiceEvent::Closed { reason: None })
+    );
+    let Some(Ok(Event::Transcript(event))) = stream.next().await else {
+        panic!("text stream did not survive malformed voice")
+    };
+    assert!(matches!(
+        event.update,
+        TranscriptUpdate::AgentMessageDelta(_)
+    ));
+}

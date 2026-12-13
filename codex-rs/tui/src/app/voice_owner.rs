@@ -134,6 +134,11 @@ impl App {
                 VoiceControl::Mute => owner.toggle_realtime_microphone(),
             }
         } else if matches!(control, VoiceControl::Toggle)
+            && self.app_server_target == AppServerTarget::Cloud
+        {
+            self.chat_widget
+                .add_error_message("Voice mode is unavailable in Cloud threads.".into());
+        } else if matches!(control, VoiceControl::Toggle)
             && !self.reconnect.offline
             && self.ensure_voice_account().await
         {

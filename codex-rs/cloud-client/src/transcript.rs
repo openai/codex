@@ -1,4 +1,8 @@
 //! Live transcript updates for the attached thread and account notifications on its stream.
+#[path = "realtime_events.rs"]
+mod realtime_events;
+pub use realtime_events::VoiceEvent;
+
 use crate::Error;
 use crate::Event;
 use crate::ThreadStatus;
@@ -30,6 +34,7 @@ pub enum TranscriptUpdate {
     CommandOutputDelta(ItemDelta),
     FileChangeOutputDelta(ItemDelta),
     FileChangePatchUpdated(PatchUpdate),
+    Voice(VoiceEvent),
     TurnStarted(TurnSummary),
     TurnCompleted(TurnSummary),
 }
@@ -103,7 +108,8 @@ redacted_debug!(
     FileUpdate,
     PatchKind,
     TurnSummary,
-    TurnFailure
+    TurnFailure,
+    VoiceEvent
 );
 
 // Field numbers in the ASB Notification.value oneof.
@@ -204,6 +210,10 @@ impl TranscriptEvent {
             return Ok(None);
         };
         let (owner, emitted_at_ms, update) = match tag {
+            70 | 75 | 76 | 79 | 80 => match realtime_events::decode(tag, values) {
+                Ok(decoded) => decoded,
+                Err(_) => return Ok(None), // Voice payloads must not take down ordinary replies.
+            },
             ITEM_STARTED | ITEM_COMPLETED => match crate::items::decode(tag, values)? {
                 Some(decoded) => decoded,
                 None => return Ok(None),
@@ -264,7 +274,12 @@ impl TranscriptEvent {
         if owner != thread_id {
             // Attach also carries account-wide lifecycle notifications. Preserve them
             // as opaque events rather than ending this thread's transcript stream.
-            return if matches!(tag, TURN_STARTED | TURN_COMPLETED) {
+            return if matches!(
+                update,
+                TranscriptUpdate::TurnStarted(_)
+                    | TranscriptUpdate::TurnCompleted(_)
+                    | TranscriptUpdate::Voice(_)
+            ) {
                 Ok(None)
             } else {
                 Err(DecodeFailure::InvalidResponse)

@@ -16,7 +16,7 @@ fn observed_turn_id(update: &cloud::TranscriptUpdate) -> Option<&String> {
         | Update::FileChangeOutputDelta(delta) => Some(&delta.turn_id),
         Update::FileChangePatchUpdated(patch) => Some(&patch.turn_id),
         Update::ItemStarted(item) | Update::ItemCompleted(item) => Some(&item.turn_id),
-        Update::TurnCompleted(_) => None,
+        Update::TurnCompleted(_) | Update::Voice(_) => None,
     }
 }
 
@@ -200,6 +200,7 @@ impl Replies {
             .active
             .take_if(|active| checking || active.turn.is_some())
         {
+            self.unload_voice(&attachment.thread_id);
             self.parked.push_back(Reply {
                 restored_turn: self.restored_turn.take(),
                 attachment,
@@ -347,6 +348,7 @@ impl Replies {
         }
         if let cloud::Event::Transcript(transcript) = &event
             && transcript.thread_id == id
+            && !matches!(transcript.update, cloud::TranscriptUpdate::Voice(_))
         {
             self.turn_revision = self.turn_revision.wrapping_add(1);
             if let cloud::TranscriptUpdate::TurnCompleted(turn) = &transcript.update {
@@ -374,6 +376,7 @@ impl Replies {
             output,
             &mut self.latest_status,
             self.idle.as_mut(),
+            &self.voice_closes,
         );
     }
 
@@ -485,7 +488,14 @@ impl Replies {
                 || matches!(&event, cloud::Event::ServerRequest(_))
                 || status.is_some()
             {
-                forward(id, event, output, &mut reply.status, /*recovery*/ None);
+                forward(
+                    id,
+                    event,
+                    output,
+                    &mut reply.status,
+                    /*recovery*/ None,
+                    &self.voice_closes,
+                );
             }
             if reply.checking || reply.attachment.turn.is_some() {
                 self.parked.push_back(reply);

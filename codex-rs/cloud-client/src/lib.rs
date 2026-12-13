@@ -73,6 +73,7 @@ pub use transcript::TranscriptUpdate;
 pub use transcript::TurnFailure;
 pub use transcript::TurnStatus;
 pub use transcript::TurnSummary;
+pub use transcript::VoiceEvent;
 pub use turns::AddUserMessageRequest;
 pub use turns::Admission;
 pub use turns::AdmissionOutcome;

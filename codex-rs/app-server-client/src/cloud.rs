@@ -590,6 +590,13 @@ impl CloudRequestHandle {
             .is_none_or(|catalog| catalog.model_catalog_is_current())
     }
 
+    /// Whether a locally loaded account still matches this Cloud connection's credentials.
+    pub fn matches_account(&self, account_id: &str) -> bool {
+        self.native.as_ref().is_some_and(|client| {
+            client.matches_account(account_id) && client.model_catalog_is_current()
+        })
+    }
+
     async fn model_list(
         catalog: &codex_cloud_client::Client,
         params: &ModelListParams,

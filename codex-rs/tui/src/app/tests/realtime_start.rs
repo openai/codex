@@ -6,6 +6,20 @@ use crate::app::tests::session_lifecycle_requests::start_recording_remote_app_se
 use pretty_assertions::assert_eq;
 
 #[tokio::test]
+async fn cloud_voice_is_unavailable_before_call_setup() {
+    let (mut app, mut events, _ops) = make_test_app_with_channels().await;
+    app.app_server_target = AppServerTarget::Cloud;
+    app.configure_test_thread_quiet(ThreadId::new());
+    while events.try_recv().is_ok() {}
+
+    app.control_voice(crate::app_event::VoiceControl::Toggle)
+        .await;
+
+    insta::assert_snapshot!(next_history_message(&mut events), @"■ Voice mode is unavailable in Cloud threads.");
+    assert_eq!(app.voice_owner_thread_id(), None);
+}
+
+#[tokio::test]
 async fn rejected_voice_start_does_not_leave_local_capture_active() -> Result<()> {
     for replay_only in [false, true] {
         let (mut app, mut events, _ops) = make_test_app_with_channels().await;
