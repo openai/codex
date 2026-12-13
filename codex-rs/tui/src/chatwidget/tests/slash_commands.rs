@@ -3314,12 +3314,26 @@ async fn slash_archive_cancellation_keeps_task_running() {
     let (mut chat, mut rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
     chat.bottom_pane.set_task_running(/*running*/ true);
 
-    chat.dispatch_command(SlashCommand::Archive);
-
-    assert!(chat.bottom_pane.has_active_view());
-    chat.handle_key_event(KeyEvent::from(KeyCode::Enter));
-
-    assert!(!chat.bottom_pane.has_active_view());
+    for key in [
+        KeyEvent::from(KeyCode::Enter),
+        KeyEvent::from(KeyCode::Esc),
+        KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
+    ] {
+        chat.dispatch_command(SlashCommand::Archive);
+        render_bottom_popup(&chat, /*width*/ 80);
+        assert!(chat.bottom_pane.has_active_view());
+        chat.handle_key_event(key);
+        assert!(chat.consume_view_transition_key_event(KeyEvent {
+            kind: KeyEventKind::Repeat,
+            ..key
+        }));
+        assert!(!chat.bottom_pane.has_active_view());
+        assert!(chat.queued_prompt_needs_draw());
+        chat.bottom_pane.pre_draw_tick();
+        assert!(chat.queued_prompt_needs_draw());
+        chat.begin_prompt_draw();
+        assert!(!chat.queued_prompt_needs_draw());
+    }
     assert!(chat.bottom_pane.is_task_running());
     assert_matches!(rx.try_recv(), Err(TryRecvError::Empty));
     assert_matches!(op_rx.try_recv(), Err(TryRecvError::Empty));
@@ -3524,6 +3538,12 @@ async fn slash_archive_confirmation_requests_current_thread_archive() {
         assert!(chat.bottom_pane.has_active_view());
         assert_matches!(rx.try_recv(), Err(TryRecvError::Empty));
         assert_matches!(op_rx.try_recv(), Err(TryRecvError::Empty));
+
+        render_bottom_popup_at_size(&chat, /*width*/ 80, /*height*/ 3);
+        chat.handle_key_event(KeyEvent::from(KeyCode::Char('2')));
+        chat.handle_key_event(KeyEvent::from(KeyCode::Down));
+        assert!(chat.bottom_pane.has_active_view());
+        assert_matches!(rx.try_recv(), Err(TryRecvError::Empty));
 
         let popup = render_bottom_popup(&chat, /*width*/ 80);
         if running {

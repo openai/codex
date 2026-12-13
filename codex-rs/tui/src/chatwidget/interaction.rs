@@ -343,6 +343,14 @@ impl ChatWidget {
                 kind: KeyEventKind::Press,
                 ..
             } if modifiers.contains(KeyModifiers::CONTROL) && c.eq_ignore_ascii_case(&'c') => {
+                if self.active_view_is(crate::bottom_pane::ARCHIVE_CONFIRMATION_VIEW_ID) {
+                    self.set_view_transition_key_guard(
+                        crate::activation_key_guard::ActivationKeyGuard::for_task_action(
+                            KeyBinding::from_event(key_event),
+                            Instant::now(),
+                        ),
+                    );
+                }
                 self.on_ctrl_c();
                 return KeyEventAction::None;
             }

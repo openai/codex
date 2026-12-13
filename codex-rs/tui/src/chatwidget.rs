@@ -1981,6 +1981,11 @@ impl ChatWidget {
         self.bottom_pane.queued_prompt_needs_draw()
     }
 
+    /// Keep stale input blocked while a pending terminal drain defers the frame.
+    pub(crate) fn begin_prompt_draw(&mut self) {
+        self.bottom_pane.archive_prompt_needs_redraw = false;
+    }
+
     pub(crate) fn show_esc_backtrack_hint(&mut self) {
         self.bottom_pane.show_esc_backtrack_hint();
     }

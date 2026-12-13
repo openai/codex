@@ -857,9 +857,18 @@ impl App {
             AppEvent::RequestSideArchive(target) => {
                 sidebar_close::confirm_archive(self, target).await;
             }
-            AppEvent::ArchiveSideThread(target) => {
-                if self.current_displayed_thread_id() == Some(target) {
-                    crate::boxed_future!(sidebar_close::execute(self, tui, app_server, target, sidebar_close::Action::Archive)).await?;
+            AppEvent::ArchiveSideThread { thread_id, key } => {
+                if self.current_displayed_thread_id() == Some(thread_id) {
+                    if let Err(err) = crate::boxed_future!(sidebar_close::execute(self, tui, app_server, thread_id, sidebar_close::Action::Archive)).await
+                        && !self.recover_transport_error(&err)
+                    {
+                        self.chat_widget.add_error_message(err.to_string());
+                    }
+                    self.chat_widget.suppress_current_view_key_until_release(
+                        key,
+                        Instant::now(),
+                        crate::activation_key_guard::ActivationKeySuppression::PressOnlyFallback,
+                    );
                 }
             }
             AppEvent::ArchiveFinished { backend_id, thread_id, result } => {

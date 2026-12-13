@@ -497,17 +497,12 @@ impl App {
                 && !self.transcript_view.owns_interaction_key(key)
                 && side.storage == SideChatStorage::Attached
             {
-                if let Err(err) = sidebar_close::request(
-                    self,
-                    tui,
-                    app_server,
-                    target,
-                    sidebar_close::Action::Archive,
-                )
-                .await
-                {
-                    self.chat_widget.add_error_message(err.to_string());
-                }
+                let guard = crate::activation_key_guard::ActivationKeyGuard::for_task_action(
+                    KeyBinding::from_event(key),
+                    Instant::now(),
+                );
+                sidebar_close::confirm_archive(self, target).await;
+                self.chat_widget.set_view_transition_key_guard(guard);
                 return true;
             }
             if self

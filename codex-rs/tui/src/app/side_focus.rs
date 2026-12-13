@@ -2,7 +2,6 @@
 
 use super::sidebar::PaneFocus;
 use super::sidebar::SidebarContent;
-use super::sidebar_close::Action::CloseTab;
 use super::*;
 use crate::activation_key_guard::ActivationKeySuppression;
 use crate::sidebar_chooser::Discovery;
@@ -180,7 +179,7 @@ impl App {
         tab: SidebarTab,
     ) -> Result<()> {
         match tab {
-            SidebarTab::Chat(id) => sidebar_close::request(self, tui, server, id, CloseTab).await,
+            SidebarTab::Chat(id) => sidebar_close::request(self, tui, server, id).await,
             SidebarTab::Document(_) | SidebarTab::Subagents => {
                 let closing_focus = self.focused_pane();
                 if tab == SidebarTab::Subagents

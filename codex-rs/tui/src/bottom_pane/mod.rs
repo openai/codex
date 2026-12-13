@@ -56,6 +56,7 @@ use crate::render::renderable::RenderableItem;
 use crate::terminal_palette::effective_stdout_color_level;
 use crate::terminal_program_status::ProgramStatusKind;
 use crate::tui::FrameRequester;
+pub(crate) const ARCHIVE_CONFIRMATION_VIEW_ID: &str = "archive-confirmation";
 pub(crate) const STATUS_VIEW_ID: &str = "status";
 pub(crate) use bottom_pane_view::BottomPaneView;
 pub(crate) use bottom_pane_view::ViewCompletion;
@@ -323,6 +324,7 @@ pub(crate) struct BottomPane {
 
     /// Stack of views displayed instead of the composer (e.g. popups/modals).
     view_stack: Vec<Box<dyn BottomPaneView>>,
+    pub(crate) archive_prompt_needs_redraw: bool,
     pub(crate) key_chord_reset_requested: bool,
     pub(crate) key_chord_pending: bool,
     warnings_view: Option<warnings_view::WarningsView>,
@@ -430,6 +432,7 @@ impl BottomPane {
         Self {
             composer,
             view_stack: Vec::new(),
+            archive_prompt_needs_redraw: false,
             key_chord_reset_requested: false,
             key_chord_pending: false,
             warnings_view: None,
@@ -841,13 +844,23 @@ impl BottomPane {
             self.cancel_vim_count();
         }
         self.key_chord_reset_requested = true;
+        // A prompt replacing an archive decision must not consume its keys or
+        // reveal an armed archive choice when the new prompt closes.
+        if self.active_view_id() == Some(ARCHIVE_CONFIRMATION_VIEW_ID) {
+            self.view_stack.pop();
+            self.archive_prompt_needs_redraw = true;
+        }
         self.view_stack.push(view);
         self.schedule_active_view_frame();
         self.request_redraw();
     }
 
     fn pop_active_view_with_completion(&mut self, completion: Option<ViewCompletion>) {
-        if self.view_stack.pop().is_some() {
+        if let Some(view) = self.view_stack.pop() {
+            // Input can still target the last frame even if another prompt arrives
+            // and resolves before the next draw.
+            self.archive_prompt_needs_redraw |=
+                view.view_id() == Some(ARCHIVE_CONFIRMATION_VIEW_ID);
             match completion {
                 Some(ViewCompletion::Accepted) => {
                     while self
@@ -969,6 +982,8 @@ impl BottomPane {
             self.handle_draft_handoff_key(key, /*allow_submit*/ false);
             return InputResult::None;
         }
+        self.archive_prompt_needs_redraw |=
+            self.active_view_id() == Some(ARCHIVE_CONFIRMATION_VIEW_ID);
         self.view_stack.clear();
         self.warnings_view = None;
         self.clear_delayed_prompts();
@@ -1074,11 +1089,18 @@ impl BottomPane {
                 )
             };
 
-            if self.queued_prompt_needs_draw() {
+            let archive_complete =
+                view_complete && self.active_view_id() == Some(ARCHIVE_CONFIRMATION_VIEW_ID);
+            if archive_complete || self.queued_prompt_needs_draw() {
+                let suppression = if archive_complete {
+                    ActivationKeySuppression::PressOnlyFallback
+                } else {
+                    ActivationKeySuppression::ViewTransition
+                };
                 self.suppress_current_view_key_until_release(
                     routed_key,
                     Instant::now(),
-                    ActivationKeySuppression::ViewTransition,
+                    suppression,
                 );
             }
             if ctrl_c_completed {
@@ -2063,8 +2085,10 @@ impl BottomPane {
     }
 
     pub(crate) fn queued_prompt_needs_draw(&self) -> bool {
-        self.active_view()
-            .is_some_and(BottomPaneView::queued_prompt_needs_draw)
+        self.archive_prompt_needs_redraw
+            || self
+                .active_view()
+                .is_some_and(BottomPaneView::queued_prompt_needs_draw)
     }
 
     pub(crate) fn active_view_accepts_input_when_disconnected(&self) -> bool {
@@ -2194,7 +2218,9 @@ impl BottomPane {
     }
 
     pub(crate) fn prepare_composer_mouse(&mut self, event: crossterm::event::MouseEvent) -> bool {
-        if event.kind != crossterm::event::MouseEventKind::Moved {
+        if event.kind != crossterm::event::MouseEventKind::Moved
+            && self.active_view_id() != Some(ARCHIVE_CONFIRMATION_VIEW_ID)
+        {
             self.view_transition_key_guard = None;
         }
         if self.has_active_view() || self.questions.as_ref().is_some_and(|q| q.expanded) {

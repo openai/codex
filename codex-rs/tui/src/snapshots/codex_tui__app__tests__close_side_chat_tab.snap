@@ -7,4 +7,4 @@ expression: dialog.trim_end()
 
   Cancel    Close
 
- ←/→ choose · Enter confirm · Esc cancel
+ ←/→ choose · Enter select · Esc cancel

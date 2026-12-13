@@ -919,16 +919,17 @@ impl App {
         // Input for a chooser or the previous prompt must not decide an unseen request.
         let queued_prompt_needs_draw =
             !self.overlay_owns_input() && self.chat_widget.queued_prompt_needs_draw();
-        if (queued_prompt_needs_draw
-            || self.conversation_frame.panel_area().is_some()
-            || self.sidebar().is_some_and(|pane| pane.close.is_some()))
-            && self.chat_widget.has_active_modal()
+        let modal_replaced_sidebar = self.chat_widget.has_active_modal()
+            && (self.conversation_frame.panel_area().is_some()
+                || self.sidebar().is_some_and(|pane| pane.close.is_some()));
+        if (queued_prompt_needs_draw || modal_replaced_sidebar)
             && matches!(
                 &event,
                 TuiEvent::Key(_) | TuiEvent::Mouse(_) | TuiEvent::Paste(_)
             )
         {
             if let TuiEvent::Key(key) = &event
+                && !self.chat_widget.consume_view_transition_key_event(*key)
                 && key.kind != KeyEventKind::Release
             {
                 self.chat_widget.suppress_current_view_key_until_release(
@@ -1139,6 +1140,9 @@ impl App {
                         && self.chat_widget.composer_is_empty()
                         && self.chat_widget.no_modal_or_popup_active()))
             {
+                if self.chat_widget.consume_view_transition_key_event(*key) {
+                    return Ok(AppRunControl::Continue);
+                }
                 return Ok(AppRunControl::Exit(ExitReason::UserRequested));
             }
             if crate::key_hint::ctrl(KeyCode::Char('r')).is_press(*key)
@@ -1578,10 +1582,23 @@ impl App {
                     self.chat_widget.pre_draw_tick();
                     self.preload_cloud_overview_thread(tui.frame_requester());
                     self.refresh_agents_overview_usage(app_server, tui.frame_requester());
+                    // A delayed prompt can also replace the picker during pre_draw_tick.
+                    let drain_input =
+                        queued_prompt_needs_draw || self.chat_widget.queued_prompt_needs_draw();
+                    let protect_modal = self.chat_widget.has_active_modal();
+                    // Keep fresh typing once the composer is visible. A replacement
+                    // prompt must also discard input buffered while it was painted.
+                    if drain_input && !protect_modal {
+                        self.finish_thread_input_drain(tui, ThreadTransition::DiscardTypeahead);
+                        if self.pending_input_drain.is_some() {
+                            tui.defer_screen_size(screen_size);
+                            tui.frame_requester().schedule_frame();
+                            return Ok(AppRunControl::Continue);
+                        }
+                    }
                     let rendered_area =
                         self.render_chat_frame(tui, screen_size, /*preserve_pet*/ true)?;
-                    if queued_prompt_needs_draw {
-                        // A redraw can win the race with input buffered for the old prompt.
+                    if drain_input && protect_modal {
                         self.finish_thread_input_drain(tui, ThreadTransition::DiscardTypeahead);
                     }
                     if tui.is_owned_screen()
@@ -1712,6 +1729,7 @@ impl App {
         screen_size: Size,
         preserve_pet: bool,
     ) -> Result<Rect> {
+        self.chat_widget.begin_prompt_draw();
         self.chat_widget.bidi_layout = tui.terminal.bidi_layout;
         self.chat_widget
             .set_sparkle_terminal_focus(tui.is_terminal_focused());
