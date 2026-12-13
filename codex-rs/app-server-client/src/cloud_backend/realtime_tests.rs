@@ -64,10 +64,23 @@ async fn cloud_call_keeps_text_live_and_sends_only_call_scoped_requests() -> Res
         let denied = read_message(&mut socket).await?;
         let sensitive = json!({"code":-32001, "message":"fake-secret-message", "data":{"token":"fake-secret-data"}});
         send_message(&mut socket, json!({"id":denied["id"], "error":sensitive})).await?;
+        assert_scoped_stop(&denied, "call");
         let stop = read_message(&mut socket).await?;
         assert_scoped_stop(&stop, "call");
-        reply(&mut socket, &json!(4)).await?;
+        assert_ne!(stop["id"], denied["id"]);
+        reply(&mut socket, &stop["id"]).await?;
         drop(socket);
+        let mut socket = accept_signaling(&listener).await?;
+        let start = read_message(&mut socket).await?;
+        reply(&mut socket, &start["id"]).await?;
+        for _ in 0..2 {
+            let stop = read_message(&mut socket).await?;
+            assert_scoped_stop(&stop, "denied");
+            send_message(&mut socket, json!({"id":stop["id"], "error":sensitive})).await?;
+        }
+        // A second rejection ends this local call without a third request.
+        assert!(!matches!(socket.next().await, Some(Ok(Message::Text(_)))));
+
         // Withhold the next start's reply. Stop must reach us promptly and must leave the
         // socket open until our scoped stop reply, even if start resolves in the meantime.
         let mut socket = accept_signaling(&listener).await?;
@@ -166,17 +179,35 @@ async fn cloud_call_keeps_text_live_and_sends_only_call_scoped_requests() -> Res
             json!({"code":-32601,"message":"thread/realtime/appendSpeech is not supported by the cloud backend yet."})
         );
         let rejected = json!({"code":-32001,"message":"Cloud rejected the voice request."});
-        assert_eq!(
-            serde_json::to_value(client.request(stop(/*id*/ 40)).await?.unwrap_err())?,
-            rejected
-        );
-        assert_eq!(client.request(stop(/*id*/ 4)).await?, Ok(json!({})));
+        // One hangup must handle a rejection without a second user action.
+        assert_eq!(client.request(stop(/*id*/ 40)).await?, Ok(json!({})));
         // This peer returns only a stop response; CCA can do that when already closed.
         assert_requested_close(client.next_event().await.expect("acknowledged stop"))?;
         // Repeating Stop after the socket is gone must not clear the TUI's pending final caption.
         assert_eq!(client.request(stop(/*id*/ 42)).await?, Ok(json!({})));
         assert!(client.next_event().now_or_never().is_none());
 
+        assert_eq!(
+            client.request(start(/*id*/ 43, "denied")).await?,
+            Ok(json!({}))
+        );
+        assert_eq!(
+            serde_json::to_value(client.request(stop(/*id*/ 44)).await?.unwrap_err())?,
+            rejected
+        );
+        assert!(matches!(
+            client.next_event().await,
+            Some(AppServerEvent::ServerNotification(warning))
+                if matches!(warning.as_ref(), protocol::ServerNotification::Warning(_))
+        ));
+        let Some(AppServerEvent::ServerNotification(close)) = client.next_event().await else {
+            panic!("expected one local close");
+        };
+        assert_eq!(
+            serde_json::to_value(close)?,
+            json!({"method":"thread/realtime/closed","params":{"threadId":"t","reason":"transport_closed"}})
+        );
+        assert!(client.next_event().now_or_never().is_none());
         let second_start = handle.request(start(/*id*/ 5, "next-call"));
         let cancel = async {
             second_ready.await?;
@@ -297,13 +328,6 @@ async fn queued_stop_closes_restart_before_the_socket_is_opened() -> Result<()> 
         let initial = read_message(&mut socket).await?;
         assert_eq!(initial["params"]["realtimeSessionId"], "previous");
         reply(&mut socket, &initial["id"]).await?;
-        let stop = read_message(&mut socket).await?;
-        assert_scoped_stop(&stop, "previous");
-        send_message(
-            &mut socket,
-            json!({"id":stop["id"], "error":{"code":-32000,"message":"rejected"}}),
-        )
-        .await?;
         let cleanup = read_message(&mut socket).await?;
         assert_scoped_stop(&cleanup, "previous");
         assert_eq!(cleanup["id"], "cloud-voice-shutdown");
@@ -323,7 +347,14 @@ async fn queued_stop_closes_restart_before_the_socket_is_opened() -> Result<()> 
         sender.send(command).unwrap();
         received
     };
-    let worker = realtime::run(Arc::new(native), commands, stopping, output, closes);
+    let worker = realtime::run(
+        Arc::new(native),
+        /*login*/ None,
+        commands,
+        stopping,
+        output,
+        closes,
+    );
     let ((), result, server) = tokio::join!(
         worker,
         async {
@@ -331,7 +362,6 @@ async fn queued_stop_closes_restart_before_the_socket_is_opened() -> Result<()> 
                 queue(start(/*id*/ 8, "previous"), Ok(())).await??,
                 Ok(json!({}))
             );
-            assert!(queue(stop(/*id*/ 11), Ok(())).await??.is_err());
             // Admission can fail even though a previous call's socket is still open.
             let rejected = queue(start(/*id*/ 9, "not-admitted"), Err(MissingReplyAttachment));
             assert_eq!(rejected.await??.unwrap_err().code, -32602);

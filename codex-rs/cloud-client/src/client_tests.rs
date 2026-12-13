@@ -875,7 +875,7 @@ async fn https_enforces_unmanaged_endpoint_restrictions_before_connecting() {
             _ = listener.accept() => panic!("denied destination was contacted"),
         }
         tokio::select! {
-            result = client.attach_realtime() => assert!(matches!(result, Err(Error::RealtimeConnect))),
+            result = client.attach_realtime(/*refreshed*/ None) => assert!(matches!(result, Err(Error::RealtimeConnect))),
             _ = listener.accept() => panic!("voice connected to a denied destination"),
         }
     })
@@ -895,11 +895,21 @@ async fn realtime_requires_a_valid_server_clock_sample() {
             Credentials::new("token", "account").unwrap(),
         )
         .unwrap();
+        let other = Credentials::new("rotated", "another-account").unwrap();
+        assert!(matches!(
+            client.attach_realtime(Some(other)).await,
+            Err(Error::InvalidCredentials)
+        ));
         let server = async {
             let (socket, _) = listener.accept().await.unwrap();
             tokio_tungstenite::accept_hdr_async(
                 socket,
-                |_: &_, mut response: http::Response<()>| {
+                |request: &tokio_tungstenite::tungstenite::handshake::server::Request,
+                 mut response: http::Response<()>| {
+                    assert_eq!(
+                        request.headers()[http::header::AUTHORIZATION],
+                        "Bearer rotated"
+                    );
                     response.headers_mut().insert(
                         http::header::SEC_WEBSOCKET_PROTOCOL,
                         http::HeaderValue::from_static("codex-app-server"),
@@ -915,7 +925,8 @@ async fn realtime_requires_a_valid_server_clock_sample() {
             .await
             .unwrap();
         };
-        let (_, result) = tokio::join!(server, client.attach_realtime());
+        let refreshed = Credentials::new("rotated", "account").unwrap();
+        let (_, result) = tokio::join!(server, client.attach_realtime(Some(refreshed)));
         assert!(matches!(result, Err(Error::RealtimeClockUnavailable)));
     }
 }

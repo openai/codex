@@ -1636,6 +1636,19 @@ pub(crate) enum AppEvent {
         result: color_eyre::Result<crate::realtime_call::CreatedCall>,
     },
 
+    /// Cloud accepted or rejected the sideband attachment for this voice attempt.
+    CloudRealtimeAttached {
+        thread_id: ThreadId,
+        attempt_id: u64,
+        result: color_eyre::Result<()>,
+    },
+
+    CloudRealtimeStopFailed {
+        thread_id: ThreadId,
+        attempt_id: u64,
+        error: color_eyre::Report,
+    },
+
     /// Result of establishing the WebRTC connection for an active voice attempt.
     RealtimeWebrtcConnected {
         thread_id: ThreadId,

@@ -231,8 +231,29 @@ impl App {
                     self.invalidate_search_starts(Some(event.backend_id));
                     self.update_retained_blank_settings(key, settings).await;
                 }
-                if self.voice_owner_thread_id() == Some(thread_id) {
+                if self
+                    .background_voice
+                    .as_ref()
+                    .and_then(|owner| owner.thread_id())
+                    == Some(thread_id)
+                    && self
+                        .backend_registry
+                        .owner(thread_id)
+                        .is_none_or(|owner| owner == event.backend_id)
+                {
                     self.deliver_background_voice_notification(thread_id, notification);
+                } else if matches!(
+                    notification,
+                    ServerNotification::ThreadRealtimeTranscriptDone(_)
+                ) && self.backend_registry.owner(thread_id) == Some(event.backend_id)
+                    && self
+                        .threads
+                        .pending_realtime_transcript_replay
+                        .contains_key(&thread_id)
+                {
+                    // A final caption queued before unsubscribe can outlive the call.
+                    self.threads
+                        .retain_inactive_realtime_transcript(thread_id, notification);
                 }
             }
             if lifecycle_changed || startup_restored {

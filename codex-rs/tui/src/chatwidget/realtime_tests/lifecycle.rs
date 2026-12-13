@@ -155,6 +155,28 @@ async fn audio_failure_cancels_pending_voice_and_reports_the_device_error() {
 }
 
 #[tokio::test]
+async fn cloud_stop_finishes_if_the_peer_closes_before_the_stop_reply() {
+    let (mut chat, _sender, mut events, _ops) = make_chatwidget_manual_with_sender().await;
+    chat.pending_cloud_turn_settings = Some(Default::default());
+    activate_voice(&mut chat);
+    chat.realtime_conversation.phase = RealtimeConversationPhase::Stopping;
+    // Backend switching binds the incoming Local workspace before parking this call.
+    chat.pending_cloud_turn_settings = None;
+    while events.try_recv().is_ok() {}
+    chat.on_realtime_conversation_closed(Some("transport_closed".into()));
+
+    assert_eq!(
+        chat.realtime_conversation.phase,
+        RealtimeConversationPhase::Inactive
+    );
+    assert!(chat.may_receive_realtime_transcripts());
+    assert!(
+        super::speech_recovery::history_text(&mut events)
+            .contains("Voice conversation ended: transport_closed")
+    );
+}
+
+#[tokio::test]
 async fn voice_waits_for_the_previous_session_to_close_before_restarting() {
     let (mut chat, _sender, _events, _ops) = make_chatwidget_manual_with_sender().await;
     chat.realtime_conversation.phase = RealtimeConversationPhase::Stopping;
@@ -234,7 +256,7 @@ async fn previous_terminals_close_on_shared_thread_does_not_cancel_local_offer()
     let (mut chat, _, _, _) = make_chatwidget_manual_with_sender().await;
     let thread_id = ThreadId::new();
     chat.thread_id = Some(thread_id);
-    chat.start_realtime_conversation(thread_id);
+    chat.start_realtime_conversation(thread_id, /*is_cloud_call*/ false);
     let close = ServerNotification::ThreadRealtimeClosed(
         codex_app_server_protocol::ThreadRealtimeClosedNotification {
             thread_id: thread_id.to_string(),
@@ -253,6 +275,20 @@ async fn previous_terminals_close_on_shared_thread_does_not_cancel_local_offer()
         RealtimeConversationPhase::Starting
     );
     chat.reset_realtime_conversation();
+}
+
+#[tokio::test]
+async fn cloud_connection_replacement_can_end_a_call_before_started() {
+    let (mut chat, _, _, _) = make_chatwidget_manual_with_sender().await;
+    let thread_id = ThreadId::new();
+    start_voice_attempt_for_test(&mut chat, thread_id, /*attempt_id*/ 1);
+    chat.realtime_conversation.is_cloud_call = true;
+    let _attaching = chat.begin_cloud_realtime_attachment();
+    chat.on_realtime_conversation_closed(Some("requested".into()));
+    assert_eq!(
+        chat.realtime_conversation.phase,
+        RealtimeConversationPhase::Inactive
+    );
 }
 
 #[tokio::test]
@@ -541,7 +577,9 @@ async fn startup_retry_waits_for_closed_then_uses_a_fresh_attempt_and_preserves_
         RealtimeConversationPhase::Stopping
     );
     assert_eq!(chat.realtime_conversation.attempt_id, 0);
+    chat.pending_cloud_turn_settings = Some(Default::default()); // Open Cloud while Local retries.
     chat.on_realtime_conversation_closed(Some("requested".into()));
+    assert!(!chat.realtime_conversation.is_cloud_call);
     let new_attempt = chat.realtime_conversation.attempt_id;
     assert_ne!(new_attempt, 0);
     assert_eq!(
@@ -665,7 +703,7 @@ async fn session_lock_stops_a_parked_call_and_ignores_its_late_notice_after_rest
         ))
     );
 
-    chat.start_realtime_conversation(thread_id);
+    chat.start_realtime_conversation(thread_id, /*is_cloud_call*/ false);
     chat.stop_if_session_locked();
     assert_eq!(
         chat.realtime_conversation.phase,

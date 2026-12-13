@@ -72,10 +72,13 @@ async fn catalog_accepts_refreshed_oauth_only_for_the_original_user_and_workspac
             catalog: None,
         };
         let refreshed = "e30.e30.refreshed";
+        assert!(catalog.current_token_matches("e30.e30.original").await);
+        assert!(!catalog.current_token_matches(refreshed).await);
         let mut replacement = original.clone();
         replacement["tokens"]["login_owner_id"] = "owner-b".into();
         replacement["tokens"]["access_token"] = refreshed.into();
         save(replacement)?;
+        assert!(!catalog.current_token_matches(refreshed).await);
         let error = catalog.current_auth().await.unwrap_err();
         assert!(error.get_ref().unwrap().is::<CloudRecoverySignInChanged>());
         for (user, workspace, token, accepted) in [
@@ -90,6 +93,8 @@ async fn catalog_accepts_refreshed_oauth_only_for_the_original_user_and_workspac
             next["tokens"]["account_id"] = workspace.into();
             next["tokens"]["access_token"] = token.into();
             save(next)?;
+            assert_eq!(catalog.current_token_matches(token).await, accepted);
+            assert!(!catalog.current_token_matches("e30.e30.original").await);
             let current = catalog.current_auth().await;
             if accepted {
                 assert_eq!(current?.get_token()?, token);

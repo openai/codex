@@ -1563,7 +1563,9 @@ impl App {
                             crate::chatwidget::RealtimeFailureCause::AppServerRequest,
                         );
                     }
-                    if self.recover_transport_error(&err) {
+                    if (voice_thread.is_none() || app_server.backend_id() == self.selected_backend_id())
+                        && self.recover_transport_error(&err)
+                    {
                         return Ok(AppRunControl::Continue);
                     }
                     let chat_widget = self.submission_widget(voice_thread);
@@ -2723,6 +2725,23 @@ impl App {
                     && owner.is_starting_realtime_attempt(thread_id, attempt_id)
                 {
                     let result = match result {
+                        Ok(call)
+                            if app_server.thread_params_mode() == crate::ThreadParamsMode::Cloud =>
+                        {
+                            // ICE must start before Cloud can join the existing media call.
+                            owner.accept_realtime_call(call.answer_sdp);
+                            let registration = owner.begin_cloud_realtime_attachment();
+                            let mut server = app_server.request_view();
+                            self.dispatch_cloud_voice_request(async move {
+                                let start = server.thread_realtime_start(thread_id, call.call_id, call.voice_session_id);
+                                let result = futures::future::Abortable::new(start, registration)
+                                    .await
+                                    .ok()?;
+                                Some(AppEvent::CloudRealtimeAttached { thread_id, attempt_id, result })
+                            })
+                            .await;
+                            Ok(())
+                        }
                         Ok(call) => {
                             owner.accept_realtime_call(call.answer_sdp);
                             app_server
@@ -2731,14 +2750,30 @@ impl App {
                         }
                         Err(error) => Err(error),
                     };
-                    if let Err(error) = result
-                        && !self.recover_transport_error(&error)
+                    self.handle_realtime_start_result(thread_id, result);
+                }
+            }
+            AppEvent::CloudRealtimeAttached {
+                thread_id,
+                attempt_id,
+                result,
+            } => {
+                if let Some(owner) = self.voice_widget_for_thread(thread_id)
+                    && owner.finish_cloud_attachment(thread_id, attempt_id)
+                {
+                    self.handle_realtime_start_result(thread_id, result);
+                }
+            }
+            AppEvent::CloudRealtimeStopFailed { thread_id, attempt_id, error } => {
+                if let Some(owner) = self.voice_widget_for_thread(thread_id)
+                    && owner.stopping_realtime_attempt(thread_id) == Some(attempt_id)
+                {
+                    owner.record_realtime_failure(crate::chatwidget::RealtimeFailureCause::AppServerRequest);
+                    if !self.recover_voice_transport_error(thread_id, &error)
                         && let Some(owner) = self.voice_widget_for_thread(thread_id)
                     {
-                        owner.on_realtime_error(
-                            format!("Voice conversation failed: {error:#}"),
-                            crate::chatwidget::RealtimeFailureCause::AppServerRequest,
-                        );
+                        owner.reset_realtime_conversation();
+                        owner.add_realtime_error(format!("Voice conversation failed: {error:#}"));
                     }
                 }
             }

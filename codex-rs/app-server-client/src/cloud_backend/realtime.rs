@@ -3,6 +3,7 @@
 //! keeps the socket alive until CCA acknowledges a stop for that exact call.
 //! An uncertain Start error is returned before silent, exact-session cleanup.
 
+use super::CloudPluginCatalog;
 use super::PreflightRejection;
 use super::realtime_closes::Closes;
 use crate::AppServerEvent;
@@ -36,6 +37,7 @@ struct Session {
 }
 
 struct Voice {
+    login: Option<Arc<CloudPluginCatalog>>,
     session: Option<Session>,
     closes: Arc<Closes>,
 }
@@ -80,12 +82,14 @@ async fn next_stop(
 
 pub(super) async fn run(
     client: Arc<cloud::Client>,
+    login: Option<Arc<CloudPluginCatalog>>,
     mut commands: mpsc::UnboundedReceiver<Command>,
     mut stopping: oneshot::Receiver<()>,
     output: UnboundedSender<AppServerEvent>,
     closes: Arc<Closes>,
 ) {
     let mut voice = Voice {
+        login,
         session: None,
         closes,
     };
@@ -216,7 +220,15 @@ impl Voice {
             if matches!(thread, "" | "." | "..") {
                 return Err(cloud::Error::InvalidEndpoint.into());
             }
-            let socket = client.attach_realtime().await?;
+            // Creating the call may have refreshed the bearer after the text connection opened.
+            let credentials = match &self.login {
+                Some(catalog) => Some(cloud::Credentials::new(
+                    &catalog.current_token().await?,
+                    &catalog.login.account,
+                )?),
+                None => None,
+            };
+            let socket = client.attach_realtime(credentials).await?;
             let deadline =
                 (socket.estimated_server_time() + REQUEST_TIMEOUT).duration_since(UNIX_EPOCH)?;
             wire["params"]["startBeforeUnixMs"] = json!(u64::try_from(deadline.as_millis())?);
@@ -227,9 +239,12 @@ impl Voice {
                 session_id: call_id.to_owned(),
                 cleanup_only: false,
             });
-        } else if let rpc::ClientRequest::ThreadRealtimeStop { params, .. } = request
-            && !self.owns(&params.thread_id)
-        {
+        } else if let rpc::ClientRequest::ThreadRealtimeStop { params, .. } = request {
+            if self.owns(&params.thread_id) {
+                return self
+                    .stop_session(output, Some("requested"), wire["id"].take())
+                    .await;
+            }
             // Start is queued before Stop. If EOF already closed this call, avoid
             // closing it twice: the widget may now be draining its final caption.
             self.closes.local(output, &params.thread_id, "requested");
@@ -239,16 +254,7 @@ impl Voice {
             .session
             .as_mut()
             .ok_or_else(|| eyre!("Cloud voice is not connected to this thread."))?;
-        if starting.is_none() {
-            wire["params"]["realtimeSessionId"] = json!(session.session_id);
-        }
-        let reply = session.exchange(&wire).await?;
-        if starting.is_none() && reply.is_ok() {
-            // Stopping an already closed call succeeds without a native Closed event.
-            self.closes.local(output, &session.thread, "requested");
-            self.session = None;
-        }
-        Ok(reply)
+        session.exchange(&wire).await
     }
 
     fn owns(&self, thread: &str) -> bool {
@@ -270,8 +276,21 @@ impl Voice {
     }
 
     async fn shutdown(&mut self, output: &UnboundedSender<AppServerEvent>, reason: Option<&str>) {
-        if let Some(mut session) = self.session.take() {
-            let stop = json!({"id":"cloud-voice-shutdown","method":"thread/realtime/stop",
+        let _ = self
+            .stop_session(output, reason, json!("cloud-voice-shutdown"))
+            .await;
+    }
+
+    /// Explicit hangup and cancellation both end local media before Cloud confirms the stop.
+    async fn stop_session(
+        &mut self,
+        output: &UnboundedSender<AppServerEvent>,
+        reason: Option<&str>,
+        id: Value,
+    ) -> Result<RequestResult> {
+        // Keep ownership until the exchange finishes so worker shutdown can still clean up.
+        if let Some(session) = self.session.as_mut() {
+            let stop = json!({"id":id,"method":"thread/realtime/stop",
                 "params":{"threadId":session.thread,"realtimeSessionId":session.session_id}});
             // A write alone does not admit stop: Cloud queues it behind the pending start.
             let mut result = session.exchange(&stop).await;
@@ -298,9 +317,12 @@ impl Voice {
                 self.closes.local(output, &session.thread, reason);
             } else if matches!(result, Ok(Err(_))) {
                 session.cleanup_only = true;
-                self.session = Some(session);
+                return result;
             }
+            self.session = None;
+            return result;
         }
+        Ok(Ok(json!({})))
     }
 }
 

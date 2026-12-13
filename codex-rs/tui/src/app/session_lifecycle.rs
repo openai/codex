@@ -1180,8 +1180,16 @@ impl App {
             });
         self.threads.sidebars.remove(&None);
         self.threads.pending_realtime_speech_replay.clear();
-        self.threads.pending_realtime_transcript_replay.clear();
-        self.threads.realtime_replay_order.clear();
+        // A backend switch can reset twice, first while the outgoing view is still selected.
+        let replay = destination
+            .filter(|key| self.backend_registry.owner(key.thread_id) == Some(key.backend_id))
+            .map(|key| key.thread_id);
+        self.threads
+            .pending_realtime_transcript_replay
+            .retain(|id, _| Some(*id) == replay);
+        self.threads
+            .realtime_replay_order
+            .retain(|id| Some(*id) == replay);
         self.threads.pending_server_profiles.clear();
         self.threads.overview.activity.clear();
         let subscribed =

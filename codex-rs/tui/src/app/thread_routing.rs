@@ -10,6 +10,7 @@ use crate::app_event::ThreadTitleDestination;
 use crate::backend_id::BackendId;
 use crate::backend_id::ThreadKey;
 use crate::chatwidget::ThreadInputStateRestoreMode;
+use codex_app_server_protocol::RequestId;
 use codex_app_server_protocol::ThreadStartedNotification;
 use codex_app_server_protocol::TurnInterruptParams;
 use codex_app_server_protocol::TurnInterruptResponse;
@@ -65,12 +66,20 @@ impl App {
         let Some(thread_id) = thread_id else {
             return;
         };
-        match tokio::time::timeout(
-            REALTIME_STOP_TIMEOUT,
-            app_server.thread_realtime_stop(thread_id),
-        )
-        .await
-        {
+        let handle = match self.backend_registry.owner(thread_id) {
+            Some(owner) if owner != app_server.backend_id() => {
+                self.backend_registry.request_handle(owner)
+            }
+            _ => Some(app_server.request_handle()),
+        };
+        let Some(handle) = handle else {
+            tracing::warn!(%thread_id, "voice backend disconnected before stop");
+            return;
+        };
+        // A parked backend has its own numeric request counter: use a unique ID on teardown.
+        let request_id = RequestId::String(format!("voice-stop-{}", uuid::Uuid::new_v4()));
+        let stop = AppServerSession::stop_realtime_on(&handle, request_id, thread_id);
+        match tokio::time::timeout(REALTIME_STOP_TIMEOUT, stop).await {
             Ok(Ok(())) => {}
             Ok(Err(error)) => {
                 tracing::warn!(%thread_id, %error, "failed to stop voice conversation");
@@ -960,7 +969,17 @@ impl App {
                         let thread = server
                             .thread_read(thread_id, /*include_turns*/ false)
                             .await?;
-                        call_client.create(&config, &thread, offer).await
+                        let handle = server.request_handle();
+                        let backend = match &handle {
+                            AppServerRequestHandle::Cloud(cloud) => {
+                                crate::realtime_call::CallBackend::Cloud(cloud)
+                            }
+                            AppServerRequestHandle::InProcess(_)
+                            | AppServerRequestHandle::Remote(_) => {
+                                crate::realtime_call::CallBackend::Local
+                            }
+                        };
+                        call_client.create(&config, backend, &thread, offer).await
                     };
                     if let Ok(result) = futures::future::Abortable::new(create, registration).await
                     {
@@ -976,6 +995,23 @@ impl App {
             AppCommand::RealtimeConversationStop {
                 thread_id: realtime_thread_id,
             } => {
+                if app_server.thread_params_mode() == crate::ThreadParamsMode::Cloud {
+                    let thread_id = *realtime_thread_id;
+                    let attempt_id = self
+                        .submission_widget(Some(thread_id))
+                        .stopping_realtime_attempt(thread_id);
+                    let mut server = app_server.request_view();
+                    self.dispatch_cloud_voice_request(async move {
+                        let error = server.thread_realtime_stop(thread_id).await.err()?;
+                        Some(AppEvent::CloudRealtimeStopFailed {
+                            thread_id,
+                            attempt_id: attempt_id?,
+                            error,
+                        })
+                    })
+                    .await;
+                    return Ok(true);
+                }
                 let stop = app_server.thread_realtime_stop(*realtime_thread_id);
                 if self
                     .voice_widget_for_thread(*realtime_thread_id)
@@ -1006,7 +1042,8 @@ impl App {
                 if !widget.has_pending_realtime_speech(*delivery_id) {
                     return Ok(true);
                 }
-                if *realtime_thread_id != thread_id
+                if app_server.thread_params_mode() == crate::ThreadParamsMode::Cloud
+                    || *realtime_thread_id != thread_id
                     || !widget.is_current_realtime_attempt(
                         *realtime_thread_id,
                         *attempt_id,

@@ -660,6 +660,7 @@ async fn run_worker_with_prepared(
     replies.voice = Some(voice);
     let mut voice_worker = tokio::spawn(realtime::run(
         Arc::clone(&requests.client),
+        replies.plugin_catalog.clone(),
         voice_commands,
         stopping_voice,
         output.clone(),

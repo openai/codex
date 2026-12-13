@@ -1,7 +1,9 @@
 //! App-server signaling for TUI-owned realtime WebRTC sessions.
 
 use super::AppServerSession;
+use codex_app_server_client::AppServerRequestHandle;
 use codex_app_server_protocol::ClientRequest;
+use codex_app_server_protocol::RequestId;
 use codex_app_server_protocol::ThreadRealtimeAppendSpeechParams;
 use codex_app_server_protocol::ThreadRealtimeAppendSpeechResponse;
 use codex_app_server_protocol::ThreadRealtimeStartParams;
@@ -61,8 +63,15 @@ impl AppServerSession {
 
     pub(crate) async fn thread_realtime_stop(&mut self, thread_id: ThreadId) -> Result<()> {
         let request_id = self.next_request_id();
-        let _: ThreadRealtimeStopResponse = self
-            .request_handle
+        Self::stop_realtime_on(&self.request_handle, request_id, thread_id).await
+    }
+
+    pub(crate) async fn stop_realtime_on(
+        handle: &AppServerRequestHandle,
+        request_id: RequestId,
+        thread_id: ThreadId,
+    ) -> Result<()> {
+        let _: ThreadRealtimeStopResponse = handle
             .request_typed(ClientRequest::ThreadRealtimeStop {
                 request_id,
                 params: ThreadRealtimeStopParams {

@@ -1945,7 +1945,17 @@ See the Codex keymap documentation for supported actions and examples."
                                 let Some(slot) = backends.slot(*backend_id) else { continue };
                                 slot
                             }
-                            _ => displayed_session,
+                            _ => match app.voice_backend_for_event(&event) {
+                                Some(owner) => {
+                                    // A parked call's backend may have disconnected. Never send
+                                    // its SDP, speech, or hangup through the displayed backend.
+                                    let Some(session) = backends.slot(owner) else {
+                                        continue;
+                                    };
+                                    session
+                                }
+                                None => displayed_session,
+                            },
                         };
                         // A modal deferred behind a snapshot reset still needs its first frame
                         // and protected-input drain when replay completes.

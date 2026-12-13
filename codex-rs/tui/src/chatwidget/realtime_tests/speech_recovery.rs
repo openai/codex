@@ -3,7 +3,7 @@
 use super::*;
 use pretty_assertions::assert_eq;
 
-fn history_text(events: &mut tokio::sync::mpsc::UnboundedReceiver<AppEvent>) -> String {
+pub(super) fn history_text(events: &mut tokio::sync::mpsc::UnboundedReceiver<AppEvent>) -> String {
     std::iter::from_fn(|| events.try_recv().ok())
         .filter_map(|event| match event {
             AppEvent::InsertHistoryCell(cell) if !cell.as_any().is::<FinalMessageSeparator>() => {
@@ -69,6 +69,59 @@ async fn paraphrased_voice_answers_do_not_reappear_on_overflow_or_stop() {
     commit_realtime_history_events(&mut chat, &mut events);
     let rendered = format!("{last_exchange}\n{}", history_text(&mut events));
     insta::assert_snapshot!("paraphrased_voice_recovery", rendered);
+}
+
+#[tokio::test]
+async fn cloud_delegated_answer_stays_in_text_transcript() {
+    let (mut chat, _sender, mut events, mut ops) = make_chatwidget_manual_with_sender().await;
+    chat.pending_cloud_turn_settings = Some(Default::default());
+    let thread_id = activate_voice(&mut chat);
+    let turn_id = "voice-turn";
+    start_item(
+        &mut chat,
+        thread_id,
+        turn_id,
+        user_item("<realtime_delegation><input>question</input></realtime_delegation>"),
+    );
+    complete_item(
+        &mut chat,
+        thread_id,
+        turn_id,
+        agent_item(
+            "commentary",
+            "Private commentary",
+            Some(MessagePhase::Commentary),
+        ),
+    );
+    complete_item(
+        &mut chat,
+        thread_id,
+        turn_id,
+        agent_item("answer", "Cloud answer", Some(MessagePhase::FinalAnswer)),
+    );
+    chat.handle_server_notification(
+        ServerNotification::TurnCompleted(TurnCompletedNotification {
+            thread_id: thread_id.to_string(),
+            turn: Turn {
+                id: turn_id.into(),
+                client_turn_id: None,
+                root_turn_id: None,
+                items: Vec::new(),
+                items_view: TurnItemsView::NotLoaded,
+                status: TurnStatus::Completed,
+                error: None,
+                started_at: None,
+                completed_at: None,
+                duration_ms: None,
+            },
+        }),
+        /*replay_kind*/ None,
+    );
+    assert!(
+        !std::iter::from_fn(|| ops.try_recv().ok())
+            .any(|op| matches!(op, AppCommand::RealtimeConversationSpeech { .. }))
+    );
+    insta::assert_snapshot!(history_text(&mut events), @"• Cloud answer");
 }
 
 #[tokio::test]

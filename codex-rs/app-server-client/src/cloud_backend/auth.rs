@@ -62,14 +62,19 @@ impl CloudPluginCatalog {
     /// Preview clients remain bound to their original token even when the independent
     /// plugin catalog can use refreshed credentials for the same account.
     pub(crate) async fn bound_login_is_current(&self) -> bool {
-        if self.login.permit.check().is_err() {
-            return false;
-        }
-        let current = self.current_auth().await.is_ok_and(|auth| {
-            auth.get_token()
-                .is_ok_and(|token| token == self.login.token)
-        });
-        current && self.login.permit.check().is_ok()
+        self.current_token_matches(&self.login.token).await
+    }
+
+    /// Require the exact saved credential, including after a refresh for the same login.
+    pub(crate) async fn current_token_matches(&self, token: &str) -> bool {
+        self.current_token().await.is_ok_and(|saved| saved == token)
+    }
+
+    pub(super) async fn current_token(&self) -> Result<String> {
+        self.login.permit.check()?;
+        let token = self.current_auth().await?.get_token()?;
+        self.login.permit.check()?;
+        Ok(token)
     }
 
     pub(super) async fn builtin_skill_files(&self, uris: &[String]) -> Result<Vec<String>> {

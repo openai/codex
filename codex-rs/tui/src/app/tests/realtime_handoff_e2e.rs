@@ -154,7 +154,12 @@ async fn delegated_core_events_keep_private_output_hidden_and_deliver_final_spee
         .await?;
     let call = app
         .realtime_call_client
-        .create(&app.config, &thread, "v=offer\r\n".to_string())
+        .create(
+            &app.config,
+            crate::realtime_call::CallBackend::Local,
+            &thread,
+            "v=offer\r\n".to_string(),
+        )
         .await?;
     assert_eq!(String::from(call.answer_sdp), "v=answer\r\n");
     app_server

@@ -590,11 +590,16 @@ impl CloudRequestHandle {
             .is_none_or(|catalog| catalog.model_catalog_is_current())
     }
 
-    /// Whether a locally loaded account still matches this Cloud connection's credentials.
-    pub fn matches_account(&self, account_id: &str) -> bool {
-        self.native.as_ref().is_some_and(|client| {
-            client.matches_account(account_id) && client.model_catalog_is_current()
-        })
+    /// Check a voice request against the current credential for this connection's login.
+    pub async fn matches_voice_login(&self, account_id: &str, token: &str) -> bool {
+        let Some(catalog) = &self.plugin_catalog else {
+            return false;
+        };
+        catalog.current_token_matches(token).await
+            && !self.commands.is_closed()
+            && self.native.as_ref().is_some_and(|client| {
+                client.matches_account(account_id) && client.model_catalog_is_current()
+            })
     }
 
     async fn model_list(

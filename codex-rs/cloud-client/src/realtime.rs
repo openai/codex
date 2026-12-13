@@ -2,6 +2,7 @@
 //! Transcript and approval events continue to arrive on the native thread attachment.
 
 use crate::Client;
+use crate::Credentials;
 use crate::Error;
 use crate::MAX_MESSAGE_BYTES;
 use crate::REQUEST_TIMEOUT;
@@ -30,7 +31,15 @@ pub struct RealtimeConnection {
 
 impl Client {
     /// Connect for realtime JSON-RPC without subscribing to the thread.
-    pub async fn attach_realtime(&self) -> Result<RealtimeConnection, Error> {
+    pub async fn attach_realtime(
+        &self,
+        refreshed: Option<Credentials>,
+    ) -> Result<RealtimeConnection, Error> {
+        let credentials = refreshed.as_ref().unwrap_or(&self.credentials);
+        let account = codex_http_client::CHATGPT_ACCOUNT_ID_HEADER;
+        if credentials.headers.get(account) != self.credentials.headers.get(account) {
+            return Err(Error::InvalidCredentials);
+        }
         let mut url = self.model_catalog_url.clone();
         let loopback_http = url.scheme() == "http";
         url.set_scheme(if loopback_http { "ws" } else { "wss" })
@@ -40,9 +49,7 @@ impl Client {
             .as_str()
             .into_client_request()
             .map_err(|_| Error::InvalidEndpoint)?;
-        request
-            .headers_mut()
-            .extend(self.credentials.headers.clone());
+        request.headers_mut().extend(credentials.headers.clone());
         request.headers_mut().insert(
             SEC_WEBSOCKET_PROTOCOL,
             HeaderValue::from_static("codex-app-server"),
