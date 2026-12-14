@@ -121,6 +121,38 @@ Managed hosts must pass `--strict`, which rejects unknown fields at every typed 
 an explicit `constraints` object. Library callers use `StaticNetworkProxyConfig::from_slice_strict`
 for the same checks.
 
+#### Consult a policy engine on Unix
+
+An embedded proxy can use `NetworkProxyBuilder::policy_decider`. To use a separate policy
+process with the standalone executable, run
+
+```bash
+codex-network-proxy --config /path/to/network-proxy.json --strict --policy-socket /run/policy/ask.sock
+```
+
+The resolved JSON must explicitly set `constraints.allowlist_expansion_enabled` to `true`.
+Never enable expansion for a fixed managed allowlist. `--strict` validates the configuration.
+Use a canonical path to a private socket (0600) in a private directory (0700).
+The proxy checks the peer UID against the socket owner. Isolate that UID, the
+configuration, and the whole path from the workload.
+Use a dedicated socket for each policy context. Workload Unix socket grants cannot be
+combined with this option, since an allowed path could alias the policy socket.
+
+Explicit domain denials win. Static allows skip the engine, so omit grants that the engine
+needs to review. On a reviewable miss the proxy opens one Unix stream and writes a JSON
+line such as `{"host":"example.org","port":443}`. The engine reads the line, returns
+the JSON boolean `true` or `false` (at most 16 bytes), and closes the stream.
+Only `true` approves. Set `network.allow_upstream_proxy` to `false` to enforce
+address restrictions at the final dial. By default the proxy can inherit an upstream
+proxy from the environment. In that case the upstream may resolve the name again
+and choose an IP that Codex cannot check.
+
+The answer covers the current TCP destination check. A CONNECT or SOCKS tunnel can carry
+many requests. UDP misses stay denied. The proxy sends no path, headers, body, or
+command identity and never saves a domain grant.
+An unavailable engine, invalid reply, 30-second timeout, or more than 32 pending checks
+denies the affected request. Without `--policy-socket`, misses stay denied.
+
 ### 3) Point a client at it
 
 For HTTP(S) traffic:
