@@ -372,10 +372,13 @@ impl Renderable for StatusIndicator<'_> {
         if area.is_empty() {
             return;
         }
-        let animated = self.row.animations_enabled
-            && (self.row.effects.progress
-                || (self.row.effects.shimmer && !contains_rtl_or_arabic_number(self.row.header())));
-        let delay = if animated {
+        // Timer-only redraws can make screen readers repeat the entire status line.
+        // With animations off, elapsed time catches up on the next content or input redraw.
+        let delay = if !self.row.animations_enabled {
+            None
+        } else if self.row.effects.progress
+            || (self.row.effects.shimmer && !contains_rtl_or_arabic_number(self.row.header()))
+        {
             Some(Duration::from_millis(32))
         } else {
             self.timer.next_tick_delay(Instant::now())
@@ -416,13 +419,13 @@ mod tests {
     }
 
     #[test]
-    fn static_headers_schedule_clock_ticks_and_animated_headers_schedule_faster_frames() {
+    fn status_redraws_follow_animation_settings() {
         for (header, animations, progress, expected_ms) in [
-            ("Working", false, true, 1_000),
-            ("שלום עולם", true, false, 1_000),
-            ("Checking lines ١٢-٣٤", true, false, 1_000),
-            ("Working", true, false, 32),
-            ("שלום עולם", true, true, 32),
+            ("Working", false, true, None),
+            ("שלום עולם", true, false, Some(1_000)),
+            ("Checking lines ١٢-٣٤", true, false, Some(1_000)),
+            ("Working", true, false, Some(32)),
+            ("שלום עולם", true, true, Some(32)),
         ] {
             let (tx, _rx) = unbounded_channel();
             let (requester, mut requests) = FrameRequester::test_channel();
@@ -443,6 +446,10 @@ mod tests {
             row.with_timer(&timer)
                 .render(area, &mut Buffer::empty(area));
             let after = Instant::now();
+            let Some(expected_ms) = expected_ms else {
+                assert!(requests.is_empty());
+                continue;
+            };
             let requested = requests.try_recv().expect("scheduled frame");
             let interval = Duration::from_millis(expected_ms);
             assert!((before + interval..=after + interval).contains(&requested));

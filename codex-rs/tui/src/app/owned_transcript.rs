@@ -567,7 +567,6 @@ impl App {
                             frame,
                             &self.local_settings,
                             &self.keymap,
-                            &frames,
                             watch_only,
                         );
                         if let Some(local_workspace) = local_workspace {

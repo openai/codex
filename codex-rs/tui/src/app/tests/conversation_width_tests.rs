@@ -229,6 +229,21 @@ async fn split_status_lines_reflow_across_focus_switches() -> Result<()> {
     drain_app_events(&mut app, &mut tui, &mut server, &mut events).await?;
     assert_eq!(app.current_displayed_thread_id(), Some(side));
     assert_eq!(answer(&side_frame(&mut app, &mut tui, size)?), focused);
+
+    // The companion stays mounted while the focused conversation changes motion settings.
+    app.enqueue_thread_notification(main, turn_started_notification(main, "main-turn"))
+        .await?;
+    app.local_settings.tui.effects.progress = true;
+    for animations in [true, false] {
+        app.local_settings.tui.animations = animations;
+        let frame = side_frame(&mut app, &mut tui, size)?;
+        let prefix = frame
+            .lines()
+            .find_map(|line| line.split_once("Working ("))
+            .expect("companion status")
+            .0;
+        assert_eq!(!prefix.trim().is_empty(), animations, "{frame}");
+    }
     server.shutdown().await?;
     Ok(())
 }

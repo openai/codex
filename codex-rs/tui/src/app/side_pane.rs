@@ -13,7 +13,6 @@ use crate::legacy_core::config::edit::ConfigEdit;
 use crate::legacy_core::config::edit::ConfigEditsBuilder;
 use crate::local_settings::LocalSettings;
 use crate::render::renderable::Renderable;
-use crate::tui::FrameRequester;
 use crate::tui::Tui;
 use crate::tui::TuiEvent;
 use codex_protocol::ThreadId;
@@ -29,7 +28,6 @@ use ratatui::layout::Constraint;
 use ratatui::layout::Layout;
 use ratatui::layout::Rect;
 use ratatui::widgets::WidgetRef;
-use std::time::Duration;
 
 pub(super) const GAP: u16 = 1;
 pub(super) const MIN_SPLIT_WIDTH: u16 = 100;
@@ -539,7 +537,6 @@ impl SidePaneLayout {
         frame: &mut Frame<'_>,
         settings: &LocalSettings,
         keymap: &crate::keymap::RuntimeKeymap,
-        frames: &FrameRequester,
         watch_only: bool,
     ) {
         let area = Rect {
@@ -573,14 +570,14 @@ impl SidePaneLayout {
             height: above.saturating_sub(1),
             ..area
         };
-        if let Some((indicator, timer)) = widget.side_work() {
+        if let Some((mut indicator, timer)) = widget.side_work() {
+            indicator.set_motion_preferences(&settings.tui);
             let row = indicator.with_timer(timer);
             let height = row.desired_height(area.width).min(transcript.height);
             if height > 0 {
                 transcript.height -= height;
                 let status_area = Rect::new(area.x, transcript.bottom(), area.width, height);
                 row.render(status_area, frame.buffer);
-                frames.schedule_frame_in(Duration::from_secs(1));
             }
         }
         crate::markdown_render::preferences::with_visible_local_paths(|| {
