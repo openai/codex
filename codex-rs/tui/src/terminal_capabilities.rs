@@ -126,22 +126,37 @@ fn is_direct_local_terminal(terminal: &TerminalInfo, term: Option<&str>, ssh: bo
 }
 
 #[cfg(unix)]
-pub(crate) fn supports_live_palette() -> bool {
-    direct_stdout()
-        && live_palette_supported(
-            &terminal_info(),
-            std::env::var("TERM").ok().as_deref(),
-            is_ssh_session(),
-        )
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum LivePalette {
+    Notifications,
+    FocusOnly,
 }
 
 #[cfg(unix)]
-fn live_palette_supported(terminal: &TerminalInfo, term: Option<&str>, ssh: bool) -> bool {
-    is_direct_local_terminal(terminal, term, ssh)
-        && matches!(
-            terminal.name,
-            TerminalName::Kitty | TerminalName::Ghostty | TerminalName::Rex
-        )
+pub(crate) fn live_palette() -> Option<LivePalette> {
+    if !direct_stdout() {
+        return None;
+    }
+    live_palette_for(
+        &terminal_info(),
+        std::env::var("TERM").ok().as_deref(),
+        is_ssh_session(),
+    )
+}
+
+#[cfg(unix)]
+fn live_palette_for(terminal: &TerminalInfo, term: Option<&str>, ssh: bool) -> Option<LivePalette> {
+    if !is_direct_local_terminal(terminal, term, ssh) {
+        return None;
+    }
+    match terminal.name {
+        TerminalName::Kitty | TerminalName::Ghostty | TerminalName::Rex => {
+            Some(LivePalette::Notifications)
+        }
+        // Orca reports focus and OSC 10/11 colors, but mode 2031 is unrecognized.
+        TerminalName::Orca => Some(LivePalette::FocusOnly),
+        _ => None,
+    }
 }
 
 /// A terminal's explicit bidi mode overrides assumptions about its renderer.

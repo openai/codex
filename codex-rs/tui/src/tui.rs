@@ -1023,10 +1023,10 @@ impl Tui {
         #[cfg(unix)]
         if self.enhanced_keys_supported
             && crate::terminal_probe::da1_supported()
-            && terminal_capabilities::supports_live_palette()
+            && let Some(mode) = terminal_capabilities::live_palette()
         {
             self.event_broker
-                .enable_palette_source(self.frame_requester());
+                .enable_palette_source(self.frame_requester(), mode);
         }
         #[cfg(windows)]
         {
@@ -1072,7 +1072,8 @@ impl Tui {
     /// Pause the event stream and drain all input through crossterm so incomplete bracketed paste
     /// remains safely framed.
     pub(crate) fn discard_pending_input_before_interactive_screen(&mut self) -> Result<()> {
-        self.pause_events();
+        self.link_hover.mouse = None;
+        self.event_broker.pause_for_input_drain();
         let drain_result = discard_pending_terminal_input();
         self.resume_events();
         drain_result
@@ -1081,7 +1082,8 @@ impl Tui {
     /// Keep terminal events paused between batches. The caller retries before showing
     /// the restored composer or allowing fresh input.
     pub(crate) fn discard_pending_input_after_thread_transition(&mut self) -> std::task::Poll<()> {
-        self.pause_events();
+        self.link_hover.mouse = None;
+        self.event_broker.pause_for_input_drain();
         let result = self.event_broker.drain_transition_input();
         if let Err(err) = result {
             if err.kind() == std::io::ErrorKind::TimedOut {

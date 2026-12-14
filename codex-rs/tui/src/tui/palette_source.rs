@@ -1,9 +1,11 @@
 //! Refresh colors on theme changes and focus regain through the broker's sole reader. On supported
 //! terminals, a mode status reply ends the preceding batch of OSC color replies.
 //! The subscription belongs to the broker across internal screen transitions.
+//! Focus-only terminals use any mode status reply solely as a batch boundary.
 
 use super::FrameRequester;
 use super::event_stream::EventSource;
+use crate::terminal_capabilities::LivePalette;
 use crate::terminal_palette::ColorReplies;
 use crate::terminal_palette::DEFAULT_COLOR_QUERY;
 use crate::terminal_palette::set_default_colors;
@@ -37,7 +39,7 @@ pub(super) struct PaletteSource {
     frames: FrameRequester,
     phase: Phase,
     replies: ColorReplies,
-    handoff: ColorReportHandoff,
+    handoff: Option<ColorReportHandoff>,
 }
 
 #[derive(Clone, Copy)]
@@ -47,27 +49,41 @@ enum Phase {
     Enable,
     Listening,
     Refresh,
+    // Each outstanding query has its own end marker. A delayed marker must
+    // not close a newer batch or release the terminal to an editor.
+    FocusOnly { pending: usize, refresh: bool },
     Idle,
 }
 
 impl PaletteSource {
-    pub(super) fn new(frames: FrameRequester) -> Self {
+    pub(super) fn new(frames: FrameRequester, mode: LivePalette) -> Self {
         Self {
             events: None,
             frames,
-            phase: Phase::Probe,
+            phase: match mode {
+                LivePalette::Notifications => Phase::Probe,
+                LivePalette::FocusOnly => Phase::FocusOnly {
+                    pending: 0,
+                    refresh: false,
+                },
+            },
             replies: ColorReplies::default(),
-            handoff: ColorReportHandoff::default(),
+            handoff: None,
         }
     }
 
     pub(super) fn pause(&mut self) {
         self.events = None;
         // A screen transition can discard a reply. Query again when input resumes.
-        self.request_refresh();
+        if !matches!(self.phase, Phase::FocusOnly { pending: 0, .. }) {
+            self.request_refresh();
+        }
     }
 
     fn disable(&mut self) -> io::Result<()> {
+        if matches!(self.phase, Phase::FocusOnly { .. }) {
+            return Ok(());
+        }
         if matches!(self.phase, Phase::Refresh | Phase::Listening) {
             send(&[DISABLE])?;
         }
@@ -75,25 +91,56 @@ impl PaletteSource {
         Ok(())
     }
 
+    /// A screen drain can discard a status reply. Establish an ordered boundary
+    /// before replacing the query, so a late reply cannot retire its replacement.
+    pub(super) fn before_input_drain(&mut self) {
+        if matches!(self.phase, Phase::FocusOnly { pending: 1.., .. })
+            && self.handoff.is_none()
+            && let Err(err) = self.handoff(crate::terminal_probe::DEFAULT_TIMEOUT)
+        {
+            // Keep the marker for retry before giving another reader the terminal.
+            tracing::debug!(%err, "could not drain focus color replies");
+        }
+    }
+
+    /// A quiet focus-only reader has no subscription or replies to drain.
+    /// Always retry a timed-out marker, even if the colors arrived meanwhile.
+    pub(super) fn needs_handoff(&self) -> bool {
+        self.handoff.is_some() || !matches!(self.phase, Phase::FocusOnly { pending: 0, .. })
+    }
+
     pub(super) fn handoff(&mut self, timeout: Duration) -> io::Result<()> {
         self.disable()?;
         // Recheck ownership when the broker resumes, including after a cancelled handoff.
-        self.phase = Phase::Probe;
-        if !self.handoff.drain(timeout)? {
+        if matches!(self.phase, Phase::FocusOnly { .. }) {
+            self.request_refresh();
+        } else {
+            self.phase = Phase::Probe;
+        }
+        let handoff = self.handoff.get_or_insert_default();
+        if !handoff.drain(timeout)? {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
                 "Timed out waiting for terminal color reports. Please try again.",
             ));
+        }
+        self.handoff = None;
+        if let Phase::FocusOnly { pending, .. } = &mut self.phase {
+            *pending = 0;
         }
         Ok(())
     }
 
     pub(super) fn request_refresh(&mut self) {
         // On focus regain, retry a missing ownership reply before enabling
-        // reporting. Only an owned subscription can query colors directly.
+        // reporting. Focus-only refreshes never take ownership.
         self.phase = match self.phase {
             Phase::AwaitReset => Phase::Probe,
             Phase::Listening => Phase::Refresh,
+            Phase::FocusOnly { pending, .. } => Phase::FocusOnly {
+                pending,
+                refresh: true,
+            },
             phase => phase,
         };
     }
@@ -104,6 +151,16 @@ impl PaletteSource {
             Phase::Probe => (&[STATUS], Phase::AwaitReset),
             Phase::Enable => (&[ENABLE, DEFAULT_COLOR_QUERY, STATUS], Phase::Listening),
             Phase::Refresh => (&[DEFAULT_COLOR_QUERY, STATUS], Phase::Listening),
+            Phase::FocusOnly {
+                pending,
+                refresh: true,
+            } => (
+                &[DEFAULT_COLOR_QUERY, STATUS],
+                Phase::FocusOnly {
+                    pending: pending.saturating_add(1),
+                    refresh: false,
+                },
+            ),
             _ => return,
         };
         let stream = self.events.get_or_insert_with(TerminalEventStream::default);
@@ -126,7 +183,7 @@ impl PaletteSource {
             }
             (Phase::Listening, TerminalEvent::ColorSchemeChanged) => self.request_refresh(),
             (
-                Phase::Listening,
+                Phase::Listening | Phase::FocusOnly { pending: 1.., .. },
                 TerminalEvent::Color {
                     slot,
                     color: Some(Color::Rgb { r, g, b }),
@@ -134,7 +191,11 @@ impl PaletteSource {
             ) => {
                 self.replies.record(slot, (r, g, b));
             }
-            (Phase::Listening, TerminalEvent::ColorSchemeReporting(1)) => {
+            (Phase::Listening, TerminalEvent::ColorSchemeReporting(1))
+            | (Phase::FocusOnly { pending: 1.., .. }, TerminalEvent::ColorSchemeReporting(_)) => {
+                if let Phase::FocusOnly { pending, .. } = &mut self.phase {
+                    *pending -= 1;
+                }
                 if let Some(colors) = std::mem::take(&mut self.replies).colors()
                     && set_default_colors(Some(colors))
                 {

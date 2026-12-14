@@ -1,8 +1,9 @@
 #![cfg(test)]
 
+use super::LivePalette;
 use super::images::tests::terminal_info_for_test;
 use super::is_direct_local_terminal;
-use super::live_palette_supported;
+use super::live_palette_for;
 use codex_terminal_detection::Multiplexer;
 use codex_terminal_detection::TerminalName;
 use pretty_assertions::assert_eq;
@@ -27,25 +28,33 @@ fn program_resume_does_not_require_a_known_terminal_brand() {
 #[test]
 fn live_palette_requires_a_supported_direct_local_terminal() {
     let term = "xterm-256color";
+    let focus_only = Some(LivePalette::FocusOnly);
+    let notifications = Some(LivePalette::Notifications);
     let tmux = Some(Multiplexer::Tmux { version: None });
     let zellij = Some(Multiplexer::Zellij { version: None });
     for (name, multiplexer, term, ssh, expected) in [
-        (TerminalName::Ghostty, None, term, false, true),
-        (TerminalName::Rex, None, term, false, true),
-        (TerminalName::Kitty, None, term, false, true),
-        (TerminalName::Iterm2, None, term, false, false),
-        (TerminalName::Unknown, None, term, false, false),
-        (TerminalName::Ghostty, None, term, true, false),
-        (TerminalName::Ghostty, tmux, term, false, false),
-        (TerminalName::Ghostty, zellij, term, false, false),
-        (TerminalName::Ghostty, None, "screen-256color", false, false),
-        (TerminalName::Ghostty, None, "tmux-256color", false, false),
-        (TerminalName::Ghostty, None, "dumb", false, false),
+        (TerminalName::Ghostty, None, term, false, notifications),
+        (TerminalName::Rex, None, term, false, notifications),
+        (TerminalName::Kitty, None, term, false, notifications),
+        (TerminalName::Iterm2, None, term, false, None),
+        (TerminalName::Unknown, None, term, false, None),
+        (TerminalName::Ghostty, None, term, true, None),
+        (TerminalName::Ghostty, tmux.clone(), term, false, None),
+        (TerminalName::Ghostty, zellij.clone(), term, false, None),
+        (TerminalName::Ghostty, None, "screen-256color", false, None),
+        (TerminalName::Ghostty, None, "tmux-256color", false, None),
+        (TerminalName::Ghostty, None, "dumb", false, None),
+        (TerminalName::Orca, None, term, false, focus_only),
+        (TerminalName::Orca, None, term, true, None),
+        (TerminalName::Orca, tmux, term, false, None),
+        (TerminalName::Orca, zellij, term, false, None),
+        (TerminalName::Orca, None, "screen-256color", false, None),
+        (TerminalName::Orca, None, "tmux-256color", false, None),
     ] {
         let terminal =
             terminal_info_for_test(name, multiplexer, /*term_program*/ None, Some(term));
         assert_eq!(
-            live_palette_supported(&terminal, Some(term), ssh),
+            live_palette_for(&terminal, Some(term), ssh),
             expected,
             "{terminal:?}, ssh={ssh}"
         );

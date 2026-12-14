@@ -40,6 +40,8 @@ use super::TuiEvent;
 #[cfg(unix)]
 use super::palette_source::PaletteSource;
 use super::size_monitor::SizeMonitor;
+#[cfg(unix)]
+use crate::terminal_capabilities::LivePalette;
 
 /// Result type produced by an event source.
 pub type EventResult = std::io::Result<Event>;
@@ -159,6 +161,15 @@ impl<S: EventSource + Default> EventBroker<S> {
         self.pause().discard_lookahead();
     }
 
+    pub(super) fn pause_for_input_drain(&self) {
+        let mut state = self.pause();
+        state.discard_lookahead();
+        #[cfg(unix)]
+        if let Some(palette) = &mut state.palette {
+            palette.before_input_drain();
+        }
+    }
+
     fn pause(&self) -> std::sync::MutexGuard<'_, BrokerInput<S>> {
         if let Some(monitor) = &self.size_monitor {
             monitor.set_active(/*active*/ false);
@@ -184,11 +195,14 @@ impl<S: EventSource + Default> EventBroker<S> {
         super::windows_console::prepare_input_handoff(handoff)?;
         #[cfg(unix)]
         if let Some(palette) = &mut state.palette {
-            palette.handoff(crate::terminal_probe::DEFAULT_TIMEOUT)?;
-            // A key decoded while waiting for the marker belongs to the old
-            // screen. In particular, Enter must never submit the edited draft.
-            // On timeout the caller resumes with those keys still available.
-            crossterm::event::discard_buffered_input()?;
+            if palette.needs_handoff() {
+                palette.handoff(crate::terminal_probe::DEFAULT_TIMEOUT)?;
+                // Keys decoded while waiting belong to the old screen. On timeout
+                // the caller resumes with those keys still available.
+                crossterm::event::discard_buffered_input()?;
+            } else {
+                palette.request_refresh();
+            }
         }
         state.discard_lookahead();
         Ok(())
@@ -272,7 +286,7 @@ impl EventBroker {
         }
     }
 
-    pub(super) fn enable_palette_source(&self, frames: super::FrameRequester) {
+    pub(super) fn enable_palette_source(&self, frames: super::FrameRequester, mode: LivePalette) {
         let mut state = self
             .state
             .lock()
@@ -281,7 +295,7 @@ impl EventBroker {
             if matches!(state.source, EventBrokerState::Running(_)) {
                 state.source = EventBrokerState::Start;
             }
-            state.palette = Some(PaletteSource::new(frames));
+            state.palette = Some(PaletteSource::new(frames, mode));
         }
     }
 }

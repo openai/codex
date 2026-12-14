@@ -8,6 +8,7 @@ use pretty_assertions::assert_eq;
 mod idle_escape;
 
 const STATUS: &[u8] = b"\x1b[?2031$p";
+const UNSUPPORTED: &[u8] = b"\x1b[?2031;0$y";
 const RESET: &[u8] = b"\x1b[?2031;2$y";
 const SET: &[u8] = b"\x1b[?2031;1$y";
 const NOTICE: &[u8] = b"\x1b[?997;2n";
@@ -17,6 +18,12 @@ const BLACK: &[u8] = b"\x1b]11;rgb:0/0/0\x1b\\";
 const WHITE: &[u8] = b"\x1b]11;rgb:ffff/ffff/ffff\x07";
 
 fn start() -> Result<PtyCodex> {
+    let mut terminal = start_in("kitty")?;
+    terminal.expect_report_query(STATUS)?;
+    Ok(terminal)
+}
+
+fn start_in(term_program: &str) -> Result<PtyCodex> {
     let repo = codex_utils_cargo_bin::repo_root()?;
     let home = tempfile::tempdir()?;
     write_test_config_with_bundled_models(home.path(), &repo)?;
@@ -33,8 +40,10 @@ printf 'λ edited' > "$1"
     )?;
     let codex = codex_utils_cargo_bin::cargo_bin("codex-tui")
         .or_else(|_| codex_utils_cargo_bin::cargo_bin("codex"))?;
-    let mut terminal = PtyCodex::start_binary(
-        &codex,
+    let mut command = Command::new(codex);
+    command.env("TERM_PROGRAM", term_program);
+    let mut terminal = PtyCodex::start_command(
+        command,
         &repo,
         home,
         &[
@@ -48,7 +57,6 @@ printf 'λ edited' > "$1"
     // The model name can appear before the thread attaches. Wait for its ID and
     // run state before sending keys against a live color query.
     terminal.wait_for_screen(" · Ready")?;
-    terminal.expect_report_query(STATUS)?;
     Ok(terminal)
 }
 
@@ -83,6 +91,124 @@ impl PtyCodex {
             .find(|cell| cell.contents() == "λ")
             .map(vt100::Cell::bgcolor)
     }
+}
+
+#[test]
+fn orca_disabled_mode_completes_a_focus_refresh() -> Result<()> {
+    let mut terminal = start_in("Orca")?;
+    terminal.write_input("λ draft".as_bytes())?;
+    terminal.wait_for_screen("λ draft")?;
+    let dark = terminal.draft_color().context("missing draft")?;
+    terminal.write_input(REFOCUS)?;
+    terminal.expect_report_query(QUERY)?;
+    terminal.write_input(&[WHITE, RESET].concat())?;
+    terminal.wait_for_palette(|t| t.draft_color().is_some_and(|color| color != dark))?;
+    assert!(!contains_bytes(&terminal.output, b"\x1b[?2031h"));
+    Ok(())
+}
+
+#[test]
+fn orca_screen_transition_retires_the_previous_query() -> Result<()> {
+    let mut terminal = start_in("Orca")?;
+    terminal.write_input(REFOCUS)?;
+    terminal.expect_report_query(QUERY)?;
+    // Opening the theme picker drains input. Queue the old batch behind Enter
+    // so its status is discarded before the replacement query.
+    terminal.answer_handoff_queries = true;
+    terminal.write_input(b"\x1b[200~/config\x1b[201~\r")?;
+    terminal.wait_for_screen("Theme")?;
+    terminal.write_input(&[b"\r".as_slice(), BLACK, UNSUPPORTED].concat())?;
+    terminal.expect_report_query(QUERY)?;
+    terminal.answer_handoff_queries = false;
+    terminal.write_input(&[WHITE, UNSUPPORTED].concat())?;
+    terminal.write_input(b"\x1b")?;
+    terminal.wait_for_screen("Theme")?;
+    terminal.write_input(b"\x1b")?;
+    terminal.wait_for_screen("Ask Codex")?;
+    terminal.write_input(b"new draft")?;
+    terminal.wait_for_screen("new draft")?;
+    terminal.write_input(b"\x07")?;
+    terminal.wait_for_palette(|t| {
+        t.screen_contains("editor ready")
+            || t.screen_contains("Timed out waiting for terminal color reports")
+    })?;
+    assert!(
+        terminal.screen_contains("editor ready"),
+        "{}",
+        terminal.screen_contents()
+    );
+    assert!(!contains_bytes(&terminal.output, b"\x1b[c"));
+    terminal.write_input(b"k\n")?;
+    terminal.wait_for_screen("λ edited")?;
+    Ok(())
+}
+
+#[test]
+fn orca_editor_before_refocus_needs_no_palette_reply() -> Result<()> {
+    let mut terminal = start_in("Orca")?;
+    let ready = terminal.output.len();
+    terminal.write_input(b"draft")?;
+    terminal.wait_for_screen("draft")?;
+    terminal.write_input(b"\x07")?;
+    terminal.wait_for_screen("editor ready")?;
+    assert!(!contains_bytes(&terminal.output[ready..], b"\x1b[c"));
+    terminal.write_input(b"k\n")?;
+    terminal.wait_for_screen("λ edited")
+}
+
+#[test]
+fn orca_refocus_refreshes_without_owning_a_subscription() -> Result<()> {
+    let mut terminal = start_in("Orca")?;
+    terminal.write_input("λ draft".as_bytes())?;
+    terminal.wait_for_screen("λ draft")?;
+    let dark = terminal.draft_color().context("missing draft")?;
+    assert!(!contains_bytes(&terminal.output, STATUS));
+
+    terminal.write_input(REFOCUS)?;
+    terminal.wait_for_palette(|t| contains_bytes(&t.output, QUERY))?;
+    // Refocus again before the first reply. Its late marker must not close
+    // the second query and leave the composer on the old background.
+    let second = terminal.output.len();
+    terminal.write_input(REFOCUS)?;
+    terminal.wait_for_palette(|t| contains_bytes(&t.output[second..], QUERY))?;
+    terminal.write_input(&[BLACK, UNSUPPORTED, WHITE, UNSUPPORTED].concat())?;
+    terminal.wait_for_palette(|t| t.draft_color().is_some_and(|color| color != dark))?;
+    let light = terminal
+        .draft_color()
+        .context("missing draft after refocus")?;
+    terminal.write_input(b"x")?;
+    terminal.wait_for_screen("λ draftx")?;
+    assert_eq!(terminal.draft_color(), Some(light));
+
+    // A late reply must be drained before the editor reads its first key.
+    let refocus = terminal.output.len();
+    terminal.write_input(REFOCUS)?;
+    terminal.wait_for_palette(|t| contains_bytes(&t.output[refocus..], QUERY))?;
+    terminal.write_input(b"\x07")?;
+    terminal.wait_for_palette(|t| contains_bytes(&t.output[refocus..], b"\x1b[c"))?;
+    terminal.write_input(&[BLACK, UNSUPPORTED, b"\x1b[?1;2;4c"].concat())?;
+    terminal.wait_for_screen("editor ready")?;
+    let resume = terminal.output.len();
+    terminal.write_input(b"k\n")?;
+    terminal.wait_for_palette(|t| contains_bytes(&t.output[resume..], QUERY))?;
+    terminal.write_input(&[BLACK, UNSUPPORTED, b"y"].concat())?;
+    terminal.wait_for_screen("λ editedy")?;
+    terminal.wait_for_palette(|t| t.draft_color() == Some(dark))?;
+    let returned = terminal.draft_color().context("missing edited draft")?;
+    insta::assert_snapshot!(
+        format!("Draft {dark:?} → refocus {light:?} → editor return {returned:?}"),
+        @"Draft Rgb(30, 30, 30) → refocus Rgb(244, 244, 244) → editor return Rgb(30, 30, 30)"
+    );
+    let home = terminal._codex_home.path();
+    assert_eq!(
+        std::fs::read_to_string(home.join("editor.seed"))?,
+        "λ draftx"
+    );
+    assert_eq!(std::fs::read(home.join("editor.input"))?, b"k");
+    for command in [b"\x1b[?2031h", b"\x1b[?2031l"] {
+        assert!(!contains_bytes(&terminal.output, command));
+    }
+    Ok(())
 }
 
 #[test]
