@@ -15,7 +15,8 @@ use pretty_assertions::assert_eq;
 
 #[cfg(target_os = "macos")]
 #[tokio::test]
-async fn managed_statsig_offers_tls_13() -> std::result::Result<(), Box<dyn std::error::Error>> {
+async fn managed_statsig_offers_tls_13_and_warns_once()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
     use codex_http_client::DestinationPolicy;
     use codex_http_client::HttpClientFactory;
     use codex_http_client::NetworkPolicyController;
@@ -24,15 +25,27 @@ async fn managed_statsig_offers_tls_13() -> std::result::Result<(), Box<dyn std:
     // A custom CA would select rustls independently of Statsig.
     if std::env::var_os("CODEX_STATSIG_TLS_TEST").is_none() {
         let thread = std::thread::current();
-        let status = codex_utils_process::background_command(std::env::current_exe()?)
+        let output = codex_utils_process::background_command(std::env::current_exe()?)
             .args(["--exact", thread.name().unwrap(), "--nocapture"])
             .env("CODEX_STATSIG_TLS_TEST", "1")
             .env("NO_PROXY", "127.0.0.1")
             .env_remove("CODEX_CA_CERTIFICATE")
             .env_remove("SSL_CERT_FILE")
             .env_remove("SSL_CERT_DIR")
-            .status()?;
-        assert!(status.success());
+            .env_remove(OTEL_EXPORTER_OTLP_COMPRESSION)
+            .env_remove(OTEL_EXPORTER_OTLP_METRICS_COMPRESSION)
+            .env_remove("OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE")
+            .env_remove("OTEL_METRIC_EXPORT_INTERVAL")
+            .env_remove(OTEL_EXPORTER_OTLP_METRICS_TIMEOUT)
+            .env_remove(opentelemetry_otlp::OTEL_EXPORTER_OTLP_TIMEOUT)
+            .output()?;
+        let stderr = String::from_utf8(output.stderr)?;
+        assert!(output.status.success(), "{stderr}");
+        assert_eq!(
+            stderr.matches("codex.statsig.tls_error").count(),
+            1,
+            "{stderr}"
+        );
         return Ok(());
     }
 
@@ -56,22 +69,44 @@ async fn managed_statsig_offers_tls_13() -> std::result::Result<(), Box<dyn std:
         tls: None,
     });
     let client = MetricsClient::new(config)?;
-    client.counter("test.counter", /*inc*/ 1, &[])?;
-    let flush = tokio::task::spawn_blocking(move || client.inner.meter_provider.force_flush());
-    tokio::time::timeout(Duration::from_secs(5), async {
-        let (socket, _) = listener.accept().await?;
-        let hello = tokio_rustls::LazyConfigAcceptor::new(Default::default(), socket).await?;
-        let hello = hello.client_hello();
-        let suites = hello.cipher_suites();
-        assert!(
-            suites.contains(&rustls::CipherSuite::TLS13_AES_128_GCM_SHA256),
-            "{suites:?}"
-        );
+    // Only a TLS 1.3 offer gets far enough for the client to reject our untrusted certificate.
+    let cert = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_owned()])?;
+    let server = rustls::ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
+        .with_no_client_auth()
+        .with_single_cert(vec![cert.cert.der().clone()], cert.signing_key.into())?;
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server));
+    let flush = tokio::task::spawn_blocking(move || {
+        let fail_export = || {
+            client.counter("test.counter", /*inc*/ 1, &[]).unwrap();
+            assert!(client.inner.meter_provider.force_flush().is_err());
+        };
+        // Startup metrics can be exported before the tracing subscriber is installed.
+        fail_export();
+        tracing_subscriber::fmt()
+            .with_writer(std::io::stderr)
+            .with_max_level(tracing::Level::WARN)
+            .init();
+        fail_export();
+        fail_export();
+    });
+    tokio::time::timeout(Duration::from_secs(30), async {
+        for _ in 0..3 {
+            let (socket, _) = listener.accept().await?;
+            let error = acceptor.accept(socket).await.unwrap_err();
+            assert!(
+                matches!(
+                    error
+                        .get_ref()
+                        .and_then(|e| e.downcast_ref::<rustls::Error>()),
+                    Some(rustls::Error::AlertReceived(_))
+                ),
+                "{error:?}"
+            );
+        }
         Ok::<_, std::io::Error>(())
     })
     .await??;
-    // The collector closes after the first ClientHello, before any telemetry is sent.
-    let _ = flush.await?;
+    flush.await?;
     Ok(())
 }
 

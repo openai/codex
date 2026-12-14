@@ -258,15 +258,19 @@ pub(crate) fn build_async_http_client(
         builder = builder.without_redirects();
     }
     let route = codex_http_client::ClientRouteClass::Other;
-    let client = match transport {
+    let (client, statsig_tls_warning) = match transport {
         #[cfg(target_os = "macos")]
-        HttpExporterTransport::MacosRustls => builder.build_with_macos_rustls(factory, route)?,
+        HttpExporterTransport::MacosRustls => (
+            builder.build_with_macos_rustls(factory, route)?,
+            Some(std::sync::Once::new()),
+        ),
         HttpExporterTransport::Async | HttpExporterTransport::PreferBlocking => {
-            builder.build_with_tls(factory, route, config)
+            (builder.build_with_tls(factory, route, config), None)
         }
     };
     Ok(crate::network_policy::RuntimeHttpClient {
         client,
+        statsig_tls_warning,
         timeout: resolve_otlp_timeout(timeout_var),
         runtime: match &headers_helper {
             Some(helper) => helper.runtime.clone(),

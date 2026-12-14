@@ -180,6 +180,8 @@ pub(crate) struct RuntimeHttpClient {
     pub(crate) auth: Option<Arc<GatewayAuth>>,
     pub(crate) headers_helper: Option<Arc<HeadersHelper>>,
     pub(crate) client: HttpClient,
+    // Logging every failure would keep generating SQLite log-write metrics to export.
+    pub(crate) statsig_tls_warning: Option<std::sync::Once>,
     pub(crate) timeout: Duration,
     pub(crate) runtime: tokio::runtime::Handle,
 }
@@ -223,10 +225,25 @@ impl opentelemetry_http::HttpClient for RuntimeHttpClient {
                 &self.runtime,
             );
             // Dropping the SDK export future drops this set and aborts the HTTP request.
-            requests
+            let result = requests
                 .join_next()
                 .await
-                .ok_or("telemetry request task disappeared")??
+                .ok_or("telemetry request task disappeared")??;
+            // A broken Statsig connection cannot report its own failures via metrics.
+            if let Some(warning) = &self.statsig_tls_warning
+                && let Err(error) = &result
+                && let Some(error) = error.downcast_ref::<codex_http_client::HttpError>()
+                && error.failure_class() == Some(codex_http_client::RouteFailureClass::TlsError)
+                && tracing::event_enabled!(tracing::Level::WARN)
+            {
+                warning.call_once(|| {
+                    tracing::warn!(
+                        event.name = "codex.statsig.tls_error",
+                        "TLS failure exporting Statsig metrics on macOS"
+                    );
+                });
+            }
+            result
         })
     }
 }
