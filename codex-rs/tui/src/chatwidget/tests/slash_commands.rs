@@ -2798,6 +2798,32 @@ async fn copy_action_reports_when_no_agent_response_exists() {
 }
 
 #[tokio::test]
+async fn slash_keymap_offers_change_host_only_with_an_alternate_backend() {
+    let (mut chat, _rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+    chat.set_feature_enabled(Feature::TuiMultiBackend, /*enabled*/ true);
+    chat.dispatch_command(SlashCommand::Keymap);
+    chat.handle_paste("where to run".into());
+    let single = render_bottom_popup(&chat, /*width*/ 100);
+    chat.handle_key_event(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+
+    chat.has_alternate_backend = true;
+    chat.dispatch_command(SlashCommand::Keymap);
+    chat.handle_paste("where to run".into());
+    let multiple = render_bottom_popup(&chat, /*width*/ 100);
+    // Snapshot only the search results so adding unrelated keybindings does not change it.
+    insta::assert_snapshot!(
+        single.lines().chain(multiple.lines())
+            .filter(|line| line.contains("no matches") || line.contains("Change Where to Run"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        @r"
+        no matches
+        › Global         Change Where to Run      leader b (ctrl-x b)
+        "
+    );
+}
+
+#[tokio::test]
 async fn keymap_capture_can_capture_current_copy_shortcut() {
     let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
     let runtime_keymap = crate::keymap::RuntimeKeymap::defaults();

@@ -22,9 +22,7 @@ impl ChatWidget {
         mode: ManagedWorktreeMode,
         name: Option<String>,
     ) {
-        if mode == ManagedWorktreeMode::New
-            && self.config.features.enabled(Feature::TuiMultiBackend)
-        {
+        if mode == ManagedWorktreeMode::New && self.has_alternate_backend {
             self.app_event_tx
                 .send(AppEvent::ChooseNewSessionCheckout { name });
             return;

@@ -2280,7 +2280,12 @@ async fn check_provider_resume_retries(reopen_via: ProviderResumeRoute) -> Resul
 #[tokio::test]
 async fn cloud_switch_wait_applies_navigation_before_polling_terminal_input() -> Result<()> {
     let (mut app, mut events, _operations) = make_test_app_with_channels().await;
-    app.config.features.enable(Feature::TuiMultiBackend)?;
+    let (cloud, _commands, _server_events) =
+        crate::app::agents_overview::tests::overview_session_stub(
+            crate::backend_id::BackendId::new(),
+            ThreadParamsMode::Cloud,
+        );
+    app.backend_registry.connect(&cloud);
     let tui = crate::tui::test_support::make_test_tui()?;
     while events.try_recv().is_ok() {}
 
@@ -2293,5 +2298,9 @@ async fn cloud_switch_wait_applies_navigation_before_polling_terminal_input() ->
         assert!(!app.can_read_terminal_after_thread_switch(&tui, &events));
         assert!(events.try_recv().is_ok());
     }
+    app.backend_registry.disconnect(cloud.backend_id());
+    app.app_server_target = AppServerTarget::Cloud;
+    app.app_event_tx.send(AppEvent::ChooseCloudEnvironment);
+    assert!(!app.can_read_terminal_after_thread_switch(&tui, &events));
     Ok(())
 }

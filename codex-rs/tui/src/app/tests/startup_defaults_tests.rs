@@ -70,7 +70,8 @@ pub(super) async fn run_startup_for_test(
 }
 
 #[tokio::test]
-async fn agents_overview_startup_restores_saved_grouping() -> Result<()> {
+async fn agents_overview_startup_restores_saved_grouping_and_lists_late_cloud_threads() -> Result<()>
+{
     let home = tempdir()?;
     std::fs::write(
         home.path().join("config.toml"),
@@ -88,9 +89,13 @@ async fn agents_overview_startup_restores_saved_grouping() -> Result<()> {
     let endpoint = crate::resolve_remote_addr("ws://127.0.0.1:4500")?;
     // The saved client preference should win over the resolved core field.
     config.tui_agents_overview_grouping = codex_config::types::AgentsOverviewGrouping::Project;
+    let (discover, pending) = tokio::sync::oneshot::channel();
+    let mut backends = InitialBackendSessions::singleton(server);
+    backends.cloud_discovery = Some(Box::pin(async move { pending.await.ok() }));
+    let cloud_config = config.clone();
     let run = run_startup_for_test(
         &mut tui,
-        InitialBackendSessions::singleton(server),
+        backends,
         config,
         /*initial_prompt*/ None,
         Some(bootstrap),
@@ -120,8 +125,38 @@ async fn agents_overview_startup_restores_saved_grouping() -> Result<()> {
         }
     })
     .await??;
-    drop(run);
     insta::assert_snapshot!(grouping_header, @"Agent command center  Group: Status  ⌃g");
+
+    // Local renders before discovery finishes. Cross the old startup deadline without
+    // a wall-clock sleep, then deliver Cloud while Command Center is still open.
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(/*secs*/ 3)).await;
+    tokio::time::resume();
+    let (client, mut commands, _events) =
+        codex_app_server_client::CloudClient::channel(/*capacity*/ 1);
+    assert!(
+        discover
+            .send(Box::new((
+                codex_app_server_client::AppServerClient::Cloud(client),
+                cloud_config
+            )))
+            .is_ok()
+    );
+    let command = tokio::select! {
+        result = &mut run => {
+            result?;
+            color_eyre::eyre::bail!("startup exited before listing Cloud threads");
+        }
+        command = tokio::time::timeout(Duration::from_secs(/*secs*/ 15), commands.recv()) => {
+            command?.expect("late Cloud request")
+        }
+    };
+    assert!(matches!(
+        command.operation,
+        codex_app_server_client::CloudOperation::Request(request)
+            if matches!(*request, codex_app_server_protocol::ClientRequest::ThreadList { .. })
+    ));
+    drop(run);
     stop_interrupted_startup_recorder(proxy).await
 }
 
@@ -1307,12 +1342,9 @@ async fn startup_failure_shuts_down_every_initial_backend() -> Result<()> {
         )
     });
     let mut initial_backends = InitialBackendSessions::singleton(first);
-    initial_backends.register(
-        second,
-        AppServerTarget::Embedded,
-        app.config.clone(),
-        app.local_settings.clone(),
-    );
+    initial_backends.others.push(second);
+    let (discover, pending) = tokio::sync::oneshot::channel();
+    initial_backends.cloud_discovery = Some(Box::pin(async move { pending.await.ok() }));
     let mut tui = crate::tui::test_support::make_test_tui()?;
     let (result, ()) = tokio::join!(
         run_startup_for_test(
@@ -1345,6 +1377,7 @@ async fn startup_failure_shuts_down_every_initial_backend() -> Result<()> {
             }
         }
     );
+    assert!(discover.is_closed());
     assert!(result.unwrap_err().to_string().contains("config/read"));
     Ok(())
 }
