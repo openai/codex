@@ -660,3 +660,71 @@ async fn goal_daybreak_retains_saved_choice_without_leaking_to_foreground() {
     assert!(error.to_string().contains("account for this goal"));
     thread.shutdown_and_wait().await.expect("shut down root");
 }
+
+#[test_case::test_case(true, CyberAccessProgram::DaybreakBlue; "daybreak")]
+#[test_case::test_case(false, CyberAccessProgram::Standard; "standard")]
+#[tokio::test]
+async fn nested_helper_uses_resolved_program_when_catalog_metadata_is_missing(
+    enabled: bool,
+    expected: CyberAccessProgram,
+) -> anyhow::Result<()> {
+    let home = tempdir()?;
+    let (mut config, manager, mut turns) = paused_helpers(
+        home.path(),
+        Some(vec![
+            CyberAccessProgram::DaybreakBlue,
+            CyberAccessProgram::Standard,
+        ]),
+    )
+    .await;
+    let root = manager
+        .start_thread(StartThreadOptions::new(config.clone()))
+        .await?;
+    save_choice(&root.thread, enabled).await;
+    root.thread
+        .start_or_steer_turn(TurnInputRequest::user_input(text()))
+        .await?;
+    let root_turn = admitted_turn(&mut turns, &root.thread).await;
+    let child = spawn_child(
+        &manager,
+        &config,
+        &root.thread,
+        &root_turn,
+        SpawnProgramSource::ParentTurn,
+    )
+    .await?;
+    let worker = admitted_turn(&mut turns, &child).await;
+    assert_eq!(worker.cyber_access_program, Some(expected));
+
+    config.model = Some("uncatalogued-helper".to_owned());
+    let nested = spawn_child(
+        &manager,
+        &config,
+        &child,
+        &worker,
+        SpawnProgramSource::ParentTurn,
+    )
+    .await?;
+    let nested_turn = admitted_turn(&mut turns, &nested).await;
+    assert!(nested_turn.model_info().available_access_programs.is_none());
+    assert_eq!(nested_turn.cyber_access_program, Some(expected));
+    assert_eq!(
+        crate::agent::helper_daybreak::turn::explicit_program_for_spawn(&nested_turn),
+        None
+    );
+
+    save_choice(&nested, !enabled).await;
+    nested
+        .session
+        .abort_all_tasks(TurnAbortReason::Interrupted)
+        .await;
+    nested
+        .start_or_steer_turn(TurnInputRequest::user_input(text()))
+        .await?;
+    let local = admitted_turn(&mut turns, &nested).await;
+    assert_eq!(local.cyber_access_program, None);
+    nested.shutdown_and_wait().await?;
+    child.shutdown_and_wait().await?;
+    root.thread.shutdown_and_wait().await?;
+    Ok(())
+}

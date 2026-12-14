@@ -34,6 +34,19 @@ impl SavedProgramResolution {
     }
 }
 
+/// The sending turn's account-bound selection, used only if the child's catalog is missing.
+pub(crate) struct InheritedProgram(CyberAccessProgram);
+
+impl InheritedProgram {
+    pub(crate) fn from_turn(turn: &TurnContext) -> Option<Self> {
+        // Only reuse a selection made from the very intent passed to the child.
+        // An explicit override has independent, turn-scoped semantics.
+        turn.extension_data.get::<SavedIntent>()?;
+        turn.extension_data.get::<SavedProgramResolution>()?;
+        turn.cyber_access_program.map(Self)
+    }
+}
+
 /// A helper resolves automatic choices from saved intent on its own turn.
 pub(crate) fn explicit_program_for_spawn(turn: &TurnContext) -> Option<CyberAccessProgram> {
     if turn
@@ -68,6 +81,7 @@ impl HelperTurnAdmission {
     }
 
     pub(crate) async fn capture_intent(&self, session: &Session, turn: &mut TurnContext) {
+        let mut fallback = None;
         if !turn
             .config
             .features
@@ -88,6 +102,13 @@ impl HelperTurnAdmission {
                 else {
                     return;
                 };
+                if turn.model_info().available_access_programs.is_none() {
+                    fallback = session
+                        .services
+                        .thread_extension_data
+                        .get::<InheritedProgram>()
+                        .map(|program| program.0);
+                }
                 (inherited.choice.clone(), inherited.owner.clone())
             }
             Err(_) if turn.cyber_access_program.is_some() => return,
@@ -103,7 +124,7 @@ impl HelperTurnAdmission {
                 })
             };
             let bound_owner = resolution.map(|program| {
-                turn.cyber_access_program = program;
+                turn.cyber_access_program = program.or(fallback);
                 owner.clone()
             });
             turn.extension_data
