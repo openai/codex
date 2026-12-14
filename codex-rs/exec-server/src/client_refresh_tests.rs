@@ -922,6 +922,49 @@ async fn retirement_cancels_startup_and_explicit_refresh() -> Result<()> {
 }
 
 #[tokio::test]
+async fn repeated_ready_preserves_mcp_inputs_and_refreshes_policy() -> Result<()> {
+    let executor = Executor::start(Validator::default()).await?;
+    let (_, registry) = executor.client()?;
+    let manager = crate::EnvironmentManager::default_for_tests();
+    let report_ready = || {
+        manager.report_environment_provisioning_status(
+            "environment".to_owned(),
+            Ok(crate::EnvironmentReadyInfo::default()),
+            registry.clone(),
+        )
+    };
+    let environment = report_ready()?.expect("provisioned environment");
+    let info = environment.info().await?;
+    let cwd = codex_utils_path_uri::PathUri::parse("file:///workspace")?;
+    let read = || {
+        environment.read_policy_inputs(
+            &cwd,
+            || Duration::from_secs(60),
+            /*max_age*/ None,
+            async {
+                let config = serde_json::from_value(serde_json::json!({
+                    "codexHomeDir": "file:///codex-home",
+                    "config": {"cloudInsertionIndex": 0, "layers": []},
+                    "requirements": {"cloudInsertionIndex": 0, "layers": []}
+                }))?;
+                Ok::<_, anyhow::Error>((config, info.clone()))
+            },
+        )
+    };
+    let initial = read().await?;
+    assert!(Arc::ptr_eq(&initial, &read().await?));
+
+    report_ready()?;
+    let mcp = environment
+        .cached_mcp_inputs(&cwd)
+        .expect("cached MCP inputs");
+    assert!(Arc::ptr_eq(&initial, &mcp));
+    let refreshed = read().await?;
+    assert!(!Arc::ptr_eq(&initial, &refreshed));
+    Ok(())
+}
+
+#[tokio::test]
 async fn environment_refresh_preserves_environment_and_filesystem_handles() -> Result<()> {
     let _clock = freeze_clock();
     let old = Executor::start(Validator::default()).await?;

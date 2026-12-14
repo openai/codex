@@ -45,7 +45,7 @@ impl Default for ExecutorConfigCache {
 
 #[derive(Default)]
 struct SlotState {
-    // Both handles share one raw read. Only policy has a TTL.
+    // Both handles share one raw read. Only policy checks the TTL and Ready report.
     policy: Option<Arc<ExecutorPolicyInputs>>,
     mcp: Option<Arc<ExecutorPolicyInputs>>,
     mcp_invalidated_at: Option<Instant>,
@@ -65,8 +65,9 @@ impl ExecutorConfigCache {
         ttl: Duration,
     ) -> Option<Arc<ExecutorPolicyInputs>> {
         let inputs = self.state().policy.clone()?;
-        (inputs.read.started_at.elapsed() < ttl && inputs.read.is_valid_for(environment, cwd))
-            .then_some(inputs)
+        (inputs.read.policy_is_fresh(environment, ttl)
+            && inputs.read.matches_executor(environment, cwd))
+        .then_some(inputs)
     }
 }
 
@@ -91,7 +92,7 @@ impl Environment {
             }
             Arc::clone(inputs)
         };
-        inputs.read.is_valid_for(self, cwd).then_some(inputs)
+        inputs.read.matches_executor(self, cwd).then_some(inputs)
     }
 
     /// Reuse raw inputs for this attachment. The caller provides a lazy combined read so it
@@ -167,8 +168,11 @@ impl Environment {
             info,
             read,
         });
-        if cacheable && inputs.read.is_valid_for(self, cwd) {
-            let policy = (inputs.read.started_at.elapsed() < ttl()).then(|| Arc::clone(&inputs));
+        if cacheable && inputs.read.matches_executor(self, cwd) {
+            let policy = inputs
+                .read
+                .policy_is_fresh(self, ttl())
+                .then(|| Arc::clone(&inputs));
             let mut state = self.executor_config.state();
             state.policy = policy;
             state.mcp = Some(Arc::clone(&inputs));

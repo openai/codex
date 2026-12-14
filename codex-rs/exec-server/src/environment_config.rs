@@ -137,17 +137,27 @@ pub(crate) struct ExecutorConfigRead {
 }
 
 impl ExecutorConfigRead {
-    pub(crate) fn is_valid_for(&self, environment: &Environment, cwd: &PathUri) -> bool {
+    pub(crate) fn matches_executor(&self, environment: &Environment, cwd: &PathUri) -> bool {
         std::ptr::eq(self.environment.as_ptr(), environment)
             && self.cwd == *cwd
-            && EnvironmentReadyInfo::same_report(
-                self.ready_info.as_ref(),
-                environment.last_ready_info().as_ref(),
-            )
             && self
                 .connection
                 .as_ref()
                 .is_some_and(|connection| connection.is_unchanged(environment))
+    }
+
+    // Ready can change the selected capability roots. Executor MCP config is read
+    // from the working directory independently of those roots.
+    pub(crate) fn policy_is_fresh(
+        &self,
+        environment: &Environment,
+        ttl: std::time::Duration,
+    ) -> bool {
+        self.started_at.elapsed() < ttl
+            && EnvironmentReadyInfo::same_report(
+                self.ready_info.as_ref(),
+                environment.last_ready_info().as_ref(),
+            )
     }
 }
 
