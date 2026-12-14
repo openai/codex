@@ -20,6 +20,7 @@ use crossterm::event::KeyModifiers;
 use ratatui::style::Stylize;
 use ratatui::text::Line;
 mod layout;
+mod paging;
 pub(super) mod render;
 
 use crate::app_event_sender::AppEventSender;
@@ -156,6 +157,7 @@ pub(crate) struct RequestUserInputOverlay {
     // One entry per question: selection state plus a stored notes draft.
     answers: Vec<AnswerState>,
     current_idx: usize,
+    paging: paging::QuestionPaging,
     focus: Focus,
     done: bool,
     pending_submission_draft: Option<ComposerDraft>,
@@ -167,6 +169,12 @@ pub(crate) struct RequestUserInputOverlay {
     interrupt_turn_keys: Vec<KeyBinding>,
     interrupt_turn_hint: Option<ShortcutHint>,
     list_keymap: ListKeymap,
+}
+
+struct WrappedQuestion {
+    lines: Vec<crate::terminal_hyperlinks::HyperlinkLine>,
+    // Byte offsets in the original question, including explicit line breaks.
+    starts: Vec<usize>,
 }
 
 impl RequestUserInputOverlay {
@@ -217,6 +225,7 @@ impl RequestUserInputOverlay {
             composer,
             answers: Vec::new(),
             current_idx: 0,
+            paging: paging::QuestionPaging::new(&keymap),
             focus: Focus::Options,
             done: false,
             pending_submission_draft: None,
@@ -406,19 +415,21 @@ impl RequestUserInputOverlay {
             .is_some_and(|answer| answer.notes_visible || self.notes_has_content(idx))
     }
 
-    pub(super) fn wrapped_question_lines(
-        &self,
-        width: u16,
-    ) -> Vec<crate::terminal_hyperlinks::HyperlinkLine> {
-        self.current_question()
+    fn wrapped_question(&self, width: u16) -> WrappedQuestion {
+        let mut starts = Vec::new();
+        let mut offset = 0;
+        let lines = self
+            .current_question()
             .map(|q| {
                 q.question
                     .split('\n')
                     .flat_map(|text| {
+                        let line_start = offset;
+                        offset += text.len() + 1; // Count the newline between source lines.
                         let source = crate::terminal_hyperlinks::annotate_web_urls_in_line(
                             text.to_owned().into(),
                         );
-                        let wrapped =
+                        let wrapped: Vec<_> =
                             crate::wrapping::wrap_ranges_trim(text, usize::from(width.max(1)))
                                 .into_iter()
                                 .map(|range| crate::wrapping::WrappedLine {
@@ -427,11 +438,13 @@ impl RequestUserInputOverlay {
                                     prefix_bytes: 0,
                                 })
                                 .collect();
+                        starts.extend(wrapped.iter().map(|row| line_start + row.range.start));
                         crate::terminal_hyperlinks::remap_source_wrapped_line(&source, wrapped)
                     })
                     .collect()
             })
-            .unwrap_or_default()
+            .unwrap_or_default();
+        WrappedQuestion { lines, starts }
     }
 
     fn focus_is_notes(&self) -> bool {
@@ -511,27 +524,6 @@ impl RequestUserInputOverlay {
         measure_rows_height(&rows, &state, rows.len(), width.max(1))
     }
 
-    pub(super) fn options_preferred_height(&self, width: u16) -> u16 {
-        if !self.has_options() {
-            return 0;
-        }
-
-        let rows = self.option_rows();
-        if rows.is_empty() {
-            return 1;
-        }
-
-        let mut state = self
-            .current_answer()
-            .map(|answer| answer.options_state)
-            .unwrap_or_default();
-        if state.selected_idx.is_none() {
-            state.selected_idx = Some(0);
-        }
-
-        measure_rows_height(&rows, &state, rows.len(), width.max(1))
-    }
-
     fn capture_composer_draft(&self) -> ComposerDraft {
         ComposerDraft {
             text: self.composer.current_text(),
@@ -556,6 +548,7 @@ impl RequestUserInputOverlay {
     }
 
     fn restore_current_draft(&mut self) {
+        self.paging.reset();
         self.composer
             .set_placeholder_text(self.notes_placeholder().to_string());
         self.composer.set_footer_hint_override(Some(Vec::new()));
@@ -1221,6 +1214,10 @@ impl BottomPaneView for RequestUserInputOverlay {
             return;
         }
 
+        if self.paging.handle_key(key_event) {
+            return;
+        }
+
         // Question navigation is always available.
         match key_event {
             KeyEvent {
@@ -1533,6 +1530,8 @@ mod tests {
     use std::time::Instant;
     use tokio::sync::mpsc::unbounded_channel;
     use unicode_width::UnicodeWidthStr;
+
+    mod long_question_tests;
 
     fn test_sender() -> (
         AppEventSender,
@@ -3476,7 +3475,7 @@ mod tests {
         );
 
         let width = 48u16;
-        let question_height = overlay.wrapped_question_lines(width).len() as u16;
+        let question_height = overlay.wrapped_question(width).lines.len() as u16;
         let options_height = overlay.options_required_height(width);
         let extras = 1u16 // progress
             .saturating_add(DESIRED_SPACERS_BETWEEN_SECTIONS)
@@ -3507,7 +3506,7 @@ mod tests {
         let height = overlay.desired_height(width);
         let content_area = menu_surface_inset(Rect::new(0, 0, width, height));
         let sections = overlay.layout_sections(content_area);
-        let preferred = overlay.options_preferred_height(content_area.width);
+        let preferred = overlay.options_required_height(content_area.width);
 
         assert_eq!(sections.options_area.height, preferred);
         let question_bottom = sections.question_area.y + sections.question_area.height;
@@ -3575,7 +3574,7 @@ mod tests {
         }
 
         let width = 110u16;
-        let question_height = overlay.wrapped_question_lines(width).len() as u16;
+        let question_height = overlay.wrapped_question(width).lines.len() as u16;
         let options_height = overlay.options_required_height(width);
         let height = 1u16
             .saturating_add(question_height)

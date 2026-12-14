@@ -752,8 +752,16 @@ impl RuntimeKeymap {
         let contexts = contexts
             .with(KeymapContext::Global)
             .with(KeymapContext::Chat);
-        !self.has_single_binding(event, contexts)
-            && !self.chords.bindings.iter().any(|binding| {
+        !self.has_binding_or_prefix(event, contexts)
+    }
+
+    pub(crate) fn has_binding_or_prefix(
+        &self,
+        event: KeyEvent,
+        contexts: KeymapContextSet,
+    ) -> bool {
+        self.has_single_binding(event, contexts)
+            || self.chords.bindings.iter().any(|binding| {
                 contexts.contains_action(binding.action)
                     && chord_stroke_matches(binding.chord.prefix, event)
             })

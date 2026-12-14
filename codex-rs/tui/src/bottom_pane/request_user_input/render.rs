@@ -9,6 +9,7 @@ use std::borrow::Cow;
 use std::time::Instant;
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::bottom_pane::popup_consts::MAX_POPUP_ROWS;
 use crate::bottom_pane::popup_consts::standard_popup_hint_line;
 use crate::bottom_pane::scroll_state::ScrollState;
 use crate::bottom_pane::selection_popup_common::measure_rows_height;
@@ -21,14 +22,18 @@ use crate::line_truncation::line_width;
 use crate::render::renderable::Renderable;
 use crate::width::display_width;
 
-use super::DESIRED_SPACERS_BETWEEN_SECTIONS;
 use super::RequestUserInputOverlay;
 use super::TIP_SEPARATOR;
 
 const MIN_OVERLAY_HEIGHT: usize = 8;
 const PROGRESS_ROW_HEIGHT: usize = 1;
-const SPACER_ROWS_WITH_NOTES: usize = 1;
-const SPACER_ROWS_NO_OPTIONS: usize = 0;
+
+fn page_label(page: usize, pages: usize, hint: Option<&str>) -> String {
+    match hint {
+        Some(keys) => format!("page {page}/{pages} ({keys})"),
+        None => format!("page {page}/{pages}"),
+    }
+}
 
 struct UnansweredConfirmationData {
     title_line: Line<'static>,
@@ -68,31 +73,18 @@ impl Renderable for RequestUserInputOverlay {
         let outer = Rect::new(0, 0, width, u16::MAX);
         let inner = menu_surface_inset(outer);
         let inner_width = inner.width.max(1);
-        let has_options = self.has_options();
-        let question_height = self.wrapped_question_lines(inner_width).len();
-        let options_height = if has_options {
-            self.options_preferred_height(inner_width) as usize
-        } else {
-            0
-        };
-        let notes_visible = !has_options || self.notes_ui_visible();
+        let line_count = self.wrapped_question(inner_width).lines.len();
+        let question_height = line_count.min(MAX_POPUP_ROWS);
+        let options_height = usize::from(self.options_required_height(inner_width));
+        let notes_visible = self.notes_ui_visible();
         let notes_height = if notes_visible {
             self.notes_input_height(inner_width) as usize
         } else {
             0
         };
-        // When notes are visible, the composer already separates options from the footer.
-        // Without notes, we keep extra spacing so the footer hints don't crowd the options.
-        let spacer_rows = if has_options {
-            if notes_visible {
-                SPACER_ROWS_WITH_NOTES
-            } else {
-                DESIRED_SPACERS_BETWEEN_SECTIONS as usize
-            }
-        } else {
-            SPACER_ROWS_NO_OPTIONS
-        };
-        let footer_height = self.footer_required_height(inner_width) as usize;
+        let spacer_rows = usize::from(self.spacer_rows());
+        let footer_height = usize::from(self.footer_required_height(inner_width))
+            + usize::from(self.paging_hint_in_footer(inner_width, line_count, question_height));
 
         // Tight minimum height: progress + question + (optional) titles/options
         // + notes composer + footer + menu padding.
@@ -103,7 +95,7 @@ impl Renderable for RequestUserInputOverlay {
             .saturating_add(footer_height)
             .saturating_add(PROGRESS_ROW_HEIGHT); // progress
         height = height.saturating_add(menu_surface_padding_height() as usize);
-        height.max(MIN_OVERLAY_HEIGHT) as u16
+        u16::try_from(height.max(MIN_OVERLAY_HEIGHT)).unwrap_or(u16::MAX)
     }
 
     fn render(&self, area: Rect, buf: &mut Buffer) {
@@ -116,6 +108,26 @@ impl Renderable for RequestUserInputOverlay {
 }
 
 impl RequestUserInputOverlay {
+    pub(super) fn paging_hint_in_footer(&self, width: u16, lines: usize, rows: usize) -> bool {
+        if lines <= rows {
+            return false;
+        }
+        let Some(hint) = self.paging.hint() else {
+            return false;
+        };
+        // Reserve enough room for the last page and an upcoming countdown so
+        // changing pages or starting the timer never moves the reply controls.
+        let pages = lines.div_ceil(rows.max(1));
+        let progress = self.progress_prefix_text();
+        let countdown = if self.request.is_blocking || self.auto_resolution_snoozed {
+            ""
+        } else {
+            " · auto-resolves in 1m 00s"
+        };
+        let label = page_label(pages, pages, Some(&hint));
+        display_width(&format!("{progress}{countdown} · {label}")) > usize::from(width)
+    }
+
     fn unanswered_confirmation_data(&self) -> UnansweredConfirmationData {
         let unanswered = self.unanswered_question_count();
         let subtitle = format!(
@@ -263,8 +275,21 @@ impl RequestUserInputOverlay {
         let sections = self.layout_sections(content_area);
         let notes_visible = self.notes_ui_visible();
 
-        // Progress header keeps the user oriented across multiple questions.
-        let progress_line = if let Some(countdown) = self.auto_resolution_countdown_text_at(now) {
+        let lines = sections.question.lines.len();
+        let visible = self
+            .paging
+            .visible_lines(sections.question.starts, sections.question_area.height);
+        let page_size = usize::from(sections.question_area.height).max(1);
+        let pages = lines.div_ceil(page_size);
+        let page = visible.start / page_size + 1;
+        let countdown = self.auto_resolution_countdown_text_at(now);
+        let mut progress_line = if sections.paging_hint_in_footer {
+            let label = page_label(page, pages, /*hint*/ None);
+            let index = self.current_index() + 1;
+            let total = self.question_count();
+            let suffix = countdown.map_or_else(|| format!("Q{index}/{total}").dim(), Stylize::red);
+            Line::from(vec![label.dim(), " · ".dim(), suffix])
+        } else if let Some(countdown) = countdown {
             Line::from(vec![
                 self.progress_prefix_text().dim(),
                 " · ".dim(),
@@ -273,6 +298,10 @@ impl RequestUserInputOverlay {
         } else {
             Line::from(self.progress_prefix_text().dim())
         };
+        if pages > 1 && !sections.paging_hint_in_footer {
+            progress_line.push_span(" · ".dim());
+            progress_line.push_span(page_label(page, pages, self.paging.hint().as_deref()).dim());
+        }
         Paragraph::new(progress_line).render(sections.progress_area, buf);
 
         // Question prompt text.
@@ -283,8 +312,11 @@ impl RequestUserInputOverlay {
         } else {
             ratatui::style::Style::default().fg(crate::style::accent_color())
         };
-        crate::terminal_hyperlinks::HyperlinkParagraph::new(&sections.question_lines, style)
-            .render(sections.question_area, buf);
+        crate::terminal_hyperlinks::HyperlinkParagraph::new(
+            &sections.question.lines[visible],
+            style,
+        )
+        .render(sections.question_area, buf);
 
         // Build rows with selection markers for the shared selection renderer.
         let option_rows = self.option_rows();
@@ -326,17 +358,19 @@ impl RequestUserInputOverlay {
         if footer_area.height == 0 {
             return;
         }
-        let options_hidden = self.has_options()
-            && sections.options_area.height > 0
-            && self.options_required_height(content_area.width) > sections.options_area.height;
-        let option_tip = if options_hidden {
+        let option_tip = if sections.options_hidden {
             let selected = self.selected_option_index().unwrap_or(0).saturating_add(1);
             let total = self.options_len();
             Some(Line::from(format!("option {selected}/{total}").dim()))
         } else {
             None
         };
-        let tip_lines = self.footer_tip_lines_with_prefix(footer_area.width, option_tip);
+        let mut tip_lines = self.footer_tip_lines_with_prefix(footer_area.width, option_tip);
+        if sections.paging_hint_in_footer
+            && let Some(hint) = self.paging.hint()
+        {
+            tip_lines.insert(0, vec![crate::footer_hint::shortcut(&hint, "to page")]);
+        }
         for (row_idx, tips) in tip_lines
             .into_iter()
             .take(footer_area.height as usize)
