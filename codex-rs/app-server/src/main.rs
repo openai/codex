@@ -31,6 +31,9 @@ const DISABLE_MANAGED_CONFIG_ENV_VAR: &str = "CODEX_APP_SERVER_DISABLE_MANAGED_C
 #[derive(Debug, Parser)]
 #[command(version)]
 struct AppServerArgs {
+    #[command(flatten)]
+    server_startup: codex_utils_cli::ServerStartupOptions,
+
     /// Load frozen cloud skills from a JSON snapshot instead of a live skill service.
     #[arg(long, value_name = "PATH")]
     cloud_skills_snapshot: Option<PathBuf>,
@@ -87,8 +90,9 @@ fn main() -> anyhow::Result<()> {
     let remote_control_disabled = codex_app_server::take_remote_control_disabled_env();
     arg0_dispatch_or_else(move |arg0_paths: Arg0DispatchPaths| async move {
         let AppServerArgs {
+            server_startup,
             cloud_skills_snapshot,
-            config_overrides,
+            mut config_overrides,
             code_mode_host,
             listen,
             session_source,
@@ -100,7 +104,9 @@ fn main() -> anyhow::Result<()> {
             managed_daemon,
             plugin_mcp_launch,
         } = AppServerArgs::parse();
+        let log_dir_requested = server_startup.log_dir_requested();
         config_overrides.legacy_keys().map_err(anyhow::Error::msg)?;
+        let legacy_option_warnings = server_startup.apply(&mut config_overrides);
         let loader_overrides = if disable_managed_config_from_debug_env() {
             LoaderOverrides::without_managed_config_for_tests()
         } else {
@@ -111,6 +117,8 @@ fn main() -> anyhow::Result<()> {
         let transport = listen;
         let auth = auth.try_into_settings()?;
         let mut runtime_options = AppServerRuntimeOptions {
+            log_dir_requested,
+            legacy_option_warnings,
             cloud_skills_snapshot,
             code_mode_host_transport: code_mode_host.into(),
             managed_daemon,

@@ -166,6 +166,7 @@ pub(super) async fn run_main_inner(
     let workload_identity_selected = is_workload_identity_selected();
 
     let override_usage = std::mem::take(&mut cli.shared.override_usage);
+    override_usage.warn_about_server_options();
     let exclusion = |overrides: &[_]| {
         daemon_startup::exclusion(
             &cli,

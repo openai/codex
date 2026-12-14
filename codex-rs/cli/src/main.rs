@@ -570,6 +570,9 @@ struct LogoutCommand {
 #[derive(Debug, Parser)]
 struct AppServerCommand {
     #[command(flatten)]
+    server_startup: codex_utils_cli::ServerStartupOptions,
+
+    #[command(flatten)]
     startup_config: codex_app_server::StartupConfigArgs,
 
     /// Load frozen cloud skills from a JSON snapshot instead of a live skill service.
@@ -1325,6 +1328,7 @@ async fn dispatch_cli(
         }
         Some(Subcommand::AppServer(app_server_cli)) => {
             let AppServerCommand {
+                server_startup,
                 startup_config,
                 cloud_skills_snapshot,
                 subcommand,
@@ -1338,7 +1342,15 @@ async fn dispatch_cli(
                 analytics_default_enabled,
                 auth,
             } = app_server_cli;
+            let log_dir_requested = server_startup.log_dir_requested();
             let strict_config = app_server_strict_config || root_strict_config;
+            if subcommand.is_some() {
+                anyhow::ensure!(
+                    server_startup == codex_utils_cli::ServerStartupOptions::default(),
+                    "server startup flags require a direct `codex app-server` launch. For a managed daemon, set these options in config.toml."
+                );
+            }
+            let legacy_option_warnings = server_startup.apply(&mut root_config_overrides);
             reject_strict_config_for_app_server_subcommand(strict_config, subcommand.as_ref())?;
             reject_remote_mode_for_app_server_subcommand(
                 root_remote.as_deref(),
@@ -1378,6 +1390,8 @@ async fn dispatch_cli(
                         let _ = codex_app_server_daemon::maintain_stderr_log();
                     }
                     let runtime_options = codex_app_server::AppServerRuntimeOptions {
+                        log_dir_requested,
+                        legacy_option_warnings,
                         cloud_skills_snapshot,
                         code_mode_host_transport: code_mode_host.into(),
                         managed_daemon,

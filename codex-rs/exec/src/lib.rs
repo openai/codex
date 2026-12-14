@@ -345,6 +345,9 @@ pub async fn run_main(cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Result
         }
     }
     let mut shared = shared.into_inner();
+    if !ignore_user_config {
+        shared.override_usage.warn_about_server_options();
+    }
     shared.take_auto_review_config_overrides(&mut config_overrides);
     let SharedCliOptions {
         override_usage,
