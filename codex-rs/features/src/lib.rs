@@ -1288,12 +1288,8 @@ pub const FEATURES: &[FeatureSpec] = &[
     FeatureSpec {
         id: Feature::TuiMultiBackend,
         key: "tui_multi_backend",
-        stage: Stage::Experimental {
-            name: "Local and Cloud tasks",
-            menu_description: "Restart locally. /agents shows Cloud if available.",
-            announcement: "",
-        },
-        default_enabled: false,
+        stage: Stage::Stable,
+        default_enabled: true,
     },
     FeatureSpec {
         id: Feature::TuiExtensionsStatusLine,

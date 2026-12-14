@@ -36,7 +36,7 @@ async fn slash_new_and_fork_offer_checkout_choices_inside_local_git_repository()
     assert!(popup.contains("Create new Git worktree"), "popup: {popup}");
     assert_matches!(rx.try_recv(), Err(TryRecvError::Empty));
     chat.handle_key_event(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
-    chat.set_feature_enabled(Feature::TuiMultiBackend, /*enabled*/ true);
+    chat.has_alternate_backend = true;
     chat.bottom_pane
         .set_composer_text("/new named".into(), Vec::new(), Vec::new());
     chat.handle_key_event(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
@@ -58,7 +58,7 @@ async fn slash_new_and_fork_offer_checkout_choices_inside_local_git_repository()
         mode: crate::app_event::ManagedWorktreeMode::Fork,
         name: Some(name),
     }) if name == "named");
-    chat.set_feature_enabled(Feature::TuiMultiBackend, /*enabled*/ false);
+    chat.has_alternate_backend = false;
     chat.set_local_worktree_operations(/*enabled*/ false);
     chat.dispatch_command(SlashCommand::New);
     assert_matches!(rx.try_recv(), Ok(AppEvent::NewSession { name: None }));

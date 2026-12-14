@@ -358,6 +358,7 @@ impl ChatWidget {
             suppress_initial_user_message_submit: false,
             pending_notification: None,
             quit_shortcut_expires_at: None,
+            has_alternate_backend: false,
             new_backend_label: None,
             cloud_environment_name: None,
             quick_dial_menu: false,

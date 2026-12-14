@@ -27,6 +27,58 @@ fn approval_request(thread_id: ThreadId, request_id: i64) -> ServerRequest {
 }
 
 #[tokio::test]
+async fn late_cloud_discovery_preserves_the_local_draft_and_owns_shutdown() -> Result<()> {
+    let mut app = make_test_app().await;
+    let (local, _, proxy) =
+        session_lifecycle_requests::start_recording_remote_app_server(&app.config).await?;
+    let local_id = local.backend_id();
+    app.bind_test_backend(local_id);
+    app.backend_registry.connect(&local);
+    app.chat_widget
+        .handle_paste("unfinished local draft".into());
+    let mut backends = BackendSessions::new(local);
+    let (client, mut commands, _events) = CloudClient::channel(/*capacity*/ 1);
+    let mut cloud_config = app.config.clone();
+    cloud_config.model_reasoning_effort = Some(ReasoningEffortConfig::High);
+    app.register_discovered_cloud(&mut backends, AppServerClient::Cloud(client), cloud_config);
+
+    let owner = backends
+        .next_listening_backend(local_id)
+        .expect("Cloud host");
+    assert_eq!(app.selected_backend_id(), local_id);
+    assert_eq!(
+        app.chat_widget.composer_text_with_pending(),
+        "unfinished local draft"
+    );
+    assert_eq!(app.backend_registry.connected_cloud_owner(), Some(owner));
+    assert!(app.backend_registry.is_cloud(owner));
+    assert_eq!(
+        backends.preferred_listening_backend(Some("cloud")),
+        Some(owner)
+    );
+    let settings = &backends.settings[&owner];
+    assert_eq!(settings.target, AppServerTarget::Cloud);
+    assert_eq!(
+        settings.config.model_reasoning_effort,
+        Some(ReasoningEffortConfig::High)
+    );
+    let (shutdown, ()) = tokio::join!(backends.shutdown(), async {
+        let command = commands.recv().await.expect("Cloud shutdown");
+        assert!(matches!(
+            command.operation,
+            codex_app_server_client::CloudOperation::Shutdown
+        ));
+        command
+            .response
+            .send(Ok(Ok(serde_json::Value::Null)))
+            .unwrap();
+    });
+    shutdown?;
+    proxy.await??;
+    Ok(())
+}
+
+#[tokio::test]
 async fn backend_sessions_parked_request_does_not_hide_disconnect() -> Result<()> {
     let [
         (displayed, _displayed_events),

@@ -786,6 +786,8 @@ pub(crate) struct ChatWidget {
     safety_buffering_source: UserMessageSource,
     /// Main chat-surface bindings resolved from `tui.keymap.chat`.
     chat_keymap: ChatKeymap,
+    /// Whether a second host is listening, independent of whether the current draft can switch.
+    pub(crate) has_alternate_backend: bool,
     new_backend_label: Option<String>,
     cloud_environment_name: Option<String>,
     /// Whether the preset submenu owns the next key.

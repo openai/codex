@@ -7,7 +7,7 @@ use crate::app_server_session::AppServerSession;
 use crate::app_server_session::AppServerSessionEvent;
 use crate::backend_id::BackendId;
 use crate::legacy_core::config::Config;
-use crate::local_settings::LocalSettings;
+use codex_app_server_client::AppServerClient;
 use codex_app_server_client::AppServerEvent;
 use codex_app_server_protocol::ServerNotification;
 use std::collections::HashMap;
@@ -15,13 +15,15 @@ use std::collections::VecDeque;
 use std::future::Future;
 use std::task::Poll;
 
-type BackendSettingsById = HashMap<BackendId, BackendSettings>;
+/// A successful lookup carries the same configuration used to check Cloud policy.
+type CloudDiscovery =
+    futures::future::LocalBoxFuture<'static, Option<Box<(AppServerClient, Config)>>>;
 
-/// The initial conventional session and any additional sessions registered at launch.
+/// Initial sessions can be used immediately. Optional Cloud discovery is polled alongside input.
 pub(crate) struct InitialBackendSessions {
-    initial: AppServerSession,
-    others: Vec<AppServerSession>,
-    settings: BackendSettingsById,
+    pub(super) initial: AppServerSession,
+    pub(super) others: Vec<AppServerSession>,
+    pub(crate) cloud_discovery: Option<CloudDiscovery>,
 }
 
 impl InitialBackendSessions {
@@ -29,33 +31,8 @@ impl InitialBackendSessions {
         Self {
             initial,
             others: Vec::new(),
-            settings: HashMap::new(),
+            cloud_discovery: None,
         }
-    }
-
-    pub(crate) fn register(
-        &mut self,
-        connection: AppServerSession,
-        target: AppServerTarget,
-        config: Config,
-        local_settings: LocalSettings,
-    ) {
-        self.settings.insert(
-            connection.backend_id(),
-            BackendSettings {
-                target,
-                config,
-                local_settings,
-                runtime: Default::default(),
-            },
-        );
-        self.others.push(connection);
-    }
-
-    pub(super) fn into_parts(
-        self,
-    ) -> (AppServerSession, Vec<AppServerSession>, BackendSettingsById) {
-        (self.initial, self.others, self.settings)
     }
 }
 
