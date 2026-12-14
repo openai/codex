@@ -1575,6 +1575,14 @@ pub(crate) enum AppEvent {
         deferred_history_cell: Option<Box<dyn HistoryCell>>,
     },
 
+    /// Remove a superseded Cloud fragment, preserving its slot for a late completion.
+    DiscardCloudFragment {
+        item: (String, String),
+        before_item: Option<String>,
+        /// Only the active stream can have unconsolidated cells.
+        emitted_cells: Option<usize>,
+    },
+
     /// Update a message already committed before a tool started with its completed text.
     CorrectFlushedAgentMessage {
         preserve_scrollback: bool,

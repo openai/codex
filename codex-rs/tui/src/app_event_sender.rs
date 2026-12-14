@@ -203,6 +203,7 @@ impl AppEventSender {
                         | AppEvent::CompleteBackgroundCommand(_)
                         | AppEvent::ConsolidateAgentMessage { .. }
                         | AppEvent::ConsolidateProposedPlan(_)
+                        | AppEvent::DiscardCloudFragment { .. }
                         | AppEvent::CorrectFlushedAgentMessage { .. }
                 ))
         {

@@ -277,6 +277,7 @@ impl ThreadView {
             }
             AppEvent::ConsolidateAgentMessage { .. }
             | AppEvent::ConsolidateProposedPlan(_)
+            | AppEvent::DiscardCloudFragment { .. }
             | AppEvent::CorrectFlushedAgentMessage { .. } => {
                 let cwd = self.chat_widget.config_ref().cwd.clone();
                 if self.apply_stream_event(&mut output, event, &cwd).finalizes {

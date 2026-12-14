@@ -14,6 +14,8 @@ pub(crate) struct CloudReplayCorrections {
     pub(crate) steer_receipts: crate::app_server_session::CloudSteerReceipts,
     /// Original saved row, if any, before overlaying a view-only fragment.
     pub(crate) local_fragments: HashMap<String, Option<codex_app_server_protocol::ThreadItem>>,
+    /// Reply ID to its turn and the next prompt or answer observed before disconnect.
+    pub(crate) discarded_fragments: HashMap<String, (String, Option<String>)>,
     pub(crate) items: std::collections::HashSet<String>,
     /// A newer live start can move the replay boundary past this turn before
     /// its answer has a cell. Recover its items without replaying its lifecycle.
@@ -233,10 +235,48 @@ impl ChatWidget {
                     .unwrap_or_default();
             self.intercepted_cloud_completion = Some((id, Some(response)));
         }
-        // Commit the current fragment before correcting it in its original position.
+        // Drop a superseded stream before finalization can print its uncommitted tail.
+        for (id, (turn, before_item)) in &corrected.discarded_fragments {
+            let key = (turn.clone(), id.clone());
+            let emitted_cells =
+                if self.transcript.active_streamed_agent_message.as_ref() == Some(&key) {
+                    self.transcript.active_streamed_agent_message = None;
+                    self.stream_controller.take().map(|controller| {
+                        self.clear_active_stream_tail();
+                        self.note_stream_consolidation_queued();
+                        controller.emitted_cells()
+                    })
+                } else {
+                    None
+                };
+            // Empty partials have an order but no prefix to send into the next recovery.
+            if let Some(seen) = &mut self.transcript.replayed_cloud_text {
+                self.transcript.response_order += 1;
+                let items = seen.entry(turn.clone()).or_default();
+                let position = before_item
+                    .as_ref()
+                    .and_then(|next| items.get(next))
+                    .filter(|(_, rank)| *rank > 0)
+                    .map_or(self.transcript.response_order, |(_, rank)| rank - 1);
+                let (partial, _) = items.entry(id.clone()).or_insert((None, position));
+                *partial = Some(String::new());
+            }
+            if self.transcript.last_flushed_agent_message.as_ref() == Some(&key) {
+                self.transcript.last_flushed_agent_message = None;
+            }
+            // Keep this protection across reconnects until the completion or a full replay.
+            self.transcript.recovered_cloud_partials.insert(key.clone());
+            self.app_event_tx.send(AppEvent::DiscardCloudFragment {
+                item: key,
+                before_item: before_item.clone(),
+                emitted_cells,
+            });
+            if emitted_cells.is_some() {
+                self.finish_answer_stream();
+            }
+        }
         self.flush_answer_stream_with_separator();
         self.transcript.interrupted_cloud_order.clear();
-        self.transcript.recovered_cloud_partials.clear();
         // Keep the neighbors of a view-only reply for the next disconnect.
         if !corrected.local_fragments.is_empty() {
             for turn in &turns {

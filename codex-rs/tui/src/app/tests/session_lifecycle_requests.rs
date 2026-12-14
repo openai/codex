@@ -1625,6 +1625,189 @@ async fn quiet_cloud_recovery_keeps_the_draft() -> Result<()> {
     Ok(())
 }
 
+#[tokio::test(start_paused = true)]
+async fn cloud_recovery_discards_a_reply_cut_short_by_steers() -> Result<()> {
+    use crate::app::agents_overview::tests::overview_thread;
+    use TurnStatus::*;
+    use codex_app_server_client::CloudOperation;
+    use itertools::Itertools;
+
+    // (new live events, saved items). Reconnect again before receiving the stale suffix.
+    let early: &[_] = &[(3, 1), (1, 3), (0, 3), (3, 4)];
+    let offline: &[_] = &[(5, 4)];
+    let missed_steers: &[_] = &[(4, 4)];
+    for (phases, completed_at) in [
+        (early, Some(2)),
+        (offline, Some(2)),
+        (offline, None),
+        (missed_steers, Some(2)),
+    ] {
+        let reconnect_early = phases.len() > 1;
+        let (mut app, mut events, mut ops) = make_test_app_with_channels().await;
+        let id = ThreadId::new();
+        let backend_id = crate::backend_id::BackendId::new();
+        app.app_server_target = AppServerTarget::Cloud;
+        app.local_settings.transcript_mode = crate::transcript_mode::TranscriptMode::Owned;
+        app.bind_test_backend(backend_id);
+        let session = test_thread_session(id, app.config.cwd.to_path_buf());
+        app.enqueue_primary_thread_session(session, Vec::new())
+            .await?;
+        let (client, mut commands, _events) =
+            codex_app_server_client::CloudClient::channel(/*capacity*/ 1);
+        let client = codex_app_server_client::AppServerClient::Cloud(client);
+        let mode = crate::ThreadParamsMode::Cloud;
+        let mut server = AppServerSession::new(backend_id, client, mode);
+        let mut tui = crate::tui::test_support::make_test_tui()?;
+        tui.set_owned_screen(/*owned*/ reconnect_early)?;
+        while events.try_recv().is_ok() {}
+        let saved = [
+            test_user_message("prompt", "Check the builds"),
+            test_user_message("steer", "Only check Linux"),
+            test_user_message("second", "Include timing"),
+            test_agent_message("reply", "Linux passed"),
+        ];
+        // Also exercise a stream with a line already committed to terminal history.
+        let fragment = if completed_at.is_none() {
+            "Printed prefix\n\nThe build is"
+        } else {
+            "The build is"
+        };
+        // The newer answer can arrive without the two steer receipts.
+        let next = if phases == missed_steers {
+            &saved[3]
+        } else {
+            &saved[1]
+        };
+        let mut live = [
+            turn_started_notification(id, "turn"),
+            completed_item(id, "turn", saved[0].clone()),
+            agent_message_delta_notification(id, "turn", "fragment", fragment),
+            completed_item(id, "turn", next.clone()),
+            completed_item(id, "turn", saved[2].clone()),
+            // A buffered suffix must not revive the old reply during catch-up.
+            agent_message_delta_notification(id, "turn", "fragment", " stale suffix"),
+            agent_message_delta_notification(id, "turn", "reply", "Linux"),
+        ]
+        .into_iter();
+        app.chat_widget.apply_external_edit("draft".into());
+        let idle = ThreadStatus::Idle;
+        let mut thread = overview_thread(id, /*parent_thread_id*/ None, "Current", idle);
+        thread.cwd = app.config.cwd.clone().into();
+        thread.history_mode = ThreadHistoryMode::Paginated;
+        let response = serde_json::json!({
+            "thread":thread, "model":"gpt-5.5", "modelProvider":thread.model_provider, "cwd":thread.cwd,
+            "approvalPolicy":"never", "approvalsReviewer":"user", "sandbox":{"type":"readOnly"}
+        });
+        let older = test_turn("older", Completed, Vec::new());
+        let long = test_user_message("old", &"Earlier check.\n".repeat(500));
+        for &(events_to_send, saved_count) in phases {
+            let expected = &saved[..saved_count];
+            let done = saved_count == saved.len();
+            let status = if done { Completed } else { InProgress };
+            let advancing = saved_count == 3 && events_to_send > 0;
+            let samples = if advancing || done { 3 } else { 1 };
+            for event in live.by_ref().take(events_to_send) {
+                let tick = completed_at.is_none()
+                    && matches!(event, ServerNotification::AgentMessageDelta(_));
+                app.enqueue_thread_notification(id, event).await?;
+                if tick {
+                    app.drain_outgoing_thread_events(/*reattached*/ None).await;
+                    app.chat_widget.on_commit_tick();
+                }
+            }
+            app.drain_outgoing_thread_events(/*reattached*/ None).await;
+            drain_app_events(&mut app, &mut tui, &mut server, &mut events).await?;
+            if done && reconnect_early {
+                assert!(!app.chat_widget.streamed_answers().contains_key("fragment"));
+            }
+            let row = |item| serde_json::json!({"turnId":"turn","item":item,"completedAtMs":completed_at});
+            let mut rows = expected.iter().rev().map(row).collect_vec();
+            disconnect_cloud_stream(&mut app, &server, id).await;
+            let resume = commands.recv().await.unwrap();
+            let CloudOperation::ResumeDisconnectedThread { release, .. } = resume.operation else {
+                panic!("expected reattachment");
+            };
+            resume.response.send(Ok(Ok(response.clone()))).unwrap();
+            let turn = test_turn("turn", status, Vec::new());
+            let headers = serde_json::json!({"data":[turn,older]});
+            let scoped = serde_json::json!({"data":rows});
+            rows.push(serde_json::json!({"turnId":"older","item":long}));
+            let page = serde_json::json!({"data":rows, "nextCursor":"more"});
+            let pages = std::iter::repeat_n([headers, page], samples);
+            let mut reads = pages.flatten().collect_vec();
+            if advancing {
+                // Cloud saves the second steer between the global and turn-scoped reads.
+                reads[3] = serde_json::json!({"data": &rows[1..], "nextCursor":"more"});
+                reads[1] = reads[3].clone();
+                reads.insert(4, scoped.clone());
+            }
+            let extra = (advancing || !reconnect_early).then_some(scoped);
+            let timeout = Duration::from_secs(/*secs*/ 5);
+            for response in reads.into_iter().chain(extra) {
+                let next = commands.recv();
+                let read = tokio::time::timeout(timeout, next).await?.unwrap();
+                read.response.send(Ok(Ok(response))).unwrap();
+            }
+            let install = finish_cloud_phase(&mut app, &mut tui, &mut server);
+            assert!(tokio::time::timeout(timeout, install).await??);
+            release.await?.0.send(Ok(())).unwrap();
+            assert!(!finish_cloud_phase(&mut app, &mut tui, &mut server).await?);
+            drain_app_events(&mut app, &mut tui, &mut server, &mut events).await?;
+            assert!(!app.chat_widget.thread_stream_disconnected);
+            assert_eq!(app.chat_widget.composer_text_with_pending(), "draft");
+            let mut sent = std::iter::from_fn(|| ops.try_recv().ok());
+            assert!(!sent.any(|op| matches!(op, Op::UserTurn { .. })));
+            if saved_count == 1 {
+                assert!(app.chat_widget.streamed_answers().contains_key("fragment"));
+                continue;
+            }
+            assert!(!app.chat_widget.streamed_answers().contains_key("fragment"));
+            assert!(app.chat_widget.flushed_cloud_replies().next().is_none());
+            let expected_reply = done.then_some("Linux passed");
+            assert_eq!(app.chat_widget.last_agent_markdown_text(), expected_reply);
+            let cells = app.transcript_cells.iter();
+            assert!(cells.filter_map(|c| c.copy_source()).eq(expected_reply));
+            let store = app.ensure_thread_channel(id).store.lock().await;
+            assert!(store.turns[1].item_payloads().eq(expected));
+        }
+        assert!(app.scrollback_has_older_history);
+        let render = |app: &App| {
+            let cells = app.transcript_cells.iter();
+            let lines = cells.flat_map(|cell| cell.display_lines(/*width*/ 120));
+            lines.filter(|line| line.width() > 0).join(" | ")
+        };
+        insta::allow_duplicates! {
+            insta::assert_snapshot!(render(&app), @"› Check the builds | › Only check Linux | › Include timing | • Linux passed");
+        }
+        if !tui.is_owned_screen() {
+            app.flush_native_history(&mut tui);
+            let queued = tui
+                .pending_history_lines_for_test()
+                .iter()
+                .chain(&app.deferred_history_lines)
+                .map(|row| row.line.to_string())
+                .join("\n");
+            assert_eq!(queued.contains("Printed prefix"), completed_at.is_none());
+            assert!(queued.contains("Linux passed"), "{queued}");
+            assert!(!queued.contains("The build is"), "{queued}");
+        }
+
+        let earlier = test_agent_message("fragment", "First answer");
+        app.enqueue_thread_notification(id, completed_item(id, "turn", earlier))
+            .await?;
+        app.drain_outgoing_thread_events(/*reattached*/ None).await;
+        drain_app_events(&mut app, &mut tui, &mut server, &mut events).await?;
+        insta::allow_duplicates! {
+            insta::assert_snapshot!(render(&app), @"› Check the builds | • First answer | › Only check Linux | › Include timing | • Linux passed");
+        }
+        assert_eq!(
+            app.chat_widget.last_agent_markdown_text(),
+            Some("Linux passed")
+        );
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn cloud_async_question_reply_uses_cloud_admission() -> Result<()> {
     use codex_app_server_client::CloudOperation;

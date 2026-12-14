@@ -131,6 +131,8 @@ pub(super) struct ThreadEventStore {
     pub(super) pending_cloud_turn: Option<tokio::sync::oneshot::Receiver<String>>,
     // Replay still needs the current turn's start after it falls out of the event buffer.
     pub(super) evicted_active_turn: Option<Box<Turn>>,
+    /// Ignore delayed starts and deltas for superseded replies, but accept real completions.
+    pub(super) discarded_fragments: HashMap<String, String>,
     /// This snapshot was read after opening the live stream.
     pub(super) preloaded: bool,
     pub(super) buffer_truncated: bool,
@@ -189,6 +191,7 @@ impl ThreadEventStore {
             parked_cloud_probe: None,
             pending_cloud_turn: None,
             evicted_active_turn: None,
+            discarded_fragments: HashMap::new(),
             preloaded: false,
             buffer_truncated: false,
             active_reasoning_item: None,
@@ -213,6 +216,15 @@ impl ThreadEventStore {
         store.session = Some(session);
         store.set_turns(turns);
         store
+    }
+
+    pub(super) fn replays_discarded_fragment(&self, event: &ServerNotification) -> bool {
+        let stale = |id: &str, turn| self.discarded_fragments.get(id) == Some(turn);
+        match event {
+            ServerNotification::AgentMessageDelta(n) => stale(&n.item_id, &n.turn_id),
+            ServerNotification::ItemStarted(n) => stale(n.item.id(), &n.turn_id),
+            _ => false,
+        }
     }
 
     /// Ignore overlapping lifecycle events and don't reopen questions from completed turns.
@@ -270,6 +282,11 @@ impl ThreadEventStore {
     }
 
     pub(super) fn set_turns(&mut self, turns: Vec<Turn>) {
+        self.discarded_fragments.retain(|id, owner| {
+            turns
+                .iter()
+                .any(|turn| &turn.id == owner && !turn.items.iter().any(|row| row.id() == id))
+        });
         self.parked_cloud_probe = None;
         self.evicted_active_turn = None;
         if self.active_reasoning_item.as_ref().is_some_and(|started| {

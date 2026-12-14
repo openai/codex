@@ -1327,6 +1327,7 @@ impl App {
                 }
             }
             event @ (AppEvent::ConsolidateAgentMessage { .. }
+                | AppEvent::DiscardCloudFragment { .. }
                 | AppEvent::CorrectFlushedAgentMessage { .. }
                 | AppEvent::ConsolidateProposedPlan(_)) => self.apply_stream_event(tui, event)?,
             AppEvent::StartCommitAnimation => {

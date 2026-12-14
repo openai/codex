@@ -1406,6 +1406,9 @@ impl App {
         let store = Arc::clone(&self.ensure_thread_channel(thread_id).store);
         let (mut notification, previous_pending_status, pending_status, turn_stopped) = {
             let mut guard = store.lock().await;
+            if guard.replays_discarded_fragment(&notification) {
+                return Ok(());
+            }
             if guard.session.is_none()
                 && let Some(session) = inferred_session
             {

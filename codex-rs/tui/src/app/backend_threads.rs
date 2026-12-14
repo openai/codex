@@ -459,6 +459,9 @@ impl App {
         let mut live = std::borrow::Cow::Borrowed(notification);
         if affects_stream && let Some(parked) = self.threads.parked_stores.get(&key) {
             let store = parked.store.lock().await;
+            if store.replays_discarded_fragment(notification) {
+                return;
+            }
             if store.preloaded && store.repeats_cloud_history(live.to_mut()) {
                 return;
             }

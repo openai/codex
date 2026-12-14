@@ -190,16 +190,20 @@ impl ChatWidget {
             }
         }
         self.adaptive_chunking.reset();
-        if had_stream_controller && self.stream_controllers_idle() {
-            self.app_event_tx.send(AppEvent::StopCommitAnimation);
-        }
         if had_stream_controller {
-            self.request_pending_usage_output_insertion_after_stream_shutdown();
+            self.finish_answer_stream();
         }
         if completed_message.is_some() {
             self.transcript.active_streamed_agent_message = None;
             self.transcript.last_flushed_agent_message = None;
         }
+    }
+
+    pub(super) fn finish_answer_stream(&mut self) {
+        if self.stream_controllers_idle() {
+            self.app_event_tx.send(AppEvent::StopCommitAnimation);
+        }
+        self.request_pending_usage_output_insertion_after_stream_shutdown();
     }
 
     pub(crate) fn streamed_answers(&self) -> std::collections::HashMap<String, (String, String)> {
