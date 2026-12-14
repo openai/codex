@@ -19,10 +19,12 @@ import argparse
 import hashlib
 import json
 import os
+import random
 import re
 import subprocess
 import sys
 import tempfile
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, NamedTuple, NoReturn
@@ -40,9 +42,28 @@ REPOSITORY = "openai/codex"
 RELEASE_METADATA_NAME = "release.json"
 INSTALLER_NAMES = ("install.sh", "install.ps1")
 MAX_UPLOAD_WORKERS = 8
+MAX_DOWNLOAD_ATTEMPTS = 3
 CRC64_RE = re.compile(r"^[A-Za-z0-9+/]{11}=$")
 SHA256_RE = re.compile(r"^sha256:([0-9a-f]{64})$")
 MISSING_OBJECT_RE = re.compile(r"\((?:404|NoSuchKey|NotFound)\)")
+RETRYABLE_STATUSES = {"500", "502", "503", "504"}
+# gh uses different status prefixes for asset downloads and release lookups.
+DOWNLOAD_STATUS_RE = re.compile(
+    r"(?:HTTP |non-200 OK status code: )([0-9]{3})(?:[: ]|$)"
+)
+DETAIL_STATUS_RE = re.compile(
+    r"\b(?:HTTP(?:[ \t]+Error|/[0-9]+(?:\.[0-9]+)?)?"
+    r"|non-200[ \t]+OK[ \t]+status[ \t]+code:)[ \t]+([0-9]{3})\b"
+)
+TCP_ENDPOINT = r"(?:(?:[0-9]{1,3}\.){3}[0-9]{1,3}|\[[0-9a-fA-F:.]+\]):[0-9]+"
+TCP_RESET = rf"read tcp {TCP_ENDPOINT}->{TCP_ENDPOINT}: read: connection reset by peer"
+READ_ERROR = rf"(?:unexpected EOF|{TCP_RESET})"
+BROKEN_HTTP1 = r"net/http: HTTP/1\.x transport connection broken: "
+DOWNLOAD_TRANSPORT_RE = re.compile(
+    rf"{READ_ERROR}"
+    rf'|Get "https://[^"\s]+": (?:EOF|(?:{BROKEN_HTTP1})?{READ_ERROR})'
+    r"|stream error: stream ID [0-9]+; PROTOCOL_ERROR; received from peer"
+)
 
 
 class PublishError(RuntimeError):
@@ -132,6 +153,31 @@ def get_release_metadata(tag: str, directory: Path, stage: str) -> list[ReleaseA
     return sorted(expected.values(), key=lambda asset: asset.path.name)
 
 
+def is_retryable_download(error: Exception) -> bool:
+    if not isinstance(error, subprocess.CalledProcessError) or error.returncode != 1:
+        return False
+    stderr = (error.stderr or "").strip()
+    first, *details = stderr.splitlines() or [""]
+    if DOWNLOAD_TRANSPORT_RE.fullmatch(first):
+        return not details
+    # gh can report only the last failure in a concurrent batch. If a 502
+    # masks an earlier 403, both missing files can be retried.
+    status = DOWNLOAD_STATUS_RE.match(first)
+    if not status or status.group(1) not in RETRYABLE_STATUSES:
+        return False
+    # Upstream statuses can appear anywhere in the message, even on the first line.
+    for detail in DETAIL_STATUS_RE.finditer(stderr):
+        code = detail.group(1)
+        if not code.startswith("2") and code not in RETRYABLE_STATUSES:
+            return False
+    for line in map(str.lstrip, details):
+        if line.startswith(("context canceled", 'Get "', "read tcp ", "stream error:")):
+            return False
+        if line in {"EOF", "unexpected EOF"}:
+            return False
+    return True
+
+
 def download_assets(tag: str, directory: Path, assets: list[ReleaseAsset]) -> None:
     if not assets:
         return
@@ -146,15 +192,42 @@ def download_assets(tag: str, directory: Path, assets: list[ReleaseAsset]) -> No
         "--dir",
         str(directory),
     ]
-    for asset in assets:
-        command.extend(["--pattern", asset.path.name])
+    pending = assets
+    for attempt in range(1, MAX_DOWNLOAD_ATTEMPTS + 1):
+        args = command.copy()
+        if attempt > 1:
+            args.append("--clobber")
+        for asset in pending:
+            args.extend(["--pattern", asset.path.name])
 
-    try:
-        run_command(command)
-    except (OSError, subprocess.CalledProcessError) as error:
-        raise PublishError(
-            f"GitHub release download failed for {tag}: {error}"
-        ) from error
+        try:
+            run_command(args)
+            break
+        except (OSError, subprocess.CalledProcessError) as error:
+            failure = PublishError(f"GitHub release download failed for {tag}: {error}")
+            if not is_retryable_download(error):
+                raise failure from error
+
+            # gh can leave a mix of complete and partial files. Every upload
+            # still checks size and SHA-256 against the original metadata.
+            pending = [
+                asset
+                for asset in pending
+                if not asset.path.is_file() or asset.path.stat().st_size < asset.size
+            ]
+            if not pending:
+                # A truncated response can still contain every expected byte.
+                for asset in assets:
+                    validate_asset(asset)
+                return
+            if attempt == MAX_DOWNLOAD_ATTEMPTS:
+                raise failure from error
+            delay = random.uniform(1, 2) * 2**attempt
+            print(
+                f"Retrying {len(pending)} GitHub asset downloads in {delay:.1f}s",
+                file=sys.stderr,
+            )
+            time.sleep(delay)
 
     if any(not asset.path.is_file() for asset in assets):
         raise PublishError("GitHub returned invalid release assets")

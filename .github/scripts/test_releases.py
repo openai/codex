@@ -1,3 +1,4 @@
+import hashlib
 import io
 import json
 import os
@@ -488,6 +489,168 @@ class StablePublicationTests(unittest.TestCase):
             self.assertTrue(
                 r2.should_update_channel("endpoint", "0.99.9-alpha.1", "prerelease")
             )
+
+
+class R2DownloadTests(unittest.TestCase):
+    def test_retries_only_missing_or_short_downloads(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            directory = Path(tmpdir)
+            files = [directory / name for name in ("complete", "partial", "missing")]
+            digest = hashlib.sha256(b"ok").hexdigest()
+            assets = [r2.ReleaseAsset(path, 2, digest) for path in files]
+
+            def download(args):
+                if "--clobber" not in args:
+                    files[0].write_bytes(b"ok")
+                    files[1].write_bytes(b"o")
+                    raise subprocess.CalledProcessError(
+                        1, args, stderr="unexpected EOF\n"
+                    )
+                self.assertEqual(
+                    args[-4:], ["--pattern", "partial", "--pattern", "missing"]
+                )
+                self.assertNotIn("complete", args)
+                for path in files[1:]:
+                    path.write_bytes(b"ok")
+
+            with (
+                patch.object(r2, "run_command", side_effect=download),
+                patch.object(r2.time, "sleep") as sleep,
+            ):
+                r2.download_assets("rust-v0.1.0", directory, assets)
+            sleep.assert_called_once()
+            for asset in assets:
+                r2.validate_asset(asset)
+
+    def test_retries_are_bounded_and_require_a_reported_transient_error(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            directory = Path(tmpdir)
+            asset = r2.ReleaseAsset(directory / "asset", 1, "0" * 64)
+            reason = "read: connection reset by peer"
+            reset = f"read tcp 192.0.2.1:45678->192.0.2.2:443: {reason}"
+            ipv6_reset = f"read tcp [2001:db8::1]:45678->[2001:db8::2]:443: {reason}\n"
+            get = 'Get "https://example.com/asset": '
+            broken = "net/http: HTTP/1.x transport connection broken: "
+            stream = "stream error: stream ID 87; PROTOCOL_ERROR; received from peer"
+            status = "HTTP 503: Service unavailable (url)"
+            for code, message, attempts in [
+                (1, "HTTP 500 (url)", 3),
+                (1, "HTTP 502: Server Error (url)", 3),
+                (1, f"{status}\nretry later\n", 3),
+                (1, f"{status}\nHTTP Error 503. The service is unavailable.", 3),
+                (1, f"{status}\nHTTP Error 403. Forbidden", 1),
+                (1, f"{status}\nHTTP/1.1 403 Forbidden", 1),
+                (1, f"{status}\nHTTP/2 403", 1),
+                (1, f"{status}\nHTTP/2 502", 3),
+                (1, f"{status}\nHTTP 429 Too Many Requests", 1),
+                (1, f"{status}\nHTTP 429. Too Many Requests", 1),
+                (1, f"{status}\nHTTP Error 429.", 1),
+                (1, f"{status}\nHTTP/2.0 429 Too Many Requests", 1),
+                (1, "HTTP/1.1 503 Service Unavailable", 1),
+                (1, "HTTP Error 503.", 1),
+                (1, f"{status}\nHTTP 503 Service Unavailable", 3),
+                (1, f"{status}\nHTTP 502 Bad Gateway", 3),
+                (1, "HTTP 503: HTTP/2 429 Too Many Requests", 1),
+                (1, f"{status}\nHTTP/1.1\t429 Too Many Requests", 1),
+                (1, "HTTP 503: HTTP 200 OK is required; retry later", 3),
+                (1, f"{status}\nExpected HTTP 200, got HTTP 429", 1),
+                (1, f"{status}\nUpstream returned HTTP 403 (forbidden)", 1),
+                (1, f"{status}\nHTTP 502, then HTTP Error 403.", 1),
+                (1, f"{status}\nHTTP 502 (HTTP/2 429)", 1),
+                (1, "HTTP 503: Upstream returned HTTP 502", 3),
+                (1, f"{status}\nNotHTTP 403 and HTTP 4030", 3),
+                (1, f"{status}\nHTTP 502\nHTTP 403", 1),
+                (1, f"{status}\nHTTP 502\ncontext canceled", 1),
+                (1, "HTTP 504: Gateway Timeout", 3),
+                (1, "non-200 OK status code: 503 Service Unavailable", 3),
+                (1, "unexpected EOF", 3),
+                (1, reset, 3),
+                (1, ipv6_reset, 3),
+                (1, get + "EOF", 3),
+                (1, get + "unexpected EOF", 3),
+                (1, get + broken + "unexpected EOF", 3),
+                (1, get + broken + reset, 3),
+                (1, get + broken + "EOF", 1),
+                (1, get + broken + reset + "\nHTTP 403", 1),
+                (1, get + broken + "context canceled", 1),
+                (1, get + reset, 3),
+                (1, stream, 3),
+                (1, get + "context canceled", 1),
+                (1, 'Post "https://example.com/asset": EOF', 1),
+                (1, f"{get}EOF\nHTTP 403: Forbidden", 1),
+                (1, stream.replace("PROTOCOL_ERROR", "CANCEL"), 1),
+                (1, f"{stream}\ncontext canceled", 1),
+                (1, f"{status}\n{stream}", 1),
+                (1, f"{status}\n{get}{reset}", 1),
+                (1, f"{status}\n{get}context canceled", 1),
+                (1, f"{status}\nEOF", 1),
+                (1, "connection reset by peer", 1),
+                (1, reset.replace("connection reset by peer", "i/o timeout"), 1),
+                (1, f"HTTP 403: Forbidden\n{reset}", 1),
+                (1, f"HTTP 503: Unavailable\n{reset}", 1),
+                (1, f"{reset}\ncontext canceled", 1),
+                (2, reset, 1),
+                (1, "non-200 OK status code: 403 Forbidden", 1),
+                (1, "non-200 OK status code: 501 Not Implemented", 1),
+                (1, "error: non-200 OK status code: 503 Service Unavailable", 1),
+                (1, "non-200 OK status code: 5030", 1),
+                (1, "HTTP 403: Forbidden (url)\nUpstream returned HTTP 503", 1),
+                (1, "HTTP 503: Unavailable\nHTTP 403: Forbidden", 1),
+                (1, "HTTP 503: Unavailable\nnon-200 OK status code: 403 Forbidden", 1),
+                (1, "non-200 OK status code: 503 Service Unavailable\nHTTP 403", 1),
+                (1, "HTTP 503: Unavailable\ncontext canceled", 1),
+                (1, "EOF", 1),
+                (1, "unexpected EOF\nHTTP 403: Forbidden", 1),
+                (1, "no assets match the file pattern", 1),
+                (2, "HTTP 502: Server Error (url)", 1),
+                (2, "unexpected EOF", 1),
+            ]:
+                error = subprocess.CalledProcessError(code, "gh", stderr=message)
+                with (
+                    self.subTest(code=code, message=message),
+                    patch.object(r2, "run_command", side_effect=error) as download,
+                    patch.object(r2.time, "sleep") as sleep,
+                ):
+                    with self.assertRaises(r2.PublishError):
+                        r2.download_assets("rust-v0.1.0", directory, [asset])
+                    self.assertEqual(download.call_count, attempts)
+                    self.assertEqual(sleep.call_count, attempts - 1)
+
+    def test_complete_download_can_end_with_unexpected_eof(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            directory = Path(tmpdir)
+            digest = hashlib.sha256(b"ok").hexdigest()
+            assets = [
+                r2.ReleaseAsset(directory / name, 2, digest) for name in ("a", "b")
+            ]
+
+            def download(args):
+                if command.call_count == 1:
+                    assets[0].path.write_bytes(b"ok")
+                elif command.call_count == 3:
+                    assets[1].path.write_bytes(b"ok")
+                raise subprocess.CalledProcessError(1, args, stderr="unexpected EOF")
+
+            with (
+                patch.object(r2, "run_command", side_effect=download) as command,
+                patch.object(r2.time, "sleep") as sleep,
+            ):
+                r2.download_assets("rust-v0.1.0", directory, assets)
+            self.assertEqual(command.call_count, 3)
+            self.assertEqual(sleep.call_count, 2)
+
+    def test_failed_download_with_a_bad_digest_is_terminal(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            directory = Path(tmpdir)
+            asset = r2.ReleaseAsset(
+                directory / "asset", 2, hashlib.sha256(b"ok").hexdigest()
+            )
+            asset.path.write_bytes(b"no")
+            error = subprocess.CalledProcessError(1, "gh", stderr="unexpected EOF")
+            with patch.object(r2, "run_command", side_effect=error) as download:
+                with self.assertRaisesRegex(r2.PublishError, "GitHub asset mismatch"):
+                    r2.download_assets("rust-v0.1.0", directory, [asset])
+                download.assert_called_once()
 
 
 if __name__ == "__main__":
