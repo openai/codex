@@ -1,5 +1,6 @@
 //! Resolve per-turn Daybreak access and persist the user's selection.
 
+use super::model_defaults::ModelSelectionScope;
 use super::*;
 use codex_protocol::turn_input::CyberAccessProgram;
 
@@ -25,7 +26,61 @@ impl App {
         )
     }
 
-    pub(super) async fn persist_daybreak_selection(
+    pub(super) async fn switch_to_daybreak_model(
+        &mut self,
+        app_server: &mut AppServerSession,
+        thread_id: ThreadId,
+        model: String,
+    ) {
+        // The picker may outlive the thread or the catalog that supplied the offer.
+        if self.active_thread_id() != Some(thread_id)
+            || self.chat_widget.thread_id() != Some(thread_id)
+            || self.chat_widget.cyber_policy_notice()
+                != crate::daybreak::Notice::SwitchModel(model.clone())
+        {
+            return;
+        }
+        // Save first so a failed metadata update never changes the user's model.
+        let was_enabled = self.chat_widget.daybreak_enabled;
+        if !was_enabled {
+            // Either write can lose its reply. Remember which model needs Daybreak off
+            // until the switch or its rollback is confirmed.
+            self.reconnect.interrupted_daybreak_switch = Some((
+                app_server.backend_id().thread(thread_id),
+                self.chat_widget.selected_model(),
+            ));
+            if !self
+                .set_thread_daybreak(app_server, thread_id, /*enabled*/ true)
+                .await
+            {
+                return;
+            }
+        }
+        let effort = self.default_reasoning_effort_for_conversation_model(
+            &model,
+            self.chat_widget.current_reasoning_effort().as_ref(),
+        );
+        self.select_session_model(
+            app_server,
+            model.clone(),
+            effort,
+            /*service_tier*/ None,
+            ModelSelectionScope::Session,
+        )
+        .await;
+        if self.chat_widget.selected_model() == model {
+            self.reconnect.interrupted_daybreak_switch = None;
+            self.chat_widget.add_info_message(
+                "Daybreak is on for this chat. Try your request again.".into(),
+                /*hint*/ None,
+            );
+        } else if !was_enabled {
+            self.set_thread_daybreak(app_server, thread_id, /*enabled*/ false)
+                .await;
+        }
+    }
+
+    pub(super) async fn set_thread_daybreak(
         &mut self,
         app_server: &mut AppServerSession,
         thread_id: ThreadId,
@@ -54,21 +109,13 @@ impl App {
             .await
         {
             Ok(thread) if !thread.ephemeral => {
-                let request_id = app_server.next_request_id();
-                let response: Result<codex_app_server_protocol::ThreadMetadataUpdateResponse, _> =
-                    app_server
-                        .request_handle()
-                        .request_typed(ClientRequest::ThreadMetadataUpdate {
-                            request_id,
-                            params: codex_app_server_protocol::ThreadMetadataUpdateParams {
-                                thread_id: thread_id.to_string(),
-                                daybreak_enabled: Some(enabled),
-                                project_id: None,
-                                git_info: None,
-                            },
-                        })
-                        .await;
-                if let Err(error) = response {
+                if let Err(error) = app_server
+                    .thread_metadata_update_daybreak(thread_id, enabled)
+                    .await
+                {
+                    if enabled && !matches!(error, TypedRequestError::Transport { .. }) {
+                        self.reconnect.interrupted_daybreak_switch = None;
+                    }
                     self.chat_widget.add_error_message(format!(
                         "Failed to save Daybreak for this thread: {error}"
                     ));
@@ -77,11 +124,17 @@ impl App {
             }
             Ok(_) => {}
             Err(error) => {
+                if enabled {
+                    self.reconnect.interrupted_daybreak_switch = None;
+                }
                 self.chat_widget.add_error_message(format!(
                     "Failed to read the thread to save Daybreak: {error}"
                 ));
                 return false;
             }
+        }
+        if !enabled {
+            self.reconnect.interrupted_daybreak_switch = None;
         }
         self.chat_widget.set_daybreak_enabled(enabled);
         if let Some(channel) = self.threads.thread_event_channels.get(&thread_id) {
@@ -91,6 +144,21 @@ impl App {
             }
         }
         self.refresh_status_line();
+        true
+    }
+
+    pub(super) async fn persist_daybreak_selection(
+        &mut self,
+        app_server: &mut AppServerSession,
+        thread_id: ThreadId,
+        enabled: bool,
+    ) -> bool {
+        if !self
+            .set_thread_daybreak(app_server, thread_id, enabled)
+            .await
+        {
+            return false;
+        }
         let edits = vec![crate::config_update::replace_config_value(
             "daybreak",
             serde_json::json!(enabled),

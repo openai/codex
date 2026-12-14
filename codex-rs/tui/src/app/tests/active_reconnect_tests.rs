@@ -752,6 +752,64 @@ async fn reconnect_reconciles_offscreen_pending_profile_before_restoring_permiss
 }
 
 #[tokio::test]
+async fn reconnect_undoes_daybreak_only_if_the_model_switch_did_not_commit() -> Result<()> {
+    for model in ["standard-only", "daybreak-compatible"] {
+        let (mut app, _events, _) = make_test_app_with_channels().await;
+        app.config.model = Some("standard-only".into());
+        let session = crate::start_embedded_app_server_for_picker(&app.config).await?;
+        let id = ThreadId::new();
+        app.bind_thread_view(Some(id));
+        app.configure_test_thread(id);
+        app.reconnect.interrupted_daybreak_switch =
+            Some((session.backend_id().thread(id), "standard-only".into()));
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        app.app_server_target = AppServerTarget::Remote {
+            endpoint: crate::resolve_remote_addr(&format!("ws://{}", listener.local_addr()?))?,
+        };
+        let cwd = app.config.cwd.clone();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await?;
+            let mut thread = json!({
+                "id": id, "sessionId": id, "preview": "", "ephemeral": false,
+                "daybreakEnabled": true, "modelProvider": "test", "createdAt": 1, "updatedAt": 2,
+                "status": {"type": "idle"}, "cwd": cwd, "cliVersion": "0.0.0", "source": "cli", "turns": []
+            });
+            serve_reconnect_requests(tokio_tungstenite::accept_async(stream).await?, |request| {
+                std::future::ready(Some(match request.method.as_str() {
+                    "thread/resume" => json!({"result": {
+                        "thread": thread, "model": model, "modelProvider": "test", "cwd": cwd,
+                        "approvalPolicy": "never", "approvalsReviewer": "user",
+                        "sandbox": {"type": "readOnly"}, "reasoningEffort": null
+                    }}),
+                    "thread/read" => json!({"result": {"thread": thread}}),
+                    "thread/metadata/update" => {
+                        let params = request.params.unwrap();
+                        assert_eq!(params["threadId"], id.to_string());
+                        assert_eq!(params["daybreakEnabled"], false);
+                        thread["daybreakEnabled"] = json!(false);
+                        json!({"result": {"thread": thread}})
+                    }
+                    method => panic!("unexpected reconnect request: {method}"),
+                }))
+            })
+            .await
+        });
+        assert!(app.begin_reconnect());
+        let connected = app.prepare_reconnect(&session).await?;
+        connected.session.shutdown().await?;
+        let methods = server.await??;
+        assert_eq!(
+            methods
+                .iter()
+                .filter(|method| *method == "thread/metadata/update")
+                .count(),
+            usize::from(model == "standard-only")
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn reconnect_exhaustion_and_unknown_initial_thread_stay_offline() -> Result<()> {
     let (mut app, mut events, _) = make_test_app_with_channels().await;
     let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -769,6 +827,7 @@ async fn reconnect_exhaustion_and_unknown_initial_thread_stay_offline() -> Resul
             app.local_settings.clone(),
             app.chat_widget.statusline_feature_enabled,
             id,
+            /*interrupted_daybreak_switch*/ None,
             /*remote_cwd*/ None,
             crate::dynamic_tools_mcp::ThreadToolTransport::Dynamic,
             ReconnectPresentation::Conversation,
@@ -977,6 +1036,7 @@ async fn reconnect_allows_slow_hydration_but_bounds_a_stalled_server() -> Result
             app.local_settings.clone(),
             app.chat_widget.statusline_feature_enabled,
             Some(id),
+            /*interrupted_daybreak_switch*/ None,
             /*remote_cwd*/ None,
             crate::dynamic_tools_mcp::ThreadToolTransport::Dynamic,
             ReconnectPresentation::Conversation,

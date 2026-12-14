@@ -1,0 +1,16 @@
+---
+source: tui/src/chatwidget/tests/status_and_layout.rs
+expression: "format!(\"{}\\n{}\", lines_to_single_string(cells.last().unwrap()),\nrender_bottom_popup(&chat, 80))"
+---
+ⓘ This content can’t be shown
+  This model doesn’t support Daybreak Blue. You can switch models for
+  authorized security work. Some limits still apply.
+  Learn more: https://help.openai.com/en/articles/20001326
+
+  Turn on Daybreak for this chat?
+
+
+› 1. Switch to Sol and enable Daybreak
+  2. Not now
+
+  enter select · esc back

@@ -1768,6 +1768,11 @@ pub(crate) enum AppEvent {
         thread_id: ThreadId,
         enabled: bool,
     },
+    /// Switch models and enable Daybreak for this thread without resending the refused request.
+    SwitchToDaybreakModel {
+        thread_id: ThreadId,
+        model: String,
+    },
     /// Disable Daybreak after explicit account-scoped metadata excludes it for the selected model.
     DisableUnavailableDaybreak {
         thread_id: ThreadId,

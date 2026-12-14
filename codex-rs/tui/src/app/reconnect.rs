@@ -21,6 +21,7 @@ pub(super) struct ReconnectState {
         (crate::backend_id::BackendId, ThreadId),
         Box<codex_app_server_protocol::ErrorNotification>,
     >,
+    pub(super) interrupted_daybreak_switch: Option<(crate::backend_id::ThreadKey, String)>,
     pub(super) offline: bool,
     pub(super) failed: bool,
     pub(super) presentation: ReconnectPresentation,
@@ -46,6 +47,7 @@ pub(super) async fn reconnect(
     local_settings: crate::local_settings::LocalSettings,
     statusline_enabled_at_startup: bool,
     thread_id: Option<ThreadId>,
+    interrupted_daybreak_switch: Option<(crate::backend_id::ThreadKey, String)>,
     remote_cwd: Option<PathBuf>,
     task_tools: ThreadToolTransport,
     presentation: ReconnectPresentation,
@@ -97,7 +99,22 @@ pub(super) async fn reconnect(
                     )
                     .await
                 {
-                    Ok(thread) => (Some(thread), None),
+                    Ok(mut thread) => {
+                        // A lost model-update reply may still mean success. Only undo the
+                        // opt-in if the resumed thread is still on the original model.
+                        if let Some((key, original_model)) = &interrupted_daybreak_switch
+                            && *key == backend_id.thread(thread_id)
+                            && thread.session.model == *original_model
+                            && thread.session.daybreak_enabled
+                        {
+                            stage = "restoring Daybreak settings";
+                            session
+                                .thread_metadata_update_daybreak(thread_id, /*enabled*/ false)
+                                .await?;
+                            thread.session.daybreak_enabled = false;
+                        }
+                        (Some(thread), None)
+                    }
                     Err(error)
                         if matches!(
                             error.downcast_ref::<TypedRequestError>(),
@@ -182,6 +199,7 @@ impl App {
             self.local_settings.clone(),
             self.chat_widget.statusline_feature_enabled,
             self.reconnect_thread_id(),
+            self.reconnect.interrupted_daybreak_switch.clone(),
             session.remote_cwd_override().map(Path::to_path_buf),
             session.thread_tool_transport(),
             self.reconnect.presentation,
@@ -863,6 +881,7 @@ impl App {
         if let ThreadToolTransport::Mcp(server) = app_server.thread_tool_transport() {
             server.reconnect(app_server.request_handle(), sender);
         }
+        self.reconnect.interrupted_daybreak_switch = None;
         self.reconnect.offline = false;
         if self.chat_widget.refresh_config_panel(/*notice*/ None) {
             self.app_event_tx

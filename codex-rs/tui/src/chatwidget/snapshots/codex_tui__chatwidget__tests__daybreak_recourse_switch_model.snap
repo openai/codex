@@ -1,0 +1,14 @@
+---
+source: tui/src/chatwidget/tests/status_and_layout.rs
+expression: "render_bottom_popup(&chat, 80)"
+---
+  Start a new chat with a rewrite or switch models in this chat.
+
+
+› 1. Overview
+  2. Recovery
+  3. Prevention
+  4. Switch to Sol and enable Daybreak
+  5. Give feedback
+
+  enter select · esc back

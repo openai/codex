@@ -459,42 +459,79 @@ impl ChatWidget {
         true
     }
 
-    pub(super) fn cyber_policy_notice(&self) -> crate::daybreak::Notice {
-        let can_enable_daybreak =
-            self.daybreak_account_eligible() && !self.side_conversation_active();
-        let (model, _) = self.selected_model_and_effort();
+    pub(crate) fn cyber_policy_notice(&self) -> crate::daybreak::Notice {
+        if !self.daybreak_account_eligible() || self.side_conversation_active() {
+            return crate::daybreak::Notice::Apply;
+        }
+        let can_switch_model = !self.model_catalog.provider_may_have_changed()
+            && !self.restrict_model_picker_to_luna_reserve();
+        let model = self.selected_model();
         crate::daybreak::notice_for_setting(
             self.model_catalog.models(),
             &model,
-            self.daybreak_enabled_for_model(&model) && can_enable_daybreak,
-            can_enable_daybreak,
+            self.daybreak_enabled_for_model(&model),
+            can_switch_model,
         )
+    }
+
+    pub(super) fn daybreak_refusal_action(
+        &self,
+        notice: &crate::daybreak::Notice,
+    ) -> Option<SelectionItem> {
+        use crate::daybreak::Notice;
+        let thread_id = self.thread_id?;
+        let (name, action): (String, SelectionAction) = match notice {
+            Notice::Disabled => (
+                "Enable Daybreak".into(),
+                Box::new(move |tx| {
+                    tx.send(AppEvent::PersistDaybreakSelection {
+                        thread_id,
+                        enabled: true,
+                    })
+                }),
+            ),
+            Notice::SwitchModel(model) => {
+                let name = self.model_catalog.display_name(model);
+                let model = model.clone();
+                (
+                    format!("Switch to {name} and enable Daybreak"),
+                    Box::new(move |tx| {
+                        tx.send(AppEvent::SwitchToDaybreakModel {
+                            thread_id,
+                            model: model.clone(),
+                        })
+                    }),
+                )
+            }
+            Notice::Apply | Notice::Astra | Notice::Enabled => return None,
+        };
+        Some(SelectionItem {
+            name,
+            actions: vec![action],
+            dismiss_on_select: true,
+            ..Default::default()
+        })
     }
 
     pub(super) fn on_cyber_policy_error(&mut self) {
         let notice = self.cyber_policy_notice();
+        let action = self.daybreak_refusal_action(&notice);
+        let title = if matches!(notice, crate::daybreak::Notice::SwitchModel(_)) {
+            safety_recourse::SWITCH_MODEL_TITLE
+        } else {
+            "Turn on Daybreak for your next request?"
+        };
         self.input_queue.submit_pending_steers_after_interrupt = false;
         self.finalize_turn();
         self.add_to_history(history_cell::new_cyber_policy_error_event(notice));
-        if notice == crate::daybreak::Notice::Disabled
-            && !self.thread_usage.replaying_turn_completion
+        if !self.thread_usage.replaying_turn_completion
             && !self.blocks_direct_input
-            && let Some(thread_id) = self.thread_id
+            && let Some(action) = action
         {
             self.bottom_pane.show_selection_view(SelectionViewParams {
-                title: Some("Turn on Daybreak for your next request?".into()),
+                title: Some(title.into()),
                 items: vec![
-                    SelectionItem {
-                        name: "Enable Daybreak".into(),
-                        actions: vec![Box::new(move |tx| {
-                            tx.send(AppEvent::PersistDaybreakSelection {
-                                thread_id,
-                                enabled: true,
-                            })
-                        })],
-                        dismiss_on_select: true,
-                        ..Default::default()
-                    },
+                    action,
                     SelectionItem {
                         name: "Not now".into(),
                         dismiss_on_select: true,

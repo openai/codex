@@ -206,6 +206,10 @@ impl ChatWidget {
             )
     }
 
+    pub(crate) fn selected_model(&self) -> String {
+        self.selected_model_and_effort().0
+    }
+
     pub(super) fn refresh_effective_service_tier(&mut self) {
         if self.thread_params_mode.settings_owner() == ThreadSettingsOwner::Server {
             self.effective_service_tier

@@ -392,6 +392,7 @@ impl ThreadView {
             | AppEvent::ScopedModelPicker { .. }
             | AppEvent::UpdateModel(_)
             | AppEvent::DisableUnavailableDaybreak { .. }
+            | AppEvent::SwitchToDaybreakModel { .. }
             | AppEvent::UpdateReasoningEffort(_)
             | AppEvent::UpdatePlanModeReasoningEffort(_)
             | AppEvent::PersistPlanModeReasoningEffort(_)

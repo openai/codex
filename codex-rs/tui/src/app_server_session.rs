@@ -2304,6 +2304,25 @@ impl AppServerSession {
         Ok(response.thread)
     }
 
+    pub(crate) async fn thread_metadata_update_daybreak(
+        &mut self,
+        thread_id: ThreadId,
+        enabled: bool,
+    ) -> std::result::Result<ThreadMetadataUpdateResponse, TypedRequestError> {
+        let request_id = self.next_request_id();
+        self.request_handle
+            .request_typed(ClientRequest::ThreadMetadataUpdate {
+                request_id,
+                params: ThreadMetadataUpdateParams {
+                    thread_id: thread_id.to_string(),
+                    project_id: None,
+                    daybreak_enabled: Some(enabled),
+                    git_info: None,
+                },
+            })
+            .await
+    }
+
     pub(crate) async fn thread_metadata_update_branch(
         &mut self,
         thread_id: ThreadId,

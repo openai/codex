@@ -4134,6 +4134,77 @@ fn is_recording_client_disconnect(error: &WebSocketError) -> bool {
 }
 
 #[tokio::test]
+async fn daybreak_refusal_switch_changes_only_the_offered_thread_without_resending() -> Result<()> {
+    use crate::chatwidget::tests::helpers::set_test_model_catalog;
+    use crate::test_support::DAYBREAK_PROGRAMS;
+    use codex_protocol::turn_input::CyberAccessProgram;
+
+    let (mut app, mut events, _ops) = make_test_app_with_channels().await;
+    app.config.model = Some("gpt-5.5".into());
+    let (mut server, requests, proxy) = start_recording_app_server(
+        &app.config,
+        /*blocked_thread_list*/ None,
+        /*failed_thread_name*/ None,
+    )
+    .await?;
+    let started = server.start_thread(&app.config).await?;
+    let thread_id = started.session.thread_id;
+    let mut missing = started.session.clone();
+    missing.thread_id = ThreadId::new();
+    let missing_id = missing.thread_id;
+    app.bind_thread_view(Some(missing_id));
+    app.chat_widget.handle_thread_session_quiet(missing);
+    app.chat_widget.update_account_state(
+        /*status_account_display*/ None, /*plan_type*/ None,
+        /*has_chatgpt_account*/ true, /*has_codex_backend_auth*/ true,
+    );
+    let mut current = crate::test_support::TEST_MODEL_PRESETS[0].clone();
+    current.model = app.chat_widget.current_model().to_owned();
+    let mut target = current.clone();
+    target.model = "gpt-5.6-terra".into();
+    target.model_specialty = None;
+    target.show_in_picker = true;
+    target.available_access_programs = Some(DAYBREAK_PROGRAMS.clone());
+    let mut standard = DAYBREAK_PROGRAMS.clone();
+    standard.cyber = vec![CyberAccessProgram::Standard];
+    current.available_access_programs = Some(standard);
+    set_test_model_catalog(&mut app.chat_widget, vec![current.clone(), target.clone()]);
+    let defaults = recorded_params(&requests, "config/batchWrite");
+    app.switch_to_daybreak_model(&mut server, thread_id, target.model.clone())
+        .await;
+    assert_eq!(app.chat_widget.current_model(), current.model);
+    assert!(!app.chat_widget.daybreak_enabled);
+    while events.try_recv().is_ok() {}
+    app.switch_to_daybreak_model(&mut server, missing_id, target.model.clone())
+        .await;
+    assert!(next_history_message(&mut events).contains("Failed to read the thread"));
+    assert_eq!(app.chat_widget.current_model(), current.model);
+    assert!(!app.chat_widget.daybreak_enabled);
+
+    app.bind_thread_view(Some(thread_id));
+    app.chat_widget.handle_thread_session_quiet(started.session);
+    app.switch_to_daybreak_model(&mut server, thread_id, target.model.clone())
+        .await;
+    assert_eq!(app.chat_widget.current_model(), target.model);
+    assert_eq!(
+        app.daybreak_program_for_turn(thread_id, &target.model),
+        Ok(Some(CyberAccessProgram::DaybreakBlue))
+    );
+    assert_eq!(
+        server
+            .thread_read(thread_id, /*include_turns*/ false)
+            .await?
+            .daybreak_enabled,
+        Some(true)
+    );
+    assert_eq!(recorded_params(&requests, "config/batchWrite"), defaults);
+    assert!(recorded_params(&requests, "turn/start").is_empty());
+    server.shutdown().await?;
+    proxy.await??;
+    Ok(())
+}
+
+#[tokio::test]
 async fn daybreak_command_persists_and_confirms_each_selection() -> Result<()> {
     use codex_protocol::openai_models::ModelAccessPrograms;
     use codex_protocol::turn_input::CyberAccessProgram;
@@ -4370,11 +4441,11 @@ async fn daybreak_command_persists_and_confirms_each_selection() -> Result<()> {
     app.persist_daybreak_selection(&mut server, thread_id, /*enabled*/ true)
         .await;
     assert!(next_history_message(&mut events).contains("Daybreak on"));
+    let defaults = recorded_params(&requests, "config/batchWrite");
     app.chat_widget.set_model("standard-only");
     let disable = next_disable(&mut events).expect("model switch disables Daybreak");
     assert!(app.chat_widget.daybreak_enabled);
     app.handle_event(&mut tui, &mut server, disable).await?;
-    assert!(next_history_message(&mut events).contains("Daybreak off"));
     let warning = next_history_message(&mut events);
     insta::assert_snapshot!("daybreak_model_switch_warning", warning);
     assert_eq!(
@@ -4384,7 +4455,8 @@ async fn daybreak_command_persists_and_confirms_each_selection() -> Result<()> {
             .daybreak_enabled,
         Some(false)
     );
-    assert!(!app.config.daybreak_enabled);
+    assert!(app.config.daybreak_enabled);
+    assert_eq!(recorded_params(&requests, "config/batchWrite"), defaults);
     app.submit_thread_op(&mut server, thread_id, unsupported_turn)
         .await?;
     assert_eq!(
