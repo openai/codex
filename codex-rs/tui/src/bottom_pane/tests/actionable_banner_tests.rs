@@ -158,6 +158,7 @@ fn partially_clipped_banner_preserves_hidden_action_shortcuts() {
     );
     pane.set_inline_banner(Some(ActionableBanner {
         title: "Usage limit reached".into(),
+        arrow_navigation: true,
         actions: vec![
             SelectionItem {
                 name: "Keep working".into(),
@@ -186,6 +187,8 @@ fn partially_clipped_banner_preserves_hidden_action_shortcuts() {
     let rendered = render_snapshot(&pane, footer_only_area);
     assert!(rendered.contains("Keep working"));
     assert!(!rendered.contains("View usage"));
+    assert!(!pane.handle_inline_banner_key(KeyCode::Down.into()));
+    assert!(!pane.handle_inline_banner_key(KeyCode::Enter.into()));
     pane.handle_key_event(KeyEvent::new(KeyCode::Char('2'), KeyModifiers::NONE));
     assert_eq!(pane.composer_text(), "2");
     assert!(rx.try_recv().is_err());

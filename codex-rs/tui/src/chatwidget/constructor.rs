@@ -258,6 +258,7 @@ impl ChatWidget {
             security_setup_presented: false,
             security_setup_identity: None,
             security_setup_dismissed: false,
+            year_recap: None,
             automatic_model_switch_state: backend_banners::AutomaticModelSwitchState::default(),
             backend_banner_notice_model: None,
             luna_reserve_notice_account_id: None,

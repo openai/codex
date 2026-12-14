@@ -61,6 +61,7 @@ impl ChatWidget {
         if self.has_applicable_backend_banner() {
             return;
         }
+        self.retire_year_recap();
         self.security_setup_presented = true;
         self.bottom_pane.set_inline_banner(Some(ActionableBanner {
             title: notice.title,

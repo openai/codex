@@ -1,4 +1,4 @@
-//! Cached signed distance fields of the original vector marks, preserving their cutouts.
+//! Sample the original vector marks for the welcome animation and the recap's closing frame.
 
 use std::sync::LazyLock;
 
@@ -34,7 +34,9 @@ impl Path<'_> {
     }
 }
 
-fn field((path, bounds): (&str, [f64; 4])) -> Vec<f32> {
+type Segment = ([f64; 2], [f64; 2]);
+
+fn segments((path, bounds): (&str, [f64; 4]), steps: u32) -> Vec<Segment> {
     let mut path = Path { remaining: path };
     let mut point = [0.0; 2];
     let mut start = point;
@@ -56,8 +58,8 @@ fn field((path, bounds): (&str, [f64; 4])) -> Vec<f32> {
                 let a = path.point();
                 let b = path.point();
                 let end = path.point();
-                for step in 1..=12 {
-                    let t = f64::from(step) / 12.0;
+                for step in 1..=steps {
+                    let t = f64::from(step) / f64::from(steps);
                     let u = 1.0 - t;
                     let next = std::array::from_fn(|i| {
                         u.powi(/*n*/ 3) * origin[i]
@@ -83,20 +85,61 @@ fn field((path, bounds): (&str, [f64; 4])) -> Vec<f32> {
             b[axis] = (b[axis] - center) / scale;
         }
     }
+    segments
+}
+
+fn crossings(segments: &[Segment], y: f64) -> Vec<(f64, i32)> {
+    let mut crossings = segments
+        .iter()
+        .filter(|&(a, b)| (a[1] <= y && b[1] > y) || (b[1] <= y && a[1] > y))
+        .map(|(a, b)| {
+            (
+                a[0] + (y - a[1]) / (b[1] - a[1]) * (b[0] - a[0]),
+                if b[1] > a[1] { 1 } else { -1 },
+            )
+        })
+        .collect::<Vec<_>>();
+    crossings.sort_by(|a, b| a.0.total_cmp(&b.0));
+    crossings
+}
+
+/// Average the ink over each output pixel. Both ranges are in output pixels
+/// and may start between pixels, especially on a small terminal.
+pub(crate) fn blossom_coverage(x: std::ops::Range<f64>, y: std::ops::Range<f64>) -> Vec<f32> {
+    const SAMPLES: usize = 8;
+    let shape = segments(paths::OPENAI, /*steps*/ 64);
+    let width = (x.end.ceil() - x.start.floor()) as usize;
+    let height = (y.end.ceil() - y.start.floor()) as usize;
+    let mut mask = vec![0.; width * height];
+    let scale = (x.end - x.start) / (2. * EXTENT);
+    let to_pixel = |u: f64| x.start.fract() + (u + EXTENT) * scale;
+    for row in 0..height * SAMPLES {
+        let v = ((row as f64 + 0.5) / SAMPLES as f64 - y.start.fract()) / (y.end - y.start);
+        let mut winding = 0;
+        let mut left = 0.;
+        for (u, delta) in crossings(&shape, (2. * v - 1.) * EXTENT) {
+            if winding == 0 {
+                left = to_pixel(u);
+            }
+            winding += delta;
+            if winding == 0 {
+                let right = to_pixel(u);
+                for col in left.floor() as usize..width.min(right.ceil() as usize) {
+                    let overlap = right.min(col as f64 + 1.) - left.max(col as f64);
+                    mask[row / SAMPLES * width + col] += (overlap / SAMPLES as f64) as f32;
+                }
+            }
+        }
+    }
+    mask
+}
+
+fn field(logo: (&str, [f64; 4])) -> Vec<f32> {
+    let segments = segments(logo, /*steps*/ 12);
     let mut inside = vec![false; GRID * GRID];
     for row in 0..GRID {
         let y = row as f64 * STEP - EXTENT;
-        let mut crossings = segments
-            .iter()
-            .filter(|&(a, b)| (a[1] <= y && b[1] > y) || (b[1] <= y && a[1] > y))
-            .map(|(a, b)| {
-                (
-                    a[0] + (y - a[1]) / (b[1] - a[1]) * (b[0] - a[0]),
-                    if b[1] > a[1] { 1 } else { -1 },
-                )
-            })
-            .collect::<Vec<_>>();
-        crossings.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let crossings = crossings(&segments, y);
         let (mut cursor, mut winding) = (0, 0);
         for column in 0..GRID {
             let x = column as f64 * STEP - EXTENT;

@@ -2205,6 +2205,8 @@ pub(crate) enum AppEvent {
         action: String,
     },
 
+    YearRecap(crate::chatwidget::year_recap::Action),
+
     /// Generate a recap for the displayed idle thread at the user's request.
     GenerateRecap {
         thread_id: ThreadId,

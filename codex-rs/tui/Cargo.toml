@@ -46,6 +46,7 @@ codex-connectors = { workspace = true }
 codex-core-plugins = { workspace = true }
 codex-history = { workspace = true }
 codex-exec-server = { workspace = true }
+codex-extension-items = { workspace = true }
 codex-features = { workspace = true }
 codex-feedback = { workspace = true }
 codex-file-search = { workspace = true }
@@ -70,6 +71,7 @@ codex-sandboxing = { workspace = true }
 codex-shell-command = { workspace = true }
 codex-state = { workspace = true }
 codex-terminal-detection = { workspace = true }
+codex-thread-store = { workspace = true }
 codex-worktree = { workspace = true }
 codex-utils-approval-presets = { workspace = true }
 codex-uds = { workspace = true }
@@ -150,6 +152,10 @@ uuid = { workspace = true }
 
 codex-windows-sandbox = { workspace = true }
 tokio-util = { workspace = true, features = ["time"] }
+
+# Keep the CLI independent of the Linux ALSA runtime.
+[target.'cfg(any(target_os = "macos", all(windows, target_env = "msvc")))'.dependencies]
+cpal = "=0.18.2"
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }

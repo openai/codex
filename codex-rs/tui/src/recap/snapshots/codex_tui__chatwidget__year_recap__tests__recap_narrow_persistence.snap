@@ -1,0 +1,12 @@
+---
+source: tui/src/recap/recap_tests.rs
+expression: screen.screen().contents()
+---
+ Your persistence
+
+ One conversation spanned
+ 40 active days and 1,234
+ prompts
+ 100 goals completed
+ Longest completed goal: 2
+ days and 5 hours

@@ -1,0 +1,9 @@
+---
+source: tui/src/recap/recap_tests.rs
+expression: screen.screen().contents()
+---
+                  Your work
+
+                  259 billion tokens
+                  2 tool calls
+                  2 subagents

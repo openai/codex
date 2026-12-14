@@ -6120,6 +6120,11 @@
           "description": "Start the TUI in raw scrollback mode for copy-friendly transcript output. Defaults to `false`.",
           "type": "boolean"
         },
+        "recap_2026_seen": {
+          "default": false,
+          "description": "The 2026 recap has been watched or explicitly dismissed on this device.",
+          "type": "boolean"
+        },
         "rendering": {
           "allOf": [
             {

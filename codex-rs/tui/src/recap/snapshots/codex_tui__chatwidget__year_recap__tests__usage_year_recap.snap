@@ -1,0 +1,13 @@
+---
+source: tui/src/recap/recap_tests.rs
+expression: "render_bottom_popup(&chat, 80)"
+---
+  Usage
+  Account usage and resets.
+
+
+› 1. View analytics    Usage history
+  2. Redeem reset      Check availability
+  3. Watch 2026 recap  Your year in Codex
+
+  enter open · esc back

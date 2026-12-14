@@ -1,0 +1,72 @@
+---
+source: tui/src/recap/recap_tests.rs
+expression: "screens.join(\"\\n---\\n\")"
+---
+    2026
+
+    Codex Recap
+
+
+
+
+
+                                            Esc to cancel · M to mute
+---
+
+
+
+    Collecting stats for 2026
+
+    ████████████████████████████████████ 47%
+
+
+
+
+
+                                            Esc to cancel · M to mute
+---
+
+
+
+    Collecting stats for 2026
+
+    ████████████████████████████████████ 66%
+
+    You’ve been busy! Still counting…
+
+
+
+                                            Esc to cancel · M to unmute
+---
+  Collecting stats for 2026
+  ██████████████ 99%
+
+              Esc to cancel
+---
+
+
+
+                   Thanks for
+                   building with me.
+
+                   Here’s to what
+                   you make next.
+
+
+
+                                            Esc to cancel · M to mute
+---
+
+
+
+                   Thanks for
+                   building with me.
+
+                   Here’s to what
+                   you make next.
+
+
+
+ Replay later with /usage                 Enter to replay · Esc to exit
+---
+    Enter replay · Esc exit

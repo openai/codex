@@ -6,6 +6,26 @@ use codex_terminal_detection::TerminalName;
 use codex_terminal_detection::terminal_info;
 use std::env;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FullscreenGraphics {
+    Inline,
+    Kitty,
+    Quadrants,
+    QuadrantsWithDarkGaps,
+}
+
+/// Full-frame replacements require a direct connection to the terminal.
+pub(crate) fn fullscreen_graphics() -> FullscreenGraphics {
+    match super::direct_terminal_name() {
+        Some(TerminalName::Iterm2) => FullscreenGraphics::Inline,
+        Some(TerminalName::Kitty | TerminalName::Ghostty | TerminalName::Rex) => {
+            FullscreenGraphics::Kitty
+        }
+        Some(TerminalName::AppleTerminal) => FullscreenGraphics::QuadrantsWithDarkGaps,
+        _ => FullscreenGraphics::Quadrants,
+    }
+}
+
 /// Some implementations discard pixel data when the placement is removed.
 pub(crate) fn retains_image_data() -> bool {
     terminal_info().name != TerminalName::Iterm2

@@ -460,6 +460,8 @@ use self::user_messages::user_message_display_for_history;
 use self::user_messages::user_message_for_restore;
 use self::user_messages::user_message_preview_text;
 mod warnings;
+#[path = "recap/mod.rs"]
+pub(crate) mod year_recap;
 use self::warnings::WarningDisplayState;
 pub(crate) use crate::branch_summary::StatusLineGitSummary;
 use crate::streaming::chunking::AdaptiveChunkingPolicy;
@@ -653,6 +655,7 @@ pub(crate) struct ChatWidget {
     security_setup_presented: bool,
     security_setup_identity: Option<crate::security_setup::Identity>,
     security_setup_dismissed: bool,
+    year_recap: Option<year_recap::State>,
     automatic_model_switch_state: backend_banners::AutomaticModelSwitchState,
     backend_banner_notice_model: Option<String>,
     // Remember the account's Reserve entry notice across chats and transient banner refreshes.

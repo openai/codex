@@ -4546,6 +4546,36 @@ impl App {
                 self.apply_keymap_clear(context, action).await;
                 self.merge_startup_warnings(tui, &history_cell::StartupWarningsCell::default());
             }
+            AppEvent::YearRecap(action) => {
+                if !crate::uses_remote_workspace_or_environment(
+                    &self.app_server_target,
+                    &self.environment_manager,
+                ) && self.overlay.is_none()
+                    && !self.has_queued_startup_protected_request()
+                    && !self.chat_widget.has_pending_protected_request()
+                {
+                    // The player owns keyboard input, including voice mute and stop shortcuts.
+                    let voice_active = self.voice_owner_thread_id().is_some();
+                    if matches!(action, crate::chatwidget::year_recap::Action::Watch | crate::chatwidget::year_recap::Action::Replay)
+                        && (voice_active || self.running_side_thread_id().await.is_some())
+                    {
+                        self.chat_widget.retire_year_recap();
+                        let message = if voice_active {
+                            "Stop voice mode before watching your recap from /usage."
+                        } else {
+                            "A side chat is running. Try again from /usage when it finishes."
+                        };
+                        self.chat_widget.add_info_message(
+                            message.into(),
+                            /*hint*/ None,
+                        );
+                    } else {
+                        Box::pin(self.chat_widget.year_recap_action(tui, action, app_server.request_handle())).await;
+                    }
+                } else {
+                    self.chat_widget.retire_year_recap();
+                }
+            }
             AppEvent::GenerateRecap { thread_id } => {
                 if self.current_displayed_thread_id() == Some(thread_id) {
                     if self.chat_widget.is_user_turn_pending_or_running() {

@@ -1,0 +1,8 @@
+---
+source: tui/src/recap/recap_tests.rs
+expression: order
+---
+Minimal: [Curl, Farewell]
+Rhythm and goals: [Curl, Colony, Rays, Farewell]
+Models and images: [Curl, Model, Rays, Farewell]
+Models, work and goals: [Curl, Model, Rays, Colony, Farewell]

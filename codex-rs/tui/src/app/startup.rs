@@ -780,6 +780,14 @@ impl App {
                 &initial_prompt,
                 &initial_images,
             );
+        let mut offer_recap = matches!(&session_selection, SessionSelection::StartFresh)
+            && initial_prompt.is_none()
+            && initial_images.is_empty()
+            && tui.is_alt_screen_enabled()
+            && !crate::uses_remote_workspace_or_environment(
+                &app_server_target,
+                &environment_manager,
+            );
         let thread_and_widget_started_at = Instant::now();
         let pending_startup_thread_start = matches!(
             &session_selection,
@@ -1490,6 +1498,10 @@ See the Codex keymap documentation for supported actions and examples."
             resumed_welcome = None;
         }
         let mut pending_startup_draft = Some(startup_draft.into_draft());
+        offer_recap &= !pending_startup_submission
+            && !pending_startup_draft
+                .as_ref()
+                .is_some_and(|draft| draft.last_composer_activity_at.is_some());
         if app_event_rx.is_empty() && !app.has_queued_startup_protected_request() {
             app.chat_widget.restore_startup_input_when_ready(
                 &mut pending_startup_draft,
@@ -2016,11 +2028,16 @@ See the Codex keymap documentation for supported actions and examples."
                             }
                             AppRunControl::Continue
                         } else if let Some(crate::tui::TerminalInput::Event(event)) = event {
-                            if (matches!(
+                            let is_input = matches!(
                                 &event,
                                 TuiEvent::Key(key)
                                     if matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat)
-                            ) || matches!(&event, TuiEvent::Paste(_)))
+                            ) || matches!(&event, TuiEvent::Paste(_));
+                            if is_input {
+                                offer_recap = false;
+                                app.chat_widget.cancel_year_recap_check();
+                            }
+                            if is_input
                                 && !app.reconnect.offline
                                 && pending_startup_draft.is_none()
                                 && !waiting_for_initial_session_configured
@@ -2271,6 +2288,17 @@ See the Codex keymap documentation for supported actions and examples."
                                 &mut pending_startup_draft,
                                 &mut pending_startup_submission,
                             );
+                        }
+                        if offer_recap
+                            && pending_startup_draft.is_none()
+                            && !waiting_for_initial_session_configured
+                            && app.root_thread_id().is_some()
+                            && app.root_thread_id() == app.chat_widget.thread_id()
+                            && app_event_rx.is_empty()
+                            && !app.has_queued_startup_protected_request()
+                        {
+                            offer_recap = false;
+                            app.chat_widget.check_year_recap();
                         }
                         if terminal_color_probe_pending
                             && app.ready_for_terminal_color_probe(!app_event_rx.is_empty())

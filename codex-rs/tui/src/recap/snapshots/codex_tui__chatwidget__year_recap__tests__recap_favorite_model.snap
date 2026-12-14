@@ -1,0 +1,12 @@
+---
+source: tui/src/recap/recap_tests.rs
+expression: screen.screen().contents()
+---
+      Your favorite model
+      my-custom-model-
+      with-a-long-name
+      9 prompts
+
+      Runner-up
+      later
+      9 prompts

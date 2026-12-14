@@ -8,6 +8,7 @@ use super::BottomPaneView;
 use super::SelectionItem;
 use super::SelectionViewParams;
 use super::list_selection_view::ListSelectionView;
+use crate::keymap::RuntimeKeymap;
 use crate::render::Insets;
 use crate::render::RectExt;
 use crate::render::renderable::Renderable;
@@ -32,6 +33,8 @@ pub(crate) struct ActionableBanner {
     pub(crate) title: String,
     pub(crate) description: String,
     pub(crate) actions: Vec<SelectionItem>,
+    /// Let an inline picker use ↑/↓ and Enter while the composer is empty.
+    pub(crate) arrow_navigation: bool,
     pub(crate) initial_selected_idx: Option<usize>,
     pub(crate) dismissal: BannerDismissal,
     pub(crate) view_id: Option<&'static str>,
@@ -52,6 +55,8 @@ pub(super) struct InlineBanner {
     pub(super) visible: Cell<bool>,
     dismissed: bool,
     visible_action_count: Cell<usize>,
+    // Only navigate when every choice is visible, including after a resize.
+    navigation_action_count: Option<usize>,
 }
 
 enum InlineBannerContent {
@@ -193,7 +198,9 @@ impl BottomPane {
         self.inline_banner = banner.map(|banner| {
             let dismissal = banner.dismissal;
             let has_actions = !banner.actions.is_empty();
+            let navigation_action_count = banner.arrow_navigation.then_some(banner.actions.len());
             let mut params: SelectionViewParams = banner.into();
+            params.auto_number_shortcuts = navigation_action_count.is_none();
             params.header_gap = 0;
             params.allow_cancel = dismissal == BannerDismissal::Dismissible;
             for item in &mut params.items {
@@ -202,6 +209,9 @@ impl BottomPane {
             let hint = match (dismissal, has_actions) {
                 (BannerDismissal::Persistent, true) => "Press a number to choose",
                 (BannerDismissal::Persistent, false) => "",
+                (BannerDismissal::Dismissible, true) if navigation_action_count.is_some() => {
+                    "↑↓ choose · enter select · esc dismiss · type to continue"
+                }
                 (BannerDismissal::Dismissible, true) => {
                     "Press a number to choose · esc to dismiss · type to continue"
                 }
@@ -214,7 +224,12 @@ impl BottomPane {
                     InlineBannerContent::Actions(Box::new(ListSelectionView::new(
                         params,
                         self.app_event_tx.clone(),
-                        self.keymap.list.clone(),
+                        if navigation_action_count.is_some() {
+                            // Inline arrows and Enter are fixed so typing still reaches the composer.
+                            RuntimeKeymap::default_list()
+                        } else {
+                            self.keymap.list.clone()
+                        },
                     )))
                 } else {
                     InlineBannerContent::Information {
@@ -227,6 +242,7 @@ impl BottomPane {
                 visible: Cell::new(false),
                 dismissed: false,
                 visible_action_count: Cell::new(0),
+                navigation_action_count,
             }
         });
         self.request_redraw();
@@ -268,22 +284,30 @@ impl BottomPane {
         if !banner.visible.get() || banner.dismissed {
             return false;
         }
-        match key.code {
-            KeyCode::Esc if banner.dismissal == BannerDismissal::Persistent => return false,
-            KeyCode::Esc => {
-                banner.dismissed = true;
+        if key.code == KeyCode::Esc {
+            if banner.dismissal == BannerDismissal::Persistent {
+                return false;
             }
-            KeyCode::Char(digit @ '1'..='9') => {
-                if digit as usize - '1' as usize >= banner.visible_action_count.get() {
-                    return false;
+            banner.dismissed = true;
+        } else {
+            let visible = banner.visible_action_count.get();
+            let actionable = match (banner.navigation_action_count, key.code) {
+                (None, KeyCode::Char(digit @ '1'..='9')) => {
+                    digit as usize - '0' as usize <= visible
                 }
-                let InlineBannerContent::Actions(view) = &mut banner.content else {
-                    return false;
-                };
-                view.handle_key_event(key);
-                let _ = view.take_last_selected_index();
+                (Some(count), KeyCode::Up | KeyCode::Down | KeyCode::Enter) => {
+                    visible > 0 && count == visible
+                }
+                _ => false,
+            };
+            if !actionable {
+                return false;
             }
-            _ => return false,
+            let InlineBannerContent::Actions(view) = &mut banner.content else {
+                return false;
+            };
+            view.handle_key_event(key);
+            let _ = view.take_last_selected_index();
         }
         self.request_redraw();
         true

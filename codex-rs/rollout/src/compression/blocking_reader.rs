@@ -17,7 +17,7 @@ use super::RolloutLineReaderInner;
 use super::open_rollout_line_reader;
 
 /// Opens a fresh reader and processes its lines on the shared blocking worker.
-pub(crate) async fn read_rollout_lines<T, F>(path: &Path, read: F) -> io::Result<T>
+pub async fn read_rollout_lines<T, F>(path: &Path, read: F) -> io::Result<T>
 where
     T: Send + 'static,
     F: FnOnce(&mut dyn Iterator<Item = io::Result<String>>) -> io::Result<T> + Send + 'static,

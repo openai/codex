@@ -1028,6 +1028,10 @@ pub struct Tui {
     #[serde(default = "default_true")]
     pub auto_recap: bool,
 
+    /// The 2026 recap has been watched or explicitly dismissed on this device.
+    #[serde(default)]
+    pub recap_2026_seen: bool,
+
     /// When true, disables burst-paste detection for typed input entirely.
     /// All characters are inserted as they are received, and no buffering
     /// or placeholder replacement will occur for fast keypress bursts.

@@ -451,6 +451,7 @@ impl ChatWidget {
         }
         self.bottom_pane
             .dismiss_view_by_id(LUNA_RESERVE_RECOVERY_VIEW_ID);
+        self.retire_year_recap();
         self.clear_security_setup_banner();
         match (is_reserve, content) {
             (true, Some(content)) => {
@@ -521,6 +522,7 @@ impl ChatWidget {
     }
 
     pub(crate) fn clear_backend_banner(&mut self) {
+        self.retire_year_recap();
         self.clear_security_setup_banner();
         self.backend_banner_state = BackendBannerState::default();
         self.backend_banner_notice_model = None;
