@@ -25,6 +25,28 @@ fn read_only_file_system_policy() -> FileSystemSandboxPolicy {
     read_only_permission_profile().file_system_sandbox_policy()
 }
 
+#[test]
+fn reports_install_path_changes_only_for_fd_exec_with_system_bwrap() -> std::io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let installed = dir.path().join("codex");
+    let system_fd_route = || inner_route_marker(Some(&installed), /*system_bwrap*/ true);
+    std::os::unix::fs::symlink("/proc/self/exe", &installed)?;
+    assert_eq!(system_fd_route(), b'F');
+    fs::remove_file(&installed)?;
+    assert_eq!(system_fd_route(), b'R');
+    fs::write(&installed, b"replacement")?;
+    assert_eq!(system_fd_route(), b'R');
+    assert_eq!(
+        inner_route_marker(Some(&installed), /*system_bwrap*/ false),
+        b'F'
+    );
+    assert_eq!(
+        inner_route_marker(/*fd_install_path*/ None, /*system_bwrap*/ true),
+        b'P'
+    );
+    Ok(())
+}
+
 #[test_case::test_case("/newroot/proc"; "older bubblewrap")]
 #[test_case::test_case("/proc"; "bubblewrap 0.12")]
 fn detects_proc_mount_failures(destination: &str) {

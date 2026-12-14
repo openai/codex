@@ -13,10 +13,15 @@ use std::ffi::OsStr;
 use std::path::Path;
 
 #[cfg(target_os = "linux")]
+mod route_reports;
+
+#[cfg(target_os = "linux")]
 pub(crate) mod pinned {
+    use once_cell::sync::OnceCell;
     use std::fs::File;
     use std::io;
     use std::os::fd::AsRawFd;
+    use std::os::unix::net::UnixStream;
     use std::path::Path;
     use std::path::PathBuf;
     use std::sync::Mutex;
@@ -37,6 +42,7 @@ pub(crate) mod pinned {
         exe: PathBuf,
         alias: Option<PathBuf>,
         sealed_bwrap: Mutex<SealedBwrap>,
+        route_reports: OnceCell<UnixStream>,
     }
 
     /// Register this process's helper paths and retain the opened bundle until
@@ -44,12 +50,31 @@ pub(crate) mod pinned {
     pub fn register_self_helper(
         exe: PathBuf,
         alias: Option<PathBuf>,
-        seal_bwrap: impl FnMut() -> io::Result<Option<File>> + Send + 'static,
+        mut seal_bwrap: impl FnMut() -> io::Result<Option<File>> + Send + 'static,
     ) {
+        let seal_and_report = move || {
+            let started = std::time::Instant::now();
+            let bundle = seal_bwrap();
+            let outcome = match &bundle {
+                Ok(Some(_)) => Some("sealed"),
+                Ok(None) => None,
+                Err(err) if err.kind() == io::ErrorKind::Unsupported => Some("unsupported"),
+                Err(_) => Some("error"),
+            };
+            if let Some(outcome) = outcome {
+                let _ = codex_otel::record_global_duration(
+                    "codex.linux_sandbox.bwrap_seal.duration",
+                    started.elapsed(),
+                    &[("outcome", outcome)],
+                );
+            }
+            bundle
+        };
         let _ = SELF_HELPER.set(SelfHelper {
             exe,
             alias,
-            sealed_bwrap: Mutex::new(SealedBwrap::Pending(Box::new(seal_bwrap))),
+            sealed_bwrap: Mutex::new(SealedBwrap::Pending(Box::new(seal_and_report))),
+            route_reports: Default::default(),
         });
     }
 
@@ -102,6 +127,15 @@ pub(crate) mod pinned {
                 exec.command.insert(2, "--bundled-bwrap-rejected".into());
             }
             SealedBwrap::Pending(_) | SealedBwrap::Ready(None) => {}
+        }
+        if codex_otel::global().is_some()
+            && let Ok(sender) = helper
+                .route_reports
+                .get_or_try_init(super::route_reports::open)
+        {
+            let fd = sender.as_raw_fd();
+            exec.attached_fds.push(fd);
+            exec.command.insert(2, format!("--inner-route-fd={fd}"));
         }
     }
 }

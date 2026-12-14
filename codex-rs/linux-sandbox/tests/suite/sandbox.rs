@@ -1958,7 +1958,9 @@ mod daemon_sockets_tests;
 
 #[tokio::test]
 async fn pinned_inner_helper_uses_saved_path_only_when_proc_is_hidden() {
+    use std::io::Read;
     use std::os::fd::AsRawFd;
+    use std::os::unix::net::UnixStream;
     use std::os::unix::process::CommandExt;
 
     if should_skip_bwrap_tests().await {
@@ -2015,6 +2017,8 @@ test "$pid" = "$$" || exit 73"#,
         }
         let profile =
             PermissionProfile::from_runtime_permissions(policy, NetworkSandboxPolicy::Restricted);
+        let (mut receiver, sender) = UnixStream::pair().unwrap();
+        let route_fd = sender.as_raw_fd();
         let mut command = std::process::Command::new(&helper);
         if let Some(bundle) = &bundle {
             let fd = bundle.as_raw_fd();
@@ -2023,7 +2027,8 @@ test "$pid" = "$$" || exit 73"#,
         } else if allow_unsealed {
             command.arg("--allow-unsealed-bwrap");
         }
-        let output = command
+        command
+            .arg(format!("--inner-route-fd={route_fd}"))
             .arg0(&saved)
             .arg("--pin-inner-helper-with-fallback")
             .arg(&saved)
@@ -2039,9 +2044,29 @@ read -r pid comm state parent rest < /proc/self/stat
 test ! -r "/proc/$parent/exe""#,
                 "sh",
             ])
-            .arg(&helper)
-            .output()
-            .unwrap();
+            .arg(&helper);
+        // Leave the reporting socket close-on-exec for the first launch.
+        let without_report = command.output().unwrap();
+        assert_eq!(
+            without_report.status.code(),
+            Some(expected),
+            "{without_report:?}"
+        );
+        codex_utils_pty::attach_fds(&mut command, &[route_fd]);
+        let output = command.output().unwrap();
         assert_eq!(output.status.code(), Some(expected), "{output:?}");
+        drop(sender);
+        let mut reports = Vec::new();
+        receiver.read_to_end(&mut reports).unwrap();
+        match reports.as_slice() {
+            [route, b'W' | b'S' | b'U'] => {
+                // The saved path names the replacement and the selected bwrap is system-provided.
+                assert_eq!(*route, if expected == 0 { b'R' } else { b'P' });
+            }
+            [route] if bundle.is_some() || allow_unsealed => {
+                assert_eq!(*route, if expected == 0 { b'F' } else { b'P' });
+            }
+            _ => panic!("unexpected launch report: {reports:?}"),
+        }
     }
 }

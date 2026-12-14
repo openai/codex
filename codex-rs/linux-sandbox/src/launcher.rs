@@ -12,12 +12,12 @@ use crate::bundled_bwrap::BundledBwrapLauncher;
 use crate::exec_util::argv_to_cstrings;
 use crate::exec_util::make_files_inheritable;
 use codex_protocol::permissions::FileSystemSandboxPolicy;
-use codex_sandboxing::find_system_bwrap_in_path;
+use codex_sandboxing::ExecutableCandidate;
 use codex_utils_absolute_path::AbsolutePathBuf;
 
 #[derive(Debug)]
 enum BubblewrapLauncher {
-    System(SystemBwrapLauncher),
+    System(SystemBwrapLauncher, ExecutableCandidate),
     Bundled(BundledBwrapLauncher),
     Sealed(File),
     Unavailable,
@@ -53,7 +53,7 @@ pub(crate) fn exec_bwrap(
     }
 
     match preferred_bwrap_launcher() {
-        BubblewrapLauncher::System(launcher) => {
+        BubblewrapLauncher::System(launcher, _) => {
             if !launcher.supports_fd_binds {
                 translate_legacy_bwrap_fd_mounts(&mut argv)
                     .unwrap_or_else(|error| panic!("invalid legacy bubblewrap fd mount: {error}"));
@@ -152,6 +152,7 @@ pub(crate) enum FdMountSupport {
     RequireNative,
 }
 
+/// Select the launcher once and return the system executable if it was chosen.
 pub(crate) fn initialize_bwrap_launcher(
     file_system_policy: &FileSystemSandboxPolicy,
     sandbox_policy_cwd: &Path,
@@ -160,13 +161,13 @@ pub(crate) fn initialize_bwrap_launcher(
     require_sealed_bundle: bool,
     bundled_bwrap_rejected: bool,
     fd_mounts: FdMountSupport,
-) {
-    LAUNCHER.get_or_init(|| {
-        if let Some(path) = find_system_bwrap_in_path(file_system_policy, sandbox_policy_cwd)
-            && let Some(launcher) = system_bwrap_launcher_for_path(&path)
+) -> Option<&'static ExecutableCandidate> {
+    let launcher = LAUNCHER.get_or_init(|| {
+        if let Some(candidate) = ExecutableCandidate::system_bwrap(file_system_policy, sandbox_policy_cwd)
+            && let Some(launcher) = system_bwrap_launcher_for_path(candidate.program())
             && (launcher.supports_fd_binds || matches!(fd_mounts, FdMountSupport::AllowLegacy))
         {
-            return BubblewrapLauncher::System(launcher);
+            return BubblewrapLauncher::System(launcher, candidate);
         }
 
         if require_system {
@@ -192,6 +193,12 @@ pub(crate) fn initialize_bwrap_launcher(
             None => BubblewrapLauncher::Unavailable,
         }
     });
+    match launcher {
+        BubblewrapLauncher::System(_, candidate) => Some(candidate),
+        BubblewrapLauncher::Bundled(_)
+        | BubblewrapLauncher::Sealed(_)
+        | BubblewrapLauncher::Unavailable => None,
+    }
 }
 
 fn preferred_bwrap_launcher() -> &'static BubblewrapLauncher {
@@ -236,7 +243,7 @@ fn system_bwrap_launcher_for_path_with_probe(
 
 pub(crate) fn preferred_bwrap_supports_argv0() -> bool {
     match preferred_bwrap_launcher() {
-        BubblewrapLauncher::System(launcher) => launcher.supports_argv0,
+        BubblewrapLauncher::System(launcher, _) => launcher.supports_argv0,
         BubblewrapLauncher::Bundled(_)
         | BubblewrapLauncher::Sealed(_)
         | BubblewrapLauncher::Unavailable => true,

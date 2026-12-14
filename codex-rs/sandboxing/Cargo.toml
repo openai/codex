@@ -33,12 +33,16 @@ which = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 codex-statsig = { workspace = true }
+once_cell = { workspace = true }
+rustix = { workspace = true, features = ["fs"] }
 
 [target.'cfg(unix)'.dependencies]
 codex-shell-command = { workspace = true }
 
-[target.'cfg(windows)'.dependencies]
+[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
 codex-otel = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
 codex-utils-home-dir = { workspace = true }
 
 [dev-dependencies]

@@ -132,16 +132,16 @@ fn finds_first_executable_bwrap_in_joined_search_path() {
         vec![PathBuf::from("../first"), PathBuf::from("../second")],
     ] {
         let search_path = std::env::join_paths(search_paths).expect("join search path");
-        assert_eq!(
-            find_executable_in_search_paths(
-                "bwrap",
-                std::env::split_paths(&search_path),
-                &cwd,
-                &PermissionProfile::read_only().file_system_sandbox_policy(),
-                &cwd,
-            ),
-            Some(expected_bwrap.clone())
-        );
+        let candidate = find_candidate_in_search_paths(
+            "bwrap",
+            std::env::split_paths(&search_path),
+            &cwd,
+            &PermissionProfile::read_only().file_system_sandbox_policy(),
+            &cwd,
+        )
+        .unwrap();
+        assert_eq!(candidate.program(), expected_bwrap.as_path());
+        assert!(candidate.host_modifiable().unwrap());
     }
 }
 
@@ -268,6 +268,12 @@ fn skips_writable_bwrap_symlink_to_read_only_target() {
     std::fs::create_dir(&bin).unwrap();
     let system_binary = std::fs::canonicalize("/bin/true").unwrap();
     std::os::unix::fs::symlink(&system_binary, bin.join("bwrap")).unwrap();
+    let read_only = PermissionProfile::read_only().file_system_sandbox_policy();
+    let root = Path::new("/");
+    let candidate =
+        find_candidate_in_search_paths("bwrap", [bin.clone()], root, &read_only, root).unwrap();
+    assert_eq!(candidate.program(), system_binary.as_path());
+    assert!(candidate.host_modifiable().unwrap());
     let policy = FileSystemSandboxPolicy::restricted(vec![FileSystemSandboxEntry::new(
         AbsolutePathBuf::try_from(bin.as_path()).unwrap().into(),
         FileSystemAccessMode::Write,
@@ -382,16 +388,22 @@ fn root_write_preserves_a_read_only_system_installation() {
         // SAFETY: geteuid has no preconditions.
         let can_modify_system =
             policy.has_full_disk_write_access() && unsafe { libc::geteuid() } == 0;
-        assert_eq!(
-            find_executable_in_search_paths(
-                system_program,
-                [system_search_path.clone()],
-                Path::new("/"),
-                &policy,
-                Path::new("/"),
-            ),
-            (!can_modify_system).then(|| system_binary.clone()),
+        let candidate = find_candidate_in_search_paths(
+            system_program,
+            [system_search_path.clone()],
+            Path::new("/"),
+            &policy,
+            Path::new("/"),
         );
+        assert_eq!(
+            candidate.as_ref().map(ExecutableCandidate::program),
+            (!can_modify_system).then_some(system_binary.as_path()),
+        );
+        if policy.has_full_disk_write_access()
+            && let Some(candidate) = candidate
+        {
+            assert!(!candidate.host_modifiable().unwrap());
+        }
     }
 }
 
