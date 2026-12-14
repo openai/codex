@@ -78,6 +78,35 @@ async fn provider_requirements_resolve_builtin_overrides(
     Ok(())
 }
 
+#[tokio::test]
+async fn routing_rejects_stale_backend_after_enterprise_refresh() -> Result<()> {
+    let home = tempdir()?;
+    let backend = "https://new.example/backend-api";
+    let manager = ConfigManager::new_for_tests(
+        home.path().to_path_buf(),
+        Vec::new(),
+        LoaderOverrides::without_managed_config_for_tests(),
+        CloudConfigBundleFixture::loader_with_enterprise_config(format!(
+            "chatgpt_base_url = '{backend}'"
+        )),
+    );
+    let mut session = manager
+        .load_non_project_config()
+        .await?
+        .workspace_routing_session();
+    assert_eq!(session.chatgpt_base_url, backend);
+    assert!(manager.routing_layers_unchanged(&session).await?);
+
+    // An MCP refresh can update the layers without changing the original session URL.
+    session.chatgpt_base_url = "https://old.example/backend-api".into();
+    assert!(!manager.routing_layers_unchanged(&session).await?);
+    let rebuilt = manager
+        .load_workspace_routing_config(Some(&session), ProjectLayers::FromSession)
+        .await?;
+    assert_eq!(rebuilt.chatgpt_base_url, backend);
+    Ok(())
+}
+
 struct UnavailableThreadConfig;
 
 impl ThreadConfigLoader for UnavailableThreadConfig {
@@ -107,7 +136,14 @@ async fn provider_requirements_do_not_reload_thread_config() -> Result<()> {
         }),
     ]));
     let current = manager.load_latest_config(/*fallback_cwd*/ None).await?;
+    let explicit = manager
+        .load_non_project_config_with_provider(Some(OPENAI_PROVIDER_ID))
+        .await?
+        .workspace_routing_session();
     manager.thread_config_loader = Arc::new(UnavailableThreadConfig);
+    let session = current.workspace_routing_session();
+    assert!(manager.routing_layers_unchanged(&session).await?);
+    assert!(!manager.routing_layers_unchanged(&explicit).await?);
     assert!(
         manager
             .load_latest_config(/*fallback_cwd*/ None)
@@ -118,12 +154,16 @@ async fn provider_requirements_do_not_reload_thread_config() -> Result<()> {
     manager.cloud_config_bundle = Arc::new(RwLock::new(
         CloudConfigBundleFixture::loader_with_enterprise_requirement("model_provider = 'retained'"),
     ));
-    let retained = manager
-        .load_retained_session_config(&current.config_layer_stack, &current.cwd)
-        .await?;
-    assert_eq!(retained.model_provider, current.model_provider);
-    let factory = current.http_client_factory();
-    assert_eq!(retained.http_client_factory(), factory);
+    for project_layers in [ProjectLayers::FromSession, ProjectLayers::Refreshed] {
+        let retained = manager
+            .load_workspace_routing_config(Some(&session), project_layers)
+            .await?;
+        assert_eq!(retained.model_provider, current.model_provider);
+        assert_eq!(
+            retained.http_client_factory(),
+            current.http_client_factory()
+        );
+    }
 
     manager.cloud_config_bundle = Arc::new(RwLock::new(
         CloudConfigBundleFixture::loader_with_enterprise_requirement("model_provider = 'other'"),

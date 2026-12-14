@@ -1,8 +1,14 @@
 //! Origin resolution, strict discovery validation, and background read eligibility.
 
 use super::*;
+use app_test_support::ChatGptAuthFixture;
+use app_test_support::write_chatgpt_auth;
+use codex_config::LoaderOverrides;
+use codex_config::types::AuthCredentialsStoreMode;
 use pretty_assertions::assert_eq;
 use serde_json::Value;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
 use test_case::test_case;
 
 #[test_case(CloudConfigBundleLoadErrorCode::RequestFailed, "cloud config: request failed"; "request")]
@@ -26,25 +32,20 @@ fn cloud_failures_preserve_policy_denials_but_redact_other_messages(
     }
 }
 
-#[test_case(None; "signed_out")]
-#[test_case(Some("dummy"); "api_key")]
-#[tokio::test]
-async fn background_routing_skips_config_until_chatgpt_sign_in(
+async fn routing_processor(
+    home: &tempfile::TempDir,
+    backend: &wiremock::MockServer,
     api_key: Option<&str>,
-) -> anyhow::Result<()> {
-    use app_test_support::ChatGptAuthFixture;
-    use app_test_support::write_chatgpt_auth;
+) -> anyhow::Result<(Arc<AccountRequestProcessor>, Arc<AtomicUsize>)> {
     use codex_config::CloudConfigBundleLoader;
-    use codex_config::LoaderOverrides;
-    use codex_config::types::AuthCredentialsStoreMode;
     use codex_exec_server::EnvironmentManager;
     use codex_login::AuthKeyringBackendKind;
-    use std::sync::atomic::AtomicUsize;
-    use std::sync::atomic::Ordering;
 
-    let home = tempfile::tempdir()?;
-    let backend = wiremock::MockServer::start().await;
-    app_test_support::mount_workspace_routing(&backend).await;
+    app_test_support::mount_workspace_routing(backend).await;
+    std::fs::write(
+        home.path().join("config.toml"),
+        format!("chatgpt_base_url = '{}/backend-api'", backend.uri()),
+    )?;
     let loads = Arc::new(AtomicUsize::new(/*v*/ 0));
     let calls = Arc::clone(&loads);
     let loader = CloudConfigBundleLoader::from_getter(move || {
@@ -53,11 +54,11 @@ async fn background_routing_skips_config_until_chatgpt_sign_in(
     });
     let manager = ConfigManager::new_for_tests(
         home.path().to_path_buf(),
-        vec![(
-            "chatgpt_base_url".into(),
-            format!("{}/backend-api", backend.uri()).into(),
-        )],
-        LoaderOverrides::without_managed_config_for_tests(),
+        Vec::new(),
+        LoaderOverrides {
+            system_requirements_path: Some(home.path().join("requirements.toml")),
+            ..LoaderOverrides::without_managed_config_for_tests()
+        },
         loader,
     );
     let config = Arc::new(
@@ -105,13 +106,25 @@ async fn background_routing_skips_config_until_chatgpt_sign_in(
         Arc::clone(&threads),
     ));
     let processor = AccountRequestProcessor::new(
-        Arc::clone(&auth_manager),
+        auth_manager,
         threads,
         outgoing,
         config,
         manager,
         model_catalog,
     );
+    Ok((processor, loads))
+}
+
+#[test_case(None; "signed_out")]
+#[test_case(Some("dummy"); "api_key")]
+#[tokio::test]
+async fn background_routing_skips_config_until_chatgpt_sign_in(
+    api_key: Option<&str>,
+) -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    let backend = wiremock::MockServer::start().await;
+    let (processor, loads) = routing_processor(&home, &backend, api_key).await?;
     let initial_loads = loads.load(Ordering::SeqCst);
     for _ in 0..3 {
         assert!(
@@ -131,7 +144,7 @@ async fn background_routing_skips_config_until_chatgpt_sign_in(
         ChatGptAuthFixture::new("access-chatgpt").account_id("account-123"),
         AuthCredentialsStoreMode::File,
     )?;
-    assert!(auth_manager.reload().await);
+    assert!(processor.auth_manager.reload().await);
     let initial_loads = loads.load(Ordering::SeqCst);
     let read = processor
         .read_account_for_background_workspace_routing()
@@ -164,6 +177,208 @@ async fn background_routing_skips_config_until_chatgpt_sign_in(
         "{message}"
     );
     assert!(!message.contains("sk-test-private-value"), "{message}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn guardian_retry_overrides_survive_routing_rediscovery_after_refresh() -> anyhow::Result<()>
+{
+    let home = tempfile::tempdir()?;
+    let backend = wiremock::MockServer::start().await;
+    let write_token = |token: &str| {
+        write_chatgpt_auth(
+            home.path(),
+            ChatGptAuthFixture::new(token)
+                .account_id("account-123")
+                .chatgpt_user_id("user-123"),
+            AuthCredentialsStoreMode::File,
+        )
+    };
+    write_token("initial-token")?;
+    let (processor, _) = routing_processor(&home, &backend, /*api_key*/ None).await?;
+    let cached = processor.read_account(/*request*/ None).await?;
+    assert!(cached.workspace_routing.is_some());
+
+    // Guardian changes retry limits in memory, leaving the provider on disk unchanged.
+    let mut session = processor.config.workspace_routing_session();
+    session.model_provider.request_max_retries = Some(1);
+    session.model_provider.stream_max_retries = Some(1);
+    let request = WorkspaceRoutingRequest {
+        provider_base_url: codex_model_provider::CHATGPT_CODEX_BASE_URL.into(),
+        chatgpt_base_url: session.chatgpt_base_url.clone(),
+        previously_routed: true,
+        session: Some(Arc::new(session)),
+    };
+    write_token("refreshed-token")?;
+    processor.auth_manager.reload().await;
+    let refreshed = processor.read_account(Some(&request)).await?;
+    assert_eq!(refreshed.workspace_routing, cached.workspace_routing);
+    assert_eq!(backend.received_requests().await.unwrap().len(), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn project_reload_precedes_waiting_for_shared_discovery() -> anyhow::Result<()> {
+    use codex_core::config::set_project_trust_level;
+    use codex_protocol::config_types::TrustLevel;
+
+    let home = tempfile::tempdir()?;
+    let backend = wiremock::MockServer::start().await;
+    write_chatgpt_auth(
+        home.path(),
+        ChatGptAuthFixture::new("access-chatgpt").account_id("account-123"),
+        AuthCredentialsStoreMode::File,
+    )?;
+    let (processor, _) = routing_processor(&home, &backend, /*api_key*/ None).await?;
+    processor.read_account(/*request*/ None).await?;
+    let workspace = tempfile::tempdir()?;
+    let cwd = workspace.path().canonicalize()?;
+    std::fs::create_dir(cwd.join(".git"))?;
+    std::fs::create_dir(cwd.join(".codex"))?;
+    set_project_trust_level(home.path(), &cwd, TrustLevel::Trusted)?;
+    let config = processor
+        .config_manager
+        .load_latest_config(Some(cwd.clone()))
+        .await?;
+    let request = WorkspaceRoutingRequest {
+        provider_base_url: codex_model_provider::CHATGPT_CODEX_BASE_URL.into(),
+        chatgpt_base_url: config.chatgpt_base_url.clone(),
+        previously_routed: true,
+        session: Some(Arc::new(config.workspace_routing_session())),
+    };
+
+    // Force a miss while another caller owns discovery for the current key.
+    let key = {
+        let mut cache = processor.workspace_routing.lock().await;
+        let entry = cache.as_mut().expect("warmed workspace route");
+        let key = entry.key.clone();
+        entry.key.effective_chatgpt_base_url = "https://stale.example".into();
+        key
+    };
+    let fetch = Arc::new(WorkspaceRoutingFetch {
+        discovery: Semaphore::new(/*permits*/ 1),
+        routing: Mutex::new(/*t*/ None),
+    });
+    processor
+        .workspace_routing_fetches
+        .lock()
+        .await
+        .insert(key, Arc::downgrade(&fetch));
+    let _busy = fetch.discovery.acquire().await?;
+
+    // A malformed file makes the reload observable without sleeping. Waiting
+    // for the permit first would hit DiscoveryTimeout instead.
+    std::fs::write(cwd.join(".codex/config.toml"), "model = [")?;
+    assert!(matches!(
+        processor.read_account(Some(&request)).await,
+        Err(AccountReadError::Routing(
+            WorkspaceRoutingError::RequirementsReload(_)
+        ))
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn workspace_routing_reuses_project_config_only_on_cache_hits() -> anyhow::Result<()> {
+    use codex_core::config::set_project_trust_level;
+    use codex_protocol::config_types::TrustLevel;
+
+    let home = tempfile::tempdir()?;
+    let backend = wiremock::MockServer::start().await;
+    write_chatgpt_auth(
+        home.path(),
+        ChatGptAuthFixture::new("access-chatgpt").account_id("account-123"),
+        AuthCredentialsStoreMode::File,
+    )?;
+    let (processor, _) = routing_processor(&home, &backend, /*api_key*/ None).await?;
+    let cached = processor.read_account(/*request*/ None).await?;
+    assert!(cached.workspace_routing.is_some());
+
+    let workspace = tempfile::tempdir()?;
+    let cwd = workspace.path().canonicalize()?;
+    std::fs::create_dir(cwd.join(".git"))?;
+    std::fs::create_dir(cwd.join(".codex"))?;
+    set_project_trust_level(home.path(), &cwd, TrustLevel::Trusted)?;
+    let user = home.path().join("config.toml");
+    let original = std::fs::read_to_string(&user)?;
+    let selected = format!("default_permissions = 'project'\n{original}");
+    std::fs::write(&user, &selected)?;
+    let instructions = cwd.join(".codex/instructions.md");
+    std::fs::write(&instructions, "project instructions")?;
+    let project = cwd.join(".codex/config.toml");
+    std::fs::write(
+        &project,
+        r#"model = "project-model"
+model_instructions_file = "instructions.md"
+permissions.project.filesystem.":workspace_roots" = "write"
+features.runtime_agent_instances = { enabled = true, mode = "dual_header" }
+"#,
+    )?;
+    let manager = &processor.config_manager;
+    let config = manager.load_latest_config(Some(cwd.clone())).await?;
+    let request = WorkspaceRoutingRequest {
+        provider_base_url: codex_model_provider::CHATGPT_CODEX_BASE_URL.into(),
+        chatgpt_base_url: config.chatgpt_base_url.clone(),
+        previously_routed: true,
+        session: Some(Arc::new(config.workspace_routing_session())),
+    };
+    let read = || processor.read_account(Some(&request));
+    let session = request.session.as_deref();
+    let snapshot = || manager.load_workspace_routing_config(session, FromSession);
+
+    // The file can be unavailable even though reading the config layers is fast.
+    std::fs::remove_file(&instructions)?;
+    assert!(snapshot().await.is_err());
+    assert_eq!(read().await?.workspace_routing, cached.workspace_routing);
+    std::fs::write(&instructions, "project instructions")?;
+
+    // Removing both the profile and its selection requires a fresh read.
+    std::fs::write(&user, original)?;
+    std::fs::remove_file(&project)?;
+    assert_eq!(read().await?.workspace_routing, cached.workspace_routing);
+    std::fs::write(&project, "model = [")?;
+    assert!(matches!(
+        read().await,
+        Err(AccountReadError::Routing(
+            WorkspaceRoutingError::RequirementsLoad(_)
+        ))
+    ));
+
+    // With a compatible snapshot, a hit skips the broken file. A new URL forces discovery.
+    std::fs::write(&user, &selected)?;
+    assert_eq!(read().await?.workspace_routing, cached.workspace_routing);
+    std::fs::write(&user, "chatgpt_base_url = [")?;
+    assert!(snapshot().await.is_err());
+    let updated_url = "https://updated.example/backend-api";
+    std::fs::write(
+        &user,
+        selected.replace(&config.chatgpt_base_url, updated_url),
+    )?;
+    let updated = snapshot().await?;
+    assert_eq!(updated.chatgpt_base_url, updated_url);
+    assert_eq!(updated.model.as_deref(), Some("project-model"));
+    assert_eq!(updated.runtime_auth_mode, config.runtime_auth_mode);
+    assert!(matches!(
+        read().await,
+        Err(AccountReadError::Routing(
+            WorkspaceRoutingError::RequirementsReload(_)
+        ))
+    ));
+
+    // Current requirements still constrain the session's project settings.
+    std::fs::write(
+        home.path().join("requirements.toml"),
+        "[features.runtime_agent_instances]\nenabled = true\nmode = 'assertion_only'",
+    )?;
+    std::fs::write(&user, &selected)?;
+    assert!(read().await.is_err());
+    let error = snapshot().await.unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    let message = error.to_string();
+    assert!(
+        message.contains("features.runtime_agent_instances.mode"),
+        "{message}"
+    );
     Ok(())
 }
 

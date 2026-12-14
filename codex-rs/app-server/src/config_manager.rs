@@ -23,9 +23,11 @@ use codex_core::config::Config;
 use codex_core::config::ConfigBuilder;
 use codex_core::config::ConfigOverrides;
 use codex_core::config::McpLaunchCwds;
+use codex_core::config::ProjectLayers;
 use codex_exec_server::LOCAL_FS;
 use codex_features::feature_for_key;
 use codex_login::AuthManager;
+use codex_login::WorkspaceRoutingSession;
 use codex_login::default_client::set_default_client_residency_requirement;
 use codex_model_provider::DEFAULT_CHATGPT_BASE_URL;
 use codex_model_provider_info::AMAZON_BEDROCK_PROVIDER_ID;
@@ -439,6 +441,16 @@ impl ConfigManager {
         session_layers: &ConfigLayerStack,
         cwd: &Path,
     ) -> std::io::Result<Config> {
+        self.rebuild_session_config(session_layers, cwd, ProjectLayers::Refreshed)
+            .await
+    }
+
+    async fn rebuild_session_config(
+        &self,
+        session_layers: &ConfigLayerStack,
+        cwd: &Path,
+        project_layers: ProjectLayers,
+    ) -> std::io::Result<Config> {
         let generation = self.user_config_reload().generation;
         let mcp_ema_cancellation = self.capture_mcp_ema_cancellation();
         let codex_home = AbsolutePathBuf::from_absolute_path(&self.codex_home)?;
@@ -450,6 +462,7 @@ impl ConfigManager {
             cwd.to_path_buf(),
             &layers,
             codex_home,
+            project_layers,
         )
         .await?;
         self.apply_network_policy(&mut config);
@@ -461,34 +474,69 @@ impl ConfigManager {
         Ok(config)
     }
 
-    /// Refreshes global settings and managed requirements using already fetched session layers.
-    pub(crate) async fn load_retained_session_config(
+    /// Session flags and project layers stay local to this session. Recheck every other input
+    /// before using its validated provider and URLs, without inspecting project files.
+    pub(crate) async fn routing_layers_unchanged(
         &self,
-        session_layers: &ConfigLayerStack,
-        cwd: &Path,
-    ) -> std::io::Result<Config> {
-        let generation = self.user_config_reload().generation;
-        let mcp_ema_cancellation = self.capture_mcp_ema_cancellation();
+        snapshot: &WorkspaceRoutingSession,
+    ) -> std::io::Result<bool> {
+        let session = &snapshot.config_layer_stack;
+        // A fork can inherit refreshed MCP layers alongside the original backend URL.
+        // Check the resolved inputs even when the layers themselves still match.
+        let effective = session.effective_config();
+        let provider = session
+            .required_model_provider()
+            .or_else(|| effective.get("model_provider").and_then(TomlValue::as_str))
+            .unwrap_or(OPENAI_PROVIDER_ID);
+        let backend = session
+            .requirements_toml()
+            .chatgpt_base_url
+            .as_deref()
+            .or_else(|| {
+                effective
+                    .get("chatgpt_base_url")
+                    .and_then(TomlValue::as_str)
+            })
+            .unwrap_or(DEFAULT_CHATGPT_BASE_URL);
+        if snapshot.model_provider_id != provider || snapshot.chatgpt_base_url != backend {
+            return Ok(false);
+        }
         let mut manager = self.clone();
         manager.thread_config_loader = Arc::new(codex_config::NoopThreadConfigLoader);
-        let refreshed_layers = manager
-            .load_config_layers_for_cwd(AbsolutePathBuf::from_absolute_path(cwd)?)
-            .await?;
-        // Merge the retained provider definitions before resolving managed provider selection.
-        let mut config = Config::rebuild_with_session_layers(
-            session_layers,
-            cwd.to_path_buf(),
-            &refreshed_layers,
-            AbsolutePathBuf::from_absolute_path(&self.codex_home)?,
-        )
-        .await?;
-        self.apply_network_policy(&mut config);
-        self.apply_runtime_feature_enablement(&mut config);
-        self.apply_process_settings(&mut config, generation);
-        config.config_layer_stack = config
-            .config_layer_stack
-            .with_mcp_ema_cancellation(mcp_ema_cancellation);
-        Ok(config)
+        let current = manager.load_config_layers(/*cwd*/ None).await?;
+        let global = |layer: &&codex_config::ConfigLayerEntry| {
+            !matches!(
+                layer.name,
+                codex_config::ConfigLayerSource::SessionFlags
+                    | codex_config::ConfigLayerSource::Project { .. }
+            )
+        };
+        Ok(current.requirements() == session.requirements()
+            && current.requirements_toml() == session.requirements_toml()
+            && current.applied_config_server() == session.applied_config_server()
+            && current
+                .all_layers_low_to_high()
+                .filter(global)
+                .eq(session.all_layers_low_to_high().filter(global)))
+    }
+
+    /// Refresh global settings and requirements while retaining the session provider.
+    pub(crate) async fn load_workspace_routing_config(
+        &self,
+        session: Option<&WorkspaceRoutingSession>,
+        project_layers: ProjectLayers,
+    ) -> std::io::Result<Config> {
+        let Some(session) = session else {
+            return self.load_non_project_config().await;
+        };
+        let mut manager = self.clone();
+        manager.thread_config_loader = Arc::new(codex_config::NoopThreadConfigLoader);
+        if project_layers == ProjectLayers::FromSession {
+            manager.loader_overrides.ignore_project_config = true;
+        }
+        manager
+            .rebuild_session_config(&session.config_layer_stack, &session.cwd, project_layers)
+            .await
     }
 
     pub(crate) async fn load_managed_requirements(
