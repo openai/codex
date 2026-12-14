@@ -171,6 +171,7 @@ impl SamplingExecution {
                 | ApiError::InvalidPrompt { .. }
                 | ApiError::InferenceHookDenied { .. }
                 | ApiError::AccessProgramNotEnabled { .. }
+                | ApiError::StrongSessionRequired { .. }
                 | ApiError::ContentPolicyViolation { .. }
                 | ApiError::MisalignmentPolicyViolation { .. }
                 | ApiError::CyberPolicy { .. }

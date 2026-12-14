@@ -127,6 +127,8 @@ async fn http_retry_deadline_survives_mapping_and_respects_terminal_errors() {
     tokio::time::advance(Duration::from_secs(4)).await;
     for (status, code, retryable) in [
         (503, "server_is_overloaded", true),
+        (403, "daybreak_red_strong_session_required", false),
+        (503, "daybreak_red_strong_session_required", true),
         (429, "rate_limit_exceeded", true),
         (429, "insufficient_quota", false),
         (429, "usage_limit_reached", false),
@@ -392,6 +394,14 @@ fn map_api_error_maps_http_and_wrapped_websocket_typed_errors() {
             "inference_hook_denied",
             CodexErrorInfo::InferenceHookDenied,
             "Your workspace inference hook blocked this request.",
+        ),
+        (
+            http::StatusCode::FORBIDDEN,
+            "daybreak_red_strong_session_required",
+            CodexErrorInfo::HttpConnectionFailed {
+                http_status_code: Some(403),
+            },
+            "Sign in again with a passkey or SSO, then reconnect the app and retry.",
         ),
     ] {
         for wrapped in [false, true] {

@@ -2561,6 +2561,9 @@ fn websocket_error_detail(err: &ApiError) -> String {
         ApiError::AccessProgramNotEnabled { .. } => {
             "handshake error: access program not enabled".to_string()
         }
+        ApiError::StrongSessionRequired { .. } => {
+            "handshake error: stronger sign-in required".to_string()
+        }
         ApiError::CyberPolicy { .. } => "handshake error: cyber policy: [redacted]".to_string(),
         ApiError::BioPolicy { .. } => "handshake error: bio policy: [redacted]".to_string(),
         ApiError::MisalignmentPolicyViolation { .. } => {
@@ -3409,6 +3412,7 @@ mod tests {
                 status: None,
             },
             ApiError::AccessProgramNotEnabled { message: message() },
+            ApiError::StrongSessionRequired { message: message() },
             ApiError::CyberPolicy { message: message() },
             ApiError::BioPolicy { message: message() },
             ApiError::MisalignmentPolicyViolation {
@@ -3436,6 +3440,7 @@ mod tests {
                 "handshake error: invalid prompt: [redacted]",
                 "handshake error: content policy violation",
                 "handshake error: access program not enabled",
+                "handshake error: stronger sign-in required",
                 "handshake error: cyber policy: [redacted]",
                 "handshake error: bio policy: [redacted]",
                 "handshake error: misalignment policy violation: [redacted]",

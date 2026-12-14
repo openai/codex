@@ -2790,6 +2790,14 @@ async fn responses_websocket_v2_after_error_uses_full_create_without_previous_re
     CodexErrorInfo::SessionBudgetExceeded; "budget HTTP envelope"
 )]
 #[test_case::test_case(
+    json!({"type": "error", "status": 403, "error": {"code": "daybreak_red_strong_session_required"}}),
+    CodexErrorInfo::HttpConnectionFailed { http_status_code: Some(403) }; "strong_session_required"
+)]
+#[test_case::test_case(
+    json!({"type": "error", "error": {"code": "daybreak_red_strong_session_required"}}),
+    CodexErrorInfo::Other; "statusless strong_session_required"
+)]
+#[test_case::test_case(
     json!({"type": "error", "sequence_number": 0, "error": {"code": "bio_policy", "message": "policy rejection"}}),
     CodexErrorInfo::BioPolicy; "bio policy without status"
 )]

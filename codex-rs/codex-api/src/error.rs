@@ -51,6 +51,8 @@ pub enum ApiError {
     #[error("{message}")]
     AccessProgramNotEnabled { message: String },
     #[error("{message}")]
+    StrongSessionRequired { message: String },
+    #[error("{message}")]
     InvalidAudioInput {
         message: String,
         kind: AudioInputErrorKind,
@@ -131,6 +133,10 @@ fn audio_input_error_kind(code: &str, message: Option<&str>) -> AudioInputErrorK
     AudioInputErrorKind::UnknownSizeLimit
 }
 
+pub(crate) const STRONG_SESSION_REQUIRED: &str = "daybreak_red_strong_session_required";
+pub(crate) const STRONG_SESSION_GUIDANCE: &str =
+    "Sign in again with a passkey or SSO, then reconnect the app and retry.";
+
 pub(crate) fn parse_terminal_provider_error(
     error: Option<&Value>,
     status: Option<StatusCode>,
@@ -206,6 +212,9 @@ pub(crate) fn parse_terminal_provider_error(
                 .to_owned(),
         }),
         // HTTP 403s retain their request ID and headers in the API bridge.
+        (STRONG_SESSION_REQUIRED, None) => Some(ApiError::StrongSessionRequired {
+            message: message.unwrap_or(STRONG_SESSION_GUIDANCE).to_owned(),
+        }),
         ("access_program_not_enabled", None) => Some(ApiError::AccessProgramNotEnabled {
             message: message
                 .unwrap_or("The requested access program is not enabled.")

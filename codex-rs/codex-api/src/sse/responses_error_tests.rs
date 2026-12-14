@@ -373,6 +373,28 @@ fn error_forms(detail: serde_json::Value) -> [serde_json::Value; 2] {
 }
 
 #[tokio::test(start_paused = true)]
+async fn strong_session_required_ends_the_stream_with_sign_in_guidance() {
+    for (message, expected) in [
+        ("Use your workspace SSO.", "Use your workspace SSO."),
+        (
+            " ",
+            "Sign in again with a passkey or SSO, then reconnect the app and retry.",
+        ),
+    ] {
+        for event in error_forms(json!({
+            "code": "daybreak_red_strong_session_required",
+            "message": message,
+            "headers": {"retry-after": "300"}
+        })) {
+            let error = map_api_error(keep_open_error(event).await);
+            assert_eq!(error.to_string(), expected);
+            assert_eq!(error.to_codex_protocol_error(), CodexErrorInfo::Other);
+            assert_eq!(error.retry_delay(/*retry_count*/ 1), None);
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn terminal_codes_exit_keep_open_sse_in_both_event_forms() {
     use crate::ApiError;
     for code in [
