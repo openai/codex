@@ -2958,7 +2958,11 @@ fn start_active_goal_turn(chat: &mut ChatWidget) -> ThreadId {
     thread_id
 }
 
-fn update_thread_goal(chat: &mut ChatWidget, thread_id: ThreadId, status: AppThreadGoalStatus) {
+pub(super) fn update_thread_goal(
+    chat: &mut ChatWidget,
+    thread_id: ThreadId,
+    status: AppThreadGoalStatus,
+) {
     let mut goal = test_thread_goal(
         status,
         /*token_budget*/ Some(50_000),

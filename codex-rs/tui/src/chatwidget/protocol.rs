@@ -65,14 +65,19 @@ impl ChatWidget {
         let from_replay = replay_kind.is_some();
         let is_resume_initial_replay =
             matches!(replay_kind, Some(ReplayKind::ResumeInitialMessages));
-        let is_retry_error = matches!(
+        // A rename or a goal refresh on resume says nothing about the pending retry.
+        let preserve_retry_status = matches!(
             &notification,
             ServerNotification::Error(ErrorNotification {
                 will_retry: true,
                 ..
-            })
+            }) | ServerNotification::ThreadNameUpdated(_)
+                | ServerNotification::ThreadGoalCleared(_)
+                | ServerNotification::ThreadGoalUpdated(
+                    codex_app_server_protocol::ThreadGoalUpdatedNotification { turn_id: None, .. }
+                )
         );
-        if !is_resume_initial_replay && !is_retry_error {
+        if !is_resume_initial_replay && !preserve_retry_status {
             self.restore_retry_status_header_if_present();
         }
         match notification {
