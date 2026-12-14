@@ -401,16 +401,20 @@ pub(crate) fn accessible_connectors_from_mcp_tools(mcp_tools: &[ToolInfo]) -> Ve
     collect_accessible_connectors_from_mcp_tools(mcp_tools.iter())
 }
 
+pub(crate) fn accessible_connector_id(tool: &ToolInfo) -> Option<&str> {
+    if tool.server_name() != CODEX_APPS_MCP_SERVER_NAME {
+        return None;
+    }
+    tool.connector_id.as_deref()
+}
+
 fn collect_accessible_connectors_from_mcp_tools<'a>(
     mcp_tools: impl Iterator<Item = &'a ToolInfo>,
 ) -> Vec<AppInfo> {
     // ToolInfo already carries plugin provenance, so app-level plugin sources
     // can be derived here instead of requiring a separate enrichment pass.
     let tools = mcp_tools.filter_map(|tool| {
-        if tool.server_name() != CODEX_APPS_MCP_SERVER_NAME {
-            return None;
-        }
-        let connector_id = tool.connector_id.as_deref()?;
+        let connector_id = accessible_connector_id(tool)?;
         Some(codex_connectors::accessible::AccessibleConnectorTool {
             connector_id: connector_id.to_string(),
             connector_name: tool.connector_name.clone(),

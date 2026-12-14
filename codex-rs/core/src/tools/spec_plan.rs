@@ -1257,28 +1257,16 @@ fn register_code_mode_executors(
     let mut code_mode_tool_names = BTreeMap::new();
     let mut code_mode_nested_tool_specs = Vec::new();
     let mut exec_prompt_tool_specs = Vec::new();
-    let mut deferred_exec_prompt_tool_specs = Vec::new();
-    let mut included_deferred_mcp_output_schema = false;
-    let deferred_tools_guidance_enabled = model_info.supports_search_tool;
     for (name, spec, tool) in code_mode_tools(turn_context, model_info, registry) {
         code_mode_tool_names.insert(name, tool.runtime.tool_name());
-        let exposure = tool.exposure;
-        let cached_runtime = tool.cached_runtime().cloned();
-
-        if exposure == ToolExposure::Deferred {
-            if deferred_tools_guidance_enabled
-                && (cached_runtime.is_none() || !included_deferred_mcp_output_schema)
-            {
-                if cached_runtime.is_some() {
-                    included_deferred_mcp_output_schema = true;
-                }
-                deferred_exec_prompt_tool_specs.push(Arc::clone(&spec));
-            }
-        } else if !is_directly_visible(turn_context, model_info, tool) {
-            // In mixed mode, direct tools already carry their JavaScript declarations.
-            exec_prompt_tool_specs.push(spec.as_ref().clone());
+        // Deferred tools need an execution route, but the prompt only describes how
+        // to discover them. Direct tools already carry their JavaScript declarations.
+        if tool.exposure != ToolExposure::Deferred
+            && !is_directly_visible(turn_context, model_info, tool)
+        {
+            exec_prompt_tool_specs.push(Arc::clone(&spec));
         }
-        code_mode_nested_tool_specs.push((spec, cached_runtime));
+        code_mode_nested_tool_specs.push((spec, tool.cached_runtime().cloned()));
     }
 
     let deferred_tool_discovery = if code_mode_nested_tool_specs
@@ -1292,11 +1280,7 @@ fn register_code_mode_executors(
     let mut namespace_descriptions = code_mode_namespace_descriptions(&exec_prompt_tool_specs);
     let schema_options = code_mode_schema_options(&turn_context.config);
     let mut enabled_tools = collect_code_mode_exec_prompt_tool_definitions(
-        exec_prompt_tool_specs.iter(),
-        schema_options,
-    );
-    let deferred_tools = collect_code_mode_exec_prompt_tool_definitions(
-        deferred_exec_prompt_tool_specs.iter().map(Arc::as_ref),
+        exec_prompt_tool_specs.iter().map(Arc::as_ref),
         schema_options,
     );
     let model_messages = ResolvedModelMessages::from_model(model_info);
@@ -1325,7 +1309,7 @@ fn register_code_mode_executors(
     let (exec_description, exec_definitions) =
         codex_code_mode::build_exec_tool_description_and_definitions(
             &enabled_tools,
-            &deferred_tools,
+            /*_deferred_tools*/ &[],
             &namespace_descriptions,
             turn_context.config.code_mode.default_exec_yield_time_ms,
             tool_mode == ToolMode::CodeModeOnly,
@@ -1408,11 +1392,11 @@ fn merge_into_namespaces(specs: Vec<ToolSpec>, mcp_namespaces: &HashSet<&str>) -
 }
 
 fn code_mode_namespace_descriptions(
-    specs: &[ToolSpec],
+    specs: &[Arc<ToolSpec>],
 ) -> BTreeMap<String, codex_code_mode::ToolNamespaceDescription> {
     let mut namespace_descriptions = BTreeMap::new();
     for spec in specs {
-        let ToolSpec::Namespace(namespace) = spec else {
+        let ToolSpec::Namespace(namespace) = spec.as_ref() else {
             continue;
         };
 
