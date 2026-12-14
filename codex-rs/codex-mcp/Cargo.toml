@@ -36,6 +36,7 @@ codex-utils-absolute-path = { workspace = true }
 codex-utils-path-uri = { workspace = true }
 codex-utils-plugins = { workspace = true }
 codex-utils-process = { workspace = true }
+codex-utils-redacted-string = { workspace = true }
 futures = { workspace = true }
 http = { workspace = true }
 lru = { workspace = true }

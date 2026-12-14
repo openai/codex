@@ -272,6 +272,12 @@ pub struct McpServerConfig {
     #[serde(skip)]
     pub disabled_reason: Option<McpServerDisabledReason>,
 
+    /// HTTP destination behind a proxy. After loading all layers, the host must
+    /// bind this to the URL it forwards to and reapply requirements. Connections
+    /// and cached tools are scoped to both this URL and the transport URL.
+    #[serde(skip)]
+    pub upstream_url: Option<RedactedString>,
+
     /// Startup timeout in seconds for initializing MCP server & initially listing tools.
     #[serde(
         default,
@@ -638,6 +644,7 @@ impl TryFrom<RawMcpServerConfig> for McpServerConfig {
             tool_input_schema_max_bytes,
             omit_tools_from,
             disabled_reason: None,
+            upstream_url: None,
             default_tools_approval_mode,
             enabled_tools,
             disabled_tools,

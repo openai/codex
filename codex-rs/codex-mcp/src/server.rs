@@ -26,6 +26,7 @@ use codex_rmcp_client::McpProtocolMode;
 use codex_rmcp_client::StoredOAuthCredentialSnapshot;
 use codex_rmcp_client::StoredOAuthTokens;
 use codex_utils_path_uri::PathUri;
+use codex_utils_redacted_string::RedactedString;
 use rmcp::model::ElicitationCapability;
 use tracing::warn;
 
@@ -202,6 +203,7 @@ pub(crate) struct McpServerConnectionIdentity {
     auth: McpServerAuth,
     pub(crate) credential_policy: McpCredentialPolicy,
     transport: McpServerTransportConfig,
+    upstream_url: Option<RedactedString>,
     environment_id: String,
     host_plugin_root: Option<PathUri>,
     parent_socket: Option<codex_rmcp_client::ParentSocket>,
@@ -338,6 +340,7 @@ impl McpServerConnectionIdentity {
             auth: config.auth.clone(),
             credential_policy: server.credential_policy(),
             transport: config.transport.clone(),
+            upstream_url: config.upstream_url.clone(),
             environment_id: config.environment_id.clone(),
             host_plugin_root: host_plugin_root.cloned(),
             parent_socket: server.parent_socket.clone(),
@@ -387,6 +390,7 @@ impl McpServerConnectionIdentity {
         self.auth == other.auth
             && self.credential_policy == other.credential_policy
             && self.transport == other.transport
+            && self.upstream_url == other.upstream_url
             && self.environment_id == other.environment_id
             && self.host_plugin_root == other.host_plugin_root
             && self.parent_socket == other.parent_socket

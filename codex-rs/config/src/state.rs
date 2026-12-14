@@ -758,6 +758,14 @@ impl ConfigLayerStack {
         Ok(self)
     }
 
+    /// Replaces session MCP declarations. An empty table restores inherited servers.
+    pub fn with_session_mcp_servers(self, servers: TomlValue) -> std::io::Result<Self> {
+        let updated = self.with_session_section("mcp_servers", servers)?;
+        // Editing an existing session layer must enforce the same helper grants as inserting one.
+        validate_enabled_config_layers(updated.all_layers_low_to_high())?;
+        Ok(updated)
+    }
+
     pub fn with_session_plugins(self, plugins: TomlValue) -> std::io::Result<Self> {
         self.with_session_section("plugins", plugins)
     }

@@ -4302,6 +4302,7 @@ dependencies = [
  "codex-utils-path-uri",
  "codex-utils-plugins",
  "codex-utils-process",
+ "codex-utils-redacted-string",
  "futures",
  "http 1.4.0",
  "insta",

@@ -399,6 +399,7 @@ impl ToolCatalogTransportIdentity {
             hasher.update(
                 serde_json::to_vec(&(
                     url,
+                    &config.upstream_url,
                     bearer_token_env_var,
                     http_headers
                         .as_ref()

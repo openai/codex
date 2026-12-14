@@ -67,7 +67,7 @@ impl McpServerConfig {
                     identity: McpServerIdentity::Url { url: want_url },
                 },
                 McpServerTransportConfig::StreamableHttp { url: got_url, .. },
-            ) => got_url == want_url,
+            ) => self.upstream_url.as_deref().unwrap_or(got_url) == want_url,
             (
                 McpServerRequirement::Command(matcher),
                 McpServerTransportConfig::Stdio { command, args, .. },
@@ -83,7 +83,7 @@ impl McpServerConfig {
             (
                 McpServerRequirement::Url(matcher),
                 McpServerTransportConfig::StreamableHttp { url, .. },
-            ) => matches_value(matcher, url),
+            ) => matches_value(matcher, self.upstream_url.as_deref().unwrap_or(url)),
             _ => false,
         }
     }

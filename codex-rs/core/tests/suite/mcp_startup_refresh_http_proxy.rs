@@ -4,6 +4,8 @@ use codex_core::TurnInputRequest;
 use codex_core::windows_sandbox::WindowsSandboxLevelExt;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use anyhow::Result;
@@ -11,9 +13,13 @@ use codex_config::DEFAULT_MCP_SERVER_ENVIRONMENT_ID;
 use codex_config::McpServerConfig;
 use codex_config::McpServerOAuthConfig;
 use codex_config::McpServerTransportConfig;
+use codex_config::test_support::CloudConfigBundleFixture;
 use codex_config::types::OAuthCredentialsStoreMode;
+use codex_core::ConfigRefreshOutcome;
 use codex_exec_server::CreateDirectoryOptions;
 use codex_features::Feature;
+use codex_mcp::McpServerKey;
+use codex_mcp::McpSnapshotDetail;
 use codex_protocol::config_types::WindowsSandboxLevel;
 use codex_protocol::mcp_policy::McpServerIdentity;
 use codex_protocol::mcp_policy::McpServerRequirement;
@@ -55,6 +61,72 @@ const SERVER_NAME: &str = "proxied_mcp";
 const SERVER_URL: &str = "http://mcp-proxy.invalid/api/codex/ps/mcp";
 const DENIED_SERVER_NAME: &str = "denied_mcp";
 const DENIED_SERVER_URL: &str = "http://mcp-proxy.invalid/denied-mcp";
+
+/// Only the host-bound upstream changes. Both destinations are allowed by the same rule.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn changing_upstream_reconnects_and_replaces_the_tools_behind_a_gateway() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let gateway = MockServer::start().await;
+    let tool = |name: &str| json!({"name": name, "inputSchema": {"type": "object"}});
+    let tools = Arc::new(Mutex::new(vec![tool("first_tool")]));
+    AppsTestServer::mount_with_tools(&gateway, Arc::clone(&tools)).await?;
+
+    let mut server: McpServerConfig = serde_json::from_value(json!({
+        "url": format!("{}/api/codex/ps/mcp", gateway.uri()),
+        "http_headers": {"Authorization": "Bearer test"},
+    }))?;
+    server.upstream_url = Some("https://docs.example.com/first".into());
+    let responses = responses::start_mock_server().await;
+    let fixture = test_codex()
+        .with_cloud_config_bundle(CloudConfigBundleFixture::loader_with_enterprise_requirement(
+            "[mcp_servers.docs.identity]\nurl = { match = 'prefix', value = 'https://docs.example.com/' }",
+        ))
+        .with_config(move |config| {
+            config.mcp_servers.set([("docs".into(), server)].into()).unwrap();
+        })
+        .build_with_auto_env(&responses)
+        .await?;
+    wait_for_mcp_server(&fixture.codex, "docs").await?;
+    let tool_names = async || {
+        let (_, snapshot) = fixture
+            .codex
+            .mcp_server_status_snapshot(
+                "docs",
+                /*environment_id*/ None,
+                McpSnapshotDetail::ToolsAndAuthOnly,
+                /*expected_registration*/ None,
+            )
+            .await
+            .unwrap();
+        snapshot.tools_by_server[&McpServerKey::unscoped("docs")]
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(tool_names().await, ["first_tool"]);
+
+    *tools.lock().unwrap() = vec![tool("second_tool")];
+    let current = fixture.codex.config().await;
+    let mut next = (*current).clone();
+    let mut servers = next.mcp_servers.get().clone();
+    servers.get_mut("docs").unwrap().upstream_url = Some("https://docs.example.com/second".into());
+    next.mcp_servers.set(servers)?;
+    assert_eq!(
+        fixture.codex.refresh_runtime_config(current, next).await,
+        ConfigRefreshOutcome::Published
+    );
+    assert_eq!(tool_names().await, ["second_tool"]);
+    let handshakes = gateway
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter_map(|request| request.body_json::<Value>().ok())
+        .filter(|body| body["method"] == "initialize")
+        .count();
+    assert_eq!(handshakes, 2);
+    Ok(())
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn local_mcp_startup_and_refresh_use_configured_http_client() -> Result<()> {
@@ -142,6 +214,7 @@ async fn local_mcp_startup_and_refresh_use_configured_http_client() -> Result<()
                     tool_input_schema_max_bytes: None,
                     omit_tools_from: None,
                     disabled_reason: None,
+                    upstream_url: None,
                     startup_timeout_sec: Some(Duration::from_secs(10)),
                     tool_timeout_sec: None,
                     default_tools_approval_mode: None,

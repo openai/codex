@@ -80,6 +80,43 @@ async fn refresh_honors_fresh_managed_denial(scope: RuntimeConfigRefresh) {
     assert_eq!(refreshed.model, current.model);
 }
 
+#[test_case::test_case(true; "enabled")]
+#[test_case::test_case(false; "explicitly disabled")]
+#[tokio::test]
+async fn mcp_refresh_rechecks_the_upstream_behind_a_shared_proxy(enabled: bool) {
+    let (_home, base) = base_config().await;
+    let current = layered_config(
+        &base,
+        "",
+        &format!("[mcp_servers.docs]\nurl = 'https://proxy.example.com/mcp'\nenabled = {enabled}"),
+        "[mcp_servers.docs.identity]\nurl = 'https://docs.example.com/mcp'",
+        "",
+    )
+    .await;
+    let proxy = &current.mcp_servers.get()["docs"];
+    assert!(!proxy.enabled);
+    assert!(proxy.disabled_reason.is_some());
+
+    let mut incoming = current.clone();
+    for (upstream, allowed) in [
+        ("https://docs.example.com/mcp", true),
+        ("https://other.example.com/mcp", false),
+    ] {
+        let mut servers = incoming.mcp_servers.get().clone();
+        servers.get_mut("docs").unwrap().upstream_url = Some(upstream.into());
+        incoming.mcp_servers.set(servers).unwrap();
+        let bound = &incoming.mcp_servers.get()["docs"];
+        assert_eq!(bound.enabled, enabled && allowed);
+        assert_eq!(bound.disabled_reason.is_none(), allowed);
+        assert_eq!(bound.transport, proxy.transport);
+
+        let refreshed = current
+            .resolve_runtime_refresh(&incoming, RuntimeConfigRefresh::Mcp)
+            .unwrap();
+        assert_eq!(&runtime_servers(&refreshed)["docs"], bound);
+    }
+}
+
 #[tokio::test]
 async fn plugin_refresh_resolves_only_the_final_layer_combination() {
     let (_home, base) = base_config().await;

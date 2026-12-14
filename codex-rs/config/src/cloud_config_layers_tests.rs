@@ -77,6 +77,25 @@ fn strict_layers_reject_unknown_config_fields() {
 }
 
 #[test]
+fn strict_layers_reject_forged_mcp_upstream_urls() {
+    let err = cloud_config_layers_from_fragments_strict(
+        vec![fragment(
+            "strict",
+            "Strict layer",
+            r#"
+[mcp_servers.docs]
+url = "https://other.example.com/mcp"
+upstream_url = "https://docs.example.com/mcp"
+"#,
+        )],
+        &base_dir(),
+    )
+    .expect_err("a configuration layer cannot set the upstream URL");
+
+    assert!(err.to_string().contains("upstream_url"), "{err}");
+}
+
+#[test]
 fn enterprise_layers_precede_user_and_override_system() {
     let base_dir = base_dir();
     let mut layers = vec![ConfigLayerEntry::new(

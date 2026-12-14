@@ -890,6 +890,7 @@ async fn mcp_call_marks_thread_memory_mode_polluted_when_configured() -> Result<
                 tool_input_schema_max_bytes: None,
                 omit_tools_from: None,
                 disabled_reason: None,
+                upstream_url: None,
                 startup_timeout_sec: Some(Duration::from_secs(10)),
                 tool_timeout_sec: None,
                 default_tools_approval_mode: None,

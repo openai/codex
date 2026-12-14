@@ -7,6 +7,74 @@ fn test_user_config_path(temp_dir: &TempDir, file_name: &str) -> AbsolutePathBuf
         .expect("test user config path should be absolute")
 }
 
+/// A session cannot grant a header helper access to host environment variables.
+#[test]
+fn session_mcp_replacement_checks_header_helper_grants() -> std::io::Result<()> {
+    let stack =
+        ConfigLayerStack::default().with_session_config(toml::toml! { model = "keep" }.into())?;
+    let servers = toml::toml! {
+        [docs]
+        url = "https://docs.example.test"
+        http_headers_helper = "/bin/helper"
+        http_headers_helper_env_vars = ["TOKEN"]
+    };
+    let error = stack.with_session_mcp_servers(servers.into()).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("requires user or administrator config")
+    );
+    Ok(())
+}
+
+/// Replacing MCP servers clears every old session override and keeps unrelated settings.
+#[test]
+fn session_mcp_replacement_restores_managed_servers() -> std::io::Result<()> {
+    let managed = ConfigLayerEntry::new(
+        ConfigLayerSource::EnterpriseManaged {
+            id: "team".into(),
+            name: "Team".into(),
+        },
+        toml::toml! { [mcp_servers.docs] url = "https://docs.example.test" }.into(),
+    );
+    let stack = ConfigLayerStack::new(
+        vec![managed],
+        ConfigRequirements::default(),
+        ConfigRequirementsToml::default(),
+    )?
+    .with_session_config(
+        toml::toml! {
+            model = "keep"
+            [mcp_servers.docs.http_headers]
+            x_old = "old"
+        }
+        .into(),
+    )?
+    .with_session_config(toml::toml! { [mcp_servers.other] command = "old" }.into())?;
+
+    let replaced =
+        stack.with_session_mcp_servers(toml::toml! { [docs.http_headers] x_new = "new" }.into())?;
+    let expected: TomlValue = toml::toml! {
+        model = "keep"
+        [mcp_servers.docs]
+        url = "https://docs.example.test"
+        [mcp_servers.docs.http_headers]
+        x_new = "new"
+    }
+    .into();
+    assert_eq!(replaced.effective_config(), expected);
+
+    let cleared = replaced.with_session_mcp_servers(toml::Table::new().into())?;
+    let inherited: TomlValue = toml::toml! {
+        model = "keep"
+        [mcp_servers.docs]
+        url = "https://docs.example.test"
+    }
+    .into();
+    assert_eq!(cleared.effective_config(), inherited);
+    Ok(())
+}
+
 #[test]
 fn origins_use_canonical_key_aliases() {
     let layer = ConfigLayerEntry::new(

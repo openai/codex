@@ -22,6 +22,7 @@ fn stdio_server(command: &str, args: &[&str]) -> McpServerConfig {
         tool_input_schema_max_bytes: None,
         omit_tools_from: None,
         disabled_reason: None,
+        upstream_url: None,
         startup_timeout_sec: None,
         tool_timeout_sec: None,
         default_tools_approval_mode: None,
@@ -32,6 +33,36 @@ fn stdio_server(command: &str, args: &[&str]) -> McpServerConfig {
         oauth_resource: None,
         tools: HashMap::new(),
     }
+}
+
+#[test]
+fn only_the_host_can_supply_the_url_for_proxied_http_requirements() {
+    let upstream = "https://docs.example.com/mcp";
+    let proxy = "https://proxy.example.com/mcp";
+    let mut server: McpServerConfig =
+        toml::from_str(&format!("url = '{proxy}'\nupstream_url = '{upstream}'"))
+            .expect("permissive config parsing ignores unknown fields");
+    let identity = |url: &str| McpServerRequirement::Identity {
+        identity: McpServerIdentity::Url {
+            url: url.to_string(),
+        },
+    };
+    let prefix = McpServerRequirement::Url(McpServerValueMatcher::Prefix {
+        value: "https://docs.example.com/".to_string(),
+    });
+
+    assert_eq!(server.upstream_url, None);
+    assert!(server.matches_requirement(&identity(proxy)));
+    assert!(!server.matches_requirement(&identity(upstream)));
+    assert!(!server.matches_requirement(&prefix));
+
+    let original = serde_json::to_value(&server).unwrap();
+    server.upstream_url = Some(upstream.into());
+    assert!(server.matches_requirement(&identity(upstream)));
+    assert!(server.matches_requirement(&prefix));
+    assert!(!server.matches_requirement(&identity(proxy)));
+    assert_eq!(serde_json::to_value(&server).unwrap(), original);
+    assert!(!format!("{server:?}").contains(upstream));
 }
 
 #[test]
