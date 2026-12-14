@@ -58,7 +58,7 @@ cc_library(
         "HAVE_ISNAN",
         "_POSIX_THREAD_SAFE_FUNCTIONS",
     ] + select({
-        "@platforms//os:windows": [],
+        "@platforms//os:windows": ["SQLITE_DEFAULT_AUTOVACUUM=2"],
         "//conditions:default": ["HAVE_LOCALTIME_R"],
     }) + select({
         # Preserve Codex's workaround for older x64 Windows CPUs.
