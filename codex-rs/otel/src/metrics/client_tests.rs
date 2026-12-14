@@ -1,4 +1,6 @@
-//! Consent follows the actual counter destination across exporter replacements.
+//! Exercise metrics export, consent, and counter collection.
+
+#![cfg(test)]
 
 use super::*;
 use crate::CatalogLookupPurpose;
@@ -10,6 +12,68 @@ use opentelemetry_sdk::metrics::data::MetricData;
 use opentelemetry_sdk::metrics::data::ScopeMetrics;
 use opentelemetry_sdk::metrics::data::SumDataPoint;
 use pretty_assertions::assert_eq;
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn managed_statsig_offers_tls_13() -> std::result::Result<(), Box<dyn std::error::Error>> {
+    use codex_http_client::DestinationPolicy;
+    use codex_http_client::HttpClientFactory;
+    use codex_http_client::NetworkPolicyController;
+    use codex_http_client::OutboundProxyPolicy;
+
+    // A custom CA would select rustls independently of Statsig.
+    if std::env::var_os("CODEX_STATSIG_TLS_TEST").is_none() {
+        let thread = std::thread::current();
+        let status = codex_utils_process::background_command(std::env::current_exe()?)
+            .args(["--exact", thread.name().unwrap(), "--nocapture"])
+            .env("CODEX_STATSIG_TLS_TEST", "1")
+            .env("NO_PROXY", "127.0.0.1")
+            .env_remove("CODEX_CA_CERTIFICATE")
+            .env_remove("SSL_CERT_FILE")
+            .env_remove("SSL_CERT_DIR")
+            .status()?;
+        assert!(status.success());
+        return Ok(());
+    }
+
+    let controller = NetworkPolicyController::default();
+    let policy = controller.policy();
+    let restricted = DestinationPolicy::Restricted {
+        allowed_hosts: ["127.0.0.1".to_owned()].into(),
+    };
+    assert!(controller.publish(policy.revision(), restricted));
+    let factory =
+        HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault).with_network_policy(policy);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    // Debug builds disable Statsig. Keep its settings and substitute a loopback collector.
+    let mut config = MetricsConfig::otlp("test", "test", "1", OtelExporter::Statsig)
+        .with_http_client_factory(factory);
+    config.exporter = MetricsExporter::Otlp(OtelExporter::OtlpHttp {
+        endpoint: format!("https://{}/v1/metrics", listener.local_addr()?),
+        protocol: OtelHttpProtocol::Json,
+        headers: HashMap::new(),
+        auth: None,
+        tls: None,
+    });
+    let client = MetricsClient::new(config)?;
+    client.counter("test.counter", /*inc*/ 1, &[])?;
+    let flush = tokio::task::spawn_blocking(move || client.inner.meter_provider.force_flush());
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let (socket, _) = listener.accept().await?;
+        let hello = tokio_rustls::LazyConfigAcceptor::new(Default::default(), socket).await?;
+        let hello = hello.client_hello();
+        let suites = hello.cipher_suites();
+        assert!(
+            suites.contains(&rustls::CipherSuite::TLS13_AES_128_GCM_SHA256),
+            "{suites:?}"
+        );
+        Ok::<_, std::io::Error>(())
+    })
+    .await??;
+    // The collector closes after the first ClientHello, before any telemetry is sent.
+    let _ = flush.await?;
+    Ok(())
+}
 
 #[test]
 fn counter_consent_uses_the_active_exporter() -> Result<()> {

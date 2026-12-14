@@ -52,11 +52,13 @@ pub struct HttpClientBuilder {
     windows_proxy_pipe_path: Option<std::path::PathBuf>,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Default)]
 enum TlsBackend {
     #[default]
     TransportDefault,
     Rustls,
+    #[cfg(target_os = "macos")]
+    MacosRustls(Arc<rustls::ClientConfig>),
 }
 
 impl HttpClientFactory {
@@ -103,6 +105,27 @@ impl HttpClientBuilder {
         crate::RouteAwareClientPool::with_builder(http_client_factory.clone(), route_class, self)
             .with_tls_backend_fallback()
             .into_client()
+    }
+
+    /// Offer TLS 1.3 with Keychain validation. Configured CA bundles still take precedence
+    /// when the shared client resolves the route.
+    #[cfg(target_os = "macos")]
+    pub fn build_with_macos_rustls(
+        mut self,
+        factory: &HttpClientFactory,
+        route_class: ClientRouteClass,
+    ) -> Result<HttpClient, rustls::Error> {
+        use rustls_platform_verifier::ConfigVerifierExt;
+
+        ensure_rustls_crypto_provider();
+        let mut config = rustls::ClientConfig::with_platform_verifier()?;
+        config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+        self.tls_backend = TlsBackend::MacosRustls(Arc::new(config));
+        // Already using rustls. A fallback retry would replace the platform verifier.
+        Ok(
+            crate::RouteAwareClientPool::with_builder(factory.clone(), route_class, self)
+                .into_client(),
+        )
     }
 
     /// Uses HTTP/2 for SDKs such as gRPC that require framed bidirectional bodies.
@@ -395,9 +418,16 @@ impl HttpClientBuilder {
                 .http2_keep_alive_interval(interval)
                 .http2_keep_alive_timeout(timeout);
         }
-        if self.tls_backend == TlsBackend::Rustls || self.tls.client_identity.is_some() {
-            ensure_rustls_crypto_provider();
-            builder = builder.use_rustls_tls();
+        match self.tls_backend {
+            #[cfg(target_os = "macos")]
+            TlsBackend::MacosRustls(config) => {
+                builder = builder.use_preconfigured_tls(Arc::unwrap_or_clone(config));
+            }
+            TlsBackend::TransportDefault if self.tls.client_identity.is_none() => {}
+            TlsBackend::Rustls | TlsBackend::TransportDefault => {
+                ensure_rustls_crypto_provider();
+                builder = builder.use_rustls_tls();
+            }
         }
         if let Some(certificate) = self.tls.root_certificate {
             builder = builder

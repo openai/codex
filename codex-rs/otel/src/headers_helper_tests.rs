@@ -200,6 +200,7 @@ async fn failed_helper_prevents_http_export_even_with_static_credentials() {
         opentelemetry_otlp::OTEL_EXPORTER_OTLP_LOGS_TIMEOUT,
         Some(helper.clone()),
         /*auth*/ None,
+        crate::otlp::HttpExporterTransport::Async,
     )
     .unwrap();
     let request = http::Request::post(format!("http://{}/v1/logs", listener.local_addr().unwrap()))

@@ -39,6 +39,7 @@ async fn gateway_export_fails_closed_before_network_io() {
             },
             session: Arc::new(NoLogin),
         })),
+        crate::otlp::HttpExporterTransport::Async,
     )
     .unwrap();
     let request = |path: &str| http::Request::post(path).body(Bytes::new()).unwrap();
