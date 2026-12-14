@@ -1829,6 +1829,7 @@ async fn prepare_realtime_start(
         ConversationStartTransport::Webrtc { .. }
         | ConversationStartTransport::ExistingCall { .. } => RealtimeWsVersion::V1,
     });
+    let should_include_local_history = false;
     match &transport {
         ConversationStartTransport::Webrtc { .. } => {
             validate_avas_webrtc_start(version, config.realtime.session_type)?;
@@ -1841,7 +1842,7 @@ async fn prepare_realtime_start(
             }
             if params.include_startup_context
                 || params.prompt.is_some()
-                || !params.initial_items.is_empty()
+                || (!params.initial_items.is_empty() && !should_include_local_history)
                 || params.model.is_some()
                 || params.delegation_ack_filler.is_some()
             {
