@@ -185,11 +185,11 @@ reason to distinguish shutdown from other invalid requests.
 
 # Thread read state (experimental)
 
-Local durable ordinary user threads expose a `readState` on the
+Local durable user threads and agent-created chats (`agent_created_thread`) expose a `readState` on the
 `thread/read` response. `thread/list` returns `readStates`, a map from eligible
 thread IDs on the returned page to their receipts. Null (or absent on older servers)
 means durable read state is unavailable; a missing map entry means that row is
-ineligible. Ephemeral, not-yet-persisted, service and product-owned threads are
+ineligible. Ephemeral, not-yet-persisted, service and other product-owned threads are
 ineligible. Shared `Thread` objects, including search and lifecycle responses,
 carry no receipts. After start, resume or fork, use `thread/read` to obtain the
 current receipt.
