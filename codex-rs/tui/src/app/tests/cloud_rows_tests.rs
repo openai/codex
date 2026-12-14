@@ -53,7 +53,6 @@ async fn exercise_cloud_navigation(archived: bool) -> Result<()> {
     let (source_id, id) = (ThreadId::new(), ThreadId::new());
     let (key, source) = (owner.thread(id), owner.thread(source_id));
     let (cloud, mut commands, inbox) = overview_session_stub(owner, crate::ThreadParamsMode::Cloud);
-    crate::app::test_support::use_modal_agents_overview(&mut app);
     app.app_server_target = AppServerTarget::Cloud;
     app.bind_test_backend(owner);
     let sender = app.app_event_tx.clone();
@@ -93,16 +92,38 @@ async fn exercise_cloud_navigation(archived: bool) -> Result<()> {
     );
 
     tui.set_owned_screen(/*owned*/ true)?;
-    app.select_agents_overview_thread(tui, server, id).await?;
+    crate::app::test_support::enable_side_retention(&mut app)?;
+    app.local_settings.tui.close_command_center_on_chat_switch = true;
+    let view = app.agents_overview_view(vec![row.clone()], Some(id));
+    app.agents_overview.workspace.replace_view(view.clone());
+    app.agents_overview.workspace.focus_center();
+    app.handle_workspace_key(tui, server, KeyCode::Enter.into())
+        .await;
     let target = loop {
-        if let AppEvent::FocusCloudTask(target) = events.recv().await.unwrap() {
-            break target;
+        match events.try_recv()? {
+            event @ AppEvent::SelectAgentsOverviewThread { .. } => {
+                Box::pin(app.handle_event(tui, server, event)).await?;
+            }
+            AppEvent::FocusCloudTask(target) => break target,
+            _ => {}
         }
     };
+    assert_eq!(app.thread_views.current_key(), Some(source));
+    assert!(app.workspace_center_owns_input());
     assert!(app.backend_registry.observe(owner, source_id));
     let mut previous = target.clone();
-    previous.thread_id = source_id;
+    previous.target.thread_id = source_id;
+    // A blocked handoff returns Ok without displaying the selected editor.
+    app.chat_widget.fork_in_progress = true;
     app.focus_cloud(tui, hosts, &target, ok).await.unwrap();
+    assert!(app.workspace_center_owns_input());
+    app.chat_widget.fork_in_progress = false;
+
+    // The selected editor takes focus before its history request completes.
+    app.focus_cloud(tui, hosts, &target, ok).await.unwrap();
+    assert_eq!(app.thread_views.current_key(), Some(key));
+    assert!(app.chat_widget.cloud_connection_pending());
+    assert!(!app.agents_overview.workspace.is_open());
     let widget = app.chat_widget.view_id().clone();
     app.chat_widget.handle_paste("abc".into());
     app.chat_widget.handle_key_event(KeyCode::Left.into());
@@ -174,7 +195,12 @@ async fn exercise_cloud_navigation(archived: bool) -> Result<()> {
         return Ok(());
     }
     app.focus_cloud(tui, hosts, &previous, ok).await.unwrap();
+    // A queued selection from the original dock cannot dismiss a reopened one.
+    app.agents_overview.workspace.replace_view(view);
+    app.agents_overview.workspace.focus_center();
     app.focus_cloud(tui, hosts, &target, ok).await.unwrap();
+    assert!(app.agents_overview.workspace.is_open());
+    app.close_command_center(tui, hosts.session_at(slot)).await;
     let saved = |item: &ThreadItemPayload| event(completed_item(id, "saved-turn", item.clone()));
     use CloudOperation::*;
     for visit in ["initial", "revisit", "retry"] {

@@ -494,7 +494,10 @@ impl ChatWidget {
             }
             SlashCommand::Dot => self
                 .app_event_tx
-                .send(AppEvent::Dot(crate::dot::Event::Open(None))),
+                .send(AppEvent::Dot(crate::dot::Event::Open(
+                    /*target*/ None,
+                    crate::dot::OpenOrigin::Conversation,
+                ))),
             SlashCommand::Agents => {
                 self.app_event_tx.send(AppEvent::OpenAgentsOverview);
             }

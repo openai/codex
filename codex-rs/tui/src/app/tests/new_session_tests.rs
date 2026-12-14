@@ -1924,12 +1924,12 @@ async fn check_resumed_backend_handoff(running: bool) -> Result<()> {
     app.agents_overview.workspace.replace_view(view);
     app.startup_protected_input_boundary = false;
     app.local_settings.tui.animations = false;
+    app.local_settings.tui.close_command_center_on_chat_switch = true;
     boxed_future!(app.handle_workspace_key(&mut tui, &mut source, KeyCode::Enter.into())).await;
     let target = loop {
         match events.try_recv()? {
-            AppEvent::SelectAgentsOverviewThread { thread_id } => {
-                app.select_agents_overview_thread(&mut tui, &mut source, thread_id)
-                    .await?;
+            event @ AppEvent::SelectAgentsOverviewThread { .. } => {
+                boxed_future!(app.handle_event(&mut tui, &mut source, event)).await?;
             }
             AppEvent::ResumeBackendSession(target) => break target,
             _ => {}
@@ -2031,8 +2031,7 @@ async fn check_resumed_backend_handoff(running: bool) -> Result<()> {
         assert!(app.route_key_chord_event(&mut tui, held).is_none());
         assert!(app.chat_widget.has_active_modal());
     }
-    assert!(app.agents_overview.workspace.is_open());
-    assert!(!app.workspace_center_owns_input());
+    assert!(!app.agents_overview.workspace.is_open());
     assert_eq!(app.selected_backend_id(), destination_id);
     assert_eq!(app.chat_widget.thread_id(), Some(resumed_id));
     assert!(!app.chat_widget.has_provider_error());

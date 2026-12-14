@@ -28,6 +28,7 @@ use crossterm::event::MouseEventKind;
 use ratatui::layout::Constraint;
 use ratatui::layout::Layout;
 use ratatui::layout::Rect;
+use uuid::Uuid;
 
 pub(super) fn dispatch_docked_key(
     view: &mut AgentsOverviewView,
@@ -128,8 +129,13 @@ impl Workspace {
         }
     }
 
+    pub(super) fn dock_id(&self) -> Option<Uuid> {
+        self.focus?;
+        self.view.as_ref()?.dock_id
+    }
+
     pub(super) fn replace_view(&mut self, mut view: AgentsOverviewView) {
-        view.hosted_in_dock = true;
+        view.dock_id = Some(self.dock_id().unwrap_or_else(Uuid::new_v4));
         if self.focus == Some(Pane::Conversation)
             && let Some(previous) = &self.view
         {
@@ -253,6 +259,14 @@ impl App {
         self.cancel_pending_key_chord();
     }
 
+    pub(super) async fn close_command_center(&mut self, tui: &mut Tui, server: &AppServerSession) {
+        self.agents_overview.workspace.focus = None;
+        self.focus_workspace_composer(tui);
+        self.conversation_frame = Default::default();
+        self.cancel_cloud_inventory_refresh(server).await;
+        self.leave_reconnect_overview();
+    }
+
     pub(super) async fn handle_workspace_key(
         &mut self,
         tui: &mut Tui,
@@ -352,9 +366,7 @@ impl App {
                 dispatch_docked_key(view, &mut thread_view.chat_widget, key, activation);
             }
             if view.is_complete() {
-                self.agents_overview.workspace.focus = None;
-                self.focus_workspace_composer(tui);
-                self.conversation_frame = Default::default();
+                self.close_command_center(tui, app_server).await;
             }
         }
         tui.frame_requester().schedule_frame();

@@ -1,6 +1,5 @@
 ---
 source: tui/src/config_panel/config_panel_tests.rs
-assertion_line: 477
 expression: "render(&panel, 140)"
 ---
 
@@ -11,7 +10,8 @@ expression: "render(&panel, 140)"
 
   Search › tips
 
-› Tips                  [x] On               Appearance · Show helpful shortcuts and suggestions
+› Tips                     [x] On               Appearance · Show helpful shortcuts and suggestions
+
 
 
 

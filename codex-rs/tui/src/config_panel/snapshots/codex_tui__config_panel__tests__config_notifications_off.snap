@@ -8,9 +8,10 @@ expression: "render(&panel, 100)"
 
    Appearance   Notifications   Input   Sessions   Text selection
 
-  Notifications         [ ] Off              Let your terminal notify you when a turn finishes or a…
-  Notify when           Unavailable          Turn on notifications to choose when they appear
-› Test notification     Send in 5s           Send in 5 seconds so you can switch apps before the no…
+  Notifications            [ ] Off              Let your terminal notify you when a turn finishes o…
+  Notify when              Unavailable          Turn on notifications to choose when they appear
+› Test notification        Send in 5s           Send in 5 seconds so you can switch apps before the…
+
 
 
 

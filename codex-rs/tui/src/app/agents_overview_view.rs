@@ -314,7 +314,8 @@ pub(super) struct AgentsOverviewView {
     /// Some when shown beside the conversation. The value records keyboard focus.
     pub(super) dock_focused: Option<bool>,
     pub(super) hint_focus: crate::footer_hint::HintFocus,
-    pub(super) hosted_in_dock: bool,
+    /// Stable across row refreshes, fresh each time the dock opens.
+    pub(super) dock_id: Option<uuid::Uuid>,
     dot_rows: Vec<(usize, command_center::DotRow)>,
     pub(super) dot_notice: Option<&'static str>,
     use_theme_colors: bool,
@@ -394,7 +395,7 @@ impl AgentsOverviewView {
             starting_task: None,
             dock_focused: None,
             hint_focus: crate::footer_hint::HintFocus::Active,
-            hosted_in_dock: false,
+            dock_id: None,
             editor_keymap: keymap.clone(),
             use_theme_colors,
             rows,
@@ -1006,7 +1007,7 @@ impl AgentsOverviewView {
         if (hidden || self.state().task_actions_blocked())
             && list_action != Some(ListAction::Cancel)
         {
-            if !self.browse_while_blocked(list_action) && hidden && self.hosted_in_dock {
+            if !self.browse_while_blocked(list_action) && hidden && self.dock_id.is_some() {
                 guard_key();
             }
             return;

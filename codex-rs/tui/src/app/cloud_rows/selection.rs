@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::app::thread_views::ThreadView;
+use crate::app_event::CloudTaskFocus;
 
 impl App {
     pub(super) fn prompt_cloud_retry(&mut self, key: ThreadKey) {
@@ -46,6 +47,33 @@ impl App {
     }
 
     pub(in crate::app) async fn focus_cloud(
+        &mut self,
+        tui: &mut tui::Tui,
+        backends: &mut BackendSessions,
+        focus: &CloudTaskFocus,
+        verify: impl AsyncFnOnce(&CloudRequestHandle) -> bool,
+    ) -> Result<(), AppRunControl> {
+        let target = &focus.target;
+        let key = target.backend_id.thread(target.thread_id);
+        let close_dock_id = focus.close_dock_id.filter(|_| {
+            self.workspace_center_owns_input() && self.thread_views.current_key() != Some(key)
+        });
+        self.focus_cloud_editor(tui, backends, target, verify)
+            .await?;
+        // A blocked switch also returns Ok. Check the displayed key because
+        // the editor accepts input while its Cloud subscription is still pending.
+        if let Some(id) = close_dock_id
+            && self.agents_overview.workspace.dock_id() == Some(id)
+            && self.thread_views.current_key() == Some(key)
+            && let Some(server) = backends.session(key.backend_id)
+        {
+            self.close_command_center(tui, server).await;
+            tui.frame_requester().schedule_frame();
+        }
+        Ok(())
+    }
+
+    async fn focus_cloud_editor(
         &mut self,
         tui: &mut tui::Tui,
         backends: &mut BackendSessions,

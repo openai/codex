@@ -324,6 +324,13 @@ pub(crate) struct AgentPickerThreadRefresh {
         std::collections::HashMap<ThreadId, crate::multi_agents::AgentMetadata>,
 }
 
+/// A queued Cloud switch can only close the dock that requested it.
+#[derive(Debug, Clone)]
+pub(crate) struct CloudTaskFocus {
+    pub(crate) target: crate::resume_picker::SessionTarget,
+    pub(crate) close_dock_id: Option<Uuid>,
+}
+
 pub(crate) struct OriginRequestHandle(pub(crate) codex_app_server_client::AppServerRequestHandle);
 
 impl std::fmt::Debug for OriginRequestHandle {
@@ -885,7 +892,7 @@ pub(crate) enum AppEvent {
     ResumeUnarchivedThread(ThreadId),
 
     /// Focus a Command Center conversation while its Cloud subscription prepares.
-    FocusCloudTask(crate::resume_picker::SessionTarget),
+    FocusCloudTask(CloudTaskFocus),
     RetryCloudTask(crate::backend_id::ThreadKey),
 
     /// Attach a conversation through the registered backend that owns it.

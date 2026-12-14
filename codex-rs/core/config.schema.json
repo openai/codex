@@ -5744,6 +5744,11 @@
           "description": "Generate automatic conversation recaps when the terminal is unfocused. Defaults to `true`. Disabling this leaves `/recap` available on demand.",
           "type": "boolean"
         },
+        "close_command_center_on_chat_switch": {
+          "default": false,
+          "description": "Close the Command Center sidebar after you switch chats in `/agents`. Defaults to `false`.",
+          "type": "boolean"
+        },
         "collapse_turn_details": {
           "default": true,
           "description": "Summarize tool calls and collapse completed turns in the full-screen transcript. Defaults to `true`.",

@@ -45,6 +45,7 @@ When goals are enabled, use `/goal` to set or inspect the objective for a long-r
 Use `/agents` to open the agent command center.
 Use {key:global.open_agents} to open the agent command center.
 In the agent command center, use {key:agents.archive} to archive the selected thread.
+Want more room for your chat? Turn on **Auto-close Command Center** in `/config` under **Sessions**.
 Use `/subagents` to navigate between this session’s subagents.
 Use `/export` to save your conversation as Markdown.
 When signed in with ChatGPT, use `/usage` to check your account usage and access available usage limit resets.

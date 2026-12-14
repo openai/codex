@@ -91,6 +91,7 @@ fn reasoning_summary_label(summary: Option<ReasoningSummary>) -> &'static str {
 #[derive(Clone, Copy)]
 pub(crate) struct ConfigPanelStatus {
     pub(crate) transcript_mode: crate::transcript_mode::TranscriptMode,
+    pub(crate) workspace_enabled: bool,
     pub(crate) copy_on_select: bool,
     pub(crate) right_click_paste: Result<bool, &'static str>,
     pub(crate) custom_notification_filters: bool,
@@ -491,6 +492,18 @@ fn settings(tui: &Tui, status: ConfigPanelStatus) -> Vec<ConfigSetting> {
             value: ConfigSettingValue::Toggle {
                 setting: ConfigToggle::CollapseTurnDetails,
                 enabled: ConfigToggle::CollapseTurnDetails.enabled(tui),
+            },
+        });
+    }
+    if status.workspace_enabled {
+        settings.push(ConfigSetting {
+            section: ConfigSection::Sessions,
+            label: "Auto-close Command Center",
+            description: "Close the sidebar after you switch chats in /agents",
+            keywords: "close_command_center_on_chat_switch agents sidebar auto close task",
+            value: ConfigSettingValue::Toggle {
+                setting: ConfigToggle::AutoCloseCommandCenter,
+                enabled: ConfigToggle::AutoCloseCommandCenter.enabled(tui),
             },
         });
     }

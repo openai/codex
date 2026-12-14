@@ -1049,10 +1049,6 @@ impl App {
             match &event {
                 TuiEvent::Key(key) => {
                     Box::pin(self.handle_workspace_key(tui, app_server, *key)).await;
-                    if !self.agents_overview.workspace.is_open() {
-                        self.cancel_cloud_inventory_refresh(app_server).await;
-                        self.leave_reconnect_overview();
-                    }
                     return Ok(AppRunControl::Continue);
                 }
                 TuiEvent::Paste(text) if !composer_paste => {

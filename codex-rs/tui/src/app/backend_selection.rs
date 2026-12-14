@@ -765,18 +765,21 @@ impl App {
         target: SessionTarget,
     ) -> futures::future::LocalBoxFuture<'a, Result<AppRunControl>> {
         Box::pin(async move {
+            // The resume picker also uses this path. Only finish a selection
+            // for the task the dock was opening before the handoff.
+            let owner = target.backend_id;
+            let opening = self.agents_overview.view().opening_task;
+            let selection = opening
+                .filter(|task| {
+                    task.thread_id == target.thread_id && self.workspace_center_owns_input()
+                })
+                .map(|task| self.docked_selection(task.thread_id));
             if self.overview_selected_index().is_some()
                 && matches!(
-                    self.backend_registry.request_handle(target.backend_id),
+                    self.backend_registry.request_handle(owner),
                     Some(AppServerRequestHandle::Cloud(_))
                 )
-                && let Some(thread) = self
-                    .threads
-                    .overview
-                    .threads
-                    .get(&target.thread_id)
-                    .and_then(Option::as_ref)
-                    .or_else(|| self.threads.overview.search_matches.get(&target.thread_id))
+                && let Some(thread) = self.threads.overview.listed(target.thread_id)
             {
                 let title = super::agents_overview_view::display_title(thread).to_owned();
                 self.begin_cloud_open(tui, target.clone(), title)?;
@@ -785,6 +788,13 @@ impl App {
                 .resume_backend_session_inner(tui, backends, target)
                 .await;
             self.finish_cloud_open(tui);
+            if let Some(selection) = selection
+                && matches!(result, Ok(AppRunControl::Continue))
+                && self.selected_backend_id() == owner
+                && let Some(server) = backends.session(owner)
+            {
+                self.finish_docked_selection(tui, server, selection).await;
+            }
             result
         })
     }

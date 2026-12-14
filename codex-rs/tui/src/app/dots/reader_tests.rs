@@ -857,19 +857,13 @@ async fn pending_dot_open_respects_escape_and_account_changes() -> Result<()> {
     let mut server = crate::start_embedded_app_server_for_picker(&app.config).await?;
     let mut tui = crate::tui::test_support::make_test_tui()?;
 
-    app.request_dot(
-        &server, /*target*/ None, /*return_to_on_failure*/ None,
-    );
+    app.request_dot(&server, /*target*/ None, OpenOrigin::Conversation);
     assert!(app.chat_widget.opening_dot.is_none());
     app.config.features.enable(Feature::TuiDots)?;
-    app.request_dot(
-        &server, /*target*/ None, /*return_to_on_failure*/ None,
-    );
+    app.request_dot(&server, /*target*/ None, OpenOrigin::Conversation);
     let generation = |app: &App| app.chat_widget.opening_dot.as_ref().unwrap().generation;
     let first = generation(&app);
-    app.request_dot(
-        &server, /*target*/ None, /*return_to_on_failure*/ None,
-    );
+    app.request_dot(&server, /*target*/ None, OpenOrigin::Conversation);
     assert_eq!(generation(&app), first);
     let screen = render_bottom_popup(&app.chat_widget, /*width*/ 64);
     let composer = screen
@@ -889,9 +883,7 @@ async fn pending_dot_open_respects_escape_and_account_changes() -> Result<()> {
         app.chat_widget.composer_text_with_pending(),
         "unfinished draft"
     );
-    app.request_dot(
-        &server, /*target*/ None, /*return_to_on_failure*/ None,
-    );
+    app.request_dot(&server, /*target*/ None, OpenOrigin::Conversation);
     let second = generation(&app);
     Box::pin(app.handle_dot(&mut tui, &mut server, Event::Loaded(first, Ok(None)))).await?;
     assert_eq!(generation(&app), second);
@@ -1061,14 +1053,12 @@ pub(super) fn seed_dot_membership(app: &App, account: &str, membership: Option<&
     token
 }
 
-async fn open_dot_for_history_test(
+pub(super) async fn finish_dot_open(
     app: &mut App,
     tui: &mut tui::Tui,
     server: &mut AppServerSession,
     events: &mut tokio::sync::mpsc::UnboundedReceiver<AppEvent>,
-    target: Option<String>,
 ) -> Result<()> {
-    Box::pin(app.handle_dot(tui, server, Event::Open(target))).await?;
     tokio::time::timeout(Duration::from_secs(10), async {
         while let Some(event) = events.recv().await {
             match event {
@@ -1318,14 +1308,8 @@ async fn deleted_dot_message_on_an_older_page_does_not_survive_reopening() -> Re
         .mount(&http)
         .await;
 
-    open_dot_for_history_test(
-        &mut app,
-        &mut tui,
-        &mut server,
-        &mut events,
-        /*target*/ None,
-    )
-    .await?;
+    app.request_dot(&server, /*target*/ None, OpenOrigin::Conversation);
+    finish_dot_open(&mut app, &mut tui, &mut server, &mut events).await?;
 
     let cached_ids: Vec<_> = app
         .threads
@@ -1406,14 +1390,8 @@ async fn deleted_dot_message_on_an_older_page_does_not_survive_reopening() -> Re
                     .observed
                     .is_none()
             );
-            open_dot_for_history_test(
-                &mut app,
-                &mut tui,
-                &mut server,
-                &mut events,
-                /*target*/ None,
-            )
-            .await?;
+            app.request_dot(&server, /*target*/ None, OpenOrigin::Conversation);
+            finish_dot_open(&mut app, &mut tui, &mut server, &mut events).await?;
             finish_dot_refresh(&mut app, &mut tui, &mut server, &mut events).await?;
             assert_eq!(
                 app.threads.dots.room.as_ref().unwrap().generation,
@@ -1600,7 +1578,8 @@ async fn deleted_dot_message_on_an_older_page_does_not_survive_reopening() -> Re
             );
             assert_eq!(app.chat_widget.composer_text_with_pending(), "Shared draft");
         }
-        open_dot_for_history_test(&mut app, &mut tui, &mut server, &mut events, target).await?;
+        app.request_dot(&server, target, OpenOrigin::Conversation);
+        finish_dot_open(&mut app, &mut tui, &mut server, &mut events).await?;
         let room = app.threads.dots.room.as_ref().unwrap();
         assert_eq!(room.profile.display_name, header);
         if header == "Juniper" {
@@ -1694,7 +1673,7 @@ async fn dot_open_drains_coding_output_and_pages_into_pager_selection() -> Resul
         source: app.active_thread_id(),
         displayed: None,
         display_name: None,
-        return_to_on_failure: None,
+        origin: OpenOrigin::Conversation,
         started_at: Instant::now(),
         _task: AbortOnDropHandle::new(tokio::spawn(std::future::pending())),
     });
@@ -2263,7 +2242,7 @@ async fn submitted_dot_text_survives_switching_before_dispatch_and_failed_retry(
         target: None,
         displayed: None,
         display_name: None,
-        return_to_on_failure: None,
+        origin: OpenOrigin::Conversation,
         started_at: Instant::now(),
         _task: AbortOnDropHandle::new(tokio::spawn(std::future::pending())),
     });

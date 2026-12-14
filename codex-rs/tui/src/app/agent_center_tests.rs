@@ -17,7 +17,7 @@ const WHEEL_DOWN: MouseEvent = MouseEvent {
     modifiers: KeyModifiers::NONE,
 };
 
-fn painted_row(text: &str, label: &str) -> u16 {
+pub(super) fn painted_row(text: &str, label: &str) -> u16 {
     text.lines()
         .position(|line| line.contains(label))
         .unwrap_or_else(|| panic!("missing {label:?} in rendered screen:\n{text}")) as u16
@@ -323,7 +323,7 @@ async fn dot_row_shares_task_columns_before_the_pinned_group() {
     view.handle_key_event(KeyCode::Enter.into());
     assert!(state.lock().unwrap().history.is_none());
     let selected = std::iter::from_fn(|| events.try_recv().ok()).find_map(|event| match event {
-        AppEvent::Dot(crate::dot::Event::Open(id)) => id,
+        AppEvent::Dot(crate::dot::Event::Open(id, crate::dot::OpenOrigin::Conversation)) => id,
         _ => None,
     });
     assert_eq!(selected.as_deref(), Some("shared"));
@@ -334,10 +334,11 @@ async fn dot_row_shares_task_columns_before_the_pinned_group() {
     dock.set_dot_rows(dot_rows(), /*previous*/ None);
     dock.handle_key_event(KeyCode::Home.into());
     assert_docked_vim_open_guard(&mut app, &mut dock);
-    assert!(
-        std::iter::from_fn(|| events.try_recv().ok())
-            .any(|event| matches!(event, AppEvent::Dot(crate::dot::Event::Open(Some(_)))))
-    );
+    assert!(std::iter::from_fn(|| events.try_recv().ok()).any(|event| matches!(
+        event,
+        AppEvent::Dot(crate::dot::Event::Open(Some(_), crate::dot::OpenOrigin::CommandCenter(id)))
+            if Some(id) == dock.dock_id
+    )));
 }
 
 #[tokio::test]
@@ -1851,6 +1852,7 @@ async fn workspace_navigation_preserves_the_draft_and_reading_position() -> Resu
     let (mut app, mut events, _ops) = make_test_app_with_channels().await;
     let mut server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
     app.local_settings.tui.animations = false;
+    app.local_settings.tui.close_command_center_on_chat_switch = true;
     let wide = Size::new(/*width*/ 90, /*height*/ 14);
     let mut tui = crate::tui::test_support::make_test_tui_with_size(wide)?;
     tui.set_owned_screen(/*owned*/ true)?;

@@ -8,11 +8,12 @@ expression: "render(&panel, 140)"
 
    Appearance   Notifications   Input   Sessions   Text selection
 
-› Theme                   Automatic ›          Choose a syntax color palette with a live preview
-  Effects                 Configure ›          Configure animations and composer effects
-  Tips                    [ ] Off              Show helpful shortcuts and suggestions
-  Status line colors      [ ] Off              Use theme colors for the model, branch, and other status line details
-  Status line display     Configure ›          Choose and reorder the information below the composer
-  Terminal title display  Configure ›          Choose and reorder the information in your terminal tab or window title
+› Theme                    Automatic ›          Choose a syntax color palette with a live preview
+  Effects                  Configure ›          Configure animations and composer effects
+  Tips                     [ ] Off              Show helpful shortcuts and suggestions
+  Status line colors       [ ] Off              Use theme colors for the model, branch, and other status line details
+  Status line display      Configure ›          Choose and reorder the information below the composer
+  Terminal title display   Configure ›          Choose and reorder the information in your terminal tab or window title
+
 
   left/right group · / search · enter open · esc clear search/close

@@ -21,7 +21,7 @@ impl State {
         self.memberships
             .retain(|_, key| key != &room.profile.messaging_room_id);
         room.retain_unconfirmed_sends();
-        room.history = HistoryState::NeedsSnapshot;
+        room.history.invalidate();
         room.generation = Uuid::new_v4();
         room.sync = Default::default();
         room.paging = None;
@@ -102,7 +102,7 @@ impl App {
                 // Loaded has installed a widget, but it doesn't own the parked draft or
                 // history yet. Don't let a resumed worker paint that history into it.
                 if let Some(room) = &self.threads.dots.room
-                    && room.history == HistoryState::AwaitingPresentation
+                    && matches!(room.history, HistoryState::AwaitingPresentation(_))
                 {
                     let id = room.profile.id.clone();
                     self.threads.dots.close_room(&id);
@@ -139,7 +139,7 @@ impl App {
             if !enabled {
                 // Invalidate queued reads while keeping the unsent draft for a later opt-in.
                 room.generation = Uuid::new_v4();
-                room.history = HistoryState::NeedsSnapshot;
+                room.history.invalidate();
                 room.paging = None;
                 room.previews.pause();
                 for history in &mut room.reply_histories {

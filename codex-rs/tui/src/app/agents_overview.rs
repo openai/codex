@@ -26,6 +26,7 @@ use super::app_server_requests::BufferedServerRequest;
 use super::session_lifecycle::ThreadAttachPresentation;
 use super::*;
 use crate::app_event::AgentsOverviewThreadRefresh;
+use crate::app_event::CloudTaskFocus;
 use crate::backend_id::BackendId;
 use crate::bottom_pane::BottomPaneView;
 use crate::chatwidget::ThreadInputStateRestoreMode;
@@ -956,7 +957,11 @@ impl App {
                 && self.agents_overview.cloud_rows.manages(owner)
                 && self.eligible_cloud_row(owner.thread(thread_id))
             {
-                self.app_event_tx.send(AppEvent::FocusCloudTask(target));
+                self.app_event_tx
+                    .send(AppEvent::FocusCloudTask(CloudTaskFocus {
+                        target,
+                        close_dock_id: self.docked_selection(thread_id).close_dock_id,
+                    }));
                 return Ok(AppRunControl::Continue);
             }
             self.paint_docked_task_opening(tui, thread_id)?;

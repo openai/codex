@@ -19,6 +19,14 @@ use transport::Profile;
 use transport::Snapshot;
 use uuid::Uuid;
 
+/// Only a selection in the dock can dismiss it when the room finishes loading.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OpenOrigin {
+    CommandCenter(Uuid),
+    Conversation,
+    SideConversation(codex_protocol::ThreadId),
+}
+
 /// Bound to the originating widget so leaving or cancelling it aborts the room fetch.
 pub(crate) struct Opening {
     pub generation: Uuid,
@@ -26,7 +34,7 @@ pub(crate) struct Opening {
     pub source: Option<codex_protocol::ThreadId>,
     pub displayed: Option<String>,
     pub display_name: Option<String>,
-    pub return_to_on_failure: Option<codex_protocol::ThreadId>,
+    pub origin: OpenOrigin,
     pub started_at: std::time::Instant,
     pub _task: tokio_util::task::AbortOnDropHandle<()>,
 }
@@ -54,7 +62,7 @@ pub(crate) enum Event {
     React(Uuid, String, Option<String>),
     ReactionFinished(String, Uuid, anyhow::Result<transport::ReactionDelivery>),
     Replies(Uuid, anyhow::Result<transport::Page>),
-    Open(Option<String>),
+    Open(Option<String>, OpenOrigin),
     OptOut(Uuid),
     Discover,
     Discovered(Uuid, Option<Box<(Client, transport::catalog::Catalog)>>),

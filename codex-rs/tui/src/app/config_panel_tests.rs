@@ -227,6 +227,33 @@ async fn config_toggle_save_uses_host_config_and_applies_live_while_offline() ->
 }
 
 #[tokio::test]
+async fn command_center_auto_close_saves_and_applies_immediately() -> Result<()> {
+    let (mut app, mut events, _ops) = crate::app::tests::make_test_app_with_channels().await;
+    let mut tui = crate::tui::test_support::make_test_tui()?;
+    app.chat_widget.open_config_panel();
+    app.chat_widget.handle_key_event(KeyCode::Char('/').into());
+    app.chat_widget.handle_paste("agents sidebar".into());
+
+    for enabled in [true, false] {
+        app.chat_widget.handle_key_event(KeyCode::Enter.into());
+        let preference = next_config_preference(&mut events)?;
+        app.save_config_preference(&mut tui, preference).await;
+
+        let saved: toml::Value = toml::from_str(&std::fs::read_to_string(
+            &app.local_settings.user_config_path,
+        )?)?;
+        assert_eq!(
+            (
+                saved["tui"]["close_command_center_on_chat_switch"].as_bool(),
+                app.local_settings.tui.close_command_center_on_chat_switch,
+            ),
+            (Some(enabled), enabled),
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn mouse_scroll_speed_save_updates_local_settings_and_config_file() -> Result<()> {
     let mut app = Box::pin(make_test_app()).await;
     let mut tui = crate::tui::test_support::make_test_tui()?;

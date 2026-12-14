@@ -25,6 +25,7 @@ use tokio::sync::mpsc::unbounded_channel;
 
 const STATUS: ConfigPanelStatus = ConfigPanelStatus {
     transcript_mode: crate::transcript_mode::TranscriptMode::Owned,
+    workspace_enabled: true,
     copy_on_select: true,
     right_click_paste: Ok(false),
     custom_notification_filters: false,
@@ -433,16 +434,15 @@ fn unavailable_right_click_paste_remains_editable() {
         RuntimeKeymap::default_list(),
         ConfigPanelStatus {
             transcript_mode: crate::transcript_mode::TranscriptMode::Terminal,
+            workspace_enabled: false,
             right_click_paste: Err("Unavailable in inline mode; use your terminal's paste command"),
             ..STATUS
         },
     );
-    assert!(
-        !panel
-            .settings
-            .iter()
-            .any(|row| row.label == "Collapse turn details")
-    );
+    assert!(!panel.settings.iter().any(|row| matches!(
+        row.label,
+        "Collapse turn details" | "Auto-close Command Center"
+    )));
     for _ in 0..4 {
         panel.handle_key_event(KeyCode::Right.into());
     }

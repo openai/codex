@@ -1153,6 +1153,11 @@ pub struct Tui {
     #[serde(default)]
     pub agents_overview_grouping: AgentsOverviewGrouping,
 
+    /// Close the Command Center sidebar after you switch chats in `/agents`.
+    /// Defaults to `false`.
+    #[serde(default)]
+    pub close_command_center_on_chat_switch: bool,
+
     /// Working directory to use when resuming or forking a session.
     /// When unset, prompt if the current and session directories differ.
     #[serde(default)]
