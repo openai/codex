@@ -818,8 +818,10 @@ async fn saved_daybreak_rejection_records_child_input(
     Ok(())
 }
 
+#[test_case(CodexAuth::create_dummy_chatgpt_auth_for_testing(); "chatgpt")]
+#[test_case(CodexAuth::from_api_key("test-api-key"); "api_key")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn saved_daybreak_uses_existing_websocket_requests() -> Result<()> {
+async fn saved_daybreak_uses_existing_websocket_requests(auth: CodexAuth) -> Result<()> {
     core_test_support::skip_if_no_network!(Ok(()));
     let server = responses::start_websocket_server(vec![
         vec![
@@ -853,7 +855,7 @@ async fn saved_daybreak_uses_existing_websocket_requests() -> Result<()> {
     server.allow_skipping_warmup(/*connection_index*/ 1);
     let release_child = server.gate_response_event(&responses::ev_completed("child-first"));
     let test = test_codex()
-        .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
+        .with_auth(auth)
         .with_model_info_override("gpt-5.4", |model| {
             model.available_access_programs = Some(ModelAccessPrograms {
                 cyber: vec![

@@ -51,6 +51,11 @@ impl From<Option<bool>> for SavedDaybreakChoice {
 }
 
 impl ModelAccessPrograms {
+    /// Whether the model offers Daybreak without a Standard alternative.
+    pub fn requires_daybreak(&self) -> bool {
+        self.standard().is_none() && self.daybreak().is_some()
+    }
+
     /// Select only an advertised program for explicit saved intent. Unset and
     /// unsupported choices remain omitted, including On without Daybreak support.
     pub fn select_saved(&self, choice: SavedDaybreakChoice) -> Option<CyberAccessProgram> {

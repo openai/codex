@@ -1,10 +1,10 @@
-//! Account-bound Daybreak intent for native helpers and live goals.
+//! Account-bound Daybreak intent for native helpers and automatic goal turns.
 
-pub(crate) mod goal;
 pub(crate) mod turn;
 
 use crate::session::session::Session;
 use crate::session::turn_context::TurnContext;
+use codex_features::Feature;
 use codex_login::AuthOwner;
 use codex_protocol::openai_models::SavedDaybreakChoice;
 use codex_thread_store::PendingDaybreakPreference;
@@ -29,16 +29,22 @@ pub(crate) struct SavedIntent {
 
 pub(crate) fn eligible_owner(session: &Session) -> Option<AuthOwner> {
     let manager = &session.services.auth_manager;
-    let credential = manager
-        .auth_cached()
-        .filter(codex_login::CodexAuth::is_chatgpt_auth)?;
+    let credential = manager.auth_cached().filter(|auth| {
+        auth.is_chatgpt_auth()
+            || (auth.is_api_key_auth() && session.enabled(Feature::ApiKeyCyberAccessPrograms))
+    })?;
     manager.auth_owner_for(&credential)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SavedChoiceSource {
+    Goal,
+    Helper,
 }
 
 pub(crate) async fn spawning_intent(
     parent: &Session,
     turn: &TurnContext,
-    enrollment: &Enrollment,
     spawn_owner: Option<&AuthOwner>,
 ) -> Option<SavedIntent> {
     let owner = spawn_owner?;
@@ -47,15 +53,20 @@ pub(crate) async fn spawning_intent(
     {
         return None;
     }
-    if *enrollment == Enrollment::NativeHelper {
-        // A nested spawn inherits the choice recorded for the sending turn, including
-        // when a concrete override is forwarded independently in the spawn options.
-        return turn
-            .extension_data
-            .get::<SavedIntent>()
-            .map(|intent| intent.as_ref().clone());
+    // Goals and nested helpers already resolved the choice for this turn.
+    if let Some(intent) = turn.extension_data.get::<SavedIntent>() {
+        return Some(intent.as_ref().clone());
     }
-    let choice = match saved_choice(parent).await {
+    if parent
+        .services
+        .thread_extension_data
+        .get::<Enrollment>()
+        .as_deref()
+        != Some(&Enrollment::Root)
+    {
+        return None;
+    }
+    let choice = match saved_choice(parent, SavedChoiceSource::Helper).await {
         Ok(Some(enabled)) => Ok(SavedDaybreakChoice::from(Some(enabled))),
         Ok(None) => return None,
         Err(error) => Err(error),
@@ -66,7 +77,10 @@ pub(crate) async fn spawning_intent(
     })
 }
 
-pub(crate) async fn saved_choice(session: &Session) -> Result<Option<bool>, String> {
+pub(crate) async fn saved_choice(
+    session: &Session,
+    source: SavedChoiceSource,
+) -> Result<Option<bool>, String> {
     let thread_id = session.thread_id();
     let read_error =
         |error| format!("Could not read the Daybreak preference for thread {thread_id}: {error}");
@@ -83,7 +97,21 @@ pub(crate) async fn saved_choice(session: &Session) -> Result<Option<bool>, Stri
         )
         .await
     {
-        Ok(thread) => thread.daybreak_enabled,
+        Ok(thread) => {
+            if source == SavedChoiceSource::Goal
+                && pending.resolve(thread.daybreak_enabled).is_some()
+                && let Some(auth) = session.services.auth_manager.auth_cached()
+                && (thread
+                    .creator_account_id
+                    .is_some_and(|id| auth.get_account_id().as_ref() != Some(&id))
+                    || thread
+                        .creator_user_id
+                        .is_some_and(|id| auth.get_chatgpt_user_id().as_ref() != Some(&id)))
+            {
+                return Err(turn::ACCOUNT_CHANGED.to_owned());
+            }
+            thread.daybreak_enabled
+        }
         // The live handle already selects the thread for a typed not-found response.
         Err(error)
             if matches!(error, ThreadStoreError::ThreadNotFound { .. })

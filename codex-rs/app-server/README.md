@@ -320,12 +320,20 @@ Use `thread/metadata/update` for later changes. This preference does not select
 
 With `experimentalApi`, a client preparing a thread for later use can pass
 `daybreakProgramPropagationEnrolled: false` to `thread/start` to opt that root
-out of Daybreak propagation. A managed requirement to enable propagation takes
-precedence. Omitted, null, or true uses the configured enrollment rule.
+out of the propagation experiment. A managed requirement to enable propagation
+takes precedence. Omitted, null, or true uses the configured enrollment rule.
 `thread.daybreakProgramPropagationEnrolled` reports actual enrollment for the
 live thread, including in the start response and `thread/started` notification.
 Stored metadata alone yields null. Reusing the same live session preserves its
 enrollment. Starting a new session from storage yields false.
+
+With `daybreak_program_propagation` enabled, automatic goal turns use the
+thread’s current `daybreakEnabled` setting regardless of enrollment, including
+after a restart. If the model requires Daybreak, the turn uses it without
+changing the thread setting. Otherwise, the server selects the program when
+the setting is unset. Native subagents inherit the choice used by the goal
+turn that spawned them. The original turn’s `cyberAccessProgram` does not
+carry over to later goal turns.
 
 # Application network policy
 

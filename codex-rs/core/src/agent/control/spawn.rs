@@ -808,11 +808,12 @@ impl LocalAgentControl {
                 None => None,
             };
             let spawn_owner = helper_daybreak::eligible_owner(&parent.session);
+            let saved_program = turn.as_ref().and_then(|turn| {
+                turn.extension_data
+                    .get::<helper_daybreak::turn::SavedProgramResolution>()
+            });
             if options.cyber_access_program_source == SpawnProgramSource::ParentTurn
-                && let Some(resolution) = turn.as_ref().and_then(|turn| {
-                    turn.extension_data
-                        .get::<helper_daybreak::turn::SavedProgramResolution>()
-                })
+                && let Some(resolution) = &saved_program
             {
                 resolution
                     .validate()
@@ -820,10 +821,9 @@ impl LocalAgentControl {
                 // Carry the saved choice. The child resolves it for its own model and account.
                 cyber_access_program = None;
             }
+            // A resumed goal can pass its own choice to a child without enrolling its thread.
             if config.features.enabled(Feature::DaybreakProgramPropagation)
-                && let Some(enrollment) = parent
-                    .thread_extension_data()
-                    .get::<helper_daybreak::Enrollment>()
+                && (parent.daybreak_program_propagation_enrolled() || saved_program.is_some())
                 && parent
                     .session
                     .get_config()
@@ -862,7 +862,6 @@ impl LocalAgentControl {
                     if let Some(intent) = helper_daybreak::spawning_intent(
                         &parent.session,
                         &turn,
-                        &enrollment,
                         spawn_owner.as_ref(),
                     )
                     .await
@@ -1012,7 +1011,6 @@ impl LocalAgentControl {
             cyber_access_program = helper_daybreak::turn::select_program(
                 &model,
                 codex_protocol::openai_models::SavedDaybreakChoice::On,
-                helper_daybreak::turn::SavedProgramContext::Helper,
             )
             .map_err(CodexErr::InvalidRequest)?
             .or(Some(inherited));

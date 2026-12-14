@@ -4,7 +4,6 @@ use crate::agent::api::AgentControl;
 use crate::config::ConstraintResult;
 use crate::context::ContextualUserFragment;
 use crate::context::GuardianReviewEvidence;
-use crate::cyber_access_program::ContinuationCyberAccessProgram;
 use crate::elicitation::ElicitationRegistration;
 use crate::session::SessionIo;
 use crate::session::SessionSettingsUpdate;
@@ -757,46 +756,20 @@ impl CodexThread {
         }
     }
 
-    /// Starts an automatic goal turn with its live, account-bound preference.
+    /// Resolve the thread’s current Daybreak choice for this automatic goal turn.
     pub async fn start_goal_turn_if_idle(
         &self,
         request: TurnInputRequest,
-        snapshot: Option<crate::GoalDaybreakSnapshot>,
     ) -> CodexResult<StartIfIdleSubmission> {
-        let Some(snapshot) = snapshot.filter(|_| self.daybreak_program_propagation_enrolled())
+        let Some(admission) =
+            crate::agent::helper_daybreak::turn::DaybreakTurnAdmission::for_goal(&self.session)
         else {
             return self.start_turn_if_idle(request).await;
         };
         let mut data = codex_extension_api::ExtensionDataInit::new();
-        data.insert(crate::agent::helper_daybreak::goal::GoalDaybreakAdmission(
-            snapshot,
-        ));
+        data.insert(admission);
         self.start_turn_if_idle(WithTurnExtensionData::new(request, data))
             .await
-    }
-
-    /// Captures the current saved preference for a newly accepted external goal.
-    pub async fn capture_saved_goal_daybreak(&self) -> Option<crate::GoalDaybreakSnapshot> {
-        if !self.daybreak_program_propagation_enrolled() {
-            return None;
-        }
-        crate::GoalDaybreakSnapshot::capture_saved(&self.session).await
-    }
-
-    /// Captures the exact turn's saved preference, never a later foreground turn's.
-    pub async fn capture_originating_saved_goal_daybreak(
-        &self,
-        expected_turn_id: &str,
-    ) -> Option<crate::GoalDaybreakSnapshot> {
-        if !self.daybreak_program_propagation_enrolled() {
-            return None;
-        }
-        let active = self.session.active_turn.lock().await;
-        let task = active.as_ref()?.task.as_ref()?;
-        if task.turn_context.sub_id != expected_turn_id || task.cancellation_token.is_cancelled() {
-            return None;
-        }
-        crate::GoalDaybreakSnapshot::from_turn(&task.turn_context)
     }
 
     /// Starts a new internal continuation turn when idle, including in Plan mode.
@@ -1085,19 +1058,6 @@ impl CodexThread {
             return None;
         }
         task.turn_context.turn_metadata_state.root_turn_id()
-    }
-
-    /// Returns the explicit program captured for continuations of the named active turn.
-    pub async fn active_turn_continuation_program(
-        &self,
-        expected_turn_id: &str,
-    ) -> Option<Arc<ContinuationCyberAccessProgram>> {
-        let active = self.session.active_turn.lock().await;
-        let task = active.as_ref()?.task.as_ref()?;
-        if task.turn_context.sub_id != expected_turn_id {
-            return None;
-        }
-        task.turn_context.extension_data.get()
     }
 
     pub async fn set_app_server_client_info(
