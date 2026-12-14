@@ -19,7 +19,9 @@ use codex_app_server_protocol::ClientRequest;
 use codex_app_server_protocol::JSONRPCErrorError;
 use codex_app_server_protocol::JSONRPCMessage;
 use codex_app_server_protocol::ThreadHistoryMode;
+use codex_app_server_protocol::ThreadItemsListCursor;
 use codex_app_server_protocol::ThreadSortKey;
+use codex_app_server_protocol::ThreadStatus::Idle;
 use codex_app_server_protocol::ThreadUnarchivedNotification;
 use futures::SinkExt;
 use futures::StreamExt;
@@ -2602,7 +2604,7 @@ async fn relevance_reranks_on_show_more_without_paging_again_for_a_visible_pin()
 }
 
 #[tokio::test]
-async fn scrolling_past_stalled_cloud_tasks_releases_their_open_slots() {
+async fn scrolling_past_stalled_cloud_tasks_releases_their_open_slots() -> Result<()> {
     let mut app = make_test_app().await;
     let owner = BackendId::new();
     let (cloud, mut commands, _events) = overview_session_stub(owner, ThreadParamsMode::Cloud);
@@ -2624,16 +2626,52 @@ async fn scrolling_past_stalled_cloud_tasks_releases_their_open_slots() {
             let loads = app.agents_overview.cloud_rows.next();
             assert!(loads.now_or_never().is_none());
             let command = commands.try_recv().ok()?;
-            let CloudOperation::PrepareVisibleThread { params, .. } = command.operation else {
+            let CloudOperation::PrepareVisibleThread {
+                params, history, ..
+            } = command.operation
+            else {
                 panic!("expected a background open")
             };
             assert_eq!(params.thread_id, keys.next().unwrap().thread_id.to_string());
-            Some(command.response)
+            Some((command.response, history))
         })
         .collect::<Vec<_>>()
     };
     let held = show(&keys);
     assert_eq!(held.len(), 4);
-    assert_eq!(show(&keys[4..]).len(), 1);
-    assert!(held.iter().all(tokio::sync::oneshot::Sender::is_closed));
+    let mut next = show(&keys[4..]);
+    assert_eq!(next.len(), 1);
+    assert!(held.iter().all(|(reply, _)| reply.is_closed()));
+
+    // After the handshake, history should keep paging without another poll of the UI.
+    let (reply, mut history) = next.pop().unwrap();
+    let id = keys[4].thread_id;
+    let mut row = overview_thread(id, /*parent_thread_id*/ None, "Task", Idle);
+    row.history_mode = ThreadHistoryMode::Paginated;
+    let response = json!({
+        "thread": row, "model": "gpt-5.5", "modelProvider": row.model_provider,
+        "cwd": row.cwd, "approvalPolicy": "never", "approvalsReviewer": "user",
+        "sandbox": {"type": "readOnly"},
+    });
+    reply.send(Ok(Ok(response))).unwrap();
+    assert!(show(&keys[4..]).is_empty());
+    let timeout = Duration::from_secs(5);
+    let mut older = tokio::time::timeout(timeout, async {
+        let items = history.recv().await.unwrap();
+        let turns = history.recv().await.unwrap();
+        let item = json!({"type": "agentMessage", "id": "reply", "text": "Hello"});
+        let page = json!({"data": [{"turnId": "t", "item": item}], "nextCursor": "older"});
+        items.response.send(Ok(Ok(page))).unwrap();
+        let page = json!({"data": [{"id": "t", "status": "completed", "items": []}]});
+        turns.response.send(Ok(Ok(page))).unwrap();
+        history.recv().await.unwrap()
+    })
+    .await?;
+    let cursor = Some(ThreadItemsListCursor::Opaque("older".into()));
+    assert!(matches!(older.operation, CloudOperation::Request(r)
+        if matches!(&*r, ClientRequest::ThreadItemsList { params, .. } if params.cursor == cursor)));
+
+    assert!(show(&[]).is_empty());
+    tokio::time::timeout(timeout, older.response.closed()).await?;
+    Ok(())
 }
