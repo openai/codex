@@ -57,11 +57,9 @@ async fn prewarming_resolves_global_locations_without_cwd_or_config() -> anyhow:
             MANIFEST,
         )?;
     }
-    write(
-        temp.path(),
-        "codex/plugins/cache/team/demo/.codex-remote-plugin-install.json",
-        r#"{"schema_version":1,"remote_plugin_id":"plugins~demo"}"#,
-    )?;
+    let metadata = "codex/plugins/cache/team/demo/.codex-remote-plugin-install.json";
+    let valid_receipt = r#"{"schema_version":1,"remote_plugin_id":"plugins~demo"}"#;
+    write(temp.path(), metadata, valid_receipt)?;
     let locations = prewarm_locations(&LocalFileSystem::unsandboxed(), &request).await?;
     let mut actual = locations.locations;
     actual.sort_unstable_by_key(|location| location.root.to_string());
@@ -89,22 +87,43 @@ async fn prewarming_resolves_global_locations_without_cwd_or_config() -> anyhow:
     assert_eq!(actual, expected);
     assert!(locations.warnings.is_empty());
 
-    let metadata = "codex/plugins/cache/team/demo/.codex-remote-plugin-install.json";
-    for contents in [
-        "invalid JSON".to_string(),
-        " ".repeat(super::MAX_REMOTE_INSTALL_METADATA_BYTES as usize + 1),
-    ] {
-        write(temp.path(), metadata, &contents)?;
+    let oversized_receipt = format!(
+        "{valid_receipt}{}",
+        " ".repeat(
+            codex_core_plugin_common::installed::MAX_REMOTE_INSTALL_METADATA_BYTES as usize + 1
+                - valid_receipt.len()
+        ),
+    );
+    let oversized_id =
+        "x".repeat(codex_core_plugin_common::installed::MAX_REMOTE_PLUGIN_ID_BYTES + 1);
+    let long_id_receipt = valid_receipt.replace("plugins~demo", &oversized_id);
+    for contents in ["invalid JSON", &oversized_receipt, &long_id_receipt] {
+        write(temp.path(), metadata, contents)?;
         let locations = prewarm_locations(&LocalFileSystem::unsandboxed(), &request).await?;
         assert!(locations.warnings.iter().any(|warning| {
             warning.contains("could not read remote installation metadata for demo@team")
         }));
-        assert!(locations.locations.iter().any(|location| {
-            location
-                .plugin
-                .as_ref()
-                .is_some_and(|plugin| plugin.id == "demo@team" && plugin.remote_plugin_id.is_none())
-        }));
+        assert!(
+            locations
+                .locations
+                .iter()
+                .all(|location| location.plugin.is_none())
+        );
+    }
+    #[cfg(unix)]
+    {
+        let receipt = temp.path().join(metadata);
+        std::fs::remove_file(&receipt)?;
+        write(temp.path(), "receipt", valid_receipt)?;
+        std::os::unix::fs::symlink(temp.path().join("receipt"), receipt)?;
+        let locations = prewarm_locations(&LocalFileSystem::unsandboxed(), &request).await?;
+        assert!(
+            locations
+                .locations
+                .iter()
+                .all(|location| location.plugin.is_none())
+        );
+        assert_eq!(locations.warnings.len(), 1);
     }
     // Missing remote metadata is valid for locally installed plugins.
     std::fs::remove_file(temp.path().join(metadata))?;
@@ -116,6 +135,30 @@ async fn prewarming_resolves_global_locations_without_cwd_or_config() -> anyhow:
             .as_ref()
             .is_some_and(|plugin| plugin.id == "demo@team" && plugin.remote_plugin_id.is_none())
     }));
+
+    // An unreadable receipt must leave other plugins and standalone skills available.
+    write(
+        temp.path(),
+        "codex/plugins/cache/team/blocked/1.0.0/.codex-plugin/plugin.json",
+        r#"{"name":"blocked","version":"1.0.0"}"#,
+    )?;
+    let blocked = "codex/plugins/cache/team/blocked/.codex-remote-plugin-install.json";
+    #[cfg(windows)]
+    let _locked = {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        write(temp.path(), blocked, valid_receipt)?;
+        std::fs::File::options()
+            .read(true)
+            .share_mode(0)
+            .open(temp.path().join(blocked))?
+    };
+    #[cfg(not(windows))]
+    write(temp.path(), blocked, "invalid JSON")?;
+    let partial = prewarm_locations(&LocalFileSystem::unsandboxed(), &request).await?;
+    assert_eq!(partial.locations, locations.locations);
+    assert_eq!(partial.warnings.len(), 1);
+    assert!(partial.warnings[0].contains("blocked@team"));
 
     #[cfg(unix)]
     {

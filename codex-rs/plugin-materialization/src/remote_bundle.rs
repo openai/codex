@@ -10,6 +10,7 @@ use crate::store::PluginStore;
 use crate::store::PluginStoreError;
 use crate::store::error_context_sub_error_type;
 use crate::store::validate_plugin_version_segment;
+use codex_core_plugin_common::installed::MAX_REMOTE_PLUGIN_ID_BYTES;
 use codex_core_plugin_common::plugin_id::PluginId;
 use codex_core_plugin_common::plugin_id::PluginIdError;
 use codex_http_client::HttpResponse;
@@ -218,6 +219,11 @@ pub fn validate_remote_plugin_bundle(
     archive_download: &RemotePluginArchiveDownload,
     app_manifest: Option<JsonValue>,
 ) -> Result<ValidatedRemotePluginBundle, RemotePluginBundleInstallError> {
+    if remote_plugin_id.trim().len() > MAX_REMOTE_PLUGIN_ID_BYTES {
+        return Err(
+            PluginStoreError::Invalid("remote plugin ID exceeds its byte limit".into()).into(),
+        );
+    }
     let plugin_id = PluginId::new(plugin_name.to_string(), remote_marketplace_name.to_string())
         .map_err(|source| RemotePluginBundleInstallError::InvalidPluginId {
             remote_plugin_id: remote_plugin_id.to_string(),
@@ -307,11 +313,12 @@ fn is_loopback_url(url: &Url) -> bool {
 pub async fn download_and_install_remote_plugin_bundle(
     config: &RemotePluginServiceConfig,
     auth: Option<&CodexAuth>,
-    codex_home: PathBuf,
+    writer: &crate::store::RemoteCacheWriter,
     bundle: ValidatedRemotePluginBundle,
 ) -> Result<(PluginInstallResult, PluginArchiveVerification), RemotePluginBundleInstallError> {
     let download = download_remote_plugin_bundle(config, auth, bundle).await?;
-    tokio::task::spawn_blocking(move || download.install(codex_home))
+    writer
+        .spawn_blocking(move |codex_home| download.install(codex_home))
         .await
         .map_err(|err| {
             RemotePluginBundleInstallError::InvalidBundle(format!(

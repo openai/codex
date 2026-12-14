@@ -839,3 +839,22 @@ fn install_rejects_manifest_names_that_do_not_match_marketplace_plugin_name() {
         "plugin.json name `manifest-name` does not match marketplace plugin name `different-name`"
     );
 }
+
+#[tokio::test]
+async fn a_writer_blocks_only_its_own_gate_until_the_last_write_finishes() {
+    let home = tempdir().unwrap();
+    let app = RemoteCacheGate::new(home.path().to_owned());
+    let executor = RemoteCacheGate::new(home.path().to_owned());
+    let writer = app.acquire().await.unwrap();
+    assert!(executor.try_acquire().unwrap().is_some());
+    assert!(app.try_acquire().unwrap().is_none());
+    let mut next = Box::pin(app.acquire());
+    assert!(futures::poll!(&mut next).is_pending());
+    let (finish, wait) = std::sync::mpsc::channel();
+    // Cancellation drops the caller and its join handle, but the worker keeps running.
+    drop(writer.spawn_blocking(move |_| wait.recv().unwrap()));
+    drop(writer);
+    assert!(futures::poll!(&mut next).is_pending());
+    finish.send(()).unwrap();
+    next.await.unwrap();
+}

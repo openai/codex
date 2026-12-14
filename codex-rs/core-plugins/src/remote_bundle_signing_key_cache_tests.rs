@@ -81,7 +81,9 @@ async fn signed_downloads_reuse_keys_only_within_the_same_plugin_manager() -> an
         let (installed, verification) = download_and_install_remote_plugin_bundle(
             &service,
             Some(&auth),
-            home.path().to_owned(),
+            &crate::remote::remote_installed_plugin_bundle_sync_gate(home.path())
+                .acquire()
+                .await?,
             bundle.clone(),
         )
         .await?;

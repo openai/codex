@@ -6,6 +6,8 @@ use codex_file_system::MAX_WALK_ENTRIES;
 use codex_file_system::MAX_WALK_RESPONSE_BYTES;
 use codex_file_system::WALK_RESPONSE_ITEM_OVERHEAD_BYTES;
 use codex_utils_absolute_path::AbsolutePathBuf;
+use codex_utils_path::RegularFileMode;
+use codex_utils_path::open_regular_file;
 use codex_utils_path_uri::PathUri;
 use futures::StreamExt;
 use futures::stream::BoxStream;
@@ -463,7 +465,7 @@ impl DirectFileSystem {
         }
         // Use the same nonblocking open as streamed replacements.
         tokio::task::spawn_blocking(move || {
-            regular_file::open_sync(path.as_path(), FsOpenMode::Replace)?.write_all(&contents)
+            open_regular_file(path.as_path(), RegularFileMode::Replace)?.write_all(&contents)
         })
         .await
         .map_err(|error| io::Error::other(format!("filesystem task failed: {error}")))?

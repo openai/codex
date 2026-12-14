@@ -3259,6 +3259,7 @@ name = "codex-core-plugin-common"
 version = "0.0.0"
 dependencies = [
  "codex-utils-absolute-path",
+ "codex-utils-path",
  "semver",
  "serde",
  "serde_json",
@@ -3448,6 +3449,7 @@ dependencies = [
  "codex-utils-absolute-path",
  "codex-utils-cargo-bin",
  "codex-utils-home-dir",
+ "codex-utils-path",
  "codex-utils-path-uri",
  "codex-utils-process",
  "codex-utils-pty",
@@ -5891,6 +5893,7 @@ version = "0.0.0"
 dependencies = [
  "codex-utils-absolute-path",
  "dunce",
+ "libc",
  "pretty_assertions",
  "tempfile",
  "windows-sys 0.61.2",

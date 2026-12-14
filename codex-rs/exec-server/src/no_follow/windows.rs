@@ -1,4 +1,4 @@
-use crate::regular_file;
+use codex_utils_path::validate_regular_file;
 use std::ffi::OsStr;
 use std::ffi::c_void;
 use std::io;
@@ -267,16 +267,6 @@ pub(super) fn open_file_sync(path: &Path) -> io::Result<std::fs::File> {
     let file = std::fs::File::from(handle);
     validate_regular_file(&file, path)?;
     Ok(file)
-}
-
-fn validate_regular_file(file: &std::fs::File, path: &Path) -> io::Result<()> {
-    if !regular_file::is_disk_file(file) || !file.metadata()?.is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("path `{}` is not a file", path.display()),
-        ));
-    }
-    Ok(())
 }
 
 fn file_information(file: &std::fs::File) -> io::Result<BY_HANDLE_FILE_INFORMATION> {

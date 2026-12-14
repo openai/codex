@@ -160,7 +160,7 @@ impl PluginsManager {
             detail.app_manifest.clone(),
         )
         .map_err(bundle_error)?;
-        let _sync_guard = self
+        let writer = self
             .acquire_remote_installed_plugin_sync_guard()
             .await
             .map_err(|source| {
@@ -177,10 +177,7 @@ impl PluginsManager {
         // Materialize first: a failed download must never leave a backend installation behind.
         let (installed, archive_verification) =
             remote_bundle::download_and_install_remote_plugin_bundle(
-                &service,
-                auth,
-                self.codex_home.clone(),
-                bundle,
+                &service, auth, &writer, bundle,
             )
             .await
             .map_err(bundle_error)?;
@@ -274,7 +271,7 @@ impl PluginsManager {
             plugin_id: Some(plugin_id.clone()),
             kind: Box::new(kind),
         };
-        let _sync_guard = self
+        let writer = self
             .acquire_remote_installed_plugin_sync_guard()
             .await
             .map_err(|source| {
@@ -289,9 +286,7 @@ impl PluginsManager {
             &plugin_id.plugin_name,
         );
         let cache_removal_error =
-            match remote::uninstall_remote_plugin(&service, auth, self.codex_home.clone(), target)
-                .await
-            {
+            match remote::uninstall_remote_plugin(&service, auth, target, &writer).await {
                 Ok(()) => None,
                 Err(err @ RemotePluginCatalogError::CacheRemove(_)) => Some(err),
                 Err(source) => {

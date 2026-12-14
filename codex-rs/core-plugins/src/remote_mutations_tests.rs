@@ -72,8 +72,9 @@ async fn uninstall_serializes_backend_mutations_and_preserves_cache_on_failure()
                 gate_held_at_post.store(
                     manager_at_post
                         .remote_installed_plugin_bundle_sync_gate
-                        .available_permits()
-                        == 0,
+                        .try_acquire()
+                        .unwrap()
+                        .is_none(),
                     Ordering::SeqCst,
                 );
                 ResponseTemplate::new(if uninstall_fails { 400 } else { 200 })
@@ -97,11 +98,13 @@ async fn uninstall_serializes_backend_mutations_and_preserves_cache_on_failure()
                 gate_held.load(Ordering::SeqCst),
                 manager
                     .remote_installed_plugin_bundle_sync_gate
-                    .available_permits(),
+                    .try_acquire()
+                    .unwrap()
+                    .is_some(),
                 cache.as_path().exists(),
                 outcome.is_err()
             ),
-            (true, 1, uninstall_fails, uninstall_fails),
+            (true, true, uninstall_fails, uninstall_fails),
         );
         if !uninstall_fails {
             tokio::time::timeout(std::time::Duration::from_secs(5), refreshed.notified())

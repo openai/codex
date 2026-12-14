@@ -1,3 +1,7 @@
+mod writer;
+pub use writer::RemoteCacheGate;
+pub use writer::RemoteCacheWriter;
+
 use crate::command_migration::migrate_plugin_commands;
 use crate::manifest::ManifestCache;
 use crate::manifest::PluginManifest;
@@ -26,6 +30,7 @@ pub use codex_core_plugin_common::installed::DEFAULT_PLUGIN_VERSION;
 pub use codex_core_plugin_common::installed::PLUGINS_CACHE_DIR;
 pub const PLUGINS_DATA_DIR: &str = "plugins/data";
 const AGENT_PLUGINS_DATA_DIR: &str = "agent-plugins";
+use codex_core_plugin_common::installed::MAX_REMOTE_PLUGIN_ID_BYTES;
 use codex_core_plugin_common::installed::REMOTE_PLUGIN_INSTALL_METADATA_FILE;
 use codex_core_plugin_common::installed::REMOTE_PLUGIN_INSTALL_METADATA_SCHEMA_VERSION;
 const DEFAULT_AGENT_PLUGIN_VERSION: &str = "1.0.0";
@@ -60,19 +65,12 @@ impl ActivePluginInstallation {
 }
 
 fn read_remote_plugin_id(path: &Path) -> Result<Option<String>, PluginStoreError> {
-    let contents = match fs::read_to_string(path) {
-        Ok(contents) => contents,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(err) => {
-            return Err(PluginStoreError::io(
-                "failed to read remote plugin install metadata",
-                err,
-            ));
+    codex_core_plugin_common::installed::read_remote_plugin_id(path).map_err(|err| {
+        match err.kind() {
+            io::ErrorKind::InvalidData => PluginStoreError::Invalid(err.to_string()),
+            _ => PluginStoreError::io("failed to read remote plugin install metadata", err),
         }
-    };
-    codex_core_plugin_common::installed::parse_remote_plugin_id(&contents)
-        .map(Some)
-        .map_err(PluginStoreError::Invalid)
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -213,6 +211,11 @@ impl PluginStore {
             return Err(PluginStoreError::Invalid(
                 "invalid remote plugin install metadata: remote plugin id must not be blank"
                     .to_string(),
+            ));
+        }
+        if remote_plugin_id.len() > MAX_REMOTE_PLUGIN_ID_BYTES {
+            return Err(PluginStoreError::Invalid(
+                "remote plugin ID exceeds its byte limit".into(),
             ));
         }
         let path = root.join(REMOTE_PLUGIN_INSTALL_METADATA_FILE);

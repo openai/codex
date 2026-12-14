@@ -13,6 +13,25 @@ use wiremock::matchers::method;
 use wiremock::matchers::path;
 use wiremock::matchers::query_param;
 
+#[test]
+fn rejects_oversized_remote_id_before_download() {
+    let id = "x".repeat(MAX_REMOTE_PLUGIN_ID_BYTES + 1);
+    let err = validate_remote_plugin_bundle(
+        &id,
+        "openai-curated-remote",
+        RemotePluginScope::Global,
+        "linear",
+        Some("1.2.3"),
+        &RemotePluginArchiveDownload::new(Some("https://example.com/linear.tar.gz".to_string())),
+        /*app_manifest*/ None,
+    )
+    .expect_err("oversized id should be rejected before download");
+    assert!(matches!(
+        err,
+        RemotePluginBundleInstallError::Store(PluginStoreError::Invalid(_))
+    ));
+}
+
 #[tokio::test]
 #[tracing_test::traced_test]
 async fn bundle_download_omits_credentials_and_does_not_log_the_signed_url() {

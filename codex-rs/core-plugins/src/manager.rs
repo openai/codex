@@ -99,6 +99,8 @@ use crate::startup_sync::sync_openai_plugins_repo;
 use crate::store::PluginInstallResult as StorePluginInstallResult;
 use crate::store::PluginStore;
 use crate::store::PluginStoreError;
+use crate::store::RemoteCacheGate;
+use crate::store::RemoteCacheWriter;
 use crate::tool_suggest_metadata::ToolSuggestMetadataCache;
 use codex_analytics::AnalyticsEventsClient;
 use codex_analytics::PluginInstallSource;
@@ -155,7 +157,6 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 use tokio::sync::OnceCell;
-use tokio::sync::OwnedSemaphorePermit;
 use tokio::sync::Semaphore;
 use tokio::sync::mpsc;
 use tokio::sync::watch;
@@ -419,15 +420,6 @@ struct InstalledPluginCacheUpdate {
 enum RemoteInstalledPluginsCachePublication {
     Refresh(InstalledPluginDisplayAssets),
     Reconcile,
-}
-
-/// Holds the cache-root gate shared by full installed-bundle sync, reconciliation, and direct
-/// remote plugin mutations.
-///
-/// Callers should keep this guard only while mutating the remote plugin cache and backend
-/// installed state, then release it before unrelated analytics, OAuth, or runtime refresh work.
-struct RemoteInstalledPluginSyncGuard {
-    _permit: OwnedSemaphorePermit,
 }
 
 struct RemoteInstalledPluginsReconciliationGuard<'a> {
@@ -729,7 +721,7 @@ pub struct PluginsManager {
     skill_root_loader: Arc<dyn SkillRootLoader<PluginSkillRoot>>,
     tool_suggest_metadata_cache: ToolSuggestMetadataCache,
     remote_installed_plugins_cache: RwLock<RemoteInstalledPluginsCache>,
-    remote_installed_plugin_bundle_sync_gate: Arc<Semaphore>,
+    remote_installed_plugin_bundle_sync_gate: Arc<RemoteCacheGate>,
     remote_installed_plugins_cache_refresh_state: RwLock<RemoteInstalledPluginsCacheRefreshState>,
     remote_catalog_cache_refresh_state: RwLock<RemoteCatalogCacheRefreshState>,
     signing_key_cache: Arc<SigningKeyCache>,
@@ -2075,17 +2067,23 @@ impl PluginsManager {
         let Some(auth) = auth else {
             return;
         };
-        let Ok(permit) =
-            Arc::clone(&self.remote_installed_plugin_bundle_sync_gate).try_acquire_owned()
-        else {
-            return;
+        let writer = match self.remote_installed_plugin_bundle_sync_gate.try_acquire() {
+            Ok(Some(writer)) => writer,
+            Ok(None) => return,
+            Err(error) => {
+                warn!(%error, "could not acquire remote plugin writer");
+                return;
+            }
         };
         let manager = Arc::clone(self);
         let config = config.clone();
         tokio::spawn(async move {
-            let _permit = permit;
             let result = manager
-                .reconcile_remote_installed_plugins_after_acquiring_gate(&config, Some(&auth))
+                .reconcile_remote_installed_plugins_after_acquiring_gate(
+                    &writer,
+                    &config,
+                    Some(&auth),
+                )
                 .await;
             match result {
                 Ok((outcome, update)) => {
@@ -2129,15 +2127,14 @@ impl PluginsManager {
     /// direct remote plugin mutations.
     async fn acquire_remote_installed_plugin_sync_guard(
         &self,
-    ) -> Result<RemoteInstalledPluginSyncGuard, RemoteInstalledPluginBundleSyncError> {
-        let permit = tokio::time::timeout(
+    ) -> Result<RemoteCacheWriter, RemoteInstalledPluginBundleSyncError> {
+        tokio::time::timeout(
             REMOTE_INSTALLED_PLUGIN_SYNC_WAIT_TIMEOUT,
-            Arc::clone(&self.remote_installed_plugin_bundle_sync_gate).acquire_owned(),
+            self.remote_installed_plugin_bundle_sync_gate.acquire(),
         )
         .await
         .map_err(|_| RemoteInstalledPluginBundleSyncError::LockTimeout)?
-        .map_err(|_| RemoteInstalledPluginBundleSyncError::Superseded)?;
-        Ok(RemoteInstalledPluginSyncGuard { _permit: permit })
+        .map_err(RemoteInstalledPluginBundleSyncError::Store)
     }
 
     /// Synchronizes remote bundles and publishes the same installed-plugin snapshot.
@@ -2161,9 +2158,9 @@ impl PluginsManager {
         auth: Option<&CodexAuth>,
         callback: Option<EffectivePluginsChangedCallback>,
     ) -> Result<RemoteInstalledPluginBundleSyncOutcome, RemoteInstalledPluginBundleSyncError> {
-        let _guard = self.acquire_remote_installed_plugin_sync_guard().await?;
+        let writer = self.acquire_remote_installed_plugin_sync_guard().await?;
         let (outcome, _) = self
-            .reconcile_remote_installed_plugins_after_acquiring_gate(config, auth)
+            .reconcile_remote_installed_plugins_after_acquiring_gate(&writer, config, auth)
             .await?;
         if let Some(callback) = callback
             && let Some(change_id) = self.take_pending_runtime_change()
@@ -2178,6 +2175,7 @@ impl PluginsManager {
 
     async fn reconcile_remote_installed_plugins_after_acquiring_gate(
         &self,
+        writer: &RemoteCacheWriter,
         config: &PluginsConfigInput,
         auth: Option<&CodexAuth>,
     ) -> Result<
@@ -2217,7 +2215,7 @@ impl PluginsManager {
             .cloned()
             .collect::<Vec<_>>();
         let result = crate::remote::sync_remote_installed_plugin_bundles_once_with_snapshot(
-            self.codex_home.clone(),
+            writer,
             &self.remote_plugin_service_config(config),
             auth,
             &previous_plugin_ids,

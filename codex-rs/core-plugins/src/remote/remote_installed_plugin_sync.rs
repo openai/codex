@@ -17,6 +17,8 @@ use crate::remote::InstalledPluginDisplayAssets;
 use crate::store::PLUGINS_CACHE_DIR;
 use crate::store::PluginStore;
 use crate::store::PluginStoreError;
+use crate::store::RemoteCacheGate;
+use crate::store::RemoteCacheWriter;
 use codex_login::CodexAuth;
 use codex_plugin::PluginId;
 use std::collections::BTreeMap;
@@ -29,11 +31,10 @@ use std::sync::Mutex;
 use std::sync::OnceLock;
 use std::sync::Weak;
 use tokio::fs;
-use tokio::sync::Semaphore;
 use tracing::warn;
 
 static REMOTE_INSTALLED_PLUGIN_BUNDLE_SYNC_GATES: OnceLock<
-    Mutex<HashMap<PathBuf, Weak<Semaphore>>>,
+    Mutex<HashMap<PathBuf, Weak<RemoteCacheGate>>>,
 > = OnceLock::new();
 static REMOTE_PLUGIN_CACHE_MUTATIONS_IN_FLIGHT: OnceLock<
     Mutex<HashMap<RemotePluginCacheMutationKey, usize>>,
@@ -98,7 +99,7 @@ pub struct RemotePluginCacheMutationGuard {
     key: RemotePluginCacheMutationKey,
 }
 
-pub(crate) fn remote_installed_plugin_bundle_sync_gate(codex_home: &Path) -> Arc<Semaphore> {
+pub(crate) fn remote_installed_plugin_bundle_sync_gate(codex_home: &Path) -> Arc<RemoteCacheGate> {
     let plugin_cache_root = remote_plugin_cache_root(codex_home);
     let gates =
         REMOTE_INSTALLED_PLUGIN_BUNDLE_SYNC_GATES.get_or_init(|| Mutex::new(HashMap::new()));
@@ -109,7 +110,7 @@ pub(crate) fn remote_installed_plugin_bundle_sync_gate(codex_home: &Path) -> Arc
     if let Some(gate) = gates.get(&plugin_cache_root).and_then(Weak::upgrade) {
         return gate;
     }
-    let gate = Arc::new(Semaphore::new(/*permits*/ 1));
+    let gate = RemoteCacheGate::new(codex_home.to_owned());
     gates.insert(plugin_cache_root, Arc::downgrade(&gate));
     gate
 }
@@ -119,8 +120,11 @@ pub async fn sync_remote_installed_plugin_bundles_once(
     config: &RemotePluginServiceConfig,
     auth: Option<&CodexAuth>,
 ) -> Result<RemoteInstalledPluginBundleSyncOutcome, RemoteInstalledPluginBundleSyncError> {
+    let writer = remote_installed_plugin_bundle_sync_gate(&codex_home)
+        .acquire()
+        .await?;
     let result = sync_remote_installed_plugin_bundles_once_with_snapshot(
-        codex_home,
+        &writer,
         config,
         auth,
         /*previous_plugin_ids*/ &[],
@@ -130,12 +134,13 @@ pub async fn sync_remote_installed_plugin_bundles_once(
 }
 
 pub(crate) async fn sync_remote_installed_plugin_bundles_once_with_snapshot(
-    codex_home: PathBuf,
+    writer: &RemoteCacheWriter,
     config: &RemotePluginServiceConfig,
     auth: Option<&CodexAuth>,
     previous_plugin_ids: &[PluginId],
 ) -> Result<RemoteInstalledPluginBundleSyncResult, RemoteInstalledPluginBundleSyncError> {
     let auth = ensure_chatgpt_auth(auth)?;
+    let codex_home = writer.codex_home().to_owned();
     let config = &config.for_current_account();
     let authenticated_account_id = auth.get_account_id();
     let fetched_installed_plugins = fetch_installed_plugins(
@@ -294,7 +299,7 @@ pub(crate) async fn sync_remote_installed_plugin_bundles_once_with_snapshot(
         match crate::remote_bundle::download_and_install_remote_plugin_bundle(
             config,
             Some(auth),
-            codex_home.clone(),
+            writer,
             bundle,
         )
         .await

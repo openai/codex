@@ -1,11 +1,16 @@
 //! Read-only installed-version selection and persisted installation identity.
 
 use codex_utils_absolute_path::AbsolutePathBuf;
+use codex_utils_path::RegularFileMode;
+use codex_utils_path::open_regular_file;
 use semver::Version;
 use serde::Deserialize;
 use serde::Serialize;
 use std::cmp::Ordering;
 use std::fs;
+use std::io;
+use std::io::Read;
+use std::path::Path;
 
 pub const DEFAULT_PLUGIN_VERSION: &str = "local";
 pub const PLUGINS_CACHE_DIR: &str = "plugins/cache";
@@ -85,4 +90,35 @@ pub fn parse_remote_plugin_id(contents: &str) -> Result<String, String> {
         );
     }
     Ok(remote_plugin_id.to_string())
+}
+
+pub const MAX_REMOTE_INSTALL_METADATA_BYTES: u64 = 16 * 1024;
+pub const MAX_REMOTE_PLUGIN_ID_BYTES: usize = 1024;
+
+pub fn read_remote_plugin_id(path: &Path) -> io::Result<Option<String>> {
+    // Nonblocking open and handle validation reject FIFOs and other non-regular files.
+    let file = match open_regular_file(path, RegularFileMode::ReadNoFollow) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let mut contents = Vec::new();
+    file.take(MAX_REMOTE_INSTALL_METADATA_BYTES + 1)
+        .read_to_end(&mut contents)?;
+    if contents.len() as u64 > MAX_REMOTE_INSTALL_METADATA_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "remote installation metadata exceeds its byte limit",
+        ));
+    }
+    let contents = std::str::from_utf8(&contents).map_err(io::Error::other)?;
+    let id = parse_remote_plugin_id(contents)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    if id.len() > MAX_REMOTE_PLUGIN_ID_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "remote plugin ID exceeds its byte limit",
+        ));
+    }
+    Ok(Some(id))
 }
