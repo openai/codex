@@ -366,6 +366,19 @@ def test_packaged_executor_matches_subcommand_startup(
         assert outputs[0] == outputs[1], arguments
 
 
+def test_musl_packages_ship_static_ripgrep(package: SmokePackage) -> None:
+    """A glibc runner can run a dynamic rg even when it won't start on Alpine."""
+    if not package.target.endswith("-linux-musl"):
+        pytest.skip("only musl packages require a static ripgrep")
+
+    for path_dir in (package.cli_path_dir, package.app_server_path_dir):
+        rg = path_dir / "rg"
+        headers = subprocess.check_output(
+            ["readelf", "--program-headers", rg], text=True, timeout=45
+        )
+        assert "INTERP" not in headers, f"{rg} requires a dynamic loader:\n{headers}"
+
+
 @pytest.mark.parametrize("entrypoint", ["codex", "codex-app-server"])
 def test_app_server_runs_code_mode_through_python_sdk(
     package: SmokePackage,

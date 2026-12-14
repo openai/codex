@@ -16,14 +16,14 @@
       ]
     },
     "linux-aarch64": {
-      "size": 1857628,
+      "size": 1988157,
       "hash": "sha256",
-      "digest": "0b0bddcfaf42be1f3c56bf929d70defd1a2d96f2577aecbd7029a3734ddb4740",
+      "digest": "374f1886be881e8e8683d7107278f7af1b6017fda75eb97de71f5783f42b0110",
       "format": "tar.gz",
-      "path": "ripgrep-16.0.0-aarch64-unknown-linux-gnu/rg",
+      "path": "ripgrep-16.0.0-aarch64-unknown-linux-musl/rg",
       "providers": [
         {
-          "url": "https://github.com/BurntSushi/ripgrep/releases/download/16.0.0/ripgrep-16.0.0-aarch64-unknown-linux-gnu.tar.gz"
+          "url": "https://github.com/BurntSushi/ripgrep/releases/download/16.0.0/ripgrep-16.0.0-aarch64-unknown-linux-musl.tar.gz"
         }
       ]
     },
