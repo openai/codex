@@ -249,43 +249,33 @@ impl AgentsOverviewView {
         }
         let indices = self.selectable_indices();
         let entries = self.grouped_rows(&indices, &self.state());
-        let mut sections = Vec::new();
-        let mut current = None;
-        for row in entries {
-            match row {
-                TaskListRow::Group(index) => sections.push(index),
-                TaskListRow::Task(index) if index == self.selected => {
-                    current = sections.len().checked_sub(1)
-                }
-                TaskListRow::ShowMore if self.selected == usize::MAX => {
-                    current = Some(sections.len())
-                }
-                TaskListRow::Task(_)
-                | TaskListRow::StartingGroup
-                | TaskListRow::Starting
-                | TaskListRow::StartingContext
-                | TaskListRow::Archived
-                | TaskListRow::Context(_)
-                | TaskListRow::Gap
-                | TaskListRow::ShowMore => {}
-                TaskListRow::Dot(index) => {
-                    if sections.is_empty() {
-                        sections.push(index);
-                    }
-                    if index == self.selected {
-                        current = sections.len().checked_sub(1);
-                    }
-                }
-                TaskListRow::DotNotice(_) => {}
-            }
-        }
-        let target = current.and_then(|current| match direction {
-            SectionDirection::Next => current.checked_add(1),
-            SectionDirection::Previous => current.checked_sub(1),
-        });
-        if let Some(index) = target.and_then(|target| sections.get(target)).copied() {
+        let Some(current) = entries
+            .iter()
+            .position(|row| row.selection_index() == Some(self.selected))
+        else {
+            return;
+        };
+
+        // Stop at group starts and both ends of the selectable list. A heading
+        // points to its first row, so skip it when that row is already selected.
+        let group_start = |row: &TaskListRow| match *row {
+            TaskListRow::Group(index) if index != self.selected => Some(index),
+            _ => None,
+        };
+        let target = match direction {
+            SectionDirection::Next => entries[current + 1..]
+                .iter()
+                .find_map(group_start)
+                .or(indices.last().copied()),
+            SectionDirection::Previous => entries[..current]
+                .iter()
+                .rev()
+                .find_map(group_start)
+                .or(indices.first().copied()),
+        };
+        if let Some(index) = target {
             self.selected = index;
-            self.state().show_more_selected = false;
+            self.state().show_more_selected = index == usize::MAX;
         }
     }
 
