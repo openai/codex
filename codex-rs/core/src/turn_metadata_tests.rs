@@ -184,7 +184,7 @@ async fn detached_memory_responses_metadata_starts_an_independent_root_turn() {
     let turn_id = parsed["turn_id"].as_str().expect("memory turn ID");
     uuid::Uuid::parse_str(turn_id).expect("memory turn ID is a UUID");
     assert_eq!(parsed[ROOT_TURN_ID_KEY], parsed["turn_id"]);
-    let client_metadata = metadata.client_metadata(/*include_internal*/ true);
+    let client_metadata = metadata.client_metadata("test", /*include_internal*/ true);
     assert_eq!(
         client_metadata.get("turn_id").map(String::as_str),
         Some(turn_id)
@@ -767,7 +767,7 @@ async fn guardian_affinity_requires_the_captured_parent_and_stays_out_of_metadat
                 .contains("private-parent-pin")
         );
         assert!(
-            !serde_json::to_string(&metadata.client_metadata(/*include_internal*/ true))
+            !serde_json::to_string(&metadata.client_metadata("test", /*include_internal*/ true))
                 .unwrap()
                 .contains("private-parent-pin")
         );

@@ -1254,7 +1254,8 @@ impl ModelClient {
         use_responses_lite: bool,
         session_attribution_route_allowed: bool,
     ) -> HashMap<String, String> {
-        let mut client_metadata = responses_metadata.client_metadata(include_internal);
+        let mut client_metadata =
+            responses_metadata.client_metadata(&self.state.originator, include_internal);
         if matches!(
             responses_metadata.request_kind,
             Some(CodexResponsesRequestKind::Turn)
@@ -1470,7 +1471,8 @@ impl ModelClient {
                 }
             }
         }
-        let client_metadata = responses_metadata.client_metadata(include_internal);
+        let client_metadata =
+            responses_metadata.client_metadata(&self.state.originator, include_internal);
         let request = ResponsesApiRequest {
             model: model_info.slug.clone(),
             input,

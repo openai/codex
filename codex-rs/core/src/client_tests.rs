@@ -796,9 +796,11 @@ async fn responses_request_includes_internal_metadata_for_provider_grant_or_firs
                 "resolved endpoint: {base_url}, responses_lite: {responses_lite}",
             );
             let expected_wire_input = serde_json::to_value(&request.input)?;
+            let http_request = serde_json::to_value(&request)?;
+            assert_eq!(http_request["input"], expected_wire_input);
             assert_eq!(
-                serde_json::to_value(&request)?["input"],
-                expected_wire_input
+                http_request["client_metadata"]["originator"],
+                "test_originator"
             );
             let ws_client_metadata = client.build_ws_client_metadata(
                 &responses_metadata,
@@ -812,6 +814,10 @@ async fn responses_request_includes_internal_metadata_for_provider_grant_or_firs
             };
             let ws_request = serde_json::to_value(ws_request)?;
             assert_eq!(ws_request["input"], expected_wire_input);
+            assert_eq!(
+                ws_request["client_metadata"]["originator"],
+                "test_originator"
+            );
             assert_eq!(prompt.input, vec![output.clone(), omitted_output.clone()]);
         }
     }

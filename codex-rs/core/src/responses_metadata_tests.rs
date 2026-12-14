@@ -70,7 +70,7 @@ fn turn_metadata_keeps_the_exact_boundary_and_omits_an_overlong_remote() {
     assert_eq!(boundary.turn_metadata_json().unwrap(), expected);
 
     let over = metadata_with_remote(&format!("{boundary_url}x"));
-    let body = over.client_metadata(/*include_internal*/ false);
+    let body = over.client_metadata("test", /*include_internal*/ false);
     let canonical = &body[X_CODEX_TURN_METADATA_HEADER];
     assert_eq!(
         canonical,
@@ -103,7 +103,8 @@ fn websocket_refresh_preserves_remotes_that_fit_before_status_arrived() {
         metadata
     };
     let frame = |metadata: &CodexResponsesMetadata| {
-        metadata.client_metadata(/*include_internal*/ true)[X_CODEX_TURN_METADATA_HEADER].clone()
+        metadata.client_metadata("test", /*include_internal*/ true)[X_CODEX_TURN_METADATA_HEADER]
+            .clone()
     };
     let boundary = MAX_TURN_METADATA_BYTES - frame(&with_status(0)).len();
     assert_eq!(frame(&with_status(boundary)).len(), MAX_TURN_METADATA_BYTES);
@@ -159,7 +160,7 @@ fn oversized_remote_preserves_other_metadata_and_short_remote_urls() {
             functions: BTreeMap::new(),
         },
     )]));
-    let body = metadata.client_metadata(/*include_internal*/ true);
+    let body = metadata.client_metadata("test", /*include_internal*/ true);
     let canonical = &body[X_CODEX_TURN_METADATA_HEADER];
     assert!(canonical.len() <= MAX_TURN_METADATA_BYTES);
     assert!(canonical.is_ascii());
