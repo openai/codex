@@ -24,6 +24,7 @@
 //! Shortcut help opens a grouped action list above the composer and can switch to a keyboard.
 //! Its close hint replaces the final shortcuts row so input and persistent status stay anchored.
 //! Escape dismisses visible shortcut help before editing, transcript backtracking, or interruption.
+//! A paste that creates a draft dismisses the guide just like typing.
 //! Fullscreen limits the composer height; wheel browsing preserves the caret until editor input.
 //! Transcript interactions borrow the hint footer through `ComposerRenderOptions`;
 //! its resolved presentation drives height, painting, and the focused cursor together.
@@ -670,6 +671,7 @@ impl ChatComposerConfig {
 }
 
 pub(crate) struct ChatComposer {
+    enhanced_keys_supported: bool,
     draft: DraftState,
     // Session switches rebuild the composer on the production stack.
     popups: Box<PopupState>,
@@ -788,6 +790,7 @@ impl ChatComposer {
         let default_keymap = RuntimeKeymap::defaults();
 
         let mut this = Self {
+            enhanced_keys_supported,
             draft: DraftState::new(default_keymap.clone()),
             popups: Box::default(),
             picker_usage: PickerUsage::default(),

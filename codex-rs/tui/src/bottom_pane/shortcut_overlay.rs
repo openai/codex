@@ -108,37 +108,81 @@ impl ShortcutView {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct ModifierLayers {
+    left: KeyModifiers,
+    right: KeyModifiers,
+    held: KeyModifiers,
     selected: KeyModifiers,
 }
 
 impl Default for ModifierLayers {
     fn default() -> Self {
         Self {
+            left: KeyModifiers::NONE,
+            right: KeyModifiers::NONE,
+            held: KeyModifiers::NONE,
             selected: KeyModifiers::NONE,
         }
     }
 }
 
+fn modifier_side(key: ModifierKeyCode) -> Option<(KeyModifiers, bool)> {
+    use KeyModifiers as M;
+    use ModifierKeyCode::*;
+    Some(match key {
+        LeftShift => (M::SHIFT, true),
+        RightShift => (M::SHIFT, false),
+        LeftControl => (M::CONTROL, true),
+        RightControl => (M::CONTROL, false),
+        LeftAlt => (M::ALT, true),
+        RightAlt => (M::ALT, false),
+        LeftSuper => (M::SUPER, true),
+        RightSuper => (M::SUPER, false),
+        LeftHyper => (M::HYPER, true),
+        RightHyper => (M::HYPER, false),
+        LeftMeta => (M::META, true),
+        RightMeta => (M::META, false),
+        IsoLevel3Shift | IsoLevel5Shift => return None,
+    })
+}
+
 impl ModifierLayers {
     fn active(self) -> KeyModifiers {
-        self.selected
+        match self.held {
+            KeyModifiers::NONE => self.selected,
+            held => held,
+        }
     }
 
     fn lights(self, key: ModifierKeyCode) -> bool {
-        use KeyModifiers as M;
-        use ModifierKeyCode::*;
-        self.selected.contains(match key {
-            LeftShift | RightShift => M::SHIFT,
-            LeftControl | RightControl => M::CONTROL,
-            LeftAlt | RightAlt => M::ALT,
-            LeftSuper | RightSuper => M::SUPER,
-            LeftHyper | RightHyper => M::HYPER,
-            LeftMeta | RightMeta => M::META,
-            IsoLevel3Shift | IsoLevel5Shift => return false,
+        modifier_side(key).is_some_and(|(modifier, left)| {
+            let side = if left { self.left } else { self.right };
+            self.active().contains(modifier)
+                && (side.contains(modifier) || !(self.left | self.right).contains(modifier))
         })
     }
 
+    pub(super) fn release_held(&mut self) -> bool {
+        let was_held = !self.held.is_empty();
+        self.left = KeyModifiers::NONE;
+        self.right = KeyModifiers::NONE;
+        self.held = KeyModifiers::NONE;
+        was_held
+    }
+
     pub(super) fn handle_key(&mut self, event: KeyEvent, props: &FooterProps) -> bool {
+        if let KeyCode::Modifier(key) = event.code {
+            if let Some((modifier, left)) = modifier_side(key) {
+                let side = if left {
+                    &mut self.left
+                } else {
+                    &mut self.right
+                };
+                // Crossterm includes the key's own modifier bit even on release.
+                side.set(modifier, event.kind != KeyEventKind::Release);
+                self.held = self.left | self.right | (event.modifiers - modifier);
+            }
+            return true;
+        }
         if !props
             .key_hints
             .shortcut_guide
@@ -401,6 +445,12 @@ fn guide_lines(props: &FooterProps, width: u16, height: usize) -> Vec<Line<'stat
             }));
             if !actions.is_empty() && keys.view.is_none() {
                 title.push_span(" · More keys in list".set_style(secondary_text_style()));
+            }
+            let held_hint = " · Hold modifiers".set_style(secondary_text_style());
+            if props.supports_modifier_key_reporting
+                && title.width() + held_hint.width() <= width_usize
+            {
+                title.push_span(held_hint);
             }
             let mut result = word_wrap_lines([title], width_usize);
             result.extend(diagram);

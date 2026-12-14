@@ -242,3 +242,45 @@ async fn escape_closes_shortcut_help_before_transcript_backtracking() -> Result<
     tui.set_owned_screen(/*owned*/ false)?;
     Ok(())
 }
+
+#[tokio::test]
+async fn shortcut_guide_yields_modifier_input_after_paste() -> Result<()> {
+    use crate::chatwidget::tests::helpers::normalize_snapshot_paths;
+    use crate::chatwidget::tests::helpers::render_bottom_popup;
+
+    let mut app = crate::app::test_support::make_test_app().await;
+    app.configure_test_thread(ThreadId::new());
+    let mut server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
+    let mut tui = crate::tui::test_support::make_test_tui()?;
+    for key in [KeyCode::Char('?'), KeyCode::Tab] {
+        app.handle_tui_event(&mut tui, &mut server, TuiEvent::Key(key.into()))
+            .await?;
+    }
+    assert!(app.shortcut_guide_owns_input(&tui));
+    assert!(app.chat_widget.shortcut_guide_is_keyboard());
+    app.handle_tui_event(&mut tui, &mut server, TuiEvent::Paste(String::new()))
+        .await?;
+    assert!(app.shortcut_guide_owns_input(&tui));
+    app.handle_tui_event(&mut tui, &mut server, TuiEvent::Paste("draft".into()))
+        .await?;
+    assert_eq!(app.chat_widget.composer_text_with_pending(), "draft");
+    assert!(!app.shortcut_guide_owns_input(&tui));
+    assert!(!app.chat_widget.shortcut_overlay_visible());
+    let composer = render_bottom_popup(&app.chat_widget, /*width*/ 80);
+    insta::assert_snapshot!(normalize_snapshot_paths(composer), @"
+    › draft
+
+      gpt-test default · /tmp/project
+    ");
+    let modifier = TuiEvent::Key(KeyEvent::new(
+        KeyCode::Modifier(crossterm::event::ModifierKeyCode::LeftShift),
+        KeyModifiers::SHIFT,
+    ));
+    let guide_owns_input = app.shortcut_guide_owns_input(&tui);
+    assert!(
+        !app.chat_widget
+            .handle_shortcut_guide_event(&modifier, guide_owns_input)
+    );
+    server.shutdown().await?;
+    Ok(())
+}

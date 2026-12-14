@@ -972,7 +972,13 @@ fn shortcut_help_stays_above_the_prompt_and_bottom_status() {
         (80, Some(12), 0, None),
     ] {
         if height == Some(24) {
-            assert!(composer.handle_shortcut_view_key(KeyCode::Tab.into()));
+            assert_eq!(
+                composer.handle_shortcut_guide_event(
+                    &crate::tui::TuiEvent::Key(KeyCode::Tab.into()),
+                    /*guide_owns_input*/ true,
+                ),
+                (true, true)
+            );
         }
         let (text, cursor) = render_with_height(&composer, width, /*footer*/ None, height);
         let rows: Vec<_> = text.lines().collect();

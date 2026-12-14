@@ -391,6 +391,9 @@ impl ChatComposer {
             textarea.insert_str_at(textarea.cursor(), "\n\n");
         }
         self.reconcile_deleted_elements(elements_before);
+        if matches!(self.footer.mode, FooterMode::ShortcutOverlay(_)) && !self.is_empty() {
+            self.footer.mode = reset_mode_after_activity(self.footer.mode);
+        }
         self.sync_popups();
         if started_edit {
             self.finish_edit();

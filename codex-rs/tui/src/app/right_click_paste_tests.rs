@@ -103,3 +103,59 @@ async fn pending_primary_paste_survives_release_but_not_other_input() {
         assert_eq!(app.pending_right_click_paste.is_some(), keep);
     }
 }
+
+#[cfg(not(target_os = "android"))]
+#[tokio::test]
+async fn keyboard_guide_modifier_preserves_pending_right_click_paste() -> Result<()> {
+    use crate::clipboard_copy::CopyFormat;
+    use crate::clipboard_copy::CopyStatus;
+    use crossterm::event::ModifierKeyCode;
+
+    let mut app = crate::app::test_support::make_test_app().await;
+    app.local_settings.transcript_mode = TranscriptMode::Owned;
+    app.local_settings.tui.right_click_paste = RightClickPaste::On;
+    let mut server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
+    let mut tui = crate::tui::test_support::make_test_tui()?;
+    tui.set_owned_screen(/*owned*/ true)?;
+    for key in [KeyCode::Char('?'), KeyCode::Tab] {
+        app.handle_tui_event(&mut tui, &mut server, TuiEvent::Key(key.into()))
+            .await?;
+    }
+    assert!(app.shortcut_guide_owns_input(&tui));
+    assert!(app.chat_widget.shortcut_guide_is_keyboard());
+
+    let frames = tui.frame_requester();
+    assert!(matches!(
+        tui.clipboard
+            .copy(Arc::from("pasted draft"), CopyFormat::Markdown, frames),
+        Ok(CopyStatus::Pending(_)),
+    ));
+    assert_eq!(
+        tui.clipboard.poll().map(|(_, result)| result),
+        Some(&Ok(CopyStatus::Confirmed)),
+    );
+    app.start_clipboard_text_paste(
+        &mut tui,
+        PasteSource::Clipboard,
+        /*shortcut*/ None,
+        /*image_error*/ None,
+    );
+    assert!(app.pending_right_click_paste.is_some());
+
+    let shift = KeyEvent::new(
+        KeyCode::Modifier(ModifierKeyCode::LeftShift),
+        KeyModifiers::SHIFT,
+    );
+    app.handle_tui_event(&mut tui, &mut server, TuiEvent::Key(shift))
+        .await?;
+    assert!(app.pending_right_click_paste.is_some());
+    assert!(app.chat_widget.composer_is_empty());
+    app.handle_tui_event(&mut tui, &mut server, TuiEvent::Draw)
+        .await?;
+    assert!(app.pending_right_click_paste.is_none());
+    assert_eq!(app.chat_widget.composer_text_with_pending(), "pasted draft");
+    assert!(!app.chat_widget.shortcut_overlay_visible());
+    tui.set_owned_screen(/*owned*/ false)?;
+    server.shutdown().await?;
+    Ok(())
+}

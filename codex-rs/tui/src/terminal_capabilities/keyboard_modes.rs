@@ -22,6 +22,20 @@ use ratatui::crossterm::execute;
 const DISABLE_KEYBOARD_ENHANCEMENT_ENV_VAR: &str = "CODEX_TUI_DISABLE_KEYBOARD_ENHANCEMENT";
 static REPORTS_KEY_RELEASES: AtomicBool = AtomicBool::new(/*v*/ false);
 
+pub(crate) fn set_modifier_key_reporting(
+    writer: &mut impl Write,
+    enabled: bool,
+) -> std::io::Result<()> {
+    // Kitty reports standalone modifiers in all-keys mode. Change only that
+    // bit on the current screen because it also affects printable input.
+    writer.write_all(if enabled {
+        b"\x1b[=8;2u"
+    } else {
+        b"\x1b[=8;3u"
+    })?;
+    writer.flush()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum VscodeDetection {
     VsCode,
@@ -260,6 +274,10 @@ fn keyboard_enhancement_flags(
     } else {
         flags | KeyboardEnhancementFlags::REPORT_EVENT_TYPES
     }
+}
+
+pub(crate) fn supports_modifier_key_reporting(enhanced_keys_supported: bool) -> bool {
+    !cfg!(windows) && enhanced_keys_supported && reports_key_releases()
 }
 
 pub(crate) fn reports_key_releases() -> bool {

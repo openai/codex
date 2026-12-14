@@ -35,6 +35,10 @@ fn owned_screen_preserves_inline_viewport_across_overlay_handoff_and_resume() {
             "--nocapture",
         ])
         .env(CHILD_ENV, "1")
+        .env("TERM_PROGRAM", "kitty")
+        .env("CODEX_TUI_DISABLE_KEYBOARD_ENHANCEMENT", "0")
+        .env_remove("TMUX")
+        .env_remove("TMUX_PANE")
         .output()
         .expect("run isolated owned-screen child");
     assert!(
@@ -43,6 +47,13 @@ fn owned_screen_preserves_inline_viewport_across_overlay_handoff_and_resume() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr),
     );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let reports: Vec<_> = stdout.match_indices("\x1b[=8;2u").collect();
+    assert_eq!(reports.len(), 2);
+    let between_reports = &stdout[reports[0].0..reports[1].0];
+    assert!(between_reports.contains("\x1b[=8;3u\x1b[?1049h"));
+    assert!(between_reports.contains("\x1b[>7u"));
+
     let mut terminal = vt100::Parser::new(
         /*rows*/ 24, /*cols*/ 80, /*scrollback_len*/ 0,
     );
@@ -207,6 +218,14 @@ async fn owned_screen_lifecycle_child() {
     super::ALTERNATE_SCREEN
         .leave(tui.terminal.backend_mut())
         .expect("suspend screen");
+    // The app can enable reporting on the main screen before the resumed draw.
+    tui.enhanced_keys_supported = true;
+    super::keyboard_modes::set_reports_key_releases(/*reports*/ false);
+    tui.set_shortcut_guide_keyboard_mode(/*enabled*/ true);
+    assert!(!tui.shortcut_guide_reports_modifier_keys);
+    super::keyboard_modes::enable_keyboard_enhancement(tui.terminal.backend_mut());
+    tui.set_shortcut_guide_keyboard_mode(/*enabled*/ true);
+    assert!(tui.shortcut_guide_reports_modifier_keys);
     let resumed = Size::new(/*width*/ 100, /*height*/ 30);
     super::job_control::PreparedResumeAction::RestoreAltScreen
         .apply(&mut tui, resumed)

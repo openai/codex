@@ -859,6 +859,8 @@ impl App {
     fn shortcut_guide_owns_input(&self, tui: &tui::Tui) -> bool {
         self.overlay.is_none()
             && self.chat_widget.shortcut_overlay_visible()
+            && self.chat_widget.composer_is_empty()
+            && !self.workspace_center_owns_input()
             && !self.focused_sidebar_chooser(tui)
             && !(tui.is_owned_screen()
                 && (self.backtrack.overlay_preview_active
@@ -866,6 +868,13 @@ impl App {
                     || self
                         .transcript_view
                         .owns_interaction_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))))
+    }
+
+    fn sync_shortcut_guide_keyboard_mode(&self, tui: &mut tui::Tui) {
+        let enabled = self.shortcut_guide_owns_input(tui)
+            && self.chat_widget.shortcut_guide_is_keyboard()
+            && tui.is_terminal_focused();
+        tui.set_shortcut_guide_keyboard_mode(enabled);
     }
 
     pub(crate) async fn handle_tui_event(
@@ -971,7 +980,12 @@ impl App {
         if self.guard_pending_paste_submission(tui, &event) {
             return Ok(AppRunControl::Continue);
         }
-        self.invalidate_right_click_paste(&event);
+        let modifier_report =
+            matches!(&event, TuiEvent::Key(key) if matches!(key.code, KeyCode::Modifier(_)));
+        // Defer invalidation for standalone reports the keyboard guide may consume.
+        if !modifier_report {
+            self.invalidate_right_click_paste(&event);
+        }
         self.finish_clipboard(tui, &event);
         // Clipboard reads started by the composer already have a validated target.
         let composer_paste = matches!(event, TuiEvent::Draw);
@@ -985,7 +999,26 @@ impl App {
                 TuiEvent::Key(_) | TuiEvent::Paste(_) | TuiEvent::Mouse(_)
             )
         {
+            if modifier_report {
+                self.invalidate_right_click_paste(&event);
+            }
             self.discard_startup_modal_input(tui)?;
+            return Ok(AppRunControl::Continue);
+        }
+        let guide_owns_input = self.shortcut_guide_owns_input(tui);
+        self.sync_shortcut_guide_keyboard_mode(tui);
+        if (modifier_report || !matches!(event, TuiEvent::Key(_)) || !guide_owns_input)
+            && self
+                .chat_widget
+                .handle_shortcut_guide_event(&event, guide_owns_input)
+        {
+            return Ok(AppRunControl::Continue);
+        }
+        if modifier_report {
+            self.invalidate_right_click_paste(&event);
+        }
+        // A terminal can queue modifier reports before the chord hint disables guide mode.
+        if modifier_report && self.key_chord_matcher.is_pending() {
             return Ok(AppRunControl::Continue);
         }
         if matches!(&event, TuiEvent::Key(key) if key.kind != KeyEventKind::Release)
@@ -1269,10 +1302,14 @@ impl App {
             let Some(key_event) = self.route_key_chord_event(tui, key_event) else {
                 return Ok(AppRunControl::Continue);
             };
-            if self.routed_key_activation.is_none()
-                && self.shortcut_guide_owns_input(tui)
-                && self.chat_widget.handle_shortcut_view_key(key_event)
+            let guide_owns_routed_input = self.shortcut_guide_owns_input(tui);
+            if guide_owns_input
+                && self.routed_key_activation.is_none()
+                && self
+                    .chat_widget
+                    .handle_shortcut_guide_event(&TuiEvent::Key(key_event), guide_owns_routed_input)
             {
+                self.sync_shortcut_guide_keyboard_mode(tui);
                 return Ok(AppRunControl::Continue);
             }
             TuiEvent::Key(key_event)
@@ -1516,6 +1553,7 @@ impl App {
                         .selected_index_for_present_view(overview_id)
                         .is_some();
                     self.handle_key_event(tui, app_server, key_event).await;
+                    self.sync_shortcut_guide_keyboard_mode(tui);
                     if overview_was_open
                         && self
                             .chat_widget
@@ -1553,6 +1591,7 @@ impl App {
                             RestrictedInputMode::Disconnected,
                         );
                     }
+                    self.sync_shortcut_guide_keyboard_mode(tui);
                 }
                 TuiEvent::Draw | TuiEvent::Resume | TuiEvent::Resize(_) | TuiEvent::FocusGained => {
                     if self.backtrack_render_pending && !tui.is_owned_screen() {

@@ -25,7 +25,6 @@ use crate::bottom_pane::footer::FooterKeyHints;
 use crate::bottom_pane::footer::FooterProps;
 use crate::key_hint;
 use crossterm::event::KeyCode;
-use crossterm::event::KeyEvent;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Styled;
@@ -105,6 +104,10 @@ impl super::ChatComposer {
     pub(super) fn footer_props(&self) -> FooterProps {
         FooterProps {
             mode: self.footer_mode(),
+            supports_modifier_key_reporting:
+                crate::terminal_capabilities::keyboard_modes::supports_modifier_key_reporting(
+                    self.enhanced_keys_supported,
+                ),
             esc_backtrack_hint: self.footer.esc_backtrack_hint,
             is_task_running: self.is_task_running,
             queue_submissions: self.queue_submissions,
@@ -276,13 +279,43 @@ impl super::ChatComposer {
             && self.custom_footer_height().is_none()
     }
 
-    pub(in crate::bottom_pane) fn handle_shortcut_view_key(&mut self, key: KeyEvent) -> bool {
-        let can_switch = self.is_empty() && !self.keymap.composer.toggle_shortcuts.is_pressed(key);
-        let props = self.footer_props();
-        let FooterMode::ShortcutOverlay(view) = &mut self.footer.mode else {
-            return false;
+    pub(in crate::bottom_pane) fn shortcut_guide_is_keyboard(&self) -> bool {
+        matches!(
+            self.footer.mode,
+            FooterMode::ShortcutOverlay(ShortcutView::Keyboard(_))
+        )
+    }
+
+    pub(in crate::bottom_pane) fn handle_shortcut_guide_event(
+        &mut self,
+        event: &crate::tui::TuiEvent,
+        guide_owns_input: bool,
+    ) -> (bool, bool) {
+        let FooterMode::ShortcutOverlay(mut view) = self.footer.mode else {
+            return (false, false);
         };
-        can_switch && view.handle_key(key, &props)
+        if !guide_owns_input
+            || !self.is_empty()
+            || matches!(
+                event,
+                crate::tui::TuiEvent::FocusLost | crate::tui::TuiEvent::Resume
+            )
+        {
+            let changed = match &mut view {
+                ShortcutView::Keyboard(layers) => layers.release_held(),
+                ShortcutView::List => false,
+            };
+            self.footer.mode = FooterMode::ShortcutOverlay(view);
+            return (false, changed);
+        }
+        if let crate::tui::TuiEvent::Key(key) = event
+            && !self.keymap.composer.toggle_shortcuts.is_pressed(*key)
+            && view.handle_key(*key, &self.footer_props())
+        {
+            self.footer.mode = FooterMode::ShortcutOverlay(view);
+            return (true, true);
+        }
+        (false, false)
     }
 
     pub(super) fn shortcuts_above_composer(&self, options: ComposerRenderOptions<'_>) -> bool {

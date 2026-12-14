@@ -2,7 +2,7 @@
 source: tui/src/bottom_pane/shortcut_overlay_tests.rs
 expression: terminal.backend()
 ---
-"  Keyboard shortcuts  Modifiers: None · F1: Change · Tab: List                                  "
+"  Keyboard shortcuts  Modifiers: None · F1: Change · Tab: List · Hold modifiers                 "
 "  ┌──────────────────────────────────────────────────────────────────────────────────────────┐  "
 "  │  Esc  F1  F2  F3  F4   F5   F6   F7   F8   F9   F10   F11   F12    PrtSc   ScrLk   Pau   │  "
 "  │   │            │   │                   └── Voice                                         │  "

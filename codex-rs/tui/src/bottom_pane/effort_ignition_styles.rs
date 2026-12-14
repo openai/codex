@@ -26,8 +26,8 @@ fn bands(style: IgnitionStyle, tier: EffortTier) -> &'static [Band] {
     match (style, tier) {
         (IgnitionStyle::Wave, EffortTier::Max) => &[(0.10, 0.75, 1.0)],
         (IgnitionStyle::Wave, EffortTier::Ultra) => &[(0.10, 0.70, 1.0), (0.35, 0.55, 1.0)],
-        (IgnitionStyle::Aurora, EffortTier::Max) => &[(0.35, 0.15, 0.0), (-0.50, 0.60, 1.0)],
-        (IgnitionStyle::Aurora, EffortTier::Ultra) => {
+        (IgnitionStyle::Ribbon, EffortTier::Max) => &[(0.35, 0.15, 0.0), (-0.50, 0.60, 1.0)],
+        (IgnitionStyle::Ribbon, EffortTier::Ultra) => {
             &[(0.35, 0.15, 0.0), (-0.50, 0.60, 1.0), (0.75, 0.35, 2.0)]
         }
         (IgnitionStyle::Pulse, EffortTier::Max) => &[(0.10, 0.60, 1.0)],
@@ -133,7 +133,7 @@ fn band_sample(
             let center = ease_in_out(progress) * (width + 2.0 * WAVE_HALF_WIDTH) - WAVE_HALF_WIDTH;
             (0, crest((column - center).abs() / WAVE_HALF_WIDTH))
         }
-        IgnitionStyle::Aurora => {
+        IgnitionStyle::Ribbon => {
             let (speed, phase, hue) = (first, second, third as usize);
             let center =
                 (0.5 + 0.38 * (std::f32::consts::TAU * (speed * elapsed + phase)).sin()) * width;
@@ -174,7 +174,7 @@ fn paint_bands(
 ) {
     let elapsed = elapsed.as_secs_f32();
     let total = style.total_duration(tier).as_secs_f32();
-    let fade = if style == IgnitionStyle::Aurora {
+    let fade = if style == IgnitionStyle::Ribbon {
         envelope(
             elapsed, total, /*fade_in*/ 0.25, /*fade_out*/ 0.40,
         )
@@ -185,7 +185,7 @@ fn paint_bands(
         let mut weights = [0.0_f32; 3];
         for band in bands(style, tier) {
             let (hue, strength) = band_sample(style, band, elapsed, column, canvas.area.width);
-            weights[hue] = if style == IgnitionStyle::Aurora {
+            weights[hue] = if style == IgnitionStyle::Ribbon {
                 weights[hue] + strength
             } else {
                 weights[hue].max(strength)
@@ -206,7 +206,7 @@ fn paint_bands(
             (rgb[1] / weight) as u8,
             (rgb[2] / weight) as u8,
         );
-        let alpha = if style == IgnitionStyle::Aurora {
+        let alpha = if style == IgnitionStyle::Ribbon {
             (weight * 0.40).min(0.50) * fade
         } else {
             weight * 0.55

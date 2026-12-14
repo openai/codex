@@ -2,7 +2,7 @@
 //! active reasoning effort changes to Max or Ultra, plus the persistent
 //! prompt accent that remains while one of those tiers is active.
 //!
-//! Wave, Aurora, and Pulse are text-safe: backgrounds blend underneath the
+//! Wave, Ribbon, and Pulse are text-safe: backgrounds blend underneath the
 //! draft and glyphs only land in empty cells. Real tier changes choose a
 //! random style without repeating the previous one.
 //!
@@ -63,12 +63,12 @@ pub(crate) enum EffortTier {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum IgnitionStyle {
     Wave,
-    Aurora,
+    Ribbon,
     Pulse,
 }
 
 impl IgnitionStyle {
-    const ALL: [Self; 3] = [Self::Wave, Self::Aurora, Self::Pulse];
+    const ALL: [Self; 3] = [Self::Wave, Self::Ribbon, Self::Pulse];
 
     pub(crate) fn random(previous: Option<Self>) -> Self {
         let mut rng = rand::rng();
@@ -83,7 +83,7 @@ impl IgnitionStyle {
     fn total_duration(self, tier: EffortTier) -> Duration {
         let (max, ultra) = match self {
             Self::Wave => (1000, 1300),
-            Self::Aurora => (1300, 1600),
+            Self::Ribbon => (1300, 1600),
             Self::Pulse => (900, 1250),
         };
         Duration::from_millis(match tier {

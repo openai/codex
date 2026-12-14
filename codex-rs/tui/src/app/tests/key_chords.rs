@@ -30,6 +30,7 @@ use crossterm::event::KeyCode;
 use crossterm::event::KeyEvent;
 use crossterm::event::KeyEventKind;
 use crossterm::event::KeyModifiers;
+use crossterm::event::ModifierKeyCode;
 use pretty_assertions::assert_eq;
 
 async fn chord_app() -> Result<(Box<App>, Tui, AppServerSession)> {
@@ -623,6 +624,73 @@ async fn global_chord_keeps_hints_and_completes_before_deadline() -> Result<()> 
     press(&mut app, &mut tui, &mut app_server, ctrl('t')).await?;
     assert!(!app.key_chord_matcher.is_pending());
     assert!(app.overlay.is_some());
+    Ok(())
+}
+
+#[tokio::test]
+async fn command_center_focus_releases_held_shortcut_modifiers() -> Result<()> {
+    let (mut app, mut tui, mut server) = chord_app().await?;
+    for key in [KeyCode::Char('?'), KeyCode::Tab] {
+        press(&mut app, &mut tui, &mut server, key.into()).await?;
+    }
+    let keyboard = render_bottom_popup(&app.chat_widget, /*width*/ 80);
+    let shift = KeyEvent::new(
+        KeyCode::Modifier(ModifierKeyCode::LeftShift),
+        KeyModifiers::SHIFT,
+    );
+    press(&mut app, &mut tui, &mut server, shift).await?;
+    assert!(render_bottom_popup(&app.chat_widget, /*width*/ 80).contains("Modifiers: Shift"));
+
+    let view = app.agents_overview_view(Vec::new(), /*selected_thread_id*/ None);
+    app.agents_overview.workspace.replace_view(view);
+    app.agents_overview.workspace.focus_center();
+    assert!(!app.shortcut_guide_owns_input(&tui));
+    // A queued press must not reactivate the hidden keyboard.
+    press(&mut app, &mut tui, &mut server, shift).await?;
+    app.focus_workspace_composer(&mut tui);
+    assert!(app.shortcut_guide_owns_input(&tui));
+    assert_eq!(
+        render_bottom_popup(&app.chat_widget, /*width*/ 80),
+        keyboard
+    );
+    server.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn queued_modifier_report_preserves_shortcut_guide_chord() -> Result<()> {
+    let (mut app, mut tui, mut app_server) = chord_app().await?;
+    let config = toml::from_str("[global]\nopen_external_editor = 'ctrl-x ctrl-shift-e'")?;
+    apply_keymap(&mut app, config)?;
+
+    press(
+        &mut app,
+        &mut tui,
+        &mut app_server,
+        KeyCode::Char('?').into(),
+    )
+    .await?;
+    assert!(app.chat_widget.shortcut_overlay_visible());
+    assert!(!app.chat_widget.shortcut_guide_is_keyboard());
+    press(&mut app, &mut tui, &mut app_server, KeyCode::Tab.into()).await?;
+    assert!(app.chat_widget.shortcut_guide_is_keyboard());
+    press(&mut app, &mut tui, &mut app_server, ctrl('x')).await?;
+    assert!(app.key_chord_matcher.is_pending());
+
+    let shift = KeyEvent::new(
+        KeyCode::Modifier(ModifierKeyCode::LeftShift),
+        KeyModifiers::SHIFT,
+    );
+    press(&mut app, &mut tui, &mut app_server, shift).await?;
+    let completion = KeyEvent::new(
+        KeyCode::Char('E'),
+        KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+    );
+    press(&mut app, &mut tui, &mut app_server, completion).await?;
+    assert_eq!(
+        app.chat_widget.external_editor_state(),
+        super::ExternalEditorState::Requested
+    );
     Ok(())
 }
 

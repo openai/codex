@@ -759,6 +759,8 @@ pub struct Tui {
     // True when terminal/tab is focused; updated internally from crossterm events
     terminal_focused: Arc<AtomicBool>,
     enhanced_keys_supported: bool,
+    // The current screen's keyboard stack entry can opt into standalone modifier events.
+    shortcut_guide_reports_modifier_keys: bool,
     // Cache the startup result so later configuration loads use the same terminal policy.
     pub(crate) prefer_inline_screen: bool,
     pub(crate) probed_kitty_graphics: Option<bool>,
@@ -850,6 +852,7 @@ impl Tui {
             alt_screen_active: Arc::new(AtomicBool::new(false)),
             terminal_focused: Arc::new(AtomicBool::new(true)),
             enhanced_keys_supported,
+            shortcut_guide_reports_modifier_keys: false,
             prefer_inline_screen: false,
             probed_kitty_graphics: None,
             notification_backend: Some(detect_backend(NotificationMethod::default())),
@@ -1002,6 +1005,20 @@ impl Tui {
         self.enhanced_keys_supported
     }
 
+    pub(crate) fn set_shortcut_guide_keyboard_mode(&mut self, enabled: bool) {
+        let enabled = enabled
+            && keyboard_modes::supports_modifier_key_reporting(self.enhanced_keys_supported);
+        if enabled == self.shortcut_guide_reports_modifier_keys {
+            return;
+        }
+        let result =
+            keyboard_modes::set_modifier_key_reporting(self.terminal.backend_mut(), enabled);
+        // A partial enable write can still take effect. Remember to send the disable.
+        if enabled || result.is_ok() {
+            self.shortcut_guide_reports_modifier_keys = enabled;
+        }
+    }
+
     pub fn is_alt_screen_active(&self) -> bool {
         self.alt_screen_active.load(Ordering::Relaxed)
     }
@@ -1041,6 +1058,8 @@ impl Tui {
     /// Reclaim terminal modes and stderr after a panic hook ran inside a recovery boundary.
     pub(crate) fn recover_after_caught_panic(&mut self) -> Result<()> {
         set_modes()?;
+        let restore_modifier_reporting =
+            std::mem::take(&mut self.shortcut_guide_reports_modifier_keys);
         #[cfg(windows)]
         {
             self.pause_events();
@@ -1061,6 +1080,7 @@ impl Tui {
             self.enter_alt_screen()?;
             self.alt_saved_viewport = saved.or(self.alt_saved_viewport);
         }
+        self.set_shortcut_guide_keyboard_mode(restore_modifier_reporting);
         self.terminal.invalidate_viewport();
         self.frame_requester().schedule_frame();
         Ok(())
@@ -1146,6 +1166,9 @@ impl Tui {
         E: From<io::Error>,
         Fut: Future<Output = std::result::Result<R, E>>,
     {
+        let restore_modifier_reporting = self.shortcut_guide_reports_modifier_keys;
+        self.set_shortcut_guide_keyboard_mode(/*enabled*/ false);
+
         // Restore both screens' input modes before giving the terminal to an editor. Repaint the
         // last frame on the alternate screen so separate-window editors leave Codex visible.
         let was_alt_screen = self.is_alt_screen_active();
@@ -1218,6 +1241,8 @@ impl Tui {
         }
         if let Err(err) = set_modes() {
             tracing::warn!("failed to re-enable terminal modes after external program: {err}");
+        } else {
+            self.shortcut_guide_reports_modifier_keys = false;
         }
         self.terminal.invalidate_cursor_state();
         // After the external program `f` finishes, reset terminal state and flush any buffered keypresses.
@@ -1228,6 +1253,7 @@ impl Tui {
         if was_alt_screen {
             let _ = self.enter_alt_screen();
         }
+        self.set_shortcut_guide_keyboard_mode(restore_modifier_reporting);
 
         crate::terminal_program_status::invalidate_terminal_program_status();
         if let Some(resume) = &mut self.terminal_resume {
@@ -1335,6 +1361,7 @@ impl Tui {
         if !self.alt_screen_enabled {
             return Ok(());
         }
+        self.set_shortcut_guide_keyboard_mode(/*enabled*/ false);
         self.terminal
             .clear_frame_images(&mut self.retained_images)?;
         // Entry can change buffers before later input-mode configuration fails.
@@ -1399,6 +1426,7 @@ impl Tui {
         if !self.alt_screen_enabled || !self.is_alt_screen_active() {
             return Ok(());
         }
+        self.set_shortcut_guide_keyboard_mode(/*enabled*/ false);
         self.terminal
             .clear_frame_images(&mut self.retained_images)?;
         let result = ALTERNATE_SCREEN.leave(self.terminal.backend_mut());

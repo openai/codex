@@ -2123,9 +2123,19 @@ impl BottomPane {
         self.no_modal_or_popup_active() && self.composer.shortcut_overlay_visible()
     }
 
-    pub(crate) fn handle_shortcut_view_key(&mut self, key: KeyEvent) -> bool {
-        let handled = self.composer.handle_shortcut_view_key(key);
-        if handled {
+    pub(crate) fn shortcut_guide_is_keyboard(&self) -> bool {
+        self.composer.shortcut_guide_is_keyboard()
+    }
+
+    pub(crate) fn handle_shortcut_guide_event(
+        &mut self,
+        event: &crate::tui::TuiEvent,
+        guide_owns_input: bool,
+    ) -> bool {
+        let (handled, changed) = self
+            .composer
+            .handle_shortcut_guide_event(event, guide_owns_input);
+        if changed {
             self.request_redraw();
         }
         handled
