@@ -7,6 +7,7 @@ use chrono::DateTime;
 use chrono::NaiveDateTime;
 use chrono::Timelike;
 use chrono::Utc;
+use codex_protocol::RolloutId;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::SessionMeta;
 use codex_protocol::protocol::SessionMetaLine;
@@ -211,8 +212,10 @@ async fn filesystem_repair_preserves_existing_rollout_path() -> anyhow::Result<(
         "Old",
         ThreadHistoryMode::Paginated,
     )?;
-    let old_rollout_path = initial_rollout_path
-        .with_file_name(format!("rollout-2026-06-01T14-26-25-{thread_id}_old.jsonl"));
+    let old_rollout_id = RolloutId::new();
+    let old_rollout_path = initial_rollout_path.with_file_name(format!(
+        "rollout-2026-06-01T14-26-25-{thread_id}_{old_rollout_id}.jsonl"
+    ));
     std::fs::rename(initial_rollout_path, old_rollout_path.as_path())?;
     let active_rollout_path = write_rollout_with_user_message(
         home.path(),
@@ -234,6 +237,7 @@ async fn filesystem_repair_preserves_existing_rollout_path() -> anyhow::Result<(
         .get_thread(thread_id)
         .await?
         .expect("thread should exist");
+    let unchanged = Some(active_metadata.clone());
 
     read_repair_rollout_path(
         Some(runtime.as_ref()),
@@ -242,10 +246,7 @@ async fn filesystem_repair_preserves_existing_rollout_path() -> anyhow::Result<(
         old_rollout_path.as_path(),
     )
     .await;
-    assert_eq!(
-        runtime.get_thread(thread_id).await?,
-        Some(active_metadata.clone())
-    );
+    assert_eq!(runtime.get_thread(thread_id).await?, unchanged);
 
     reconcile_rollout(
         Some(runtime.as_ref()),
@@ -257,7 +258,38 @@ async fn filesystem_repair_preserves_existing_rollout_path() -> anyhow::Result<(
         /*new_thread_memory_mode*/ None,
     )
     .await;
-    assert_eq!(runtime.get_thread(thread_id).await?, Some(active_metadata));
+    assert_eq!(runtime.get_thread(thread_id).await?, unchanged);
+
+    let archive = home.path().join(crate::ARCHIVED_SESSIONS_SUBDIR);
+    std::fs::create_dir(&archive)?;
+    let archived = compressed_rollout_path(&archive.join(active_rollout_path.file_name().unwrap()));
+    let bytes = std::fs::read(&active_rollout_path)?;
+    std::fs::write(&archived, zstd::encode_all(bytes.as_slice(), /*level*/ 1)?)?;
+    let repair = |path| read_repair_rollout_path(Some(&runtime), Some(thread_id), Some(true), path);
+
+    // A copy in the archive does not supersede a live file.
+    repair(&archived).await;
+    assert_eq!(runtime.get_thread(thread_id).await?, unchanged);
+    std::fs::remove_file(&active_rollout_path)?;
+    let compressed = compressed_rollout_path(&active_rollout_path);
+    std::fs::copy(&archived, &compressed)?;
+    repair(&archived).await;
+    assert_eq!(runtime.get_thread(thread_id).await?, unchanged);
+    std::fs::remove_file(compressed)?;
+
+    // A different revision of the same thread is still not the selected rollout.
+    let other = archive.join(old_rollout_path.file_name().unwrap());
+    std::fs::rename(&old_rollout_path, &other)?;
+    repair(&other).await;
+    assert_eq!(runtime.get_thread(thread_id).await?, unchanged);
+
+    repair(&archived).await;
+    let expected = codex_state::ThreadMetadata {
+        rollout_path: archived,
+        archived_at: active_metadata.updated_at.with_nanosecond(0),
+        ..active_metadata
+    };
+    assert_eq!(runtime.get_thread(thread_id).await?, Some(expected));
     Ok(())
 }
 

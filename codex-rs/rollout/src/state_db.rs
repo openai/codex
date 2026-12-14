@@ -1,4 +1,6 @@
 use crate::RolloutItem;
+use crate::compression::compressed_rollout_path;
+use crate::compression::plain_rollout_path;
 use crate::config::RolloutConfig;
 use crate::config::RolloutConfigView;
 use crate::list::Cursor;
@@ -569,17 +571,18 @@ pub async fn read_repair_rollout_path(
 
     // Fast path: update an existing metadata row in place, but avoid writes when
     // read-repair computes no effective change.
-    let mut saw_existing_metadata = false;
     if let Some(thread_id) = thread_id
         && let Ok(Some(metadata)) = ctx.get_thread(thread_id).await
     {
-        // Filesystem repair may seed a missing row, but it must not change an existing row's
-        // selected rollout path. After `thread/revert`, a scan can find multiple immutable
-        // rollouts for one thread and cannot know which one SQLite selected.
         if metadata.rollout_path.as_path() != rollout_path {
+            if archived_only == Some(true)
+                && metadata.archived_at.is_none()
+                && let Err(err) = repair_moved_archive(ctx, &metadata, rollout_path).await
+            {
+                warn!("Could not repair archived rollout for {thread_id}: {err}");
+            }
             return;
         }
-        saw_existing_metadata = true;
         let cwd = normalize_cwd_for_state_db(&metadata.cwd);
         let archived_at = match archived_only {
             Some(true) => Some(metadata.archived_at.unwrap_or(metadata.updated_at)),
@@ -604,13 +607,11 @@ pub async fn read_repair_rollout_path(
         } else {
             return;
         }
-    }
-
-    // Slow path: when the row is missing/unreadable (or direct upsert failed),
-    // rebuild metadata from rollout contents and reconcile it into SQLite.
-    if !saw_existing_metadata {
+    } else {
         warn!("state db discrepancy during read_repair_rollout_path: upsert_needed (slow path)");
     }
+
+    // Rebuild missing or unreadable rows, or retry a failed update, from the rollout.
     let default_provider = crate::list::read_session_meta_line(rollout_path)
         .await
         .ok()
@@ -626,6 +627,41 @@ pub async fn read_repair_rollout_path(
         /*new_thread_memory_mode*/ None,
     )
     .await;
+}
+
+/// Archiving moves the selected file. Reverting keeps the thread ID but changes the filename.
+async fn repair_moved_archive(
+    ctx: &codex_state::StateRuntime,
+    selected: &codex_state::ThreadMetadata,
+    archived: &Path,
+) -> anyhow::Result<()> {
+    let active = plain_rollout_path(&selected.rollout_path);
+    let home = archived.parent().and_then(Path::parent);
+    let (Some(home), Some(name)) = (home, active.file_name()) else {
+        return Ok(());
+    };
+    if !active.starts_with(home.join(crate::SESSIONS_SUBDIR))
+        || plain_rollout_path(archived) != home.join(crate::ARCHIVED_SESSIONS_SUBDIR).join(name)
+        || metadata::thread_id_from_rollout_path(archived) != Some(selected.id)
+    {
+        return Ok(());
+    }
+
+    // Archive and unarchive can restore the same SQLite path and flag. Keep the
+    // selected file stable from the first filesystem check through the update.
+    let locks = Arc::new(crate::WriterLockCoordinator::new(home));
+    let _writer = match locks.try_acquire_for_repair(selected.id) {
+        Ok(guard) => guard,
+        Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => return Ok(()),
+        Err(err) => return Err(err.into()),
+    };
+    if tokio::fs::try_exists(&active).await?
+        || tokio::fs::try_exists(compressed_rollout_path(&active)).await?
+        || crate::list::read_session_meta_line(archived).await?.meta.id != selected.id
+    {
+        return Ok(());
+    }
+    ctx.repair_archived_rollout(selected, archived).await
 }
 
 /// Apply rollout items incrementally to SQLite.
