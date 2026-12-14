@@ -778,6 +778,258 @@ fn inline_code() {
     assert_eq!(text, expected);
 }
 
+mod reply_colors {
+    use super::set_syntax_theme;
+    use crate::history_cell::AgentMarkdownCell;
+    use crate::history_cell::HistoryCell;
+    use crate::history_cell::HistoryRenderMode;
+    use crate::insert_history::HistoryLineWrapPolicy;
+    use crate::insert_history::wrap_history_hyperlink_lines;
+    use crate::render::highlight::highlight_bash_to_lines;
+    use crate::streaming::controller::StreamController;
+    use crate::terminal_hyperlinks::visible_lines;
+    use crate::terminal_palette::DefaultColors;
+    use crate::terminal_palette::StdoutColorLevel;
+    use crate::terminal_palette::indexed_color;
+    use crate::terminal_palette::rgb_color;
+    use crate::terminal_palette::with_test_palette_for_level;
+    use crate::transcript_view::TextLayout;
+    use pretty_assertions::assert_eq;
+    use ratatui::buffer::Buffer;
+    use ratatui::layout::Rect;
+    use ratatui::style::Color;
+    use ratatui::style::Style;
+    use ratatui::text::Line;
+    use std::sync::Arc;
+    use syntect::highlighting::Color as SyntectColor;
+
+    fn palette(bg: (u8, u8, u8)) -> DefaultColors {
+        DefaultColors { bg, fg: None }
+    }
+
+    fn span_style(lines: &[Line<'_>], text: &str) -> Style {
+        for line in lines {
+            if let Some(span) = line.spans.iter().find(|s| s.content.contains(text)) {
+                return line.style.patch(span.style);
+            }
+        }
+        panic!("missing {text:?} in {lines:?}")
+    }
+
+    fn painted(buf: &Buffer, symbol: &str) -> Color {
+        let cell = buf.content.iter().find(|c| c.symbol() == symbol).unwrap();
+        cell.fg
+    }
+
+    fn set_reply_theme(code: (u8, u8, u8)) {
+        use syntect::highlighting::StyleModifier;
+        use syntect::highlighting::Theme;
+        use syntect::highlighting::ThemeItem;
+
+        let rgb = |(r, g, b)| SyntectColor { r, g, b, a: 255 };
+        let item = |scope: &str, color| ThemeItem {
+            scope: scope.parse().unwrap(),
+            style: StyleModifier {
+                foreground: Some(rgb(color)),
+                ..StyleModifier::default()
+            },
+        };
+        set_syntax_theme(Theme {
+            scopes: vec![
+                item(
+                    "markup.inline.raw.string.markdown, string, entity.name.type",
+                    code,
+                ),
+                item("markup.quote.markdown", (95, 175, 95)),
+            ],
+            ..Theme::default()
+        });
+    }
+
+    #[test]
+    fn markdown_colors_avoid_the_quote_foreground() {
+        set_reply_theme((48, 136, 48));
+        let mut black = palette((0, 0, 0));
+        black.fg = Some((255, 255, 255));
+        // On #777, black is the only fixed palette entry with 4.5:1 contrast.
+        let gray = palette((119, 119, 119));
+        for (colors, quote, token) in [(Some(black), 71, 35), (Some(gray), 16, 16), (None, 71, 71)]
+        {
+            with_test_palette_for_level(colors, StdoutColorLevel::Ansi256, || {
+                let source = "> Run `make` now.\n>\n> | Field | Fruit | Phase and a long label | Color | Level | Label | Final |\n> |---|---|---|---|---|---|---|\n> | Good | Apple | Done | Blue | High | Value | Done |";
+                let reply = AgentMarkdownCell::new(source.into(), &std::env::temp_dir());
+                let area = Rect::new(0, 0, 36, 1);
+                let lines = reply.retained_hyperlink_lines(area.width, /*detailed*/ false);
+                let mut buf = Buffer::empty(area);
+                TextLayout::new(lines, area.width).render(area, &mut buf, /*start_row*/ 0);
+                assert_eq!(painted(&buf, "R"), indexed_color(quote));
+                assert_eq!(painted(&buf, "m"), indexed_color(token));
+                let rows = reply.scrollback_lines(area.width, HistoryRenderMode::Rich);
+                let policy = HistoryLineWrapPolicy::PreWrap;
+                let (rows, _) = wrap_history_hyperlink_lines(&rows, area.width.into(), policy);
+                assert_eq!(rows[0].line.style.fg, None);
+                let lines = visible_lines(rows);
+                assert_eq!(span_style(&lines, "make").fg, Some(painted(&buf, "m")));
+                if colors.is_none() {
+                    assert_eq!(span_style(&lines, "Fruit").fg, Some(indexed_color(quote)));
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn markdown_colors_distinguish_code_from_default_black_on_gray() {
+        set_reply_theme((25, 0, 0));
+        let mut colors = palette((119, 119, 119));
+        colors.fg = Some((0, 0, 0));
+        with_test_palette_for_level(Some(colors), StdoutColorLevel::Ansi256, || {
+            let reply = AgentMarkdownCell::new("Run `make` now.".into(), &std::env::temp_dir());
+            let style = span_style(&reply.display_lines(/*width*/ 80), "make");
+            assert_eq!(style, Style::new().fg(indexed_color(/*index*/ 16)).bold());
+        });
+    }
+
+    #[test]
+    fn markdown_colors_keep_inline_code_readable_on_a_matching_background() {
+        let gray = (238, 238, 238);
+        set_reply_theme(gray);
+        let mut colors = palette(gray);
+        colors.fg = Some((0, 0, 0));
+        with_test_palette_for_level(Some(colors), StdoutColorLevel::Ansi256, || {
+            let reply = AgentMarkdownCell::new("Run `make` now.".into(), &std::env::temp_dir());
+            let lines = reply.display_lines(/*width*/ 80);
+            assert_eq!(
+                span_style(&lines, "make"),
+                Style::new().fg(indexed_color(/*index*/ 242))
+            );
+            assert_eq!(span_style(&lines, "now"), Style::default());
+        });
+    }
+
+    #[test]
+    fn markdown_colors_keep_inline_emphasis_across_wrapping() {
+        set_reply_theme((24, 64, 24));
+        with_test_palette_for_level(/*colors*/ None, StdoutColorLevel::Ansi256, || {
+            let reply = AgentMarkdownCell::new("**Run** `make all`".into(), &std::env::temp_dir());
+            // The reply gutter takes two columns in addition to the content width.
+            let rows = [10, 24].map(|width| reply.display_lines(width + 2));
+            insta::assert_debug_snapshot!(rows);
+        });
+    }
+
+    #[test]
+    fn markdown_colors_in_live_replies_and_history() {
+        set_reply_theme((24, 64, 24));
+        let source = "Before `MANUSCRIPT_DIR` and normal text after it.\n";
+        let cwd = std::env::temp_dir();
+        let level = StdoutColorLevel::Ansi256;
+        let light = palette((141, 186, 141));
+        let dark = palette((58, 58, 58));
+        let mut stream = StreamController::new(Some(78), &cwd, HistoryRenderMode::Rich);
+        with_test_palette_for_level(Some(light), level, || stream.push(source));
+        let live = with_test_palette_for_level(Some(dark), level, || {
+            stream.on_commit_tick_batch(usize::MAX).0.unwrap()
+        });
+        let history = AgentMarkdownCell::new(source.into(), &cwd);
+        let area = Rect::new(0, 0, 80, 1);
+        let (deferred, held) = with_test_palette_for_level(Some(light), level, || {
+            let rows = history.scrollback_lines(area.width, HistoryRenderMode::Rich);
+            let lines = history.retained_hyperlink_lines(area.width, /*detailed*/ false);
+            (rows, TextLayout::new(lines, area.width))
+        });
+        let mut green_prose = dark;
+        // Match the readable code color on the dark background (index 108).
+        green_prose.fg = Some((135, 175, 135));
+        let rgb = Style::new().fg(rgb_color((24, 64, 24)));
+        let indexed = |index| Style::new().fg(indexed_color(index));
+        for (colors, level, expected) in [
+            (Some(dark), level, indexed(/*index*/ 108).bold()),
+            (Some(green_prose), level, indexed(/*index*/ 107)),
+            (Some(light), level, indexed(/*index*/ 237).bold()),
+            (None, level, Style::new().fg(Color::Reset).bold()),
+            (Some(light), StdoutColorLevel::TrueColor, rgb),
+        ] {
+            with_test_palette_for_level(colors, level, || {
+                // Selection and Find repaint the same layout without rebuilding its source.
+                let mut buf = Buffer::empty(area);
+                held.render(area, &mut buf, /*start_row*/ 0);
+                assert_eq!(Some(painted(&buf, "M")), expected.fg);
+                let policy = HistoryLineWrapPolicy::PreWrap;
+                let (written, _) =
+                    wrap_history_hyperlink_lines(&deferred, area.width.into(), policy);
+                for lines in [
+                    visible_lines(written),
+                    live.display_lines(/*width*/ 80),
+                    history.transcript_lines(/*width*/ 80),
+                ] {
+                    assert_eq!(span_style(&lines, "MANUSCRIPT_DIR"), expected);
+                    assert_eq!(span_style(&lines, "normal"), Style::default());
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn markdown_colors_keep_shared_styles_across_stream_ticks() {
+        set_reply_theme((24, 64, 24));
+        with_test_palette_for_level(/*colors*/ None, StdoutColorLevel::Ansi256, || {
+            let cwd = std::env::temp_dir();
+            let mut stream = StreamController::new(Some(10), &cwd, HistoryRenderMode::Rich);
+            stream.push("`first` and `second` and `third` and `fourth`\n");
+            let mut next_styles = || {
+                let cell = stream.on_commit_tick_batch(/*max_lines*/ 1).0.unwrap();
+                let rows = cell.scrollback_lines(/*width*/ 12, HistoryRenderMode::Rich);
+                Arc::clone(&rows[0].source.as_ref().unwrap().styles)
+            };
+            assert!(Arc::ptr_eq(&next_styles(), &next_styles()));
+        });
+    }
+
+    #[test]
+    fn markdown_colors_skip_code_blocks_and_keep_inline_cues_after_them() {
+        set_reply_theme((0, 96, 0));
+        let cwd = std::env::temp_dir();
+        let script = "echo 'hello'";
+        let table = "| Resource `id` | State |\n| --- | --- |\n| Run `make` | Done |\nUse `build` for HTML:";
+        let strong = "**".repeat(crate::markdown_copy::MAX_COPY_DEPTH);
+        let reply = AgentMarkdownCell::new(
+            format!(
+                "```bash\n{script}\n```\n\n{table}\n\n{strong}Run `deep` and [use `local` here](./script.sh){strong}"
+            ),
+            &cwd,
+        );
+        for colors in [Some(palette((255, 255, 255))), None] {
+            with_test_palette_for_level(colors, StdoutColorLevel::Ansi256, || {
+                let mut stream = StreamController::new(Some(78), &cwd, HistoryRenderMode::Rich);
+                stream.push("```bash\necho ready\n");
+                stream.push("echo 'done'\n");
+                let live = stream.on_commit_tick_batch(usize::MAX).0.unwrap();
+                let bash = live.display_lines(/*width*/ 80);
+                let rows = reply.transcript_lines(/*width*/ 80);
+                let raw = span_style(&highlight_bash_to_lines(script), "hello");
+                assert!(matches!(raw.fg, Some(Color::Rgb(..))));
+                for (lines, word) in [(&bash, "done"), (&rows, "hello")] {
+                    assert_eq!(span_style(lines, word), raw);
+                }
+                if colors.is_some() {
+                    let header = span_style(&rows, "Resource").fg;
+                    assert!(matches!(header, Some(Color::Indexed(_))));
+                    return;
+                }
+                let code = Style::new().fg(Color::Reset).bold();
+                assert_eq!(span_style(&rows, "make"), code);
+                assert_eq!(span_style(&rows, "build"), code);
+                assert_eq!(
+                    span_style(&rows, "deep"),
+                    Style::new().fg(Color::Reset).underlined()
+                );
+                assert_eq!(span_style(&rows, "local"), span_style(&rows, "deep"));
+                assert_eq!(span_style(&rows, "id"), code.underlined());
+            });
+        }
+    }
+}
+
 #[test]
 fn inline_code_and_file_paths_follow_syntax_theme() {
     let markdown = "# Heading\n\n**Bold** *Italic* [Link](https://example.com)\n\n> Quote\n\n1. Ordered\n\n- Unordered\n\nUse `src/main.rs` and [](./src/lib.rs).";

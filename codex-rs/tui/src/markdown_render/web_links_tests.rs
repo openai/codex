@@ -61,11 +61,13 @@ fn bare_link_styling_preserves_tabs_and_unicode() {
 
 #[test]
 fn bare_urls_keep_link_style_when_wrapped_in_tables() {
-    let text = Text::from(visible_lines(render(
-        "| Resource |\n| --- |\n| https://example.com/docs |",
-        /*width*/ 20,
-        WebLinkDisplay::LabelOnly,
-    )));
+    let text = crate::terminal_palette::with_test_palette(/*colors*/ None, || {
+        Text::from(visible_lines(render(
+            "| Resource |\n| --- |\n| https://example.com/docs |",
+            /*width*/ 20,
+            WebLinkDisplay::LabelOnly,
+        )))
+    });
     assert_debug_snapshot!(text);
 }
 

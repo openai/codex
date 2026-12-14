@@ -265,7 +265,7 @@ pub(crate) fn wrap_history_hyperlink_lines(
     let mut wrapped_rows = 0usize;
 
     for line in lines {
-        let line_wrapped = match wrap_policy {
+        let mut line_wrapped = match wrap_policy {
             HistoryLineWrapPolicy::Terminal => vec![line.clone()],
             HistoryLineWrapPolicy::PreWrapAtWidth(max_width)
                 if usize::from(max_width) < wrap_width =>
@@ -305,6 +305,11 @@ pub(crate) fn wrap_history_hyperlink_lines(
                 )
             }
         };
+        // Deferred rows still have their original theme colors. Resolve them
+        // against the current background before bidi projection drops the source.
+        for row in &mut line_wrapped {
+            crate::style::ReplyColors::paint(row, /*scrollback*/ true);
+        }
         wrapped_rows += line_wrapped
             .iter()
             .map(|wrapped_line| physical_row_count(&wrapped_line.line, wrap_width))

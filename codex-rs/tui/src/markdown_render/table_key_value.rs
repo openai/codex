@@ -14,6 +14,7 @@ use crate::wrapping::word_wrap_line;
 use ratatui::style::Style;
 use ratatui::text::Line;
 use ratatui::text::Span;
+use unicode_segmentation::UnicodeSegmentation;
 
 const FIELD_LEADING_PADDING: usize = 1;
 const FIELD_GAP: usize = 2;
@@ -257,12 +258,34 @@ fn label_line(header: &TableCell, style: Style) -> HyperlinkLine {
         }
         label = join_lines(label, line.clone());
     }
-    if label.hyperlinks.is_empty() {
-        label.line = Line::from(Span::styled(header.plain_text(), style));
-    } else {
-        for span in &mut label.line.spans {
-            span.style = style;
-        }
+    // Keep literal boundaries, but paint a split grapheme in its first span
+    // so the label takes the same width as the plain text used for alignment.
+    if label.hyperlinks.is_empty()
+        && let Some(source) = &label.source
+        && !source.text.is_ascii()
+        && label.line.spans.len() > 1
+    {
+        let mut boundaries = source
+            .text
+            .grapheme_indices(/*is_extended*/ true)
+            .map(|(i, _)| i);
+        let mut offset = 0;
+        let mut end = 0;
+        label.line.spans.retain_mut(|span| {
+            offset += span.content.len();
+            if offset <= end {
+                return false;
+            }
+            let start = end;
+            end = boundaries
+                .find(|&i| i >= offset)
+                .unwrap_or(source.text.len());
+            span.content = source.text[start..end].to_owned().into();
+            true
+        });
+    }
+    for span in &mut label.line.spans {
+        span.style = style;
     }
     label
 }

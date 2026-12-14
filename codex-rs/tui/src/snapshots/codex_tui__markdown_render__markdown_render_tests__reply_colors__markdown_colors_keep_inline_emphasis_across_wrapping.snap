@@ -1,0 +1,26 @@
+---
+source: tui/src/markdown_render_tests.rs
+expression: rows
+---
+[
+    [
+        Line::from_iter([
+            Span::from("• ").dim(),
+            Span::from("Run").bold(),
+            Span::from(" "),
+            Span::from("make").fg(Color::Reset).underlined(),
+        ]),
+        Line::from_iter([
+            Span::from("  "),
+            Span::from("all").fg(Color::Reset).underlined(),
+        ]),
+    ],
+    [
+        Line::from_iter([
+            Span::from("• ").dim(),
+            Span::from("Run").bold(),
+            Span::from(" "),
+            Span::from("make all").fg(Color::Reset).underlined(),
+        ]),
+    ],
+]

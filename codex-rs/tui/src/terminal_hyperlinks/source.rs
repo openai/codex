@@ -1,5 +1,6 @@
 //! Logical text and margins retained when display wrapping removes whitespace or adds a gutter.
 
+use ratatui::style::Modifier;
 use ratatui::style::Style;
 use ratatui::text::Line;
 use ratatui::text::Span;
@@ -24,6 +25,8 @@ pub(crate) enum LineWrapPolicy {
 pub(crate) struct LogicalLineSource {
     pub(crate) text: Arc<str>,
     pub(crate) message: bool,
+    /// Resolve assistant Markdown foregrounds at paint time, even in a pinned transcript.
+    pub(crate) markdown_reply: bool,
     /// Paragraph embedding levels indexed by logical byte, shared across wrapped message rows.
     pub(crate) bidi: Option<Arc<[unicode_bidi::Level]>>,
     pub(crate) copy: Option<Arc<crate::markdown_copy::CopyLine>>,
@@ -33,6 +36,9 @@ pub(crate) struct LogicalLineSource {
     pub(crate) copy_as_prose: bool,
     /// Span styles share the text's byte coordinates, including whitespace omitted by wrapping.
     pub(crate) styles: Arc<[(Range<usize>, Style)]>,
+    /// Modifiers across the original spans, so wrapped rows can choose the same emphasis
+    /// without scanning the entire logical line for each fragment.
+    pub(crate) span_modifiers: Modifier,
     /// Row style, applied beneath explicit span styles just like ratatui's `Line`.
     pub(crate) line_style: Style,
     /// A later uniform span-style patch, such as the dim/italic reasoning treatment.
@@ -51,11 +57,13 @@ impl LogicalLineSource {
         Self {
             text: text.into(),
             message: false,
+            markdown_reply: false,
             bidi: None,
             copy: None,
             labelled_body: None,
             copy_as_prose: false,
             styles: vec![(0..end, Style::default())].into(),
+            span_modifiers: Modifier::empty(),
             line_style: Style::default(),
             span_style: Style::default(),
             range: 0..end,
@@ -79,6 +87,7 @@ impl LogicalLineSource {
             .spans
             .iter()
             .map(|span| {
+                source.span_modifiers |= span.style.add_modifier;
                 let start = offset;
                 offset += span.content.len();
                 (start..offset, span.style)
@@ -114,11 +123,13 @@ impl LogicalLineSource {
         Self {
             text: Arc::clone(&self.text),
             message: self.message,
+            markdown_reply: self.markdown_reply,
             bidi: self.bidi.clone(),
             copy: self.copy.clone(),
             labelled_body: self.labelled_body.clone(),
             copy_as_prose: self.copy_as_prose,
             styles: Arc::clone(&self.styles),
+            span_modifiers: self.span_modifiers,
             line_style: self.line_style,
             span_style: self.span_style,
             range: self.range.start + start - source_start..self.range.start + end - source_start,

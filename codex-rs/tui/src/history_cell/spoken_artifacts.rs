@@ -155,8 +155,10 @@ pub(super) fn annotate_spoken_artifacts(lines: &mut [HyperlinkLine], cwd: &Path)
             }
         }
         first.styles = styles.into();
+        first.span_modifiers |= Modifier::UNDERLINED;
         for source in sources {
             source.styles = Arc::clone(&first.styles);
+            source.span_modifiers = first.span_modifiers;
         }
     }
 }

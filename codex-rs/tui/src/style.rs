@@ -2,6 +2,7 @@
 //! Informative accents meet minimum contrast on known backgrounds and supported palettes.
 
 mod contrast;
+pub(crate) use contrast::ReplyColors;
 
 use crate::color::blend;
 use crate::color::is_light;

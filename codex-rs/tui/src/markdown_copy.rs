@@ -88,6 +88,8 @@ pub(crate) enum Inline {
     Code,
     /// Copy a generated file target literally without changing mixed-selection Markdown.
     Literal,
+    /// Paint the target like code while copying its original Markdown formatting.
+    FormattedPath,
     /// Balance parser events for links whose visible text has no copied wrapper.
     Ignored,
 }
@@ -145,6 +147,7 @@ pub(crate) struct CopyLine {
     pub(crate) omit: bool,
     runs: Vec<(Range<usize>, Vec<Inline>)>,
     pub(crate) literal_ranges: Vec<Range<usize>>,
+    pub(crate) formatted_paths: Vec<Range<usize>>,
 }
 
 /// Keep literal prompt spacing when parsing only changed whitespace, and retain the source
@@ -201,10 +204,16 @@ impl CopyLine {
         if length == 0 {
             return;
         }
+        let start = self.byte_len();
+        let inline = if let [marks @ .., Inline::FormattedPath] = inline {
+            self.formatted_paths.push(start..start + length);
+            marks
+        } else {
+            inline
+        };
+        // Code and generated targets are leaves, even below the copy formatting limit.
+        let literal = matches!(inline.last(), Some(Inline::Code | Inline::Literal));
         let inline = &inline[..inline.len().min(MAX_COPY_DEPTH)];
-        let literal = inline
-            .iter()
-            .any(|mark| matches!(mark, Inline::Code | Inline::Literal));
         let mut inline = inline
             .iter()
             .filter(|mark| !matches!(mark, Inline::Ignored | Inline::Literal))
@@ -212,7 +221,6 @@ impl CopyLine {
             .collect::<Vec<_>>();
         inline.sort();
         inline.dedup();
-        let start = self.byte_len();
         // Keep literal spans separate so they never split context-sensitive prose escaping.
         if literal {
             if let Some(range) = self.literal_ranges.last_mut()
@@ -230,6 +238,13 @@ impl CopyLine {
         } else {
             self.runs.push((start..start + length, inline));
         }
+    }
+
+    /// Restore inline marks from a former table cell without replacing the prose block or prefix.
+    pub(crate) fn take_inline_from(&mut self, cell: Self) {
+        self.runs = cell.runs;
+        self.literal_ranges = cell.literal_ranges;
+        self.formatted_paths = cell.formatted_paths;
     }
 
     fn is_literal(&self, range: &Range<usize>) -> bool {
@@ -312,7 +327,10 @@ impl CopyLine {
                                 .replace('\r', "%0D");
                             append_inline(&mut out, &format!("[{trimmed}](<{destination}>)"));
                         }
-                        Inline::Code | Inline::Literal | Inline::Ignored => unreachable!(),
+                        Inline::Code
+                        | Inline::Literal
+                        | Inline::FormattedPath
+                        | Inline::Ignored => unreachable!(),
                     }
                     out.push_str(&body[body.trim_end().len()..]);
                 }

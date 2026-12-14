@@ -24,10 +24,9 @@ pub fn best_color_for_level(target: (u8, u8, u8), color_level: StdoutColorLevel)
 }
 
 pub(crate) fn effective_stdout_color_level() -> StdoutColorLevel {
-    // A scoped probe result fixes the test terminal at truecolor, including a failed probe.
     #[cfg(test)]
-    if TEST_DEFAULT_COLORS.with(|colors| colors.get().is_some()) {
-        return StdoutColorLevel::TrueColor;
+    if let Some((_, level)) = TEST_PALETTE.get() {
+        return level;
     }
 
     crate::terminal_capabilities::terminal_color_level()
@@ -93,15 +92,18 @@ impl From<crate::terminal_probe::DefaultColors> for DefaultColors {
 }
 
 #[cfg(test)]
+type TestPalette = (Option<DefaultColors>, StdoutColorLevel);
+
+#[cfg(test)]
 thread_local! {
-    static TEST_DEFAULT_COLORS: std::cell::Cell<Option<Option<DefaultColors>>> = const {
+    static TEST_PALETTE: std::cell::Cell<Option<TestPalette>> = const {
         std::cell::Cell::new(None)
     };
 }
 
 pub fn default_colors() -> Option<DefaultColors> {
     #[cfg(test)]
-    if let Some(colors) = TEST_DEFAULT_COLORS.with(std::cell::Cell::get) {
+    if let Some((colors, _)) = TEST_PALETTE.get() {
         return colors;
     }
 
@@ -119,12 +121,24 @@ pub(crate) fn with_test_default_colors<T>(
 
 #[cfg(test)]
 pub(crate) fn with_test_palette<T>(colors: Option<DefaultColors>, render: impl FnOnce() -> T) -> T {
-    TEST_DEFAULT_COLORS.with(|override_colors| {
-        let previous = override_colors.replace(Some(colors));
-        let result = render();
-        override_colors.set(previous);
-        result
-    })
+    with_test_palette_for_level(colors, StdoutColorLevel::TrueColor, render)
+}
+
+#[cfg(test)]
+pub(crate) fn with_test_palette_for_level<T>(
+    colors: Option<DefaultColors>,
+    level: StdoutColorLevel,
+    render: impl FnOnce() -> T,
+) -> T {
+    struct Restore(Option<TestPalette>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            TEST_PALETTE.set(self.0);
+        }
+    }
+
+    let _restore = Restore(TEST_PALETTE.replace(Some((colors, level))));
+    render()
 }
 
 pub fn default_fg() -> Option<(u8, u8, u8)> {
