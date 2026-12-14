@@ -13,6 +13,18 @@ use rama_tcp::client::Request;
 use std::sync::Arc;
 use tokio::net::TcpListener;
 
+#[cfg(windows)]
+#[test]
+fn windows_lookups_do_not_expand_dns_search_suffixes() {
+    for (host, absolute) in [
+        ("blocked", "blocked."),
+        ("blocked.example.com", "blocked.example.com."),
+        ("blocked.example.com.", "blocked.example.com."),
+    ] {
+        assert_eq!(lookup_name(&host.parse().expect("valid domain")), absolute);
+    }
+}
+
 #[tokio::test]
 async fn native_resolution_supports_both_address_families() {
     let domain: Domain = "localhost".parse().expect("valid domain");
