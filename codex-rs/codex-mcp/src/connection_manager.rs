@@ -56,6 +56,7 @@ use crate::rmcp_client::DEFAULT_STARTUP_TIMEOUT;
 use crate::rmcp_client::DEFAULT_TOOL_TIMEOUT;
 use crate::rmcp_client::ManagedClient;
 use crate::rmcp_client::StartupOutcomeError;
+use crate::rmcp_client::discovery_tags;
 use crate::rmcp_client::prepare_codex_apps_tools_for_model;
 use crate::rmcp_client::prepare_regular_mcp_tools_for_model;
 use crate::runtime::McpPublicationGate;
@@ -596,6 +597,8 @@ impl McpConnectionSet {
             };
             let metadata = McpServerMetadata::new(server_key.clone(), &server);
             let configured_config = server.config().clone();
+            // Capture the session policy before server overrides or local stdio discovery.
+            let session_tags = discovery_tags(default_protocol_mode, &configured_config);
             let protocol_mode = if matches!(
                 &configured_config.transport,
                 McpServerTransportConfig::StreamableHttp { .. }
@@ -1116,6 +1119,7 @@ impl McpConnectionSet {
                     })
                     .map(|manager| manager.auth_change_state_receiver()),
                 protocol_mode,
+                session_tags,
                 defer_startup,
                 catalog_item_limit,
                 connection_pool,

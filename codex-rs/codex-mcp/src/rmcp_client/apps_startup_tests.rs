@@ -51,6 +51,7 @@ async fn start_overlapping_apps_clients(
             sharing_declined: None,
             server_capabilities: Arc::default(),
             is_codex_apps_mcp_server: true,
+            session_tags: Default::default(),
             startup_timeout,
             tx_event: None,
             elicitation_requests: elicitation_requests.clone(),
