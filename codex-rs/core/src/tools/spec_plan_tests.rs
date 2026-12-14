@@ -739,10 +739,10 @@ async fn reviewer_tool_policy_respect_managed_shell_restrictions() {
 async fn reviewer_tool_policy_preserve_code_mode() {
     let (mut session, mut turn) = make_session_and_context().await;
     session.tool_policy = Arc::new(codex_guardian_reviewer::reviewer_tool_policy());
-    set_features(
-        &mut turn,
-        &[Feature::CodeMode, Feature::DeferEnvironmentContext],
-    );
+    set_feature(&mut turn, Feature::CodeMode, /*enabled*/ true);
+    update_turn_settings_for_test(&mut turn, |settings| {
+        Arc::make_mut(&mut settings.model_info).defer_environment_context = true;
+    });
     let turn = Arc::new(turn);
     let step_context = StepContext::for_test(Arc::clone(&turn));
 
@@ -781,11 +781,9 @@ async fn reviewer_tool_policy_preserve_code_mode() {
 #[tokio::test]
 async fn environment_info_precedes_other_core_tools() {
     let plan = probe(|turn| {
-        set_feature(
-            turn,
-            Feature::DeferEnvironmentContext,
-            /*enabled*/ true,
-        )
+        update_turn_settings_for_test(turn, |settings| {
+            Arc::make_mut(&mut settings.model_info).defer_environment_context = true;
+        });
     })
     .await;
     assert_eq!(
@@ -822,7 +820,9 @@ async fn reviewer_tool_policy_require_managed_secondary_environments() {
         let (mut session, mut turn) = make_session_and_context().await;
         session.tool_policy = Arc::new(codex_guardian_reviewer::reviewer_tool_policy());
         set_feature(&mut turn, Feature::ViewImage, /*enabled*/ true);
-        set_feature(&mut turn, Feature::DeferEnvironmentContext, defer);
+        update_turn_settings_for_test(&mut turn, |settings| {
+            Arc::make_mut(&mut settings.model_info).defer_environment_context = defer;
+        });
         let TurnEnvironmentState::Ready(primary) = turn
             .initial_environments
             .environments

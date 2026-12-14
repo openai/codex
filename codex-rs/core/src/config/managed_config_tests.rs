@@ -1084,6 +1084,7 @@ shell_tool = false
 #[test_case::test_case(Feature::Personality; "personality")]
 #[test_case::test_case(Feature::GuardianThreadContext; "guardian thread context")]
 #[test_case::test_case(Feature::Worktrees; "worktrees")]
+#[test_case::test_case(Feature::DeferEnvironmentContext; "defer environment context")]
 #[test_case::test_case(Feature::RealtimeConversation; "realtime conversation")]
 #[test_case::test_case(Feature::ShellZshFork; "shell zsh fork")]
 #[test_case::test_case(Feature::UnifiedExecZshFork; "unified exec zsh fork")]

@@ -461,11 +461,7 @@ impl Session {
         }
         if turn_context.config.include_environment_context {
             world_state.host_roster_reader = self.host_roster_reader(turn_context).cloned();
-            let mode = if turn_context
-                .config
-                .features
-                .enabled(Feature::DeferEnvironmentContext)
-            {
+            let mode = if step_context.settings.model_info.defer_environment_context {
                 EnvironmentContextMode::Roster
             } else {
                 EnvironmentContextMode::Inline

@@ -520,6 +520,9 @@ pub struct ModelInfo {
     /// Opt in to the message_user namespace and tool search for asynchronous messaging.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub deferred_message_user_tools: bool,
+    /// Keep environment IDs in context and expose details through the environment_info tool.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub defer_environment_context: bool,
     /// Whether experimental context management may be activated at session startup.
     #[serde(default)]
     pub supports_experimental_context: bool,
@@ -1323,6 +1326,7 @@ mod tests {
             input_modalities: default_input_modalities(),
             supports_search_tool: false,
             deferred_message_user_tools: false,
+            defer_environment_context: false,
             supports_experimental_context: false,
             use_responses_lite: false,
             supports_reasoning_effort_updates: false,
@@ -2090,6 +2094,7 @@ mod tests {
         assert!(!model.supports_image_detail_original);
         assert_eq!(model.web_search_tool_type, WebSearchToolType::Text);
         assert!(!model.supports_search_tool);
+        assert!(!model.defer_environment_context);
         assert!(!model.supports_experimental_context);
         assert!(!model.use_responses_lite);
         assert!(!model.supports_reasoning_effort_updates);

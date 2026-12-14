@@ -1420,7 +1420,7 @@ fn add_core_tool_sources(context: &CoreToolPlanContext<'_>, registry: &mut ToolR
     let config = &context.turn_context.config;
     let id_only_context = tool_environment_mode(context.environments).has_environment()
         && config.include_environment_context
-        && config.features.enabled(Feature::DeferEnvironmentContext);
+        && context.model_info.defer_environment_context;
     if id_only_context {
         registry.add(EnvironmentInfoHandler);
     }

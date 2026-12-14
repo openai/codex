@@ -4665,12 +4665,9 @@ async fn code_mode_environment_info_tracks_turn_permissions() -> Result<()> {
     let test = test_codex()
         .with_config(|config| {
             config.features.enable(Feature::CodeModeOnly).unwrap();
-            config
-                .features
-                .enable(Feature::DeferEnvironmentContext)
-                .unwrap();
             config.workspace_roots = vec![config.cwd.clone()];
         })
+        .with_model_info_override("gpt-5.5", |model| model.defer_environment_context = true)
         .build_with_auto_env(&server)
         .await?;
     let selection = test.executor_environment().selection();

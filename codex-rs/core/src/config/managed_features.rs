@@ -281,6 +281,7 @@ fn parse_feature_requirements(
         }
         if [
             Feature::Worktrees.key(),
+            Feature::DeferEnvironmentContext.key(),
             Feature::RealtimeConversation.key(),
         ]
         .contains(&key.as_str())

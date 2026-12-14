@@ -1060,13 +1060,13 @@ async fn reviewer_fixture(
     kind: ChildKind,
     prewarm: Option<&WebSocketTestServer>,
 ) -> anyhow::Result<ReviewerFixture> {
-    reviewer_fixture_with_features(kind, prewarm, &[]).await
+    reviewer_fixture_with_context_mode(kind, prewarm, /*deferred*/ false).await
 }
 
-async fn reviewer_fixture_with_features(
+async fn reviewer_fixture_with_context_mode(
     kind: ChildKind,
     prewarm: Option<&WebSocketTestServer>,
-    features: &'static [Feature],
+    deferred: bool,
 ) -> anyhow::Result<ReviewerFixture> {
     let named = matches!(kind, ChildKind::Named);
     let url = prewarm.map(|server| format!("{}/v1", server.uri()));
@@ -1090,18 +1090,13 @@ retrieval_instructions = "{RETRIEVAL}"
         })
         .with_history_mode(ThreadHistoryMode::Paginated)
         .with_model_info_override("gpt-5.6-luna", move |model| {
+            model.defer_environment_context = deferred;
             if named {
                 model.auto_review_model_override = Some(model.slug.clone());
                 model.tool_mode = Some(codex_protocol::openai_models::ToolMode::Direct);
             }
         })
         .with_config(move |config| {
-            for &feature in features {
-                config
-                    .features
-                    .enable(feature)
-                    .expect("enable test feature");
-            }
             // Enable auto-review only for the manually installed GV3 lifecycle below.
             // The fixture manager installs GV2 before it knows about GV3.
             config.approvals_reviewer = ApprovalsReviewer::User;
@@ -1564,19 +1559,18 @@ async fn overlapping_reviews_fork_prior_history_and_current_subscriptions() -> a
 }
 
 /// The reviewer gets the selected environment's cwd inline or through the advertised tool.
-#[test_case::test_case(&[]; "inline")]
-#[test_case::test_case(&[Feature::DeferEnvironmentContext]; "deferred")]
+#[test_case::test_case(false; "inline")]
+#[test_case::test_case(true; "deferred")]
 #[tokio::test]
-async fn reviewer_environment_context(features: &'static [Feature]) -> anyhow::Result<()> {
+async fn reviewer_environment_context(deferred: bool) -> anyhow::Result<()> {
     core_test_support::skip_if_no_network!(Ok(()));
     let fixture =
-        reviewer_fixture_with_features(ChildKind::Named, /*prewarm*/ None, features).await?;
+        reviewer_fixture_with_context_mode(ChildKind::Named, /*prewarm*/ None, deferred).await?;
     let review = reserve(&fixture.root).await?;
     let (reviewer, _) = fixture.load_reviewer(review.thread_id()).await?;
     let selection = fixture.harness.test().executor_environment().selection();
     let id = &selection.environment_id;
     let cwd = selection.cwd.inferred_native_path_string();
-    let deferred = features.contains(&Feature::DeferEnvironmentContext);
     let mut replies = Vec::new();
     if deferred {
         let args = json!({ "environment_id": id }).to_string();

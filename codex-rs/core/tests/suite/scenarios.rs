@@ -121,6 +121,7 @@ use core_test_support::responses::ev_message_item_added;
 use core_test_support::responses::ev_output_text_delta;
 use core_test_support::responses::ev_response_created;
 use core_test_support::responses::ev_tool_search_call;
+use core_test_support::responses::mount_sse_once;
 use core_test_support::responses::mount_sse_sequence;
 use core_test_support::responses::sse;
 use core_test_support::responses::start_mock_server;
@@ -4520,10 +4521,6 @@ async fn environment_info_tool_defers_facts_until_lookup() -> Result<()> {
                 config.workspace_roots = vec![config.cwd.clone()];
                 config
                     .features
-                    .enable(Feature::DeferEnvironmentContext)
-                    .unwrap();
-                config
-                    .features
                     .set_enabled(Feature::CodeMode, code_mode)
                     .unwrap();
                 config
@@ -4531,6 +4528,7 @@ async fn environment_info_tool_defers_facts_until_lookup() -> Result<()> {
                     .set_enabled(Feature::CodeModeOnly, code_mode)
                     .unwrap();
             })
+            .with_model_info_override("gpt-5.5", |model| model.defer_environment_context = true)
             .build_with_auto_env(&server)
             .await?;
         let selection = test.executor_environment().selection();
@@ -4630,6 +4628,63 @@ async fn environment_info_tool_defers_facts_until_lookup() -> Result<()> {
         ));
     }
     insta::assert_snapshot!(snapshots.join("\n\n"));
+    Ok(())
+}
+
+/// Switching models appends matching environment facts or a roster without
+/// rewriting earlier turns. Staying on the same model needs no update.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn environment_info_follows_model_changes() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let server = start_mock_server().await;
+    let test = test_codex()
+        .with_config(configure_scenario_catalog)
+        .with_model_info_override("deferred-env", |model| {
+            model.defer_environment_context = true
+        })
+        .build_with_auto_env(&server)
+        .await?;
+
+    let mut history = Vec::new();
+    for (model, deferred, updates) in [
+        ("deferred-env", true, 1),
+        ("gpt-5.5", false, 2),
+        ("deferred-env", true, 3),
+        ("deferred-env", true, 3),
+    ] {
+        let mock = mount_sse_once(&server, sse(vec![ev_completed("done")])).await;
+        test.codex
+            .update_thread_settings(ThreadSettingsOverrides {
+                model: Some(model.to_string()),
+                ..Default::default()
+            })
+            .await?;
+        test.submit_text_turn("Check the workspace.").await?;
+        let request = mock.single_request();
+        let tools = request.body_json();
+        let lookup = tools["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| tool["name"] == "environment_info");
+        let contexts = request
+            .message_input_texts("user")
+            .into_iter()
+            .filter(|text| text.starts_with("<environment_context>"))
+            .collect::<Vec<_>>();
+        assert_eq!(contexts.len(), updates);
+        assert!(contexts.starts_with(&history));
+        let current = contexts.last().unwrap();
+        assert_eq!(
+            (
+                lookup,
+                current.contains("<cwd>"),
+                current.contains("<shell>")
+            ),
+            (deferred, !deferred, !deferred)
+        );
+        history = contexts;
+    }
     Ok(())
 }
 

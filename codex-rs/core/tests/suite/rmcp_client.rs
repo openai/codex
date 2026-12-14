@@ -3708,6 +3708,7 @@ async fn stdio_image_responses_are_sanitized_for_text_only_model() -> anyhow::Re
                 input_modalities: vec![InputModality::Text],
                 supports_search_tool: false,
                 deferred_message_user_tools: false,
+                defer_environment_context: false,
                 supports_experimental_context: false,
                 use_responses_lite: false,
                 supports_reasoning_effort_updates: false,

@@ -3105,13 +3105,11 @@ async fn deferred_executor_stays_pending_after_materialization() -> Result<()> {
         ],
     )
     .await;
-    let mut builder = test_codex_with_wait_for_environment().with_config(|config| {
-        config.features.enable(Feature::DeferredExecutor).unwrap();
-        config
-            .features
-            .enable(Feature::DeferEnvironmentContext)
-            .unwrap();
-    });
+    let mut builder = test_codex_with_wait_for_environment()
+        .with_model_info_override("gpt-5.5", |model| model.defer_environment_context = true)
+        .with_config(|config| {
+            config.features.enable(Feature::DeferredExecutor).unwrap();
+        });
     let test = expect_startup(builder.build(&server)).await;
     let environment_manager = test.thread_manager.environment_manager();
     let provider = Arc::new(FailingNoiseConnectProvider::default());
