@@ -258,6 +258,7 @@ async fn native_model_list_bypasses_the_cloud_command_queue() -> color_eyre::Res
     let (client, mut commands, _events) = CloudClient::channel_with_native(
         /*capacity*/ 1,
         Some(native),
+        /*viewer*/ None,
         /*title_client*/ None,
         /*plugin_catalog*/ None,
     );

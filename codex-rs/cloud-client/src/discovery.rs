@@ -8,12 +8,14 @@ use prost::Message;
 use std::collections::HashMap;
 use std::fmt;
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub enum ThreadSortKey {
     #[default]
     CreatedAt,
     UpdatedAt,
     RecencyAt,
+    /// Native section order always requires a named section.
+    SectionPosition(String),
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -73,18 +75,44 @@ macro_rules! redacted_debug {
 redacted_debug!(ThreadListQuery, ThreadPage);
 
 impl Client {
+    /// Resolve a saved ID only when Cloud confirms it belongs in active history.
+    pub async fn discover_thread(
+        &self,
+        thread_id: &str,
+    ) -> Result<Option<(ThreadSnapshot, bool)>, Error> {
+        let payload = match self.read_thread_payload(thread_id).await {
+            Err(Error::Rpc(status)) if matches!(status.code, 5 | 7) => return Ok(None),
+            result => result?,
+        };
+        let metadata = wire::ReadThreadMetadata::decode(payload.clone())
+            .map_err(|_| Error::InvalidResponse)?;
+        match (metadata.archived, metadata.discoverable) {
+            (Some(false), Some(true)) => {}
+            (Some(true), _) | (_, Some(false)) => return Ok(None),
+            _ => return Err(Error::InvalidResponse),
+        }
+        let unread = metadata
+            .read_state
+            .is_some_and(|state| state.first_unread.is_some());
+        let thread = Self::decode_thread_response(payload, thread_id)?;
+        Ok(Some((thread, unread)))
+    }
+
     /// Returns one bounded native page. Read failures are not retried automatically.
     pub async fn list_threads(&self, query: &ThreadListQuery) -> Result<ThreadPage, Error> {
+        let (sort_key, section_id) = match &query.sort_key {
+            ThreadSortKey::CreatedAt => (1, None),
+            ThreadSortKey::UpdatedAt => (2, None),
+            ThreadSortKey::RecencyAt => (3, None),
+            ThreadSortKey::SectionPosition(id) => (4, Some(id)),
+        };
         let bytes = self
             .raw_unary(
                 wire::ListThreadsRequest {
                     cursor: query.cursor.clone(),
                     limit: query.limit,
-                    sort_key: Some(match query.sort_key {
-                        ThreadSortKey::CreatedAt => 1,
-                        ThreadSortKey::UpdatedAt => 2,
-                        ThreadSortKey::RecencyAt => 3,
-                    }),
+                    sort_key: Some(sort_key),
+                    section_id: section_id.map(|id| wire::StringPatch { set: id.clone() }),
                     sort_direction: Some(match query.sort_direction {
                         ThreadSortDirection::Asc => 1,
                         ThreadSortDirection::Desc => 2,
@@ -105,7 +133,15 @@ impl Client {
                 .ok_or(Error::InvalidResponse)?
                 .values
                 .into_iter()
-                .map(ThreadSnapshot::decode)
+                .map(|row| {
+                    let thread = ThreadSnapshot::decode(row)?;
+                    // Older servers may ignore new filters. Never present ordinary history as pins.
+                    let actual = thread.section.as_ref().and_then(|s| s.id.as_ref());
+                    if section_id.is_some() && actual != section_id {
+                        return Err(Error::InvalidResponse);
+                    }
+                    Ok(thread)
+                })
                 .collect::<Result<_, _>>()?,
             read_states: response
                 .read_states
@@ -150,10 +186,45 @@ impl Client {
             backwards_cursor: response.backwards_cursor,
         })
     }
+
+    /// Move a thread without loading it. An absent section removes its placement.
+    pub async fn move_thread_to_section(
+        &self,
+        thread_id: String,
+        section_id: Option<String>,
+        before_thread_id: Option<String>,
+    ) -> Result<(), crate::MutationError> {
+        if thread_id.trim().is_empty() {
+            return Err(crate::MutationError::InvalidRequest);
+        }
+        let payload = self
+            .mutate(
+                wire::MoveThreadToSectionRequest {
+                    thread_id,
+                    section_id,
+                    before_thread_id,
+                },
+                "/oaiproto.codex_app_server_backend.ThreadService/MoveThreadToSection",
+            )
+            .await?;
+        crate::wire::EmptyResponse::decode(payload)
+            .map_err(|_| crate::MutationError::OutcomeUnknown(Error::InvalidResponse))?;
+        Ok(())
+    }
 }
 
 mod wire {
     use super::*;
+
+    #[derive(Clone, Message)]
+    pub(super) struct ReadThreadMetadata {
+        #[prost(message, optional, tag = "2")]
+        pub read_state: Option<ThreadReadState>,
+        #[prost(bool, optional, tag = "3")]
+        pub archived: Option<bool>,
+        #[prost(bool, optional, tag = "4")]
+        pub discoverable: Option<bool>,
+    }
 
     #[derive(Clone, Message)]
     pub(super) struct ListThreadsRequest {
@@ -169,6 +240,22 @@ mod wire {
         pub archived: Option<bool>,
         #[prost(message, optional, tag = "6")]
         pub originators: Option<StringList>,
+        #[prost(message, optional, tag = "9")]
+        pub section_id: Option<StringPatch>,
+    }
+    #[derive(Clone, Message)]
+    pub(super) struct StringPatch {
+        #[prost(string, tag = "1")]
+        pub set: String,
+    }
+    #[derive(Clone, Message)]
+    pub(super) struct MoveThreadToSectionRequest {
+        #[prost(string, tag = "1")]
+        pub thread_id: String,
+        #[prost(string, optional, tag = "2")]
+        pub section_id: Option<String>,
+        #[prost(string, optional, tag = "3")]
+        pub before_thread_id: Option<String>,
     }
     #[derive(Clone, Message)]
     pub(super) struct StringList {

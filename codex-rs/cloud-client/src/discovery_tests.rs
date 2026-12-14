@@ -4,6 +4,66 @@ use super::*;
 use pretty_assertions::assert_eq;
 
 #[tokio::test]
+async fn moves_and_lists_a_thread_in_native_section_order() {
+    let thread = Bytes::from_static(
+        b"\x22\x00\x28\x00\x32\x01/\x48\x00\x72\x01t\x82\x01\x00\xaa\x01\x00\
+          \xca\x01\x18\x0a\x0b\x0a\x03red\x12\x04star\x12\x01s\x1a\x06Pinned\xd0\x01\x2a\
+          \xda\x01\x00\xe2\x01\x02\x08\x01\xea\x01\x02\x12\x00\x80\x02\x00",
+    );
+    let mut rows = Vec::new();
+    prost::encoding::bytes::encode(1, &thread, &mut rows);
+    let mut page = Vec::new();
+    prost::encoding::bytes::encode(1, &Bytes::from(rows), &mut page);
+    let responses =
+        [&[][..], &page, &[], &page].map(|data| response(vec![frame(data)], tonic::Status::ok("")));
+    let mut fixture = fixture_responses(responses.into()).await;
+    fixture
+        .client
+        .move_thread_to_section("t".into(), Some("s".into()), Some("u".into()))
+        .await
+        .unwrap();
+    assert_request(
+        &mut fixture,
+        "MoveThreadToSection",
+        b"\x0a\x01t\x12\x01s\x1a\x01u",
+    )
+    .await;
+    let mut query = ThreadListQuery {
+        sort_key: ThreadSortKey::SectionPosition("s".into()),
+        sort_direction: ThreadSortDirection::Asc,
+        ..Default::default()
+    };
+    let page = fixture.client.list_threads(&query).await.unwrap();
+    assert_eq!(page.data, vec![ThreadSnapshot::decode(thread).unwrap()]);
+    let row = &serde_json::to_value(page).unwrap()["data"][0];
+    let appearance = serde_json::json!({"color": "red", "icon": "star"});
+    let section = serde_json::json!({"id": "s", "name": "Pinned", "appearance": appearance});
+    assert_eq!(row["section"], section);
+    assert_eq!(row["sectionEnteredAt"], 42);
+    assert_request(
+        &mut fixture,
+        "ListThreads",
+        b"\x18\x04\x20\x01\x28\x00\x32\x00\x4a\x03\x0a\x01s",
+    )
+    .await;
+    fixture
+        .client
+        .move_thread_to_section(
+            "t".into(),
+            /*section_id*/ None,
+            /*before_thread_id*/ None,
+        )
+        .await
+        .unwrap();
+    assert_request(&mut fixture, "MoveThreadToSection", b"\x0a\x01t").await;
+    query.sort_key = ThreadSortKey::SectionPosition("other".into());
+    assert!(matches!(
+        fixture.client.list_threads(&query).await,
+        Err(Error::InvalidResponse)
+    ));
+}
+
+#[tokio::test]
 async fn discovery_preserves_pagination_and_order_on_each_request() {
     let payload = b"\x0a\x00\x12\x04next\x1a\x04back";
     let mut fixture = fixture_responses(vec![
@@ -56,9 +116,16 @@ async fn discovery_lists_archived_threads_and_restores_the_selected_thread() {
     prost::encoding::bytes::encode(1, &thread, &mut response_thread);
     let mut response_page = Vec::new();
     prost::encoding::bytes::encode(1, &Bytes::from(response_thread.clone()), &mut response_page);
+    let mut active = response_thread.clone();
+    active.extend_from_slice(b"\x18\x00\x20\x01");
+    let mut archived = response_thread.clone();
+    archived.extend_from_slice(b"\x18\x01\x20\x01");
     let mut fixture = fixture_responses(vec![
         response(vec![frame(&response_page)], tonic::Status::ok("")),
         response(vec![frame(&response_thread)], tonic::Status::ok("")),
+        response(vec![frame(&response_thread)], tonic::Status::ok("")),
+        response(vec![frame(&archived)], tonic::Status::ok("")),
+        response(vec![frame(&active)], tonic::Status::ok("")),
         response(vec![frame(&response_thread)], tonic::Status::ok("")),
     ])
     .await;
@@ -89,6 +156,15 @@ async fn discovery_lists_archived_threads_and_restores_the_selected_thread() {
     let restored = fixture.client.unarchive_thread(&row.id).await.unwrap();
     assert_eq!(restored, *row);
     assert_request(&mut fixture, "UnarchiveThread", b"\x0a\x06legacy").await;
+    assert_eq!(fixture.client.discover_thread(&row.id).await.unwrap(), None);
+    assert_eq!(
+        fixture.client.discover_thread(&row.id).await.unwrap(),
+        Some((restored, false))
+    );
+    assert!(matches!(
+        fixture.client.discover_thread(&row.id).await,
+        Err(Error::InvalidResponse)
+    ));
 }
 
 #[tokio::test]

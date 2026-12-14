@@ -652,6 +652,7 @@ impl App {
                     .await;
                 let mut reads = tokio::task::JoinSet::new();
                 for thread_id in thread_ids {
+                    let fresh = threads.contains_key(&thread_id);
                     let listed = threads
                         .get(&thread_id)
                         .filter(|_| cloud)
@@ -722,6 +723,11 @@ impl App {
                                     response.thread.name = thread.name;
                                     response.thread.updated_at = thread.updated_at;
                                     response.thread.recency_at = thread.recency_at;
+                                    if fresh {
+                                        response.thread.section = thread.section;
+                                        response.thread.section_entered_at =
+                                            thread.section_entered_at;
+                                    }
                                     unread = listed_unread;
                                 }
                                 Some((

@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::app::agents_overview_discovery::AgentsOverviewDiscovery;
+use crate::app::agents_overview_discovery::list_pinned_threads;
 use crate::app::backend_sessions::BackendSessions;
 use crate::app::resume_preparation::BackendSettings;
 use crate::app::tests::test_thread_session;
@@ -955,6 +956,8 @@ async fn overview_recovers_a_cloud_task_after_a_missed_unarchive() -> Result<()>
     let reopened = tokio::time::timeout(timeout, next_cloud_overview_list(&mut commands)).await?;
     let mut listed = current.clone();
     listed.name = Some("Renamed in Cloud".to_string());
+    listed.section = Some(serde_json::from_value(json!({"id":"s", "name":"Pinned"}))?);
+    listed.section_entered_at = Some(42);
     listed.updated_at += 1;
     listed.recency_at = Some(listed.updated_at);
     let unread = json!({"revision": "1", "firstUnread": {"type": "threadStart"}});
@@ -1022,6 +1025,9 @@ async fn overview_recovers_a_cloud_task_after_a_missed_unarchive() -> Result<()>
             .unwrap();
     }
     finish_overview_refresh(&mut app, &cloud, &mut events).await;
+    // A retained row must not overwrite a subsequent unpin from thread/read.
+    listed.section = None;
+    listed.section_entered_at = None;
     listed.status = current.status;
     assert_eq!(app.threads.overview.threads[&thread_id], Some(listed));
     assert!(app.threads.overview.unread.contains(&thread_id));
@@ -1465,6 +1471,41 @@ async fn enter_overview_thread(
         }
     })
     .await?
+}
+
+#[tokio::test]
+async fn cloud_pins_keep_all_pages_without_a_local_source_query() {
+    use codex_app_server_protocol::ThreadStatus::Idle;
+
+    let (cloud, mut commands, _events) =
+        overview_session_stub(BackendId::new(), ThreadParamsMode::Cloud);
+    let handle = cloud.request_handle();
+    let rows = [ThreadId::new(), ThreadId::new()].map(|id| {
+        let mut row = overview_thread(id, /*parent_thread_id*/ None, "Task", Idle);
+        row.originator = Some("codex_cloud".into());
+        row.source = codex_app_server_protocol::SessionSource::Custom("codex-cloud-agent".into());
+        row
+    });
+    let pages = async {
+        for (row, cursor, next) in [
+            (&rows[0], None, Some("more")),
+            (&rows[1], Some("more"), None),
+        ] {
+            let command = commands.recv().await.unwrap();
+            assert!(matches!(command.operation, CloudOperation::Request(request)
+                if matches!(request.as_ref(), ClientRequest::ThreadList { params, .. }
+                    if params.sort_key == Some(ThreadSortKey::SectionPosition)
+                        && params.cursor.as_deref() == cursor
+                        && params.source_kinds.as_deref() == Some(&[])
+                        && params.originators == crate::app_server_session::discovery_originators(&handle))));
+            let page = json!({"data": [row], "nextCursor": next});
+            command.response.send(Ok(Ok(page))).unwrap();
+        }
+        drop(commands);
+    };
+    let pins = list_pinned_threads(&handle, /*archived*/ false);
+    let (pins, ()) = tokio::join!(pins, pages);
+    assert_eq!(pins.unwrap().unwrap(), rows.map(|row| (row, false)));
 }
 
 async fn reject_cloud_pinned_list(commands: &mut mpsc::Receiver<CloudCommand>) {

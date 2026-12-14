@@ -38,10 +38,26 @@ fn unsupported_filters_do_not_return_unrelated_cloud_rows() {
         json!({"sourceKinds": ["exec"]}),
         json!({"attachedToThreadId": "other"}),
         json!({"modelProviders": ["other"]}),
+        json!({"sectionId": "other"}),
+        json!({"sortKey": "section_position"}),
+        json!({"sortKey": "section_position", "sectionId": "s", "includedThreadIds": []}),
     ] {
         let params = serde_json::from_value(filter).unwrap();
         assert!(thread_list_query(params).is_err());
     }
+}
+
+#[test]
+fn named_cloud_sections_default_to_ascending_position() {
+    let params =
+        serde_json::from_value(json!({"sortKey": "section_position", "sectionId": "pins"}))
+            .unwrap();
+    let query = thread_list_query(params).unwrap();
+    assert!(matches!(query.sort_key, cloud::ThreadSortKey::SectionPosition(id) if id == "pins"));
+    assert!(matches!(
+        query.sort_direction,
+        cloud::ThreadSortDirection::Asc
+    ));
 }
 
 fn message() -> protocol::TurnStartParams {

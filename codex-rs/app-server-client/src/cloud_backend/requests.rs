@@ -36,6 +36,7 @@ pub(super) enum Response {
     Attach(Box<protocol::ThreadResumeResponse>),
     Archived(String),
     NameSaved(protocol::ThreadSetNameParams),
+    SectionMoved(protocol::ThreadSectionChangedNotification),
 }
 
 pub(crate) async fn list_turns(
@@ -128,11 +129,35 @@ impl Requests {
             Request::GetAccount { .. } => serde_json::to_value(&self.account)?,
             Request::ThreadList { params, .. } => {
                 let query = thread_list_query(params)?;
-                let mut page = self.client.list_threads(&query).await?;
+                let mut page = match self.client.list_threads(&query).await {
+                    Err(cloud::Error::Rpc(status))
+                        if matches!(query.sort_key, cloud::ThreadSortKey::SectionPosition(_))
+                            && status.code == 3
+                            && status.message == "thread sections are not enabled" =>
+                    {
+                        return Err(UnsupportedOperation("Thread sections".to_owned()).into());
+                    }
+                    result => result?,
+                };
                 for thread in &mut page.data {
                     use_paginated_history(thread);
                 }
                 serde_json::to_value(page)?
+            }
+            Request::ThreadSectionMove { params, .. } => {
+                self.client
+                    .move_thread_to_section(
+                        params.thread_id.clone(),
+                        params.section_id.clone(),
+                        params.before_thread_id,
+                    )
+                    .await?;
+                return Ok(Response::SectionMoved(
+                    protocol::ThreadSectionChangedNotification {
+                        thread_id: params.thread_id,
+                        section_id: params.section_id,
+                    },
+                ));
             }
             Request::ThreadSetName { mut params, .. } => {
                 params.name = params.name.trim().to_owned();
@@ -341,7 +366,9 @@ fn thread_list_query(params: protocol::ThreadListParams) -> Result<cloud::Thread
     if !matches!(sources, [] | [Cli, VsCode] | [VsCode, Cli])
         || params.cwd.is_some()
         || params.search_term.is_some()
-        || params.section_id.is_some()
+        || (params.section_id.is_some()
+            && (params.sort_key != Some(protocol::ThreadSortKey::SectionPosition)
+                || params.included_thread_ids.is_some()))
         || params.project_id.is_some()
         || params.parent_thread_id.is_some()
         || params.ancestor_thread_id.is_some()
@@ -367,10 +394,18 @@ fn thread_list_query(params: protocol::ThreadListParams) -> Result<cloud::Thread
             Some(protocol::ThreadSortKey::UpdatedAt) => cloud::ThreadSortKey::UpdatedAt,
             Some(protocol::ThreadSortKey::RecencyAt) => cloud::ThreadSortKey::RecencyAt,
             Some(protocol::ThreadSortKey::SectionPosition) => {
-                bail!("Cloud section ordering is not supported yet.");
+                let id = params
+                    .section_id
+                    .flatten()
+                    .filter(|id| !id.trim().is_empty())
+                    .ok_or_else(|| eyre!("Cloud section ordering requires a section ID."))?;
+                cloud::ThreadSortKey::SectionPosition(id)
             }
         },
         sort_direction: match params.sort_direction {
+            None if params.sort_key == Some(protocol::ThreadSortKey::SectionPosition) => {
+                cloud::ThreadSortDirection::Asc
+            }
             Some(protocol::SortDirection::Asc) => cloud::ThreadSortDirection::Asc,
             Some(protocol::SortDirection::Desc) | None => cloud::ThreadSortDirection::Desc,
         },

@@ -206,6 +206,7 @@ pub struct CloudRequestHandle {
     pub(super) attached: Arc<AtomicBool>,
     commands: mpsc::Sender<CloudCommand>,
     native: Option<Arc<codex_cloud_client::Client>>,
+    viewer: Option<Arc<(String, String)>>,
     prepared_turns: Option<(Arc<str>, Arc<codex_cloud_client::Client>)>,
     title_client: Option<Arc<CloudTitleClient>>,
     pub(super) plugin_catalog: Option<Arc<CloudPluginCatalog>>,
@@ -275,7 +276,7 @@ impl CloudClient {
         mpsc::UnboundedSender<AppServerEvent>,
     ) {
         Self::channel_with_native(
-            capacity, /*native*/ None, /*title_client*/ None,
+            capacity, /*native*/ None, /*viewer*/ None, /*title_client*/ None,
             /*plugin_catalog*/ None,
         )
     }
@@ -283,6 +284,7 @@ impl CloudClient {
     pub(super) fn channel_with_native(
         capacity: usize,
         native: Option<codex_cloud_client::Client>,
+        viewer: Option<(String, String)>,
         title_client: Option<CloudTitleClient>,
         plugin_catalog: Option<CloudPluginCatalog>,
     ) -> (
@@ -306,6 +308,7 @@ impl CloudClient {
                     visible: automatic.then(Default::default),
                     history_login: None,
                     native: native.map(Arc::new),
+                    viewer: viewer.map(Arc::new),
                     prepared_turns: None,
                     title_client: title_client.map(Arc::new),
                     skill_download: SkillDownloads::default(),
@@ -411,6 +414,29 @@ impl CloudRequestHandle {
             return Ok(Some(Vec::new()));
         };
         catalog.uploaded_skills().await
+    }
+
+    /// The user and workspace of this connection, even if the local login changes later.
+    pub fn viewer(&self) -> Option<(&str, &str)> {
+        self.viewer
+            .as_deref()
+            .map(|(user, account)| (user.as_str(), account.as_str()))
+    }
+
+    /// Look up a saved ID outside the current history page without opening the thread.
+    pub async fn discover_thread(
+        &self,
+        thread_id: &str,
+    ) -> color_eyre::Result<Option<(codex_app_server_protocol::Thread, bool)>> {
+        let Some(client) = &self.native else {
+            return Ok(None);
+        };
+        let Some((mut thread, unread)) = client.discover_thread(thread_id).await? else {
+            return Ok(None);
+        };
+        crate::cloud_backend::use_paginated_history(&mut thread);
+        let thread = serde_json::from_value(serde_json::to_value(thread)?)?;
+        Ok(Some((thread, unread)))
     }
 
     /// Whether the worker has an installed reply stream that can deliver inventory updates.
@@ -744,6 +770,7 @@ impl CloudRequestHandle {
                 visible: None,
                 history_login: self.plugin_catalog.clone().filter(|_| visible),
                 native: None,
+                viewer: None,
                 prepared_turns,
                 title_client: None,
                 skill_download: SkillDownloads::default(),

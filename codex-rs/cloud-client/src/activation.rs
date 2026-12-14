@@ -69,6 +69,8 @@ pub struct ThreadSnapshot {
     pub created_at: i64,
     pub updated_at: i64,
     pub recency_at: Option<i64>,
+    pub(crate) section: Option<wire::ThreadSection>,
+    section_entered_at: Option<i64>,
     pub status: ThreadStatus,
     pub path: Option<String>,
     pub cwd: String,
@@ -347,6 +349,11 @@ impl ThreadSnapshot {
     }
 
     fn try_from_wire(thread: wire::Thread, raw_protobuf: Bytes) -> Result<Self, Error> {
+        if let Some(section) = &thread.section
+            && (section.id.as_deref().is_none_or(str::is_empty) || section.name.is_none())
+        {
+            return Err(Error::InvalidResponse);
+        }
         Ok(Self {
             id: nonempty(thread.id)?,
             session_id: required(thread.session_id)?,
@@ -363,6 +370,8 @@ impl ThreadSnapshot {
             created_at: required(thread.created_at)?,
             updated_at: required(thread.updated_at)?,
             recency_at: thread.recency_at,
+            section: thread.section,
+            section_entered_at: thread.section_entered_at,
             status: parse_status(required(thread.status)?)?,
             path: thread.path,
             cwd: nonempty(thread.cwd)?,

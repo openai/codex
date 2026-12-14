@@ -149,7 +149,7 @@ async fn cli_cloud_checks_policy_for_the_workspace_selected_at_connect() {
 }
 
 #[tokio::test]
-async fn rejected_rename_preserves_loaded_cloud_thread_name() -> Result<()> {
+async fn rejected_metadata_requests_preserve_the_loaded_cloud_thread() -> Result<()> {
     let server = MockServer::start().await;
     let home = tempfile::tempdir()?;
     let config = crate::legacy_core::config::ConfigBuilder::default()
@@ -176,6 +176,7 @@ async fn rejected_rename_preserves_loaded_cloud_thread_name() -> Result<()> {
                 "modelProvider": "openai", "createdAt": 0, "updatedAt": 0,
                 "status": {"type": "idle"}, "cwd": home.path(), "cliVersion": "",
                 "source": "cli", "turns": [], "name": "Old",
+                "section": {"id":"s","name":"Pinned"}, "sectionEnteredAt": 42,
             },
             "model": "test", "modelProvider": "openai", "cwd": home.path(),
             "approvalPolicy": "never", "approvalsReviewer": "user",
@@ -217,6 +218,60 @@ async fn rejected_rename_preserves_loaded_cloud_thread_name() -> Result<()> {
     )
     .await;
     assert!(rejected.unwrap_err().is::<cloud::MutationError>());
+    // Only the explicit feature rejection should select device-only pins.
+    for (status, message, code) in [
+        ("3", "thread sections are not enabled", -32601),
+        ("3", "invalid cursor", -32000),
+        ("14", "unavailable", -32000),
+    ] {
+        let _mock = Mock::given(path(
+            "/oaiproto.codex_app_server_backend.ThreadService/ListThreads",
+        ))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "application/grpc")
+                .insert_header("grpc-status", status)
+                .insert_header("grpc-message", message),
+        )
+        .expect(1)
+        .mount_as_scoped(&server)
+        .await;
+        let request = protocol::ClientRequest::ThreadList {
+            request_id: protocol::RequestId::Integer(2),
+            params: serde_json::from_value(
+                serde_json::json!({"sectionId": "s", "sortKey": "section_position"}),
+            )?,
+        };
+        let result = handle_request(
+            request,
+            cloud::SubmissionMode::StartIfIdle,
+            /*environment*/ None,
+            /*download*/ None,
+            &mut requests,
+            &mut replies,
+            &output,
+        )
+        .await;
+        assert_eq!(request_result(result).unwrap_err().code, code);
+    }
+    let rejected = requests
+        .handle(
+            protocol::ClientRequest::ThreadSectionMove {
+                request_id: protocol::RequestId::Integer(3),
+                params: serde_json::from_value(
+                    serde_json::json!({"threadId": "t", "sectionId": null}),
+                )?,
+            },
+            cloud::SubmissionMode::StartIfIdle,
+            /*environment*/ None,
+            Vec::new(),
+            &output,
+        )
+        .await;
+    assert!(matches!(rejected, Err(error) if error.is::<cloud::MutationError>()));
+    let row = &requests.loaded.as_ref().unwrap().thread;
+    assert_eq!(row.section_entered_at, Some(42));
+    assert_eq!(row.section.as_ref().unwrap().id, "s");
     assert_eq!(
         requests.read_thread(&read, /*status*/ None, /*parked*/ None)?["thread"]["name"],
         "Old"
@@ -1543,6 +1598,7 @@ async fn selecting_a_parked_cloud_thread_restores_command_admission() -> Result<
                     attachments.push(stream);
                     continue;
                 }
+                "MoveThreadToSection" => b"\0\0\0\0\0",
                 // Authoritative model, cwd, sandbox, approval settings and an idle thread b.
                 "UpdateConfig" => b"\0\0\0\0\x40\x12\x02\x08\x02\x18\x01\x2a\x01/\x52\x01m\x5a\x01p\x7a\x04\x12\x02\x08\x01\x8a\x01\x28\x22\x01v\x28\x01\x32\x01/\x48\x00\x72\x01b\x82\x01\x01p\xaa\x01\x00\xda\x01\x01s\xe2\x01\x02\x08\x01\xea\x01\x02\x12\x00\xfa\x01\x00\x80\x02\x02",
                 "AddUserMessage" => b"\0\0\0\0\x0c\x0a\x05\x22\x01u\x40\x04\x10\x01\x1a\x01m",
@@ -1592,6 +1648,10 @@ async fn selecting_a_parked_cloud_thread_restores_command_admission() -> Result<
         active.settings_changed_at = None;
         let mut settings = Box::new(saved.clone());
         settings.thread.id = id.into();
+        settings.thread.section = Some(serde_json::from_value(
+            serde_json::json!({"id": "s", "name": "Pinned"}),
+        )?);
+        settings.thread.section_entered_at = Some(42);
         settings.model = id.into();
         replies.set_loaded(&mut requests, settings);
     }
@@ -1621,6 +1681,19 @@ async fn selecting_a_parked_cloud_thread_restores_command_admission() -> Result<
     };
     let ids = |n| std::iter::repeat_n(b'x', n).chain(std::iter::once(b'b'));
     let select = async {
+        // Acknowledge a move for the parked thread before bringing it back.
+        let unpin = protocol::ClientRequest::ThreadSectionMove {
+            request_id: protocol::RequestId::Integer(3),
+            params: serde_json::from_value(
+                serde_json::json!({"threadId": "a", "sectionId": null}),
+            )?,
+        };
+        assert!(handle.request(unpin).await?.is_ok());
+        assert_eq!(paths.try_recv()?, "MoveThreadToSection");
+        assert!(
+            matches!(client.next_event().now_or_never().flatten(), Some(AppServerEvent::ServerNotification(n))
+            if matches!(n.as_ref(), protocol::ServerNotification::ThreadSectionChanged(change) if change.thread_id == "a" && change.section_id.is_none()))
+        );
         let resume = protocol::ThreadResumeParams {
             thread_id: "b".into(),
             exclude_turns: true,
@@ -1734,6 +1807,8 @@ async fn selecting_a_parked_cloud_thread_restores_command_admission() -> Result<
     tokio::join!(select, worker).0?;
     assert_eq!(requests.loaded.as_ref().unwrap().model, "m");
     assert_eq!(replies.parked[0].settings.as_ref().unwrap().model, "a");
+    let parked = &replies.parked[0].settings.as_ref().unwrap().thread;
+    assert_eq!((&parked.section, parked.section_entered_at), (&None, None));
     // B learns about A's archive before A's stream reports it.
     let archive = cloud::Event::Notification(b"\x22\x05\x12\x03\x0a\x01a".as_slice().into());
     replies.forward_active(archive, &output);

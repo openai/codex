@@ -610,9 +610,15 @@ fn start_worker(
     user_config_files: Vec<std::path::PathBuf>,
 ) -> AppServerClient {
     let login = Arc::clone(&plugins.login);
+    let viewer = account
+        .user_id
+        .as_ref()
+        .filter(|user| !user.trim().is_empty())
+        .map(|user| (user.clone(), login.account.clone()));
     let (app_client, commands, output) = CloudClient::channel_with_native(
         /*capacity*/ 32,
         Some(client.clone()),
+        viewer,
         title_client,
         Some(plugins),
     );
@@ -809,6 +815,7 @@ async fn run_worker_with_prepared(
                 use protocol::ClientRequest as Request;
                 match request.as_ref() {
                     Request::ThreadSetName { params, .. } => preloads.cancel(&params.thread_id),
+                    Request::ThreadSectionMove { params, .. } => preloads.cancel(&params.thread_id),
                     Request::ThreadArchive { params, .. } => preloads.cancel(&params.thread_id),
                     Request::ThreadUnsubscribe { params, .. } => preloads.cancel(&params.thread_id),
                     Request::ThreadResume { params, .. } => preloads.cancel(&params.thread_id),
@@ -1471,6 +1478,26 @@ async fn handle_request(
     let completed = replies.admission_completions.take();
     match response? {
         requests::Response::Value(value) => Ok(value),
+        requests::Response::SectionMoved(change) => {
+            // A move returns no placement metadata. Invalidate the previous section.
+            let parked = replies
+                .parked
+                .iter_mut()
+                .filter_map(|reply| reply.settings.as_mut());
+            for cached in requests.loaded.iter_mut().chain(parked) {
+                let thread = &mut cached.thread;
+                if thread.id == change.thread_id
+                    && thread.section.as_ref().map(|s| &s.id) != change.section_id.as_ref()
+                {
+                    thread.section = None;
+                    thread.section_entered_at = None;
+                }
+            }
+            let event = protocol::ServerNotification::ThreadSectionChanged(change);
+            send_notification(output, event);
+            let response = protocol::ThreadSectionMoveResponse {};
+            Ok(serde_json::to_value(response)?)
+        }
         requests::Response::NameSaved(params) => {
             replies.thread_name_saved(requests, params, output);
             Ok(serde_json::to_value(protocol::ThreadSetNameResponse {})?)

@@ -3,10 +3,12 @@
 use super::*;
 use codex_app_server_protocol::ThreadListCwdFilter;
 
+// Match desktop's hosted app-server discovery allowlist.
+pub(crate) const CLOUD_ORIGINATORS: [&str; 2] = ["codex_cloud", "codex_work_cca"];
+
 pub(crate) fn discovery_originators(handle: &AppServerRequestHandle) -> Option<Vec<String>> {
-    // Match desktop's hosted app-server discovery allowlist.
     matches!(handle, AppServerRequestHandle::Cloud(_))
-        .then(|| vec!["codex_cloud".to_string(), "codex_work_cca".to_string()])
+        .then(|| CLOUD_ORIGINATORS.map(str::to_owned).into())
 }
 
 impl AppServerSession {

@@ -46,10 +46,10 @@ pub(crate) async fn list_pinned_threads(
     archived: bool,
 ) -> Result<Option<Vec<(Thread, bool)>>, String> {
     let mut threads = Vec::new();
-    for source_kinds in [
-        Vec::new(),
-        vec![ThreadSourceKind::Exec, ThreadSourceKind::AppServer],
-    ] {
+    let cloud = matches!(handle, AppServerRequestHandle::Cloud(_));
+    // Hosted discovery filters by originator and has no separate Exec/AppServer source.
+    let other = (!cloud).then(|| vec![ThreadSourceKind::Exec, ThreadSourceKind::AppServer]);
+    for source_kinds in std::iter::once(Vec::new()).chain(other) {
         let mut cursor = None;
         let mut seen_cursors = HashSet::new();
         loop {
@@ -83,9 +83,9 @@ pub(crate) async fn list_pinned_threads(
             match result {
                 Ok(page) => {
                     let next_cursor = page.next_cursor.clone();
-                    threads.extend(listed_threads(page).filter(|(thread, _)| {
-                        is_overview_root(thread) && supports_shared_pinning(&thread.source)
-                    }));
+                    threads.extend(
+                        listed_threads(page).filter(|(thread, _)| supports_pinning(thread, cloud)),
+                    );
                     let Some(next_cursor) = next_cursor else {
                         break;
                     };
@@ -120,6 +120,20 @@ pub(super) fn is_overview_root(thread: &Thread) -> bool {
             thread.source,
             SessionSource::SubAgent(SubAgentSource::ThreadSpawn { .. })
         )
+}
+
+pub(super) fn supports_pinning(thread: &Thread, cloud: bool) -> bool {
+    if !is_overview_root(thread) {
+        return false;
+    }
+    let source = &thread.source;
+    if cloud {
+        return !matches!(source, SessionSource::SubAgent(_))
+            && thread.originator.as_deref().is_some_and(|origin| {
+                crate::app_server_session::CLOUD_ORIGINATORS.contains(&origin)
+            });
+    }
+    supports_shared_pinning(source)
 }
 
 pub(super) fn supports_shared_pinning(source: &SessionSource) -> bool {
