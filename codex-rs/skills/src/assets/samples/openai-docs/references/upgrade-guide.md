@@ -9,7 +9,7 @@ For latest, current, default, or unspecified-model upgrades:
 3. Treat the live guides as canonical.
 4. If remote retrieval fails, disclose that bundled fallback guidance is being used.
 
-For an explicit GPT-6.2 Astra or Sol target, use the [GPT-6.2 migration quickstart](https://developers.openai.com/api/docs/guides/latest-model?model=gpt-6.2-astra#gpt-6.2-astra-migration-quickstart). Both models support Responses and Chat Completions. Tool calling requires Responses.
+For an explicit GPT-6.3 Astra target, use the [GPT-6.3 Astra migration guide](https://developers.openai.com/api/docs/guides/latest-model/gpt-6.3-astra.md#migrating-from-gpt-62-astra). When moving from GPT-6.2 Astra, remove `reasoning.mode` if it is `pro`. Replace `service_tier: "ultrafast"` with `"fast"` if Fast mode is wanted, or omit the field to use the project default. Preserve supported reasoning effort. If you cannot verify compatibility, disclose this fallback and defer unverified edits.
 
 For another explicitly requested GPT-6 model with guidance in the GPT-6 Astra guide:
 

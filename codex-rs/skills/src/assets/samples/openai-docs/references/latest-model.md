@@ -6,12 +6,12 @@ This is a compact, non-authoritative fallback, not a source for current availabi
 
 | Model ID | Official source description |
 | --- | --- |
-| `gpt-6.2-astra` | Demanding reasoning and coding tasks. |
+| `gpt-6.3-astra` | Complex coding, visual design, and professional work. |
 | `gpt-6.2-sol` | Everyday coding and agent workflows. |
 | `gpt-6.1-terra` | Mini model for latency-sensitive API examples. |
 | `gpt-6-luna` | Nano model for focused, high-volume tasks. |
 
-Legacy Chat Completions function-tool examples use `gpt-5.6-terra`. For an explicit GPT-6.2 Astra or Sol target, use the [GPT-6.2 migration quickstart](https://developers.openai.com/api/docs/guides/latest-model?model=gpt-6.2-astra#gpt-6.2-astra-migration-quickstart). Both models support Responses and Chat Completions. Tool calling requires Responses.
+Legacy Chat Completions function-tool examples use `gpt-5.6-terra`.
 
 Codex CLI examples use `gpt-6.2-sol` when the account has access. Configuration examples shared with the IDE extension use `gpt-6.1-sol`. Check [Codex availability by plan](https://developers.openai.com/codex/pricing#feature-availability) for the user's surface.
 
