@@ -343,6 +343,7 @@ impl Session {
                 reason: NotSubmittedReason::Superseded,
             };
         }
+        self.end_cloud_plugin_prewarm_idle();
         self.activate_plugin_selection(&turn_context).await;
         // Inherited or recovered roots are applied before task start. Otherwise this
         // task owns its turn, including background work. Later mail cannot change it.

@@ -1,5 +1,6 @@
 use anyhow::Result;
 use codex_config::Constrained;
+use codex_core::CloudCatalogRefreshPolicy;
 use codex_core::CodexThread;
 use codex_core::EnvironmentConfig;
 use codex_core::TurnInputRequest;
@@ -434,7 +435,7 @@ async fn first_turn_reuses_local_and_cloud_servers_after_cancelled_refresh() -> 
     let release_startup = fixture.startup.hold_next_successful_initialize();
     // Drop the refresh at the caller's deadline with the cloud handshake still in flight.
     tokio::select! {
-        result = fixture.test.codex.refresh_cloud_plugins() => panic!("expected pending catalog: {result:?}"),
+        result = fixture.test.codex.refresh_cloud_plugins(CloudCatalogRefreshPolicy::Standard) => panic!("expected pending catalog: {result:?}"),
         started = tokio::time::timeout(Duration::from_secs(5), async {
             while fixture.startup.initialize_attempts() == 0 {
                 tokio::task::yield_now().await;
@@ -553,7 +554,10 @@ async fn check_configured_server_recovery(cancel: bool) -> Result<()> {
         })
         .build(&server)
         .await?;
-    let mut refresh = Box::pin(test.codex.refresh_cloud_plugins());
+    let mut refresh = Box::pin(
+        test.codex
+            .refresh_cloud_plugins(CloudCatalogRefreshPolicy::Standard),
+    );
     tokio::select! {
         result = &mut refresh => panic!("expected pending skills: {result:?}"),
         _ = skills.entered.notified() => {}
@@ -689,7 +693,10 @@ impl CloudRefreshFixture {
 
     async fn refresh_with_startup_failures(&self, failures: usize) -> Result<()> {
         self.startup.fail_next_initialize_attempts(failures);
-        let refresh = self.test.codex.refresh_cloud_plugins();
+        let refresh = self
+            .test
+            .codex
+            .refresh_cloud_plugins(CloudCatalogRefreshPolicy::Standard);
         tokio::pin!(refresh);
         tokio::select! {
             result = &mut refresh => panic!("expected pending catalog: {result:?}"),

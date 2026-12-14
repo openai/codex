@@ -143,6 +143,93 @@ async fn step_discovery_reconciles_mcp_skips_prewarm_and_releases_lock_on_cancel
     session.abort_all_tasks(TurnAbortReason::Interrupted).await;
 }
 
+/// Startup may still be waiting at the old deadline. Its lookup budget starts
+/// when it gets the lock, and its caller retains ownership throughout.
+#[tokio::test]
+#[expect(
+    clippy::await_holding_invalid_type,
+    reason = "simulate startup holding the catalog lock across the caller timeout"
+)]
+async fn idle_prewarm_lookup_budget_starts_at_lock_acquisition() {
+    use std::time::Duration;
+    struct StalledLookup(tokio::sync::Notify);
+    impl codex_extension_api::TurnLifecycleContributor for StalledLookup {
+        fn refresh_cloud_catalog<'a>(
+            &'a self,
+            _input: codex_extension_api::CloudCatalogRefreshInput<'a>,
+        ) -> codex_extension_api::ExtensionFuture<'a, CloudCatalogRefreshOutcome> {
+            Box::pin(async move {
+                self.0.notify_one();
+                std::future::pending().await
+            })
+        }
+    }
+    let (mut session, _) = make_session_and_context().await;
+    let lookup = Arc::new(StalledLookup(Default::default()));
+    let mut builder = codex_extension_api::ExtensionRegistryBuilder::new();
+    builder.turn_lifecycle_contributor(lookup.clone());
+    session.services.extensions = Arc::new(builder.build());
+    let session = Arc::new(session);
+    let startup = session.lock_cloud_catalogs().await;
+    tokio::time::pause();
+    let budget = Duration::from_secs(5);
+    let mut refresh = Box::pin(session.prewarm_cloud_plugins_while_idle(budget));
+    assert!(futures::poll!(&mut refresh).is_pending());
+    tokio::time::advance(2 * budget).await;
+    assert!(futures::poll!(&mut refresh).is_pending());
+    drop(startup);
+
+    assert!(futures::poll!(&mut refresh).is_pending());
+    lookup.0.notified().await;
+    tokio::time::advance(budget - Duration::from_millis(1)).await;
+    assert!(futures::poll!(&mut refresh).is_pending());
+    tokio::time::advance(Duration::from_millis(1)).await;
+    assert!(refresh.await.is_err());
+
+    let startup = session.lock_cloud_catalogs().await;
+    let mut refresh = Box::pin(session.prewarm_cloud_plugins_while_idle(budget));
+    assert!(futures::poll!(&mut refresh).is_pending());
+    tokio::time::advance(budget).await;
+    assert!(futures::poll!(&mut refresh).is_pending());
+    drop(startup);
+    assert!(futures::poll!(&mut refresh).is_pending());
+    lookup.0.notified().await;
+    drop(refresh);
+    let mut next_lock = Box::pin(session.lock_cloud_catalogs());
+    let std::task::Poll::Ready(guard) = futures::poll!(&mut next_lock) else {
+        panic!("dropping the caller must release the lock immediately");
+    };
+    drop(guard);
+
+    let mut refresh = Box::pin(session.prewarm_cloud_plugins_while_idle(budget));
+    assert!(futures::poll!(&mut refresh).is_pending());
+    session.end_cloud_plugin_prewarm_idle();
+    tokio::time::advance(budget - Duration::from_millis(1)).await;
+    assert!(futures::poll!(&mut refresh).is_pending());
+    tokio::time::timeout(Duration::from_millis(10), refresh)
+        .await
+        .expect("early admission should preserve the original deadline")
+        .expect("yielding to the turn is a normal completion");
+}
+
+#[tokio::test]
+#[expect(
+    clippy::await_holding_invalid_type,
+    reason = "keep the catalog lock held to test refresh cancellation while waiting"
+)]
+async fn cloud_refresh_stops_waiting_for_catalog_lock_on_shutdown() {
+    let (session, _) = make_session_and_context().await;
+    let session = Arc::new(session);
+    let _guard = session.lock_cloud_catalogs().await;
+    let mut refresh = Box::pin(session.refresh_cloud_plugins());
+    assert!(futures::poll!(&mut refresh).is_pending());
+    session.cancel_cloud_catalog_refreshes();
+    let std::task::Poll::Ready(result) = futures::poll!(&mut refresh) else {
+        panic!("shutdown must stop the refresh from waiting for the catalog lock");
+    };
+    result.expect("shutdown is a normal completion");
+}
+
 /// A published catalog queues MCP prewarm while a sibling is still holding up the refresh.
 #[tokio::test]
 async fn explicit_cloud_refresh_runs_concurrently_and_awaits_all_results() {

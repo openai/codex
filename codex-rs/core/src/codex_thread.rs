@@ -229,6 +229,16 @@ pub struct CodexThreadSettingsOverrides {
     pub disabled_plugin_ids: Option<Vec<String>>,
 }
 
+/// Controls how cloud catalog refresh shares time with catalog lock contention.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CloudCatalogRefreshPolicy {
+    /// The caller sets any deadline for the entire refresh.
+    Standard,
+    /// Keep the original budget after early input admission, but while idle
+    /// allow a full lookup budget once the catalog lock is acquired.
+    ExtendWhileIdle { budget: std::time::Duration },
+}
+
 /// Result of publishing a loaded configuration snapshot for a thread.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[must_use]
@@ -1810,8 +1820,22 @@ impl CodexThread {
     /// Refreshes cloud plugin and skill catalogs before input admission, without starting a turn.
     /// Serializes publication with step preparation and queues MCP prewarm as plugins are published.
     /// Accepts complete or partial catalogs; failed discovery remains retryable.
-    pub async fn refresh_cloud_plugins(&self) -> anyhow::Result<()> {
-        self.session.refresh_cloud_plugins().await
+    /// Dropping this future or shutting down the session cancels the refresh.
+    pub async fn refresh_cloud_plugins(
+        &self,
+        policy: CloudCatalogRefreshPolicy,
+    ) -> anyhow::Result<()> {
+        match policy {
+            CloudCatalogRefreshPolicy::Standard => self.session.refresh_cloud_plugins().await,
+            CloudCatalogRefreshPolicy::ExtendWhileIdle { budget } => {
+                self.session.prewarm_cloud_plugins_while_idle(budget).await
+            }
+        }
+    }
+
+    /// Ends the idle extension when the host schedules a newer catalog refresh.
+    pub fn end_cloud_plugin_prewarm_idle(&self) {
+        self.session.end_cloud_plugin_prewarm_idle();
     }
 
     /// Returns the environments configured for future turns.

@@ -1,6 +1,7 @@
 //! Frozen cloud skills remain available alongside a named executor and use native skill tools.
 
 use super::*;
+use codex_core::CloudCatalogRefreshPolicy;
 use codex_skills_extension::FrozenCloudSkillProvider;
 use pretty_assertions::assert_eq;
 
@@ -88,7 +89,7 @@ async fn frozen_cloud_skills_with_named_executor_request_history() -> Result<()>
         .build(&server)
         .await?;
     test.codex
-        .refresh_cloud_plugins()
+        .refresh_cloud_plugins(CloudCatalogRefreshPolicy::Standard)
         .await
         .expect("explicit startup discovery");
     let executor = core_test_support::exec_server::ExecServerProcess::start_with_version("0.164.0")
