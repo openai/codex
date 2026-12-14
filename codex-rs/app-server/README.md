@@ -392,6 +392,23 @@ discovery finds no project-root marker, Git checkout, or project-local `.codex`
 directory. Starting a task there does not preapprove project configuration added
 later. Existing trust decisions and permission checks for projects are unchanged.
 
+## Isolated dynamic tools (experimental)
+
+For a fresh reviewer, send `thread/start` with `isolatedDynamicTools: true`,
+`ephemeral: true`, `environments: []`, explicit `baseInstructions` and
+`developerInstructions`, and only standalone functions in `dynamicTools`.
+Omit capability roots. Configured prompt files must load normally, but their
+contents and local instructions stay out of the thread's model context.
+It does not grant project trust. Startup fails if a local setting disables
+managed hooks or a required hook cannot run.
+
+The thread keeps its tools and managed hooks for its lifetime. Start a fresh
+thread for each review so it picks up changes to managed hooks.
+Wait for `isolatedDynamicTools: true` in the response before sending evidence
+through `turn/start`. These threads reject `review/start` because it launches a delegate.
+They also reject `thread/resume`, including a rollout path that names the live thread.
+Older servers may ignore the request field.
+
 # Review delivery
 
 `review/start` runs the review on the supplied thread and returns that same

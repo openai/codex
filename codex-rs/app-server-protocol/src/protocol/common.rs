@@ -3440,6 +3440,7 @@ mod tests {
         let response = ClientResponse::ThreadStart {
             request_id: RequestId::Integer(7),
             response: v2::ThreadStartResponse {
+                isolated_dynamic_tools: false,
                 disabled_plugin_ids: Vec::new(),
                 thread: v2::Thread {
                     originator: None,

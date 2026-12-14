@@ -158,6 +158,10 @@ pub struct ThreadStartParams {
     #[experimental("thread/start.environments")]
     #[ts(optional = nullable)]
     pub environments: Option<Vec<TurnEnvironmentParams>>,
+    /// Start a fresh ephemeral thread without inherited instructions, MCP or built-in tools.
+    #[experimental("thread/start.isolatedDynamicTools")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub isolated_dynamic_tools: bool,
     #[experimental("thread/start.dynamicTools")]
     #[serde(
         default,
@@ -202,6 +206,10 @@ pub struct MockExperimentalMethodResponse {
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "v2/")]
 pub struct ThreadStartResponse {
+    /// True only when the host applied the requested dynamic-only startup policy.
+    #[experimental("thread/start.isolatedDynamicTools")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub isolated_dynamic_tools: bool,
     pub thread: Thread,
     pub model: String,
     pub model_provider: String,
