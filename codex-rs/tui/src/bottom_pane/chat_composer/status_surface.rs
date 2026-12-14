@@ -69,6 +69,35 @@ impl ChatComposer {
         true
     }
 
+    pub(super) fn visible_side_conversation_context_label(&self) -> Option<&str> {
+        let label = self.footer.side_conversation_context_label.as_deref()?;
+        if !label.ends_with(" to stop & leave") {
+            return Some(label);
+        }
+        // Reconnects and handoffs own the keys. Replay-only threads still allow
+        // navigation, even though they cannot accept new turns.
+        let (without_stop, _) = label.rsplit_once(" · ")?;
+        if self.popup_active()
+            || self.footer.hint_override.is_some()
+            || self
+                .popups
+                .restricted_input_mode
+                .is_some_and(|mode| mode == RestrictedInputMode::Disconnected || mode.is_handoff())
+        {
+            if let Some((context, cycle)) = without_stop.rsplit_once(" · ")
+                && cycle.ends_with(" to cycle")
+            {
+                return Some(context);
+            }
+            return Some(without_stop);
+        }
+        // Match the empty-composer check for leaving, including uncommitted typing.
+        if !self.is_empty() || self.is_in_paste_burst() {
+            return Some(without_stop);
+        }
+        Some(label)
+    }
+
     pub(super) fn status_surface_height(
         &self,
         mut bounds: Size,

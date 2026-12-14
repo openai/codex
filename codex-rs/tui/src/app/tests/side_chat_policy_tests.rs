@@ -825,6 +825,10 @@ async fn scrollback_cycles_saved_side_chats_after_resume() -> Result<()> {
                 .map(|row| row.to_string())
                 .collect::<String>();
             assert!(transcript.contains(prompt) && !transcript.contains("Main-only prompt"));
+            // The second chat has a draft, so Ctrl+C would clear it instead of leaving.
+            if !footers.is_empty() {
+                app.chat_widget.insert_str("draft");
+            }
             let footer = render_bottom_popup(&app.chat_widget, /*width*/ 120);
             let (_, side_footer) = footer.split_once("Side ").expect("side chat footer");
             footers.push(side_footer.lines().next().unwrap().trim().to_string());
@@ -862,8 +866,8 @@ async fn scrollback_cycles_saved_side_chats_after_resume() -> Result<()> {
     assert_eq!(app.chat_widget.composer_text_with_pending(), draft);
     assert!(!tui.is_alt_screen_active());
     insta::assert_snapshot!(footers.join("\n"), @"
-    1/3 from main thread · ⌃/ to cycle · ⌃c to close
-    2/3 from main thread · ⌃/ to cycle · ⌃c to close
+    1/3 from main · ⌃/ to cycle · ⌃c to stop & leave
+    2/3 from main · ⌃/ to cycle
     ");
     server.shutdown().await?;
     Ok(())

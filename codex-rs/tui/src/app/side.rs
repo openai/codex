@@ -286,11 +286,13 @@ impl App {
             side = format!("Side {index}/{}", tabs.choices.len());
         }
         let parent_is_main = self.root_thread_id() == Some(parent_thread_id);
+        let saved_inline = scrollback && storage == SideChatStorage::Attached;
+        let suffix = if saved_inline { "" } else { " thread" };
         if parent_is_main {
-            label_parts.push("from main thread".to_string());
+            label_parts.push(format!("from main{suffix}"));
         } else {
             let parent_label = self.thread_label(parent_thread_id);
-            label_parts.push(format!("from parent thread ({parent_label})"));
+            label_parts.push(format!("from parent{suffix} ({parent_label})"));
         }
         if let Some(parent_status) = parent_status {
             label_parts.push(parent_status.label(parent_is_main).to_string());
@@ -299,6 +301,8 @@ impl App {
             && self.local_settings.workspace_enabled(&self.config)
         {
             "archive"
+        } else if saved_inline {
+            "stop & leave"
         } else {
             "close"
         };

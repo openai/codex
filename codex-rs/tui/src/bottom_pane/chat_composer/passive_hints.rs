@@ -312,7 +312,7 @@ impl ChatComposer {
                 ],
             );
         }
-        if let Some(label) = &self.footer.side_conversation_context_label {
+        if let Some(label) = self.visible_side_conversation_context_label() {
             let kind = if self.side_conversation_active {
                 Side
             } else {
