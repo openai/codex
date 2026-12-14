@@ -719,12 +719,14 @@ impl BottomPane {
         self.request_redraw();
     }
 
-    pub fn set_service_tier_commands(
+    pub fn set_model_commands(
         &mut self,
+        model_command_description: Option<String>,
         commands: Vec<ServiceTierCommand>,
         speeds: crate::slash_command_settings::ModelSpeeds,
     ) {
-        self.composer.set_service_tier_commands(commands, speeds);
+        self.composer
+            .set_model_commands(model_command_description, commands, speeds);
         self.request_redraw();
     }
 

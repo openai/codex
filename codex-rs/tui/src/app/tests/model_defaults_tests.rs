@@ -545,6 +545,60 @@ async fn cloud_picker_saves_shared_defaults_for_new_threads() -> Result<()> {
     Ok(())
 }
 
+fn assert_model_suggestion(app: &mut App, expected: &str) {
+    app.chat_widget.apply_external_edit("/m".into());
+    let popup = render_bottom_popup(&app.chat_widget, /*width*/ 100);
+    assert!(
+        popup.contains(&format!("{expected} · choose model")),
+        "{popup}"
+    );
+    app.chat_widget.handle_key_event(KeyCode::Esc.into());
+    app.chat_widget.apply_external_edit(String::new());
+}
+
+#[tokio::test]
+async fn cloud_account_update_clears_accepted_model_from_slash_menu() {
+    use crate::app_server_session::user_message_submission::CloudModelSelection;
+    use codex_app_server_client::AppServerEvent;
+    use codex_app_server_protocol::AccountUpdatedNotification;
+
+    let (mut app, _events, _ops) = make_test_app_with_channels().await;
+    let thread_id = ThreadId::new();
+    app.configure_test_thread(thread_id);
+    app.bind_thread_view(Some(thread_id));
+    let (client, _commands, _server_events) =
+        codex_app_server_client::CloudClient::channel(/*capacity*/ 1);
+    let server = AppServerSession::new(
+        crate::backend_id::BackendId::new(),
+        AppServerClient::Cloud(client),
+        crate::app_server_session::ThreadParamsMode::Cloud,
+    );
+    app.app_server_target = crate::AppServerTarget::Cloud;
+    app.bind_backend_workspace(&server, app.config.cwd.to_path_buf());
+    app.chat_widget.cloud_picker_selection = Some(CloudModelSelection {
+        model: "accepted-cloud-model".into(),
+        effort: None,
+    });
+    app.chat_widget.sync_model_commands();
+    assert_model_suggestion(&mut app, "accepted-cloud-model");
+
+    app.handle_app_server_event(
+        &server,
+        AppServerEvent::ServerNotification(Box::new(ServerNotification::AccountUpdated(
+            AccountUpdatedNotification {
+                reason: None,
+                auth_mode: None,
+                plan_type: None,
+            },
+        ))),
+    )
+    .await;
+
+    assert!(app.chat_widget.cloud_picker_selection.is_none());
+    let expected = app.chat_widget.model_display_name().to_owned();
+    assert_model_suggestion(&mut app, &expected);
+}
+
 #[tokio::test]
 async fn cloud_model_selection_is_displayed_before_native_admission() -> Result<()> {
     let turn = test_turn("cloud-turn", TurnStatus::InProgress, Vec::new());
@@ -634,6 +688,7 @@ async fn cloud_model_selection_is_displayed_before_native_admission() -> Result<
         insta::allow_duplicates! {
             insta::assert_snapshot!(staged_status_line, @"Cloud Terra high");
         }
+        assert_model_suggestion(&mut app, "Cloud Terra");
         let state = serde_json::to_value(app.chat_widget.statusline_state())?;
         let model = &state["thread"]["model"];
         assert_eq!(
@@ -722,6 +777,7 @@ async fn cloud_model_selection_is_displayed_before_native_admission() -> Result<
                 Model: Cloud Terra (reasoning high)
                 ");
             }
+            assert_model_suggestion(&mut app, "Cloud Terra");
             let command = if steered {
                 "/model gpt-5.6-terra --reasoning=medium"
             } else {
@@ -762,6 +818,22 @@ async fn cloud_model_selection_is_displayed_before_native_admission() -> Result<
             app.configure_test_thread(thread_id);
             assert!(app.chat_widget.cloud_picker_selection.is_none());
             assert_eq!(app.chat_widget.status_line_text(), restaged);
+        } else if rejected {
+            // Simulate preflight discarding the staged choice after a Cloud account change.
+            app.chat_widget.handle_key_event(KeyCode::Enter.into());
+            let Op::UserTurn {
+                client_user_message_id,
+                ..
+            } = next_user_turn_op(&mut ops)
+            else {
+                unreachable!()
+            };
+            server.move_staged_cloud_settings(thread_id, ThreadId::new());
+            app.chat_widget
+                .restore_rejected_user_message(&client_user_message_id, "Account changed".into());
+            assert_eq!(app.chat_widget.composer_text_with_pending(), "continue");
+            let expected = app.chat_widget.model_display_name().to_owned();
+            assert_model_suggestion(&mut app, &expected);
         }
         app.clear_active_thread().await;
         app.configure_test_thread(ThreadId::new());

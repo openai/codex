@@ -74,7 +74,9 @@ impl ChatWidget {
         {
             self.restore_user_message_to_composer(prompt.into());
         }
-        self.cloud_picker_selection = None;
+        if self.cloud_picker_selection.take().is_some() {
+            self.sync_model_commands();
+        }
         let had_popup = !self.no_modal_or_popup_active();
         for id in [
             PERSISTENT_MODEL_VIEW_ID,

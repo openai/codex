@@ -1796,6 +1796,7 @@ async fn offline_backtrack_keeps_the_preview_and_draft_without_reverting() -> Re
 async fn slash_picker_overlays_history_without_moving_the_transcript_or_composer() -> Result<()> {
     let mut app = crate::app::test_support::make_test_app().await;
     attach_thread(&mut app, ThreadId::new());
+    app.chat_widget.set_model("gpt-test");
     app.chat_widget
         .set_status_line(Some("gpt-test default · /tmp/project".into()));
     app.local_settings.tui.animations = false;
@@ -1809,7 +1810,7 @@ async fn slash_picker_overlays_history_without_moving_the_transcript_or_composer
     let mut tui = crate::tui::test_support::make_test_tui()?;
     tui.set_owned_screen(/*owned*/ true)?;
     let mut app_server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
-    for (width, height) in [(80, 14), (32, 14), (80, 7), (80, 5)] {
+    for (width, height) in [(80, 14), (32, 14), (32, 7), (80, 7), (80, 5)] {
         let size = Size::new(width, height);
         tui.terminal.resize(size)?;
         app.chat_widget.apply_external_edit(String::new());
@@ -1856,6 +1857,10 @@ async fn slash_picker_overlays_history_without_moving_the_transcript_or_composer
                 .lines()
                 .position(|line| line.contains("› /model"))
                 .expect("available rows show command matches");
+            assert!(
+                open_text.lines().nth(menu_y).unwrap().contains("gpt-test"),
+                "{open_text}"
+            );
             let prefix_len = menu_y * usize::from(width);
             assert_eq!(
                 &open.content()[..prefix_len],

@@ -671,7 +671,8 @@ impl ChatComposerConfig {
 
 pub(crate) struct ChatComposer {
     draft: DraftState,
-    popups: PopupState,
+    // Session switches rebuild the composer on the production stack.
+    popups: Box<PopupState>,
     pub(super) picker_usage: PickerUsage,
     app_event_tx: AppEventSender,
     history: ChatComposerHistory,
@@ -788,7 +789,7 @@ impl ChatComposer {
 
         let mut this = Self {
             draft: DraftState::new(default_keymap.clone()),
-            popups: PopupState::default(),
+            popups: Box::default(),
             picker_usage: PickerUsage::default(),
             app_event_tx,
             history: ChatComposerHistory::new(),
@@ -1092,12 +1093,14 @@ impl ChatComposer {
         });
     }
 
-    pub fn set_service_tier_commands(
+    pub fn set_model_commands(
         &mut self,
+        model_command_description: Option<String>,
         commands: Vec<ServiceTierCommand>,
         speeds: crate::slash_command_settings::ModelSpeeds,
     ) {
         self.update_slash_command_catalog(|composer| {
+            composer.popups.model_command_description = model_command_description;
             composer.service_tier_commands = commands;
             composer.model_speeds = speeds;
         });
@@ -4280,6 +4283,13 @@ impl ChatComposer {
                     self.popups.active = ActivePopup::Command(command_popup);
                 }
             }
+        }
+        if let ActivePopup::Command(popup) = &mut self.popups.active
+            && popup.model_command_description != self.popups.model_command_description
+        {
+            popup
+                .model_command_description
+                .clone_from(&self.popups.model_command_description);
         }
     }
 
@@ -9526,7 +9536,8 @@ mod tests {
             /*disable_paste_burst*/ false,
         );
         composer.set_service_tier_commands_enabled(/*enabled*/ true);
-        composer.set_service_tier_commands(
+        composer.set_model_commands(
+            /*model_command_description*/ None,
             vec![ServiceTierCommand {
                 id: "priority".to_string(),
                 name: "fast".to_string(),

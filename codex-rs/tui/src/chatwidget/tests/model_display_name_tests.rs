@@ -4,6 +4,25 @@ use super::*;
 use pretty_assertions::assert_eq;
 
 #[tokio::test]
+async fn model_command_popup_tracks_current_display_name() {
+    let (mut chat, _events, _ops) = make_chatwidget_manual(Some("provider-model")).await;
+    let mut preset = get_available_model(&chat, "gpt-5.5");
+    preset.model = "provider-model".to_string();
+    preset.display_name = "Custom Model".to_string();
+    set_test_model_catalog(&mut chat, vec![preset]);
+    chat.set_model("provider-model");
+    chat.bottom_pane
+        .set_composer_text("/m".into(), vec![], vec![]);
+    let popup = render_bottom_popup(&chat, /*width*/ 100);
+    assert!(popup.contains("Custom Model · choose model"), "{popup}");
+
+    chat.set_model("other-model");
+    let popup = render_bottom_popup(&chat, /*width*/ 100);
+    assert!(popup.contains("other-model · choose model"));
+    assert!(!popup.contains("Custom Model"));
+}
+
+#[tokio::test]
 async fn custom_model_display_name_in_pickers_preserves_selection_slug() {
     let slug = "us.openai.gpt-5.6-luna";
     let (mut chat, mut events, _ops) = make_chatwidget_manual(Some(slug)).await;

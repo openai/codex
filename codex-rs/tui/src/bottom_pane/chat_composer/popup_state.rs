@@ -92,6 +92,7 @@ pub(super) struct PopupState {
     pub(super) refresh_cloud_plugins: bool,
     pub(super) active_plugin_query: Option<char>,
     pub(super) active: ActivePopup,
+    pub(super) model_command_description: Option<String>,
     pub(super) daybreak_command_description: Option<&'static str>,
     pub(super) dismissed_command_token: Option<String>,
     pub(super) dismissed_argument_token: Option<String>,

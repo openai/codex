@@ -172,6 +172,10 @@ impl ChatWidget {
     }
 
     pub(crate) fn restore_rejected_user_message(&mut self, client_id: &str, message: String) {
+        // Cloud preflight can discard a staged model when the account changes.
+        if self.thread_params_mode == crate::ThreadParamsMode::Cloud {
+            self.sync_model_commands();
+        }
         if self.thread_params_mode == crate::ThreadParamsMode::Cloud
             && !self.composer_is_empty()
             && self.queue_submitted_message(client_id, MessageDelivery::Unsent)
