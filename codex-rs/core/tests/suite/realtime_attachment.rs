@@ -1246,6 +1246,7 @@ async fn failed_close_requires_history_recovery_before_another_call() -> Result<
     let error = timeout(Duration::from_secs(10), result)
         .await??
         .expect_err("an uncertain close must fail End");
+    assert!(test.codex.realtime_history_recovery_required());
     assert!(
         matches!(error.details(), CodexErrorDetails::Fatal(message) if message == "realtime history recovery required; reload the thread before continuing")
     );
@@ -1280,6 +1281,7 @@ async fn failed_close_requires_history_recovery_before_another_call() -> Result<
         .await??
         .expect_err("a new attachment must wait for recovery");
     assert!(matches!(error.details(), CodexErrorDetails::Fatal(_)));
+    assert!(test.codex.realtime_history_recovery_required());
     let error = test
         .codex
         .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
@@ -1791,6 +1793,7 @@ async fn failed_attachment_leaves_core_disconnected() -> Result<()> {
     );
     connection.accept.send(false).expect("handshake pending");
     assert!(timeout(Duration::from_secs(10), result).await??.is_err());
+    assert!(!test.codex.realtime_history_recovery_required());
     let (_, mut retry) = attached(&test, &mut newer, "newer").await?;
     assert_text_routes_to(&test, &mut retry).await?;
     test.codex.shutdown_and_wait().await?;

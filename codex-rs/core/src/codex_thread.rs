@@ -1258,6 +1258,12 @@ impl CodexThread {
         matches!(*self.io.agent_status.borrow(), AgentStatus::Shutdown)
     }
 
+    /// Returns whether realtime history requires a reload before this thread can accept new input.
+    /// An already accepted turn may still be running.
+    pub fn realtime_history_recovery_required(&self) -> bool {
+        self.session.conversation.history_recovery_required()
+    }
+
     pub async fn list_background_terminals(&self) -> Vec<BackgroundTerminalInfo> {
         self.session.list_background_terminals().await
     }
