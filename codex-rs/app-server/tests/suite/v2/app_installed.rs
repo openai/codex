@@ -404,6 +404,9 @@ async fn installed_apps_failed_force_refresh_retains_previous_snapshot() -> Resu
     let mut app_server = start_app_server(codex_home.path()).await?;
 
     let committed = send_installed_request(&mut app_server, /*force_refresh*/ true).await?;
+    // A stray reconnect would publish an empty catalog over the committed one.
+    assert!(!committed.apps.is_empty());
+    fixture.set_tools(Vec::new());
     fixture.fail_next_list_tools();
     let request_id = app_server
         .send_apps_installed_request(AppsInstalledParams {

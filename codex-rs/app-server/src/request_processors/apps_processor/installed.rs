@@ -106,7 +106,9 @@ impl AppsRequestProcessor {
                     let runtime = McpRuntime::new(McpRuntimeInput {
                         network_policy_metadata: None,
                         runtime_auth: mcp_manager.runtime_auth_for_config(&config),
-                        startup_policy: McpStartupPolicy::Eager,
+                        // A background reconnect could publish a new snapshot after this
+                        // request has already observed a failed refresh.
+                        startup_policy: McpStartupPolicy::EagerWithoutAppsReconnect,
                         config: Arc::clone(&mcp_config),
                         plugins_available: false,
                         ready_selected_capability_roots: Vec::new(),

@@ -799,7 +799,7 @@ impl McpConnectionSet {
                 Some(context)
             });
             let allow_deferred_startup = match startup_policy {
-                McpStartupPolicy::Eager => false,
+                McpStartupPolicy::Eager | McpStartupPolicy::EagerWithoutAppsReconnect => false,
                 McpStartupPolicy::DeferCachedStdio => configured_config.can_defer_stdio_startup(),
                 McpStartupPolicy::DeferCachedServers => true,
             };
@@ -1235,7 +1235,9 @@ impl McpConnectionSet {
                     outcome = Err(StartupOutcomeError::Cancelled);
                 }
 
-                if matches!(&outcome, Err(StartupOutcomeError::Failed { .. })) {
+                if startup_policy != McpStartupPolicy::EagerWithoutAppsReconnect
+                    && matches!(&outcome, Err(StartupOutcomeError::Failed { .. }))
+                {
                     async_managed_client.reconnect_failed_startup().await;
                 }
 

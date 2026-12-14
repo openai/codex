@@ -82,6 +82,8 @@ use crate::tools::ToolInfo;
 pub enum McpStartupPolicy {
     /// Start configured servers when their task's MCP runtime is published.
     Eager,
+    /// Start eagerly but leave retry decisions to the caller of a one-shot Apps refresh.
+    EagerWithoutAppsReconnect,
     /// Defer cached stdio servers unless startup requires their live connection.
     DeferCachedStdio,
     /// Allow cached tools to satisfy startup for any eligible transport, including required servers.
