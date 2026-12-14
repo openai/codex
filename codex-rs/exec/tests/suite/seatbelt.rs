@@ -618,6 +618,100 @@ async fn seatbelt_blocks_protected_reads_and_writes_through_symlink_aliases() {
         );
         assert_file_contents(&protected, "protected contents");
     }
+
+    // Denying a directory through two links must also protect the intermediate link.
+    let denied_dir = workspace.join("denied-dir");
+    let links = workspace.join("links");
+    fs::create_dir(&links).expect("create links directory");
+    let intermediate = links.join("current");
+    let sibling_link = links.join("sibling");
+    symlink("../private", &intermediate).expect("create intermediate link");
+    symlink("links/current", &denied_dir).expect("create denied directory link");
+    symlink("../private", &sibling_link).expect("create writable sibling link");
+    let profile = permission_profile(
+        &workspace,
+        vec![(denied_dir.clone().into(), FileSystemAccessMode::Deny)],
+    );
+    let allowed = run_path_command("/bin/rm", &sibling_link, &workspace, &profile).await;
+    assert!(allowed.status.success(), "{allowed:?}");
+    let denied = run_path_command("/bin/rm", &intermediate, &workspace, &profile).await;
+    assert!(!denied.status.success(), "{denied:?}");
+    assert_eq!(
+        fs::read_link(&intermediate).expect("preserved link"),
+        std::path::Path::new("../private")
+    );
+    assert_denied_read(&denied_dir.join("secret.env"), &workspace, &profile).await;
+    assert_denied_read(&protected, &workspace, &profile).await;
+
+    let literal = alias.join("denied-name");
+    let physical_name = private.join("denied-name");
+    // A missing literal `~` must stay beneath the physical parent after alias resolution.
+    let missing_parent = private.join("./~");
+    let late_file = missing_parent.join("secret");
+    // Neither the link target nor its parent exists when Seatbelt receives the policy.
+    symlink("future/config", private.join("pending")).expect("create dangling link");
+    let future = private.join("future/config");
+    let blocker = private.join("blocker");
+    fs::write(&blocker, "not a directory yet").expect("create non-directory prefix");
+    symlink("blocker/config", private.join("blocked")).expect("link through file");
+    let target_dir = workspace.join("separate-root");
+    fs::create_dir(&target_dir).expect("create separate readable root");
+    let target = target_dir.join("original");
+    fs::write(&target, "original contents").expect("write original target");
+    let replacement = workspace.join("replacement");
+    let sibling = private.join("allowed.txt");
+    symlink(&target, &physical_name).expect("link denied name to protected file");
+    fs::write(&replacement, "replacement contents").expect("write replacement");
+    fs::write(&sibling, "allowed contents").expect("write sibling");
+    let profile = permission_profile(
+        &workspace,
+        vec![
+            (target_dir.into(), FileSystemAccessMode::Read),
+            (literal.clone().into(), FileSystemAccessMode::Deny),
+            (alias.join("./~/secret").into(), FileSystemAccessMode::Deny),
+            (alias.join("pending/key").into(), FileSystemAccessMode::Deny),
+            (alias.join("blocked/key").into(), FileSystemAccessMode::Deny),
+        ],
+    );
+    let output = run_after_policy_applied(
+        r#"
+        for denied in "$1" "$4" "$5" "$6" "$8/future/config/key" "$8/blocker/config/key"; do
+            /bin/cat "$denied" && exit 1
+        done
+        /bin/mv "$8/future/config/key" "$8/moved-key" && exit 2
+        /bin/mv "$8/future" "$8/moved-parent" && exit 3
+        /bin/cat "$7" "$8/future/config/public"
+        "#,
+        &literal,
+        vec![
+            physical_name.display().to_string(),
+            target.display().to_string(),
+            late_file.display().to_string(),
+            sibling.display().to_string(),
+            private.display().to_string(),
+        ],
+        &workspace,
+        &profile,
+        || {
+            fs::rename(&replacement, &physical_name)
+                .expect("replace denied symlink with regular file");
+            fs::create_dir(&missing_parent).expect("create missing parent");
+            fs::write(&late_file, "late contents").expect("create late file");
+            fs::create_dir_all(&future).expect("create target directory after launch");
+            fs::write(future.join("key"), "late key").expect("create denied target");
+            fs::write(future.join("public"), " public").expect("create readable sibling");
+            fs::remove_file(&blocker).expect("remove non-directory prefix");
+            fs::create_dir_all(blocker.join("config")).expect("replace file with directory");
+            fs::write(blocker.join("config/key"), "second key")
+                .expect("create second denied target");
+        },
+    )
+    .await;
+    assert!(
+        output.status.success(),
+        "unexpected read results: {output:?}"
+    );
+    assert_eq!(output.stdout, b"allowed contents public");
 }
 
 #[tokio::test]

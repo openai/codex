@@ -1647,10 +1647,14 @@ test ! -e "$registry"
 
 enum WritableAliasLayout {
     RootAndProject,
+    RootAndProjectWithAliasedRead,
+    DuplicateProject,
     NestedProjects,
 }
 
 #[test_case::test_case(WritableAliasLayout::RootAndProject; "root_and_project")]
+#[test_case::test_case(WritableAliasLayout::RootAndProjectWithAliasedRead; "root_and_project_with_aliased_read")]
+#[test_case::test_case(WritableAliasLayout::DuplicateProject; "duplicate_project")]
 #[test_case::test_case(WritableAliasLayout::NestedProjects; "nested_projects")]
 #[tokio::test]
 async fn writable_aliases_preserve_physical_denials_and_reopened_children(
@@ -1694,8 +1698,10 @@ async fn writable_aliases_preserve_physical_denials_and_reopened_children(
     rule(reopened.clone(), Write);
     rule(reopened.join("hidden"), Deny);
     rule(readonly_reopened.clone(), Write);
+    rule(readonly_reopened.clone(), Read);
     let (probe, readonly_rule) = match layout {
-        WritableAliasLayout::RootAndProject => {
+        WritableAliasLayout::RootAndProject
+        | WritableAliasLayout::RootAndProjectWithAliasedRead => {
             std::os::unix::fs::symlink("/", &outer).expect("root alias");
             std::os::unix::fs::symlink(&data, &inner).expect("project alias");
             // A non-root launcher cannot create missing metadata mountpoints under `/`.
@@ -1704,7 +1710,24 @@ async fn writable_aliases_preserve_physical_denials_and_reopened_children(
                     rule(root.join(name), Write);
                 }
             }
-            ("private/secret", inner.join("nested/readonly"))
+            let rule = if matches!(layout, WritableAliasLayout::RootAndProjectWithAliasedRead) {
+                inner.join("nested/readonly")
+            } else {
+                readonly.clone()
+            };
+            ("private/secret", rule)
+        }
+        WritableAliasLayout::DuplicateProject => {
+            std::os::unix::fs::symlink(&data, &outer).expect("outer alias");
+            std::os::unix::fs::symlink(&data, &inner).expect("inner alias");
+            rule(inner.join("private/secret"), Deny);
+            rule(outer.join("private"), Deny);
+            std::fs::create_dir(data.join(".git")).expect("metadata directory");
+            let secret = data.join(".git/secret");
+            std::fs::write(&secret, "secret").expect("metadata secret");
+            rule(secret, Deny);
+            rule(inner.join("nested/readonly"), Read);
+            (".git/secret", outer.join("nested/readonly"))
         }
         WritableAliasLayout::NestedProjects => {
             let nested = data.join("nested");
@@ -1730,6 +1753,7 @@ test "$(/bin/cat nested/readonly/keep)" = original
 if (printf changed >> nested/readonly/keep) 2>/dev/null; then exit 11; fi
 printf reopened > nested/readonly/reopened/allowed
 printf allowed > private/reopened/written
+printf writable >> sibling
 /bin/cat sibling private/reopened/written"#,
             "sh",
             probe,
@@ -1748,7 +1772,7 @@ printf allowed > private/reopened/written
             output.stdout.text.as_str(),
             output.stderr.text.as_str()
         ),
-        (0, "publicallowed", "")
+        (0, "publicwritableallowed", "")
     );
     for (path, expected) in [
         (readonly.join("keep"), "original"),

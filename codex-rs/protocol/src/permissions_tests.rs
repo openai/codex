@@ -1187,6 +1187,12 @@ fn metadata_walk_distinguishes_repeated_links_from_cycles() -> std::io::Result<(
     assert!(!roots[1].is_path_writable(&tilde.join("target")));
     assert!(roots[0].protected_entries.contains(&here));
     assert!(roots[0].protected_entries.contains(&pivot));
+    // Only the mount plan omits the missing configured root.
+    let configured =
+        policy.resolve_for_enforcement(&root, FileSystemPolicyProjection::LinuxMounts)?;
+    let (mounts, _) = policy.resolve_for_linux_mounts(&root, /*implicit_tmpdir_root*/ None)?;
+    assert_eq!(configured.writable_roots.len(), 3);
+    assert_eq!(mounts.writable_roots, configured.writable_roots[..2]);
 
     // The alias reaches the same entry. Only Linux mounts must seal its subtree.
     let policy =

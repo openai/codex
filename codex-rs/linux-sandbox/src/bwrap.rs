@@ -485,7 +485,7 @@ pub(crate) fn create_filesystem_plan(
         previous,
     )?;
     let daemon_directories = &masks.paths;
-    let resolved =
+    let (resolved, unassigned_read_only_paths) =
         file_system_sandbox_policy.resolve_for_linux_mounts(cwd, options.implicit_tmpdir_root)?;
     let mut writable_roots = resolved.writable_roots;
     if writable_roots.is_empty()
@@ -730,10 +730,21 @@ pub(crate) fn create_filesystem_plan(
         let mut read_only_mounts = IndexSet::new();
         for writable_root in aliases {
             let root = writable_root.root.as_path();
+            let read_only_subpaths = writable_root
+                .read_only_subpaths
+                .iter()
+                // A physical read rule can fall outside every configured writable alias.
+                // Match it against this bind's destination. A bind at or below the
+                // read rule still reopens the explicitly writable subtree.
+                .chain(unassigned_read_only_paths.iter().filter(|path| {
+                    root != mount_root
+                        && path.as_path() != mount_root
+                        && path.starts_with(mount_root)
+                }));
             // Keep the logical ownership decision with the physical path. A nested root
             // that declares the same carveout can mount it after its own writable bind.
             let mut deferred_by_path = IndexMap::new();
-            for path in &writable_root.read_only_subpaths {
+            for path in read_only_subpaths {
                 let target = plan_read_only_mount(writable_root, mount_root, path, &mut parents)?;
                 if unreadable_paths.contains(path.as_path())
                     || missing_auto_metadata_read_only_project_root_subpaths

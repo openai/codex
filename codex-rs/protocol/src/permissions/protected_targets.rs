@@ -1,9 +1,11 @@
-//! Protects metadata symlinks and their targets across writable roots unless explicitly writable.
+//! Protects metadata targets across writable roots and the path entries used to resolve denials.
 
 use super::FileSystemPolicyProjection;
 use crate::protocol::WritableRoot;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_path_uri::PathUri;
+#[cfg(target_os = "macos")]
+use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::path::Component;
@@ -41,6 +43,20 @@ pub(super) fn protect_ambient_metadata(
     }
 }
 
+pub(crate) fn metadata_link_paths(
+    source: &AbsolutePathBuf,
+) -> io::Result<Vec<(AbsolutePathBuf, Protection)>> {
+    let directory = source
+        .parent()
+        .ok_or(io::ErrorKind::InvalidInput)?
+        .canonicalize()?;
+    let link = directory.join(source.file_name().ok_or(io::ErrorKind::InvalidInput)?);
+    let target = fs::read_link(&link)?;
+    // Keep relative targets, including `..` after a symlink, intact until we walk them.
+    let target = directory.as_path().join(target);
+    protected_link_paths(target, Some(link))
+}
+
 pub(super) fn protect_metadata_symlink_targets(
     roots: &mut [WritableRoot],
     projection: FileSystemPolicyProjection,
@@ -63,7 +79,7 @@ pub(super) fn protect_metadata_symlink_targets(
             if super::is_git_pointer_file(&source)
                 && let Some(target) = super::read_gitdir_pointer(&source)?
             {
-                paths.extend(protected_link_paths(target, source.clone())?);
+                paths.extend(protected_link_paths(target, Some(source.clone()))?);
             }
         }
         match fs::symlink_metadata(&source) {
@@ -131,25 +147,138 @@ pub(super) fn protect_metadata_symlink_targets(
     Ok(())
 }
 
-/// Keep each symlink in the chain from being retargeted. If a target is missing, protect its first
-/// missing component: allowing its creation as a symlink would let the sandbox choose the target.
-pub(crate) fn metadata_link_paths(
-    source: &AbsolutePathBuf,
-) -> io::Result<Vec<(AbsolutePathBuf, Protection)>> {
-    let parent = source.parent().ok_or(io::ErrorKind::InvalidInput)?;
-    let directory = parent.canonicalize()?;
-    let link = directory.join(source.file_name().ok_or(io::ErrorKind::InvalidInput)?);
-    let target = fs::read_link(&link)?;
-    // Keep relative targets, including `..` after a symlink, intact until we walk them.
-    protected_link_paths(directory.as_path().join(target), link)
+/// Linked entries and literal denials retained until Seatbelt validates writable roots.
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+pub struct SeatbeltEntries {
+    pub protected: BTreeSet<AbsolutePathBuf>,
+    denials: Vec<SeatbeltDenial>,
 }
 
+#[cfg(target_os = "macos")]
+struct SeatbeltDenial {
+    named: AbsolutePathBuf,
+    target: Option<AbsolutePathBuf>,
+    spellings: BTreeSet<AbsolutePathBuf>,
+}
+
+#[cfg(target_os = "macos")]
+impl SeatbeltEntries {
+    /// A grant can reopen a denial only if both its configured name and its
+    /// destination are strict descendants. Check every denial independently.
+    pub fn allows_grant(&self, name: &AbsolutePathBuf, target: &AbsolutePathBuf) -> bool {
+        self.denials.iter().all(|deny| {
+            if name.starts_with(&deny.named) {
+                name != &deny.named
+                    && deny
+                        .target
+                        .as_ref()
+                        .is_some_and(|parent| target != parent && target.starts_with(parent))
+            } else {
+                !deny
+                    .spellings
+                    .iter()
+                    .any(|path| name.starts_with(path) || target.starts_with(path))
+            }
+        })
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl super::FileSystemSandboxPolicy {
+    /// Resolve literal denials for Seatbelt and return the entries it must protect from
+    /// replacement so the next command's policy resolves through the same links.
+    pub fn resolve_for_seatbelt(
+        &self,
+        cwd: &Path,
+        scratch: &[AbsolutePathBuf],
+    ) -> io::Result<(super::ResolvedFileSystemPermissions, SeatbeltEntries)> {
+        let (mut permissions, _) = self.resolve_roots(
+            cwd,
+            super::RootResolution::Policy {
+                projection: FileSystemPolicyProjection::PreserveMutableRoots,
+                scratch,
+            },
+        )?;
+        let mut entries = SeatbeltEntries::default();
+        let mut denials = BTreeSet::new();
+        for path in permissions.unreadable_roots {
+            let logical = path.normalize_system_aliases()?;
+            let mut spellings = BTreeSet::from([logical.clone()]);
+            let mut target = None;
+            for (entry, protection) in
+                protected_link_paths(path.into_path_buf(), /*metadata_link*/ None)?
+            {
+                if entry.to_str().is_none() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "Seatbelt deny-read paths must be valid UTF-8",
+                    ));
+                }
+                match protection {
+                    Protection::Entry => entries.protected.insert(entry),
+                    // canonicalize() cannot see through a dangling link.
+                    Protection::Subtree => {
+                        target = Some(entry.clone());
+                        spellings.insert(entry)
+                    }
+                };
+            }
+            // A host replacement can stop lookup at any prefix. Deny each physical prefix
+            // with its remaining literal suffix as well as the original spelling.
+            for prefix in logical.ancestors() {
+                match prefix.canonicalize() {
+                    Ok(physical) if physical == prefix => break,
+                    Ok(physical) => {
+                        let suffix = logical.strip_prefix(prefix).map_err(io::Error::other)?;
+                        spellings.insert(AbsolutePathBuf::from_absolute_path(
+                            physical.as_path().join(suffix),
+                        )?);
+                    }
+                    Err(err) if absent(&err) => {}
+                    Err(err) => {
+                        return Err(io::Error::new(
+                            err.kind(),
+                            format!("cannot resolve denied path {}: {err}", prefix.display()),
+                        ));
+                    }
+                }
+            }
+            denials.extend(spellings.iter().cloned());
+            entries.denials.push(SeatbeltDenial {
+                named: logical,
+                target,
+                spellings,
+            });
+        }
+        let mut reads = Vec::with_capacity(permissions.readable_roots.len());
+        for root in permissions.readable_roots {
+            let name = root.normalize_system_aliases()?;
+            let target = name.canonicalize().unwrap_or_else(|_| name.clone());
+            if entries.allows_grant(&name, &target) {
+                reads.push(target);
+            }
+        }
+        permissions.readable_roots = reads;
+        permissions.unreadable_roots = denials.into_iter().collect();
+        Ok((permissions, entries))
+    }
+}
+
+/// Keep each symlink in the chain from being retargeted. Metadata protection covers the first
+/// missing component. A literal read denial must keep the full suffix so siblings remain readable.
 fn protected_link_paths(
     mut target: PathBuf,
-    link: AbsolutePathBuf,
+    metadata_link: Option<AbsolutePathBuf>,
 ) -> io::Result<Vec<(AbsolutePathBuf, Protection)>> {
-    let mut active = vec![(link.clone(), PathBuf::new())];
-    let mut paths = vec![(link, Protection::Subtree)];
+    let literal_denial = metadata_link.is_none();
+    let mut unresolved_suffix = PathBuf::new();
+    let mut active = Vec::new();
+    let mut paths = Vec::new();
+    if let Some(link) = metadata_link {
+        active.push((link.clone(), PathBuf::new()));
+        paths.push((link, Protection::Subtree));
+    }
     let mut traversed_parents = Vec::new();
     let mut path = PathBuf::new();
     let mut terminal = Protection::Subtree;
@@ -215,19 +344,34 @@ fn protected_link_paths(
                     path.clear();
                     continue 'links;
                 }
-                Ok(meta) if !meta.is_dir() => {
+                Ok(meta) if meta.is_dir() => continue,
+                Ok(_) => {
                     if requires_directory
                         || !parts.as_path().as_os_str().is_empty()
                         || active.iter().any(|(_, tail)| !tail.as_os_str().is_empty())
                     {
                         terminal = Protection::Entry;
                     }
-                    break 'links Some(path);
                 }
-                Ok(_) => {}
-                Err(err) if absent(&err) => break 'links Some(path),
+                Err(err) if absent(&err) => {}
                 Err(err) => return Err(err),
             }
+            if literal_denial {
+                // A host can create a missing directory or replace a file with one.
+                // Finish this link's target, then each enclosing link's pending suffix.
+                for suffix in std::iter::once(parts.as_path())
+                    .chain(active.iter().rev().map(|(_, tail)| tail.as_path()))
+                {
+                    if suffix.components().any(|part| part == Component::ParentDir) {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            "cannot resolve parent traversal below an unresolved deny-read target",
+                        ));
+                    }
+                    unresolved_suffix.push(suffix);
+                }
+            }
+            break 'links Some(path);
         }
         // Finish this link's target before walking the remaining path from its resolved directory.
         let Some((_, remaining)) = active.pop() else {
@@ -236,10 +380,18 @@ fn protected_link_paths(
         target = remaining;
     };
     if let Some(path) = destination {
-        paths.push((
-            physical_path(&AbsolutePathBuf::from_absolute_path(path)?)?,
-            terminal,
-        ));
+        let physical = physical_path(&AbsolutePathBuf::from_absolute_path(path)?)?;
+        if literal_denial {
+            if terminal == Protection::Entry {
+                paths.push((physical.clone(), Protection::Entry));
+            }
+            // Join the literal suffix before normalizing so a leading `~` stays literal.
+            let denied =
+                AbsolutePathBuf::from_absolute_path(physical.as_path().join(unresolved_suffix))?;
+            paths.push((denied, Protection::Subtree));
+        } else {
+            paths.push((physical, terminal));
+        }
     }
     // A directory traversed by `..` could be replaced with a symlink and redirect the target.
     // Ancestors of an existing carveout, including the metadata link, are already protected.

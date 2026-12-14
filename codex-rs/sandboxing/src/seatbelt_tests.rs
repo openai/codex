@@ -539,6 +539,9 @@ fn global_literal_basename_denies_survive_directory_moves() {
             workspace.join("late"),
             workspace.join("private"),
             workspace.join("directory").join(name),
+            workspace.join("directory/project/.scoped"),
+            workspace.join("directory/project/.scoped-ok"),
+            destination.join(".scoped"),
             destination.clone(),
         ] {
             fs::create_dir_all(path).expect("create fixture directory");
@@ -556,7 +559,42 @@ fn global_literal_basename_denies_survive_directory_moves() {
             workspace.join("alias"),
         )
         .expect("protected file alias");
-        let mut policy = restricted_write_policy(&[&workspace, &destination]);
+        let nested = workspace.join("vault/sub");
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(nested.join("existing"), "original").unwrap();
+        std::os::unix::fs::symlink("vault", workspace.join("view")).unwrap();
+        let home = AbsolutePathBuf::from_absolute_path(&workspace).unwrap();
+        let redirected = workspace.join("redirected");
+        std::os::unix::fs::symlink(&nested, &redirected).unwrap();
+        // The name is beneath the denial, but its target has no independent write grant.
+        let outside = root.join("outside");
+        fs::create_dir(&outside).unwrap();
+        let escape = workspace.join("view/escape");
+        std::os::unix::fs::symlink(&outside, &escape).unwrap();
+        let reopened = workspace.join("view/open");
+        fs::create_dir(&reopened).unwrap();
+        let mut policy =
+            restricted_write_policy(&[&workspace, &destination, &nested, &redirected, &reopened]);
+        let sub = workspace.join("branch/sub");
+        fs::create_dir_all(&sub).unwrap();
+        fs::write(sub.join("existing"), "private").unwrap();
+        std::os::unix::fs::symlink("..", sub.join("up")).unwrap();
+        for (path, access) in [
+            (escape, FileSystemAccessMode::Write),
+            (sub.join("up"), FileSystemAccessMode::Deny),
+            (sub, FileSystemAccessMode::Read),
+        ] {
+            policy.entries.push(FileSystemSandboxEntry::new(
+                AbsolutePathBuf::from_absolute_path(path).unwrap().into(),
+                access,
+            ));
+        }
+        policy.entries.push(FileSystemSandboxEntry::new(
+            AbsolutePathBuf::from_absolute_path(workspace.join("view"))
+                .unwrap()
+                .into(),
+            FileSystemAccessMode::Deny,
+        ));
         policy.entries.push(FileSystemSandboxEntry::new(
             FileSystemPath::GlobPattern {
                 pattern: format!("/**/{name}"),
@@ -569,7 +607,13 @@ fn global_literal_basename_denies_survive_directory_moves() {
                 .into(),
             FileSystemAccessMode::Deny,
         ));
-        let args = create_seatbelt_command_args(CreateSeatbeltCommandArgsParams {
+        policy.entries.push(FileSystemSandboxEntry::new(
+            FileSystemPath::GlobPattern {
+                pattern: format!("{}/directory/**/.scoped", workspace.display()),
+            },
+            FileSystemAccessMode::Deny,
+        ));
+        let params = CreateSeatbeltCommandArgsParams {
             command: vec![
                 "/bin/sh".to_string(),
                 "-euc".to_string(),
@@ -581,6 +625,15 @@ denied() {
         exit 1
     fi
 }
+denied /bin/cat "$workspace/branch/sub/existing"
+denied /bin/cat "$workspace/redirected/existing"
+denied /bin/cat "$workspace/vault/sub/existing"
+for file in existing new; do
+    denied /bin/sh -c 'printf changed > "$1"' sh "$workspace/vault/sub/$file"
+done
+denied /usr/bin/touch "$workspace/../outside/file"
+printf allowed > "$workspace/vault/open/file"
+/bin/cat "$workspace/vault/open/file"
 /bin/mkdir "$workspace/empty"
 /bin/rmdir "$workspace/empty"
 /bin/mv "$workspace/staging" "$workspace/output"
@@ -588,6 +641,9 @@ denied() {
 denied /bin/cat "$workspace/protected/$name"
 denied /bin/cat "$workspace/alias"
 denied /bin/cat "$workspace/directory/$name/child"
+denied /bin/cat "$workspace/directory/project/.scoped/child"
+denied /usr/bin/touch "$workspace/directory/project/.scoped/new"
+/bin/cat "$workspace/directory/project/.scoped-ok/child" "$destination/.scoped/child"
 denied /bin/mv "$workspace/directory/$name" "$workspace/exposed-directory"
 denied /bin/mv "$workspace/protected/$name" "$workspace/exposed"
 denied /bin/rm "$workspace/protected/$name"
@@ -615,19 +671,34 @@ denied /bin/mv "$workspace" "$destination/workspace"
             managed_network: None,
 
             extra_allow_unix_sockets: &[],
-        })
+        };
+        let args = create_seatbelt_command_args_with_profile(
+            params,
+            MacosSeatbeltProfile::Process,
+            Some(&home),
+        )
         .expect("generate full Seatbelt policy");
         // The generated policy must also protect matches absent during preparation.
         fs::write(workspace.join("late").join(name), "late secret").expect("late protected file");
+        for path in [
+            workspace.join("directory/project/.scoped/child"),
+            workspace.join("directory/project/.scoped-ok/child"),
+            destination.join(".scoped/child"),
+        ] {
+            fs::write(path, "fixture").expect("create scoped glob fixture");
+        }
         let output = Command::new(MACOS_PATH_TO_SEATBELT_EXECUTABLE)
             .args(args)
             .output()
             .expect("execute generated policy");
         assert!(output.status.success(), "{name}: {output:?}");
+        assert!(!outside.join("file").exists());
         for (path, contents) in [
             (destination.join("moved").join(name), "secret"),
             (destination.join("late").join(name), "late secret"),
             (workspace.join("private/config.json"), "config"),
+            (nested.join("existing"), "original"),
+            (reopened.join("file"), "allowed"),
         ] {
             assert_eq!(fs::read_to_string(path).expect("preserved file"), contents);
         }
@@ -2027,20 +2098,28 @@ fn create_seatbelt_args_rejects_symlinked_writable_root() {
         exclude_slash_tmp: true,
     };
 
-    let error = create_seatbelt_command_args(CreateSeatbeltCommandArgsParams {
-        command: vec!["/usr/bin/true".to_string()],
-        file_system_sandbox_policy: &FileSystemSandboxPolicy::from_legacy_sandbox_policy_for_cwd(
-            &policy, &workspace,
-        ),
-        network_sandbox_policy: NetworkSandboxPolicy::from(&policy),
-        sandbox_policy_cwd: &workspace,
-        enforce_managed_network: false,
-        managed_network: None,
+    let check = |filesystem: &FileSystemSandboxPolicy| {
+        create_seatbelt_command_args(CreateSeatbeltCommandArgsParams {
+            command: vec!["/usr/bin/true".to_string()],
+            file_system_sandbox_policy: filesystem,
+            network_sandbox_policy: NetworkSandboxPolicy::from(&policy),
+            sandbox_policy_cwd: &workspace,
+            enforce_managed_network: false,
+            managed_network: None,
 
-        extra_allow_unix_sockets: &[],
-    })
-    .expect_err("symlinked workspace should be rejected");
+            extra_allow_unix_sockets: &[],
+        })
+        .expect_err("symlinked workspace should be rejected")
+    };
 
+    let mut filesystem =
+        FileSystemSandboxPolicy::from_legacy_sandbox_policy_for_cwd(&policy, &workspace);
+    let error = check(&filesystem);
+    filesystem.entries.push(FileSystemSandboxEntry::new(
+        AbsolutePathBuf::from_absolute_path(&target).unwrap().into(),
+        FileSystemAccessMode::Deny,
+    ));
+    assert_eq!(check(&filesystem), error);
     assert!(
         error.contains("symlinked writable roots are not supported"),
         "unexpected error: {error}"
@@ -2699,7 +2778,7 @@ fn shared_tmpdir_metadata_cannot_restrict_the_workspace() -> anyhow::Result<()> 
         AbsolutePathBuf::from_absolute_path(&sibling_scratch)?,
     ];
     let sibling_writable = |policy: &FileSystemSandboxPolicy| -> anyhow::Result<bool> {
-        let resolved = policy.resolve_for_seatbelt(&workspace, &defaults)?;
+        let (resolved, _) = policy.resolve_for_seatbelt(&workspace, &defaults)?;
         Ok(resolved
             .writable_roots
             .iter()
@@ -2799,7 +2878,7 @@ fn shared_tmpdir_metadata_cannot_restrict_the_workspace() -> anyhow::Result<()> 
             AbsolutePathBuf::from_absolute_path(path)?.into(),
             FileSystemAccessMode::Write,
         ));
-        let resolved = authored_scratch.resolve_for_seatbelt(&workspace, &defaults[..1])?;
+        let (resolved, _) = authored_scratch.resolve_for_seatbelt(&workspace, &defaults[..1])?;
         let writable = |candidate: &Path| {
             resolved
                 .writable_roots

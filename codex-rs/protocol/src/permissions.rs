@@ -46,6 +46,8 @@ pub use enforcement::FileSystemPolicyProjection;
 pub use enforcement::ResolvedFileSystemPermissions;
 use enforcement::RootResolution;
 pub use local_aliases::LocalFileSystemPolicyMatcher;
+#[cfg(target_os = "macos")]
+pub use protected_targets::SeatbeltEntries;
 pub use windows_glob::WindowsDenyReadGlobScan;
 pub use windows_glob::windows_deny_read_glob_scan;
 
@@ -1747,6 +1749,7 @@ impl FileSystemSandboxPolicy {
             &matching,
             RootResolution::Compatibility(projection),
         )
+        .map(|(roots, _)| roots)
         .unwrap_or_else(|err| {
             error!(
                 "cannot protect workspace metadata symlink targets; withholding write access: {err}"
@@ -1761,7 +1764,7 @@ impl FileSystemSandboxPolicy {
         resolved_entries: &[ResolvedFileSystemEntry],
         matching: &LocalFileSystemPolicyMatcher<'_>,
         resolution: RootResolution<'_>,
-    ) -> io::Result<Vec<WritableRoot>> {
+    ) -> io::Result<(Vec<WritableRoot>, Vec<AbsolutePathBuf>)> {
         let projection = resolution.projection();
         // Host helper selection must not trust restrictions derived from repository metadata.
         // The native compatibility view also keeps its historical launch-independent grants.
@@ -1816,7 +1819,7 @@ impl FileSystemSandboxPolicy {
             .iter()
             .any(|entry| entry.entry.access.can_write())
         {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), Vec::new()));
         }
         // Include resolved gitdirs in the entries used to carve out broader grants.
         // Seatbelt grants are independent, and later bubblewrap binds cover earlier mounts.
@@ -1863,6 +1866,7 @@ impl FileSystemSandboxPolicy {
         } else {
             Vec::new()
         };
+        let configured_entry_count = prepared_entries.len();
         prepared_entries.extend(resolved_gitdir_entries.iter().map(|entry| {
             PreparedFileSystemEntry {
                 entry,
@@ -2121,7 +2125,25 @@ impl FileSystemSandboxPolicy {
                 }
             }
         }
-        Ok(roots)
+        let mut unassigned_reads = Vec::new();
+        if let RootResolution::PrepareLinuxMounts { .. } = resolution {
+            // Bubblewrap skips missing writable roots. Only an actual bind can apply
+            // its logical carveouts, including those under a top-level alias.
+            unassigned_reads.extend(
+                prepared_entries[..configured_entry_count]
+                    .iter()
+                    .filter(|read| read.entry.access == FileSystemAccessMode::Read)
+                    .filter(|read| {
+                        !writable_entries.iter().any(|grant| {
+                            read.entry.path.starts_with(&grant.entry.path)
+                                || read.entry.path.starts_with(&grant.effective_path)
+                                || read.effective_path.starts_with(&grant.effective_path)
+                        })
+                    })
+                    .map(|read| read.entry.path.clone()),
+            );
+        }
+        Ok((roots, unassigned_reads))
     }
 
     /// Returns explicit unreadable roots resolved against the provided cwd.

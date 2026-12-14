@@ -105,21 +105,24 @@ impl FileSystemSandboxPolicy {
                 }
             }
         }
-        policy.resolve_roots(
-            cwd,
-            RootResolution::Policy {
-                projection,
-                scratch: &[],
-            },
-        )
+        policy
+            .resolve_roots(
+                cwd,
+                RootResolution::Policy {
+                    projection,
+                    scratch: &[],
+                },
+            )
+            .map(|(resolved, _)| resolved)
     }
 
     /// Resolve Linux mounts with the literal path that was granted only by the launch's `:tmpdir` rules.
+    /// Return read rules outside the logical writable mounts for matching against their physical destinations.
     pub fn resolve_for_linux_mounts(
         &self,
         cwd: &Path,
         implicit_tmpdir_root: Option<&Path>,
-    ) -> io::Result<ResolvedFileSystemPermissions> {
+    ) -> io::Result<(ResolvedFileSystemPermissions, Vec<AbsolutePathBuf>)> {
         self.resolve_roots(
             cwd,
             RootResolution::PrepareLinuxMounts {
@@ -128,27 +131,11 @@ impl FileSystemSandboxPolicy {
         )
     }
 
-    /// Include process scratch defaults in the same projection as project grants.
-    #[cfg(target_os = "macos")]
-    pub fn resolve_for_seatbelt(
-        &self,
-        cwd: &Path,
-        scratch: &[AbsolutePathBuf],
-    ) -> io::Result<ResolvedFileSystemPermissions> {
-        self.resolve_roots(
-            cwd,
-            RootResolution::Policy {
-                projection: FileSystemPolicyProjection::PreserveMutableRoots,
-                scratch,
-            },
-        )
-    }
-
-    fn resolve_roots(
+    pub(super) fn resolve_roots(
         &self,
         cwd: &Path,
         resolution: RootResolution<'_>,
-    ) -> io::Result<ResolvedFileSystemPermissions> {
+    ) -> io::Result<(ResolvedFileSystemPermissions, Vec<AbsolutePathBuf>)> {
         let projection = resolution.projection();
         let implicit_tmpdir_root = if let RootResolution::PrepareLinuxMounts {
             implicit_tmpdir_root,
@@ -158,6 +145,7 @@ impl FileSystemSandboxPolicy {
         } else {
             None
         };
+        let mut unassigned_reads = Vec::new();
         let mut resolved = ResolvedFileSystemPermissions {
             has_full_disk_read_access: self.has_full_disk_read_access(),
             has_full_disk_write_access: self.has_full_disk_write_access(),
@@ -169,11 +157,11 @@ impl FileSystemSandboxPolicy {
             glob_scan_max_depth: self.glob_scan_max_depth,
         };
         if resolved.has_full_disk_read_access && resolved.has_full_disk_write_access {
-            return Ok(resolved);
+            return Ok((resolved, unassigned_reads));
         }
         let entries = self.resolved_entries_with_bound_tmpdir(cwd, implicit_tmpdir_root);
         if entries.is_empty() && resolution.scratch().is_empty() {
-            return Ok(resolved);
+            return Ok((resolved, unassigned_reads));
         }
 
         let context = LocalPolicyContext::new(cwd);
@@ -188,13 +176,13 @@ impl FileSystemSandboxPolicy {
                 && (!resolution.scratch().is_empty()
                     || entries.iter().any(|entry| entry.access.can_write()))
             {
-                resolved.writable_roots =
+                (resolved.writable_roots, unassigned_reads) =
                     self.writable_roots(cwd, &entries, matching, resolution)?;
             }
         }
         // If the matcher couldn't be prepared, withhold grants but keep explicit denials.
         resolved.unreadable_roots =
             Self::unreadable_roots(cwd, &entries, matching.as_ref(), projection);
-        Ok(resolved)
+        Ok((resolved, unassigned_reads))
     }
 }

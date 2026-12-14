@@ -531,7 +531,7 @@ fn resume_protects_a_project_target_when_tmpdir_is_bound_at_launch() {
         let mut policy = profile.file_system_sandbox_policy();
         let tmp = policy.entries.iter_mut().find(|e| **e == grant).unwrap();
         tmp.path = binding.clone().into();
-        let resolved = policy
+        let (resolved, _) = policy
             .resolve_for_linux_mounts(&project, Some(binding))
             .unwrap();
         let grants = resolved.writable_roots;
@@ -667,7 +667,7 @@ fn macos_system_path_aliases_share_the_same_physical_permissions() {
         special(FileSystemSpecialPath::SlashTmp, Write),
     ]);
     let scratch = [absolute(Path::new("/private/tmp"))];
-    let grants = policy.resolve_for_seatbelt(&canonical, &scratch).unwrap();
+    let grants = policy.resolve_for_seatbelt(&canonical, &scratch).unwrap().0;
     assert!(grants.writable_roots[0].is_path_writable(&canonical));
     let alias = absolute(
         &Path::new("/").join(
