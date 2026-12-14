@@ -152,13 +152,19 @@ fn live_palette_for(terminal: &TerminalInfo, term: Option<&str>, ssh: bool) -> O
         return None;
     }
     match terminal.name {
-        TerminalName::Kitty | TerminalName::Ghostty | TerminalName::Rex => {
+        TerminalName::Kitty | TerminalName::Ghostty | TerminalName::Rex | TerminalName::Iterm2 => {
             Some(LivePalette::Notifications)
         }
+        _ if is_herdr_pane(terminal) => Some(LivePalette::Notifications),
         // Orca reports focus and OSC 10/11 colors, but mode 2031 is unrecognized.
         TerminalName::Orca => Some(LivePalette::FocusOnly),
         _ => None,
     }
+}
+
+#[cfg(unix)]
+fn is_herdr_pane(terminal: &TerminalInfo) -> bool {
+    terminal.term_program.as_deref() == Some("herdr")
 }
 
 /// Measure the console only for a local terminal that shares its width policy with ConPTY.
@@ -205,7 +211,7 @@ pub(crate) fn should_probe_inline_screen() -> bool {
 #[cfg(unix)]
 pub(crate) fn should_probe_kitty_graphics() -> bool {
     let info = terminal_info();
-    info.multiplexer.is_none() && info.term_program.as_deref() == Some("herdr")
+    info.multiplexer.is_none() && is_herdr_pane(&info)
 }
 
 pub(crate) fn needs_session_polling(info: &TerminalInfo) -> bool {

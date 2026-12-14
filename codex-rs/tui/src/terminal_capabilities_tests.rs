@@ -59,7 +59,7 @@ fn live_palette_requires_a_supported_direct_local_terminal() {
         (TerminalName::Ghostty, None, term, false, notifications),
         (TerminalName::Rex, None, term, false, notifications),
         (TerminalName::Kitty, None, term, false, notifications),
-        (TerminalName::Iterm2, None, term, false, None),
+        (TerminalName::Iterm2, None, term, false, notifications),
         (TerminalName::Unknown, None, term, false, None),
         (TerminalName::Ghostty, None, term, true, None),
         (TerminalName::Ghostty, tmux.clone(), term, false, None),
@@ -82,6 +82,16 @@ fn live_palette_requires_a_supported_direct_local_terminal() {
             "{terminal:?}, ssh={ssh}"
         );
     }
+
+    let term = Some(term);
+    let pane = terminal_info_for_test(
+        TerminalName::Unknown,
+        /*multiplexer*/ None,
+        Some("herdr"),
+        term,
+    );
+    assert_eq!(live_palette_for(&pane, term, /*ssh*/ false), notifications);
+    assert_eq!(live_palette_for(&pane, term, /*ssh*/ true), None);
 }
 
 #[test]
