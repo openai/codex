@@ -99,14 +99,43 @@ fn check_idle_escape_typing(text: &str) -> Result<()> {
         interrupts_started_at.elapsed() < Duration::from_millis(/*millis*/ 800),
         "Ctrl+D setup missed the live query budget"
     );
-    terminal.write_input(b"\x04")?;
+    // Ctrl+D renders shutdown feedback before the app waits for the backend and
+    // drains terminal reports. Measure the key response while the query is live.
+    terminal.answer_handoff_queries = false;
+    let start = terminal.output.len();
     let deadline = Instant::now() + Duration::from_secs(/*secs*/ 1);
+    terminal.write_input(b"\x04")?;
+    while !contains_bytes(&terminal.output[start..], b"Shutting down") {
+        terminal.read_output(Duration::from_millis(/*millis*/ 5))?;
+        ensure!(Instant::now() < deadline, "live query delayed Ctrl+D");
+    }
+
+    // Backend shutdown has its own timeouts. Wait for the exit DA1 as in the
+    // other handoff tests, including when it arrived in the feedback read.
+    let deadline = Instant::now() + STARTUP_TIMEOUT;
+    let query = b"\x1b[c";
+    let before_query = loop {
+        let output = &terminal.output[start..];
+        if let Some(index) = output.windows(query.len()).position(|bytes| bytes == query) {
+            break &output[..index];
+        }
+        terminal.ensure_running()?;
+        ensure!(Instant::now() < deadline, "missing exit query after Ctrl+D");
+        terminal.read_output(Duration::from_millis(/*millis*/ 5))?;
+    };
+    ensure!(
+        contains_bytes(before_query, b"Shutting down"),
+        "terminal drain started before Ctrl+D feedback"
+    );
+    // A clean exit must follow the reply before the two-second drain timeout.
+    let deadline = Instant::now() + Duration::from_secs(/*secs*/ 1);
+    terminal.write_input(b"\x1b[?1;2c")?;
     loop {
         if let Some(status) = terminal.child.try_wait()? {
             ensure!(status.success(), "Ctrl+D exited unsuccessfully: {status}");
             break;
         }
-        ensure!(Instant::now() < deadline, "live query delayed Ctrl+D");
+        ensure!(Instant::now() < deadline, "Ctrl+D exit stalled after DA1");
         terminal.read_output(Duration::from_millis(/*millis*/ 5))?;
     }
     Ok(())
