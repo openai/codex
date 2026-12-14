@@ -3056,6 +3056,7 @@ async fn realtime_auth_uses_request_scope_on_reconnect(mode: RuntimeAuthMode, ga
     )]);
     let setup = model_client
         .realtime_client_setup(
+            model_client.state.provider.info(),
             &context,
             model_client.http_client_factory.clone(),
             Some("wss://api.openai.com/v1"),
@@ -3067,6 +3068,7 @@ async fn realtime_auth_uses_request_scope_on_reconnect(mode: RuntimeAuthMode, ga
     assert_eq!(setup.runtime_id.as_deref(), Some(runtime_id.as_str()));
     let sideband = model_client
         .realtime_client_setup(
+            model_client.state.provider.info(),
             &context,
             setup.http_client_factory.clone(),
             Some("wss://api.openai.com/v1"),

@@ -1756,6 +1756,22 @@ async fn prepare_realtime_start(
         .auth_manager()
         .unwrap_or_else(|| Arc::clone(&sess.services.auth_manager));
     let config = sess.get_config().await;
+    let transport = params
+        .transport
+        .clone()
+        .unwrap_or(ConversationStartTransport::Websocket);
+    let realtime_sideband_base_url = match &transport {
+        ConversationStartTransport::ExistingCall {
+            sideband_base_url, ..
+        } => sideband_base_url
+            .clone()
+            .or_else(|| config.experimental_realtime_ws_base_url.clone()),
+        ConversationStartTransport::Websocket | ConversationStartTransport::Webrtc { .. } => {
+            config.experimental_realtime_ws_base_url.clone()
+        }
+    };
+    // Sideband authentication and the HTTP client's account binding must use
+    // the same credential source, even when inference uses a different provider.
     let auth_context = codex_model_provider::ProviderAuthContext {
         credentials: Arc::clone(&auth_manager),
         runtime_auth: if config.features.enabled(Feature::RuntimeAgentInstances) {
@@ -1785,10 +1801,6 @@ async fn prepare_realtime_start(
         Some((auth, _)) => (Some(auth), config.http_client_factory()),
         None => (None, config.http_client_factory()),
     };
-    let transport = params
-        .transport
-        .clone()
-        .unwrap_or(ConversationStartTransport::Websocket);
     // Direct Realtime WebSockets build auth from an API key. The gateway needs both credentials.
     if matches!(&transport, ConversationStartTransport::Websocket)
         && provider
@@ -1801,16 +1813,6 @@ async fn prepare_realtime_start(
         ));
     }
     let mut api_provider = provider.to_api_provider(Some(AuthMode::ApiKey))?;
-    let realtime_sideband_base_url = match &transport {
-        ConversationStartTransport::ExistingCall {
-            sideband_base_url, ..
-        } => sideband_base_url
-            .clone()
-            .or_else(|| config.experimental_realtime_ws_base_url.clone()),
-        ConversationStartTransport::Websocket | ConversationStartTransport::Webrtc { .. } => {
-            config.experimental_realtime_ws_base_url.clone()
-        }
-    };
     if let Some(realtime_ws_base_url) = &realtime_sideband_base_url {
         api_provider.base_url = realtime_ws_base_url.clone();
     }
