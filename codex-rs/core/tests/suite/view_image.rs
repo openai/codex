@@ -1369,6 +1369,8 @@ async fn view_image_tool_returns_unsupported_message_for_text_only_model() -> an
         upgrade: None,
         model_messages: None,
         skill_catalog_layout: None,
+        defer_skill_tools: None,
+        short_skill_tool_descriptions: None,
         include_skills_usage_instructions: false,
         include_plugin_usage_instructions: false,
         include_apps_usage_instructions: false,

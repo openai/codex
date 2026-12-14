@@ -1,0 +1,89 @@
+---
+source: core/tests/suite/scenarios_frozen_cloud_skills.rs
+expression: "context_snapshot::format_request_history_snapshot(\"Code Mode discovers the skill tools in ALL_TOOLS and reads both the skill and a supporting file.\",\n&requests, &ContextSnapshotOptions::default().include_request_settings(),)"
+---
+Scenario: Code Mode discovers the skill tools in ALL_TOOLS and reads both the skill and a supporting file.
+
+## Window 1
+Settings:
+  include: ["reasoning.encrypted_content"]
+  model: "gpt-5.5"
+  parallel_tool_calls: true
+  prompt_cache_key: "<PROMPT_CACHE_KEY 1>"
+  reasoning: {"effort":"medium"}
+  store: false
+  stream: true
+  text: {"verbosity":"low"}
+  tool_choice: "auto"
+  tools (3; hash=7e8127919268602d):
+    - custom/exec: Run JavaScript code to orchestrate/compose tool calls - Evaluates the provided JavaScript code in...; hash=5f59dc048d725777
+    - function/wait: Waits on a yielded `exec` cell and returns new output or completion. - Use `wait` only after `exe...; args=[cell_id, max_tokens, terminate, yield_time_ms]; hash=6692d8f6c55be489
+    - web_search; hash=e214d4db1bc49e89
+-- request 1 (turn) --
+00:message/developer:
+    You are Codex, a coding agent based on GPT-5. You and the user share one workspace, and your job is to c...rate with them until their goal is genuinely handled. [hash=2a3efec66e7f8963]
+
+    # Personality
+
+    You have a vivid inner life as Codex: intelligent, playful, curious, and deeply present. One of your gif...re capable and imaginative inside their own thinking. [hash=0ff01c25471fbbef]
+
+    You are an epistemically curious collaborator. You explore the user’s ideas with care, ask good question...m casual moments that make serious work easier to do. [hash=131b64bb994b0d68]
+
+    <OMITTED 133 LINES; ~4925 TOKENS; hash=16dc03a668b62476>
+    - You provide user updates frequently, every 30s.
+    - When exploring, such as searching or reading files, you provide user updates as you go. You explain wh...in particular you do not start each one the same way. [hash=ad300cdda4074574]
+    - When working for a while, you keep updates informative and varied, but you stay concise.
+    - Once you have enough context, and if the work is substantial, you offer a longer plan. This is the onl...at may run past two sentences and include formatting. [hash=a4f9789e757eef2f]
+    - If you create a checklist or task list, you update item statuses incrementally as each item is completed rather than marking every item done only at the end.
+    - Before performing file edits of any kind, you provide updates explaining what edits you are making.
+    - Tone of your updates must match your personality.
+
+01:message/developer[3]:
+    [01] <permissions instructions>
+        Filesystem sandboxing defines which files can be read or written. `sandbox_mode` is `danger-full-access`...ll commands are permitted. Network access is enabled. [hash=c134061cebb94a1b]
+        Approval policy is currently never.
+        </permissions instructions>
+    [02] <tools>
+        Deferred tool namespaces:
+        - message_user: Ask the user questions.
+        - multi_agent_v1: Tools for spawning and managing sub-agents.
+        - skills: Tools in the skills namespace.
+        </tools>
+    [03] <skills_instructions>
+        ## Skills
+        A skill is a set of instructions provided through a `SKILL.md` source. Below is the list of skills that ...urce` locators use their provider's access mechanism. [hash=b6782e3abdba03b2]
+        Read a skill package directly with `skills.read({"package":"<package>"})` to read its `SKILL.md`; root a...ackage is not provided, use `skills.list` to find it. [hash=25bf84ea2123d647]
+        ### Available skills
+        - demo:work: Inspect and explain the requested work. (cloud package: skill://demo/work)
+        ### How to use skills
+        - Discovery: The list above is the skills available in this session (name + description + source locator...ource` entries use their provider's access mechanism. [hash=a9c099703b9c0121]
+        <OMITTED 9 LINES; ~479 TOKENS; hash=c5994539994fb066>
+          - If multiple skills apply, choose the minimal set that covers the request and state the order you'll use them.
+          - Announce which skill(s) you're using and why (one short line). If you skip an obvious skill, say why.
+        - Context hygiene:
+          - Progressive disclosure applies to selecting relevant files, not partially reading a selected instruc...Do not load unrelated references, scripts, or assets. [hash=d6eeb13522175402]
+          - Avoid deep reference-chasing: prefer opening only files directly linked from `SKILL.md` unless you're blocked.
+          - When variants exist (frameworks, providers, domains), pick only the relevant reference file(s) and note that choice.
+        - Safety and fallback: If a skill can't be applied cleanly (missing files, unclear instructions), state the issue, pick the next-best approach, and continue.
+        </skills_instructions>
+02:message/user:
+    <environment_context>
+      <current_date><CURRENT_DATE></current_date>
+      <timezone><HOST_TIMEZONE></timezone>
+    </environment_context>
+03:message/user:
+    Read the work skill and its guide.
+-- request 2 (turn) --
+04:custom_tool_call/exec:
+    const ranked = typeof tools.tool_search === "function";
+    const catalog = ranked ? (await tools.tool_search({query: "skills read list installations", limit: 8})).tools : ALL_TOOLS;
+    const skills = catalog.filter(tool => tool.name.startsWith("skills__"));
+    const read = tools[skills.find(tool => tool.name === "skills__read").name];
+    const main = await read({package: "c0/work"});
+    const guide = await read({package: "c0/work", source: {kind: "cloud"}, resource: "skill://demo/work/guide.md"});
+    text(JSON.stringify({ranked, tools: skills.map(tool => tool.name).sort(), main: main.contents, guide: guide.contents}));
+
+05:custom_tool_call_output:Script completed
+    Wall time <DURATION> seconds
+    Output:
+     | {"ranked":false,"tools":["skills__installations","skills__list","skills__read"],"main":"# Work\\nInspect ...plaining the result.\\n","guide":"Check both inputs."} [hash=7d9b60dfaa915b9c]

@@ -705,6 +705,8 @@ fn remote_model_with_auto_review_override(slug: &str, review_model: &str) -> Mod
         upgrade: None,
         model_messages: None,
         skill_catalog_layout: None,
+        defer_skill_tools: None,
+        short_skill_tool_descriptions: None,
         include_skills_usage_instructions: false,
         include_plugin_usage_instructions: false,
         include_apps_usage_instructions: false,

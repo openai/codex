@@ -4,6 +4,7 @@ use codex_extension_api::ToolExecutor;
 use codex_extension_api::ToolExecutorFuture;
 use codex_extension_api::ToolName;
 use codex_extension_api::ToolSpec;
+use codex_tools::ToolExposure;
 use codex_utils_string::take_bytes_at_char_boundary;
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -85,6 +86,10 @@ impl ToolExecutor for ListTool {
         skill_tool_name(TOOL_NAME)
     }
 
+    fn exposure(&self) -> ToolExposure {
+        self.context.exposure
+    }
+
     fn supports_parallel_tool_calls(&self) -> bool {
         true
     }
@@ -92,7 +97,11 @@ impl ToolExecutor for ListTool {
     fn spec(&self) -> ToolSpec {
         skill_function_tool::<ListArgs, ListResponse>(
             TOOL_NAME,
-            "List skills owned by the requested authority. Returns each skill's authority, package, and main_resource. Pass the package to skills.read, and pass next_cursor back as cursor to continue.",
+            if self.context.short_descriptions {
+                "List skills by owner (authority). Pass the returned package to skills.read."
+            } else {
+                "List skills owned by the requested authority. Returns each skill's authority, package, and main_resource. Pass the package to skills.read, and pass next_cursor back as cursor to continue."
+            },
         )
     }
 

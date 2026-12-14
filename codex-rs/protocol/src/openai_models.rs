@@ -469,6 +469,12 @@ pub struct ModelInfo {
     /// Default layout when the client has not explicitly selected one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skill_catalog_layout: Option<SkillCatalogLayout>,
+    /// Defer native skill tools on models with tool search or Code Mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub defer_skill_tools: Option<bool>,
+    /// Use concise skill tool descriptions independently of catalog layout and exposure.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub short_skill_tool_descriptions: Option<bool>,
     #[serde(default)]
     pub include_skills_usage_instructions: bool,
     #[serde(default)]
@@ -1295,6 +1301,8 @@ mod tests {
             upgrade: None,
             model_messages: spec,
             skill_catalog_layout: None,
+            defer_skill_tools: None,
+            short_skill_tool_descriptions: None,
             include_skills_usage_instructions: false,
             include_plugin_usage_instructions: false,
             include_apps_usage_instructions: false,
@@ -2091,6 +2099,34 @@ mod tests {
         assert_eq!(model.auto_review_model_override, None);
         assert_eq!(model.tool_mode, None);
         assert_eq!(model.multi_agent_reasoning_effort, None);
+    }
+
+    #[test]
+    fn model_info_preserves_independent_skill_tool_options() {
+        let mut model = test_model(/*spec*/ None);
+        let mut catalog = serde_json::to_value(&model).unwrap();
+        catalog["defer_skill_tools"] = serde_json::Value::Null;
+        catalog["short_skill_tool_descriptions"] = serde_json::Value::Null;
+        assert_eq!(serde_json::from_value::<ModelInfo>(catalog).unwrap(), model);
+        for (defer, short) in [
+            (None, None),
+            (Some(true), None),
+            (None, Some(false)),
+            (Some(false), Some(true)),
+        ] {
+            model.defer_skill_tools = defer;
+            model.short_skill_tool_descriptions = short;
+            let json = serde_json::to_value(&model).unwrap();
+            assert_eq!(
+                json.get("defer_skill_tools"),
+                defer.map(serde_json::Value::Bool).as_ref()
+            );
+            assert_eq!(
+                json.get("short_skill_tool_descriptions"),
+                short.map(serde_json::Value::Bool).as_ref()
+            );
+            assert_eq!(serde_json::from_value::<ModelInfo>(json).unwrap(), model);
+        }
     }
 
     #[test]

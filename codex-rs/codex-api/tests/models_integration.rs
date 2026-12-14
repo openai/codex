@@ -141,6 +141,8 @@ async fn models_client_hits_models_endpoint() {
             upgrade: None,
             model_messages: None,
             skill_catalog_layout: None,
+            defer_skill_tools: Some(true),
+            short_skill_tool_descriptions: Some(false),
             include_skills_usage_instructions: false,
             include_plugin_usage_instructions: false,
             include_apps_usage_instructions: false,
@@ -213,6 +215,8 @@ async fn models_client_hits_models_endpoint() {
     assert!(models[0].node_repl_auto_review_required);
     assert!(models[0].node_repl_disabled);
     assert_eq!(models[0].pathless_host_skills, Some(true));
+    assert_eq!(models[0].defer_skill_tools, Some(true));
+    assert_eq!(models[0].short_skill_tool_descriptions, Some(false));
 
     let received = server
         .received_requests()

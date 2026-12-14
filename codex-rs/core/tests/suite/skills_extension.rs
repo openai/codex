@@ -48,6 +48,7 @@ use codex_protocol::mcp_policy::EnvironmentMcpPolicy;
 use codex_protocol::models::FileSystemPermissions;
 use codex_protocol::models::PermissionProfile;
 use codex_protocol::openai_models::ModelsResponse;
+use codex_protocol::openai_models::ToolMode;
 use codex_protocol::openai_models::TruncationPolicyConfig;
 use codex_protocol::permissions::FileSystemAccessMode;
 use codex_protocol::permissions::FileSystemPath;
@@ -3176,16 +3177,27 @@ async fn production_turn_host_paths_follow_code_mode_exposure(
     Ok(())
 }
 
-#[test_case(false, None; "control")]
-#[test_case(true, None; "pathless")]
-#[test_case(true, Some(codex_config::SkillCatalogLayout::Descriptions); "pathless descriptions")]
-#[test_case(true, Some(codex_config::SkillCatalogLayout::DescriptionsAndNames); "pathless descriptions and names")]
+#[test_case(false, None, false; "control")]
+#[test_case(true, None, false; "pathless")]
+#[test_case(true, None, true; "deferred pathless host read")]
+#[test_case(true, Some(codex_config::SkillCatalogLayout::Descriptions), false; "pathless descriptions")]
+#[test_case(true, Some(codex_config::SkillCatalogLayout::DescriptionsAndNames), false; "pathless descriptions and names")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn production_turn_reads_host_skill_by_name(
     pathless: bool,
     layout: Option<codex_config::SkillCatalogLayout>,
+    deferred: bool,
 ) -> Result<()> {
     let server = responses::start_mock_server().await;
+    let search = if deferred {
+        let lookup = sse(vec![
+            responses::ev_tool_search_call("find", &json!({"query": "skills read list"})),
+            ev_completed("search"),
+        ]);
+        Some(responses::mount_sse_once(&server, lookup).await)
+    } else {
+        None
+    };
     let response = responses::mount_sse_sequence(
         &server,
         vec![
@@ -3248,10 +3260,30 @@ async fn production_turn_reads_host_skill_by_name(
                 .enable(Feature::CompressSkillPaths)
                 .expect("enable compact paths");
         });
+    if deferred {
+        builder = builder.with_model_info_override("gpt-5.5", |model| {
+            model.tool_mode = Some(ToolMode::Direct);
+            model.supports_search_tool = true;
+            model.defer_skill_tools = Some(true);
+            model.short_skill_tool_descriptions = Some(true);
+        });
+    }
     let test = builder.build_with_auto_env(&server).await?;
     test.submit_turn("Read the available demo instructions.")
         .await?;
     let requests = response.requests();
+    if let Some(search) = search {
+        assert!(
+            search
+                .single_request()
+                .tool_by_name("skills", "read")
+                .is_none()
+        );
+        let found = requests[0].tool_search_output("find");
+        assert!(responses::namespace_child_tool(&found, "skills", "read").is_some());
+        assert!(responses::namespace_child_tool(&found, "skills", "list").is_some());
+        assert!(responses::namespace_child_tool(&found, "skills", "installations").is_none());
+    }
     let developer = requests[0].message_input_texts("developer");
     let catalog = catalog_text(&developer, "host");
     if pathless {
