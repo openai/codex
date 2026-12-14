@@ -461,6 +461,116 @@ async fn share_checkout_verifies_before_writing_local_files() -> Result<()> {
 }
 
 #[tokio::test]
+async fn install_distinguishes_missing_urls_from_failed_transfers() -> Result<()> {
+    let release_id = "pluginrel_0123456789abcdef0123456789abcdef";
+    for (scope, expected_scope, service_reason, expected_reason) in [
+        (
+            "WORKSPACE",
+            "workspace",
+            Some(json!("unsigned_blocked")),
+            "unsigned_blocked",
+        ),
+        ("USER", "user", None, "unknown"),
+        (
+            "WORKSPACE",
+            "workspace",
+            Some(json!({"unsigned_blocked": null})),
+            "unknown",
+        ),
+        (
+            "GLOBAL",
+            "marketplace",
+            Some(json!("unsigned_blocked")),
+            "download_error",
+        ),
+    ] {
+        let server = MockServer::start().await;
+        let codex_home = TempDir::new()?;
+        let mut plugin = catalog_plugin(&server, "1.2.3");
+        plugin["scope"] = json!(scope);
+        plugin["release"]["id"] = json!(release_id);
+        let transfer_failed = expected_reason == "download_error";
+        if transfer_failed {
+            Mock::given(method("GET"))
+                .and(path("/bundle"))
+                .respond_with(ResponseTemplate::new(503))
+                .expect(1)
+                .mount(&server)
+                .await;
+        } else {
+            plugin["discoverability"] = json!("PRIVATE");
+            plugin["release"]["bundle_download_url"] = Value::Null;
+        }
+        if let Some(reason) = service_reason {
+            plugin["release"]["bundle_download_error"] = reason;
+        }
+        catalog_detail(REMOTE_PLUGIN_ID, plugin)
+            .mount(&server)
+            .await;
+        installed_snapshot(query_param("scope", scope), Vec::new())
+            .mount(&server)
+            .await;
+        signing_keys(ResponseTemplate::new(500))
+            .expect(0)
+            .mount(&server)
+            .await;
+        remote_plugin_install(REMOTE_PLUGIN_ID)
+            .respond_with(ResponseTemplate::new(500))
+            .expect(0)
+            .mount(&server)
+            .await;
+        mount_backend_analytics_events(&server).await;
+        let mut app = app_server(&server, codex_home.path())
+            .await?
+            .with_json_logging("codex_otel.log_only=info")
+            .build_initialized()
+            .await?;
+        app.start_thread(Default::default()).await?;
+        let id = app
+            .send_plugin_install_request(PluginInstallParams {
+                marketplace_path: None,
+                remote_marketplace_name: Some("caller-marketplace-is-ignored".to_owned()),
+                install_attempt_id: None,
+                plugin_name: REMOTE_PLUGIN_ID.to_owned(),
+            })
+            .await?;
+        let err = timeout(
+            DEFAULT_TIMEOUT,
+            app.read_stream_until_error_message(RequestId::Integer(id)),
+        )
+        .await??;
+        let payload =
+            wait_for_plugin_analytics_payload(&server, "codex_plugin_install_failed").await?;
+        let params = &payload["events"][0]["event_params"];
+        assert_eq!(params["plugin_scope"], expected_scope);
+        assert!(params.get("archive_verification").is_none());
+        let expected_service_reason = match expected_reason {
+            "unknown" | "download_error" => None,
+            reason => Some(json!(reason)),
+        };
+        assert_eq!(
+            params.get("failure_reason"),
+            expected_service_reason.as_ref()
+        );
+        if transfer_failed {
+            assert!(err.error.message.contains("failed with status 503"));
+            assert_eq!(params["error_type"], "remote_bundle_download_status");
+        } else {
+            assert!(err.error.message.contains("did not return a download URL"));
+            assert_eq!(params["error_type"], "remote_bundle_missing_download_url");
+            assert_eq!(params["plugin_release_id"], release_id);
+        }
+        let event = app
+            .wait_for_json_log_event("codex.plugins.archive_download_failed", DEFAULT_TIMEOUT)
+            .await?;
+        assert_eq!(event["fields"]["plugin_scope"], expected_scope);
+        assert_eq!(event["fields"]["failure_reason"], expected_reason);
+        assert_eq!(event["fields"]["plugin_release_id"], release_id);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn install_verifies_eval_archives_before_cloud_mutation() -> Result<()> {
     let mut fixture = PluginArchiveSigningFixture::load()?;
     let release_id = "pluginrel_0123456789abcdef0123456789abcdef";
@@ -482,6 +592,8 @@ async fn install_verifies_eval_archives_before_cloud_mutation() -> Result<()> {
         let mut plugin = catalog_plugin(&server, "1.2.3");
         plugin["release"]["id"] = json!(release_id);
         plugin["release"]["signing"] = fixture.signing.clone();
+        // A stale diagnostic must never override a delivered archive or a verifier failure.
+        plugin["release"]["bundle_download_error"] = json!("unsigned_blocked");
         catalog_detail(requested_id, plugin).mount(&server).await;
         installed_snapshot(query_param("scope", "GLOBAL"), Vec::new())
             .mount(&server)
@@ -543,6 +655,7 @@ async fn install_verifies_eval_archives_before_cloud_mutation() -> Result<()> {
         };
         let payload = wait_for_plugin_analytics_payload(&server, event_type).await?;
         let params = &payload["events"][0]["event_params"];
+        assert!(params.get("failure_reason").is_none());
         assert_eq!(
             params["remote_plugin_id"],
             if backend_rejects {
@@ -559,6 +672,7 @@ async fn install_verifies_eval_archives_before_cloud_mutation() -> Result<()> {
             assert_eq!(params["archive_verification"], outcome);
         } else {
             assert!(params.get("archive_verification").is_none());
+            assert_eq!(params["plugin_scope"], "marketplace");
             let (error_type, sub_error_type) = if backend_rejects {
                 ("remote_catalog_unexpected_status", "http_429")
             } else {

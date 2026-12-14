@@ -186,7 +186,7 @@ pub async fn run_plugin_add(overrides: &CliConfigOverrides, args: AddPluginArgs)
             },
             /*on_effective_plugins_changed*/ None,
         );
-        with_archive_verification_telemetry(install, |event_name| {
+        with_archive_verification_telemetry(install, |event_names| {
             let provider = codex_core::otel_init::build_provider(
                 &context.config,
                 env!("CARGO_PKG_VERSION"),
@@ -196,8 +196,9 @@ pub async fn run_plugin_add(overrides: &CliConfigOverrides, args: AddPluginArgs)
             .ok()
             .flatten()?;
             let dispatch = provider.logger_layer().map(|logger| {
-                let logger =
-                    logger.with_filter(filter_fn(move |metadata| metadata.name() == event_name));
+                let logger = logger.with_filter(filter_fn(move |metadata| {
+                    event_names.contains(&metadata.name())
+                }));
                 Dispatch::new(tracing_subscriber::registry().with(logger))
             });
             Some((provider, dispatch))

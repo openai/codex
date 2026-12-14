@@ -266,6 +266,42 @@ async fn rejects_keys_with_unsupported_purpose_algorithm_or_invalid_material() {
 }
 
 #[test]
+fn download_diagnostics_are_bounded_and_never_cached() {
+    for (value, expected) in [
+        (
+            json!("unsigned_blocked"),
+            Some(BundleDownloadError::UnsignedBlocked),
+        ),
+        (
+            json!("signature_rejected"),
+            Some(BundleDownloadError::SignatureRejected),
+        ),
+        (
+            json!("invalid_metadata"),
+            Some(BundleDownloadError::InvalidMetadata),
+        ),
+        (
+            json!("url_unavailable"),
+            Some(BundleDownloadError::UrlUnavailable),
+        ),
+        (json!("new_reason"), None),
+        (json!({"unsigned_blocked": null}), None),
+        (Value::Null, None),
+    ] {
+        let download: RemotePluginArchiveDownload =
+            serde_json::from_value(json!({"bundle_download_error": value})).unwrap();
+        assert_eq!(download.bundle_download_error, expected);
+        if let Some(reason) = download.bundle_download_error {
+            assert_eq!(value, reason.as_str());
+        }
+        assert_eq!(
+            serde_json::to_value(download).unwrap(),
+            json!({"bundle_download_url": null})
+        );
+    }
+}
+
+#[test]
 fn retains_verification_metadata_only_for_download() {
     let url = "https://example.com/archive";
     let signing = json!({"sha256": "digest", "key_id": "key", "signature": "signature", "algorithm": "algorithm"});

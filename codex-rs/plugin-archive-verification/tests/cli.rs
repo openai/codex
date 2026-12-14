@@ -29,6 +29,15 @@ const RELEASE_ID: &str = "pluginrel_0123456789abcdef0123456789abcdef";
 
 #[tokio::test]
 async fn remote_plugin_install_enforces_archive_signatures_before_mutation() -> Result<()> {
+    check_failed_install(/*unsigned_blocked*/ false).await
+}
+
+#[tokio::test]
+async fn remote_plugin_install_exports_unsigned_block_before_verification() -> Result<()> {
+    check_failed_install(/*unsigned_blocked*/ true).await
+}
+
+async fn check_failed_install(unsigned_blocked: bool) -> Result<()> {
     let fixture = PluginArchiveSigningFixture::load()?;
     let home = TempDir::new()?;
     let server = MockServer::start().await;
@@ -83,7 +92,12 @@ remote_plugin = true
         .mount(&server)
         .await;
 
-    plugin["release"]["signing"] = fixture.signing;
+    if unsigned_blocked {
+        plugin["release"]["bundle_download_url"] = Value::Null;
+        plugin["release"]["bundle_download_error"] = json!("unsigned_blocked");
+    } else {
+        plugin["release"]["signing"] = fixture.signing;
+    }
     Mock::given(method("GET"))
         .and(path(format!("/backend-api/ps/plugins/{REMOTE_ID}")))
         .and(query_param("includeDownloadUrls", "true"))
@@ -100,7 +114,7 @@ remote_plugin = true
     Mock::given(method("GET"))
         .and(path("/bundle"))
         .respond_with(ResponseTemplate::new(200).set_body_bytes(archive))
-        .expect(1)
+        .expect(u64::from(!unsigned_blocked))
         .mount(&server)
         .await;
     Mock::given(method("GET"))
@@ -150,9 +164,13 @@ remote_plugin = true
         .await?;
     assert!(!output.status.success());
     let stderr = String::from_utf8(output.stderr)?;
-    let expected = format!(
-        "plugin `linear@{MARKETPLACE}` version `{private_version}` failed archive verification: archive digest does not match its signed metadata"
-    );
+    let expected = if unsigned_blocked {
+        "did not return a download URL".to_owned()
+    } else {
+        format!(
+            "plugin `linear@{MARKETPLACE}` version `{private_version}` failed archive verification: archive digest does not match its signed metadata"
+        )
+    };
     assert!(stderr.contains(&expected), "{stderr}");
 
     let logs = collector
@@ -167,13 +185,22 @@ remote_plugin = true
     let attributes = payload["resourceLogs"][0]["scopeLogs"][0]["logRecords"][0]["attributes"]
         .as_array()
         .context("missing log attributes")?;
-    let fields = [
-        ("event.name", "codex.plugins.archive_verification"),
-        ("outcome", "digest_mismatch"),
-        ("archive_kind", "unknown"),
-        ("plugin_scope", "marketplace"),
-        ("plugin_release_id", RELEASE_ID),
-    ];
+    let fields = if unsigned_blocked {
+        vec![
+            ("event.name", "codex.plugins.archive_download_failed"),
+            ("failure_reason", "unsigned_blocked"),
+            ("plugin_scope", "marketplace"),
+            ("plugin_release_id", RELEASE_ID),
+        ]
+    } else {
+        vec![
+            ("event.name", "codex.plugins.archive_verification"),
+            ("outcome", "digest_mismatch"),
+            ("archive_kind", "unknown"),
+            ("plugin_scope", "marketplace"),
+            ("plugin_release_id", RELEASE_ID),
+        ]
+    };
     assert_eq!(attributes.len(), fields.len());
     for (key, value) in fields {
         assert!(

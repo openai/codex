@@ -12,6 +12,7 @@ use crate::remote::RemoteInstalledPluginBundleSyncError;
 use crate::remote::RemotePluginCacheMutationGuard;
 use crate::remote::RemotePluginCatalogError;
 use crate::remote::RemotePluginDetail;
+use crate::remote::RemotePluginScope;
 use crate::remote_bundle;
 use crate::remote_bundle::PluginArchiveVerification;
 use crate::remote_bundle::RemotePluginBundleInstallError;
@@ -54,6 +55,8 @@ pub struct RemotePluginUninstallOutcome {
 #[error("{kind}")]
 pub struct RemotePluginOperationError {
     pub plugin_id: Option<PluginId>,
+    /// Only the resolved catalog response supplies a trustworthy install scope.
+    pub plugin_scope: Option<RemotePluginScope>,
     #[source]
     pub kind: Box<RemotePluginOperationErrorKind>,
 }
@@ -98,6 +101,7 @@ impl PluginsManager {
         use RemotePluginOperationErrorKind as Error;
         let unresolved = |kind| RemotePluginOperationError {
             plugin_id: None,
+            plugin_scope: None,
             kind: Box::new(kind),
         };
         let RemotePluginInstallRequest {
@@ -136,6 +140,7 @@ impl PluginsManager {
         })?;
         let resolved = |kind| RemotePluginOperationError {
             plugin_id: Some(plugin_id.clone()),
+            plugin_scope: Some(detail.scope),
             kind: Box::new(kind),
         };
         if detail.summary.availability == PluginAvailability::DisabledByAdmin {
@@ -144,7 +149,12 @@ impl PluginsManager {
         if detail.summary.install_policy == PluginInstallPolicy::NotAvailable {
             return Err(resolved(Error::NotAvailable(remote_plugin_id)));
         }
-        let bundle_error = |source| {
+        let bundle_error = |source: RemotePluginBundleInstallError| {
+            if let Some(reason) = source.download_failure_reason() {
+                detail
+                    .archive_download
+                    .record_download_failure(detail.scope.telemetry_label(), reason);
+            }
             resolved(Error::Bundle {
                 catalog_plugin_id: detail.summary.remote_plugin_id.clone(),
                 source,
@@ -238,6 +248,7 @@ impl PluginsManager {
         use RemotePluginOperationErrorKind as Error;
         let unresolved = |kind| RemotePluginOperationError {
             plugin_id: None,
+            plugin_scope: None,
             kind: Box::new(kind),
         };
         if !config.plugins_enabled {
@@ -269,6 +280,7 @@ impl PluginsManager {
         let plugin_id = target.plugin_id.clone();
         let resolved = |kind| RemotePluginOperationError {
             plugin_id: Some(plugin_id.clone()),
+            plugin_scope: None,
             kind: Box::new(kind),
         };
         let writer = self

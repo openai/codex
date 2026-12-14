@@ -24,11 +24,33 @@ const ARCHIVE_SIGNING_ALGORITHM: &str = "RSA_PKCS1_SHA256";
 const MAX_SIGNATURE_BASE64_BYTES: usize = 2048;
 const MAX_KEY_ID_BYTES: usize = 512;
 pub(super) const ARCHIVE_VERIFICATION_EVENT: &str = "codex.plugins.archive_verification";
+pub(super) const ARCHIVE_DOWNLOAD_FAILED_EVENT: &str = "codex.plugins.archive_download_failed";
 
 /// A service-generated Plugin Service release ID that identifies an exact plugin release.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(transparent)]
 pub struct PluginReleaseId(String);
+
+/// A diagnostic for a missing archive URL, never an input to verification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BundleDownloadError {
+    UnsignedBlocked,
+    SignatureRejected,
+    InvalidMetadata,
+    UrlUnavailable,
+}
+
+impl BundleDownloadError {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::UnsignedBlocked => "unsigned_blocked",
+            Self::SignatureRejected => "signature_rejected",
+            Self::InvalidMetadata => "invalid_metadata",
+            Self::UrlUnavailable => "url_unavailable",
+        }
+    }
+}
 
 /// Download metadata supplied with an authorized Plugin Service archive URL.
 /// Verification metadata is deliberately omitted when catalog responses are persisted.
@@ -36,6 +58,12 @@ pub struct PluginReleaseId(String);
 pub struct RemotePluginArchiveDownload {
     #[serde(default)]
     pub bundle_download_url: Option<String>,
+    #[serde(
+        flatten,
+        deserialize_with = "deserialize_download_error",
+        skip_serializing
+    )]
+    pub bundle_download_error: Option<BundleDownloadError>,
     #[serde(
         default,
         rename = "id",
@@ -59,6 +87,20 @@ impl fmt::Debug for RemotePluginArchiveDownload {
 }
 
 // Malformed or missing telemetry metadata must not affect verification.
+fn deserialize_download_error<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<BundleDownloadError>, D::Error> {
+    // Isolate duplicate-field errors to this diagnostic. Only string codes are valid.
+    #[derive(Deserialize)]
+    struct Diagnostic {
+        bundle_download_error: Option<String>,
+    }
+    Ok(Diagnostic::deserialize(deserializer)
+        .ok()
+        .and_then(|diagnostic| diagnostic.bundle_download_error)
+        .and_then(|reason| serde_json::from_value(Value::String(reason)).ok()))
+}
+
 fn deserialize_release_id<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<PluginReleaseId>, D::Error> {
@@ -227,6 +269,30 @@ impl RemotePluginArchiveDownload {
 
     pub fn release_id(&self) -> Option<&PluginReleaseId> {
         self.release_id.as_ref()
+    }
+
+    /// Remote installs that stop before verification have no verifier outcome.
+    pub fn record_download_failure(
+        &self,
+        plugin_scope: &'static str,
+        failure_reason: &'static str,
+    ) {
+        if let Some(metrics) = codex_otel::global() {
+            let tags = [
+                ("plugin_scope", plugin_scope),
+                ("failure_reason", failure_reason),
+            ];
+            let _ = metrics.counter(ARCHIVE_DOWNLOAD_FAILED_EVENT, /*inc*/ 1, &tags);
+        }
+        tracing::event!(
+            name: ARCHIVE_DOWNLOAD_FAILED_EVENT,
+            target: "codex_otel.log_only",
+            tracing::Level::INFO,
+            event.name = ARCHIVE_DOWNLOAD_FAILED_EVENT,
+            plugin_scope,
+            failure_reason,
+            plugin_release_id = self.release_id().map(|id| id.0.as_str()),
+        );
     }
 
     /// Checks the downloaded bytes before they can be extracted. The key request must

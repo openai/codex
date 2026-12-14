@@ -786,6 +786,41 @@ fn unknown_installation_policy_source_maps_to_none() {
 }
 
 #[test]
+fn release_ignores_only_duplicate_download_diagnostics() {
+    // Deserialize the raw response: a JSON Value would collapse duplicate keys.
+    let release = |extra: &str| {
+        serde_json::from_str::<RemotePluginReleaseResponse>(&format!(
+            r#"{{
+                "display_name": "Example", "description": "", "interface": {{}},
+                "id": "release", "bundle_download_url": "https://example.com/bundle",
+                "signing": {{"sha256":"digest","signature":"sig","key_id":"key","algorithm":"alg"}}
+                {extra}
+            }}"#
+        ))
+    };
+    let original = release("").unwrap();
+    let diagnosed = release(r#", "bundle_download_error": "url_unavailable""#).unwrap();
+    assert!(diagnosed.archive_download.bundle_download_error.is_some());
+    assert_eq!(
+        serde_json::to_value(diagnosed).unwrap(),
+        serde_json::to_value(&original).unwrap()
+    );
+    for diagnostics in [
+        r#", "bundle_download_error": false, "bundle_download_error": {}"#,
+        r#", "bundle_download_error": null, "bundle_download_error": "unsigned_blocked""#,
+        r#", "bundle_download_error": "unsigned_blocked", "bundle_download_error": "url_unavailable""#,
+    ] {
+        assert_eq!(release(diagnostics).unwrap(), original);
+    }
+    for field in ["id", "bundle_download_url", "signing"] {
+        assert!(
+            release(&format!(r#", "{field}": null"#)).is_err(),
+            "{field}"
+        );
+    }
+}
+
+#[test]
 fn scheduled_task_metadata_distinguishes_unavailable_from_empty() {
     let release = serde_json::json!({
         "display_name": "Example",

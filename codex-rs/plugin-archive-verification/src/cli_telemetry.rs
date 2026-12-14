@@ -5,13 +5,16 @@ use std::time::Duration;
 use tracing::Dispatch;
 use tracing::instrument::WithSubscriber;
 
+use crate::archive_verification::ARCHIVE_DOWNLOAD_FAILED_EVENT;
 use crate::archive_verification::ARCHIVE_VERIFICATION_EVENT;
 
 pub async fn with_archive_verification_telemetry<F: Future>(
     install: F,
-    telemetry: impl FnOnce(&'static str) -> Option<(OtelProvider, Option<Dispatch>)>,
+    telemetry: impl FnOnce(&'static [&'static str]) -> Option<(OtelProvider, Option<Dispatch>)>,
 ) -> F::Output {
-    let Some((provider, dispatch)) = telemetry(ARCHIVE_VERIFICATION_EVENT) else {
+    let Some((provider, dispatch)) =
+        telemetry(&[ARCHIVE_VERIFICATION_EVENT, ARCHIVE_DOWNLOAD_FAILED_EVENT])
+    else {
         return install.await;
     };
     let result = if let Some(dispatch) = dispatch {

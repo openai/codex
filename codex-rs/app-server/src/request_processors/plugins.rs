@@ -1743,7 +1743,9 @@ impl PluginRequestProcessor {
                         marketplace,
                         err.plugin_id.as_ref(),
                         (error_type, sub_error_type),
-                        install_telemetry,
+                        install_telemetry.with_plugin_scope(
+                            err.plugin_scope.map(RemotePluginScope::telemetry_label),
+                        ),
                         err.to_string(),
                     );
                 }
@@ -2573,8 +2575,16 @@ fn remote_plugin_bundle_install_failure(
         RemotePluginBundleInstallError::InvalidReleaseVersion { .. } => {
             "remote_bundle_invalid_release_version"
         }
-        RemotePluginBundleInstallError::MissingBundleDownloadUrl { .. } => {
-            "remote_bundle_missing_download_url"
+        RemotePluginBundleInstallError::MissingBundleDownloadUrl {
+            reason,
+            plugin_release_id,
+            ..
+        } => {
+            return (
+                "remote_bundle_missing_download_url",
+                None,
+                PluginInstallTelemetry::missing_download_url(*reason, plugin_release_id.clone()),
+            );
         }
         RemotePluginBundleInstallError::InvalidBundleDownloadUrl { .. } => {
             "remote_bundle_invalid_download_url"
