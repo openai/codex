@@ -4,6 +4,9 @@
 
 use super::App;
 use super::agents_overview::AGENTS_OVERVIEW_VIEW_ID;
+use super::agents_overview_pins::PinError;
+use super::agents_overview_pins::PinTarget;
+use super::agents_overview_pins::save_device_pin;
 use crate::app_event::AgentsOverviewAction;
 use crate::app_event::AppEvent;
 use crate::app_server_session::AppServerSession;
@@ -15,6 +18,9 @@ use crate::chatwidget::ChatWidget;
 use crate::render::renderable::Renderable;
 use crate::tui;
 use crate::wrapping::word_wrap_lines;
+use codex_app_server_client::AppServerRequestHandle;
+use codex_app_server_client::CloudRecoverySignInChanged;
+use codex_app_server_client::CloudRequestHandle;
 use codex_app_server_protocol::ClientRequest;
 use codex_app_server_protocol::RequestId;
 use codex_app_server_protocol::SessionSource;
@@ -119,33 +125,85 @@ pub(super) async fn run_lifecycle_modal<T>(
 }
 
 impl App {
-    pub(super) fn toggle_agents_overview_pin(
+    pub(super) fn toggle_agents_overview_pin<F: Future<Output = bool> + Send + 'static>(
         &mut self,
-        app_server: &AppServerSession,
         thread_id: ThreadId,
         pinned: bool,
+        target: PinTarget,
+        verify: impl FnOnce(CloudRequestHandle) -> F + Send + 'static,
     ) {
         if self.agents_overview.pending_pin_change.is_some() {
             return;
         }
+        let Some((backend_id, request_handle)) = self
+            .backend_registry
+            .owner(thread_id)
+            .and_then(|owner| Some((owner, self.backend_registry.request_handle(owner)?)))
+        else {
+            self.repaint_agents_overview();
+            let message = "Reconnect to this task before changing its pin.";
+            self.add_agents_overview_error(message.into());
+            return;
+        };
+        let pins = self.agents_overview.pins_by_backend.get(&backend_id);
+        let rows = &mut self.threads.overview;
+        // A refresh may have changed the advertised scope while the key was queued.
+        if pins.and_then(|pins| pins.target(thread_id)) != Some(target)
+            || self.agents_overview.cloud_rows.sign_in_required(backend_id)
+            || rows.archived_threads.contains(&thread_id)
+            || rows.removed_threads.contains(&thread_id)
+        {
+            self.repaint_agents_overview();
+            return;
+        }
+        // Keep the selected Cloud task even if search closes during the write.
+        if pinned && self.backend_registry.is_cloud(backend_id) {
+            rows.retain_search_match(thread_id);
+        }
+        let device_file = pins
+            .and_then(|pins| pins.device_file())
+            .filter(|_| target != PinTarget::Shared)
+            .map(std::path::Path::to_owned);
         let request_id = Uuid::new_v4();
-        self.agents_overview.pending_pin_change = Some((request_id, app_server.backend_id()));
-        let backend_id = app_server.backend_id();
-        let request_handle = app_server.request_handle();
-        let app_event_tx = self.app_event_tx.clone();
+        self.agents_overview.pending_pin_change = Some((request_id, backend_id));
+        let app_event_tx = self.backend_completion_sender(backend_id);
         tokio::spawn(async move {
-            let result = request_handle
-                .request_typed::<ThreadSectionMoveResponse>(ClientRequest::ThreadSectionMove {
-                    request_id: RequestId::String(Uuid::new_v4().to_string()),
-                    params: ThreadSectionMoveParams {
-                        thread_id: thread_id.to_string(),
-                        section_id: pinned.then(|| PINNED_THREAD_SECTION_ID.to_string()),
-                        before_thread_id: None,
-                    },
-                })
-                .await
-                .map(|_| ())
-                .map_err(|error| error.to_string());
+            let result = async {
+                if let AppServerRequestHandle::Cloud(cloud) = &request_handle
+                    && !verify(cloud.clone()).await
+                {
+                    return Err(PinError::SignIn);
+                }
+                if target != PinTarget::Device {
+                    let request = ClientRequest::ThreadSectionMove {
+                        request_id: RequestId::String(request_id.to_string()),
+                        params: ThreadSectionMoveParams {
+                            thread_id: thread_id.to_string(),
+                            section_id: pinned.then(|| PINNED_THREAD_SECTION_ID.to_string()),
+                            before_thread_id: None,
+                        },
+                    };
+                    request_handle
+                        .request_typed::<ThreadSectionMoveResponse>(request)
+                        .await
+                        .map_err(|error| PinError::Failed(error.to_string()))?;
+                }
+                if let Some(file) = device_file {
+                    tokio::task::spawn_blocking(move || save_device_pin(&file, thread_id, pinned))
+                        .await
+                        .map_err(std::io::Error::other)
+                        .and_then(std::convert::identity)
+                        .map_err(|error| {
+                            if target == PinTarget::SharedAndDevice && !pinned {
+                                PinError::DeviceCleanup
+                            } else {
+                                PinError::Failed(error.to_string())
+                            }
+                        })?;
+                }
+                Ok(target)
+            }
+            .await;
             app_event_tx.send(AppEvent::AgentsOverviewPinToggled {
                 backend_id,
                 request_id,
@@ -163,7 +221,7 @@ impl App {
         request_id: Uuid,
         thread_id: ThreadId,
         pinned: bool,
-        result: Result<(), String>,
+        result: Result<PinTarget, PinError>,
     ) {
         let Some((_, owner)) = self
             .agents_overview
@@ -173,26 +231,31 @@ impl App {
             return;
         };
         self.agents_overview.pending_pin_change = None;
-        match result {
-            Ok(()) => {
-                if let Some(Some(pinned_thread_ids)) =
-                    self.agents_overview.pins_by_backend.get_mut(&owner)
-                {
-                    if pinned {
-                        if !pinned_thread_ids.contains(&thread_id) {
-                            pinned_thread_ids.push(thread_id);
-                        }
-                    } else {
-                        pinned_thread_ids.retain(|id| *id != thread_id);
-                    }
-                }
+        let applied = match result {
+            Ok(target) => Some(target),
+            Err(PinError::SignIn) => {
+                self.repaint_agents_overview();
+                return self.add_agents_overview_error(CloudRecoverySignInChanged.to_string());
             }
-            Err(error) => {
+            Err(PinError::DeviceCleanup) => {
+                self.show_agents_overview_error(
+                    Some("Unpinned in Cloud"),
+                    "Still pinned on this device. Unpin again to remove the device pin.".into(),
+                );
+                Some(PinTarget::Shared)
+            }
+            Err(PinError::Failed(error)) => {
                 self.add_agents_overview_error(format!(
                     "Failed to {} task: {error}",
                     if pinned { "pin" } else { "unpin" }
                 ));
+                None
             }
+        };
+        if let Some(target) = applied
+            && let Some(pins) = self.agents_overview.pins_by_backend.get_mut(&owner)
+        {
+            pins.update(thread_id, pinned, target);
         }
         self.cancel_agents_overview_refresh(backend_id);
         if backend_id == app_server.backend_id() {

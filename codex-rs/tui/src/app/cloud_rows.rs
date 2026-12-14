@@ -75,6 +75,10 @@ impl CloudRows {
         self.owner == Some(owner) && (self.handle.is_some() || self.sign_in_required)
     }
 
+    pub(super) fn sign_in_required(&self, owner: BackendId) -> bool {
+        self.owner == Some(owner) && self.sign_in_required
+    }
+
     fn check_access(&mut self, owner: BackendId) -> Result<(), &'static str> {
         if self.sign_in_required {
             return Err("Cloud sign-in changed. Sign in again and reopen Codex.");
@@ -440,6 +444,9 @@ impl App {
             }
         }
         if let Err(reason) = rows.check_access(owner) {
+            if rows.sign_in_required(owner) {
+                self.cancel_agents_overview_refresh(owner);
+            }
             if self.chat_widget.cloud_connection_pending() && self.selected_backend_id() == owner {
                 self.chat_widget.cancel_startup_submission();
                 self.chat_widget

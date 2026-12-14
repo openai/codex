@@ -49,7 +49,10 @@ impl App {
                 .get(&owner.thread(thread_id))
                 .is_some_and(ThreadInputState::has_unsent_input)
             || matches!(self.threads.overview.dispatched_requests.get(&thread_id), Some(requests) if !requests.is_empty())
-            || matches!(overview.pins_by_backend.get(&owner), Some(Some(pins)) if pins.contains(&thread_id))
+            || overview
+                .pins_by_backend
+                .get(&owner)
+                .is_some_and(|pins| pins.ids(self, owner).any(|id| *id == thread_id))
             || matches!(self.threads.overview.threads.get(&thread_id), Some(Some(row)) if row.name.is_some() || !row.preview.is_empty() || matches!(row.status, ThreadStatus::Active { .. }))
         {
             self.threads.overview.unused_startup_thread = None;

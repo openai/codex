@@ -1028,9 +1028,43 @@ async fn overview_recovers_a_cloud_task_after_a_missed_unarchive() -> Result<()>
     // A retained row must not overwrite a subsequent unpin from thread/read.
     listed.section = None;
     listed.section_entered_at = None;
-    listed.status = current.status;
+    listed.status = current.status.clone();
     assert_eq!(app.threads.overview.threads[&thread_id], Some(listed));
     assert!(app.threads.overview.unread.contains(&thread_id));
+
+    // A missed archive removes even a displayed row. A parked draft isn't listable yet.
+    let blank = ThreadId::new();
+    assert!(app.backend_registry.observe(owner, blank));
+    current.id = blank.to_string();
+    app.threads.overview.threads.insert(blank, Some(current));
+    app.threads.overview.blank_sessions.insert(
+        blank,
+        AppServerStartedThread {
+            session: test_thread_session(blank, app.config.cwd.to_path_buf()),
+            turns: Vec::new(),
+            blocks_direct_input: false,
+            task_tools_available: false,
+        },
+    );
+    let mut page = AgentsOverviewDiscovery::default();
+    page.unavailable_cloud_pins.extend([thread_id, blank]);
+    let request = Uuid::new_v4();
+    app.agents_overview.active_refresh = Some((request, owner));
+    app.apply_agents_overview_thread_refresh(
+        &cloud,
+        request,
+        Ok(AgentsOverviewThreadRefresh {
+            cleared_unread: Vec::new(),
+            last_messages: HashMap::new(),
+            threads: HashMap::new(),
+            recent_seed_complete: true,
+            discovery: Some(page),
+            pinned_thread_ids: None,
+        }),
+    );
+    assert!(app.threads.overview.threads.contains_key(&blank));
+    assert!(!app.threads.overview.threads.contains_key(&thread_id));
+    assert_eq!(app.current_displayed_thread_id(), Some(thread_id));
     Ok(())
 }
 
@@ -1524,8 +1558,8 @@ async fn reject_cloud_pinned_list(commands: &mut mpsc::Receiver<CloudCommand>) {
 
 fn cloud_pinned_list_error() -> JSONRPCErrorError {
     JSONRPCErrorError {
-        code: -32000,
-        message: "These cloud conversation filters are not supported yet.".to_string(),
+        code: -32601,
+        message: "Thread sections are not enabled.".to_string(),
         data: None,
     }
 }
@@ -2051,8 +2085,8 @@ async fn check_discovery(mixed_sources: bool) -> Result<()> {
     );
     assert_eq!(app.threads.overview.threads.len(), 10);
     assert_eq!(
-        app.agents_overview.pins_by_backend[&session.backend_id()],
-        Some(vec![ids[1]])
+        app.agents_overview.pins_by_backend[&session.backend_id()].shared,
+        SharedPins::Listed(vec![ids[1]])
     );
     assert!(app.agents_overview.has_more(&app.backend_registry));
     let browse = app.threads.overview.threads.clone();
@@ -2275,14 +2309,15 @@ async fn check_discovery(mixed_sources: bool) -> Result<()> {
     );
     view.handle_key_event(KeyCode::Esc.into());
     app.threads.overview.threads.clear();
-    app.agents_overview.pins_by_backend = [(session.backend_id(), Some(Vec::new()))].into();
+    app.agents_overview.pins_by_backend =
+        [(session.backend_id(), OverviewPins::shared(Vec::new()))].into();
     app.agents_overview.refill_by_backend.clear();
     app.agents_overview.refresh_recent_backends.insert(owner);
     app.refresh_agents_overview_threads(&session);
     finish_overview_refresh(&mut app, &session, &mut rx).await;
     assert_eq!(
-        app.agents_overview.pins_by_backend[&session.backend_id()],
-        Some(vec![reopened_pin_id])
+        app.agents_overview.pins_by_backend[&session.backend_id()].shared,
+        SharedPins::Listed(vec![reopened_pin_id])
     );
     assert!(app.threads.overview.threads.contains_key(&reopened_pin_id));
     if !mixed_sources {
@@ -2318,9 +2353,10 @@ async fn check_discovery(mixed_sources: bool) -> Result<()> {
         // that order even when the scan is exhausted and the screen is full.
         app.backend_registry.observe(owner, moving_id);
         app.threads.overview.threads.insert(moving_id, Some(moving));
-        app.agents_overview
-            .pins_by_backend
-            .insert(owner, Some(vec![moving_id, reopened_pin_id]));
+        app.agents_overview.pins_by_backend.insert(
+            owner,
+            OverviewPins::shared(vec![moving_id, reopened_pin_id]),
+        );
         app.agents_overview
             .view_state
             .lock()
@@ -2625,7 +2661,7 @@ async fn relevance_reranks_on_show_more_without_paging_again_for_a_visible_pin()
             // Pin the cached row before encountering it again at the end of page two.
             app.agents_overview
                 .pins_by_backend
-                .insert(owner, Some(vec![pin]));
+                .insert(owner, OverviewPins::shared(vec![pin]));
             app.repaint_agents_overview();
             assert_eq!(app.overview_selected_thread_id(), Some(newer));
             view.load_search_matches(/*additional*/ 10);

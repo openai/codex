@@ -236,7 +236,7 @@ async fn dot_row_shares_task_columns_before_the_pinned_group() {
     );
     task.updated_at = 4_000_000_000;
     app.agents_overview.pins_by_backend =
-        [(crate::backend_id::BackendId::new(), Some(vec![id]))].into();
+        [(BackendId::new(), OverviewPins::shared(vec![id]))].into();
     use crate::app::agents_overview_view::command_center::DotRow;
     app.chat_widget.update_account_state(
         /*status_account_display*/ None, /*plan_type*/ None,
@@ -440,7 +440,7 @@ async fn live_center_keeps_status_order_across_progress_refreshes() {
     }
     app.agents_overview.pins_by_backend = [(
         crate::backend_id::BackendId::new(),
-        Some(vec![ids[3], ids[2]]),
+        OverviewPins::shared(vec![ids[3], ids[2]]),
     )]
     .into();
     for parent in [ids[0], ids[3]] {
@@ -677,13 +677,12 @@ async fn live_center_status_order_tracks_updates_while_filtered_and_pinned() {
     view.handle_key_event(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT));
     app.agents_overview.pins_by_backend = [(
         crate::backend_id::BackendId::new(),
-        Some(vec![ids[0], ids[2]]),
+        OverviewPins::shared(vec![ids[0], ids[2]]),
     )]
     .into();
     view = app.agents_overview_view(threads.clone(), Some(ids[1]));
     assert_eq!(rendered_titles(&view), vec!["Alpha", "Charlie", "Bravo"]);
-    app.agents_overview.pins_by_backend =
-        [(crate::backend_id::BackendId::new(), Some(vec![]))].into();
+    app.agents_overview.pins_by_backend = [(BackendId::new(), OverviewPins::shared(vec![]))].into();
     view = app.agents_overview_view(threads, Some(ids[1]));
     assert_eq!(rendered_titles(&view), vec!["Bravo", "Charlie", "Alpha"]);
 }
@@ -754,7 +753,7 @@ async fn live_center_columns() {
     crate::chatwidget::activate_voice_for_thread(&mut app.chat_widget, child);
     app.agents_overview.pins_by_backend = [(
         crate::backend_id::BackendId::new(),
-        Some(vec![current, ThreadId::from_u128(/*value*/ 44)]),
+        OverviewPins::shared(vec![current, ThreadId::from_u128(/*value*/ 44)]),
     )]
     .into();
     app.threads
@@ -770,7 +769,7 @@ async fn live_center_columns() {
             .any(|line| { line.contains("☁️  A longer task title") && line.contains('…') })
     );
     insta::assert_snapshot!(screen(&view, /*width*/ 160, /*height*/ 22));
-    view.pinned_thread_ranks = None;
+    view.pinned_thread_ranks.clear();
     let mut selected_status_styles = Vec::new();
     for _ in 0..fixtures.len() {
         let area = Rect::new(
@@ -1547,14 +1546,17 @@ toggle_pin = 'z p'
     )
     .unwrap();
     app.keymap = RuntimeKeymap::for_session(&config, /*workspace*/ true).unwrap();
-    app.agents_overview.pins_by_backend =
-        [(crate::backend_id::BackendId::new(), Some(Vec::new()))].into();
+    let owner = app.selected_backend_id();
+    let (server, _commands, _events) = overview_session_stub(owner, ThreadParamsMode::Embedded);
+    app.backend_registry.connect(&server);
+    app.agents_overview.pins_by_backend = [(owner, OverviewPins::shared(Vec::new()))].into();
     let view = app.agents_overview_view(Vec::new(), /*selected_thread_id*/ None);
     insta::assert_snapshot!(
         "live_center_custom_footer",
         screen(&view, /*width*/ 100, /*height*/ 12)
     );
     let thread_id = ThreadId::from_u128(/*value*/ 42);
+    app.backend_registry.observe(owner, thread_id);
     let mut view = app.agents_overview_view(
         vec![overview_thread(
             thread_id,
@@ -1569,6 +1571,10 @@ toggle_pin = 'z p'
         "live_center_custom_help",
         screen(&view, /*width*/ 100, /*height*/ 24)
     );
+    view.rows[0].pin_target = Some(PinTarget::Device);
+    let help = screen(&view, /*width*/ 100, /*height*/ 24);
+    let pin = help.lines().find(|line| line.contains("Pin/unpin"));
+    insta::assert_snapshot!(pin.unwrap().trim(), @"⌃c     Quit              z p        Pin/unpin on this device");
 }
 
 #[tokio::test]
@@ -1653,7 +1659,7 @@ async fn empty_search_moves_archives_below_active_groups_and_opens_them_by_id() 
     }
     app.agents_overview
         .pins_by_backend
-        .insert(owner, Some(vec![pin]));
+        .insert(owner, OverviewPins::shared(vec![pin]));
     app.threads.overview.unread.insert(pin);
     let rows = |app: &App| {
         app.threads
@@ -1890,7 +1896,7 @@ async fn workspace_navigation_preserves_the_draft_and_reading_position() -> Resu
     app.threads.overview.threads.insert(id, Some(task));
     app.agents_overview
         .pins_by_backend
-        .insert(server.backend_id(), Some(vec![id]));
+        .insert(server.backend_id(), OverviewPins::shared(vec![id]));
     let rows = (0..40)
         .map(|i| format!("Response row {i}").into())
         .collect();

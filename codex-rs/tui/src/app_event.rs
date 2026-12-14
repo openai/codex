@@ -307,14 +307,17 @@ pub(crate) enum SavedSideChatData {
     LatestPrompts(std::collections::HashMap<ThreadId, String>),
 }
 
+pub(crate) type OverviewThreads =
+    std::collections::HashMap<ThreadId, Option<(Thread, bool, Option<String>)>>;
+
 #[derive(Debug)]
 pub(crate) struct AgentsOverviewThreadRefresh {
     pub(crate) cleared_unread: Vec<ThreadId>,
-    pub(crate) threads: std::collections::HashMap<ThreadId, Option<(Thread, bool, Option<String>)>>,
+    pub(crate) threads: OverviewThreads,
     pub(crate) last_messages: std::collections::HashMap<ThreadId, String>,
     pub(crate) recent_seed_complete: bool,
     pub(crate) discovery: Option<crate::app::agents_overview_discovery::AgentsOverviewDiscovery>,
-    pub(crate) pinned_thread_ids: Option<Option<Vec<ThreadId>>>,
+    pub(crate) pinned_thread_ids: Option<crate::app::agents_overview_pins::OverviewPins>,
 }
 
 #[derive(Debug, Default)]
@@ -451,18 +454,22 @@ pub(crate) enum AppEvent {
         key: crate::backend_id::ThreadKey,
         saved: crate::reactive::edits::Saved,
     },
-    /// Move a task into or out of the shared pinned section.
+    /// Change the pin in the store advertised for the selected task.
     ToggleAgentsOverviewPin {
         thread_id: ThreadId,
         pinned: bool,
+        target: crate::app::agents_overview_pins::PinTarget,
     },
-    /// Finish moving a task into or out of the shared pinned section.
+    /// Apply only pin changes the owning backend or device confirmed.
     AgentsOverviewPinToggled {
         backend_id: BackendId,
         request_id: Uuid,
         thread_id: ThreadId,
         pinned: bool,
-        result: Result<(), String>,
+        result: Result<
+            crate::app::agents_overview_pins::PinTarget,
+            crate::app::agents_overview_pins::PinError,
+        >,
     },
     /// Generate an editable title suggestion for the active rename prompt.
     SuggestThreadName {

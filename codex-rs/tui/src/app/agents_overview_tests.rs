@@ -1,6 +1,8 @@
 #[path = "agents_overview_discovery_tests.rs"]
 mod discovery;
 
+use crate::app::agents_overview_pins::OverviewPins;
+use crate::app::agents_overview_pins::PinTarget;
 use crate::app::app_server_requests::BufferedServerRequest;
 #[path = "agent_center_tests.rs"]
 mod command_center;
@@ -220,7 +222,7 @@ async fn pin_only_refresh_restores_the_released_startup_task() {
             threads: HashMap::from([(id, Some((thread, false, None)))]),
             recent_seed_complete: true,
             discovery: None,
-            pinned_thread_ids: Some(Some(vec![id])),
+            pinned_thread_ids: Some(OverviewPins::shared(vec![id])),
         }),
     );
     let titles = app
@@ -264,13 +266,12 @@ async fn refreshing_one_backends_pins_preserves_cross_backend_rank() {
                 threads: HashMap::new(),
                 recent_seed_complete: true,
                 discovery: None,
-                pinned_thread_ids: Some(Some(vec![pin])),
+                pinned_thread_ids: Some(OverviewPins::shared(vec![pin])),
             }),
         );
         let ranks = app
             .agents_overview_view(Vec::new(), /*selected_thread_id*/ None)
-            .pinned_thread_ranks
-            .unwrap();
+            .pinned_thread_ranks;
         if owner == cloud {
             assert_eq!(ranks.len(), 2);
             previous = Some(ranks);
@@ -506,6 +507,17 @@ async fn cloud_inventory_polls_when_visible_and_detached() {
     app.chat_widget.show_bottom_pane_view(Box::new(view));
     app.poll_cloud_inventory(&session, /*attached*/ true);
     assert!(app.agents_overview.active_refresh.is_none());
+
+    // A failed initial list must recover even on a quiet, attached connection.
+    app.agents_overview
+        .pins_by_backend
+        .entry(owner)
+        .or_default();
+    app.poll_cloud_inventory(&session, /*attached*/ true);
+    assert!(app.agents_overview.active_refresh_recent);
+    app.cancel_agents_overview_refresh(owner);
+    app.agents_overview.refresh_recent_backends.clear();
+    app.agents_overview.pins_by_backend.clear();
     app.poll_cloud_inventory(&session, /*attached*/ false);
     assert!(app.agents_overview.active_refresh_recent);
     app.agents_overview.view_state.lock().unwrap().has_more = true;
@@ -526,7 +538,7 @@ async fn overview_keeps_rows_and_routes_actions_to_the_owner() -> Result<()> {
         overview_session_stub(BackendId::new(), ThreadParamsMode::Cloud);
     let remote_owner = BackendId::new();
     let [local_id, remote_id, colliding_id] = std::array::from_fn(|_| ThreadId::new());
-    let [local, remote, colliding] = [
+    let [local, mut remote, colliding] = [
         (local_id, "Local task"),
         (remote_id, "Remote task"),
         (colliding_id, "Colliding task"),
@@ -534,6 +546,10 @@ async fn overview_keeps_rows_and_routes_actions_to_the_owner() -> Result<()> {
     .map(|(id, name)| {
         overview_thread(id, /*parent_thread_id*/ None, name, ThreadStatus::Idle)
     });
+    remote.source = codex_app_server_protocol::SessionSource::Custom("codex-cloud-agent".into());
+    remote.originator = Some("codex_cloud".into());
+    app.backend_registry =
+        crate::app::backend_registry::BackendRegistry::new([remote_owner].into());
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     app.app_event_tx = AppEventSender::new(tx);
     app.bind_test_backend(displayed.backend_id());
@@ -552,8 +568,8 @@ async fn overview_keeps_rows_and_routes_actions_to_the_owner() -> Result<()> {
         )))
     };
     for (owner, reads, pins) in [
-        (displayed.backend_id(), local_reads, None),
-        (remote_owner, remote_reads, Some(Vec::new())),
+        (displayed.backend_id(), local_reads, OverviewPins::default()),
+        (remote_owner, remote_reads, OverviewPins::shared(Vec::new())),
     ] {
         let request_id = Uuid::new_v4();
         app.agents_overview.active_refresh = Some((request_id, owner));
@@ -579,8 +595,9 @@ async fn overview_keeps_rows_and_routes_actions_to_the_owner() -> Result<()> {
             assert_eq!(
                 app.agents_overview
                     .pins_by_backend
-                    .get(&displayed.backend_id()),
-                Some(&None)
+                    .get(&displayed.backend_id())
+                    .map(|pins| &pins.shared),
+                Some(&SharedPins::Unknown)
             );
         }
     }
@@ -591,8 +608,8 @@ async fn overview_keeps_rows_and_routes_actions_to_the_owner() -> Result<()> {
     app.agents_overview.refresh_task.take().unwrap().abort();
     app.agents_overview.active_refresh = None;
     assert_eq!(
-        app.agents_overview.pins_by_backend.get(&remote_owner),
-        Some(&Some(Vec::new()))
+        app.agents_overview.pins_by_backend[&remote_owner].shared,
+        SharedPins::Listed(Vec::new())
     );
     assert!(!app.agents_overview.view_state.lock().unwrap().has_more);
     assert_eq!(app.threads.overview.threads.len(), 2);
@@ -629,8 +646,7 @@ async fn overview_keeps_rows_and_routes_actions_to_the_owner() -> Result<()> {
     }
     assert!(commands.try_recv().is_err());
     assert!(app.threads.overview.threads.contains_key(&local_id));
-    let mut view = app.agents_overview_view(vec![remote], Some(remote_id));
-    assert!(!view.pin_action_supported);
+    let mut view = app.agents_overview_view(vec![remote.clone()], Some(remote_id));
     view.handle_key_event(KeyCode::Char('n').into());
     let new_session = std::iter::from_fn(|| rx.try_recv().ok())
         .find(|event| matches!(event, AppEvent::NewAgentsOverviewSession { .. }))
@@ -659,40 +675,92 @@ async fn overview_keeps_rows_and_routes_actions_to_the_owner() -> Result<()> {
     // The stale-dispatch check replaced the map, not the one-row Remote view.
     app.agents_overview.visible_thread_ids = vec![remote_id];
 
-    // Reverse the foreground so the backend that supports pinning is displayed.
+    // Pinning works on the selected Cloud row without opening it.
     app.chat_widget.handle_key_event(KeyCode::Enter.into());
-    let (mut foreground, _foreground_commands, _foreground_events) =
-        overview_session_stub(remote_owner, ThreadParamsMode::Embedded);
-    app.bind_test_backend(remote_owner);
-    app.bind_thread_view(Some(remote_id));
+    let (cloud, mut cloud_commands, _events) =
+        overview_session_stub(remote_owner, ThreadParamsMode::Cloud);
+    app.backend_registry.connect(&cloud);
     app.repaint_agents_overview();
-    let selected = app
-        .chat_widget
-        .selected_index_for_present_view(AGENTS_OVERVIEW_VIEW_ID)
-        .and_then(|index| app.agents_overview.visible_thread_ids.get(index))
-        .copied();
-    assert_eq!(selected, Some(remote_id));
-    app.chat_widget.handle_key_event(KeyCode::Down.into());
-    let pin = KeyCode::Char('p');
-    app.chat_widget.handle_key_event(pin.into());
-    let event = rx.try_recv()?;
-    assert!(
-        matches!(
-            &event,
-            AppEvent::ToggleAgentsOverviewPin { thread_id, pinned: true } if *thread_id == local_id
-        ),
-        "unexpected pin event: {event:?}"
-    );
-    app.handle_event(&mut tui, &mut foreground, event).await?;
+    // The aborted initial refresh left detail reads queued. This refresh is pins only.
+    app.threads.overview.refresh_thread_ids.clear();
+    // A device-only key queued before shared support arrived must not become a Cloud write.
+    let signed_in = async |_| true;
+    let device = PinTarget::Device;
+    app.toggle_agents_overview_pin(remote_id, /*pinned*/ true, device, signed_in);
     assert_eq!(app.agents_overview.pending_pin_change, None);
-
+    // No saved login on this channel. Neither a write nor a refresh may reach Cloud.
+    app.chat_widget.handle_key_event(KeyCode::Char('p').into());
+    app.handle_event(&mut tui, &mut displayed, rx.try_recv()?)
+        .await?;
+    let denied = rx.recv().await.unwrap();
+    app.handle_event(&mut tui, &mut displayed, denied).await?;
+    assert_eq!(app.agents_overview.active_refresh, None);
+    assert!(cloud_commands.try_recv().is_err());
     app.chat_widget.handle_key_event(KeyCode::Enter.into());
-    app.chat_widget.handle_key_event(KeyCode::Down.into());
-    app.chat_widget.handle_key_event(pin.into());
-    assert!(matches!(
-        rx.try_recv()?,
-        AppEvent::ToggleAgentsOverviewPin { thread_id, pinned: true } if thread_id == remote_id
-    ));
+    let rows = &mut app.threads.overview;
+    rows.threads.remove(&remote_id);
+    rows.search_matches.insert(remote_id, remote.clone());
+    app.backend_event_generations
+        .insert(remote_owner, Uuid::new_v4());
+    let mut pinned_row = String::new();
+    for pinned in [true, false, true, false] {
+        assert_eq!(app.overview_selected_thread_id(), Some(remote_id));
+        app.chat_widget.handle_key_event(KeyCode::Char('p').into());
+        let action = rx.try_recv()?;
+        let target = PinTarget::Shared;
+        assert!(
+            matches!(action, AppEvent::ToggleAgentsOverviewPin { thread_id, pinned: value, target: scope }
+            if thread_id == remote_id && value == pinned && scope == target)
+        );
+        app.toggle_agents_overview_pin(remote_id, pinned, target, signed_in);
+        let rows = &app.threads.overview;
+        assert_eq!(rows.threads[&remote_id].as_ref(), Some(&remote));
+        let command = cloud_commands.recv().await.unwrap();
+        let section = codex_state::PINNED_THREAD_SECTION_ID;
+        assert!(
+            matches!(command.operation, codex_app_server_client::CloudOperation::Request(request)
+            if matches!(request.as_ref(), ClientRequest::ThreadSectionMove { params, .. }
+                if params.thread_id == remote.id && params.section_id.as_deref() == pinned.then_some(section)))
+        );
+        if !app.reconnect.offline {
+            app.app_server_target = AppServerTarget::Cloud;
+            assert!(app.begin_reconnect());
+            assert!(app.agents_overview.view().connection_notice.is_some());
+            assert!(app.agents_overview.pending_pin_change.is_some());
+            app.rotate_event_receiver(&mut rx);
+        }
+        let moved = serde_json::json!({});
+        command.response.send(Ok(Ok(moved))).unwrap();
+        let event = app.saved_openings.next_event(&mut rx).await.unwrap();
+        let completed = app.accept_backend_completion(event).unwrap();
+        app.handle_event(&mut tui, &mut displayed, completed)
+            .await?;
+        let list = cloud_commands.recv().await.unwrap();
+        assert!(
+            matches!(list.operation, codex_app_server_client::CloudOperation::Request(request)
+            if matches!(request.as_ref(), ClientRequest::ThreadList { params, .. }
+                if params.section_id.as_ref().and_then(Option::as_deref) == Some(section)))
+        );
+        let response = serde_json::json!({"data": pinned.then_some(&remote).as_slice()});
+        let reply = if pinned && pinned_row.is_empty() {
+            Err(std::io::ErrorKind::TimedOut.into())
+        } else {
+            Ok(Ok(response))
+        };
+        list.response.send(reply).unwrap();
+        finish_overview_refresh(&mut app, &displayed, &mut rx).await;
+        let rendered = render_bottom_popup(&app.chat_widget, /*width*/ 88);
+        let mut lines = rendered.lines().map(str::trim);
+        let group = lines.find(|line| line.starts_with("Pinned"));
+        assert_eq!(group.is_some(), pinned);
+        if let Some(group) = group {
+            pinned_row = format!("{group}\n{}", lines.next().unwrap());
+        }
+    }
+    insta::assert_snapshot!(pinned_row, @"
+    Pinned  1
+    › ○ ☁️  Remote task                                                  Ready    2m ago
+    ");
     Ok(())
 }
 
@@ -743,7 +811,7 @@ async fn overview_show_more_schedules_both_backends() {
             pin,
             ThreadId::new(),
             /*pinned*/ true,
-            Ok(()),
+            Ok(PinTarget::Shared),
         );
         let overview = &app.agents_overview;
         if displayed.backend_id() != owner {
@@ -4738,10 +4806,11 @@ async fn command_center_new_actions_use_selection_and_leave_metadata_text_alone(
         ThreadStatus::Idle,
     );
     let owner = BackendId::new();
+    let (server, _commands, _events) = overview_session_stub(owner, ThreadParamsMode::Embedded);
+    app.backend_registry.connect(&server);
     app.backend_registry.observe(owner, id);
     target.cwd = test_path_buf("/tmp/checkout/subdir").abs().into();
-    app.agents_overview.pins_by_backend =
-        [(crate::backend_id::BackendId::new(), Some(Vec::new()))].into();
+    app.agents_overview.pins_by_backend = [(owner, OverviewPins::shared(Vec::new()))].into();
     let mut view = app.agents_overview_view(vec![target.clone()], Some(id));
     view.handle_key_event(KeyCode::Char('p').into());
     let _ = rx.try_recv().expect("first pin shortcut emits an event");

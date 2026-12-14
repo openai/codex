@@ -414,7 +414,6 @@ impl App {
                 .overview
                 .last_messages
                 .retain(|id, _| other_backend(id));
-            self.agents_overview.pending_pin_change = None;
             self.agents_overview.pending_usage = None;
             self.agents_overview.usage_disabled = false;
             self.statusline_picker = None;

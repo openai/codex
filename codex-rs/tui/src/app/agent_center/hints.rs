@@ -113,13 +113,18 @@ impl AgentsOverviewView {
             ("archive", &self.agents_keymap.archive, "Archive"),
             ("hide", &self.agents_keymap.hide, "Hide"),
             ("delete", &self.agents_keymap.delete, "Delete"),
-            ("toggle_pin", &self.agents_keymap.toggle_pin, "Pin/unpin"),
         ] {
-            if (action != "new_worktree" || self.worktrees_enabled)
-                && (action != "toggle_pin" || self.can_toggle_selected_pin())
-            {
+            if action != "new_worktree" || self.worktrees_enabled {
                 tasks.push(self.agents_keymap.primary_hint(action, bindings), label);
             }
+        }
+        if let Some(target) = self.selected_pin_target() {
+            let label = match target {
+                PinTarget::Shared | PinTarget::SharedAndDevice => "Pin/unpin",
+                PinTarget::Device => "Pin/unpin on this device",
+            };
+            let keys = &self.agents_keymap;
+            tasks.push(keys.primary_hint("toggle_pin", &keys.toggle_pin), label);
         }
         let mut view = Group {
             title: "View",

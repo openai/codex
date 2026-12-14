@@ -204,7 +204,7 @@ impl Renderable for AgentsOverviewView {
             None => (grouping, String::new()),
         };
         if header_active
-            && !state.task_actions_blocked()
+            && !state.task_actions_blocked(/*needs_foreground*/ true)
             && hint.is_some_and(|hint| self.editing_allows_hint(&state, hint))
             && title.width() + group_label.width() + key.width() <= width
         {

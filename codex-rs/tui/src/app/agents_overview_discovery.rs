@@ -133,10 +133,6 @@ pub(super) fn supports_pinning(thread: &Thread, cloud: bool) -> bool {
                 crate::app_server_session::CLOUD_ORIGINATORS.contains(&origin)
             });
     }
-    supports_shared_pinning(source)
-}
-
-pub(super) fn supports_shared_pinning(source: &SessionSource) -> bool {
     matches!(
         source,
         SessionSource::Cli | SessionSource::VsCode | SessionSource::Exec | SessionSource::AppServer
@@ -183,6 +179,7 @@ pub(crate) struct AgentsOverviewDiscovery {
     cloud_refresh: Option<SourcePage>,
     pub(super) listed_startup: Option<ThreadId>,
     pub(super) fresh_cloud_page_ids: Vec<ThreadId>,
+    pub(super) unavailable_cloud_pins: Vec<ThreadId>,
 }
 
 impl AgentsOverviewDiscovery {
@@ -340,10 +337,6 @@ impl AgentsOverviewDiscovery {
             }
             self.sources[0] = page;
         }
-        self.fresh_cloud_page_ids = rows
-            .iter()
-            .filter_map(|(thread, _)| ThreadId::from_string(&thread.id).ok())
-            .collect();
         (rows, true)
     }
 }

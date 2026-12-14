@@ -2,6 +2,7 @@
 //! Connection-wide lifecycle and account events may only update the displayed conversation's UI.
 
 use super::App;
+use super::agents_overview_pins::OverviewPins;
 use super::app_server_event_targets::ServerNotificationThreadTarget;
 use super::app_server_event_targets::server_notification_thread_target;
 use crate::app_server_session::AppServerSession;
@@ -15,6 +16,9 @@ use codex_app_server_protocol::ThreadItemPayload;
 impl App {
     pub(super) fn disconnect_backend(&mut self, owner: BackendId) {
         self.backend_registry.disconnect(owner);
+        self.agents_overview
+            .pending_pin_change
+            .take_if(|(_, id)| *id == owner);
         self.invalidate_side_subscriptions(owner);
         let selected = self.thread_views.current_key();
         for (key, view) in self.thread_views.iter_mut() {
@@ -331,6 +335,10 @@ impl App {
             && !overview.refresh_recent_backends.contains(&owner)
             && overview.initialized.contains(&owner)
             && attached
+            && !overview
+                .pins_by_backend
+                .get(&owner)
+                .is_some_and(OverviewPins::pin_check_due)
         {
             return;
         }

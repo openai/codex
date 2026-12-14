@@ -9,6 +9,7 @@ use super::agents_overview_details::preview_agent_message;
 use super::agents_overview_discovery::AgentsOverviewDiscovery;
 use super::agents_overview_discovery::is_overview_root;
 use super::agents_overview_discovery::list_pinned_threads;
+use super::agents_overview_pins::SharedPins;
 use super::app_server_event_targets::ServerNotificationThreadTarget;
 use super::app_server_event_targets::server_notification_thread_target;
 use crate::app_event::AgentsOverviewThreadRefresh;
@@ -443,7 +444,7 @@ impl App {
             .discovery
             .get(&backend_id)
             .is_none_or(AgentsOverviewDiscovery::has_more);
-        if !visible && initialized {
+        if overview.cloud_rows.sign_in_required(backend_id) || (!visible && initialized) {
             return;
         }
         if overview.active_refresh.is_some() {
@@ -484,6 +485,16 @@ impl App {
         if page_requested && overview.refresh_recent_backends.contains(&backend_id) {
             overview.pending_refresh_backends.push_back(backend_id);
         }
+        // Don't probe disabled sections or resolve old device pins on every inventory tick.
+        let refresh_older_pins = overview.pin_refresh_requested || !initialized;
+        let mut pins = overview
+            .pins_by_backend
+            .get(&backend_id)
+            .cloned()
+            .unwrap_or_default();
+        let refresh_pins = refresh_older_pins
+            || !matches!(pins.shared, SharedPins::Disabled)
+            || pins.device_file().is_none();
         let mut unread_rows = Vec::new();
         if std::mem::take(&mut self.agents_overview.pin_refresh_requested) {
             unread_rows.extend(
@@ -536,12 +547,20 @@ impl App {
             .extend(foreign_thread_ids);
         self.agents_overview.active_refresh_thread_ids = thread_ids.clone();
         let mut retained = HashMap::new();
+        let mut known = HashSet::new();
         if cloud {
             for (&id, row) in &self.threads.overview.threads {
                 let Some(thread) = row else { continue };
-                if (!initialized || thread_ids.contains(&id))
-                    && self.backend_registry.owner(id) == Some(backend_id)
+                if self.backend_registry.owner(id) != Some(backend_id) {
+                    continue;
+                }
+                if initialized
+                    && !self.threads.overview.archived_threads.contains(&id)
+                    && super::agents_overview_discovery::supports_pinning(thread, cloud)
                 {
+                    known.insert(id);
+                }
+                if !initialized || thread_ids.contains(&id) {
                     retained.insert(
                         id,
                         (
@@ -568,13 +587,18 @@ impl App {
             .overview
             .unused_startup_thread
             .map(|(_, id)| id);
+        let codex_home = self.local_settings.codex_home.clone();
         let refresh_task = tokio::spawn(async move {
             let result = async {
                 let mut threads = HashMap::new();
                 let mut last_messages = HashMap::new();
                 let mut recent_seed_complete = true;
-                let pins = list_pinned_threads(&request_handle, /*archived*/ false).await;
-                let pinned_thread_ids = match pins {
+                let sections = if refresh_pins {
+                    list_pinned_threads(&request_handle, /*archived*/ false).await
+                } else {
+                    Ok(None)
+                };
+                match sections {
                     Ok(Some(pinned_threads)) => {
                         let mut ids = Vec::with_capacity(pinned_threads.len());
                         for (thread, is_unread) in pinned_threads {
@@ -583,14 +607,11 @@ impl App {
                                 threads.insert(thread_id, Some((thread, is_unread, None)));
                             }
                         }
-                        Some(Some(ids))
+                        pins.shared = SharedPins::Listed(ids);
                     }
-                    Ok(None) => Some(None),
-                    Err(error) => {
-                        tracing::warn!(%error, "failed to list pinned agent threads");
-                        None
-                    }
-                };
+                    Ok(None) => pins.shared = SharedPins::Disabled,
+                    Err(error) => tracing::warn!(%error, "failed to list pinned agent threads"),
+                }
                 if let Some(discovery) = &mut discovery {
                     let loaded = async {
                         if initialized {
@@ -627,7 +648,25 @@ impl App {
                             threads.insert(thread_id, Some((thread, is_unread, None)));
                         }
                     }
-                    discovery.listed_startup = startup.filter(|id| threads.contains_key(id));
+                }
+
+                pins.load_device(
+                    &request_handle,
+                    &codex_home,
+                    known,
+                    &mut threads,
+                    discovery
+                        .as_mut()
+                        .filter(|_| refresh_older_pins || refresh_recent),
+                    refresh_older_pins,
+                )
+                .await;
+
+                if let Some(page) = &mut discovery {
+                    page.listed_startup = startup.filter(|id| threads.contains_key(id));
+                    if cloud {
+                        page.fresh_cloud_page_ids = threads.keys().copied().collect();
+                    }
                 }
 
                 // Recheck dots on older rows without fetching their transcript previews.
@@ -766,7 +805,7 @@ impl App {
                     last_messages,
                     recent_seed_complete,
                     discovery,
-                    pinned_thread_ids,
+                    pinned_thread_ids: Some(pins),
                 })
             }
             .await;

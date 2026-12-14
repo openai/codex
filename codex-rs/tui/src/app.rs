@@ -206,6 +206,7 @@ mod agents_overview_actions;
 mod agents_overview_archive;
 mod agents_overview_details;
 pub(crate) mod agents_overview_discovery;
+pub(crate) mod agents_overview_pins;
 mod agents_overview_preload;
 mod agents_overview_threads;
 mod agents_overview_usage;

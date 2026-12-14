@@ -147,8 +147,7 @@ pub(super) fn model_name(thread: &Thread) -> &str {
 impl AgentsOverviewView {
     pub(super) fn is_pinned(&self, index: usize) -> bool {
         self.pinned_thread_ranks
-            .as_ref()
-            .is_some_and(|ranks| ranks.contains_key(&self.rows[index].thread_id))
+            .contains_key(&self.rows[index].thread_id)
     }
 
     pub(in crate::app) fn visible_indices(&self) -> Vec<usize> {
@@ -166,9 +165,7 @@ impl AgentsOverviewView {
                 .then_some(index)
             })
             .partition(|index| self.is_pinned(*index));
-        if let Some(ranks) = &self.pinned_thread_ranks {
-            pinned.sort_by_key(|index| ranks.get(&self.rows[*index].thread_id).copied());
-        }
+        pinned.sort_by_key(|index| self.pinned_thread_ranks[&self.rows[*index].thread_id]);
         let sort = if state.searching {
             state.effective_search_sort()
         } else {

@@ -18,6 +18,9 @@ mod selection;
 use super::agents_overview_discovery::AgentsOverviewDiscovery;
 use super::agents_overview_discovery::is_overview_root;
 use super::agents_overview_discovery::is_visible_in_agents_overview;
+use super::agents_overview_discovery::supports_pinning;
+use super::agents_overview_pins::OverviewPins;
+use super::agents_overview_pins::SharedPins;
 use super::agents_overview_view::AgentsOverviewGroup;
 use super::agents_overview_view::AgentsOverviewRow;
 use super::agents_overview_view::AgentsOverviewView;
@@ -82,6 +85,12 @@ impl OverviewThreads {
         row.or_else(|| self.search_matches.get(&id))
     }
 
+    pub(super) fn retain_search_match(&mut self, id: ThreadId) {
+        if let Some(row) = self.search_matches.remove(&id) {
+            self.threads.entry(id).or_default().get_or_insert(row);
+        }
+    }
+
     pub(super) fn is_unused_startup(&self, id: ThreadId) -> bool {
         self.unused_startup_thread
             .is_some_and(|(_, startup)| startup == id)
@@ -130,7 +139,7 @@ pub(super) struct AgentsOverviewState {
     pub(super) pending_refresh_backends: VecDeque<BackendId>,
     pub(super) pin_refresh_requested: bool,
     pub(super) active_refresh_thread_ids: HashSet<ThreadId>,
-    pub(super) pins_by_backend: std::collections::BTreeMap<BackendId, Option<Vec<ThreadId>>>,
+    pub(super) pins_by_backend: std::collections::BTreeMap<BackendId, OverviewPins>,
     pub(super) pending_pin_change: Option<(Uuid, BackendId)>,
     pub(super) refresh_task: Option<tokio::task::JoinHandle<()>>,
     pub(super) rendered_full_screen: bool,
@@ -333,10 +342,11 @@ impl App {
                 for id in refresh.cleared_unread {
                     self.threads.overview.unread.remove(&id);
                 }
-                if let Some(pinned_thread_ids) = refresh.pinned_thread_ids {
-                    let pins = pinned_thread_ids.map(|ids| {
+                if let Some(mut pins) = refresh.pinned_thread_ids {
+                    if let SharedPins::Listed(ids) = pins.shared {
                         let mut seen = HashSet::new();
-                        ids.into_iter()
+                        let ids = ids
+                            .into_iter()
                             .filter(|id| {
                                 self.backend_registry.observe(refresh_backend_id, *id)
                                     && seen.insert(*id)
@@ -346,8 +356,9 @@ impl App {
                                     .overview
                                     .retain_listed_startup(refresh_backend_id, id)
                             })
-                            .collect()
-                    });
+                            .collect();
+                        pins.shared = SharedPins::Listed(ids);
+                    }
                     self.agents_overview
                         .pins_by_backend
                         .insert(refresh_backend_id, pins);
@@ -361,8 +372,13 @@ impl App {
                             .overview
                             .retain_listed_startup(refresh_backend_id, id);
                     }
-                    // Fresh Cloud list rows can recover from a missed unarchive.
-                    for id in discovery.fresh_cloud_page_ids.drain(..) {
+                    // Reconcile missed lifecycle events without overriding newer notifications.
+                    let fresh = discovery.fresh_cloud_page_ids.drain(..);
+                    let missing = discovery.unavailable_cloud_pins.drain(..);
+                    for (id, visible) in fresh
+                        .map(|id| (id, true))
+                        .chain(missing.map(|id| (id, false)))
+                    {
                         if refill_succeeded
                             && self.backend_registry.owner(id) == Some(refresh_backend_id)
                             && !self.threads.overview.pending_archives.contains_key(&id)
@@ -372,8 +388,13 @@ impl App {
                                 .refresh_notifications
                                 .contains_key(&id)
                         {
-                            self.threads.overview.removed_threads.remove(&id);
-                            self.threads.overview.archived_threads.remove(&id);
+                            if visible {
+                                self.threads.overview.removed_threads.remove(&id);
+                                self.threads.overview.archived_threads.remove(&id);
+                            } else if !self.threads.overview.blank_sessions.contains_key(&id) {
+                                // A prewarmed draft is undiscoverable until its first turn.
+                                self.remove_agents_overview_thread(id);
+                            }
                         }
                     }
                     if !discovery.has_more() {
@@ -518,6 +539,7 @@ impl App {
             .copied()
             .filter(|&backend_id| {
                 (!self.reconnect.offline || self.selected_backend_id() != backend_id)
+                    && !self.agents_overview.cloud_rows.sign_in_required(backend_id)
                     && (visible || !self.agents_overview.initialized.contains(&backend_id))
             })
             .find_map(|backend_id| {
@@ -629,6 +651,16 @@ impl App {
     }
 
     pub(super) fn repaint_agents_overview(&mut self) {
+        // Search and device membership can arrive in either order.
+        if !self.threads.overview.search_matches.is_empty() {
+            for (&owner, pins) in &self.agents_overview.pins_by_backend {
+                for &id in pins.saved() {
+                    if self.visible_device_pin(owner, id) {
+                        self.threads.overview.retain_search_match(id);
+                    }
+                }
+            }
+        }
         let Some(selected) = self.overview_selected_index() else {
             return;
         };
@@ -805,6 +837,8 @@ impl App {
                 .then_with(|| right.updated_at.cmp(&left.updated_at))
                 .then_with(|| left.id.cmp(&right.id))
         });
+        let pins = &self.agents_overview.pins_by_backend;
+        let connected: HashSet<_> = self.backend_registry.connected_backends().collect();
         let mut rows = Vec::new();
         for (root, group) in roots {
             let Ok(thread_id) = ThreadId::from_string(&root.id) else {
@@ -813,13 +847,18 @@ impl App {
             if self.threads.overview.hidden_threads.contains(&thread_id) {
                 continue;
             }
-            let backend_id = self
-                .backend_registry
-                .owner(thread_id)
-                .unwrap_or_else(|| self.selected_backend_id());
+            let owner = self.backend_registry.owner(thread_id);
+            let backend_id = owner.unwrap_or_else(|| self.selected_backend_id());
             rows.push(AgentsOverviewRow {
                 backend_id: Some(backend_id),
                 label_style: self.backend_registry.thread_label_style(backend_id),
+                pin_target: owner
+                    .filter(|id| {
+                        connected.contains(id)
+                            && !self.agents_overview.cloud_rows.sign_in_required(*id)
+                            && supports_pinning(root, self.backend_registry.is_cloud(*id))
+                    })
+                    .and_then(|id| pins.get(&id)?.target(thread_id)),
                 archived: self.threads.overview.archived_threads.contains(&thread_id)
                     && self
                         .threads
@@ -870,30 +909,21 @@ impl App {
             }
             view.set_dot_rows(dots, self.overview_selected_index());
         }
-        let pins = &self.agents_overview.pins_by_backend;
-        view.pinned_thread_ranks = pins.values().any(Option::is_some).then(|| {
-            pins.values()
-                .flatten()
-                .flatten()
-                .copied()
-                .enumerate()
-                .map(|(rank, id)| (id, rank))
-                .collect()
-        });
+        for (rank, &id) in pins
+            .iter()
+            .flat_map(|(&owner, pins)| pins.ids(self, owner))
+            .enumerate()
+        {
+            view.pinned_thread_ranks.entry(id).or_insert(rank);
+        }
         for (rank, id) in self.threads.overview.archived_pins.iter().enumerate() {
             if self.threads.overview.archived_threads.contains(id) {
-                view.pinned_thread_ranks
-                    .get_or_insert_default()
-                    .insert(*id, rank);
+                view.pinned_thread_ranks.insert(*id, rank);
             }
         }
         view.can_return_to_chat =
             self.pending_startup_thread_start || self.current_displayed_thread_id().is_some();
         view.can_return_to_chat |= self.chat_widget.dot_room.is_some();
-        view.pin_action_supported = pins
-            .get(&self.selected_backend_id())
-            .map(Option::is_some)
-            .unwrap_or(true);
         view.pin_action_pending = self.agents_overview.pending_pin_change.is_some();
         view.select_first_ranked_match(selected_thread_id);
         view

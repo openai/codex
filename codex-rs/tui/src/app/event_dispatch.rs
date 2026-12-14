@@ -186,6 +186,7 @@ impl App {
                     | AppEvent::FinishPromptRevert { .. }
                     | AppEvent::ManagedWorktreeCreated(_)
                     | AppEvent::AgentsOverviewWorktreeCreated(_)
+                    | AppEvent::ToggleAgentsOverviewPin { .. }
                     | AppEvent::AgentsOverviewPinToggled { .. }
                     | AppEvent::ThreadNameSaved { .. }
                     | AppEvent::ArchiveFinished { .. }
@@ -215,7 +216,6 @@ impl App {
         let overview_action_thread = match &event {
             AppEvent::ForkAgentsOverviewThread { thread_id }
             | AppEvent::RenameAgentsOverviewThread { thread_id, .. }
-            | AppEvent::ToggleAgentsOverviewPin { thread_id, .. }
             | AppEvent::RunAgentsOverviewAction { thread_id, .. }
             | AppEvent::StopAgentsOverviewThread { thread_id } => Some(*thread_id),
             _ => None,
@@ -226,9 +226,6 @@ impl App {
             _ => overview_action_thread.and_then(|id| self.backend_registry.owner(id)),
         };
         if overview_action_owner.is_some_and(|owner| owner != app_server.backend_id()) {
-            if matches!(&event, AppEvent::ToggleAgentsOverviewPin { .. }) {
-                self.repaint_agents_overview();
-            }
             self.add_agents_overview_error("Open this task before using that action.".into());
             return Ok(AppRunControl::Continue);
         }
@@ -3802,8 +3799,10 @@ impl App {
             AppEvent::ThreadNameSaved { key, saved } => {
                 self.finish_thread_rename(app_server, key, saved).await;
             }
-            AppEvent::ToggleAgentsOverviewPin { thread_id, pinned } => {
-                self.toggle_agents_overview_pin(app_server, thread_id, pinned);
+            AppEvent::ToggleAgentsOverviewPin { thread_id, pinned, target } => {
+                self.toggle_agents_overview_pin(thread_id, pinned, target, async |cloud| {
+                    cloud.preview_login_is_current().await
+                });
             }
             AppEvent::AgentsOverviewPinToggled {
                 backend_id,
