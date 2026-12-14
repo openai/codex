@@ -36,9 +36,11 @@ CREDENTIALS = {
 
 
 def response(payload):
-    return io.BytesIO(
+    result = io.BytesIO(
         json.dumps(payload).encode() if isinstance(payload, dict) else payload
     )
+    result.status = 200
+    return result
 
 
 def http_error(code, retry_after=""):
@@ -270,6 +272,8 @@ class NotarizationTest(unittest.TestCase):
             self.assertEqual(submission, "submission-1")
             self.assertEqual(json.loads(log.read_text()), {"status": "Accepted"})
             self.assertEqual(sleep.call_args_list, [call(10), call(50), call(10)])
+            self.assertEqual(output.getvalue().count("Apple Notary API POST"), 1)
+            self.assertIn("http_status=200", output.getvalue())
             self.assertIn("HTTP 429", output.getvalue())
             self.assertIn("log lookup after Accepted", output.getvalue())
             self.assertEqual(
@@ -278,6 +282,29 @@ class NotarizationTest(unittest.TestCase):
             upload = requests.call_args_list[1].args[0]
             self.assertEqual(upload.get_method(), "PUT")
             self.assertNotIn("temporary-secret-key", upload.get_header("Authorization"))
+            self.assertNotIn("secret", output.getvalue())
+
+    def test_submission_failure_logs_timing_without_retrying_or_exposing_secrets(self):
+        for error, status in [(http_error(500), "500"), (OSError("secret"), "unknown")]:
+            with (
+                self.subTest(status=status),
+                patch.object(notary, "create_apple_jwt", return_value="secret-token"),
+                patch.object(
+                    notary.urllib.request, "urlopen", side_effect=error
+                ) as send,
+                patch.object(notary.time, "monotonic", side_effect=[1.0, 1.25]),
+                contextlib.redirect_stdout(io.StringIO()) as output,
+                self.assertRaises(notary.NotarizationError),
+            ):
+                notary.notarize(
+                    Path(__file__), None, max_wait_seconds=600, report_log=None
+                )
+            send.assert_called_once()
+            self.assertEqual(send.call_args.args[0].get_method(), "POST")
+            self.assertRegex(
+                output.getvalue(),
+                rf"^Apple Notary API POST started_at=\S+\+00:00 duration_ms=250 http_status={status}$",
+            )
             self.assertNotIn("secret", output.getvalue())
 
     def test_poll_retries_stop_at_limit_deadline_or_permanent_error(self):

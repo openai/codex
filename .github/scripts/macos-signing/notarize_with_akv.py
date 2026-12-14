@@ -391,10 +391,17 @@ def json_request(
             "Content-Type": "application/json",
         },
     )
+    # Measure submission creation separately from signing, upload, and polling.
+    if body is not None:
+        started_at = datetime.datetime.now(datetime.timezone.utc)
+        start = time.monotonic()
+    status = None
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
+            status = response.status
             result = json.load(response)
     except urllib.error.HTTPError as error:
+        status = error.code
         error.close()
         if error.code in {408, 429, 500, 502, 503, 504}:
             raise TransientNotaryError(
@@ -410,6 +417,14 @@ def json_request(
         UnicodeDecodeError,
     ) as error:
         raise TransientNotaryError(type(error).__name__) from error
+    finally:
+        if body is not None:
+            print(
+                f"Apple Notary API POST started_at={started_at.isoformat(timespec='milliseconds')} "
+                f"duration_ms={(time.monotonic() - start) * 1000:.0f} "
+                f"http_status={status or 'unknown'}",
+                flush=True,
+            )
 
     if not isinstance(result, dict):
         raise NotarizationError("Apple Notary API returned an invalid response")
