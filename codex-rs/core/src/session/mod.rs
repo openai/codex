@@ -976,6 +976,32 @@ impl Session {
             allow_provider_model_fallback,
         )
         .await?;
+        // A side fork can inherit Persistent from either the parent or the server config.
+        // Leave the effort unset so the resolved model supplies its default, if any.
+        if matches!(&conversation_history, InitialHistory::Forked(_))
+            && thread_source.as_ref().map(ThreadSource::as_str) == Some(ThreadSource::TUI_SIDE_CHAT)
+            && matches!(
+                config.model_reasoning_effort,
+                None | Some(ReasoningEffortConfig::Persistent)
+            )
+        {
+            let config = Arc::make_mut(&mut config);
+            config.model_reasoning_effort = None;
+            if model_info.default_reasoning_level == Some(ReasoningEffortConfig::Persistent) {
+                // Prefer Medium when available, otherwise follow the catalog's order.
+                let alternative = model_info
+                    .supported_reasoning_levels
+                    .iter()
+                    .filter(|preset| preset.effort != ReasoningEffortConfig::Persistent)
+                    .min_by_key(|preset| preset.effort != ReasoningEffortConfig::Medium)
+                    .ok_or_else(|| {
+                        CodexErr::InvalidRequest(format!(
+                            "Model {model} has no non-persistent reasoning effort for side chats."
+                        ))
+                    })?;
+                config.model_reasoning_effort = Some(alternative.effort.clone());
+            }
+        }
         let requested_approvals_reviewer = config
             .requested_approvals_reviewer
             .unwrap_or(config.approvals_reviewer);

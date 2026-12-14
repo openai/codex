@@ -2193,6 +2193,15 @@ impl ThreadManager {
             .state
             .source_for_spawn(session_source, source_thread_id)
             .await;
+        // Keep the parent's request prefix while the side chat selects its own
+        // effort through a configuration update, including on its first turn.
+        if options.thread_source.as_ref().map(ThreadSource::as_str)
+            == Some(ThreadSource::TUI_SIDE_CHAT)
+            && let Some(parent) = &source
+            && let Some(pin) = parent.session.active_reasoning_effort_pin().await
+        {
+            options.thread_extension_init.insert(pin);
+        }
         let instructions = self
             .state
             .instructions_for_spawn(

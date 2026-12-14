@@ -228,8 +228,7 @@ enum ForkPresentation {
     SideConversation(SideChatStorage),
 }
 
-pub(crate) const ATTACHED_SIDE_CHAT_SOURCE: &str =
-    codex_protocol::protocol::ThreadSource::TUI_SIDE_CHAT;
+pub(crate) const SIDE_CHAT_SOURCE: &str = codex_protocol::protocol::ThreadSource::TUI_SIDE_CHAT;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum SideChatStorage {
@@ -1844,9 +1843,8 @@ impl AppServerSession {
             }
             params.cwd = None;
         }
-        if params.attach_to_source {
-            params.thread_source =
-                Some(ThreadSource::Feature(ATTACHED_SIDE_CHAT_SOURCE.to_string()));
+        if matches!(presentation, ForkPresentation::SideConversation(_)) {
+            params.thread_source = Some(ThreadSource::Feature(SIDE_CHAT_SOURCE.to_string()));
         }
         params.model_provider = match config_source {
             ForkConfigSource::Local => self

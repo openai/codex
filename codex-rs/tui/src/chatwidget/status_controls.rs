@@ -236,11 +236,12 @@ impl ChatWidget {
                         .find(|preset| preset.model == model)
                         .map(|preset| preset.default_reasoning_effort)
                 });
-        let configured_reasoning_effort = if self.cloud_picker_selection.is_none() {
-            self.config.model_reasoning_effort.clone()
-        } else {
-            None
-        };
+        let configured_reasoning_effort =
+            if self.cloud_picker_selection.is_none() && !self.side_conversation_active() {
+                self.config.model_reasoning_effort.clone()
+            } else {
+                None
+            };
         let reasoning_effort_override = Some(
             self.accepted_reasoning_effort()
                 .or(configured_reasoning_effort)

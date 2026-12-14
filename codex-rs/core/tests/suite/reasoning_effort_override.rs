@@ -685,6 +685,142 @@ async fn reasoning_effort_override_capacity_retry_keeps_latest_adjacent_update()
     Ok(())
 }
 
+#[test_case(None, vec![], Ok(None); "model without reasoning")]
+#[test_case(
+    Some(ReasoningEffort::Persistent),
+    vec![ReasoningEffort::Persistent, ReasoningEffort::High],
+    Ok(Some("high")); "only high available"
+)]
+#[test_case(
+    Some(ReasoningEffort::Persistent),
+    vec![ReasoningEffort::High, ReasoningEffort::Medium, ReasoningEffort::Persistent],
+    Ok(Some("medium")); "prefer medium"
+)]
+#[test_case(
+    Some(ReasoningEffort::Persistent),
+    vec![ReasoningEffort::Persistent],
+    Err("no non-persistent reasoning effort"); "only persistent available"
+)]
+#[tokio::test]
+async fn side_chat_resolves_unset_effort_from_model(
+    default: Option<ReasoningEffort>,
+    supported: Vec<ReasoningEffort>,
+    expected: Result<Option<&str>, &str>,
+) -> anyhow::Result<()> {
+    skip_if_no_network!(Ok(()));
+    let server = responses::start_mock_server().await;
+    let mut test = test_codex()
+        .with_model_info_override("side-test", move |model| {
+            model.default_reasoning_level = default;
+            model.supports_reasoning_effort_updates = false;
+            model.supported_reasoning_levels = supported
+                .into_iter()
+                .map(|effort| ReasoningEffortPreset {
+                    effort,
+                    description: String::new(),
+                })
+                .collect();
+        })
+        .with_config(|config| config.model_reasoning_effort = None)
+        .build_with_auto_env(&server)
+        .await?;
+    responses::mount_sse_once(
+        &server,
+        responses::sse(vec![responses::ev_completed("parent")]),
+    )
+    .await;
+    test.submit_text_turn("Parent").await?;
+    test.codex.flush_rollout().await?;
+    let mut options = test.start_thread_options().await;
+    options.thread_source = Some(ThreadSource::Feature(
+        ThreadSource::TUI_SIDE_CHAT.to_string(),
+    ));
+    let fork = test
+        .thread_manager
+        .fork_legacy_thread(
+            ForkSnapshot::Interrupted,
+            options,
+            test.codex.rollout_path().expect("parent rollout"),
+        )
+        .await;
+    let expected_effort = match expected {
+        Ok(effort) => effort,
+        Err(message) => {
+            let error = fork
+                .err()
+                .expect("side chat should reject a Persistent-only model");
+            assert!(error.to_string().contains(message), "{error}");
+            return Ok(());
+        }
+    };
+    test.codex = fork?.thread;
+    let mock = responses::mount_sse_once(
+        &server,
+        responses::sse(vec![responses::ev_completed("child")]),
+    )
+    .await;
+    test.submit_text_turn("Side question").await?;
+    let body = mock.single_request().body_json();
+    assert_eq!(
+        body["reasoning"].get("effort"),
+        expected_effort.map(Value::from).as_ref()
+    );
+    Ok(())
+}
+
+#[test_case(ThreadSource::Feature(ThreadSource::TUI_SIDE_CHAT.to_string()), "medium"; "side chat")]
+#[test_case(ThreadSource::User, "low"; "ordinary fork")]
+#[tokio::test]
+async fn fork_request_effort_after_switching_to_persistent(
+    source: ThreadSource,
+    expected_effort: &str,
+) -> anyhow::Result<()> {
+    skip_if_no_network!(Ok(()));
+    let server = responses::start_mock_server().await;
+    let mock = responses::mount_sse_sequence(
+        &server,
+        ["initial", "persistent", "fork"]
+            .into_iter()
+            .map(|id| responses::sse(vec![responses::ev_completed(id)]))
+            .collect(),
+    )
+    .await;
+    let mut test = override_builder().build_with_auto_env(&server).await?;
+    test.submit_text_turn("Start at medium").await?;
+    submit_thread_settings(
+        &test.codex,
+        ThreadSettingsOverrides {
+            effort: Some(Some(ReasoningEffort::Persistent)),
+            ..Default::default()
+        },
+    )
+    .await?;
+    test.submit_text_turn("Continue in persistent mode").await?;
+    test.codex.flush_rollout().await?;
+
+    let mut options = test.start_thread_options().await;
+    options.thread_source = Some(source);
+    options.config.model_reasoning_effort = Some(ReasoningEffort::Low);
+    let fork = test
+        .thread_manager
+        .fork_legacy_thread(
+            ForkSnapshot::Interrupted,
+            options,
+            test.codex.rollout_path().expect("parent rollout"),
+        )
+        .await?;
+    test.codex = fork.thread;
+    test.submit_text_turn("Quick question").await?;
+
+    let requests = mock.requests();
+    let child = &requests[2];
+    assert_eq!(child.body_json()["reasoning"]["effort"], expected_effort);
+    let mut expected_updates = effort_updates(&requests[1]);
+    expected_updates.push(effort_update(ReasoningEffort::Low));
+    assert_eq!(effort_updates(child), expected_updates);
+    Ok(())
+}
+
 #[test_case(ReasoningEffort::High; "high to persistent and back")]
 #[test_case(ReasoningEffort::Persistent; "persistent to high and back")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

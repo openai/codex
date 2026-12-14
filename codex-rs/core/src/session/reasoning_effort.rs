@@ -26,6 +26,15 @@ pub(crate) enum RequestEffortUsage {
 }
 
 impl Session {
+    /// Only a live baseline can be shared. A post-compaction reset belongs to the parent.
+    pub(crate) async fn active_reasoning_effort_pin(&self) -> Option<ReasoningEffortPin> {
+        let state = self.state.lock().await;
+        match &state.reasoning_effort_pin {
+            pin @ ReasoningEffortPin::Active { .. } => Some(pin.clone()),
+            ReasoningEffortPin::Unset | ReasoningEffortPin::Compacted => None,
+        }
+    }
+
     /// Establishes the selected effort in surviving history, independent of replayed settings.
     pub(crate) async fn record_reasoning_effort_override(&self, step_context: &StepContext) {
         let settings = &step_context.settings;

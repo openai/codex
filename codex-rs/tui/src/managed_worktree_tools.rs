@@ -2,7 +2,7 @@
 //! Durable ownership and attachments survive the bounded, process-local operation registry.
 //! Creation does not change the caller's cwd or grant filesystem permissions.
 
-use crate::app_server_session::ATTACHED_SIDE_CHAT_SOURCE;
+use crate::app_server_session::SIDE_CHAT_SOURCE;
 use crate::legacy_core::config::Config;
 use crate::worktree_startup::WorktreeSourceConfig;
 use codex_app_server_client::AppServerRequestHandle;
@@ -190,7 +190,7 @@ impl ManagedWorktreeTools {
                 if response.thread.ephemeral
                     || matches!(
                         response.thread.thread_source.as_ref(),
-                        Some(ThreadSource::Feature(source)) if source == ATTACHED_SIDE_CHAT_SOURCE
+                        Some(ThreadSource::Feature(source)) if source == SIDE_CHAT_SOURCE
                     )
                 {
                     return Err("Side conversations cannot retain worktree attachments. Request a new worktree in the main conversation.".to_owned());
