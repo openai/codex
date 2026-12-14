@@ -1,11 +1,44 @@
 use codex_protocol::openai_models::ToolMessage;
 use codex_tools::JsonSchema;
+use codex_tools::ResponsesApiNamespace;
+use codex_tools::ResponsesApiNamespaceTool;
 use codex_tools::ResponsesApiTool;
+use codex_tools::ToolName;
 use codex_tools::ToolSpec;
 use codex_tools::with_catalog_tool_message;
 use std::collections::BTreeMap;
 
-pub fn create_list_mcp_resources_tool(
+pub(crate) const MCP_RESOURCE_NAMESPACE: &str = "mcp_utils";
+pub(crate) const DEFERRED_MCP_RESOURCE_TOOLS: &str = "deferred_mcp_resource_tools";
+pub(super) const LIST_RESOURCES_TOOL_NAME: &str = "list_mcp_resources";
+pub(super) const LIST_RESOURCE_TEMPLATES_TOOL_NAME: &str = "list_mcp_resource_templates";
+pub(super) const READ_RESOURCE_TOOL_NAME: &str = "read_mcp_resource";
+
+#[derive(Clone, Copy)]
+pub(crate) enum McpResourceToolNamespace {
+    Functions,
+    McpUtils,
+}
+
+impl McpResourceToolNamespace {
+    pub(super) fn tool_name(self, name: &str) -> ToolName {
+        match self {
+            Self::Functions => ToolName::plain(name),
+            Self::McpUtils => ToolName::namespaced(MCP_RESOURCE_NAMESPACE, name),
+        }
+    }
+}
+
+pub(crate) fn mcp_resource_tool_namespace(name: &str) -> Option<&'static str> {
+    matches!(
+        name,
+        LIST_RESOURCES_TOOL_NAME | LIST_RESOURCE_TEMPLATES_TOOL_NAME | READ_RESOURCE_TOOL_NAME
+    )
+    .then_some(MCP_RESOURCE_NAMESPACE)
+}
+
+pub(super) fn create_list_mcp_resources_tool(
+    namespace: McpResourceToolNamespace,
     messages: Option<&ToolMessage>,
     include_environment_id: bool,
 ) -> ToolSpec {
@@ -26,17 +59,18 @@ pub fn create_list_mcp_resources_tool(
     ]);
 
     let tool = ResponsesApiTool {
-        name: "list_mcp_resources".to_string(),
+        name: LIST_RESOURCES_TOOL_NAME.to_string(),
         description: "Lists resources provided by MCP servers. Resources allow servers to share data that provides context to language models, such as files, database schemas, or application-specific information. Prefer resources over web search when possible.".to_string(),
         strict: false,
         defer_loading: None,
         parameters: JsonSchema::object(properties, /*required*/ None, Some(false.into())),
         output_schema: None,
     };
-    resource_tool_spec(tool, messages, include_environment_id)
+    resource_tool_spec(namespace, tool, messages, include_environment_id)
 }
 
-pub fn create_list_mcp_resource_templates_tool(
+pub(super) fn create_list_mcp_resource_templates_tool(
+    namespace: McpResourceToolNamespace,
     messages: Option<&ToolMessage>,
     include_environment_id: bool,
 ) -> ToolSpec {
@@ -58,17 +92,18 @@ pub fn create_list_mcp_resource_templates_tool(
     ]);
 
     let tool = ResponsesApiTool {
-        name: "list_mcp_resource_templates".to_string(),
+        name: LIST_RESOURCE_TEMPLATES_TOOL_NAME.to_string(),
         description: "Lists resource templates provided by MCP servers. Parameterized resource templates allow servers to share data that takes parameters and provides context to language models, such as files, database schemas, or application-specific information. Prefer resource templates over web search when possible.".to_string(),
         strict: false,
         defer_loading: None,
         parameters: JsonSchema::object(properties, /*required*/ None, Some(false.into())),
         output_schema: None,
     };
-    resource_tool_spec(tool, messages, include_environment_id)
+    resource_tool_spec(namespace, tool, messages, include_environment_id)
 }
 
-pub fn create_read_mcp_resource_tool(
+pub(super) fn create_read_mcp_resource_tool(
+    namespace: McpResourceToolNamespace,
     messages: Option<&ToolMessage>,
     include_environment_id: bool,
 ) -> ToolSpec {
@@ -90,7 +125,7 @@ pub fn create_read_mcp_resource_tool(
     ]);
 
     let tool = ResponsesApiTool {
-        name: "read_mcp_resource".to_string(),
+        name: READ_RESOURCE_TOOL_NAME.to_string(),
         description:
             "Read a specific resource from an MCP server given the server name and resource URI."
                 .to_string(),
@@ -103,10 +138,11 @@ pub fn create_read_mcp_resource_tool(
         ),
         output_schema: None,
     };
-    resource_tool_spec(tool, messages, include_environment_id)
+    resource_tool_spec(namespace, tool, messages, include_environment_id)
 }
 
 fn resource_tool_spec(
+    namespace: McpResourceToolNamespace,
     tool: ResponsesApiTool,
     messages: Option<&ToolMessage>,
     include_environment_id: bool,
@@ -124,7 +160,16 @@ fn resource_tool_spec(
                 )),
             );
     }
-    ToolSpec::Function(tool)
+    match namespace {
+        McpResourceToolNamespace::Functions => ToolSpec::Function(tool),
+        McpResourceToolNamespace::McpUtils => ToolSpec::Namespace(ResponsesApiNamespace {
+            name: MCP_RESOURCE_NAMESPACE.to_string(),
+            description:
+                "Discover MCP resources and resource templates, and read resource contents."
+                    .to_string(),
+            tools: vec![ResponsesApiNamespaceTool::Function(tool)],
+        }),
+    }
 }
 
 #[cfg(test)]

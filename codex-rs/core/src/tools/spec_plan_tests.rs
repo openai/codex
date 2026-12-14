@@ -1562,12 +1562,7 @@ async fn mcp_and_tool_search_follow_direct_and_deferred_tool_exposure() {
         });
     })
     .await;
-    missing_deferred_tools.assert_visible_lacks(&["tool_search"]);
-    missing_deferred_tools.assert_visible_lacks(&[
-        "list_mcp_resources",
-        "list_mcp_resource_templates",
-        "read_mcp_resource",
-    ]);
+    missing_deferred_tools.assert_visible_lacks(&["tool_search", "mcp_utils"]);
 
     let bedrock_namespace_capability = probe_with(
         |turn| {
@@ -1815,11 +1810,18 @@ async fn dynamic_tool_search_does_not_enable_ranked_search_guidance() {
 
 #[tokio::test]
 async fn code_mode_tool_search_respects_exclusions_and_requires_deferred_tools() {
-    for (exclude_functions, has_deferred_tools) in [(true, true), (false, false)] {
+    for (exclude_functions, deferred_server_tools, deferred_resource_tools) in [
+        (true, true, true),
+        (false, false, false),
+        (false, false, true),
+    ] {
         let plan = probe_with(
             |turn| {
                 update_config(turn, |config| {
                     config.experimental_request_user_input_enabled = false;
+                    if exclude_functions {
+                        config.code_mode.excluded_tool_namespaces = vec!["functions".to_string()];
+                    }
                 });
                 set_features(
                     turn,
@@ -1831,16 +1833,17 @@ async fn code_mode_tool_search_respects_exclusions_and_requires_deferred_tools()
                 );
                 set_feature(turn, Feature::Collab, /*enabled*/ false);
                 update_turn_settings_for_test(turn, |settings| {
-                    Arc::make_mut(&mut settings.model_info).supports_search_tool = true;
+                    let model = Arc::make_mut(&mut settings.model_info);
+                    model.supports_search_tool = true;
+                    if deferred_resource_tools {
+                        model
+                            .experimental_supported_tools
+                            .push("deferred_mcp_resource_tools".to_string());
+                    }
                 });
-                if exclude_functions {
-                    update_config(turn, |config| {
-                        config.code_mode.excluded_tool_namespaces = vec!["functions".to_string()];
-                    });
-                }
             },
             ToolPlanInputs {
-                tool_runtimes: if has_deferred_tools {
+                tool_runtimes: if deferred_server_tools {
                     vec![mcp_runtime(
                         "searchable",
                         "mcp__searchable",
@@ -1855,17 +1858,40 @@ async fn code_mode_tool_search_respects_exclusions_and_requires_deferred_tools()
         )
         .await;
 
-        assert_eq!(plan.code_mode_tool_names.get("tool_search"), None);
+        let has_tool_search = deferred_server_tools || deferred_resource_tools;
+        let has_nested_tool_search = has_tool_search && !exclude_functions;
+        for name in [
+            "list_mcp_resources",
+            "list_mcp_resource_templates",
+            "read_mcp_resource",
+        ] {
+            let plain = ToolName::plain(name);
+            let namespaced = ToolName::namespaced("mcp_utils", name);
+            let (registered, absent, exposure) = if deferred_resource_tools {
+                (namespaced, plain, ToolExposure::Deferred)
+            } else {
+                (plain, namespaced, ToolExposure::Direct)
+            };
+            assert_eq!(plan.exposure(&registered.to_string()), exposure);
+            plan.assert_registered_lacks(&[&absent.to_string()]);
+        }
+        assert_eq!(
+            plan.code_mode_tool_names.contains_key("tool_search"),
+            has_nested_tool_search,
+        );
         assert_eq!(
             plan.registered_names
                 .iter()
                 .any(|name| name == "tool_search"),
-            has_deferred_tools,
+            has_tool_search,
         );
         let ToolSpec::Freeform(exec) = plan.visible_spec(codex_code_mode::PUBLIC_TOOL_NAME) else {
             panic!("expected code mode exec tool");
         };
-        assert!(!exec.description.contains("await tools.tool_search("));
+        assert_eq!(
+            exec.description.contains("await tools.tool_search("),
+            has_nested_tool_search,
+        );
     }
 }
 

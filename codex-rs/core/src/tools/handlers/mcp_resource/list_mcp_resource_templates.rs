@@ -1,6 +1,8 @@
 use crate::function_tool::FunctionCallError;
 use crate::tools::context::ToolEnvironments;
 use crate::tools::context::ToolInvocation;
+use crate::tools::handlers::mcp_resource_spec::LIST_RESOURCE_TEMPLATES_TOOL_NAME;
+use crate::tools::handlers::mcp_resource_spec::McpResourceToolNamespace;
 use crate::tools::handlers::mcp_resource_spec::create_list_mcp_resource_templates_tool;
 use crate::tools::registry::CoreToolRuntime;
 use crate::tools::registry::ToolExecutor;
@@ -18,12 +20,13 @@ use super::resource_environments;
 use super::run_resource_operation;
 
 pub struct ListMcpResourceTemplatesHandler {
+    namespace: McpResourceToolNamespace,
     spec: ToolSpec,
 }
 
 impl ToolExecutor<ToolInvocation> for ListMcpResourceTemplatesHandler {
     fn tool_name(&self) -> ToolName {
-        ToolName::plain("list_mcp_resource_templates")
+        self.namespace.tool_name(LIST_RESOURCE_TEMPLATES_TOOL_NAME)
     }
 
     fn spec(&self) -> ToolSpec {
@@ -40,9 +43,18 @@ impl ToolExecutor<ToolInvocation> for ListMcpResourceTemplatesHandler {
 }
 
 impl ListMcpResourceTemplatesHandler {
-    pub fn new(messages: Option<&ToolMessage>, include_environment_id: bool) -> Self {
+    pub(crate) fn new(
+        namespace: McpResourceToolNamespace,
+        messages: Option<&ToolMessage>,
+        include_environment_id: bool,
+    ) -> Self {
         Self {
-            spec: create_list_mcp_resource_templates_tool(messages, include_environment_id),
+            namespace,
+            spec: create_list_mcp_resource_templates_tool(
+                namespace,
+                messages,
+                include_environment_id,
+            ),
         }
     }
 
@@ -73,7 +85,7 @@ impl ListMcpResourceTemplatesHandler {
                 .and_then(Option::as_ref)
                 .and_then(|(key, _)| key.scoped_environment_id())
                 .map(str::to_owned),
-            tool: "list_mcp_resource_templates".to_string(),
+            tool: LIST_RESOURCE_TEMPLATES_TOOL_NAME.to_string(),
             arguments: arguments.clone(),
         };
 

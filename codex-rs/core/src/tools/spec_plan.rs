@@ -38,6 +38,10 @@ use crate::tools::handlers::WaitForEnvironmentHandler;
 use crate::tools::handlers::WriteStdinHandler;
 use crate::tools::handlers::extension_tools::ExtensionToolAdapter;
 use crate::tools::handlers::list_agent_models::ListAgentModelsHandler;
+use crate::tools::handlers::mcp_resource_spec::DEFERRED_MCP_RESOURCE_TOOLS;
+use crate::tools::handlers::mcp_resource_spec::MCP_RESOURCE_NAMESPACE;
+use crate::tools::handlers::mcp_resource_spec::McpResourceToolNamespace;
+use crate::tools::handlers::mcp_resource_spec::mcp_resource_tool_namespace;
 use crate::tools::handlers::multi_agents::CloseAgentHandler;
 use crate::tools::handlers::multi_agents::ResumeAgentHandler;
 use crate::tools::handlers::multi_agents::SendInputHandler;
@@ -65,6 +69,7 @@ use crate::tools::handlers::view_image_spec::ViewImageToolOptions;
 use crate::tools::hosted_spec::WebSearchToolOptions;
 use crate::tools::hosted_spec::create_web_search_tool;
 use crate::tools::multi_agent_tool::multi_agent_v2_handler;
+use crate::tools::registry::CoreToolRuntime;
 use crate::tools::registry::NativeReview;
 use crate::tools::registry::RegisteredTool;
 use crate::tools::registry::ToolExposure;
@@ -129,7 +134,7 @@ struct CoreToolPlanContext<'a> {
 }
 
 impl CoreToolPlanContext<'_> {
-    fn request_tool_exposure(&self, registry: &ToolRegistry, name: &ToolName) -> ToolExposure {
+    fn exposure_when_discoverable(&self, registry: &ToolRegistry, name: &ToolName) -> ToolExposure {
         let mode = effective_tool_mode(self.turn_context, self.model_info);
         if exec_enabled(mode, registry) && !is_excluded_from_code_mode(self.turn_context, name) {
             ToolExposure::Deferred
@@ -524,24 +529,24 @@ pub(crate) fn finalize_tool_router(
         }
     }
     let tool_search_name = ToolName::plain(TOOL_SEARCH_TOOL_NAME);
-    // Request tools alone must not displace a client function or MCP namespace.
-    // Code Mode can still discover and dispatch them through ALL_TOOLS.
+    // Deferred request and resource tools alone must not displace a client function or
+    // MCP namespace. Code Mode can still discover them through ALL_TOOLS.
     let search_owned = registry.entries().any(|tool| {
         let name = tool.runtime.tool_name();
         name == tool_search_name || name.namespace.as_deref() == Some(TOOL_SEARCH_TOOL_NAME)
     });
-    let is_request_tool = |tool: &RegisteredTool| {
+    let is_request_or_resource_tool = |tool: &RegisteredTool| {
         let name = tool.runtime.tool_name();
+        let namespace = crate::tools::handlers::request_tool_namespace(&name.name)
+            .or_else(|| mcp_resource_tool_namespace(&name.name));
         tool.is_trusted
-            && name.namespace.as_deref().is_some_and(|namespace| {
-                crate::tools::handlers::request_tool_namespace(&name.name) == Some(namespace)
-            })
+            && namespace.is_some_and(|namespace| name.namespace.as_deref() == Some(namespace))
     };
     let search_exposure = if tool_search_enabled(model_info, &registry)
         && registry.entries().any(|tool| {
             tool.runtime.tool_name() != tool_search_name
                 && tool.exposure.is_deferred()
-                && (!search_owned || !is_request_tool(tool))
+                && (!search_owned || !is_request_or_resource_tool(tool))
                 && tool.runtime.search_info().is_some()
         }) {
         Some(
@@ -564,7 +569,7 @@ pub(crate) fn finalize_tool_router(
     };
     if search_owned && search_exposure.is_none() {
         for tool in registry.entries_mut() {
-            if is_request_tool(tool) {
+            if is_request_or_resource_tool(tool) {
                 tool.exposure = match tool.exposure {
                     ToolExposure::DeferredModelOnly => ToolExposure::DirectModelOnly,
                     ToolExposure::Deferred
@@ -1548,18 +1553,47 @@ fn add_mcp_resource_tools(context: &CoreToolPlanContext<'_>, registry: &mut Tool
         let messages = ResolvedModelMessages::from_model(context.model_info).mcp_resources();
         let include_environment_id = context.mcp.config().mcp_server_catalog.exposure()
             == codex_mcp::McpServerExposure::EnvironmentQualified;
-        registry.add(ListMcpResourcesHandler::new(
-            messages.and_then(|messages| messages.list_mcp_resources.as_ref()),
-            include_environment_id,
-        ));
-        registry.add(ListMcpResourceTemplatesHandler::new(
-            messages.and_then(|messages| messages.list_mcp_resource_templates.as_ref()),
-            include_environment_id,
-        ));
-        registry.add(ReadMcpResourceHandler::new(
-            messages.and_then(|messages| messages.read_mcp_resource.as_ref()),
-            include_environment_id,
-        ));
+        let namespace = if context
+            .model_info
+            .experimental_supported_tools
+            .iter()
+            .any(|tool| tool == DEFERRED_MCP_RESOURCE_TOOLS)
+            && !context
+                .mcp
+                .tools()
+                .iter()
+                .any(|tool| tool.callable_namespace == MCP_RESOURCE_NAMESPACE)
+        {
+            McpResourceToolNamespace::McpUtils
+        } else {
+            McpResourceToolNamespace::Functions
+        };
+        let handlers: [Arc<dyn CoreToolRuntime>; 3] = [
+            Arc::new(ListMcpResourcesHandler::new(
+                namespace,
+                messages.and_then(|messages| messages.list_mcp_resources.as_ref()),
+                include_environment_id,
+            )),
+            Arc::new(ListMcpResourceTemplatesHandler::new(
+                namespace,
+                messages.and_then(|messages| messages.list_mcp_resource_templates.as_ref()),
+                include_environment_id,
+            )),
+            Arc::new(ReadMcpResourceHandler::new(
+                namespace,
+                messages.and_then(|messages| messages.read_mcp_resource.as_ref()),
+                include_environment_id,
+            )),
+        ];
+        for handler in handlers {
+            let exposure = match namespace {
+                McpResourceToolNamespace::Functions => ToolExposure::Direct,
+                McpResourceToolNamespace::McpUtils => {
+                    context.exposure_when_discoverable(registry, &handler.tool_name())
+                }
+            };
+            registry.register_trusted_with_exposure(handler, exposure);
+        }
     }
 }
 
@@ -1589,7 +1623,7 @@ fn add_core_utility_tools(
         let handler = RequestUserInputHandler {
             available_modes: request_user_input_available_modes(features),
         };
-        let exposure = context.request_tool_exposure(registry, &handler.tool_name());
+        let exposure = context.exposure_when_discoverable(registry, &handler.tool_name());
         registry.add_with_exposure(handler, exposure);
     }
 
@@ -1666,7 +1700,7 @@ fn add_core_utility_tools(
         let handler = RequestPermissionsHandler {
             per_environment_context: features.enabled(Feature::PerEnvironmentContext),
         };
-        let exposure = context.request_tool_exposure(registry, &handler.tool_name());
+        let exposure = context.exposure_when_discoverable(registry, &handler.tool_name());
         registry.add_with_exposure(handler, exposure);
     }
 

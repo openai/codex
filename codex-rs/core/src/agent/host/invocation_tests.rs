@@ -6,6 +6,7 @@ use crate::session::step_context::StepContext;
 use crate::tools::context::ToolCallSource;
 use crate::tools::context::ToolPayload;
 use crate::tools::handlers::ListMcpResourcesHandler;
+use crate::tools::handlers::mcp_resource_spec::McpResourceToolNamespace;
 use crate::tools::parallel::ToolCallRuntime;
 use crate::tools::registry::ToolRegistry;
 use crate::tools::router::ToolCall;
@@ -65,7 +66,9 @@ async fn dispatch_revokes_access_and_holds_call_id_through_callbacks() -> anyhow
     Arc::get_mut(&mut session).unwrap().services.extensions = Arc::new(extensions.build());
     let mut registry = ToolRegistry::default();
     registry.add(ListMcpResourcesHandler::new(
-        /*messages*/ None, /*include_environment_id*/ false,
+        McpResourceToolNamespace::Functions,
+        /*messages*/ None,
+        /*include_environment_id*/ false,
     ));
     let router = ToolRouter::from_parts(
         registry,

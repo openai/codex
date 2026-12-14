@@ -24,6 +24,7 @@ use crate::tools::context::ToolOutput;
 use crate::tools::context::ToolPayload;
 use crate::tools::control_tool_analytics::ControlToolCallGuard;
 use crate::tools::flat_tool_name;
+use crate::tools::handlers::mcp_resource_spec::mcp_resource_tool_namespace;
 use crate::tools::handlers::multi_agents_spec::MULTI_AGENT_V1_NAMESPACE;
 use crate::tools::handlers::request_tool_namespace;
 use crate::tools::hook_names::HookToolName;
@@ -1359,8 +1360,10 @@ fn function_post_tool_use_payload(
 }
 
 fn function_hook_tool_name(invocation: &ToolInvocation) -> HookToolName {
-    // Preserve hook names across request tool namespace moves.
-    if let Some(namespace) = request_tool_namespace(&invocation.tool_name.name)
+    // Preserve hook names for built-ins moved out of the default namespace.
+    let name = &invocation.tool_name.name;
+    if let Some(namespace) =
+        request_tool_namespace(name).or_else(|| mcp_resource_tool_namespace(name))
         && invocation.tool_name.namespace.as_deref() == Some(namespace)
     {
         return HookToolName::new(invocation.tool_name.name.as_str());

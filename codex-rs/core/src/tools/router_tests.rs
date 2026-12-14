@@ -6,10 +6,13 @@ use crate::config::Config;
 use crate::session::step_context::StepContext;
 use crate::session::tests::make_session_and_context;
 use crate::tools::context::ToolPayload;
+use crate::tools::handlers::ListMcpResourcesHandler;
 use crate::tools::handlers::McpHandler;
+use crate::tools::handlers::mcp_resource_spec::McpResourceToolNamespace;
 use crate::tools::registry::CoreToolRuntime;
 use crate::tools::registry::RegisteredTool;
 use crate::tools::registry::ToolExposure;
+use crate::tools::registry::ToolRegistry;
 use crate::tools::spec_plan::append_source_tools;
 use crate::tools::spec_plan::build_core_tool_registry;
 use crate::tools::spec_plan::extension_tool_executors;
@@ -28,6 +31,7 @@ use codex_protocol::dynamic_tools::DynamicToolSpec;
 use codex_protocol::models::ContentItem;
 use codex_protocol::models::FunctionCallOutputBody;
 use codex_protocol::models::ResponseItem;
+use codex_protocol::openai_models::ToolMode;
 use codex_tools::ResponsesApiNamespace;
 use codex_tools::ResponsesApiNamespaceTool;
 use codex_tools::ToolName;
@@ -376,6 +380,52 @@ async fn build_tool_call_normalizes_default_function_and_custom_namespaces() -> 
         );
     }
 
+    Ok(())
+}
+
+#[test]
+fn build_tool_call_resolves_mcp_resource_namespace_after_model_switch() -> anyhow::Result<()> {
+    let name = "list_mcp_resources";
+    for (namespace, previous, current) in [
+        (
+            McpResourceToolNamespace::Functions,
+            "mcp_utils",
+            DEFAULT_FUNCTION_NAMESPACE,
+        ),
+        (
+            McpResourceToolNamespace::McpUtils,
+            DEFAULT_FUNCTION_NAMESPACE,
+            "mcp_utils",
+        ),
+    ] {
+        let mut registry = ToolRegistry::default();
+        registry.add(ListMcpResourcesHandler::new(
+            namespace, /*messages*/ None, /*include_environment_id*/ false,
+        ));
+        let router = ToolRouter::from_parts(
+            registry,
+            Vec::new(),
+            ToolMode::Direct,
+            BTreeMap::new(),
+            /*exec_definitions*/ None,
+            /*tool_namespaces_info*/ None,
+            &[],
+        );
+        let call = router
+            .build_tool_call(ResponseItem::FunctionCall {
+                status: None,
+                encrypted_content: None,
+                id: None,
+                name: name.to_string(),
+                namespace: Some(previous.to_string()),
+                arguments: "{}".to_string(),
+                encrypted_function_args: None,
+                call_id: "call-resource".to_string(),
+                internal_chat_message_metadata_passthrough: None,
+            })?
+            .expect("function call");
+        assert_eq!(call.tool_name, ToolName::namespaced(current, name));
+    }
     Ok(())
 }
 

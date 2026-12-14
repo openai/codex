@@ -15,8 +15,8 @@ Settings:
   stream: true
   text: {"verbosity":"low"}
   tool_choice: "auto"
-  tools (6; hash=e6ec8cf88d941a4c):
-    - custom/exec: Run JavaScript code to orchestrate/compose tool calls - Evaluates the provided JavaScript code in...; hash=4459b171600994da
+  tools (6; hash=9d2964896aee4afa):
+    - custom/exec: Run JavaScript code to orchestrate/compose tool calls - Evaluates the provided JavaScript code in...; hash=dc942f8d579dcbde
     - function/wait: Waits on a yielded `exec` cell and returns new output or completion. - Use `wait` only after `exe...; args=[cell_id, max_tokens, terminate, yield_time_ms]; hash=6692d8f6c55be489
     - namespace/clock: Tools for reading and waiting on time.; hash=f402e8c5e9b5e317
       - function/sleep
@@ -56,6 +56,7 @@ Settings:
     [02] <tools>
         Deferred tool namespaces:
         - mcp__resources: Use these tools to exercise the rmcp test server.
+        - mcp_utils: Discover MCP resources and resource templates, and read resource contents.
         - message_user: Ask the user questions.
         </tools>
 02:message/user:
@@ -70,8 +71,8 @@ Settings:
     List available MCP resources and templates.
 04:configuration_update:reasoning={"effort":"low"}
 -- request 2 (turn) --
-05:custom_tool_call/exec:text(await tools.list_mcp_resources({}));
-    text(await tools.list_mcp_resource_templates({}));
+05:custom_tool_call/exec:text(await tools.mcp_utils__list_mcp_resources({}));
+    text(await tools.mcp_utils__list_mcp_resource_templates({}));
 06:custom_tool_call_output:Script completed
     Wall time <DURATION> seconds
     Output:
@@ -80,10 +81,13 @@ Settings:
 07:message/user:
     Query the deferred server by name and read its example note.
 -- request 4 (turn) --
-08:custom_tool_call/exec:text(await tools.list_mcp_resources({"server":"resources"}));
-    text(await tools.list_mcp_resource_templates({"server":"resources"}));
-    text(await tools.read_mcp_resource({"server":"resources","uri":"memo://codex/example-note"}));
+08:custom_tool_call/exec:text(await tools.mcp_utils__list_mcp_resources({"server":"resources"}));
+    text(await tools.mcp_utils__list_mcp_resource_templates({"server":"resources"}));
+    text(await tools.mcp_utils__read_mcp_resource({"server":"resources","uri":"memo://codex/example-note"}));
+    const resourceTools = ALL_TOOLS.filter(({ name }) =>
+        name.startsWith("mcp_utils__list_mcp_resource") || name === "mcp_utils__read_mcp_resource");
+    text(resourceTools);
 09:custom_tool_call_output:Script completed
     Wall time <DURATION> seconds
     Output:
-     | {"server":"resources","resources":[{"server":"resources","uri":"memo://codex/example-note","name":"examp...ed for integration tests.","mimeType":"text/plain"}]} [hash=75d187638a7af2d4] | {"server":"resources","resourceTemplates":[{"server":"resources","uriTemplate":"memo://codex/{slug}","na... resources used in tests.","mimeType":"text/plain"}]} [hash=b1c7082eb114fc9b] | {"server":"resources","uri":"memo://codex/example-note","contents":[{"uri":"memo://codex/example-note","...mple MCP resource served by the rmcp test server."}]} [hash=45385fc57640b555]
+     | {"server":"resources","resources":[{"server":"resources","uri":"memo://codex/example-note","name":"examp...ed for integration tests.","mimeType":"text/plain"}]} [hash=75d187638a7af2d4] | {"server":"resources","resourceTemplates":[{"server":"resources","uriTemplate":"memo://codex/{slug}","na... resources used in tests.","mimeType":"text/plain"}]} [hash=b1c7082eb114fc9b] | {"server":"resources","uri":"memo://codex/example-note","contents":[{"uri":"memo://codex/example-note","...mple MCP resource served by the rmcp test server."}]} [hash=45385fc57640b555] | [{"name":"mcp_utils__list_mcp_resource_templates","description":"Catalog instructions for list_mcp_resou...ry.\\n  uri: string;\\n}): Promise<unknown>; };\\n```"}] [hash=01286babbf809168]

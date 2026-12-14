@@ -3296,8 +3296,12 @@ async fn captured_step_controls_mcp_resource_output() -> Result<()> {
     let test = direct_tool_settings_test()
         .with_config(move |config| {
             for model in &mut config.model_catalog.as_mut().expect("models").models {
+                model.supports_search_tool = false;
                 model.truncation_policy =
                     TruncationPolicyConfig::bytes(if model.slug == MODEL_B { 80 } else { 8_000 });
+                model
+                    .experimental_supported_tools
+                    .push("deferred_mcp_resource_tools".to_string());
                 model
                     .model_messages
                     .as_mut()
@@ -3349,13 +3353,10 @@ async fn captured_step_controls_mcp_resource_output() -> Result<()> {
             .iter()
             .map(|request| {
                 let body = request.body_json();
-                let tool = body["tools"]
-                    .as_array()
-                    .expect("request tools")
-                    .iter()
-                    .find(|tool| tool["name"] == "read_mcp_resource")
+                let tool = request
+                    .tool_by_name("mcp_utils", "read_mcp_resource")
                     .expect("resource tool");
-                (body["model"].clone(), tool.clone())
+                (body["model"].clone(), tool)
             })
             .collect::<Vec<_>>(),
         [MODEL_A, MODEL_B, MODEL_B]

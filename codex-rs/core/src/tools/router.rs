@@ -11,6 +11,7 @@ use crate::tools::context::ToolPayload;
 #[cfg(test)]
 use crate::tools::handlers::ToolSearchHandlerCache;
 use crate::tools::handlers::list_agent_models::LIST_AGENT_MODELS_TOOL_NAME;
+use crate::tools::handlers::mcp_resource_spec::mcp_resource_tool_namespace;
 use crate::tools::handlers::request_tool_namespace;
 use crate::tools::registry::AnyToolResult;
 use crate::tools::registry::NativeReview;
@@ -313,19 +314,24 @@ impl ToolRouter {
             } => {
                 let mut tool_name =
                     ToolName::new(namespace.clone(), name.clone()).with_default_namespace();
-                // Older conversations can still reference the default namespace.
-                if tool_name.is_default_namespace()
-                    && let Some(namespace) = request_tool_namespace(name)
+                // A previous model step may have used another namespace for this tool.
+                let alternate = if tool_name.is_default_namespace() {
+                    request_tool_namespace(name)
+                        .or_else(|| mcp_resource_tool_namespace(name))
+                        .map(|namespace| ToolName::namespaced(namespace, name))
+                } else {
+                    mcp_resource_tool_namespace(name)
+                        .filter(|namespace| tool_name.namespace.as_deref() == Some(*namespace))
+                        .map(|_| ToolName::plain(name).with_default_namespace())
+                };
+                if let Some(alternate) = alternate
                     && self.registry.registered_tool(&tool_name).is_none()
-                {
-                    let current = ToolName::namespaced(namespace, name);
-                    if self
+                    && self
                         .registry
-                        .registered_tool(&current)
+                        .registered_tool(&alternate)
                         .is_some_and(|tool| tool.is_trusted)
-                    {
-                        tool_name = current;
-                    }
+                {
+                    tool_name = alternate;
                 }
                 let retain_native_call =
                     self.registry
