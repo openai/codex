@@ -203,6 +203,21 @@ impl fmt::Debug for HttpClientFactory {
 }
 
 impl HttpClientFactory {
+    /// Keep per-request client construction when trust files or system proxy
+    /// discovery can change the connection settings between requests.
+    pub fn can_reuse_connections(&self) -> bool {
+        if self.outbound_proxy_policy != OutboundProxyPolicy::ReqwestDefault
+            || crate::custom_ca::has_custom_trust()
+        {
+            return false;
+        }
+        // On these platforms reqwest fills missing environment settings from the OS.
+        !cfg!(any(target_os = "macos", windows))
+            || (proxy_env_value(&ProcessEnv, "HTTP_PROXY").is_some()
+                && proxy_env_value(&ProcessEnv, "HTTPS_PROXY").is_some()
+                && (!cfg!(windows) || proxy_env_value(&ProcessEnv, "NO_PROXY").is_some()))
+    }
+
     /// Creates a factory from the outbound proxy policy resolved by the application.
     pub const fn new(outbound_proxy_policy: OutboundProxyPolicy) -> Self {
         Self {

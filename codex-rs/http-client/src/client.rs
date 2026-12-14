@@ -89,6 +89,14 @@ impl HttpClient {
         }
     }
 
+    /// Compare the headers installed at construction without exposing their values.
+    pub fn has_default_headers(&self, headers: &HeaderMap) -> bool {
+        match &self.backend {
+            HttpClientBackend::Direct(client) => client.default_headers.as_ref() == headers,
+            HttpClientBackend::Routed(pool) => &pool.default_headers == headers,
+        }
+    }
+
     pub fn get<U: IntoUrl>(&self, url: U) -> RequestBuilder {
         self.request(Method::GET, url)
     }

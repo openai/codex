@@ -415,6 +415,14 @@ trait EnvSource {
     }
 }
 
+/// Codex ignores empty overrides. Native root loaders can independently
+/// consult both SSL variables, so preserve their presence checks.
+pub(crate) fn has_custom_trust() -> bool {
+    ProcessEnv.non_empty_path(CODEX_CA_CERT_ENV).is_some()
+        || env::var_os(SSL_CERT_FILE_ENV).is_some()
+        || env::var_os("SSL_CERT_DIR").is_some()
+}
+
 /// Reads CA configuration from the real process environment.
 ///
 /// This is the production `EnvSource` implementation used by

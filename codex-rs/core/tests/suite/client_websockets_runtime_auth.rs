@@ -222,6 +222,7 @@ async fn http_requests_keep_matching_runtime_and_credentials_across_retries_and_
         .respond_with(
             ResponseTemplate::new(200)
                 .insert_header("content-type", "text/event-stream")
+                .insert_header("x-codex-turn-state", "owner-specific")
                 .set_body_string(responses::sse(vec![
                     ev_response_created("resp-1"),
                     ev_completed("resp-1"),
@@ -272,6 +273,7 @@ async fn http_requests_keep_matching_runtime_and_credentials_across_retries_and_
         .filter(|r| r.url.path() == "/v1/responses")
         .collect();
     assert_eq!(attempts.len(), 3);
+    assert!(!attempts[2].headers.contains_key("x-codex-turn-state"));
     let proofs: Vec<_> = attempts
         .iter()
         .zip(["key-a", "key-a", "key-other-user"])
@@ -311,6 +313,109 @@ async fn http_requests_keep_matching_runtime_and_credentials_across_retries_and_
         proofs[0]["runtime_agent_instance"],
         proofs[2]["runtime_agent_instance"]
     );
+}
+
+enum ClientBuildScenario {
+    ExhaustedBeforeBuild,
+    ExhaustedDuringBuild,
+    Cancelled,
+}
+
+#[test_case(ClientBuildScenario::ExhaustedBeforeBuild; "exhausted budget skips construction")]
+#[test_case(ClientBuildScenario::ExhaustedDuringBuild; "budget exhausted during construction prevents dispatch")]
+#[test_case(ClientBuildScenario::Cancelled; "cancelled construction does not block another turn")]
+fn http_turn_during_blocked_client_build(scenario: ClientBuildScenario) {
+    skip_if_no_network!();
+    // Occupy a separate runtime's only blocking thread to hold the first build
+    // without relying on a slow OS proxy lookup or changing process settings.
+    let blocked = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    let main = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    main.block_on(async {
+        let server = responses::start_mock_server().await;
+        let mock = responses::mount_sse_once(
+            &server,
+            responses::sse(vec![ev_response_created("resp"), ev_completed("resp")]),
+        )
+        .await;
+        let mut provider =
+            ModelProviderInfo::create_openai_provider(Some(format!("{}/v1", server.uri())));
+        provider.supports_websockets = false;
+        let budget = Arc::new(BudgetCache::default());
+        let checks = Arc::new(BudgetChecks::default());
+        let gate = Arc::new(Barrier::new(2));
+        checks.0.lock().unwrap().push_back(Some(gate.clone()));
+        let harness = websocket_harness_with_provider_factory(
+            provider,
+            /*runtime_metrics_enabled*/ false,
+            /*concurrent_reasoning_summaries_enabled*/ false,
+            &[],
+            /*auth*/ None,
+            vec![checks, budget.clone()],
+            codex_model_provider::create_model_provider,
+        )
+        .await;
+        let mut session = harness.client.new_session();
+        let mut first = Box::pin(complete(&mut session, &harness));
+        tokio::select! {
+            result = &mut first => panic!("finished before the first budget check: {result:?}"),
+            _ = gate.wait() => {}
+        }
+
+        let (release, held) = tokio::sync::oneshot::channel::<()>();
+        blocked.spawn_blocking(move || held.blocking_recv());
+        // Finish request setup on the main runtime. Only block work starting
+        // at the budget decision, so unrelated setup cannot stall the test.
+        assert!(first.as_mut().now_or_never().is_none());
+        gate.wait().await;
+        if matches!(scenario, ClientBuildScenario::ExhaustedBeforeBuild) {
+            *budget.exhausted.lock().await = true;
+            let error = {
+                let _entered = blocked.enter();
+                first
+                    .now_or_never()
+                    .expect("exhausted request queued a build")
+                    .unwrap_err()
+            };
+            assert!(matches!(
+                error.details(),
+                CodexErrorDetails::SessionBudgetExceeded
+            ));
+            assert!(mock.requests().is_empty());
+            return;
+        }
+        {
+            // Queue the first build on the occupied pool. The next turn can
+            // still use the main runtime's pool, unless a global permit blocks it.
+            let _entered = blocked.enter();
+            assert!(first.as_mut().now_or_never().is_none());
+        }
+        if matches!(scenario, ClientBuildScenario::Cancelled) {
+            drop(first);
+            let mut second = harness.client.new_session();
+            tokio::time::timeout(Duration::from_secs(10), complete(&mut second, &harness))
+                .await
+                .expect("unrelated turn blocked by the cancelled client build")
+                .unwrap();
+            drop(release);
+            assert_eq!(mock.requests().len(), 1);
+        } else {
+            *budget.exhausted.lock().await = true;
+            drop(release);
+            let error = first.await.unwrap_err();
+            assert!(matches!(
+                error.details(),
+                CodexErrorDetails::SessionBudgetExceeded
+            ));
+            assert!(mock.requests().is_empty());
+        }
+    });
 }
 
 #[test_case(RuntimeAuthMode::DualHeader; "dual_header")]

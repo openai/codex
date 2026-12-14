@@ -827,7 +827,7 @@ async fn responses_websocket_request_prewarm_reuses_connection() {
         &inference_trace,
     ));
     {
-        let mut exhausted = budget.0.lock().await;
+        let mut exhausted = budget.exhausted.lock().await;
         assert!(generation.as_mut().now_or_never().is_none());
         *exhausted = true;
     }
@@ -853,7 +853,7 @@ async fn responses_websocket_request_prewarm_reuses_connection() {
         )
         .await
         .expect("websocket prewarm failed");
-    *budget.0.lock().await = false;
+    *budget.exhausted.lock().await = false;
     stream_until_complete(&mut client_session, &harness, &prompt).await;
 
     assert_eq!(server.handshakes().len(), 1);
