@@ -2,11 +2,11 @@
 
 use std::collections::HashMap;
 
+use codex_config::types::OAuthCredentialsStoreMode;
 use codex_protocol::mcp::McpServerConnectionStatus;
 
 use super::McpConnectionSet;
 use crate::McpServerKey;
-use crate::server::McpServerConnectionIdentity;
 
 impl McpConnectionSet {
     pub(crate) fn has_failed_startup_for_retry(&self) -> bool {
@@ -24,7 +24,11 @@ impl McpConnectionSet {
     }
 
     /// Reads readiness without starting deferred clients or consulting the OAuth store.
-    pub(crate) async fn has_reusable_status_catalog(&self, key: &McpServerKey) -> bool {
+    pub(crate) async fn has_reusable_status_catalog(
+        &self,
+        key: &McpServerKey,
+        requested_store: OAuthCredentialsStoreMode,
+    ) -> bool {
         let Some(view) = self.servers.get(key) else {
             return false;
         };
@@ -32,7 +36,7 @@ impl McpConnectionSet {
         connection
             .identity
             .as_ref()
-            .is_some_and(McpServerConnectionIdentity::has_fixed_status_credentials)
+            .is_some_and(|identity| identity.has_fixed_status_credentials(requested_store))
             && connection.client.connection_status().await == McpServerConnectionStatus::Connected
     }
 

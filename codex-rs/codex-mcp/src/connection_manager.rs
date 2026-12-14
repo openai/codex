@@ -803,7 +803,7 @@ impl McpConnectionSet {
                     || server.requires_read_only_mcp_tools()
                     || matches!(configured_config.auth, McpServerAuth::EmaAuth)
                     // A retry can pick up new credentials after the catalog identity was read.
-                    || (retry_only && !connection_identity.has_fixed_status_credentials())
+                    || (retry_only && !connection_identity.has_fixed_credentials_for_config())
                 {
                     return None;
                 }

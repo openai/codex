@@ -412,8 +412,18 @@ impl McpServerConnectionIdentity {
             && self.requires_read_only_mcp_tools == other.requires_read_only_mcp_tools
     }
 
-    /// Credentials can change independently of the registration.
-    pub(crate) fn has_fixed_status_credentials(&self) -> bool {
+    /// A status request can select a different OAuth store than the live connection.
+    pub(crate) fn has_fixed_status_credentials(
+        &self,
+        requested_store: OAuthCredentialsStoreMode,
+    ) -> bool {
+        self.oauth_store
+            .is_none_or(|(mode, _)| mode == requested_store)
+            && self.has_fixed_credentials_for_config()
+    }
+
+    /// A retry uses the same configuration, so disabled OAuth storage stays disabled.
+    pub(crate) fn has_fixed_credentials_for_config(&self) -> bool {
         if self.request_hook.is_some()
             || self.request_auth_provider.is_some()
             || self.runtime_auth.is_some()

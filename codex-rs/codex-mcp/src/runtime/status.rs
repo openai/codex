@@ -85,7 +85,6 @@ impl McpRuntime {
                 &runtime_context.ready_environments,
             )
             || expected.client != config.client
-            || expected.mcp_oauth_credentials_store_mode != config.mcp_oauth_credentials_store_mode
             || expected.mcp_server_catalog.exposure() != config.mcp_server_catalog.exposure()
             || expected.host_cwd != config.host_cwd
             || expected.environment_use_mxc != config.environment_use_mxc
@@ -108,7 +107,10 @@ impl McpRuntime {
             {
                 continue;
             }
-            if current.connections.has_reusable_status_catalog(key).await
+            if current
+                .connections
+                .has_reusable_status_catalog(key, expected.mcp_oauth_credentials_store_mode)
+                .await
                 && let Some(server) = effective_mcp_server(config, auth, registration)
             {
                 connected.insert(key.clone(), server);
