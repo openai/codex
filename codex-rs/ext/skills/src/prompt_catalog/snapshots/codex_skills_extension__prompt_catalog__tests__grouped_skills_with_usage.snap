@@ -6,7 +6,7 @@ expression: "format!(\"{SKILLS_INSTRUCTIONS_OPEN_TAG}{body}{SKILLS_INSTRUCTIONS_
 <skills_instructions>
 ## Skills
 Skills provide instructions in SKILL.md. Plugins group related skills.
-To discover and read skills, use the listed filesystem paths or `skills.list` and `skills.read` for cloud and executor skills.
+To discover and read skills, use the listed filesystem paths or `skills.list` and `skills.read`.
 
 ### Skill roots
 - `r0` = `/skills`

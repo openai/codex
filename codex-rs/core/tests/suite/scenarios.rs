@@ -1891,15 +1891,26 @@ enabled = true
         })))
         .mount(&server)
         .await;
-    let mock = mount_sse_sequence(
-        &server,
-        vec![sse(vec![
-            ev_response_created("skills-response"),
-            ev_assistant_message("skills", "The calendar agenda skill is available."),
-            ev_completed("skills-response"),
-        ])],
-    )
-    .await;
+    let mut responses = Vec::new();
+    if pathless == Some(true) {
+        responses.push(sse(vec![
+            ev_response_created("list-host"),
+            ev_custom_tool_call(
+                "list-calendar",
+                "exec",
+                r#"const result = await tools.skills__list({authority: {kind: "host"}, plugin: "calendar"});
+text(result.skills.map(skill => skill.package));
+text((await tools.skills__read({package: result.skills[0].package})).contents);"#,
+            ),
+            ev_completed("list-host"),
+        ]));
+    }
+    responses.push(sse(vec![
+        ev_response_created("skills-response"),
+        ev_assistant_message("skills", "The calendar agenda skill is available."),
+        ev_completed("skills-response"),
+    ]));
+    let mock = mount_sse_sequence(&server, responses).await;
     let chatgpt_base_url = server.uri();
     let test = test_codex()
         .with_model("gpt-6-astra")
@@ -1940,6 +1951,17 @@ enabled = true
         .await?;
 
     let requests = mock.requests();
+    if pathless == Some(true) {
+        let output = requests[1].custom_tool_call_output("list-calendar");
+        let items = &output["output"];
+        assert_eq!(items[1]["text"], r#"["calendar:agenda"]"#);
+        assert!(
+            items[2]["text"]
+                .as_str()
+                .is_some_and(|text| text.contains("List meetings with dates and attendees.")),
+            "{output}"
+        );
+    }
     insta::assert_snapshot!(
         if pathless == Some(true) {
             "astra_plugin_policy_host_read_pathless"

@@ -65,7 +65,7 @@ pub(super) fn render(
     let mut header = String::from(concat!(
         "\n## Skills\n",
         "Skills provide instructions in SKILL.md. Plugins group related skills.\n",
-        "To discover and read skills, use the listed filesystem paths or `skills.list` and `skills.read` for cloud and executor skills.\n",
+        "To discover and read skills, use the listed filesystem paths or `skills.list` and `skills.read`.\n",
     ));
     let (capacity, size) = body_budget(budget);
     let footer = if include_usage {

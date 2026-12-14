@@ -95,7 +95,7 @@ pub(crate) async fn prepare_catalogs(
     set_cloud_prompt_names(&mut catalog.merged, &catalog.cloud_plugin_names);
     let tools_enabled =
         discovery_v2 || cloud_enabled || !input.ready_selected_capability_roots.is_empty();
-    // A host-only step can add a V2 read tool without changing an existing V1 tool set.
+    // A host-only step can add list and read without changing an existing V1 tool set.
     let host_only = !tools_enabled
         && host_catalog
             .as_ref()

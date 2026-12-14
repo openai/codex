@@ -8,8 +8,10 @@ use codex_utils_string::take_bytes_at_char_boundary;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde::Serialize;
+use std::collections::HashSet;
 
 use crate::catalog::SkillCatalogEntry;
+use crate::catalog::SkillSourceKind;
 use crate::render::MAX_SKILL_NAME_BYTES;
 use crate::render::truncate_catalog_skill_description;
 use crate::warnings::bounded_warnings;
@@ -33,10 +35,24 @@ const MAX_SKILLS_PER_PAGE: usize = 20;
 const OVERSIZED_ENTRY_WARNING: &str =
     "Some skills were omitted because their metadata is too large.";
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, JsonSchema, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum HostAuthority {
+    Host,
+}
+
+// Host packages use public read handles, outside the Cloud and executor alias system.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, JsonSchema, PartialEq, Serialize)]
+#[serde(untagged)]
+enum WithHost<T> {
+    Host(HostAuthority),
+    Provider(T),
+}
+
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ListArgs {
-    authority: SkillToolAuthoritySelector,
+    authority: WithHost<SkillToolAuthoritySelector>,
     plugin: Option<String>,
     cursor: Option<String>,
 }
@@ -44,7 +60,7 @@ struct ListArgs {
 #[derive(Clone, Debug, Eq, Hash, JsonSchema, PartialEq, Serialize)]
 #[schemars(deny_unknown_fields)]
 struct ListedSkill {
-    authority: SkillToolAuthority,
+    authority: WithHost<SkillToolAuthority>,
     package: String,
     name: String,
     description: String,
@@ -84,10 +100,36 @@ impl ToolExecutor for ListTool {
         Box::pin(async move {
             let args: ListArgs = parse_args(&call)?;
             let response_byte_budget = call.response_byte_budget(MAX_SKILL_RESPONSE_BYTES);
-            let catalog = &self.context.step_state.catalog;
-            let visible = catalog
-                .entries_for(args.authority)
-                .filter(|entry| entry.is_model_visible());
+            let step = &self.context.step_state;
+            let catalog = &step.catalog;
+            let (entries, kind, warnings) = match args.authority {
+                WithHost::Host(_) if step.host_reads.is_some() => {
+                    let entries = step
+                        .host_catalog
+                        .as_ref()
+                        .map_or(&[][..], |host| host.entries.as_slice());
+                    // Host loader diagnostics contain native filesystem paths.
+                    (entries, SkillSourceKind::Host, &[][..])
+                }
+                WithHost::Provider(selector) if step.tools_enabled => (
+                    catalog.merged.entries.as_slice(),
+                    SkillSourceKind::from(selector),
+                    catalog.warnings_for(selector),
+                ),
+                _ => {
+                    return Err(FunctionCallError::RespondToModel(
+                        "skill authority is not available".to_string(),
+                    ));
+                }
+            };
+            let qualified = if kind == SkillSourceKind::Host {
+                step.qualified_host_names(entries)
+            } else {
+                HashSet::new()
+            };
+            let visible = entries
+                .iter()
+                .filter(|entry| entry.authority.kind == kind && step.is_skill_visible(entry));
             let mut selected = PluginMatch::All;
             if let Some(plugin) = args.plugin.as_deref() {
                 let mut prefix = PluginMatch::Missing;
@@ -103,7 +145,7 @@ impl ToolExecutor for ListTool {
                     {
                         prefix.record(id);
                     } else if matches!(prefix, PluginMatch::Missing)
-                        && args.authority == SkillToolAuthoritySelector::Cloud
+                        && kind == SkillSourceKind::Cloud
                         && entry.remote_plugin_id.is_some()
                         && catalog
                             .cloud_plugin_names
@@ -132,7 +174,7 @@ impl ToolExecutor for ListTool {
                     PluginMatch::Missing | PluginMatch::Ambiguous => false,
                 })
                 .filter_map(|entry| {
-                    let listed = listed_skill(entry);
+                    let listed = listed_skill(entry, &qualified);
                     omitted_oversized_entry |= listed.is_none();
                     listed
                 })
@@ -157,13 +199,14 @@ impl ToolExecutor for ListTool {
                 },
                 None => (None, None),
             };
-            let start = parse_pagination_cursor(cursor, &canonical_skills, "skills.list")?;
+            let scope = (&kind, &args.plugin, &canonical_skills);
+            let start = parse_pagination_cursor(cursor, &scope, "skills.list")?;
             if start > canonical_skills.len() {
                 return Err(FunctionCallError::RespondToModel(
                     "skills.list cursor is invalid".to_string(),
                 ));
             }
-            let cursor_fingerprint = value_fingerprint(&canonical_skills);
+            let cursor_fingerprint = value_fingerprint(&scope);
             let cursor_at =
                 |offset| format!("{cursor_fingerprint:016x}:{offset}:{response_byte_budget}");
             let mut skills = Vec::with_capacity(canonical_skills.len().saturating_sub(start));
@@ -178,7 +221,7 @@ impl ToolExecutor for ListTool {
             }
             skills.reverse();
             let mut provider_warnings = if args.cursor.is_none() {
-                bounded_warnings(catalog.warnings_for(args.authority))
+                bounded_warnings(warnings)
             } else {
                 Vec::new()
             };
@@ -201,7 +244,7 @@ impl ToolExecutor for ListTool {
                         .then(|| cursor_at(skills[end.saturating_sub(1)].0.saturating_add(1))),
                 };
                 if serialized_len(&response)? <= response_byte_budget {
-                    return skill_json_output(&response, args.authority);
+                    return skill_json_output(&response, kind);
                 }
                 if end > 1 {
                     end = end.saturating_sub(1);
@@ -213,7 +256,7 @@ impl ToolExecutor for ListTool {
                     // the next call resumes at the same canonical skill offset.
                     response.next_cursor = Some(cursor_at(start));
                     if serialized_len(&response)? <= response_byte_budget {
-                        return skill_json_output(&response, args.authority);
+                        return skill_json_output(&response, kind);
                     }
                     if omission_warning.is_some() && !provider_warnings.is_empty() {
                         response.warnings = provider_warnings;
@@ -221,7 +264,7 @@ impl ToolExecutor for ListTool {
                         // Reusing this offset lets the next call report it before advancing.
                         response.next_cursor = Some(format!("{cursor_fingerprint:016x}:{start}"));
                         if serialized_len(&response)? <= response_byte_budget {
-                            return skill_json_output(&response, args.authority);
+                            return skill_json_output(&response, kind);
                         }
                     }
                     // FunctionCallError cannot carry external-context metadata, so do not
@@ -281,20 +324,34 @@ pub(crate) fn listed_name(name: &str) -> &str {
     take_bytes_at_char_boundary(name, MAX_SKILL_NAME_BYTES)
 }
 
-fn listed_skill(entry: &SkillCatalogEntry) -> Option<ListedSkill> {
-    let authority = SkillToolAuthority::from_authority(&entry.authority)?;
+fn listed_skill(entry: &SkillCatalogEntry, qualified: &HashSet<String>) -> Option<ListedSkill> {
+    let locator = qualified
+        .contains(&entry.name)
+        .then(|| entry.read_locator());
+    let (authority, package, resource) = if entry.authority.kind == SkillSourceKind::Host {
+        // Native package and resource IDs are paths. Only expose the public read handle.
+        let package = locator.as_deref().unwrap_or(&entry.name);
+        (WithHost::Host(HostAuthority::Host), package, "SKILL.md")
+    } else {
+        let authority = SkillToolAuthority::from_authority(&entry.authority)?;
+        (
+            WithHost::Provider(authority),
+            entry.id.0.as_str(),
+            entry.main_prompt.as_str(),
+        )
+    };
     if !is_bounded_handle(&entry.authority.id, MAX_HANDLE_BYTES)
-        || !is_bounded_handle(&entry.id.0, MAX_HANDLE_BYTES)
-        || !is_bounded_handle(entry.main_prompt.as_str(), MAX_HANDLE_BYTES)
+        || !is_bounded_handle(package, MAX_HANDLE_BYTES)
+        || !is_bounded_handle(resource, MAX_HANDLE_BYTES)
     {
         return None;
     }
 
     Some(ListedSkill {
         authority,
-        package: entry.id.0.clone(),
+        package: package.to_owned(),
         name: listed_name(&entry.name).to_owned(),
         description: truncate_catalog_skill_description(&entry.description).into_owned(),
-        main_resource: entry.main_prompt.as_str().to_string(),
+        main_resource: resource.to_owned(),
     })
 }

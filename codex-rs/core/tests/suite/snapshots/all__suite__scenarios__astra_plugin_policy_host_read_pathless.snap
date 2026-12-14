@@ -16,8 +16,8 @@ Settings:
   text: {"verbosity":"low"}
   tool_choice: "auto"
 -- request 1 (turn) --
-00:additional_tools/developer (3; hash=94643eb2ba075195):
-        - namespace/functions; hash=52ba9f3761f9b686
+00:additional_tools/developer (3; hash=4ea00ebea5b32d2b):
+        - namespace/functions; hash=9c28596fe20ee774
           - custom/exec
           - function/wait
           - function/request_user_input_async
@@ -97,3 +97,16 @@ Settings:
 06:message/user:
     Plan a team kickoff. Which planning skills are available?
 07:configuration_update:reasoning={"effort":"low"}
+-- request 2 (turn) --
+08:custom_tool_call/exec:const result = await tools.skills__list({authority: {kind: "host"}, plugin: "calendar"});
+    text(result.skills.map(skill => skill.package));
+    text((await tools.skills__read({package: result.skills[0].package})).contents);
+09:custom_tool_call_output:Script completed
+    Wall time <DURATION> seconds
+    Output:
+     | ["calendar:agenda"] | ---
+    name: agenda
+    description: Plan a team agenda
+    ---
+
+    List meetings with dates and attendees.

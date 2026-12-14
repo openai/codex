@@ -35,9 +35,20 @@ impl SkillsStepState {
         self.host_reads.is_some() && step_store.get::<crate::PathlessHostSkills>().is_some()
     }
 
-    /// Qualify ambiguous and reserved host names in the rendering copy. The read tool
-    /// resolves these labels with the same locator used for ambiguous retries.
-    pub(crate) fn apply_host_read_names(&self, catalog: &mut SkillCatalog) {
+    /// The settings tool may expose one otherwise explicit-only host skill for this step.
+    pub(crate) fn is_skill_visible(&self, entry: &SkillCatalogEntry) -> bool {
+        entry.is_model_visible()
+            || (entry.enabled
+                && entry.authority.kind == SkillSourceKind::Host
+                && self
+                    .host_reads
+                    .as_ref()
+                    .is_some_and(|reads| reads.settings.get() == Some(&entry.id)))
+    }
+
+    /// Resolve collisions against the whole visible step, before any plugin filter.
+    /// The prompt and skills.list must give skills.read the same package handles.
+    pub(crate) fn qualified_host_names(&self, entries: &[SkillCatalogEntry]) -> HashSet<String> {
         let mut taken = HashSet::new();
         for entry in self
             .catalog
@@ -50,20 +61,19 @@ impl SkillsStepState {
             taken.insert(crate::tools::listed_name(&entry.name));
             taken.extend(entry.prompt_name.as_deref());
         }
-        let mut ambiguous = HashSet::new();
-        for entry in catalog
-            .entries
-            .iter()
-            .filter(|entry| entry.is_model_visible())
-        {
-            if !taken.insert(&entry.name) {
-                ambiguous.insert(entry.name.clone());
+        let mut qualified = HashSet::new();
+        for entry in entries.iter().filter(|entry| self.is_skill_visible(entry)) {
+            if !taken.insert(&entry.name) || entry.reserved_read_name() {
+                qualified.insert(entry.name.clone());
             }
         }
+        qualified
+    }
+
+    pub(crate) fn apply_host_read_names(&self, catalog: &mut SkillCatalog) {
+        let qualified = self.qualified_host_names(&catalog.entries);
         for entry in &mut catalog.entries {
-            if entry.authority.kind == SkillSourceKind::Host
-                && (ambiguous.contains(&entry.name) || entry.reserved_read_name())
-            {
+            if entry.authority.kind == SkillSourceKind::Host && qualified.contains(&entry.name) {
                 entry.prompt_name = Some(entry.read_locator());
             }
         }
