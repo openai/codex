@@ -148,6 +148,7 @@ where
     backend: B,
     pub(crate) virtual_image_base: Option<u32>,
     pub(crate) bidi_layout: bool,
+    pub(crate) ambiguous_width: crate::width::AmbiguousWidth,
     /// Holds the results of the current and previous draw calls. The two are compared at the end
     /// of each draw pass to output the necessary updates to the terminal
     buffers: [Buffer; 2],
@@ -242,6 +243,7 @@ where
             backend,
             virtual_image_base: None,
             bidi_layout: false,
+            ambiguous_width: crate::width::AmbiguousWidth::Narrow,
             buffers: [Buffer::empty(Rect::ZERO), Buffer::empty(Rect::ZERO)],
             current: 0,
             hidden_cursor: false,

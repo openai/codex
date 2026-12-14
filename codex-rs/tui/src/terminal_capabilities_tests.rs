@@ -9,6 +9,29 @@ use codex_terminal_detection::TerminalName;
 use pretty_assertions::assert_eq;
 
 #[test]
+fn ambiguous_width_requires_a_direct_console_and_a_complete_measurement() {
+    use crate::width::AmbiguousWidth;
+
+    for terminal in [None, Some(TerminalName::VsCode)] {
+        assert_eq!(
+            super::measured_ambiguous_width(terminal, || unreachable!()),
+            AmbiguousWidth::Narrow
+        );
+    }
+    let terminal = Some(TerminalName::WindowsTerminal);
+    for advance in [None, Some(1), Some(2), Some(4)] {
+        assert_eq!(
+            super::measured_ambiguous_width(terminal, || advance),
+            AmbiguousWidth::Narrow
+        );
+    }
+    assert_eq!(
+        super::measured_ambiguous_width(terminal, || Some(3)),
+        AmbiguousWidth::Wide
+    );
+}
+
+#[test]
 fn program_resume_does_not_require_a_known_terminal_brand() {
     let term = Some("xterm-256color");
     let terminal = terminal_info_for_test(

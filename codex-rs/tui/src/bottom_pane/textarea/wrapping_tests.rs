@@ -2,6 +2,7 @@ use super::super::TextArea;
 use super::super::TextAreaState;
 use super::visible_prefix;
 use super::wrapped_lines;
+use crate::width::AmbiguousWidth;
 use crate::width::display_width;
 use crate::wrapping::RtOptions;
 use crate::wrapping::adaptive_wrap_lines;
@@ -15,7 +16,7 @@ use ratatui::widgets::StatefulWidgetRef;
 use ratatui::widgets::WidgetRef;
 
 fn wrapped_rows(text: &str, width: u16) -> Vec<&str> {
-    wrapped_lines(text, width)
+    wrapped_lines(text, width, AmbiguousWidth::Narrow)
         .into_iter()
         .map(|range| &text[range.start..range.end - 1])
         .collect()
@@ -111,7 +112,7 @@ fn preserves_textwrap_word_boundaries() {
         ("a abc\u{202f}de", 7, ["a ", "abc\u{202f}de"]),
         ("a \u{a0}abc", 5, ["a ", "\u{a0}abc"]),
     ] {
-        let rows = wrapped_lines(text, width)
+        let rows = wrapped_lines(text, width, AmbiguousWidth::Narrow)
             .iter()
             .map(|range| &text[range.start..range.end - 1])
             .collect::<Vec<_>>();
@@ -356,7 +357,7 @@ fn prose_wraps_like_the_queued_input_preview() {
 fn wraps_maximum_length_unbroken_word_in_one_pass() {
     let text = "x".repeat(MAX_USER_INPUT_TEXT_CHARS);
     let width = 80;
-    let ranges = wrapped_lines(&text, width);
+    let ranges = wrapped_lines(&text, width, AmbiguousWidth::Narrow);
 
     assert_eq!(
         ranges.len(),
@@ -413,4 +414,133 @@ fn ascii_wrapped_rows_fit_and_preserve_cursor_positions() {
             }
         }
     }
+}
+
+#[test]
+fn ambiguous_width_tracks_each_frame_and_the_edited_draft() {
+    use ratatui::buffer::Buffer;
+    use ratatui::buffer::CellWidth;
+
+    let mut snapshots = Vec::new();
+    for (mode, step) in [(AmbiguousWidth::Narrow, 1), (AmbiguousWidth::Wide, 2)] {
+        let mut editor = TextArea::with_keymap(crate::keymap::RuntimeKeymap::defaults(), mode);
+        let area = Rect::new(0, 0, /*width*/ 9, /*height*/ 1);
+        let mut previous = Buffer::empty(area);
+        for (index, digit) in ["①", "②", "③"].into_iter().enumerate() {
+            editor.insert_str(digit);
+            let mut frame = Buffer::empty(area);
+            WidgetRef::render_ref(&(&editor), area, &mut frame);
+            let changed = previous
+                .diff_iter(&frame)
+                .map(|(x, y, cell)| (x, y, cell.symbol(), cell.cell_width()))
+                .collect::<Vec<_>>();
+            let x = index as u16 * step;
+            assert_eq!(changed, [(x, 0, digit, step)]);
+            assert_eq!(editor.cursor_pos(area), Some((x + step, 0)));
+            previous = frame;
+        }
+        editor.move_cursor_left();
+        editor.insert_str("X");
+        assert_eq!(editor.text(), "①②X③");
+        assert_eq!(editor.cursor_pos(area), Some((2 * step + 1, 0)));
+        for width in [9, 4, 9] {
+            let mut terminal = Terminal::new(TestBackend::new(width, /*height*/ 2)).unwrap();
+            terminal
+                .draw(|frame| {
+                    WidgetRef::render_ref(&(&editor), frame.area(), frame.buffer_mut());
+                })
+                .unwrap();
+            let cursor = editor.cursor_pos(terminal.backend().buffer().area);
+            snapshots.push(format!(
+                "{mode:?} {width} {cursor:?}\n{}",
+                terminal.backend()
+            ));
+        }
+        editor.delete_backward(/*n*/ 1);
+        assert_eq!(editor.text(), "①②③");
+        assert_eq!(editor.cursor_pos(area), Some((2 * step, 0)));
+    }
+    insta::assert_snapshot!(snapshots.join("\n"));
+}
+
+#[test]
+fn masked_rows_follow_measured_cursor_and_wrap_within_the_viewport() {
+    let mut snapshots = Vec::new();
+    for mode in [AmbiguousWidth::Narrow, AmbiguousWidth::Wide] {
+        for (text, width) in [("①②③", 7), ("①②③A界", 6), ("①②③A界", 1)] {
+            let mut editor = TextArea::with_keymap(crate::keymap::RuntimeKeymap::defaults(), mode);
+            editor.insert_str(text);
+            // Leave a blank column on each side to catch mask overflow.
+            let area = Rect::new(1, 0, width, /*height*/ 3);
+            let mut terminal = Terminal::new(TestBackend::new(width + 2, area.height)).unwrap();
+            let mut state = TextAreaState::default();
+            terminal
+                .draw(|frame| {
+                    editor.render_ref_masked(area, frame.buffer_mut(), &mut state, '*');
+                })
+                .unwrap();
+            let cursor = editor.cursor_pos_with_state(area, state);
+            snapshots.push(format!(
+                "{mode:?} {width} {cursor:?}\n{}",
+                terminal.backend()
+            ));
+        }
+    }
+    insta::assert_snapshot!(snapshots.join("\n"));
+}
+
+#[test]
+fn hanging_wide_space_does_not_hide_the_next_widget() {
+    use ratatui::buffer::Buffer;
+    use ratatui::buffer::CellWidth;
+    use ratatui::style::Color;
+    use ratatui::style::Style;
+
+    let mut editor = TextArea::with_keymap(
+        crate::keymap::RuntimeKeymap::defaults(),
+        AmbiguousWidth::Wide,
+    );
+    editor.insert_str("①\u{3000}x");
+    let outer = Rect::new(0, 0, /*width*/ 4, /*height*/ 2);
+    let before = Buffer::empty(outer);
+    let mut frame = before.clone();
+    frame[(3, 0)].set_symbol("X");
+    editor.render_ref_styled_with_highlights(
+        Rect::new(0, 0, /*width*/ 3, /*height*/ 2),
+        &mut frame,
+        &mut TextAreaState::default(),
+        Style::default().bg(Color::Blue),
+        &[],
+    );
+    assert_eq!(frame[(2, 0)].symbol(), " ");
+    assert_eq!(frame[(2, 0)].cell_width(), 1);
+    assert_eq!(frame[(2, 0)].bg, Color::Blue);
+    assert!(
+        before
+            .diff_iter(&frame)
+            .any(|(x, y, cell)| (x, y, cell.symbol()) == (3, 0, "X"))
+    );
+    assert_eq!(editor.text(), "①\u{3000}x");
+}
+
+#[test]
+fn measured_draft_uses_original_word_breaks() {
+    let mut rendered = Vec::new();
+    for text in ["abc café", "café-bar"] {
+        let rows = wrapped_lines(text, /*width*/ 8, AmbiguousWidth::Wide);
+        rendered.push(
+            rows.iter()
+                .map(|row| text[row.start..row.end - 1].trim_end())
+                .collect::<Vec<_>>()
+                .join("\n"),
+        );
+        assert_eq!(wrapped_rows(text, /*width*/ 8), [text, ""]);
+    }
+    insta::assert_snapshot!(rendered.join("\n---\n"), @"
+    abc
+    café
+    ---
+    café-
+    bar
+    ");
 }

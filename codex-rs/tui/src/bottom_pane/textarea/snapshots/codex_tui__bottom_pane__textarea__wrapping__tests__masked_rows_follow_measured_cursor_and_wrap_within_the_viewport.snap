@@ -1,0 +1,33 @@
+---
+source: tui/src/bottom_pane/textarea/wrapping_tests.rs
+expression: "snapshots.join(\"\\n\")"
+---
+Narrow 7 Some((4, 0))
+" ***     "
+"         "
+"         "
+
+Narrow 6 Some((1, 1))
+" ****** "
+"        "
+"        "
+
+Narrow 1 Some((1, 2))
+" * "
+" * "
+"   "
+
+Wide 7 Some((7, 0))
+" ******  "
+"         "
+"         "
+
+Wide 6 Some((4, 1))
+" ****** "
+" ***    "
+"        "
+
+Wide 1 Some((1, 2))
+" * "
+" * "
+"   "

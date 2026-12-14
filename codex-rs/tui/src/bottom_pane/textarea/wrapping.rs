@@ -4,7 +4,7 @@
 //! the preceding row without changing the source text. Full logical lines reserve an insertion row.
 
 use super::text_for_display;
-use crate::width::display_width;
+use crate::width::AmbiguousWidth;
 use std::ops::Range;
 use textwrap::Options;
 use unicode_segmentation::UnicodeSegmentation;
@@ -52,10 +52,14 @@ pub(super) fn visible_prefix(text: &str, width: u16) -> &str {
 /// whitespace remain visible and editable. Nonbreaking whitespace remains part of its word, and
 /// full logical lines receive an empty insertion row. Word boundaries and widths are indexed once
 /// so maximum-size pasted lines remain linear to wrap.
-pub(super) fn wrapped_lines(text: &str, width: u16) -> Vec<Range<usize>> {
+pub(super) fn wrapped_lines(
+    text: &str,
+    width: u16,
+    ambiguous_width: AmbiguousWidth,
+) -> Vec<Range<usize>> {
     let width = usize::from(width);
     let options = Options::new(width).wrap_algorithm(textwrap::WrapAlgorithm::FirstFit);
-    let wrapped_lines = crate::wrapping::wrap_ranges(text, &options);
+    let wrapped_lines = crate::wrapping::wrap_ranges(text, &options, ambiguous_width);
     if width == 0 || (wrapped_lines.len() == 1 && text.len() < width) {
         return wrapped_lines;
     }
@@ -73,7 +77,7 @@ pub(super) fn wrapped_lines(text: &str, width: u16) -> Vec<Range<usize>> {
             breakpoints[word_end] = true;
             words.push(WrappedWord {
                 range: word_start..word_end,
-                width: display_width(word.word),
+                width: ambiguous_width.measure(word.word),
             });
             word_start = word_end + word.whitespace.len();
         }
@@ -144,7 +148,7 @@ pub(super) fn wrapped_lines(text: &str, width: u16) -> Vec<Range<usize>> {
                     .get(word_index)
                     .filter(|word| word.range.contains(&grapheme_start))
                     .map_or(line_end, |word| word.range.end.min(line_end));
-                if line_width + display_width(&text[grapheme_start..word_end]) > width {
+                if line_width + ambiguous_width.measure(&text[grapheme_start..word_end]) > width {
                     lines.push(line_start..grapheme_start + 1);
                     line_start = grapheme_start;
                     line_width = 0;
@@ -152,7 +156,7 @@ pub(super) fn wrapped_lines(text: &str, width: u16) -> Vec<Range<usize>> {
                 }
             }
 
-            let grapheme_width = display_width(grapheme);
+            let grapheme_width = ambiguous_width.measure(grapheme);
             let hanging_space = line_has_text
                 && grapheme_end < logical_content_end
                 && grapheme.chars().all(is_hangable_space);
@@ -193,21 +197,21 @@ pub(super) fn wrapped_lines(text: &str, width: u16) -> Vec<Range<usize>> {
 /// Maps a source insertion point to a zero-based visual row and column.
 ///
 /// `lines` must come from [`wrapped_lines`] for the display-normalized text and the same width,
-/// and `pos` must be a valid source boundary. The measured prefix uses the same normalization.
+/// and the measured prefix uses the same normalization.
 /// Positions in overflowing separators share the following row's first column without changing
 /// their distinct editing offsets. Other columns stay inside the viewport.
 pub(super) fn cursor_position(
-    text: &str,
+    editor: &super::TextArea,
     lines: &[Range<usize>],
     width: u16,
-    pos: usize,
 ) -> Option<(usize, usize)> {
+    let pos = editor.cursor_pos;
     let row = lines
         .partition_point(|line| line.start <= pos)
         .checked_sub(1)?;
-    let before_cursor = visible_prefix(&text[lines[row].start..pos], width);
+    let before_cursor = visible_prefix(&editor.text[lines[row].start..pos], width);
     let before_cursor = text_for_display(before_cursor);
-    let col = display_width(before_cursor.as_ref());
+    let col = editor.ambiguous_width.measure(before_cursor.as_ref());
     let width = usize::from(width);
     if col >= width
         && lines
@@ -217,6 +221,57 @@ pub(super) fn cursor_position(
         Some((row + 1, 0))
     } else {
         Some((row, col.min(width.saturating_sub(1))))
+    }
+}
+
+/// Reserve each newly wide glyph's trailing cell before Ratatui compares successive frames.
+pub(super) fn expand_ambiguous_cells(row: &mut [ratatui::buffer::Cell]) {
+    use crate::custom_terminal::osc8_hyperlink_parts;
+    use ratatui::buffer::CellDiffOption;
+    use ratatui::buffer::CellWidth;
+    use std::num::NonZeroU16;
+
+    const DOUBLE: NonZeroU16 = NonZeroU16::new(/*n*/ 2).unwrap();
+    let mut expanded = Vec::new();
+    for (x, cell) in row.iter().enumerate() {
+        let symbol = osc8_hyperlink_parts(cell.symbol()).map_or(cell.symbol(), |(_, text)| text);
+        if AmbiguousWidth::Wide.widens(symbol) {
+            expanded.push(x);
+        }
+    }
+    if expanded.is_empty() {
+        return;
+    }
+
+    // Shift right to left, once per cell, preserving the continuation of existing wide glyphs.
+    for x in (0..row.len()).rev() {
+        let widen = expanded.last() == Some(&x);
+        if widen {
+            expanded.pop();
+        }
+        let target = x + expanded.len();
+        if target != x {
+            let mut cell = std::mem::take(&mut row[x]);
+            if target < row.len() {
+                // Clip a hanging wide separator without losing the editor's background
+                // or covering the first cell outside this viewport.
+                if target + usize::from(cell.cell_width()) > row.len() {
+                    cell.set_symbol(" ");
+                }
+                row[target] = cell;
+            }
+        }
+        if widen {
+            if target + 1 < row.len() {
+                row[target].set_diff_option(CellDiffOption::ForcedWidth(DOUBLE));
+                row[target + 1].reset();
+            } else if target < row.len() {
+                row[target].reset();
+            }
+            if expanded.is_empty() {
+                break;
+            }
+        }
     }
 }
 

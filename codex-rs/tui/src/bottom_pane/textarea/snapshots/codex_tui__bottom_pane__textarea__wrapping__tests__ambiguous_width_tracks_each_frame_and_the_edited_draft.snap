@@ -1,0 +1,27 @@
+---
+source: tui/src/bottom_pane/textarea/wrapping_tests.rs
+expression: "snapshots.join(\"\\n\")"
+---
+Narrow 9 Some((3, 0))
+"①②X③     "
+"         "
+
+Narrow 4 Some((3, 0))
+"①②X③"
+"    "
+
+Narrow 9 Some((3, 0))
+"①②X③     "
+"         "
+
+Wide 9 Some((5, 0))
+"①②X③  " Hidden by multi-width symbols: [(1, " "), (3, " "), (6, " ")]
+"         "
+
+Wide 4 Some((1, 1))
+"①②" Hidden by multi-width symbols: [(1, " "), (3, " ")]
+"X③ " Hidden by multi-width symbols: [(2, " ")]
+
+Wide 9 Some((5, 0))
+"①②X③  " Hidden by multi-width symbols: [(1, " "), (3, " "), (6, " ")]
+"         "

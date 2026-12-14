@@ -794,6 +794,7 @@ mod reply_colors {
     use crate::terminal_palette::rgb_color;
     use crate::terminal_palette::with_test_palette_for_level;
     use crate::transcript_view::TextLayout;
+    use crate::width::AmbiguousWidth;
     use pretty_assertions::assert_eq;
     use ratatui::buffer::Buffer;
     use ratatui::layout::Rect;
@@ -866,7 +867,12 @@ mod reply_colors {
                 assert_eq!(painted(&buf, "m"), indexed_color(token));
                 let rows = reply.scrollback_lines(area.width, HistoryRenderMode::Rich);
                 let policy = HistoryLineWrapPolicy::PreWrap;
-                let (rows, _) = wrap_history_hyperlink_lines(&rows, area.width.into(), policy);
+                let rows = wrap_history_hyperlink_lines(
+                    &rows,
+                    area.width.into(),
+                    policy,
+                    AmbiguousWidth::Narrow,
+                );
                 assert_eq!(rows[0].line.style.fg, None);
                 let lines = visible_lines(rows);
                 assert_eq!(span_style(&lines, "make").fg, Some(painted(&buf, "m")));
@@ -955,8 +961,12 @@ mod reply_colors {
                 held.render(area, &mut buf, /*start_row*/ 0);
                 assert_eq!(Some(painted(&buf, "M")), expected.fg);
                 let policy = HistoryLineWrapPolicy::PreWrap;
-                let (written, _) =
-                    wrap_history_hyperlink_lines(&deferred, area.width.into(), policy);
+                let written = wrap_history_hyperlink_lines(
+                    &deferred,
+                    area.width.into(),
+                    policy,
+                    AmbiguousWidth::Narrow,
+                );
                 for lines in [
                     visible_lines(written),
                     live.display_lines(/*width*/ 80),

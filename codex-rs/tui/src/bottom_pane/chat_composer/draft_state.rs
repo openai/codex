@@ -142,7 +142,10 @@ impl DraftState {
     pub(super) fn new(keymap: RuntimeKeymap) -> Self {
         Self {
             preview_started: None,
-            textarea: TextArea::with_keymap(keymap),
+            textarea: TextArea::with_keymap(
+                keymap,
+                crate::terminal_capabilities::ambiguous_width(),
+            ),
             textarea_state: RefCell::new(TextAreaState::default()),
             is_bash_mode: false,
             pending_pastes: Vec::new(),

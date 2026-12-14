@@ -614,6 +614,7 @@ pub(crate) fn init() -> Result<InitializedTerminal> {
     #[cfg(not(unix))]
     let implicit_bidi = None;
     tui.bidi_layout = terminal_capabilities::needs_bidi_layout(implicit_bidi);
+    tui.ambiguous_width = terminal_capabilities::ambiguous_width();
     tui.virtual_image_base = session.virtual_image_base();
     let stderr_guard = terminal_stderr::TerminalStderrGuard::install()?;
     let initialized_terminal = InitializedTerminal {

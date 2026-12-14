@@ -2,6 +2,8 @@
 //! Keep identity heuristics and probe interpretation private. Callers request capabilities
 //! independently so rendering never starts an input probe or freezes live session settings.
 
+#[cfg(windows)]
+mod ambiguous_width;
 pub(crate) mod images;
 pub(crate) mod keyboard_modes;
 mod resize_reflow_cap;
@@ -156,6 +158,27 @@ fn live_palette_for(terminal: &TerminalInfo, term: Option<&str>, ssh: bool) -> O
         // Orca reports focus and OSC 10/11 colors, but mode 2031 is unrecognized.
         TerminalName::Orca => Some(LivePalette::FocusOnly),
         _ => None,
+    }
+}
+
+/// Measure the console only for a local terminal that shares its width policy with ConPTY.
+pub(crate) fn ambiguous_width() -> crate::width::AmbiguousWidth {
+    #[cfg(windows)]
+    if !is_ssh_session() {
+        return measured_ambiguous_width(direct_terminal_name(), ambiguous_width::cursor_advance);
+    }
+    crate::width::AmbiguousWidth::Narrow
+}
+
+#[cfg(any(windows, test))]
+fn measured_ambiguous_width(
+    terminal: Option<TerminalName>,
+    measure: impl FnOnce() -> Option<i16>,
+) -> crate::width::AmbiguousWidth {
+    if terminal == Some(TerminalName::WindowsTerminal) && measure() == Some(3) {
+        crate::width::AmbiguousWidth::Wide
+    } else {
+        crate::width::AmbiguousWidth::Narrow
     }
 }
 

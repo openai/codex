@@ -32,6 +32,7 @@ use crate::key_hint::is_altgr;
 use crate::keymap::EditorKeymap;
 use crate::keymap::KeymapContext;
 use crate::keymap::RuntimeKeymap;
+use crate::width::AmbiguousWidth;
 use crate::width::display_width;
 use codex_protocol::user_input::ByteRange;
 use codex_protocol::user_input::TextElement as UserTextElement;
@@ -155,6 +156,7 @@ pub(crate) struct TextArea {
     text_revision: u64,
     text: String,
     single_line: bool,
+    ambiguous_width: AmbiguousWidth,
     cursor_pos: usize,
     mouse_selection: Option<mouse::MouseSelection>,
     last_click: Option<(std::time::Instant, u16, u16, u8)>,
@@ -221,10 +223,10 @@ impl Default for TextArea {
 
 impl TextArea {
     pub fn new() -> Self {
-        Self::with_keymap(RuntimeKeymap::defaults())
+        Self::with_keymap(RuntimeKeymap::defaults(), AmbiguousWidth::Narrow)
     }
 
-    pub(super) fn with_keymap(keymap: RuntimeKeymap) -> Self {
+    pub(super) fn with_keymap(keymap: RuntimeKeymap, ambiguous_width: AmbiguousWidth) -> Self {
         Self {
             paste_anchor: None,
             text: String::new(),
@@ -232,6 +234,7 @@ impl TextArea {
             prefix_insertion_revision: 0,
             text_revision: 0,
             single_line: false,
+            ambiguous_width,
             cursor_pos: 0,
             mouse_selection: None,
             last_click: None,
@@ -659,7 +662,7 @@ impl TextArea {
         }
         let lines = self.wrapped_lines(area.width);
         let effective_scroll = self.effective_scroll(area, &lines, state);
-        let (i, col) = wrapping::cursor_position(&self.text, &lines, area.width, self.cursor_pos)?;
+        let (i, col) = wrapping::cursor_position(self, &lines, area.width)?;
         let screen_row = i.checked_sub(effective_scroll)?;
         (screen_row < usize::from(area.height))
             .then(|| (area.x + col as u16, area.y + screen_row as u16))
@@ -671,7 +674,8 @@ impl TextArea {
 
     fn current_display_col(&self) -> usize {
         let bol = self.beginning_of_current_line();
-        display_width(&self.text[bol..self.cursor_pos])
+        self.ambiguous_width
+            .measure(&self.text[bol..self.cursor_pos])
     }
 
     fn move_to_display_col_on_line(
@@ -692,7 +696,7 @@ impl TextArea {
     ) -> usize {
         let mut width_so_far = 0usize;
         for (i, g) in self.text[line_start..line_end].grapheme_indices(true) {
-            width_so_far += display_width(g);
+            width_so_far += self.ambiguous_width.measure(g);
             if width_so_far > target_col {
                 return line_start + i;
             }
@@ -1711,9 +1715,7 @@ impl TextArea {
             let cache_ref = self.wrap_cache.borrow();
             if let Some(cache) = cache_ref.as_ref() {
                 let lines = &cache.lines;
-                if let Some((idx, col)) =
-                    wrapping::cursor_position(&self.text, lines, cache.width, self.cursor_pos)
-                {
+                if let Some((idx, col)) = wrapping::cursor_position(self, lines, cache.width) {
                     let cur_range = &lines[idx];
                     // A saved column can outlive a resize. Do not land in hanging whitespace
                     // that is displayed on the following row.
@@ -1782,9 +1784,7 @@ impl TextArea {
             let cache_ref = self.wrap_cache.borrow();
             if let Some(cache) = cache_ref.as_ref() {
                 let lines = &cache.lines;
-                if let Some((idx, col)) =
-                    wrapping::cursor_position(&self.text, lines, cache.width, self.cursor_pos)
-                {
+                if let Some((idx, col)) = wrapping::cursor_position(self, lines, cache.width) {
                     let target_col = self
                         .preferred_col
                         .unwrap_or(col)
@@ -2382,7 +2382,8 @@ impl TextArea {
             };
             if needs_recalc {
                 let display_text = text_for_display(&self.text);
-                let lines = wrapping::wrapped_lines(display_text.as_ref(), width);
+                let lines =
+                    wrapping::wrapped_lines(display_text.as_ref(), width, self.ambiguous_width);
                 *cache = Some(WrapCache {
                     width,
                     lines,
@@ -2407,8 +2408,7 @@ impl TextArea {
         }
 
         let cursor_line_idx =
-            wrapping::cursor_position(&self.text, lines, area.width, self.cursor_pos)
-                .map_or(0, |(row, _)| row);
+            wrapping::cursor_position(self, lines, area.width).map_or(0, |(row, _)| row);
 
         let max_scroll = lines.len() - height;
         let mut scroll = state.scroll.min(max_scroll);
@@ -2578,7 +2578,17 @@ impl TextArea {
             wrap_cache
                 .hyperlinks
                 .get_or_init(|| hyperlinks::HyperlinkCache::new(&self.text, lines))
-                .mark(buf, area, &self.text, lines, range);
+                .mark(buf, area, &self.text, lines, range.clone());
+        }
+        // Ratatui, overlays and OSC 8 annotations all use narrow source columns. Expand the
+        // completed cells together so styling and links stay attached to the original text.
+        if self.ambiguous_width == AmbiguousWidth::Wide && area.width > 0 {
+            for row in 0..range.len() {
+                let start = buf.index_of(area.x, area.y + row as u16);
+                wrapping::expand_ambiguous_cells(
+                    &mut buf.content[start..start + usize::from(area.width)],
+                );
+            }
         }
     }
 
@@ -2597,7 +2607,9 @@ impl TextArea {
             let visible = wrapping::visible_prefix(&self.text[r.start..r.end - 1], area.width);
             let masked = visible
                 .graphemes(/*is_extended*/ true)
-                .flat_map(|grapheme| std::iter::repeat_n(mask_char, display_width(grapheme)))
+                .flat_map(|grapheme| {
+                    std::iter::repeat_n(mask_char, self.ambiguous_width.measure(grapheme))
+                })
                 .collect::<String>();
             buf.set_stringn(
                 area.x,
