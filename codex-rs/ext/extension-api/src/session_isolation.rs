@@ -17,6 +17,11 @@ pub enum SessionIsolation {
     /// execution rules, and omit implicit Apps and executor-discovered MCP servers. Explicitly supplied
     /// instructions and permissions remain the responsibility of the internal caller.
     Isolated,
+    /// Use `StartThreadOptions::set_explicit_isolation` to supply the host's instructions.
+    /// Start a fresh temporary session without inherited history, environments,
+    /// MCP servers or prompt settings. Managed hooks are fixed at startup.
+    /// Tool selection is independent.
+    Explicit,
 }
 
 /// Explicit extensions for an isolated session, supplied through `ExtensionDataInit`.

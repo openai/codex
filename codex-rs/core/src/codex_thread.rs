@@ -11,7 +11,6 @@ use crate::session::SessionSettingsUpdate;
 use crate::session::Submission;
 use crate::session::emit_subagent_session_started;
 use crate::session::inject::plaintext_agent_messages;
-use crate::session::inject::validate_injected_response_item;
 use crate::session::new_submission_id;
 use crate::session::session::AppServerClientMetadata;
 use crate::session::session::Session;
@@ -25,6 +24,7 @@ use codex_diagnostics::Gauge;
 use codex_diagnostics::GaugeGuard;
 use codex_exec_server::SelectedCapabilityRootsStatus;
 use codex_extension_api::ConversationHistorySnapshot;
+use codex_extension_api::SessionIsolation;
 use codex_extension_api::ThreadIdleCause;
 use codex_features::Feature;
 use codex_history::HistoryInitialization;
@@ -535,6 +535,11 @@ impl CodexThread {
         Some(task.turn_context.capture_current_model_info().slug.clone())
     }
 
+    /// The isolation and tool restrictions actually captured at startup.
+    pub fn session_isolation(&self) -> SessionIsolation {
+        self.session.isolation
+    }
+
     pub fn tool_policy(&self) -> &codex_extension_api::ToolPolicy {
         &self.session.tool_policy
     }
@@ -650,7 +655,10 @@ impl CodexThread {
         op: Op,
         trace: Option<W3cTraceContext>,
     ) -> CodexResult<String> {
-        if self.tool_policy().dynamic_tools_only && matches!(op, Op::Review { .. }) {
+        if (self.session_isolation() == SessionIsolation::Explicit
+            || self.tool_policy().dynamic_tools_only)
+            && matches!(op, Op::Review { .. })
+        {
             return Err(CodexErr::InvalidRequest(
                 "This session policy does not support delegated reviews. Use turn/start.".into(),
             ));
@@ -980,7 +988,7 @@ impl CodexThread {
     ) -> Result<(), Vec<ResponseItem>> {
         if items
             .iter()
-            .try_for_each(validate_injected_response_item)
+            .try_for_each(|item| self.session.validate_injected_response_item(item))
             .is_err()
         {
             return Err(items);
@@ -1420,7 +1428,7 @@ impl CodexThread {
         }
         let items: Vec<InjectedResponseItem> = items.into_iter().map(Into::into).collect();
         for item in &items {
-            validate_injected_response_item(&item.item)?;
+            self.session.validate_injected_response_item(&item.item)?;
         }
         let mut indexed_items = items.iter().enumerate();
         while let Some((index, item)) = indexed_items.next() {

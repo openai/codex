@@ -50,6 +50,7 @@ pub(crate) struct DiscoveryResult {
     pub hook_entries: Vec<HookListEntry>,
     pub warnings: Vec<String>,
     pub required_load_errors: Vec<String>,
+    pub managed_layer_errors: Vec<String>,
 }
 
 pub(crate) fn ensure_required_hooks_loaded(errors: &[String]) -> anyhow::Result<()> {
@@ -101,6 +102,7 @@ struct NormalizedHandler {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DiscoveryMode {
     Runtime,
+    ManagedOnly,
     Listing,
 }
 
@@ -127,20 +129,26 @@ pub(crate) fn discover_handlers(
 ) -> DiscoveryResult {
     let mut handlers = Vec::new();
     let mut hook_entries = Vec::new();
-    let mut warnings = plugin_hook_load_warnings;
+    let mut warnings = if mode == DiscoveryMode::ManagedOnly {
+        Vec::new()
+    } else {
+        plugin_hook_load_warnings
+    };
     let mut required_load_errors = Vec::new();
+    let mut managed_layer_errors = Vec::new();
     let mut display_order = 0_i64;
     let mut visited_json_hook_folders = HashSet::new();
     let hook_states = hook_states_from_stack(config_layer_stack);
     let policy = HookDiscoveryPolicy {
         config_layer_stack,
-        allow_managed_hooks_only: config_layer_stack.is_some_and(|config_layer_stack| {
-            config_layer_stack
-                .requirements()
-                .allow_managed_hooks_only
-                .as_ref()
-                .is_some_and(|requirement| requirement.value)
-        }),
+        allow_managed_hooks_only: mode == DiscoveryMode::ManagedOnly
+            || config_layer_stack.is_some_and(|config_layer_stack| {
+                config_layer_stack
+                    .requirements()
+                    .allow_managed_hooks_only
+                    .as_ref()
+                    .is_some_and(|requirement| requirement.value)
+            }),
         bypass_hook_trust,
         mode,
     };
@@ -176,6 +184,7 @@ pub(crate) fn discover_handlers(
             if !policy.allows(&policy_source) {
                 continue;
             }
+            let before_load = warnings.len();
             let json_hooks = match layer.hooks_config_folder() {
                 Some(config_folder) if visited_json_hook_folders.insert(config_folder.clone()) => {
                     load_hooks_json(Some(config_folder.as_path()), &mut warnings)
@@ -183,6 +192,9 @@ pub(crate) fn discover_handlers(
                 _ => None,
             };
             let toml_hooks = load_toml_hooks_from_layer(layer, &mut warnings);
+            if is_managed {
+                managed_layer_errors.extend_from_slice(&warnings[before_load..]);
+            }
 
             if let (Some((json_source_path, json_events)), Some((toml_source_path, toml_events))) =
                 (&json_hooks, &toml_hooks)
@@ -207,7 +219,11 @@ pub(crate) fn discover_handlers(
                         key_source: source_path.display().to_string(),
                         source: hook_source,
                         is_managed,
-                        requirement: HookRequirement::Optional,
+                        requirement: if is_managed {
+                            HookRequirement::Required(&mut managed_layer_errors)
+                        } else {
+                            HookRequirement::Optional
+                        },
                         bypass_hook_trust: policy.bypass_hook_trust,
                         hook_states: &hook_states,
                         env: HashMap::new(),
@@ -238,6 +254,7 @@ pub(crate) fn discover_handlers(
         hook_entries,
         warnings,
         required_load_errors,
+        managed_layer_errors,
     }
 }
 
@@ -395,8 +412,29 @@ fn load_hooks_json(
     warnings: &mut Vec<String>,
 ) -> Option<(AbsolutePathBuf, HookEventsToml)> {
     let source_path = config_folder?.join("hooks.json");
-    if !source_path.as_path().is_file() {
-        return None;
+    match fs::metadata(&source_path) {
+        Ok(metadata) if metadata.is_file() => {}
+        Ok(_) => {
+            warnings.push(format!(
+                "hooks config {} is not a file",
+                source_path.display()
+            ));
+            return None;
+        }
+        Err(err)
+            if err.kind() == std::io::ErrorKind::NotFound
+                && fs::symlink_metadata(&source_path)
+                    .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+        {
+            return None;
+        }
+        Err(err) => {
+            warnings.push(format!(
+                "failed to inspect hooks config {}: {err}",
+                source_path.display()
+            ));
+            return None;
+        }
     }
 
     let contents = match fs::read_to_string(source_path.as_path()) {

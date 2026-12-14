@@ -207,6 +207,7 @@ pub use thread_manager::AgentTreeShutdown;
 pub use thread_manager::AgentTreeShutdownFailure;
 pub use thread_manager::AgentTreeShutdownFailureReason;
 pub use thread_manager::AgentTreeShutdownReport;
+pub use thread_manager::ExplicitSessionInstructions;
 pub use thread_manager::ForkSnapshot;
 pub use thread_manager::GuardianPolicyLoader;
 pub use thread_manager::InternalSessionParent;

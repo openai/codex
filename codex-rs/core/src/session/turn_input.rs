@@ -15,7 +15,6 @@
 
 use super::TurnInput;
 use super::UserInputMetadata;
-use super::inject::validate_injected_response_item;
 use super::input_queue::InputQueueEntry;
 use super::input_queue::SubmittedAdditionalContext;
 use super::session::Session;
@@ -328,7 +327,7 @@ pub(super) async fn admit(
     | SubmittedTurnInput::AnnotatedResponseItem(AnnotatedResponseItem { item, .. }) =
         &request.request.input
     {
-        validate_injected_response_item(item)?;
+        session.validate_injected_response_item(item)?;
     }
     // Native agent follow-ups do not use the request's additional context.
     if !(matches!(mode, TurnInputMode::StartOrSteer)

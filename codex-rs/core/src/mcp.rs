@@ -551,8 +551,7 @@ impl McpManager {
             && context
                 .thread_init()
                 .and_then(codex_extension_api::ExtensionDataInit::get::<SessionIsolation>)
-                .as_deref()
-                != Some(&SessionIsolation::Isolated)
+                .is_none_or(|isolation| *isolation == SessionIsolation::Inherit)
         {
             catalog.register(McpServerRegistration::from_compatibility(
                 CODEX_APPS_MCP_SERVER_NAME.to_string(),

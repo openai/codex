@@ -64,6 +64,11 @@ pub(crate) async fn run_codex_thread_interactive(
     git_enrichment_policy: GitEnrichmentPolicy,
     windows_sandbox_proxy_settings_mode: codex_sandboxing::WindowsSandboxProxySettingsMode,
 ) -> Result<(Arc<Session>, SessionIo), CodexErr> {
+    if isolation == codex_extension_api::SessionIsolation::Explicit {
+        return Err(CodexErr::InvalidRequest(
+            "explicit isolation does not allow inherited delegate context".into(),
+        ));
+    }
     if config.permissions.approval_policy.value() != AskForApproval::Never {
         return Err(CodexErr::InvalidRequest(
             "Codex delegates require approval policy `never`".to_string(),

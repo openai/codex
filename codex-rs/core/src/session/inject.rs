@@ -59,17 +59,26 @@ pub(crate) fn plaintext_agent_messages<'a>(
         .collect()
 }
 
-/// Uploaded files need the admission checks on typed turn input before entering history.
-pub(crate) fn validate_injected_response_item(item: &ResponseItem) -> CodexResult<()> {
-    if item.file_audio_ids().next().is_some() {
-        return Err(CodexErr::InvalidRequest(
-            "Uploaded audio files must be submitted as turn input.".to_string(),
-        ));
-    }
-    Ok(())
-}
-
 impl Session {
+    pub(crate) fn validate_injected_response_item(&self, item: &ResponseItem) -> CodexResult<()> {
+        if self.tool_policy.dynamic_tools_only
+            && matches!(
+                item,
+                ResponseItem::AdditionalTools { .. } | ResponseItem::ToolSearchOutput { .. }
+            )
+        {
+            return Err(CodexErr::InvalidRequest(
+                "Cannot inject tool declarations into a fixed tool catalog".into(),
+            ));
+        }
+        if item.file_audio_ids().next().is_some() {
+            return Err(CodexErr::InvalidRequest(
+                "Uploaded audio files must be submitted as turn input.".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Seal idle input before exposing its wake to the ordinary mailbox scheduler.
     pub(crate) async fn checkpoint_client_injection(
         self: &Arc<Self>,

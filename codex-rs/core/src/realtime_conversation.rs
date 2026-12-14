@@ -1746,6 +1746,11 @@ async fn prepare_realtime_start(
     sess: &Arc<Session>,
     params: ConversationStartParams,
 ) -> CodexResult<PreparedRealtimeConversationStart> {
+    if sess.isolation == codex_extension_api::SessionIsolation::Explicit {
+        return Err(CodexErr::InvalidRequest(
+            "Realtime startup can inherit workspace context and is unavailable with explicit isolation.".into(),
+        ));
+    }
     sess.services
         .model_client
         .validate_required_cyber_access_program(/*programs*/ None)?;

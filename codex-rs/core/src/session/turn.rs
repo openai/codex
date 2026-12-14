@@ -89,6 +89,7 @@ use codex_async_utils::OrCancelExt;
 use codex_connectors::AppToolPolicyEvaluator;
 use codex_core_plugins::RecommendedPluginCandidatesInput;
 use codex_extension_api::ExtensionData;
+use codex_extension_api::SessionIsolation;
 use codex_extension_api::TurnInputContext;
 use codex_extension_api::TurnInputEnvironment;
 use codex_features::Feature;
@@ -323,8 +324,8 @@ pub(crate) async fn run_turn(
     }
 
     let user_input = input_for_extensions(&input);
-    let allow_plugin_mentions =
-        !crate::guardian::is_basic_session_source(&turn_context.session_source);
+    let allow_plugin_mentions = sess.isolation != SessionIsolation::Explicit
+        && !crate::guardian::is_basic_session_source(&turn_context.session_source);
     let McpStartupRequirements {
         required_servers,
         required_plugins,
@@ -1506,7 +1507,9 @@ async fn required_mcp_servers_for_input(
     turn_context: &TurnContext,
     user_input: &[UserInput],
 ) -> (Vec<String>, Vec<crate::plugins::PluginCapabilitySummary>) {
-    if crate::guardian::is_basic_session_source(&turn_context.session_source) {
+    if sess.isolation == SessionIsolation::Explicit
+        || crate::guardian::is_basic_session_source(&turn_context.session_source)
+    {
         return (Vec::new(), Vec::new());
     }
 
@@ -1613,9 +1616,10 @@ async fn build_skills_and_plugins(
     cancellation_token: &CancellationToken,
 ) -> Option<(Vec<ResponseItem>, HashSet<String>)> {
     let turn_context = step_context.turn.as_ref();
-    // Guardian input embeds the parent transcript as untrusted evidence. Do not interpret skill or
-    // plugin mentions from that generated prompt as requests to inject additional instructions.
-    if crate::guardian::is_basic_session_source(&turn_context.session_source) {
+    // Do not interpret mentions in untrusted input as requests to load skills or plugins.
+    if sess.isolation == SessionIsolation::Explicit
+        || crate::guardian::is_basic_session_source(&turn_context.session_source)
+    {
         return Some((Vec::new(), HashSet::new()));
     }
 

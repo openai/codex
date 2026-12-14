@@ -1,8 +1,10 @@
 use crate::engine::ClaudeHooksEngine;
 use crate::engine::CommandShell;
 use crate::engine::ConfiguredHandler;
+use crate::engine::ConfiguredHandlerKind;
 use crate::engine::HookListEntry;
 use crate::engine::command_runner::CommandHookRuntime;
+use crate::engine::discovery::DiscoveryMode;
 use crate::events::compact::PostCompactRequest;
 use crate::events::compact::PreCompactOutcome;
 use crate::events::compact::PreCompactRequest;
@@ -47,12 +49,36 @@ use tokio::process::Command;
 pub struct HooksConfig {
     pub legacy_notify_argv: Option<Vec<String>>,
     pub feature_enabled: bool,
+    pub managed_only: bool,
     pub bypass_hook_trust: bool,
     pub config_layer_stack: Option<ConfigLayerStack>,
     pub plugin_hook_sources: Vec<PluginHookSource>,
     pub plugin_hook_load_warnings: Vec<String>,
     pub shell_program: Option<String>,
     pub shell_args: Vec<String>,
+}
+
+impl HooksConfig {
+    /// A local preference cannot disable managed hooks in an explicit session.
+    pub fn validate_explicit_enablement(&self, required: Option<bool>) -> anyhow::Result<()> {
+        if self.feature_enabled || required == Some(false) {
+            return Ok(());
+        }
+        let discovered = crate::engine::discovery::discover_handlers(
+            self.config_layer_stack.as_ref(),
+            Vec::new(),
+            Vec::new(),
+            /*bypass_hook_trust*/ false,
+            DiscoveryMode::ManagedOnly,
+        );
+        anyhow::ensure!(
+            discovered.required_load_errors.is_empty()
+                && discovered.managed_layer_errors.is_empty()
+                && !discovered.hook_entries.iter().any(|hook| hook.is_managed),
+            "explicit isolation cannot disable managed hooks"
+        );
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -164,6 +190,31 @@ impl Hooks {
         hooks
     }
 
+    /// Without a fixed catalog, any managed tool matcher could apply.
+    pub fn validate_explicit_session(&self, tool_names: Option<&[&str]>) -> anyhow::Result<()> {
+        crate::engine::discovery::ensure_required_hooks_loaded(&self.engine.managed_layer_errors)?;
+        for handler in self.engine.handlers.iter() {
+            if !matches!(handler.kind, ConfiguredHandlerKind::McpTool { .. }) {
+                continue;
+            }
+            let matches = |input| {
+                crate::events::common::matches_matcher(handler.matcher.as_ref(), Some(input))
+            };
+            let applies = match handler.event_name {
+                HookEventName::PreToolUse
+                | HookEventName::PostToolUse
+                | HookEventName::PermissionRequest => {
+                    tool_names.is_none_or(|names| names.iter().copied().any(matches))
+                }
+                HookEventName::SessionStart => matches("startup") || matches("compact"),
+                HookEventName::SubagentStart | HookEventName::SubagentStop => false,
+                _ => true,
+            };
+            anyhow::ensure!(!applies, "explicit isolation cannot run a managed MCP hook");
+        }
+        Ok(())
+    }
+
     pub fn for_memory_consolidation(&self, executor_hooks: Vec<ExecutorPluginHookSource>) -> Self {
         let mut hooks = self.with_executor_hooks(executor_hooks);
         Arc::make_mut(&mut hooks.engine.handlers)
@@ -172,30 +223,22 @@ impl Hooks {
     }
 
     fn from_config(
-        config: HooksConfig,
+        mut config: HooksConfig,
         mcp_executor: Arc<dyn HookMcpExecutor>,
         environment: Arc<Vec<(OsString, OsString)>>,
         build_runtime: impl FnOnce(CommandShell) -> CommandHookRuntime,
     ) -> Self {
+        let command_runtime = build_runtime(CommandShell {
+            program: config.shell_program.take().unwrap_or_default(),
+            args: std::mem::take(&mut config.shell_args),
+        });
+        let engine = ClaudeHooksEngine::from_config(&config, command_runtime, mcp_executor);
         let after_agent = config
             .legacy_notify_argv
-            .filter(|argv| !argv.is_empty() && !argv[0].is_empty())
+            .filter(|argv| !config.managed_only && !argv.is_empty() && !argv[0].is_empty())
             .map(|argv| crate::legacy_notify::notify_hook(argv, Arc::clone(&environment)))
             .into_iter()
             .collect();
-        let command_runtime = build_runtime(CommandShell {
-            program: config.shell_program.unwrap_or_default(),
-            args: config.shell_args,
-        });
-        let engine = ClaudeHooksEngine::new(
-            config.feature_enabled,
-            config.bypass_hook_trust,
-            config.config_layer_stack.as_ref(),
-            config.plugin_hook_sources.clone(),
-            config.plugin_hook_load_warnings.clone(),
-            command_runtime,
-            mcp_executor,
-        );
         Self {
             environment,
             after_agent,
@@ -427,7 +470,11 @@ pub fn list_hooks(config: HooksConfig) -> HookListOutcome {
         config.plugin_hook_sources,
         config.plugin_hook_load_warnings,
         config.bypass_hook_trust,
-        crate::engine::discovery::DiscoveryMode::Listing,
+        if config.managed_only {
+            DiscoveryMode::ManagedOnly
+        } else {
+            DiscoveryMode::Listing
+        },
     );
     HookListOutcome {
         hooks: discovered.hook_entries,

@@ -409,12 +409,14 @@ async fn delegate_isolation_does_not_depend_on_attribution() {
         );
         let expected_roots = match isolation {
             codex_extension_api::SessionIsolation::Inherit => vec![root.clone()],
-            codex_extension_api::SessionIsolation::Isolated => Vec::new(),
+            codex_extension_api::SessionIsolation::Isolated
+            | codex_extension_api::SessionIsolation::Explicit => Vec::new(),
         };
         assert_eq!(session.services.selected_capability_roots, expected_roots);
         let expected_disabled_plugins = match isolation {
             codex_extension_api::SessionIsolation::Inherit => vec!["parent-root".to_string()],
-            codex_extension_api::SessionIsolation::Isolated => Vec::new(),
+            codex_extension_api::SessionIsolation::Isolated
+            | codex_extension_api::SessionIsolation::Explicit => Vec::new(),
         };
         assert_eq!(
             session.thread_settings_snapshot().await.disabled_plugin_ids,

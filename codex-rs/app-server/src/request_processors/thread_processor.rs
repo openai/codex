@@ -55,6 +55,7 @@ use codex_app_server_protocol::ThreadSectionMoveResponse;
 use codex_app_server_protocol::ThreadTurnsListTurn;
 use codex_config::types::WindowsSandboxModeToml;
 use codex_extension_api::ExtensionDataInit;
+use codex_extension_api::SessionIsolation;
 use codex_extension_api::ThreadIdleCause;
 use codex_protocol::SanitizedGitUrl;
 use codex_protocol::config_types::MultiAgentMode;
@@ -4997,6 +4998,11 @@ impl ThreadRequestProcessor {
                 &self.auth_manager,
                 &source_thread,
             )?;
+            if existing_thread.session_isolation() == SessionIsolation::Explicit {
+                return Err(invalid_request(
+                    "cannot resume an explicitly isolated thread",
+                ));
+            }
             let paginated_resume =
                 matches!(source_thread.history_mode, ThreadHistoryMode::Paginated);
             let existing_thread_rollout_path = existing_thread.rollout_path();

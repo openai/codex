@@ -106,6 +106,31 @@ pub(crate) fn mcp_executor() -> Arc<dyn HookMcpExecutor> {
     })
 }
 
+impl ClaudeHooksEngine {
+    fn new(
+        enabled: bool,
+        bypass_hook_trust: bool,
+        config_layer_stack: Option<&ConfigLayerStack>,
+        plugin_hook_sources: Vec<PluginHookSource>,
+        plugin_hook_load_warnings: Vec<String>,
+        command_runtime: CommandHookRuntime,
+        mcp_executor: Arc<dyn HookMcpExecutor>,
+    ) -> Self {
+        Self::from_config(
+            &crate::HooksConfig {
+                feature_enabled: enabled,
+                bypass_hook_trust,
+                config_layer_stack: config_layer_stack.cloned(),
+                plugin_hook_sources,
+                plugin_hook_load_warnings,
+                ..Default::default()
+            },
+            command_runtime,
+            mcp_executor,
+        )
+    }
+}
+
 #[test]
 fn permission_request_timeout_only_counts_synchronous_handlers() {
     let mut engine = ClaudeHooksEngine::new(
@@ -651,6 +676,11 @@ fn managed_config_layer_hook_failures_remain_startup_warnings() {
 
     assert_eq!(hooks.startup_warnings().len(), 1);
     assert!(hooks.startup_warnings()[0].contains("skipping empty hook command"));
+    assert!(
+        hooks
+            .validate_explicit_session(/*tool_names*/ None)
+            .is_err()
+    );
 }
 
 #[tokio::test]
@@ -740,6 +770,7 @@ with Path(sys.argv[1]).open("a", encoding="utf-8") as handle:
     let listed = crate::list_hooks(crate::HooksConfig {
         legacy_notify_argv: None,
         feature_enabled: true,
+        managed_only: false,
         bypass_hook_trust: false,
         config_layer_stack: Some(config_layer_stack.clone()),
         plugin_hook_sources: Vec::new(),
@@ -1952,6 +1983,26 @@ fn malformed_hooks_json_is_reported_as_startup_warning() {
         engine.warnings()[0]
     );
     assert!(engine.warnings()[0].contains("unknown field `SessionStart`"));
+    let assert_explicit_start_rejected = || {
+        let config = crate::HooksConfig {
+            feature_enabled: true,
+            config_layer_stack: Some(config_layer_stack.clone()),
+            ..Default::default()
+        };
+        let (hooks, _rx) = crate::Hooks::new(config, ThreadId::new(), mcp_executor()).unwrap();
+        assert!(
+            hooks
+                .validate_explicit_session(/*tool_names*/ None)
+                .is_err()
+        );
+    };
+    assert_explicit_start_rejected();
+    #[cfg(unix)]
+    {
+        fs::remove_file(&hooks_json_path).unwrap();
+        std::os::unix::fs::symlink("missing", &hooks_json_path).unwrap();
+        assert_explicit_start_rejected();
+    }
 }
 
 fn bundled_cleanup_source(plugin_id: &str, server: &str, event: &str) -> PluginHookSource {
@@ -2401,6 +2452,7 @@ print(json.dumps({
     let listed = crate::list_hooks(crate::HooksConfig {
         legacy_notify_argv: None,
         feature_enabled: true,
+        managed_only: false,
         bypass_hook_trust: false,
         config_layer_stack: None,
         plugin_hook_sources,

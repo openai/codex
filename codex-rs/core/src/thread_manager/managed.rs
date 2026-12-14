@@ -40,8 +40,7 @@ impl ThreadManager {
         if options
             .thread_extension_init
             .get::<codex_extension_api::SessionIsolation>()
-            .as_deref()
-            != Some(&codex_extension_api::SessionIsolation::Isolated)
+            .is_none_or(|isolation| *isolation == codex_extension_api::SessionIsolation::Inherit)
         {
             return Err(CodexErr::InvalidRequest(
                 "owned thread startup requires explicit session isolation".to_owned(),

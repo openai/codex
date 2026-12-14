@@ -151,7 +151,7 @@ impl Session {
         environments: &'a TurnEnvironmentSnapshot,
         projection_future: BoxFuture<'a, McpRuntimeProjection>,
     ) -> BoxFuture<'a, McpRuntimeProjection> {
-        if self.isolation == codex_extension_api::SessionIsolation::Isolated
+        if self.isolation != codex_extension_api::SessionIsolation::Inherit
             || self
                 .services
                 .mcp_thread_init

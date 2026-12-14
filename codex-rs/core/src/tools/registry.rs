@@ -169,7 +169,7 @@ pub(crate) trait CoreToolRuntime: ToolExecutor<ToolInvocation> {
         };
 
         Some(PreToolUsePayload {
-            tool_name: function_hook_tool_name(invocation),
+            tool_name: function_hook_tool_name(&invocation.tool_name),
             tool_input: function_hook_tool_input(arguments),
         })
     }
@@ -1320,7 +1320,7 @@ fn function_post_tool_use_payload(
     if !result.success_for_logging() {
         return None;
     }
-    let tool_name = function_hook_tool_name(invocation);
+    let tool_name = function_hook_tool_name(&invocation.tool_name);
     let hooks = with_tool_environment_hooks(
         &invocation.session,
         &invocation.turn,
@@ -1359,28 +1359,28 @@ fn function_post_tool_use_payload(
     })
 }
 
-fn function_hook_tool_name(invocation: &ToolInvocation) -> HookToolName {
+pub(crate) fn function_hook_tool_name(tool_name: &ToolName) -> HookToolName {
     // Preserve hook names for built-ins moved out of the default namespace.
-    let name = &invocation.tool_name.name;
+    let name = &tool_name.name;
     if let Some(namespace) =
         request_tool_namespace(name).or_else(|| mcp_resource_tool_namespace(name))
-        && invocation.tool_name.namespace.as_deref() == Some(namespace)
+        && tool_name.namespace.as_deref() == Some(namespace)
     {
-        return HookToolName::new(invocation.tool_name.name.as_str());
+        return HookToolName::new(name.as_str());
     }
-    if invocation.tool_name.name == "spawn_agent"
-        && (invocation.tool_name.is_default_namespace()
-            || invocation.tool_name.namespace.as_deref() == Some(MULTI_AGENT_V1_NAMESPACE))
+    if name == "spawn_agent"
+        && (tool_name.is_default_namespace()
+            || tool_name.namespace.as_deref() == Some(MULTI_AGENT_V1_NAMESPACE))
     {
         return HookToolName::spawn_agent();
     }
 
     // Goal hooks predate the goals namespace. Keep their matchers and payload names stable.
-    if is_goal_tool(&invocation.tool_name) {
-        return HookToolName::new(invocation.tool_name.name.as_str());
+    if is_goal_tool(tool_name) {
+        return HookToolName::new(name.as_str());
     }
 
-    HookToolName::new(flat_tool_name(&invocation.tool_name).into_owned())
+    HookToolName::new(flat_tool_name(tool_name).into_owned())
 }
 
 fn function_hook_tool_input(arguments: &str) -> Value {

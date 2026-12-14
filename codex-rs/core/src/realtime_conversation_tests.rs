@@ -135,6 +135,18 @@ async fn prepared_realtime_routing_follows_selected_api_key_and_explicit_overrid
     }
 }
 
+#[tokio::test]
+async fn explicit_isolation_rejects_realtime_startup_context() {
+    let (mut session, _) = crate::session::tests::make_session_and_context().await;
+    session.isolation = codex_extension_api::SessionIsolation::Explicit;
+    let mut params = websocket_start_params();
+    params.include_startup_context = true;
+    let Err(error) = prepare_realtime_start(&Arc::new(session), params).await else {
+        panic!("realtime should be unavailable with explicit isolation");
+    };
+    assert!(error.to_string().contains("explicit isolation"));
+}
+
 #[test_case(false; "saved_login")]
 #[test_case(true; "explicit_key")]
 #[tokio::test]

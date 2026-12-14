@@ -28,6 +28,7 @@ use codex_core_plugins::TrustedPluginRoots;
 use codex_exec_server::Environment;
 use codex_exec_server::ExecutorFileSystem;
 use codex_extension_api::SelectedPluginSnapshot;
+use codex_extension_api::SessionIsolation;
 use codex_file_system::EnvironmentAccess;
 use codex_file_system::FileSystemEnvironmentAccessor;
 use codex_file_system::FileSystemSandboxContext;
@@ -1175,6 +1176,7 @@ impl Session {
     #[allow(clippy::too_many_arguments)]
     #[instrument(name = "turn_context.make", level = "trace", skip_all)]
     pub(crate) fn make_turn_context(
+        &self,
         thread_id: ThreadId,
         session_id: SessionId,
         session_grants: Arc<StdMutex<HashMap<String, AdditionalPermissionProfile>>>,
@@ -1198,10 +1200,20 @@ impl Session {
         let available_models = models_manager.try_list_models().unwrap_or_default();
 
         let mut per_turn_config = per_turn_config;
-        let configured_token_budget = per_turn_config.token_budget.clone();
-        let use_model_token_budget_defaults =
-            per_turn_config.features.enabled(Feature::TokenBudget)
-                && !has_explicit_settings(&per_turn_config);
+        let use_model_token_budget_defaults = self.isolation != SessionIsolation::Explicit
+            && per_turn_config.features.enabled(Feature::TokenBudget)
+            && !has_explicit_settings(&per_turn_config);
+        let mut configured_token_budget = per_turn_config.token_budget.take();
+        // Both the config layers and the model catalog can supply instruction text.
+        if self.isolation == SessionIsolation::Explicit
+            && let Some(budget) = &mut configured_token_budget
+        {
+            budget.guidance_message = None;
+            budget.reminder_message_template =
+                TokenBudgetConfig::default().reminder_message_template;
+            budget.auto_compact_fallback_prompt = None;
+            budget.auto_compact_fallback_buffer_tokens = None;
+        }
         per_turn_config.token_budget = resolve_token_budget(
             configured_token_budget.as_ref(),
             use_model_token_budget_defaults,
@@ -1457,20 +1469,22 @@ impl Session {
                 &session_configuration.model_info_overrides,
             )
             .await;
-        let multi_agent_version = match build_mode {
-            TurnContextBuildMode::Full => {
-                // Only execution and initial context creation publish model metadata.
-                self.services
-                    .thread_extension_data
-                    .insert_arc(Arc::clone(&model_info.model));
-                self.resolve_multi_agent_version_for_model(&model_info, &per_turn_config)
-            }
-            TurnContextBuildMode::StartupPrewarm | TurnContextBuildMode::InjectItems => {
-                per_turn_config.multi_agent_version_for_model(
-                    self.multi_agent_version()
-                        .or(model_info.multi_agent_version),
-                )
-            }
+        let full_context = matches!(build_mode, TurnContextBuildMode::Full);
+        if full_context {
+            // Only execution and initial context creation publish model metadata.
+            self.services
+                .thread_extension_data
+                .insert_arc(Arc::clone(&model_info.model));
+        }
+        let multi_agent_version = if self.isolation == SessionIsolation::Explicit {
+            MultiAgentVersion::Disabled
+        } else if full_context {
+            self.resolve_multi_agent_version_for_model(&model_info, &per_turn_config)
+        } else {
+            per_turn_config.multi_agent_version_for_model(
+                self.multi_agent_version()
+                    .or(model_info.multi_agent_version),
+            )
         };
         let plugins_input = per_turn_config.plugins_config_input().with_skill_catalog(
             (per_turn_config.include_skill_instructions
@@ -1487,11 +1501,8 @@ impl Session {
             &plugin_outcome,
             per_turn_config.codex_home.as_path(),
         );
-        let needs_host_skills = match build_mode {
-            TurnContextBuildMode::Full => true,
-            TurnContextBuildMode::StartupPrewarm | TurnContextBuildMode::InjectItems => false,
-        };
-        let skill_discovery = if !needs_host_skills
+        let skill_discovery = if !full_context
+            || self.isolation == SessionIsolation::Explicit
             || crate::guardian::is_basic_session_source(&session_configuration.session_source)
             || (per_turn_config
                 .features
@@ -1545,7 +1556,7 @@ impl Session {
             Arc::new(model_info),
             &self.features,
         ));
-        let mut turn_context: TurnContext = Self::make_turn_context(
+        let mut turn_context: TurnContext = self.make_turn_context(
             self.thread_id(),
             self.session_id(),
             Arc::clone(&self.services.granted_permissions_by_environment_id),

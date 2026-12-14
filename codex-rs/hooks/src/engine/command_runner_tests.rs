@@ -532,6 +532,7 @@ async fn schedule(runtime: &CommandHookRuntime, handler: ConfiguredHandler, cwd:
         hook_entries: Default::default(),
         warnings: Arc::default(),
         required_load_errors: Arc::default(),
+        managed_layer_errors: Arc::default(),
         command_runtime: runtime.clone(),
         mcp_executor: mcp_executor(),
     };
