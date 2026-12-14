@@ -418,6 +418,12 @@ async fn command_execution_approval_response_publishes_user_review_event() {
         (None, None, "command_execution", "initial"),
         (
             None,
+            Some("sandbox-retry:1"),
+            "command_execution",
+            "sandbox_denial",
+        ),
+        (
+            None,
             Some("execve-approval"),
             "command_execution",
             "execve_intercept",

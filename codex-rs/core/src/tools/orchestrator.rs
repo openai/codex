@@ -1,6 +1,6 @@
 //! Coordinates tool approval, sandbox selection, and retries after sandbox denial.
-//! Guardian approval applies to the reviewed authority; escalating a sandboxed
-//! attempt requires a fresh review of the retry.
+//! Command approval covers the reviewed permissions. Dropping the sandbox
+//! requires a decision on the escalated action.
 use crate::config::NetworkProxySpec;
 use crate::guardian::GuardianReviewContext;
 use crate::network_policy_decision::network_approval_context_from_payload;
@@ -452,37 +452,28 @@ impl ToolOrchestrator {
                         build_denial_reason_from_output(output.as_ref())
                     };
 
-                // Human and policy approvals keep their existing retry scope. A
-                // Guardian verdict only covers the authority of the reviewed action.
-                let retry_preapproved = !human_once
-                    && matches!(
-                        initial_approval_source,
-                        Some(ApprovalResolutionSource::User | ApprovalResolutionSource::Hook)
-                    );
-                let bypass_retry_approval = !human_once
-                    && !strict_auto_review
-                    && tool.should_bypass_approval(approval_policy, retry_preapproved)
-                    && network_approval_context.is_none();
-                let mut retry_action = if bypass_retry_approval {
-                    None
-                } else {
-                    Some(
-                        tool.approval_action(req, &tool_ctx.call_id)
-                            .map_err(|err| {
-                                ToolError::Rejected(format!(
-                                    "could not prepare approval action: {err}"
-                                ))
-                            })?,
-                    )
-                };
-
+                let mut action = tool
+                    .approval_action(req, &tool_ctx.call_id)
+                    .map_err(|err| {
+                        ToolError::Rejected(format!("could not prepare approval action: {err}"))
+                    })?;
+                // A patch retries the same edits. A sandboxed command needs a new
+                // decision before we give it broader permissions.
+                let same_scope = matches!(
+                    action,
+                    ApprovalAction::ApplyPatch { .. }
+                        | ApprovalAction::ExecCommand {
+                            sandbox_permissions: SandboxPermissions::RequireEscalated,
+                            ..
+                        }
+                );
                 let retry_attempt = if !has_denied_reads {
                     // Review and cache the same escalation that the executor will run.
-                    if let Some(ApprovalAction::ExecCommand {
+                    if let ApprovalAction::ExecCommand {
                         sandbox_permissions,
                         additional_permissions,
                         ..
-                    }) = &mut retry_action
+                    } = &mut action
                     {
                         *sandbox_permissions = SandboxPermissions::RequireEscalated;
                         *additional_permissions = None;
@@ -498,7 +489,15 @@ impl ToolOrchestrator {
                     initial_attempt
                 };
 
-                if let Some(action) = retry_action {
+                let reuse_approval = same_scope
+                    && !human_once
+                    && !strict_auto_review
+                    && network_approval_context.is_none()
+                    && matches!(
+                        initial_approval_source,
+                        Some(ApprovalResolutionSource::User | ApprovalResolutionSource::Hook)
+                    );
+                if !reuse_approval {
                     let approval_ctx = ApprovalContext {
                         retry_reason: Some(retry_reason),
                         network_approval_context,

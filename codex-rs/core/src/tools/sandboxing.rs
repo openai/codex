@@ -353,14 +353,6 @@ pub(crate) trait Approvable<Req> {
         SandboxPermissions::UseDefault
     }
 
-    fn should_bypass_approval(&self, policy: AskForApproval, already_approved: bool) -> bool {
-        if already_approved {
-            // We do not ask one more time
-            return true;
-        }
-        matches!(policy, AskForApproval::Never)
-    }
-
     /// Return `Some(_)` to specify a custom exec approval requirement, or `None`
     /// to fall back to policy-based default.
     fn exec_approval_requirement(&self, _req: &Req) -> Option<ExecApprovalRequirement> {

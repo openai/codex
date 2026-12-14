@@ -32,6 +32,7 @@ use codex_protocol::approvals::ExecApprovalKind;
 use codex_protocol::approvals::ExecPolicyAmendment;
 use codex_protocol::approvals::NetworkApprovalContext;
 use codex_protocol::approvals::NetworkApprovalProtocol;
+use codex_protocol::approvals::SANDBOX_RETRY_APPROVAL_PREFIX;
 use codex_protocol::config_types::ApprovalsReviewer;
 use codex_protocol::error::CodexErr;
 use codex_protocol::mcp_approval_meta::McpApprovalCancellationReason;
@@ -69,6 +70,19 @@ pub(crate) struct ApprovalContext {
 }
 
 impl ApprovalContext {
+    // A retry reviews the same item, but a late reply to the first prompt must
+    // never authorize it. Guardian and user prompts use the same convention.
+    fn new_command_approval_id(&self) -> Option<String> {
+        if self.retry_reason.is_some() {
+            return Some(format!(
+                "{SANDBOX_RETRY_APPROVAL_PREFIX}{}",
+                uuid::Uuid::new_v4()
+            ));
+        }
+        self.requires_human_approval()
+            .then(|| uuid::Uuid::new_v4().to_string())
+    }
+
     fn requires_human_approval(&self) -> bool {
         matches!(
             self.exec_requirement,
@@ -192,12 +206,20 @@ impl ApprovalAction {
                 hook_command,
                 justification,
                 cwd,
+                sandbox_permissions,
                 ..
-            } => PermissionRequestPayload::bash(
-                hook_command.clone(),
-                justification.clone(),
-                cwd.clone(),
-            ),
+            } => {
+                let mut payload = PermissionRequestPayload::bash(
+                    hook_command.clone(),
+                    justification.clone(),
+                    cwd.clone(),
+                );
+                if sandbox_permissions.requires_escalated_permissions() {
+                    payload.tool_input["sandbox_permissions"] =
+                        serde_json::json!(sandbox_permissions);
+                }
+                payload
+            }
             Self::WriteStdin {
                 id,
                 approval_id,
@@ -722,7 +744,11 @@ impl Session {
             context.approvals_reviewer = *reviewer;
         }
         let is_network_approval = matches!(&action, ApprovalAction::NetworkAccess { .. });
-        let review_id = new_guardian_review_id();
+        let review_id = match &action {
+            ApprovalAction::ExecCommand { .. } => ctx.new_command_approval_id(),
+            _ => None,
+        }
+        .unwrap_or_else(new_guardian_review_id);
         let action = crate::guardian::from_approval_action(action, &context);
 
         let reasons = ApprovalRequestReasons {
@@ -824,7 +850,7 @@ impl Session {
                         ctx.review_context.model_context(),
                         ctx.call_id.clone(),
                         Some(&ctx.call_id),
-                        human_once.then(|| uuid::Uuid::new_v4().to_string()),
+                        ctx.new_command_approval_id(),
                         Some(environment_id.clone()),
                         command.clone(),
                         cwd.clone(),
@@ -855,7 +881,8 @@ impl Session {
                     )
                     .await
                 };
-                if human_once {
+                // A command cache key does not cover a specific network destination.
+                if human_once || ctx.network_approval_context.is_some() {
                     request().await
                 } else {
                     let tool_name = "unified_exec";

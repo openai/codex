@@ -17,7 +17,8 @@ kind: CommandExecutionApprovalKind, threadId: string, turnId: string, itemId: st
 startedAtMs: number, /**
  * Unique identifier for this specific approval callback.
  *
- * For regular shell/unified_exec approvals, this is null.
+ * A regular initial command approval uses null. A sandbox retry keeps
+ * the same `itemId` and gets its own opaque `approvalId`.
  *
  * For zsh-exec-bridge subcommand approvals, multiple callbacks can belong to
  * one parent `itemId`, so `approvalId` is a distinct opaque callback id

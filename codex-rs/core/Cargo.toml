@@ -69,6 +69,7 @@ codex-rollout-trace = { workspace = true }
 codex-runtime-agent-instance = { workspace = true }
 codex-rmcp-client = { workspace = true }
 codex-sandboxing = { workspace = true }
+codex-secrets = { workspace = true }
 codex-skills = { workspace = true }
 codex-skills-extension = { workspace = true }
 codex-state = { workspace = true }

@@ -2815,6 +2815,38 @@ mod tests {
             "approved review should not complete the command item"
         );
 
+        // A yielded command can need another review after its turn has ended.
+        thread_state
+            .lock()
+            .await
+            .take_turn_summary("turn-guardian-approved");
+        for status in [
+            GuardianAssessmentStatus::InProgress,
+            GuardianAssessmentStatus::Denied,
+        ] {
+            let mut retry = guardian_command_assessment(
+                "cmd-guardian-approved",
+                "turn-guardian-approved",
+                status,
+            );
+            retry.id = "sandbox-retry:second-review".into();
+            guardian_context
+                .apply_guardian_assessment_event(retry)
+                .await;
+        }
+        assert!(matches!(
+            recv_broadcast_notification(&mut rx).await?,
+            ServerNotification::ItemGuardianApprovalReviewStarted(_)
+        ));
+        assert!(matches!(
+            recv_broadcast_notification(&mut rx).await?,
+            ServerNotification::ItemGuardianApprovalReviewCompleted(_)
+        ));
+        assert!(
+            rx.try_recv().is_err(),
+            "retry review must not complete the command"
+        );
+
         thread_state
             .lock()
             .await

@@ -78,7 +78,6 @@ use codex_core_plugins::strip_output_env;
 use codex_exec_server::ExecStartOptions;
 use codex_network_proxy::NetworkProxy;
 use codex_protocol::config_types::ShellEnvironmentPolicy;
-use codex_protocol::error::CodexErr;
 use codex_protocol::error::CodexErrorDetails;
 use codex_protocol::error::SandboxErr;
 use codex_protocol::protocol::EventMsg;
@@ -589,6 +588,12 @@ impl UnifiedExecProcessManager {
             permissions,
         } = attempt;
         let process = Arc::new(process);
+        // Once a process takes over an open item, cancellation must drive its
+        // completion even if the optional attribution lookup is still pending.
+        let (started_at_ms, publication) = command_approval.handoff().unzip();
+        if let Some(publishing) = publishing.filter(|_| publication.is_some()) {
+            publishing.store(true, Ordering::Relaxed);
+        }
         if let Some(completion) = completion.as_ref() {
             completion.publish_process(&process);
         }
@@ -622,10 +627,9 @@ impl UnifiedExecProcessManager {
                 .step_context
                 .turn
                 .plugin_attribution_for_executor_command(command, &cwd, file_system.as_ref());
-            // A canceled one-shot still drives execution to its terminal event.
             tokio::select! {
                 biased;
-                _ = context.cancellation_token.cancelled(), if completion.is_some() => {
+                _ = context.cancellation_token.cancelled(), if completion.is_some() || publication.is_some() => {
                     attribution_interrupted = true;
                     // Reading the optional metrics file would wait on the same filesystem.
                     metrics_sidecar = None;
@@ -652,7 +656,6 @@ impl UnifiedExecProcessManager {
         if let Some(publishing) = publishing {
             publishing.store(true, Ordering::Relaxed);
         }
-        let (started_at_ms, publication) = command_approval.handoff().unzip();
         let mut publication = publication.filter(|_| attribution_interrupted);
         let mut begin = {
             let context = context.clone();
@@ -1438,7 +1441,7 @@ impl UnifiedExecProcessManager {
         shell_snapshot: Option<codex_exec_server::ShellSnapshotRequest>,
         windows_sandbox_proxy_settings_mode: codex_sandboxing::WindowsSandboxProxySettingsMode,
         prepared: &PreparedExecCommand,
-    ) -> Result<UnifiedExecProcess, ToolError> {
+    ) -> Result<UnifiedExecProcess, UnifiedExecError> {
         let network_policy_decider = request
             .exec_server_network_proxy
             .as_ref()
@@ -1462,16 +1465,6 @@ impl UnifiedExecProcessManager {
             prepared.turn_environment.environment().as_ref(),
         )
         .await
-        .map_err(|err| match err {
-            UnifiedExecError::Cancelled => ToolError::Codex(CodexErr::TurnAborted),
-            UnifiedExecError::SandboxDenied { output, .. } => {
-                ToolError::Codex(CodexErr::Sandbox(SandboxErr::Denied {
-                    output: Box::new(output),
-                    network_policy_decision: None,
-                }))
-            }
-            other => ToolError::Rejected(other.to_string()),
-        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1517,8 +1510,10 @@ impl UnifiedExecProcessManager {
             } else {
                 OutputDrainPolicy::BoundedAfterExit
             };
-            return UnifiedExecProcess::from_exec_server_started(started, output_drain_policy)
-                .await;
+            return Ok(UnifiedExecProcess::from_exec_server_started(
+                started,
+                output_drain_policy,
+            ));
         }
 
         // TODO(anp): Keep PathUri through the local PTY/process launch boundary.
@@ -1589,7 +1584,7 @@ impl UnifiedExecProcessManager {
         .await;
         let spawned =
             spawn_result.map_err(|err| UnifiedExecError::create_process(err.to_string()))?;
-        UnifiedExecProcess::from_spawned(spawned, request.sandbox()).await
+        Ok(UnifiedExecProcess::from_spawned(spawned, request.sandbox()))
     }
 
     #[tracing::instrument(

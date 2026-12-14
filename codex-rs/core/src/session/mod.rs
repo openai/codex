@@ -3645,8 +3645,8 @@ impl Session {
         // throughout the request. A proposed command only needs the prompt's pause.
         let proposing_command = command_approval.is_some();
         let _execution_pause = (!proposing_command).then(pause_timeouts);
-        //  command-level approvals use `call_id`.
-        // `approval_id` identifies subcommand callbacks and stdin writes.
+        // Retries, managed approvals, subcommands and stdin writes use a
+        // separate callback ID while retaining the command's call ID.
         let effective_approval_id = approval_id.clone().unwrap_or_else(|| call_id.clone());
         let parsed_cmd = parse_command(&command);
         let proposed_network_policy_amendments = network_approval_context.as_ref().map(|context| {

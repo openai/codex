@@ -1104,7 +1104,7 @@ async fn sandbox_denied_retry_uses_the_action_policy_and_reviewer() {
         );
         session
             .resolve_exec_approval(
-                approval.call_id.clone(),
+                approval.effective_approval_id(),
                 Some(current_turn.sub_id.clone()),
                 ReviewDecision::Abort,
                 /*submissions*/ None,
@@ -1112,7 +1112,7 @@ async fn sandbox_denied_retry_uses_the_action_policy_and_reviewer() {
             .await;
         session
             .resolve_exec_approval(
-                approval.call_id,
+                approval.effective_approval_id(),
                 Some(approval.turn_id),
                 ReviewDecision::Approved,
                 /*submissions*/ None,

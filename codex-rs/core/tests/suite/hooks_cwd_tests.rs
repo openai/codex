@@ -530,10 +530,13 @@ elif event == 'PreToolUse' and {mode:?} == 'rewrite':
         command
     };
     let mut expected = vec![];
-    for (event, event_command) in [
-        ("PreToolUse", command),
-        ("PermissionRequest", executed_command),
-        ("PostToolUse", executed_command),
+    for (event, tool_input) in [
+        ("PreToolUse", json!({"command": command})),
+        (
+            "PermissionRequest",
+            json!({"command": executed_command, "sandbox_permissions": "require_escalated"}),
+        ),
+        ("PostToolUse", json!({"command": executed_command})),
     ] {
         if (mode == "deny" && event == "PostToolUse")
             || (environment_owned && event == "PermissionRequest")
@@ -556,7 +559,7 @@ elif event == 'PreToolUse' and {mode:?} == 'rewrite':
             "event": event, "tool_name": "Bash",
             "cwd": if environment_owned && event == "PostToolUse" && later_turn { other.inferred_native_path_string() } else { expected_hook_cwd.clone() },
             "process_cwd": if event == "PostToolUse" { post_process_cwd.clone() } else { dunce::canonicalize(&hook_cwd)?.to_string_lossy().into_owned() },
-            "tool_input": {"command": event_command},
+            "tool_input": tool_input,
         }));
     }
     assert_eq!(
