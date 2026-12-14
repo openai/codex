@@ -319,10 +319,19 @@ async fn budget_is_checked_again_after_tool_call(exhausted: bool) -> Result<()> 
         unreachable!();
     };
     let request_count = responses::received_responses_requests(&server).await.len();
-    // A synchronous cache hit should only check the budget once after the tool.
-    if exhausted || test.config.http_client_factory().can_reuse_connections() {
-        assert_eq!(budget.checks.load(std::sync::atomic::Ordering::Relaxed), 1);
-    }
+    // The macOS trust check runs on the blocking pool even for a cached client.
+    let immediate = !cfg!(target_os = "macos")
+        && test
+            .config
+            .http_client_factory()
+            .reuse_key()
+            .await
+            .is_some();
+    let expected_checks = if exhausted || immediate { 1 } else { 2 };
+    assert_eq!(
+        budget.checks.load(std::sync::atomic::Ordering::Relaxed),
+        expected_checks
+    );
     if exhausted {
         assert_eq!(
             completed.error.and_then(|error| error.codex_error_info),

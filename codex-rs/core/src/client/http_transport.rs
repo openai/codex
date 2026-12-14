@@ -5,9 +5,10 @@ use codex_api::ReqwestTransport;
 use codex_http_client::ClientRouteClass;
 use codex_http_client::HttpClient;
 use codex_http_client::HttpClientFactory;
+use codex_http_client::HttpClientReuseKey;
 use codex_login::AuthOwner;
 use codex_login::default_client::ClientRedirectPolicy;
-use codex_login::default_client::create_client_for_route;
+use codex_login::default_client::create_client_for_route_with_settings;
 use codex_login::default_client::default_headers;
 use codex_model_provider::ResponsesConnectionKey;
 use codex_protocol::error::Result;
@@ -45,6 +46,7 @@ pub(super) struct ResponsesTransportCache(Option<Box<CachedTransport>>);
 struct CachedTransport {
     key: TransportKey,
     client: HttpClient,
+    settings: Arc<HttpClientReuseKey>,
     completed: Option<oneshot::Receiver<()>>,
 }
 
@@ -75,9 +77,10 @@ impl ResponsesTransportCache {
             redirects: setup.http_redirect_policy(),
             factory: setup.http_client_factory.clone(),
         };
-        let reusable = key.factory.can_reuse_connections();
-        if reusable
-            && let Some(cached) = &mut self.0
+        let mut previous = self.0.take();
+        let settings = key.factory.reuse_key().await;
+        if let Some(cached) = &mut previous
+            && settings.as_ref() == Some(cached.settings.as_ref())
             && cached.key == key
             && cached
                 .completed
@@ -85,27 +88,40 @@ impl ResponsesTransportCache {
                 .is_none_or(|rx| rx.try_recv().is_ok())
             && cached.client.has_default_headers(&default_headers())
         {
-            return Ok((
-                ReqwestTransport::from_http_client(cached.client.clone()),
-                TransportPreparation::Immediate,
-            ));
+            let client = cached.client.clone();
+            self.0 = previous;
+            // On macOS even a cache hit waits for the proxy and trust checks.
+            let preparation = if cfg!(target_os = "macos") {
+                TransportPreparation::Blocking
+            } else {
+                TransportPreparation::Immediate
+            };
+            return Ok((ReqwestTransport::from_http_client(client), preparation));
         }
 
-        // Drop the old pool even if a fresh build fails or the caller cancels it.
-        self.0 = None;
+        drop(previous);
         // Proxy discovery may outlive cancellation. Keep it off the runtime
         // without holding the shared client-build permit across unrelated turns.
         let factory = key.factory.clone();
         let url = setup.api_provider.url_for_path("/responses");
+        let settings = settings.map(Arc::new);
+        let build_settings = settings.clone();
         let client = tokio::task::spawn_blocking(move || {
-            create_client_for_route(&factory, &url, ClientRouteClass::Api, key.redirects)
+            create_client_for_route_with_settings(
+                &factory,
+                &url,
+                ClientRouteClass::Api,
+                key.redirects,
+                build_settings,
+            )
         })
         .await?
         .map_err(std::io::Error::from)?;
-        if reusable {
+        if let Some(settings) = settings {
             self.0 = Some(Box::new(CachedTransport {
                 key,
                 client: client.clone(),
+                settings,
                 completed: None,
             }));
         }

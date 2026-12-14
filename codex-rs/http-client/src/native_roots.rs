@@ -1,6 +1,5 @@
-//! Coalesces overlapping platform-root reads without retaining completed trust snapshots.
-//! Later callers always reload. File/directory overrides bypass coalescing so their contents
-//! are reread independently; custom Codex CA bundles are handled by the caller.
+//! Coalesce overlapping Rustls root reads. Later callers always reload.
+//! macOS pools separately compare platform trust before reusing a connection.
 
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -8,6 +7,52 @@ use std::sync::OnceLock;
 use std::sync::Weak;
 
 use rustls::RootCertStore;
+
+/// Serialized macOS trust settings. Each domain is compared separately on reuse.
+#[cfg(target_os = "macos")]
+#[derive(PartialEq, Eq)]
+pub(crate) struct PlatformTrust {
+    user: Box<[u8]>,
+    admin: Box<[u8]>,
+    system: Box<[u8]>,
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn platform_trust() -> Option<PlatformTrust> {
+    // SecTrustSettingsDomain values from Security.framework.
+    const USER: u32 = 0;
+    const ADMIN: u32 = 1;
+    const SYSTEM: u32 = 2;
+
+    Some(PlatformTrust {
+        user: trust_settings(USER)?,
+        admin: trust_settings(ADMIN)?,
+        system: trust_settings(SYSTEM)?,
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn trust_settings(domain: u32) -> Option<Box<[u8]>> {
+    use system_configuration::core_foundation::base::TCFType;
+    use system_configuration::core_foundation::data::CFData;
+    use system_configuration::core_foundation::data::CFDataRef;
+
+    #[link(name = "Security", kind = "framework")]
+    unsafe extern "C" {
+        fn SecTrustSettingsCreateExternalRepresentation(domain: u32, data: *mut CFDataRef) -> i32;
+    }
+    let mut data = std::ptr::null();
+    // SAFETY: A successful call returns retained CFData, released by the wrapper.
+    let status = unsafe { SecTrustSettingsCreateExternalRepresentation(domain, &mut data) };
+    match status {
+        0 if !data.is_null() => {
+            let data = unsafe { CFData::wrap_under_create_rule(data) };
+            Some(data.bytes().into())
+        }
+        -25263 => Some(Box::default()), // errSecNoTrustSettings
+        _ => None,
+    }
+}
 
 #[derive(Default)]
 struct NativeRootsLoader {

@@ -141,6 +141,16 @@ fn system_proxy_settings() -> Option<CFDictionary<CFString, CFType>> {
     store.get_proxies()
 }
 
+/// Reqwest's default matcher consults only the top-level HTTP and HTTPS switches.
+pub(super) fn manual_proxies_disabled() -> Option<bool> {
+    let settings = system_proxy_settings()?;
+    Some(
+        ["HTTPEnable", "HTTPSEnable"].into_iter().all(|key| {
+            cf_i32_value(&settings, CFString::new(key).as_concrete_TypeRef()) != Some(1)
+        }),
+    )
+}
+
 fn copy_proxies_for_url(
     target_url: &CFURL,
     settings: &CFDictionary<CFString, CFType>,

@@ -22,6 +22,30 @@ struct MapEnv {
     values: HashMap<String, String>,
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_reuse_requires_a_known_proxy_route() {
+    let mut env = MapEnv {
+        values: HashMap::new(),
+    };
+    assert_eq!(
+        reusable_default_proxy(&env, || Some(true)),
+        Some(ProxyRouting::Direct)
+    );
+    assert_eq!(reusable_default_proxy(&env, || Some(false)), None);
+    assert_eq!(reusable_default_proxy(&env, || None), None);
+
+    env.values
+        .insert("https_proxy".into(), "http://proxy".into());
+    assert_eq!(reusable_default_proxy(&env, || Some(true)), None);
+    env.values
+        .insert("HTTP_PROXY".into(), "http://proxy".into());
+    assert_eq!(
+        reusable_default_proxy(&env, || panic!("unneeded OS lookup")),
+        Some(ProxyRouting::TransportDefault)
+    );
+}
+
 fn spawn_proxy_listener() -> (std::net::SocketAddr, std::thread::JoinHandle<Vec<String>>) {
     spawn_http_listener(vec![
         "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".to_string(),

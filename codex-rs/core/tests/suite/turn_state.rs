@@ -67,6 +67,23 @@ async fn responses_turn_state_persists_within_turn_and_resets_after() -> Result<
                 child.env_remove(trust);
             }
         }
+        // Exercise the default route without explicit HTTP or HTTPS proxy settings.
+        // Keep NO_PROXY so the mock stays local on managed machines.
+        for name in [
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "ALL_PROXY",
+            "http_proxy",
+            "https_proxy",
+            "all_proxy",
+        ] {
+            child.env_remove(name);
+        }
+        let output = child.env(CHILD, "default").output().await?;
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "default route: {output:?}"
+        );
         return Ok(());
     }
 
@@ -130,7 +147,26 @@ async fn responses_turn_state_persists_within_turn_and_resets_after() -> Result<
         .build_with_auto_env(&server)
         .await?;
     test.submit_turn("run a shell command").await?;
-    let first_turn_connections = std::env::var(CHILD)?.parse::<usize>()?;
+    let expected = std::env::var(CHILD)?;
+    let first_turn_connections = match expected.as_str() {
+        #[cfg(windows)]
+        "default" => 2,
+        #[cfg(target_os = "macos")]
+        "default" => {
+            // A system proxy or unavailable trust settings require a fresh client.
+            let factory = codex_http_client::HttpClientFactory::new(
+                codex_http_client::OutboundProxyPolicy::ReqwestDefault,
+            );
+            if factory.reuse_key().await.is_some() {
+                1
+            } else {
+                2
+            }
+        }
+        #[cfg(not(any(target_os = "macos", windows)))]
+        "default" => 1,
+        value => value.parse::<usize>()?,
+    };
     assert_eq!(connections.load(Ordering::Relaxed), first_turn_connections);
     test.submit_turn("second turn").await?;
     // The new turn and its retry must each open a fresh connection.
