@@ -5,6 +5,7 @@ use super::App;
 use super::agents_overview_view::AgentsOverviewView;
 use super::agents_overview_view::StartingTask;
 use super::sidebar::PaneFocus;
+use super::sidebar::SidebarPane;
 use crate::activation_key_guard::ActivationKeyGuard;
 use crate::activation_key_guard::ActivationKeySuppression;
 use crate::app_event::AppEvent;
@@ -210,6 +211,20 @@ impl App {
             && !self.chat_widget.has_active_view()
     }
 
+    pub(super) fn can_hide_all_sidebars(&self) -> bool {
+        if !self.main_composer_shortcut_available() {
+            return false;
+        }
+        let workspace = &self.agents_overview.workspace;
+        if self.workspace_center_owns_input() {
+            return workspace
+                .view
+                .as_ref()
+                .is_some_and(|view| view.can_return_to_chat);
+        }
+        workspace.is_open() || self.sidebar().is_some_and(SidebarPane::can_hide)
+    }
+
     pub(super) fn workspace_chat_area(&self, viewport: Rect) -> Rect {
         if self.agents_overview.workspace.is_open()
             || self
@@ -331,6 +346,11 @@ impl App {
                 return;
             }
             if bindings.open_agents.is_pressed(key) || bindings.focus_pane_left.is_pressed(key) {
+                return;
+            }
+            if bindings.hide_all_sidebars.is_pressed(key)
+                && Box::pin(self.handle_side_focus_key(tui, app_server, key)).await
+            {
                 return;
             }
         }

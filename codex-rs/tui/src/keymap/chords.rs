@@ -283,7 +283,7 @@ impl KeymapContextSet {
                 | "minimize_pane_width"
                 | "maximize_pane_width"
                 | "resize_panes" => SIDEBAR_RESIZE,
-                "focus_main_composer" => MAIN_COMPOSER_FOCUS,
+                "focus_main_composer" | "hide_all_sidebars" => MAIN_COMPOSER_FOCUS,
                 "focus_sidebar_content" | "focus_sidebar_tabs" => SIDE_PANE | SIDEBAR_CHOOSER,
                 _ => SIDE_PANE,
             };
@@ -368,6 +368,21 @@ pub(crate) struct RuntimeChordBinding {
 impl RuntimeChordBinding {
     fn is_leader(&self) -> bool {
         self.spec.starts_with("leader ")
+    }
+
+    // Selection copy and offline quit can intercept either stroke before routing.
+    fn conflicts_with_workspace_shortcut(&self) -> bool {
+        let reserved = |key: KeyBinding| {
+            let (code, mods) = key.parts();
+            crate::text_selection::is_copy_key(KeyEvent::new(code, mods))
+                || (mods.contains(KeyModifiers::CONTROL)
+                    && matches!(code, KeyCode::Char('c' | 'C' | 'd' | 'D')))
+                // Only Ctrl alone can fall back to the base-layout quit keys.
+                || (mods == KeyModifiers::CONTROL
+                    && matches!(code, KeyCode::Char(ch) if !ch.is_ascii()))
+        };
+        self.action == KeymapActionId::HIDE_ALL_SIDEBARS
+            && (reserved(self.chord.prefix) || reserved(self.chord.completion))
     }
 
     /// Transcript selection remains active beside pager actions on native transcript surfaces.
@@ -455,6 +470,11 @@ or a two-stroke chord such as `ctrl-x ctrl-t`.",
                         },
                         spec: raw.to_string(),
                     });
+                } else if action == KeymapActionId::HIDE_ALL_SIDEBARS {
+                    return Err(format!(
+                        "Invalid `{}` = `{raw}`. Use a key chord such as `leader o`.",
+                        action.config_path()
+                    ));
                 }
                 configured_specs.push(raw.to_string());
             }
@@ -1025,6 +1045,13 @@ fn validate_reserved_strokes(binding: &RuntimeChordBinding) -> Result<(), String
         binding.chord.prefix.parts(),
         binding.chord.completion.parts(),
     ];
+
+    if binding.conflicts_with_workspace_shortcut() {
+        return Err(format!(
+            "Invalid `{path}` = `{}`: this combination can copy a selection or quit Codex. Choose a different chord or leader.",
+            binding.spec
+        ));
+    }
 
     if strokes.contains(&(KeyCode::Esc, KeyModifiers::NONE)) {
         return Err(format!(

@@ -157,6 +157,8 @@ pub struct TuiGlobalKeymap {
     pub focus_sidebar_tabs: Option<KeybindingsSpec>,
     /// Hide the focused sidebar pane.
     pub hide_pane: Option<KeybindingsSpec>,
+    /// Hide Command Center and the sidebar with a key chord (default `leader o`).
+    pub hide_all_sidebars: Option<KeybindingsSpec>,
     /// Close the active sidebar tab.
     pub close_sidebar_tab: Option<KeybindingsSpec>,
     /// Switch to the previous sidebar tab.

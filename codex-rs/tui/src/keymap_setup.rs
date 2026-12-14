@@ -57,6 +57,7 @@ use crate::bottom_pane::SelectionItem;
 use crate::bottom_pane::SelectionViewParams;
 use crate::bottom_pane::popup_consts::picker_hint_line_for_keymap;
 use crate::key_hint::KeyBinding;
+use crate::keymap::KeymapActionId;
 use crate::keymap::RuntimeKeymap;
 use crate::keymap::bindings_for_action;
 use crate::keymap::keymap_action_id;
@@ -188,7 +189,24 @@ pub(crate) fn build_keymap_action_menu_params(
     ];
 
     let mut items = Vec::new();
+    let chord_only = keymap_action_id(&context, &action) == Some(KeymapActionId::HIDE_ALL_SIDEBARS);
+    if active_binding_count > 1 {
+        let replace_one_context = context.clone();
+        let replace_one_action = action.clone();
+        items.push(SelectionItem {
+            name: "Replace one binding...".to_string(),
+            description: Some("Choose which existing binding to replace".to_string()),
+            actions: vec![Box::new(move |tx| {
+                tx.send(AppEvent::OpenKeymapReplaceBindingMenu {
+                    context: replace_one_context.clone(),
+                    action: replace_one_action.clone(),
+                });
+            })],
+            ..Default::default()
+        });
+    }
     match active_binding_count {
+        _ if chord_only => {}
         0 => {
             items.push(action_menu_item(
                 "Set key",
@@ -218,19 +236,6 @@ pub(crate) fn build_keymap_action_menu_params(
             ));
         }
         _ => {
-            let replace_one_context = context.clone();
-            let replace_one_action = action.clone();
-            items.push(SelectionItem {
-                name: "Replace one binding...".to_string(),
-                description: Some("Choose which existing binding to replace".to_string()),
-                actions: vec![Box::new(move |tx| {
-                    tx.send(AppEvent::OpenKeymapReplaceBindingMenu {
-                        context: replace_one_context.clone(),
-                        action: replace_one_action.clone(),
-                    });
-                })],
-                ..Default::default()
-            });
             items.push(action_menu_item(
                 "Replace all bindings",
                 format!("Replace `{current_binding}` with one key"),
@@ -356,11 +361,12 @@ pub(crate) fn build_keymap_replace_binding_menu_params(
         Line::from("Choose the binding to replace.".dim()),
     ];
 
+    let chord_only = keymap_action_id(&context, &action) == Some(KeymapActionId::HIDE_ALL_SIDEBARS);
     let items = bindings
         .into_iter()
         .flat_map(|binding| {
             [
-                SelectionItem {
+                (!chord_only).then(|| SelectionItem {
                     name: binding.clone(),
                     description: Some(format!("Replace `{binding}` with another key")),
                     actions: vec![open_capture_action(
@@ -373,8 +379,8 @@ pub(crate) fn build_keymap_replace_binding_menu_params(
                     )],
                     dismiss_on_select: true,
                     ..Default::default()
-                },
-                SelectionItem {
+                }),
+                (action != "leader").then(|| SelectionItem {
                     name: format!("{binding} (key chord)"),
                     description: Some(format!("Replace `{binding}` with a two-stroke key chord")),
                     actions: vec![open_capture_action(
@@ -385,10 +391,10 @@ pub(crate) fn build_keymap_replace_binding_menu_params(
                     )],
                     dismiss_on_select: true,
                     ..Default::default()
-                },
+                }),
             ]
             .into_iter()
-            .take(if action == "leader" { 1 } else { 2 })
+            .flatten()
         })
         .collect();
 
@@ -1294,7 +1300,7 @@ mod tests {
         let snapshot = all_tab
             .items
             .iter()
-            .take(13)
+            .take(14)
             .map(|item| {
                 format!(
                     "{} | {} | {}",
@@ -1425,6 +1431,14 @@ mod tests {
             "submit".to_string(),
             &multi_runtime,
         );
+        let panes: TuiKeymap =
+            toml::from_str("[global]\nhide_all_sidebars = ['leader o', 'f12 o']").unwrap();
+        let runtime = RuntimeKeymap::for_session(&panes, /*workspace*/ true).unwrap();
+        let action = "hide_all_sidebars";
+        let pane_menu =
+            build_keymap_action_menu_params("global".into(), action.into(), &runtime, &panes);
+        let pane_replace =
+            build_keymap_replace_binding_menu_params("global".into(), action.into(), &runtime);
         let snapshot = [
             "unbound:",
             &action_menu_rows(&unbound_params),
@@ -1437,6 +1451,10 @@ mod tests {
             "",
             "replace picker:",
             &action_menu_rows(&replace_params),
+            "",
+            "conversation only:",
+            &action_menu_rows(&pane_menu),
+            &action_menu_rows(&pane_replace),
         ]
         .join("\n");
 

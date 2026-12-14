@@ -575,6 +575,11 @@ impl SidebarPane {
         }
     }
 
+    /// A file link may still claim focus before the first preview becomes visible.
+    pub(super) fn can_hide(&self) -> bool {
+        self.focus.is_some() || self.focus_document_request.is_some()
+    }
+
     pub(super) fn hide(&mut self) {
         self.link_history.clear();
         self.hidden |= self.focus.is_some();

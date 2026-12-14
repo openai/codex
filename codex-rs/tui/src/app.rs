@@ -880,6 +880,10 @@ impl App {
         }
         if let TuiEvent::Key(key) = &mut event {
             *key = self.resolve_key_layout(tui, *key);
+            // Suppress a held chord completion before legacy Vim input splits Alt into Escape.
+            if self.chat_widget.consume_view_transition_key_event(*key) {
+                return Ok(AppRunControl::Continue);
+            }
         }
         if matches!(event, TuiEvent::Draw) && tui::mouse_capture_disabled() {
             self.sidebar_press = None;
@@ -1207,7 +1211,13 @@ impl App {
             && self.is_side_toggle(*key)
             && (self.transcript_view.has_dot_focus()
                 || matches!(&self.overlay, Some(Overlay::Transcript(o)) if o.is_dot_exchange() || o.is_select_mode()))
+            // The Dot switch yields only when the chord can actually hide a pane.
+            && !matches!(self.key_chord_matcher.clone().advance(
+                *key, &self.keymap.chords, self.key_chord_contexts(tui),
+            ), crate::keymap::KeyChordMatch::Completed(action)
+                if self.keymap.app.hide_all_sidebars.is_pressed(action) && self.can_hide_all_sidebars())
         {
+            self.cancel_pending_key_chord();
             if matches!(&self.overlay, Some(Overlay::Transcript(o)) if o.is_dot_exchange()) {
                 self.close_transcript_overlay(tui);
             }

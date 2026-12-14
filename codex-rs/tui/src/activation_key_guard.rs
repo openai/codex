@@ -5,6 +5,7 @@
 
 use crate::key_hint::KeyBinding;
 use crossterm::event::KeyEventKind;
+use crossterm::event::KeyModifiers;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -76,8 +77,11 @@ impl ActivationKeyGuard {
                 self.active = self.ignore_paired_release;
                 return true;
             }
-            // Without the legacy fallback, only a reported Repeat is treated as held.
-            if !self.legacy_repeat_fallback && kind == KeyEventKind::Press {
+            // A new Ctrl shortcut (e.g. Ctrl+C after leader c) is a distinct press.
+            // Reported repeats still belong to the original key as modifiers change.
+            let added_ctrl = key.parts().1.contains(KeyModifiers::CONTROL)
+                && !self.key.parts().1.contains(KeyModifiers::CONTROL);
+            if kind == KeyEventKind::Press && (!self.legacy_repeat_fallback || added_ctrl) {
                 self.active = false;
                 return false;
             }

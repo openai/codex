@@ -52,6 +52,66 @@ fn filtered(history: Uuid, item: &serde_json::Value) -> Event {
 }
 
 #[tokio::test]
+async fn conversation_only_returns_from_dot_navigation_without_typing_a_held_key() -> Result<()> {
+    let (mut app, mut server, mut tui) = fixture(/*owned*/ true).await?;
+    app.enhanced_keys_supported = true;
+    app.local_settings.tui.keymap =
+        toml::from_str("[global]\nhide_all_sidebars = ['leader o', 'leader ctrl-/', 'leader +']")?;
+    crate::app::test_support::enable_side_retention(&mut app)?;
+    Box::pin(app.handle_tui_event(&mut tui, &mut server, TuiEvent::Draw)).await?;
+    let ctrl = |ch| KeyEvent::new(KeyCode::Char(ch), KeyModifiers::CONTROL);
+    let plus = KeyEvent::from(KeyCode::Char('+'));
+    app.open_agents_overview(&server);
+    app.focus_workspace_composer(&mut tui);
+    for stroke in [ctrl('x'), plus, plus] {
+        Box::pin(app.handle_tui_event(&mut tui, &mut server, TuiEvent::Key(stroke))).await?;
+    }
+    assert!(!app.agents_overview.workspace.is_open());
+    assert!(
+        !app.chat_widget
+            .active_view_is(crate::dot::reactions::PICKER_ID)
+    );
+
+    app.chat_widget.insert_str("draft");
+    // Ctrl+7 is a terminal alias for Ctrl+/. With no panes, the Dot switch wins.
+    for (suffix, pane_open) in [
+        (KeyCode::Char('o').into(), true),
+        (ctrl('7'), true),
+        (ctrl('/'), false),
+    ] {
+        if pane_open {
+            app.open_agents_overview(&server);
+            app.focus_workspace_composer(&mut tui);
+        }
+        let view = app.thread_views.current_mut();
+        view.transcript_view
+            .focus_dot_entry(&view.transcript_cells, /*index*/ 0);
+        assert!(app.transcript_view.has_dot_focus());
+        for stroke in [ctrl('x'), suffix] {
+            Box::pin(app.handle_tui_event(&mut tui, &mut server, TuiEvent::Key(stroke))).await?;
+        }
+        assert!(!app.key_chord_matcher.is_pending());
+        if !pane_open {
+            assert!(app.workspace_center_owns_input());
+            continue;
+        }
+        let repeat = KeyEvent {
+            kind: KeyEventKind::Repeat,
+            ..suffix
+        };
+        for stroke in [repeat, suffix] {
+            Box::pin(app.handle_tui_event(&mut tui, &mut server, TuiEvent::Key(stroke))).await?;
+        }
+        assert!(!app.agents_overview.workspace.is_open());
+        assert!(!app.transcript_view.has_dot_focus());
+        app.chat_widget.flush_pending_composer_input();
+        assert_eq!(app.chat_widget.composer_text_with_pending(), "draft");
+    }
+    server.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_draw_during_an_edit_keeps_copy_and_reply_on_the_focused_message() -> Result<()> {
     use crate::clipboard_copy::worker::PasteSource;
 

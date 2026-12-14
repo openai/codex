@@ -1,5 +1,6 @@
 use super::KeyChordMatch;
 use super::KeyChordMatcher;
+use super::KeymapActionId;
 use super::KeymapContextSet;
 use super::dispatch_binding;
 use crate::key_hint;
@@ -29,6 +30,64 @@ fn bindings(specs: &[&str]) -> KeybindingsSpec {
             .map(|spec| KeybindingSpec((*spec).to_string()))
             .collect(),
     )
+}
+
+#[test]
+fn conversation_only_reserves_standalone_keys_copy_and_quit_shortcuts() {
+    let path = "tui.keymap.global.hide_all_sidebars";
+    let singles = ["o", "f7", "ctrl-/", "ctrl-с"];
+    let layouts = ["ctrl-с o", "leader ctrl-в"];
+    let quit = ["leader ctrl-shift-c", "ctrl-shift-d o"];
+    let copy = ["leader super-c", "super-c o"];
+    let mut config = TuiKeymap::default();
+    for spec in singles.into_iter().chain(layouts).chain(quit).chain(copy) {
+        config.global.hide_all_sidebars = Some(binding(spec));
+        let error = RuntimeKeymap::for_session(&config, /*workspace*/ true).unwrap_err();
+        assert!(error.contains(path), "{spec}: {error}");
+    }
+
+    config.global.leader = Some(bindings(&["ctrl-x", "ctrl-с", "ctrl-super-ч"]));
+    config.global.hide_all_sidebars = Some(binding("leader o"));
+    let error = RuntimeKeymap::for_session(&config, /*workspace*/ true).unwrap_err();
+    assert!(error.contains(path), "{error}");
+
+    // Do not invalidate an existing keymap when installing the new implicit default.
+    config.global.hide_all_sidebars = None;
+    let runtime = RuntimeKeymap::for_session(&config, /*workspace*/ true).unwrap();
+    let prefixes = runtime
+        .chords
+        .bindings
+        .iter()
+        .filter(|binding| binding.action == KeymapActionId::HIDE_ALL_SIDEBARS)
+        .map(|binding| binding.chord.prefix)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        prefixes,
+        vec![
+            key_hint::ctrl(KeyCode::Char('x')),
+            super::parse_keybinding("ctrl-super-ч").unwrap()
+        ]
+    );
+}
+
+#[test]
+fn conversation_only_prefixes_cannot_silently_replace_existing_shortcuts() {
+    let mut config = TuiKeymap::default();
+    for (prefix, action) in [("f7", "composer.undo"), ("f8", "chat.toggle_voice")] {
+        config.global.hide_all_sidebars = Some(binding(&format!("{prefix} o")));
+        let error = RuntimeKeymap::for_session(&config, /*workspace*/ true).unwrap_err();
+        assert!(error.contains(action), "{error}");
+    }
+    // A captured literal Ctrl-X chord can coexist with named leader shortcuts.
+    config.global.hide_all_sidebars = Some(bindings(&["leader o", "ctrl-x 9", "f7 o"]));
+    config.composer.undo = Some(binding("f10"));
+    let runtime = RuntimeKeymap::for_session(&config, /*workspace*/ true).expect("F7 is now free");
+    for spec in ["leader o", "leader a", "ctrl-x 9"] {
+        assert!(
+            runtime.chords.bindings.iter().any(|b| b.spec == spec),
+            "{spec}"
+        );
+    }
 }
 
 #[test]

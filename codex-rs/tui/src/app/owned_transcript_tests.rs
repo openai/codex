@@ -2304,6 +2304,21 @@ async fn fullscreen_composer_mouse_copy_and_input_ownership() -> Result<()> {
     // A fresh composer click takes ownership away from the transcript selection.
     app.handle_owned_transcript_event(&mut tui, &mut server, &mouse(Down(Left), x, y))?;
     assert!(!app.transcript_view.has_active_interaction());
+    for kind in [Drag(Left), Up(Left)] {
+        app.handle_owned_transcript_event(&mut tui, &mut server, &mouse(kind, x + 5, y))?;
+    }
+    assert!(app.chat_widget.side_draft().1.edit_target().replaces_text());
+    crate::app::test_support::enable_side_retention(&mut app)?;
+    app.sidebar_mut()
+        .show(sidebar::SidebarContent::Chooser, sidebar::PaneFocus::Main);
+    let only = KeyEvent::from(KeyCode::Char('o'));
+    let leader = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL);
+    for key in [leader, only, only] {
+        Box::pin(app.handle_tui_event(&mut tui, &mut server, TuiEvent::Key(key))).await?;
+    }
+    app.chat_widget.flush_pending_composer_input();
+    assert!(app.sidebar_is_hidden());
+    assert_eq!(app.chat_widget.composer_text_with_pending(), "hellox world");
     app.chat_widget.apply_external_edit("/".into());
     assert!(!app.chat_widget.no_modal_or_popup_active());
     app.render_owned_transcript(&mut tui, size)?;

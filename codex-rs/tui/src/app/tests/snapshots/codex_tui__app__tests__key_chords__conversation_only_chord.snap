@@ -1,0 +1,10 @@
+---
+source: tui/src/app/tests/key_chords.rs
+expression: buffer_text(&shortcut_panel(&tui))
+---
+─ f12 · Conversation ───────────────────────────────────────
+
+  Panes
+  o       Conversation only
+
+  Esc cancel

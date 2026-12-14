@@ -1,6 +1,7 @@
 //! Resolves and validates the shared shortcut prefix without assigning action bindings.
 //! The default yields to explicit shortcuts; active consumers determine whether a menu opens.
 
+use super::KeymapActionId;
 use super::MAIN_RESERVED_BINDINGS;
 use super::chords::RuntimeChordKeymap;
 use super::chords::normalize_chord_binding;
@@ -19,7 +20,11 @@ pub(super) fn resolve(config: &TuiKeymap, chords: &mut RuntimeChordKeymap) -> Re
             || chords
                 .bindings
                 .iter()
-                .any(|binding| binding.chord.prefix == default));
+                // A chord-only pane command can share the default prefix with other actions.
+                .any(|binding| {
+                    binding.chord.prefix == default
+                        && binding.action != KeymapActionId::HIDE_ALL_SIDEBARS
+                }));
     if config.global.leader.as_ref().is_some_and(|bindings| {
         bindings
             .specs()

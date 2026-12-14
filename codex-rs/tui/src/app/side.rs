@@ -349,6 +349,8 @@ impl App {
         self.side_retention_enabled(tui)
             && self.overlay.is_none()
             && (self.chat_widget.no_modal_or_popup_active()
+                // Clicking Command Center can leave a query or completion in the parked composer.
+                || self.workspace_center_owns_input()
                 // Replaying the parent may reopen a completion for its parked draft.
                 // The focused chooser hides it and owns the keystrokes.
                 || (self.panel_focus() == Some(sidebar::PaneFocus::Sidebar)

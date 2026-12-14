@@ -6,6 +6,8 @@
 
 use super::*;
 use crate::app_backtrack::SIDE_EDIT_PREVIOUS_UNAVAILABLE_MESSAGE;
+use crate::keymap::KeyChordMatch;
+use crate::keymap::KeymapActionId;
 use crate::keymap::KeymapContextSet;
 
 mod select_mode;
@@ -33,6 +35,25 @@ impl App {
             return false;
         }
         self.overlay.is_some()
+    }
+
+    fn inactive_pane_prefix(&self, prefix: KeyBinding, contexts: KeymapContextSet) -> bool {
+        !self.can_hide_all_sidebars()
+            && !self.keymap.chords.bindings.iter().any(|binding| {
+                binding.chord.prefix == prefix
+                    && binding.action != KeymapActionId::HIDE_ALL_SIDEBARS
+                    && contexts.contains_action(binding.action)
+            })
+    }
+
+    // Image paste and legacy agent navigation are outside the configurable keymap.
+    fn fixed_composer_shortcut(&self, key: KeyEvent) -> bool {
+        let legacy = !self.enhanced_keys_supported;
+        !self.agents_overview_has_focus()
+            && (self.chat_widget.is_image_paste_key(key)
+                || (self.chat_widget.composer_text_with_pending().is_empty()
+                    && (previous_agent_shortcut_matches(key, legacy)
+                        || next_agent_shortcut_matches(key, legacy))))
     }
 
     pub(super) fn should_recover_vim_insert_escape(
@@ -68,24 +89,23 @@ impl App {
             && matches!(key_event.kind, KeyEventKind::Press | KeyEventKind::Repeat)
             && (key_event.modifiers == KeyModifiers::ALT
                 || key_event.modifiers == (KeyModifiers::ALT | KeyModifiers::SHIFT))
-            // ChatWidget's fixed image-paste shortcut is not in the configurable keymap.
-            && !(!overview_owns_input
-                && key_event.kind == KeyEventKind::Press
-                && matches!(key_event.code, KeyCode::Char('v' | 'V')))
-            // Empty-draft agent navigation also has fixed legacy-terminal fallbacks.
-            && !(!overview_owns_input
-                && self.chat_widget.composer_text_with_pending().is_empty()
-                && (previous_agent_shortcut_matches(key_event, /*allow_word_motion_fallback*/ true)
-                    || next_agent_shortcut_matches(key_event, /*allow_word_motion_fallback*/ true)))
+            && !self.fixed_composer_shortcut(key_event)
             && !self.keymap.has_single_binding(key_event, active_contexts)
-            && !matches!(
-                self.key_chord_matcher.clone().advance(
-                    key_event,
-                    &self.keymap.chords,
-                    active_contexts),
-                crate::keymap::KeyChordMatch::Pending(_)
-                    | crate::keymap::KeyChordMatch::Completed(_)
-            )
+            && match self.key_chord_matcher.clone().advance(
+                key_event,
+                &self.keymap.chords,
+                active_contexts,
+            ) {
+                // Only an otherwise unused prefix can fall back to Escape. Once a
+                // chord has started, consume its suffix even if no panes are open.
+                KeyChordMatch::Pending(prefix) => {
+                    self.inactive_pane_prefix(prefix, active_contexts)
+                }
+                KeyChordMatch::Completed(_) => false,
+                KeyChordMatch::PassThrough | KeyChordMatch::Cancelled | KeyChordMatch::Ignored => {
+                    true
+                }
+            }
     }
 
     pub(super) fn route_key_chord_event(
@@ -221,6 +241,14 @@ impl App {
         let matched = self
             .key_chord_matcher
             .advance(key_event, &self.keymap.chords, contexts);
+        if let KeyChordMatch::Pending(prefix) = matched
+            && self.inactive_pane_prefix(prefix, contexts)
+            && (self.fixed_composer_shortcut(key_event)
+                || self.transcript_view.owns_interaction_key(key_event))
+        {
+            self.cancel_pending_key_chord();
+            return Some(key_event);
+        }
         let pending = self.key_chord_matcher.is_pending();
         if pending != was_pending {
             self.chat_widget.set_key_chord_pending(pending);

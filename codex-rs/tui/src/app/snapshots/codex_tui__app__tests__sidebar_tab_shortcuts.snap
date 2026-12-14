@@ -1,6 +1,6 @@
 ---
 source: tui/src/app/tests.rs
-expression: "panel_text(&app, &tui)"
+expression: panel_text(&tui)
 ---
 ─ f12 · Sidebar ────────────────────────────────────────────────────────────────────────────────────
 
@@ -9,12 +9,12 @@ expression: "panel_text(&app, &tui)"
   s       Hide sidebar                             p       Presets ›
   t       Open in sidebar                          -       Hide pane
   a       Command Center                           z       Zoom pane
-                                                   ⇧h      Divider left
-  Move                                             ⇧l      Divider right
-  ← / h        Pane left                           =       Equal widths
-  ⇧tab / ↑ / k Previous tab                        r       Resize panes
-  tab / ↓ / j  Next tab                            ,       Minimum width
-                                                   .       Maximum width
+  o       Conversation only                        ⇧h      Divider left
+                                                   ⇧l      Divider right
+  Move                                             =       Equal widths
+  ← / h        Pane left                           r       Resize panes
+  ⇧tab / ↑ / k Previous tab                        ,       Minimum width
+  tab / ↓ / j  Next tab                            .       Maximum width
                                                    w       Close tab
 
   Esc cancel

@@ -122,6 +122,7 @@ define_keymap_actions! {
         focus_sidebar_tabs [Workspace] => "Open the sidebar tab chooser.",
         focus_sidebar_content [Workspace] => "Focus the side conversation, or hide it when already focused.",
         hide_pane [Workspace] => "Hide the focused sidebar pane.",
+        hide_all_sidebars [Workspace] => "Show the main conversation only with a key chord. A matching Agents binding takes priority in Command Center.",
         close_sidebar_tab [Workspace] => "Close the active sidebar tab.",
         sidebar_up [Workspace] => "Switch to the previous sidebar tab.",
         sidebar_down [Workspace] => "Switch to the next sidebar tab.",

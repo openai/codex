@@ -59,6 +59,7 @@ pub(in crate::keymap) fn register(
         (Pager, "mark_markdown", Char('v'), "v"),
         (Global, "choose_cloud_environment", Char('e'), "e"),
         (Global, "open_agents", Char('a'), "a"),
+        (Global, "hide_all_sidebars", Char('o'), "o"),
     ] {
         if remaining == 0 {
             break;
@@ -85,6 +86,10 @@ pub(in crate::keymap) fn register(
                 },
                 spec: format!("leader {spec}"),
             };
+            // An implicit shortcut must not invalidate an existing leader.
+            if binding.conflicts_with_workspace_shortcut() {
+                continue;
+            }
             if !resolved.chords.bindings.iter().any(|existing| {
                 binding.overlaps(existing.action) && existing.chord == binding.chord
             }) && !runtime_action_bindings(resolved)

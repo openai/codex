@@ -39,7 +39,7 @@ impl Pending {
 }
 
 impl App {
-    pub(super) fn latest_reaction_target(&self) -> Option<&str> {
+    pub(in crate::app) fn latest_reaction_target(&self) -> Option<&str> {
         let room = self.threads.dots.room.as_ref()?;
         let cells = match &self.overlay {
             Some(Overlay::Transcript(reader)) if reader.dot_composer_focused() => {

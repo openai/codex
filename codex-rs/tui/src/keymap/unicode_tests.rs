@@ -66,8 +66,13 @@ fn shifted_unicode_config_matches_terminal_events_and_capture() {
             ('Ф', KeyModifiers::SHIFT),
             ('Ф', KeyModifiers::NONE),
         ] {
-            let event = KeyEvent::new(KeyCode::Char(ch), other_modifiers | shift);
+            let event = KeyEvent {
+                base_layout: Some(('a', other_modifiers | KeyModifiers::SHIFT)),
+                ..KeyEvent::new(KeyCode::Char(ch), other_modifiers | shift)
+            };
             assert_eq!(runtime.list.action_for(event), Some(ListAction::MoveDown));
+            let bindings = std::collections::HashSet::from([runtime.list.move_down[0]]);
+            assert!(bindings.contains(&KeyBinding::from_event(event)));
             assert_eq!(
                 KeyBinding::from_event(event).normalized_parts(),
                 runtime.list.move_down[0].normalized_parts(),

@@ -257,6 +257,13 @@ impl TranscriptView {
         self.dot_focus.is_some()
     }
 
+    pub(crate) fn end_dot_navigation(&mut self) {
+        if self.dot_focus.take().is_some() {
+            self.cancel_beginning();
+            self.close_search_after_select_mode();
+        }
+    }
+
     pub(crate) fn focus_dot_entry(&mut self, cells: &[Arc<dyn HistoryCell>], index: usize) {
         if let Some(focus) = Focus::at(cells, index) {
             self.hold_position();
@@ -345,9 +352,7 @@ impl TranscriptView {
             && ((code == Char('c') && mods == KeyModifiers::CONTROL)
                 || (plain && matches!(code, Esc | Char('q'))))
         {
-            self.cancel_beginning();
-            self.dot_focus = None;
-            self.close_search_after_select_mode();
+            self.end_dot_navigation();
             return Some(ViewAction::ExitSelectMode);
         }
         let snapshot = self.snapshot_cells();

@@ -142,6 +142,7 @@ pub(crate) struct AppKeymap {
     pub(crate) focus_sidebar_content: Vec<KeyBinding>,
     pub(crate) focus_sidebar_tabs: Vec<KeyBinding>,
     pub(crate) hide_pane: Vec<KeyBinding>,
+    pub(crate) hide_all_sidebars: Vec<KeyBinding>,
     pub(crate) close_sidebar_tab: Vec<KeyBinding>,
     pub(crate) sidebar_up: Vec<KeyBinding>,
     pub(crate) sidebar_down: Vec<KeyBinding>,
@@ -831,6 +832,7 @@ impl RuntimeKeymap {
             classic_keymap.global.focus_sidebar_content = None;
             classic_keymap.global.focus_sidebar_tabs = None;
             classic_keymap.global.hide_pane = None;
+            classic_keymap.global.hide_all_sidebars = None;
             classic_keymap.global.close_sidebar_tab = None;
             classic_keymap.global.sidebar_up = None;
             classic_keymap.global.sidebar_down = None;
@@ -839,7 +841,16 @@ impl RuntimeKeymap {
             &classic_keymap
         };
         let defaults = RuntimeKeymapData::built_in_defaults();
-        let chords = Arc::new(RuntimeChordKeymap::from_config(keymap)?);
+        let mut chords = RuntimeChordKeymap::from_config(keymap)?;
+        // Check pane-only prefixes against the resolved defaults. They must not
+        // silently remove Undo or Voice when the conversation is already full width.
+        let pane_chords = chords
+            .bindings
+            .extract_if(.., |binding| {
+                binding.action == KeymapActionId::HIDE_ALL_SIDEBARS
+            })
+            .collect::<Vec<_>>();
+        let chords = Arc::new(chords);
         let side_toggle_default_is_shadowed = keymap.global.toggle_side_conversation.is_none()
             && ["ctrl-/", "ctrl-7"].into_iter().any(|alias| {
                 configured_main_surface_alias_is_used(keymap, alias)
@@ -914,6 +925,7 @@ impl RuntimeKeymap {
                 &[],
                 "tui.keymap.global.hide_pane",
             )?,
+            hide_all_sidebars: Vec::new(),
             close_sidebar_tab: resolve_bindings(
                 keymap.global.close_sidebar_tab.as_ref(),
                 &[],
@@ -2005,6 +2017,11 @@ impl RuntimeKeymap {
             }
         }
         resolved.configure_transcript_and_vim_defaults(keymap)?;
+        if !pane_chords.is_empty() {
+            Arc::make_mut(&mut resolved.chords)
+                .bindings
+                .extend(pane_chords);
+        }
         chords::leader_defaults::register(keymap, &mut resolved, workspace);
         resolved.validate_conflicts()?;
         chords::validate_chord_conflicts(&resolved)?;
@@ -2065,6 +2082,7 @@ impl RuntimeKeymapData {
                 focus_sidebar_content: Vec::new(),
                 focus_sidebar_tabs: Vec::new(),
                 hide_pane: Vec::new(),
+                hide_all_sidebars: Vec::new(),
                 close_sidebar_tab: Vec::new(),
                 sidebar_up: Vec::new(),
                 sidebar_down: Vec::new(),
@@ -4843,10 +4861,16 @@ mod tests {
         let runtime = RuntimeKeymap::from_config(&keymap).expect("config should parse");
         assert!(runtime.composer.toggle_shortcuts.is_empty());
         keymap.global.hide_pane = Some(KeybindingsSpec::Many(vec![]));
+        keymap.global.hide_all_sidebars = Some(KeybindingsSpec::Many(vec![]));
         keymap.global.focus_sidebar_content = Some(KeybindingsSpec::Many(vec![]));
         keymap.global.focus_pane_right = Some(KeybindingsSpec::Many(vec![]));
         let runtime = RuntimeKeymap::for_session(&keymap, /*workspace*/ true).unwrap();
-        for action in ["hide_pane", "focus_sidebar_content", "focus_pane_right"] {
+        for action in [
+            "hide_pane",
+            "hide_all_sidebars",
+            "focus_sidebar_content",
+            "focus_pane_right",
+        ] {
             assert!(
                 runtime
                     .primary_hint(KeymapContext::Global, action)

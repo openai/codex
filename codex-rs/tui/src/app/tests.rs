@@ -4540,6 +4540,18 @@ async fn handle_start_side_seeds_navigation_before_thread_started() -> Result<()
         refused.contains(parent_row) && refused.contains(child_row) && refused.contains('│'),
         "{refused}"
     );
+    // A refused switch keeps the side editor. Only a reported repeat belongs to the chord.
+    let only = KeyEvent::from(KeyCode::Char('o'));
+    let held =
+        KeyEvent::new_with_kind(KeyCode::Char('o'), KeyModifiers::NONE, KeyEventKind::Repeat);
+    keys!(leader, only, held, only);
+    app.chat_widget.flush_pending_composer_input();
+    assert_eq!(app.current_displayed_thread_id(), Some(side_thread_id));
+    assert_eq!(
+        app.chat_widget.composer_text_with_pending(),
+        "child draft!o"
+    );
+    keys!(KeyCode::Backspace.into());
     app.threads.pending_server_profiles.remove(&side_thread_id);
 
     let channel = Arc::clone(&app.threads.thread_event_channels[&side_thread_id].store);
@@ -4567,7 +4579,7 @@ async fn handle_start_side_seeds_navigation_before_thread_started() -> Result<()
             app.threads
                 .pending_server_profiles
                 .insert(side_thread_id, read_only.clone());
-            for completion in [main, KeyCode::Left.into()] {
+            for completion in [main, KeyCode::Left.into(), KeyCode::Char('o').into()] {
                 keys!(prefix, completion);
                 assert_eq!(app.current_displayed_thread_id(), Some(side_thread_id));
             }
@@ -4993,6 +5005,17 @@ async fn handle_start_side_seeds_navigation_before_thread_started() -> Result<()
         assert_eq!(divider_at(&tui, 0), column);
     }
     let zoom = KeyEvent::from(KeyCode::Char('z'));
+    // Conversation only also works from a zoomed side chat with a custom leader.
+    let draft = app.chat_widget.composer_text_with_pending();
+    keys!(prefix, zoom, prefix, KeyCode::Char('o').into());
+    assert_eq!(app.current_displayed_thread_id(), Some(parent_thread_id));
+    assert!(app.sidebar_is_hidden());
+    keys!(prefix, side);
+    assert_eq!(app.current_displayed_thread_id(), Some(side_thread_id));
+    assert_eq!(app.chat_widget.composer_text_with_pending(), draft);
+    side_frame(&mut app, &mut tui, wide)?;
+    assert_eq!(divider_at(&tui, 0), 197);
+
     keys!(prefix, zoom);
     assert!(app.conversation_frame.side_pane().is_none());
     let zoomed = side_frame(&mut app, &mut tui, wide)?;

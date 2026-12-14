@@ -19,7 +19,7 @@ use unicode_width::UnicodeWidthStr;
 
 #[tokio::test]
 async fn sidebar_links_restore_hidden_and_unfocused_tabs_until_a_manual_switch() -> Result<()> {
-    let (mut app, _events, _ops) = make_test_app_with_channels().await;
+    let (mut app, mut events, _ops) = make_test_app_with_channels().await;
     enable_side_retention(&mut app)?;
     app.local_settings.tui.animations = false;
     let mut tui = crate::tui::test_support::make_test_tui()?;
@@ -30,6 +30,34 @@ async fn sidebar_links_restore_hidden_and_unfocused_tabs_until_a_manual_switch()
     let state = |app: &App| (app.visible_sidebar_tab(), app.panel_focus());
     let guide = app.open_preview(&mut tui, &mut server, "guide.md").await?;
     app.hide_sidebar(&mut tui, &mut server).await?;
+    // A late file-link resolution must not take focus back from Conversation only.
+    app.open_agents_overview(&server);
+    app.focus_workspace_composer(&mut tui);
+    let link = FileLink {
+        path: "guide.md".into(),
+        location: None,
+    };
+    app.open_document(&mut tui, &mut server, parent, link)
+        .await?;
+    let leader = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL);
+    for key in [leader, KeyCode::Char('o').into()] {
+        Box::pin(app.handle_tui_event(&mut tui, &mut server, TuiEvent::Key(key))).await?;
+    }
+    assert!(!app.agents_overview.workspace.is_open());
+    let resolved = loop {
+        let event = tokio::time::timeout(std::time::Duration::from_secs(5), events.recv())
+            .await?
+            .expect("document resolver");
+        if matches!(event, AppEvent::SidebarDocumentResolved { .. }) {
+            break event;
+        }
+    };
+    assert!(matches!(
+        resolved,
+        AppEvent::SidebarDocumentResolved { path: Ok(_), .. }
+    ));
+    Box::pin(app.handle_event(&mut tui, &mut server, resolved)).await?;
+    assert_eq!(state(&app), (None, None));
     let notes = app.open_preview(&mut tui, &mut server, "notes.md").await?;
     let image = app
         .open_preview(&mut tui, &mut server, "figure.png")

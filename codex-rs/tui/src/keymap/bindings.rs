@@ -103,6 +103,11 @@ pub(crate) struct KeymapActionId {
 }
 
 impl KeymapActionId {
+    pub(crate) const HIDE_ALL_SIDEBARS: Self = Self {
+        context: KeymapContext::Global,
+        action: "hide_all_sidebars",
+    };
+
     pub(crate) fn is_side_pane(self) -> bool {
         self.context == KeymapContext::Global
             && matches!(
@@ -111,6 +116,7 @@ impl KeymapActionId {
                     | "focus_sidebar_content"
                     | "focus_sidebar_tabs"
                     | "hide_pane"
+                    | "hide_all_sidebars"
                     | "close_sidebar_tab"
                     | "sidebar_up"
                     | "sidebar_down"
@@ -343,6 +349,7 @@ define_runtime_action_bindings! {
         focus_sidebar_content,
         focus_sidebar_tabs,
         hide_pane,
+        hide_all_sidebars,
         close_sidebar_tab,
         sidebar_up,
         sidebar_down,
