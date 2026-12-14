@@ -85,6 +85,7 @@ impl McpRuntime {
                 &runtime_context.ready_environments,
             )
             || expected.client != config.client
+            || expected.mcp_oauth_credentials_store_mode != config.mcp_oauth_credentials_store_mode
             || expected.mcp_server_catalog.exposure() != config.mcp_server_catalog.exposure()
             || expected.host_cwd != config.host_cwd
             || expected.environment_use_mxc != config.environment_use_mxc

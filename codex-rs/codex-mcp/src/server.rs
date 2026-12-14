@@ -417,7 +417,9 @@ impl McpServerConnectionIdentity {
         if self.request_hook.is_some()
             || self.request_auth_provider.is_some()
             || self.runtime_auth.is_some()
-            || self.oauth_store.is_some()
+            || self
+                .oauth_store
+                .is_some_and(|(mode, _)| mode != OAuthCredentialsStoreMode::Disabled)
             || matches!(self.auth, McpServerAuth::EmaAuth)
         {
             return false;

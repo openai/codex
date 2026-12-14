@@ -121,7 +121,6 @@ impl McpConnectionSet {
             event_stream_connection: None,
             disabled_servers: Vec::new(),
             required_servers: Vec::new(),
-            optional_startup_deadline: OnceLock::new(),
             tool_plugin_context: Arc::new(ToolPluginContext::default()),
             prefix_mcp_tool_names,
             non_prefixed_mcp_tool_servers: Vec::new(),
@@ -153,7 +152,9 @@ impl McpConnectionSet {
                 tool_filter: ToolFilter::default(),
                 protocol_mode: crate::McpProtocolMode::Legacy,
                 startup_readiness: Default::default(),
+                optional_startup_deadline: Arc::default(),
                 connection: Arc::new(McpServerConnection {
+                    startup_retries: 0,
                     identity: None,
                     client,
                     startup_timeout: DEFAULT_STARTUP_TIMEOUT,
@@ -804,6 +805,7 @@ async fn connection_statuses_observe_clients_without_starting_them() {
                 error: "broken".to_string(),
                 is_authentication_required: false,
                 http_status: None,
+                retryable_since: None,
                 is_ema_authentication_required: false,
                 shutdown: None,
             },
@@ -814,6 +816,7 @@ async fn connection_statuses_observe_clients_without_starting_them() {
                 error: "login".to_string(),
                 is_authentication_required: true,
                 http_status: None,
+                retryable_since: None,
                 is_ema_authentication_required: false,
                 shutdown: None,
             },
@@ -904,6 +907,7 @@ async fn connection_statuses_follow_latest_reconnect_outcome() {
                         error: "retry failed".to_string(),
                         is_authentication_required: attempt == 0,
                         http_status: None,
+                        retryable_since: None,
                         is_ema_authentication_required: false,
                         shutdown: None,
                     }),
@@ -1077,6 +1081,7 @@ fn create_test_manager_with_failed_apps_startup(
         error: "startup failed".to_string(),
         is_authentication_required: false,
         http_status: None,
+        retryable_since: None,
         is_ema_authentication_required: false,
         shutdown: None,
     }))
@@ -3663,6 +3668,7 @@ async fn stable_catalog_revisions_ignore_terminal_optional_server_failures() {
             error: "optional startup failed".to_string(),
             is_authentication_required: false,
             http_status: None,
+            retryable_since: None,
             is_ema_authentication_required: false,
             shutdown: None,
         },
@@ -4703,6 +4709,7 @@ async fn list_all_tools_uses_shared_codex_apps_cache_when_client_startup_fails()
             error: "startup failed".to_string(),
             is_authentication_required: false,
             http_status: None,
+            retryable_since: None,
             is_ema_authentication_required: false,
             shutdown: None,
         },
@@ -4871,6 +4878,7 @@ async fn later_tool_list_retries_after_failed_reconnect_and_keeps_cached_tools()
                     error: "recreated startup failed".to_string(),
                     is_authentication_required: false,
                     http_status: None,
+                    retryable_since: None,
                     is_ema_authentication_required: false,
                     shutdown: None,
                 })
@@ -5754,6 +5762,7 @@ fn mcp_init_error_display_prompts_for_login_when_auth_required() {
             error: "OAuth refresh token was rejected: invalid_grant".to_string(),
             is_authentication_required: true,
             http_status: None,
+            retryable_since: None,
             is_ema_authentication_required: false,
             shutdown: None,
         },
@@ -5788,6 +5797,7 @@ fn mcp_init_error_display_identifies_oauth_reauthentication() {
         error: "authorization required: Bearer error=\"invalid_token\"".to_string(),
         is_authentication_required: true,
         http_status: None,
+        retryable_since: None,
         is_ema_authentication_required: false,
         shutdown: None,
     };
@@ -5854,6 +5864,7 @@ fn mcp_startup_failure_reason_requires_existing_oauth_and_auth_failure() {
             error: "startup failed".to_string(),
             is_authentication_required,
             http_status: None,
+            retryable_since: None,
             is_ema_authentication_required: false,
             shutdown: None,
         };
@@ -6034,7 +6045,9 @@ async fn manager_with_reusable_ready_server(
             refresh_timeout: DEFAULT_STARTUP_TIMEOUT,
             protocol_mode: crate::McpProtocolMode::Legacy,
             startup_readiness: Default::default(),
+            optional_startup_deadline: Arc::default(),
             connection: Arc::new(McpServerConnection {
+                startup_retries: 0,
                 identity: Some(reusable_server_identity("docs", config, runtime_context)),
                 client: create_ready_async_managed_client(tools).await,
                 startup_timeout: config
@@ -6490,7 +6503,9 @@ async fn reconciliation_reuses_connection_without_relisting_regular_tools() -> a
             refresh_timeout: DEFAULT_STARTUP_TIMEOUT,
             protocol_mode: crate::McpProtocolMode::Legacy,
             startup_readiness: Default::default(),
+            optional_startup_deadline: Arc::default(),
             connection: Arc::new(McpServerConnection {
+                startup_retries: 0,
                 identity: Some(reusable_server_identity("docs", &config, &runtime_context)),
                 client: AsyncManagedClient {
                     ema_auth: None,
@@ -6811,6 +6826,7 @@ async fn reconciliation_retries_non_oauth_authentication_failures() {
         error: "bearer token rejected".to_string(),
         is_authentication_required: true,
         http_status: None,
+        retryable_since: None,
         is_ema_authentication_required: false,
         shutdown: None,
     }))
@@ -7340,6 +7356,7 @@ async fn reconciliation_replaces_closed_connections() -> anyhow::Result<()> {
     let mut connected_client = view.connection.client().await?;
     connected_client.client = Arc::clone(&client);
     view.connection = Arc::new(McpServerConnection {
+        startup_retries: 0,
         identity: Some(reusable_server_identity("docs", &config, &runtime_context)),
         client: AsyncManagedClient {
             ema_auth: None,

@@ -135,6 +135,17 @@ impl RmcpClient {
         }
     }
 
+    /// Only retry explicit transient rejections before a session was established.
+    pub fn is_transient_http_initialize_error(error: &anyhow::Error) -> bool {
+        error.downcast_ref::<HandshakeError>().is_some_and(|error| {
+            matches!(error.status, Some(408 | 429 | 500 | 502 | 503 | 504))
+                && matches!(
+                    handshake_http_error(&error.source),
+                    Some(("send initialize request" | "send discover request", _))
+                )
+        })
+    }
+
     fn is_retryable_initialize_error(error: &anyhow::Error) -> bool {
         error.chain().any(|source| {
             source

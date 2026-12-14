@@ -244,6 +244,9 @@ async fn discovery_retries_remember_offers_across_transports() -> anyhow::Result
                 format!("{error:#}").contains("discovery failed"),
                 "{error:#}"
             );
+            assert_eq!(crate::startup_http_status(&error), Some(rejection_status));
+            let retryable = RmcpClient::is_transient_http_initialize_error(&error);
+            assert_eq!(retryable, rejection_status == 503);
         } else {
             result?;
         }

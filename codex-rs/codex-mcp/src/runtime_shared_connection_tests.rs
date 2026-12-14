@@ -66,6 +66,7 @@ async fn forced_refresh_replaces_pending_connection_without_interrupting_other_c
     let config = Arc::new(crate::mcp::tests::test_mcp_config(std::env::temp_dir()));
     let runtime = McpRuntime::empty(/*prefix_mcp_tool_names*/ true);
     runtime.current.store(Arc::new(PublishedMcpRuntime {
+        startup_input: None,
         connections: Arc::clone(&connections),
         config: Some(Arc::clone(&config)),
         auth: None,

@@ -234,7 +234,7 @@ impl CodexAppsStartupReconnect {
                     Err(error) => {
                         state.last_error = Some(error.clone());
                         state.consecutive_failures = state.consecutive_failures.saturating_add(1);
-                        let retry_after = codex_apps_reconnect_backoff(state.consecutive_failures);
+                        let retry_after = reconnect_backoff(state.consecutive_failures);
                         state.retry_not_before = Some(TokioInstant::now() + retry_after);
                         warn!(
                             error = %error,
@@ -306,7 +306,7 @@ impl StartupMeasurement {
     }
 }
 
-fn codex_apps_reconnect_backoff(consecutive_failures: u32) -> Duration {
+pub(crate) fn reconnect_backoff(consecutive_failures: u32) -> Duration {
     let exponent = consecutive_failures.saturating_sub(1).min(5);
     CODEX_APPS_RECONNECT_INITIAL_BACKOFF
         .saturating_mul(1 << exponent)
@@ -894,6 +894,7 @@ pub(crate) enum StartupOutcomeError {
     Failed {
         error: String,
         http_status: Option<u16>,
+        retryable_since: Option<TokioInstant>,
         is_authentication_required: bool,
         is_ema_authentication_required: bool,
         shutdown: Option<StartupShutdown>,
@@ -930,6 +931,8 @@ impl From<anyhow::Error> for StartupOutcomeError {
         Self::Failed {
             error: format!("{error:#}"),
             http_status: startup_http_status(&error),
+            retryable_since: RmcpClient::is_transient_http_initialize_error(&error)
+                .then(TokioInstant::now),
             is_authentication_required,
             is_ema_authentication_required: is_authentication_required
                 && (error.downcast_ref::<EmaTokenSourceError>().is_some()

@@ -416,7 +416,7 @@ impl McpConnectionSet {
             let optional_startup_deadline = if view.connection.startup_is_dormant() {
                 tokio::time::Instant::now() + optional_mcp_startup_grace
             } else {
-                *self
+                *view
                     .optional_startup_deadline
                     .get_or_init(|| tokio::time::Instant::now() + optional_mcp_startup_grace)
             };
@@ -425,6 +425,7 @@ impl McpConnectionSet {
                 .client
                 .tool_catalog_cache_context
                 .as_ref()
+                .filter(|_| view.connection.startup_retries == 0)
                 .map(|cache| {
                     cache.optional_startup_deadline(
                         optional_startup_deadline,

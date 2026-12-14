@@ -37,6 +37,7 @@ async fn stale_apps_refresh_does_not_publish() -> anyhow::Result<()> {
         .expect("Apps catalog is ready");
     let runtime = McpRuntime::empty(/*prefix_mcp_tool_names*/ true);
     runtime.current.store(Arc::new(PublishedMcpRuntime {
+        startup_input: None,
         connections: connections.clone(),
         config: Some(Arc::new(crate::mcp::tests::test_mcp_config(
             home.path().to_path_buf(),

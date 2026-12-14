@@ -89,6 +89,8 @@ use codex_protocol::protocol::McpStartupFailureReason;
 use codex_protocol::protocol::McpStartupStatus;
 use codex_protocol::protocol::McpToolCallBeginEvent;
 use codex_protocol::protocol::Op;
+use codex_protocol::protocol::SessionSource;
+use codex_protocol::protocol::SubAgentSource;
 use codex_protocol::protocol::ThreadSettingsOverrides;
 use codex_protocol::protocol::TurnSettingsUpdate;
 use codex_protocol::protocol::TurnSettingsUpdateOutcome;
@@ -4467,6 +4469,66 @@ async fn streamable_http_configured_auth_precedes_chatgpt_auth() -> anyhow::Resu
     drop(configured_auth_fixture);
     configured_auth_server.shutdown().await;
 
+    Ok(())
+}
+
+#[tokio::test]
+async fn next_turn_recovers_failed_http_startup_and_keeps_ready_server() -> anyhow::Result<()> {
+    skip_if_no_network!(Ok(()));
+
+    let model = responses::start_mock_server().await;
+    let recovering = MockServer::start().await;
+    let unavailable = wiremock::Mock::given(wiremock::matchers::method("POST"))
+        .respond_with(wiremock::ResponseTemplate::new(503))
+        .expect(3..)
+        .mount_as_scoped(&recovering)
+        .await;
+    let healthy = MockServer::start().await;
+    let (_, startup) = AppsTestServer::mount_with_startup_control(&healthy).await?;
+    let endpoint = |server: &MockServer| format!("{}/api/codex/ps/mcp", server.uri());
+    let env = remote_aware_environment_id();
+    let servers = serde_json::from_value(json!({
+        "recovering": {"url": endpoint(&recovering), "environment_id": env},
+        "healthy": {"url": endpoint(&healthy), "environment_id": env},
+    }))?;
+    let mut fixture = test_codex()
+        .with_model_info_override("gpt-5.4", |model| model.supports_search_tool = false)
+        .with_config(move |config| {
+            config.mcp_optional_startup_grace = Duration::ZERO;
+            config.mcp_servers.set(servers).expect("test servers");
+        })
+        .build_with_auto_env(&model)
+        .await?;
+    // Keep the server offline through the first turn's catalog refresh.
+    let first = mount_sse_once(&model, responses::sse_completed("offline")).await;
+    fixture.submit_turn("show available tools").await?;
+    let tool = "calendar_create_event";
+    let request = first.single_request();
+    assert!(request.tool_by_name("mcp__recovering", tool).is_none());
+
+    drop(unavailable);
+    AppsTestServer::mount(&recovering).await?;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(1)).await;
+    tokio::time::resume();
+
+    let next = mount_sse_once(&model, responses::sse_completed("ready")).await;
+    fixture.submit_turn("check again").await?;
+    let request = next.single_request();
+    assert!(request.tool_by_name("mcp__recovering", tool).is_some());
+    assert!(request.tool_by_name("mcp__healthy", tool).is_some());
+    assert_eq!(startup.initialize_attempts(), 1);
+
+    // The retry may have used new credentials. A subagent must fetch its own catalog.
+    recovering.reset().await;
+    let mut options = fixture.start_thread_options().await;
+    options.session_source = Some(SessionSource::SubAgent(SubAgentSource::Review));
+    fixture.codex = fixture.thread_manager.start_thread(options).await?.thread;
+    let child = mount_sse_once(&model, responses::sse_completed("child")).await;
+    fixture.submit_text_turn("show available tools").await?;
+    let request = child.single_request();
+    assert!(request.tool_by_name("mcp__recovering", tool).is_none());
+    assert!(request.tool_by_name("mcp__healthy", tool).is_some());
     Ok(())
 }
 
