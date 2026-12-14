@@ -106,8 +106,7 @@ runs:
           --profile-sha256 "$PROFILE_SHA256" --certificate-sha256 "$CERTIFICATE_SHA256"
           --team-id "$TEAM_ID")
         python3 .github/scripts/macos-signing/sign_macos_cli_package.py verify package "${profile_args[@]}"
-        xcrun stapler staple package/CodexCLI.app
-        xcrun stapler validate package/CodexCLI.app
+        bash .github/scripts/macos-signing/staple_macos_app.sh package/CodexCLI.app
         spctl --assess --type execute --verbose=4 package/CodexCLI.app
         python3 .github/scripts/macos-signing/sign_macos_cli_package.py verify package "${profile_args[@]}"
         mkdir verified
