@@ -736,8 +736,10 @@ async fn pending_mcp_action_uses_the_configured_reviewer(
                 assert_eq!(result["enabled"], true);
             }
             let instructions = verdict.instructions_text();
-            assert!(instructions.contains("guardian_board"));
-            assert!(instructions.contains("carries the same authority as that message"));
+            assert!(instructions.contains("list channels and subscribe"));
+            assert!(instructions.contains(
+                "Verify decisive grants and restrictions against original user messages"
+            ));
             assert!(!instructions.contains("Legacy conversation-history retrieval instructions."));
             assert!(
                 verdict
