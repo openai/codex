@@ -663,11 +663,21 @@ fn inaccessible_volume(error: &std::io::Error) -> bool {
         use windows_sys::Win32::Foundation::ERROR_BAD_NETPATH;
         use windows_sys::Win32::Foundation::ERROR_CONNECTION_UNAVAIL;
         use windows_sys::Win32::Foundation::ERROR_DEVICE_NOT_CONNECTED;
+        use windows_sys::Win32::Foundation::ERROR_NO_MEDIA_IN_DRIVE;
         use windows_sys::Win32::Foundation::ERROR_NOT_READY;
+        use windows_sys::Win32::Foundation::ERROR_UNRECOGNIZED_VOLUME;
+        // Windows assigns drive letters even when the media has no readable filesystem.
         matches!(
             error.raw_os_error().map(|code| code as u32),
-            Some(ERROR_NOT_READY | ERROR_DEVICE_NOT_CONNECTED | ERROR_BAD_NETPATH)
-        ) || error.raw_os_error() == Some(ERROR_CONNECTION_UNAVAIL as i32)
+            Some(
+                ERROR_BAD_NETPATH
+                    | ERROR_CONNECTION_UNAVAIL
+                    | ERROR_DEVICE_NOT_CONNECTED
+                    | ERROR_NOT_READY
+                    | ERROR_NO_MEDIA_IN_DRIVE
+                    | ERROR_UNRECOGNIZED_VOLUME
+            )
+        )
     }
     #[cfg(not(windows))]
     {
