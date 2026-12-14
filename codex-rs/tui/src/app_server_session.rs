@@ -418,6 +418,8 @@ pub(crate) struct AppServerSession {
     request_id_namespace: Option<Uuid>,
     next_request_id: i64,
     automatic_name_writes: HashMap<ThreadId, Arc<Semaphore>>,
+    // Blocking page layout can outlive an evicted row. Bound it across all views of this connection.
+    cloud_layout_slots: Arc<Semaphore>,
     /// Newly forked saved side chats and the names their first direct turn may replace.
     pub(crate) side_chat_fork_names: HashMap<ThreadId, Option<String>>,
     /// The newest docked replay refresh on this connection.
@@ -726,6 +728,7 @@ impl AppServerSession {
             request_id_namespace: None,
             next_request_id: 1,
             automatic_name_writes: HashMap::new(),
+            cloud_layout_slots: Arc::new(Semaphore::new(/*permits*/ 4)),
             side_chat_fork_names: HashMap::new(),
             pending_side_skills_refresh: None,
             attachment_subscribed: None,
@@ -824,6 +827,7 @@ impl AppServerSession {
             self.thread_params_mode,
         );
         view.request_id_namespace = Some(Uuid::new_v4());
+        view.cloud_layout_slots = Arc::clone(&self.cloud_layout_slots);
         view.remote_cwd_override = self.remote_cwd_override.clone();
         view.model_provider_override = self.model_provider_override.clone();
         view.history_support = self.history_support;
@@ -3525,6 +3529,7 @@ async fn started_thread_from_start_response(
 async fn started_thread_from_resume_response(
     mut response: ThreadResumeResponse,
     local_settings: &LocalSettings,
+    owner: ThreadSettingsOwner,
     cwd_convention: Option<PathConvention>,
 ) -> Result<AppServerStartedThread> {
     let blocks_direct_input = thread_blocks_direct_input(&response.thread);
@@ -3542,7 +3547,7 @@ async fn started_thread_from_resume_response(
         }
     }
     let session =
-        thread_session_state_from_thread_resume_response(&response, local_settings, cwd_convention)
+        thread_session_from_resume_response(&response, local_settings, owner, cwd_convention)
             .await
             .map_err(color_eyre::eyre::Report::msg)?;
     Ok(AppServerStartedThread {
@@ -3595,7 +3600,7 @@ async fn thread_session_state_from_thread_start_response(
         response.approval_policy,
         response.approvals_reviewer.to_core(),
         permission_profile,
-        Some(&response.sandbox),
+        response.sandbox.permission_profile_for_cwd(&cwd).ok(),
         response.active_permission_profile.clone().map(Into::into),
         cwd,
         decode_workspace_roots(
@@ -3614,18 +3619,20 @@ async fn thread_session_state_from_thread_start_response(
     Ok(session)
 }
 
-async fn thread_session_state_from_thread_resume_response(
+async fn thread_session_from_resume_response(
     response: &ThreadResumeResponse,
     local_settings: &LocalSettings,
+    owner: ThreadSettingsOwner,
     cwd_convention: Option<PathConvention>,
 ) -> Result<ThreadSessionState, String> {
-    // The server owns restored rules. This legacy projection is for display only;
-    // normal turns do not send it back as an execution override.
     let cwd = decode_thread_cwd(&response.cwd, cwd_convention).map_err(|err| err.to_string())?;
-    let permission_profile = response
-        .sandbox
-        .permission_profile_for_cwd(&cwd)
-        .map_err(|err| err.to_string())?;
+    // Cloud owns its rules. Probing matching paths on the client can block and describes
+    // the wrong filesystem even when the server's paths look native.
+    let permission_profile = match owner {
+        ThreadSettingsOwner::Server => response.sandbox.permission_profile_template(),
+        ThreadSettingsOwner::Client => response.sandbox.permission_profile_for_cwd(&cwd),
+    }
+    .map_err(|err| err.to_string())?;
     let mut session = thread_session_state_from_thread_response(
         &response.thread.id,
         response.thread.environments.as_deref(),
@@ -3637,8 +3644,8 @@ async fn thread_session_state_from_thread_resume_response(
         response.service_tier.clone(),
         response.approval_policy,
         response.approvals_reviewer.to_core(),
-        permission_profile,
-        Some(&response.sandbox),
+        permission_profile.clone(),
+        Some(permission_profile),
         response.active_permission_profile.clone().map(Into::into),
         cwd,
         decode_workspace_roots(
@@ -3675,8 +3682,8 @@ async fn thread_session_state_from_thread_fork_response(
         response.service_tier.clone(),
         response.approval_policy,
         response.approvals_reviewer.to_core(),
-        permission_profile,
-        Some(&response.sandbox),
+        permission_profile.clone(),
+        Some(permission_profile),
         response.active_permission_profile.clone().map(Into::into),
         cwd,
         decode_workspace_roots(
@@ -3780,7 +3787,7 @@ async fn thread_session_state_from_thread_response(
     approval_policy: AskForApproval,
     approvals_reviewer: codex_protocol::config_types::ApprovalsReviewer,
     permission_profile: PermissionProfile,
-    sandbox: Option<&codex_app_server_protocol::SandboxPolicy>,
+    confirmed_profile: Option<PermissionProfile>,
     active_permission_profile: Option<ActivePermissionProfile>,
     cwd: PathUri,
     runtime_workspace_roots: Vec<PathUri>,
@@ -3800,12 +3807,10 @@ async fn thread_session_state_from_thread_response(
         &local_settings.history,
     );
     let (log_id, entry_count) = codex_message_history::history_metadata(&history_config).await;
-    // Embedded sessions may substitute a local execution profile. Keep the wire
-    // projection even then, without changing how execution settings are adopted.
-    let confirmed_permissions = sandbox
-        .and_then(|policy| policy.permission_profile_for_cwd(&cwd).ok())
-        .map(|profile| {
-            std::sync::Arc::new(crate::session_state::ConfirmedPermissions {
+    Ok(ThreadSessionState {
+        // Embedded execution settings can differ from the server's confirmed profile.
+        confirmed_permissions: confirmed_profile.map(|profile| {
+            Arc::new(crate::session_state::ConfirmedPermissions {
                 profile,
                 active: active_permission_profile.clone(),
                 policy: approval_policy,
@@ -3813,9 +3818,7 @@ async fn thread_session_state_from_thread_response(
                 cwd: cwd.clone(),
                 roots: runtime_workspace_roots.clone(),
             })
-        });
-    Ok(ThreadSessionState {
-        confirmed_permissions,
+        }),
         read_only_history: false,
         thread_settings_confirmed: true,
         daybreak_enabled: false,
@@ -6029,6 +6032,7 @@ mod tests {
         let started = started_thread_from_resume_response(
             response.clone(),
             &crate::test_support::client_settings(&config),
+            ThreadSettingsOwner::Client,
             /*cwd_convention*/ None,
         )
         .await
@@ -6109,6 +6113,7 @@ mod tests {
         let started = started_thread_from_resume_response(
             multi,
             &crate::test_support::client_settings(&embedded_config),
+            ThreadSettingsOwner::Client,
             /*cwd_convention*/ None,
         )
         .await
@@ -6128,6 +6133,7 @@ mod tests {
         let started = started_thread_from_resume_response(
             empty_roots_response,
             &crate::test_support::client_settings(&config),
+            ThreadSettingsOwner::Client,
             Some(PathConvention::Posix),
         )
         .await
@@ -6194,10 +6200,24 @@ mod tests {
             .expect("Cloud history should load past a hidden page");
         // Activation was idle, but the unanchored Cloud page includes a live turn.
         response.thread = thread.clone();
-        let started =
-            started_thread_from_resume_response(response, &settings, /*cwd_convention*/ None)
-                .await
-                .unwrap();
+        response.sandbox = codex_app_server_protocol::SandboxPolicy::WorkspaceWrite {
+            writable_roots: response.runtime_workspace_roots.clone(),
+            network_access: true,
+            exclude_tmpdir_env_var: true,
+            exclude_slash_tmp: false,
+        };
+        let profile = response.sandbox.permission_profile_template().unwrap();
+        let started = started_thread_from_resume_response(
+            response,
+            &settings,
+            ThreadSettingsOwner::Server,
+            /*cwd_convention*/ None,
+        )
+        .await
+        .unwrap();
+        let session = started.session;
+        assert_eq!(session.permission_profile, profile);
+        assert_eq!(session.confirmed_permissions.unwrap().profile, profile);
         assert_eq!(started.turns, thread.turns);
         let cells = crate::thread_transcript::thread_to_transcript_cells(
             thread,
@@ -6288,7 +6308,7 @@ mod tests {
             AskForApproval::Never,
             codex_protocol::config_types::ApprovalsReviewer::User,
             PermissionProfile::read_only(),
-            /*sandbox*/ None,
+            /*confirmed_profile*/ None,
             /*active_permission_profile*/ None,
             test_path_buf("/tmp/project").abs().into(),
             Vec::new(),
@@ -6326,7 +6346,7 @@ mod tests {
             AskForApproval::Never,
             codex_protocol::config_types::ApprovalsReviewer::User,
             PermissionProfile::read_only(),
-            Some(&codex_app_server_protocol::SandboxPolicy::DangerFullAccess),
+            Some(PermissionProfile::Disabled),
             /*active_permission_profile*/ None,
             test_path_buf("/tmp/project").abs().into(),
             Vec::new(),

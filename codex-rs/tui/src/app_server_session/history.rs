@@ -3,6 +3,7 @@
 use codex_app_server_protocol::ThreadItem;
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::path::Path;
 
 use super::AppServerSession;
 use crate::history_cell::HistoryRenderMode;
@@ -28,6 +29,7 @@ use codex_app_server_protocol::TurnsPage;
 use codex_protocol::ThreadId;
 use color_eyre::eyre::Result;
 use color_eyre::eyre::WrapErr;
+use tokio_util::task::AbortOnDropHandle;
 
 pub(crate) const INITIAL_HISTORY_TURN_LIMIT: u32 = 5;
 const HISTORY_TURN_PAGE_LIMIT: u32 = 100;
@@ -832,19 +834,32 @@ impl AppServerSession {
             if state.held_items.is_some() || state.next_item_cursor.is_none() {
                 break;
             }
-            if budget.rows.is_none() {
+            let Some(row_limit) = budget.rows else {
                 continue;
-            }
+            };
             if let Some((config, local_settings)) = config.zip(local_settings) {
-                rendered_rows = rendered_history_rows(
-                    thread_id,
-                    thread,
-                    items,
-                    config,
-                    local_settings,
-                    width,
-                    rendered_rows,
-                );
+                let mode = if local_settings.tui.raw_output_mode {
+                    HistoryRenderMode::Raw
+                } else {
+                    HistoryRenderMode::Rich
+                };
+                let rows = rendered_rows..row_limit;
+                let measure = move |cwd: &Path, config: &Config| {
+                    rendered_history_rows(thread_id, cwd, items, config, mode, width, rows)
+                };
+                rendered_rows = if visible {
+                    // Layout must also leave Tokio's workers free to schedule redraws.
+                    let permit = self.cloud_layout_slots.clone().acquire_owned().await?;
+                    let cwd = thread.cwd.clone();
+                    let config = config.clone();
+                    let layout = tokio::task::spawn_blocking(move || {
+                        let _permit = permit;
+                        measure(cwd.as_path(), &config)
+                    });
+                    AbortOnDropHandle::new(layout).await?
+                } else {
+                    measure(thread.cwd.as_path(), config)
+                };
             } else {
                 rendered_rows = rendered_rows.saturating_add(items.len());
             }
@@ -929,32 +944,31 @@ async fn join_initial_pages(
 
 fn rendered_history_rows(
     thread_id: ThreadId,
-    thread: &Thread,
+    cwd: &Path,
     items: Vec<(String, ThreadItemPayload)>,
     config: &Config,
-    local_settings: &crate::local_settings::LocalSettings,
+    mode: HistoryRenderMode,
     width: u16,
-    rendered_rows: usize,
+    budget: std::ops::Range<usize>,
 ) -> usize {
     let visibility = if config.show_raw_agent_reasoning {
         RawReasoningVisibility::Visible
     } else {
         RawReasoningVisibility::Hidden
     };
-    let mode = if local_settings.tui.raw_output_mode {
-        HistoryRenderMode::Raw
-    } else {
-        HistoryRenderMode::Rich
-    };
     thread_items_to_transcript_cells(
         Some(thread_id),
-        thread.cwd.as_path(),
+        cwd,
         items.into_iter().map(|(_, item)| item),
         visibility,
         Some(config),
     )
     .into_iter()
-    .fold(rendered_rows, |rows, cell| {
+    .fold(budget.start, |rows, cell| {
+        // The page is already retained. Only measure enough to decide whether to page again.
+        if rows >= budget.end {
+            return rows;
+        }
         let height = usize::from(cell.desired_height_for_mode(width, mode));
         rows + height + usize::from(height != 0 && rows != 0 && !cell.is_stream_continuation())
     })

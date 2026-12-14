@@ -19,7 +19,9 @@ use codex_app_server_protocol::ClientRequest;
 use codex_app_server_protocol::JSONRPCErrorError;
 use codex_app_server_protocol::JSONRPCMessage;
 use codex_app_server_protocol::ThreadHistoryMode;
+use codex_app_server_protocol::ThreadItemsListCursor;
 use codex_app_server_protocol::ThreadSortKey;
+use codex_app_server_protocol::ThreadStatus::Idle;
 use codex_app_server_protocol::ThreadUnarchivedNotification;
 use futures::SinkExt;
 use futures::StreamExt;
@@ -2598,5 +2600,59 @@ async fn relevance_reranks_on_show_more_without_paging_again_for_a_visible_pin()
         _ => None,
     });
     assert_eq!(opened, Some(newer));
+    Ok(())
+}
+
+#[tokio::test]
+async fn visible_cloud_history_pages_without_ui_polls_and_stops_on_drop() -> Result<()> {
+    let app = make_test_app().await;
+    let (mut cloud, mut commands, _events) =
+        overview_session_stub(BackendId::new(), ThreadParamsMode::Cloud);
+    let id = ThreadId::new();
+    let mut load = Box::pin(cloud.prepare_thread_for_navigation(
+        &app.local_settings,
+        app.config.clone(),
+        id,
+        crate::app_server_session::ResumeModelSettings::PreserveExistingThread,
+        crate::app_server_session::HistoryHydrationScope::VisibleCloud,
+    ));
+    assert!(futures::poll!(&mut load).is_pending());
+    let command = commands.try_recv()?;
+    let CloudOperation::PrepareVisibleThread {
+        params,
+        mut history,
+        ..
+    } = command.operation
+    else {
+        panic!("expected a visible Cloud resume")
+    };
+    assert_eq!(params.thread_id, id.to_string());
+    let mut row = overview_thread(id, /*parent_thread_id*/ None, "Task", Idle);
+    row.history_mode = ThreadHistoryMode::Paginated;
+    let response = json!({
+        "thread": row, "model": "gpt-5.5", "modelProvider": row.model_provider,
+        "cwd": row.cwd, "approvalPolicy": "never", "approvalsReviewer": "user",
+        "sandbox": {"type": "readOnly"},
+    });
+    command.response.send(Ok(Ok(response))).unwrap();
+    assert!(futures::poll!(&mut load).is_pending());
+    let timeout = Duration::from_secs(5);
+    let mut older = tokio::time::timeout(timeout, async {
+        let items = history.recv().await.unwrap();
+        let turns = history.recv().await.unwrap();
+        let item = json!({"type": "agentMessage", "id": "reply", "text": "Hello"});
+        let page = json!({"data": [{"turnId": "t", "item": item}], "nextCursor": "older"});
+        items.response.send(Ok(Ok(page))).unwrap();
+        let page = json!({"data": [{"id": "t", "status": "completed", "items": []}]});
+        turns.response.send(Ok(Ok(page))).unwrap();
+        history.recv().await.unwrap()
+    })
+    .await?;
+    let cursor = Some(ThreadItemsListCursor::Opaque("older".into()));
+    assert!(matches!(older.operation, CloudOperation::Request(r)
+        if matches!(&*r, ClientRequest::ThreadItemsList { params, .. } if params.cursor == cursor)));
+
+    drop(load);
+    tokio::time::timeout(timeout, older.response.closed()).await?;
     Ok(())
 }
