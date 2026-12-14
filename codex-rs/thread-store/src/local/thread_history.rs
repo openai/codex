@@ -3,6 +3,7 @@ use std::sync::atomic::Ordering;
 
 use codex_app_server_protocol::ThreadHistoryChangeSet;
 use codex_app_server_protocol::ThreadItemPayload;
+use codex_app_server_protocol::TurnItemsView;
 use codex_app_server_protocol::TurnStatus;
 use codex_protocol::ThreadId;
 use codex_protocol::models::MessagePhase;
@@ -596,23 +597,36 @@ ON CONFLICT(thread_id, turn_id, item_id) DO UPDATE SET
         .await
         .map_err(thread_history_error)?;
 
-        // Keep summary item IDs on the turn row so reads do not need to scan every item in the
-        // turn.
+        // The historical first_user_item_id column points at the opening prompt.
+        // Only pre-turn compaction can precede a delivered prompt.
         match &item.payload {
-            ThreadItemPayload::UserMessage { .. } => {
+            ThreadItemPayload::UserMessage { .. }
+            | ThreadItemPayload::FunctionCallOutput { .. } => {
+                let user = matches!(item.payload, ThreadItemPayload::UserMessage { .. });
+                if !user && !TurnItemsView::is_delivered_prompt(&item.payload) {
+                    continue;
+                }
                 sqlx::query(
                     r#"
 UPDATE thread_turns
-SET first_user_item_id = COALESCE(first_user_item_id, ?)
-WHERE thread_id = ?
-  AND turn_id = ?
+SET first_user_item_id = ?1
+WHERE thread_id = ?2
+  AND turn_id = ?3
+  AND first_user_item_id IS NULL
   AND rollout_end_ordinal IS NULL
   AND status = 'inProgress'
+  AND (?4 OR NOT EXISTS (
+    SELECT 1 FROM thread_items
+    WHERE thread_id = ?2 AND turn_id = ?3 AND rollout_ordinal < ?5
+      AND item_type <> 'contextCompaction'
+  ))
                     "#,
                 )
                 .bind(item_id.as_str())
                 .bind(thread_id)
                 .bind(change.turn_id.as_str())
+                .bind(user)
+                .bind(rollout_ordinal)
                 .execute(&mut **transaction)
                 .await
                 .map_err(thread_history_error)?;
@@ -643,7 +657,6 @@ WHERE thread_id = ?
                 ..
             }
             | ThreadItemPayload::HookPrompt { .. }
-            | ThreadItemPayload::FunctionCallOutput { .. }
             | ThreadItemPayload::Plan { .. }
             | ThreadItemPayload::Reasoning { .. }
             | ThreadItemPayload::CommandExecution { .. }

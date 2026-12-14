@@ -793,8 +793,10 @@ async fn turn_start_steers_active_turn_and_returns_active_turn_id() -> Result<()
     Ok(())
 }
 
+#[test_case::test_case(TurnItemsView::Full; "full")]
+#[test_case::test_case(TurnItemsView::Summary; "summary")]
 #[tokio::test]
-async fn each_scheduled_run_has_its_own_prompt_after_restart() -> Result<()> {
+async fn each_scheduled_run_has_its_own_prompt_after_restart(view: TurnItemsView) -> Result<()> {
     let server = create_mock_responses_server_sequence_unchecked(vec![
         create_final_assistant_message_sse_response("First report")?,
         create_final_assistant_message_sse_response("Second report")?,
@@ -851,7 +853,7 @@ async fn each_scheduled_run_has_its_own_prompt_after_restart() -> Result<()> {
             cursor: None,
             limit: None,
             sort_direction: None,
-            items_view: Some(TurnItemsView::Full),
+            items_view: Some(view),
         })
         .await?;
     let page: ThreadTurnsListResponse = mcp.read_response(page_id).await?;

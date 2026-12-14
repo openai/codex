@@ -28,7 +28,7 @@ pub(super) struct ActiveTurn {
     start: i64,
     next_byte: i64,
     pub(super) count: i64,
-    saw_prompt: bool,
+    prompt_id: Option<String>,
     // Only the snapshot after the final patch can supply counts at completion.
     cwd: Option<LegacyAppPathString>,
     pub(super) patches: Vec<FilePatch>,
@@ -120,7 +120,14 @@ impl TurnCache {
                 let batch = std::mem::take(&mut items);
                 if matches!(turn.status, TurnStatus::Completed)
                     && let Ok(Some(position)) = local
-                        .completed_turn_metadata(rollout, &done.id, done.start, ordinal, done.count)
+                        .completed_turn_metadata(
+                            rollout,
+                            &done.id,
+                            done.start,
+                            ordinal,
+                            done.count,
+                            done.prompt_id.as_deref(),
+                        )
                         .await
                 {
                     let _ = self.save(rollout, &done, batch, Some(position)).await;
@@ -144,9 +151,15 @@ impl TurnCache {
                 if let ThreadItemPayload::CommandExecution { cwd, .. } = &payload {
                     turn.cwd = Some(cwd.clone());
                 }
-                let prompt = matches!(payload, ThreadItemPayload::UserMessage { .. });
-                let in_summary = prompt && !turn.saw_prompt;
-                turn.saw_prompt |= prompt;
+                // Only the history writer knows whether a first tool output delivered a
+                // prompt. Completion must confirm that exact ID before we can publish.
+                let in_summary = turn.prompt_id.is_none()
+                    && (matches!(payload, ThreadItemPayload::UserMessage { .. })
+                        || (turn.count == 1
+                            && matches!(payload, ThreadItemPayload::FunctionCallOutput { .. })));
+                if in_summary {
+                    turn.prompt_id = Some(payload.id().to_owned());
+                }
                 items.push(TurnItem {
                     ordinal,
                     payload,
@@ -174,6 +187,10 @@ pub(super) async fn extract_item_metadata(items: Vec<TurnItem>) -> Result<Vec<Co
     tokio::task::spawn_blocking(move || {
         items
             .into_iter()
+            .filter(|item| {
+                !(item.in_summary
+                    && matches!(item.payload, ThreadItemPayload::FunctionCallOutput { .. }))
+            })
             .map(|item| {
                 let item_id = item.payload.id().to_owned();
                 // The cache stores the item ID on every fact. Bound the

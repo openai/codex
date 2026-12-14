@@ -1,8 +1,10 @@
 //! Exercises metadata pagination and disclosure through persisted thread history.
 
+use anyhow::Context;
 use anyhow::Result;
 use app_test_support::MockResponsesConfig;
 use app_test_support::TestAppServer;
+use app_test_support::create_final_assistant_message_sse_response;
 use app_test_support::create_mock_responses_server_sequence_unchecked;
 use app_test_support::write_models_cache_with_models;
 use codex_app_server_protocol::ThreadHistoryMode;
@@ -16,6 +18,8 @@ use codex_utils_absolute_path::test_support::PathExt;
 use codex_utils_path_uri::LegacyAppPathString;
 use core_test_support::responses;
 use core_test_support::skip_if_remote;
+use core_test_support::streaming_sse::StreamingSseChunk;
+use core_test_support::streaming_sse::start_streaming_sse_server;
 use pretty_assertions::assert_eq;
 use serde_json::Value;
 use serde_json::json;
@@ -112,6 +116,117 @@ async fn resumed_summary_continues_into_metadata_list() -> Result<()> {
     Ok(())
 }
 
+#[test_case::test_case("codex_app", "send_message_to_thread"; "desktop")]
+#[test_case::test_case("codex_tui", "create_thread"; "tui")]
+#[tokio::test]
+async fn delegated_prompt_stays_in_the_summary_when_the_user_steers(
+    namespace: &str,
+    name: &str,
+) -> Result<()> {
+    let (release, gate) = tokio::sync::oneshot::channel();
+    let (finish, answer_gate) = tokio::sync::oneshot::channel();
+    let (model, _completions) = start_streaming_sse_server(vec![
+        vec![StreamingSseChunk {
+            gate: Some(gate),
+            body: responses::sse(vec![
+                responses::ev_response_created("first"),
+                responses::ev_completed("first"),
+            ]),
+        }],
+        vec![StreamingSseChunk {
+            gate: Some(answer_gate),
+            body: create_final_assistant_message_sse_response("Done.")?,
+        }],
+    ])
+    .await;
+    let home = TempDir::new()?;
+    MockResponsesConfig::new(model.uri()).write(home.path())?;
+    let mut server = TestAppServer::builder()
+        .with_codex_home(home.path())
+        .build_initialized()
+        .await?;
+    let thread = server
+        .start_thread(ThreadStartParams {
+            history_mode: Some(ThreadHistoryMode::Paginated),
+            ..Default::default()
+        })
+        .await?
+        .thread
+        .id;
+    let output = "<codex_delegation>
+    <source_thread_id>11111111-1111-4111-8111-111111111111</source_thread_id>
+    <input>Check the build.</input>
+</codex_delegation>";
+    let start = json!({
+        "threadId": thread, "input": [],
+        "toolOutput": {"namespace": namespace, "name": name, "output": output}
+    });
+    let started = rpc(&mut server, "turn/start", &start).await?;
+    let turn = started["turn"]["id"].as_str().context("started turn ID")?;
+    timeout(TIMEOUT, model.wait_for_request_count(/*count*/ 1)).await?;
+    let steer = json!({
+        "threadId": thread, "expectedTurnId": turn, "clientUserMessageId": "steer",
+        "input": [{"type": "text", "text": "Only report failures.", "text_elements": []}]
+    });
+    rpc(&mut server, "turn/steer", &steer).await?;
+    assert!(release.send(()).is_ok(), "mock model response gate closed");
+
+    // Reconnect after the steer is visible but before the model finishes the turn.
+    let opening: Value = timeout(TIMEOUT, server.read_notification("item/completed")).await??;
+    let steered: Value = timeout(TIMEOUT, server.read_notification("item/completed")).await??;
+    assert_eq!(steered["item"]["clientId"], "steer");
+    let resume = json!({
+        "threadId": thread, "excludeTurns": true, "initialTurnsPage": {"itemsView": "summary"}
+    });
+    let resumed = rpc(&mut server, "thread/resume", &resume).await?;
+    let running = &resumed["initialTurnsPage"]["data"][0];
+    assert_eq!(running["id"], turn);
+    assert_eq!(running["status"], "inProgress");
+    assert_eq!(running["items"], json!([opening["item"]]));
+
+    assert!(finish.send(()).is_ok(), "mock answer gate closed");
+    timeout(
+        TIMEOUT,
+        server.read_stream_until_notification_message("turn/completed"),
+    )
+    .await??;
+    let metadata = wait_for_metadata(&mut server, &thread, turn).await?;
+    let full = rpc(
+        &mut server,
+        LIST,
+        &json!({"threadId": thread, "itemsView": "full"}),
+    )
+    .await?;
+    let summary = rpc(
+        &mut server,
+        LIST,
+        &json!({"threadId": thread, "itemsView": "summary"}),
+    )
+    .await?;
+    let items = full["data"][0]["items"]
+        .as_array()
+        .context("full turn items")?;
+    let [prompt, user, answer] = items.as_slice() else {
+        panic!("expected delegation, steer and answer: {full}");
+    };
+    assert_eq!(prompt["output"], output);
+    assert_eq!(summary["data"][0]["items"], json!([prompt, answer]));
+    let records = metadata["data"]
+        .as_array()
+        .context("turn metadata records")?;
+    let [entry] = records.as_slice() else {
+        panic!("expected a single steer: {metadata}");
+    };
+    assert_eq!(entry["sourceItemId"], user["id"]);
+    assert_eq!(
+        entry["record"],
+        json!({
+            "type": "steer", "contentIndex": 0, "clientId": "steer", "input": user["content"][0]
+        })
+    );
+    Ok(())
+}
+
 async fn complete_with_metadata(
     server: &mut TestAppServer,
     thread: &str,
@@ -126,12 +241,17 @@ async fn complete_with_metadata(
     };
     let completed = server.start_turn_and_wait_for_completion(params).await?;
     let turn = completed.turn.id;
+    let page = wait_for_metadata(server, thread, &turn).await?;
+    Ok((turn, page))
+}
+
+async fn wait_for_metadata(server: &mut TestAppServer, thread: &str, turn: &str) -> Result<Value> {
     let params = json!({"threadId": thread, "turnId": turn});
     timeout(TIMEOUT, async {
         loop {
             let page = rpc(server, METADATA_LIST, &params).await?;
             if page["unavailableTurnIds"] == json!([]) {
-                return Ok((turn, page));
+                return Ok(page);
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
