@@ -61,6 +61,19 @@ impl DesktopRequest {
                 frames.schedule_frame();
                 return;
             };
+            #[cfg(target_os = "linux")]
+            {
+                let result = tokio::select! {
+                    biased;
+                    _ = tx.closed() => return,
+                    result = tokio::time::timeout_at(deadline.into(), crate::sidebar_file::perform(file, action, &path, permit)) =>
+                        result.unwrap_or(Err("Desktop portal timed out")),
+                };
+                if tx.send(result).is_ok() {
+                    frames.schedule_frame();
+                }
+            }
+            #[cfg(not(target_os = "linux"))]
             // A stalled desktop service must not block runtime shutdown.
             let _ = std::thread::Builder::new().spawn(move || {
                 let _permit = permit;
@@ -106,6 +119,12 @@ impl DesktopRequest {
                 }
                 Err(TryRecvError::Empty) => Err("Open timed out"),
                 Err(TryRecvError::Closed) => Err("Could not open file"),
+                // The Linux portal acknowledges submission, not the user's selection.
+                #[cfg(target_os = "linux")]
+                Ok(Ok(())) => {
+                    *self = Self::Idle;
+                    return;
+                }
                 Ok(result) => result,
             },
         };

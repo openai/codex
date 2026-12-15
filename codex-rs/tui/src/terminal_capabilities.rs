@@ -52,7 +52,15 @@ pub(crate) fn needs_image_paste_worker() -> bool {
 
 /// A forwarded terminal can be controlling a different desktop from the one running Codex.
 pub(crate) fn can_use_local_desktop() -> bool {
-    cfg!(target_os = "macos")
+    #[cfg(target_os = "linux")]
+    if is_wsl_session()
+        || ["DISPLAY", "WAYLAND_DISPLAY"]
+            .iter()
+            .all(|key| std::env::var_os(key).is_none_or(|v| v.is_empty()))
+    {
+        return false;
+    }
+    cfg!(any(target_os = "macos", target_os = "linux"))
         && std::io::stdin().is_terminal()
         && direct_stdout()
         && local_desktop_session()

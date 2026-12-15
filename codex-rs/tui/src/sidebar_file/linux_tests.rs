@@ -1,0 +1,64 @@
+#![cfg(test)]
+
+use super::*;
+use pretty_assertions::assert_eq;
+use std::io::Read;
+use std::os::unix::fs::symlink;
+
+#[tokio::test]
+async fn file_descriptor_stays_bound_to_the_observed_file() -> color_eyre::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("notes #1.txt");
+    let uri = PathUri::from_host_native_path(&path)?;
+    std::fs::write(&path, "one")?;
+    let file = LocalFile::inspect(&uri).await.expect("file");
+    let mut guard = GuardedFile::open(&path, file).expect("descriptor");
+    let changes = AsyncFd::new(guard.changes)?;
+    let moved = dir.path().join("moved");
+    std::fs::rename(&path, &moved)?;
+    let _event = tokio::time::timeout(Duration::from_secs(2), changes.readable()).await??;
+    std::fs::write(&path, "two")?;
+    let mut text = String::new();
+    guard.file.read_to_string(&mut text)?;
+    assert_eq!(text, "one");
+    assert_eq!(GuardedFile::open(&path, file).err(), Some(CHANGED));
+    let alias = dir.path().join("alias.txt");
+    symlink(&moved, &alias)?;
+    let original = LocalFile::inspect(&PathUri::from_host_native_path(moved)?)
+        .await
+        .expect("moved");
+    assert_eq!(GuardedFile::open(&alias, original).err(), Some(CHANGED));
+    Ok(())
+}
+
+#[tokio::test]
+async fn moving_a_resolved_ancestor_invalidates_the_guard_but_sibling_edits_do_not()
+-> color_eyre::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let output = dir.path().join("output");
+    let alias = dir.path().join("current");
+    std::fs::create_dir_all(output.join("assets"))?;
+    symlink(&output, &alias)?;
+    let path = alias.join("assets/image #1.txt");
+    std::fs::write(&path, "original")?;
+    let uri = PathUri::from_host_native_path(&path)?;
+    let file = LocalFile::inspect(&uri).await.expect("file");
+    let mut guard = GuardedFile::open(&path, file).expect("descriptor");
+    let mut events = File::from(guard.changes);
+    std::fs::write(output.join("assets/other.txt"), "unrelated")?;
+    let mut buf = [0; 512];
+    assert_eq!(
+        events.read(&mut buf).unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+
+    std::fs::rename(&output, dir.path().join("old"))?;
+    std::fs::create_dir_all(output.join("assets"))?;
+    std::fs::write(&path, "replacement")?;
+    assert!(events.read(&mut buf)? > 0);
+    let mut text = String::new();
+    guard.file.read_to_string(&mut text)?;
+    assert_eq!(text, "original");
+    assert_eq!(std::fs::read_to_string(path)?, "replacement");
+    Ok(())
+}

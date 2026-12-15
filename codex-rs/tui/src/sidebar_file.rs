@@ -5,6 +5,11 @@ use crate::terminal_hyperlinks::SAFE_WORKSPACE_EXTENSIONS;
 use codex_utils_path_uri::PathUri;
 use std::path::Path;
 
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub(crate) use linux::perform;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Viewer {
     Default,
@@ -28,13 +33,18 @@ impl LocalFile {
     pub(crate) fn actions(self) -> impl Iterator<Item = (char, &'static str, Action)> {
         let open = self.viewer.map(|viewer| {
             let label = match viewer {
+                Viewer::Default | Viewer::Preview if cfg!(target_os = "linux") => "open with…",
                 Viewer::Default => "open",
                 Viewer::Preview => "open in Preview",
             };
             ('o', label, Action::Open)
         });
-        open.into_iter()
-            .chain([('f', "show in Finder", Action::Reveal)])
+        let reveal = if cfg!(target_os = "linux") {
+            "show in folder"
+        } else {
+            "show in Finder"
+        };
+        open.into_iter().chain([('f', reveal, Action::Reveal)])
     }
 
     // A preview may have restricted the file to Finder. Never upgrade that decision.
@@ -198,7 +208,7 @@ impl LocalFile {
         })
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     pub(crate) fn perform(
         self,
         _: Action,
