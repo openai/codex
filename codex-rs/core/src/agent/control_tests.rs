@@ -1954,7 +1954,6 @@ async fn cold_resume_with_thread_instructions_preserves_lazy_v2_child_inheritanc
         SendMessageHandler
             .handle(ToolInvocation {
                 session: Arc::clone(session),
-                turn,
                 step_context: issuing_step,
                 cancellation_token: CancellationToken::new(),
                 tracker: Default::default(),

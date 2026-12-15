@@ -33,7 +33,6 @@ async fn request_user_input_rejects_restricted_threads() {
     .handle(ToolInvocation {
         session: Arc::new(session),
         step_context: StepContext::for_test(Arc::clone(&turn)),
-        turn,
         cancellation_token: tokio_util::sync::CancellationToken::new(),
         tracker: Arc::new(Mutex::new(TurnDiffTracker::default())),
         call_id: "call-1".into(),
@@ -113,7 +112,6 @@ async fn request_user_input_sets_non_blocking_outside_plan_mode(
             .handle(ToolInvocation {
                 session,
                 step_context: StepContext::for_test(Arc::clone(&turn)),
-                turn,
                 cancellation_token: tokio_util::sync::CancellationToken::new(),
                 tracker: Arc::new(Mutex::new(TurnDiffTracker::default())),
                 call_id: "call-1".into(),
@@ -237,7 +235,6 @@ async fn request_user_input_sets_blocking_from_turn_mode() {
             .handle(ToolInvocation {
                 session,
                 step_context: StepContext::for_test(Arc::clone(&turn)),
-                turn,
                 cancellation_token: tokio_util::sync::CancellationToken::new(),
                 tracker: Arc::new(Mutex::new(TurnDiffTracker::default())),
                 call_id: "call-1".into(),

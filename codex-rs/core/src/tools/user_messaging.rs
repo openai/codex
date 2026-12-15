@@ -68,7 +68,7 @@ pub(super) fn capture_delivery(
             // Nested results go back to JavaScript without a tool output in history.
             record_code_mode_delivery(
                 &invocation.session,
-                &invocation.turn.sub_id,
+                &invocation.step_context.turn.sub_id,
                 &invocation.call_id,
                 message,
             );
@@ -86,7 +86,12 @@ fn record_direct_delivery(
     text: impl AsRef<str> + Into<String>,
 ) {
     if let Some(state) = call_state {
-        let delivery = match invocation.turn.config.guardian_context_budgeting() {
+        let delivery = match invocation
+            .step_context
+            .turn
+            .config
+            .guardian_context_budgeting()
+        {
             ContextBudgeting::Fixed => {
                 guardian_truncate_text(text.as_ref(), GUARDIAN_MAX_ROOT_MESSAGE_TOKENS).0
             }

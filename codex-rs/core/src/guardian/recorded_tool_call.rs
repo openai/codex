@@ -169,7 +169,6 @@ pub(crate) async fn review_tool_call(
         let source = parsed_call.direct_source();
         let mut invocation = ToolInvocation {
             session: Arc::clone(session),
-            turn: Arc::clone(&step.turn),
             step_context: Arc::clone(&step),
             cancellation_token: cancellation.clone(),
             tracker: Default::default(),

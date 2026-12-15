@@ -83,7 +83,12 @@ impl TestSyncHandler {
         &self,
         invocation: ToolInvocation,
     ) -> Result<Box<dyn crate::tools::context::ToolOutput>, FunctionCallError> {
-        let ToolInvocation { payload, turn, .. } = invocation;
+        let ToolInvocation {
+            payload,
+            step_context,
+            ..
+        } = invocation;
+        let turn = step_context.turn.clone();
 
         let arguments = match payload {
             ToolPayload::Function { arguments } => arguments,

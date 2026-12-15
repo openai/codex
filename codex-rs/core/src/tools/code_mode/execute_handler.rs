@@ -188,7 +188,7 @@ impl CodeModeExecuteHandler {
         skip_all,
         fields(
             conversation.id = %invocation.session.thread_id,
-            turn_id = invocation.turn.sub_id.as_str(),
+            turn_id = invocation.step_context.turn.sub_id.as_str(),
             call_id = trace_id(&invocation.call_id),
             cell.id = tracing::field::Empty,
             outcome = "interrupted",
@@ -202,13 +202,13 @@ impl CodeModeExecuteHandler {
         let originating_call = invocation.originating_call().await;
         let ToolInvocation {
             session,
-            turn,
             step_context,
             call_id,
             tool_name,
             payload,
             ..
         } = invocation;
+        let turn = step_context.turn.clone();
 
         let mut telemetry = CodeModeToolCallGuard::new(
             &session,

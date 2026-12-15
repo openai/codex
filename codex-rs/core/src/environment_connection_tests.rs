@@ -57,7 +57,6 @@ async fn wait_invocation(attachment: Arc<EnvironmentAttachment>) -> ToolInvocati
     ToolInvocation {
         session: session.into(),
         step_context: StepContext::for_test(Arc::clone(&turn)),
-        turn,
         cancellation_token: CancellationToken::new(),
         tracker: Default::default(),
         call_id: "wait".into(),
@@ -133,7 +132,7 @@ async fn lifecycle_waits_for_recovery(retries: usize, recovery: Recovery) {
     let mut previous = None;
     let mut assert_model_status = async |status: &str| {
         let state = EnvironmentsState::from_turn_context_with_environments(
-            &wait.turn,
+            &wait.step_context.turn,
             &wait.step_context.environments,
             /*current_date*/ None,
             /*mapping*/ None,

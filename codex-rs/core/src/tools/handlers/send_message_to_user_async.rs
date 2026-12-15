@@ -95,11 +95,12 @@ impl ToolExecutor<ToolInvocation> for SendMessageToUserAsyncHandler {
         Box::pin(async move {
             let ToolInvocation {
                 session,
-                turn,
+                step_context,
                 call_id,
                 payload,
                 ..
             } = invocation;
+            let turn = step_context.turn.clone();
             let message = Self::parse_message(&payload)?;
 
             let item = TurnItem::AgentMessage(AgentMessageItem {

@@ -1,7 +1,6 @@
 use crate::original_image_detail::sanitize_original_image_detail;
 use crate::session::session::Session;
 use crate::session::step_context::StepContext;
-use crate::session::turn_context::TurnContext;
 use crate::session::turn_context::TurnEnvironment;
 use crate::tools::executed_tool_calls::PendingResultBody;
 use crate::turn_diff_tracker::TurnDiffTracker;
@@ -121,8 +120,6 @@ impl ToolEnvironments {
 #[derive(Clone)]
 pub struct ToolInvocation {
     pub session: Arc<Session>,
-    // TODO(sayan): Remove this compatibility field once handlers use `step_context.turn`.
-    pub turn: Arc<TurnContext>,
     pub(crate) step_context: Arc<StepContext>,
     pub cancellation_token: CancellationToken,
     pub tracker: SharedTurnDiffTracker,

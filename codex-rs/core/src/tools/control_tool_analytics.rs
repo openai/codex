@@ -35,8 +35,8 @@ impl Drop for ControlToolCallGuard<'_> {
             .analytics_events_client
             .track_control_tool_call(ControlToolCallFact {
                 thread_id: invocation.session.thread_id.to_string(),
-                turn_id: invocation.turn.sub_id.clone(),
-                turn_metadata: invocation.turn.turn_metadata_state.clone(),
+                turn_id: invocation.step_context.turn.sub_id.clone(),
+                turn_metadata: invocation.step_context.turn.turn_metadata_state.clone(),
                 call_id: invocation.call_id.to_string(),
                 cell_id: match &invocation.source {
                     ToolCallSource::CodeMode { cell_id, .. } => Some(cell_id.clone()),

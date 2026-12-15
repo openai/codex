@@ -101,15 +101,14 @@ impl ToolExecutor<ToolInvocation> for CurrentTimeHandler {
                 .time_provider
                 .current_time(invocation.session.thread_id)
                 .map_err(|err| {
-                    if invocation
-                        .turn
+                    if invocation.step_context.turn
                         .config
                         .features
                         .enabled(Feature::NonfatalClockReadErrors)
                     {
                         tracing::error!(
                             thread_id = %invocation.session.thread_id,
-                            turn_id = %invocation.turn.sub_id,
+                            turn_id = %invocation.step_context.turn.sub_id,
                             "failed to read current time for the clock tool; the clock provider may be stalled"
                         );
                         FunctionCallError::RespondToModel(CurrentTimeUnavailable::MESSAGE.to_string())

@@ -668,7 +668,6 @@ async fn guardian_allows_exec_command_additional_permissions_requests_past_polic
     let resp = handler
         .handle(ToolInvocation {
             session: Arc::clone(&session),
-            turn: Arc::clone(&turn_context),
             step_context,
             cancellation_token: CancellationToken::new(),
             tracker: Arc::new(tokio::sync::Mutex::new(TurnDiffTracker::new())),
@@ -794,7 +793,6 @@ async fn strict_auto_review_turn_grant_forces_guardian_for_exec_command_policy_s
     let resp = handler
         .handle(ToolInvocation {
             session: Arc::clone(&session),
-            turn: Arc::clone(&turn_context),
             step_context,
             cancellation_token: CancellationToken::new(),
             tracker: Arc::new(tokio::sync::Mutex::new(TurnDiffTracker::new())),
@@ -948,7 +946,6 @@ async fn delayed_exec_command_uses_its_captured_authority_after_next_turn_starts
     let handler = crate::tools::handlers::ExecCommandHandler::default();
     let invocation = handler.handle(ToolInvocation {
         session: Arc::clone(&session),
-        turn: Arc::clone(&action_turn),
         step_context,
         cancellation_token: CancellationToken::new(),
         tracker: Arc::new(tokio::sync::Mutex::new(TurnDiffTracker::new())),
@@ -1158,7 +1155,6 @@ async fn guardian_allows_unified_exec_additional_permissions_requests_past_polic
     let resp = handler
         .handle(ToolInvocation {
             session: Arc::clone(&session),
-            turn: Arc::clone(&turn_context),
             step_context,
             cancellation_token: CancellationToken::new(),
             tracker: Arc::clone(&tracker),
@@ -1284,7 +1280,6 @@ async fn exec_command_allows_sticky_turn_permissions_without_inline_request_perm
     let resp = handler
         .handle(ToolInvocation {
             session: Arc::clone(&session),
-            turn: Arc::clone(&turn_context),
             step_context,
             cancellation_token: CancellationToken::new(),
             tracker: Arc::new(tokio::sync::Mutex::new(TurnDiffTracker::new())),

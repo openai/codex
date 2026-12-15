@@ -809,7 +809,11 @@ impl ToolRegistry {
             &state.invocation
         } else {
             standalone = crate::agent::host::InvocationReservation::default();
-            standalone.reserve(&invocation.session, &invocation.turn, &invocation.call_id)?;
+            standalone.reserve(
+                &invocation.session,
+                &invocation.step_context.turn,
+                &invocation.call_id,
+            )?;
             &standalone
         };
         let cancellation_token = invocation.cancellation_token.clone();
@@ -819,10 +823,21 @@ impl ToolRegistry {
             .step_context
             .session_telemetry
             .clone()
-            .with_product_sku(invocation.turn.config.apps_mcp_product_sku.as_deref());
+            .with_product_sku(
+                invocation
+                    .step_context
+                    .turn
+                    .config
+                    .apps_mcp_product_sku
+                    .as_deref(),
+            );
         // TODO(anp): Reconcile these tags with TurnEnvironment::sandbox_context
         // instead of reporting the thread-wide backend for environment-scoped tools.
-        let sandbox_tags = invocation.turn.turn_metadata_state.sandbox_tags;
+        let sandbox_tags = invocation
+            .step_context
+            .turn
+            .turn_metadata_state
+            .sandbox_tags;
 
         {
             let mut active = invocation
@@ -979,7 +994,7 @@ impl ToolRegistry {
                 event.name = "codex.guardian_probe_comparison",
                 stage = "tool",
                 thread_id = %invocation.session.thread_id,
-                turn_id = %invocation.turn.sub_id,
+                turn_id = %invocation.step_context.turn.sub_id,
                 call_id = %invocation.call_id,
                 model = %invocation.step_context.settings.model_info.slug,
                 guardian_context_mode = crate::context::GuardianContextMode::from_history(conversation_history.as_ref()).as_str(),
@@ -1218,7 +1233,12 @@ async fn handle_any_tool(
     };
     super::user_messaging::capture_delivery(registered_tool, &invocation, &result, call_state);
     if result.result.contains_external_context()
-        && invocation.turn.config.memories.disable_on_external_context
+        && invocation
+            .step_context
+            .turn
+            .config
+            .memories
+            .disable_on_external_context
     {
         state_db::mark_thread_memory_mode_polluted(
             invocation.session.services.state_db.as_deref(),
@@ -1301,7 +1321,7 @@ async fn apply_post_tool_use(
     .await?;
     record_additional_contexts(
         &invocation.session,
-        &invocation.turn,
+        &invocation.step_context.turn,
         outcome.additional_contexts.clone(),
     )
     .or_cancel_tool(&invocation.cancellation_token)
@@ -1323,7 +1343,7 @@ fn function_post_tool_use_payload(
     let tool_name = function_hook_tool_name(&invocation.tool_name);
     let hooks = with_tool_environment_hooks(
         &invocation.session,
-        &invocation.turn,
+        &invocation.step_context.turn,
         &invocation.step_context.environments,
         &invocation.environments.hook_ids(),
         /*tool_cwd*/ None,

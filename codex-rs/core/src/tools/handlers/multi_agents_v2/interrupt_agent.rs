@@ -55,12 +55,12 @@ async fn handle_interrupt_agent(
 ) -> Result<Box<dyn ToolOutput>, FunctionCallError> {
     let ToolInvocation {
         session,
-        turn,
         step_context,
         payload,
         call_id,
         ..
     } = invocation;
+    let turn = step_context.turn.clone();
     let arguments = function_arguments(payload)?;
     let args: InterruptAgentArgs = parse_arguments(&arguments)?;
     let agent_id = resolve_agent_target(&session, &turn, &args.target).await?;

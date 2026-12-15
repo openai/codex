@@ -270,6 +270,7 @@ impl McpHandler {
             McpToolContext::from_prepared_call(
                 call,
                 invocation
+                    .step_context
                     .turn
                     .config
                     .mcp_servers
@@ -468,7 +469,7 @@ impl CoreToolRuntime for McpHandler {
             .services
             .executed_tool_calls
             .record_accepted_result(&invocation.source, &invocation.call_id, result);
-        let evidence_mode = node_repl_review_evidence_mode(&invocation.turn);
+        let evidence_mode = node_repl_review_evidence_mode(&invocation.step_context.turn);
         let cell_id = match &invocation.source {
             ToolCallSource::CodeMode { cell_id, .. } => Some(cell_id.as_str()),
             ToolCallSource::Direct if evidence_mode == NodeReplReviewEvidenceMode::Multimodal => {
@@ -536,7 +537,10 @@ impl CoreToolRuntime for McpHandler {
                 == Some(true)
         };
         let model_info = &invocation.step_context.settings.model_info;
-        let mode = ImagePreparationMode::for_model(&invocation.turn.config.features, model_info);
+        let mode = ImagePreparationMode::for_model(
+            &invocation.step_context.turn.config.features,
+            model_info,
+        );
         let mut captured_image_bytes = 0_usize;
         let mut items = content
             .iter()
@@ -851,7 +855,6 @@ mod tests {
             handler.pre_tool_use_payload(&ToolInvocation {
                 session: session.into(),
                 step_context: StepContext::for_test(Arc::clone(&turn)),
-                turn,
                 cancellation_token: tokio_util::sync::CancellationToken::new(),
                 tracker: Arc::new(Mutex::new(TurnDiffTracker::new())),
                 call_id: "call-mcp-pre".into(),
@@ -887,7 +890,6 @@ mod tests {
             handler.pre_tool_use_payload(&ToolInvocation {
                 session: session.into(),
                 step_context: StepContext::for_test(Arc::clone(&turn)),
-                turn,
                 cancellation_token: tokio_util::sync::CancellationToken::new(),
                 tracker: Arc::new(Mutex::new(TurnDiffTracker::new())),
                 call_id: "call-mcp-pre-builtin-like".into(),
@@ -919,7 +921,6 @@ mod tests {
                 &ToolInvocation {
                     session: session.into(),
                     step_context: StepContext::for_test(Arc::clone(&turn)),
-                    turn,
                     cancellation_token: tokio_util::sync::CancellationToken::new(),
                     tracker: Arc::new(Mutex::new(TurnDiffTracker::new())),
                     call_id: "call-mcp-rewrite-builtin-like".into(),
@@ -983,7 +984,6 @@ mod tests {
         let invocation = ToolInvocation {
             session: session.into(),
             step_context: StepContext::for_test(Arc::clone(&turn)),
-            turn,
             cancellation_token: tokio_util::sync::CancellationToken::new(),
             tracker: Arc::new(Mutex::new(TurnDiffTracker::new())),
             call_id: "call-mcp-post".into(),

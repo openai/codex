@@ -31,12 +31,17 @@ pub(crate) async fn notify_tool_start(
         return;
     }
     invocation
+        .step_context
         .turn
         .extension_data
-        .insert_arc(Arc::clone(&invocation.turn.config));
+        .insert_arc(Arc::clone(&invocation.step_context.turn.config));
     let thread_store = &invocation.session.services.thread_extension_data;
     let conversation_history = invocation.session.conversation_history_snapshot().await;
-    let root_turn_id = invocation.turn.turn_metadata_state.root_turn_id();
+    let root_turn_id = invocation
+        .step_context
+        .turn
+        .turn_metadata_state
+        .root_turn_id();
     let originating_item_id = invocation
         .originating_call()
         .await
@@ -54,8 +59,8 @@ pub(crate) async fn notify_tool_start(
                 guardian_probe: invocation.step_context.guardian_probe,
                 session_store: &invocation.session.services.session_extension_data,
                 thread_store,
-                turn_store: invocation.turn.extension_data.as_ref(),
-                turn_id: invocation.turn.sub_id.as_str(),
+                turn_store: invocation.step_context.turn.extension_data.as_ref(),
+                turn_id: invocation.step_context.turn.sub_id.as_str(),
                 root_turn_id: root_turn_id.as_deref(),
                 call_id: invocation.call_id.as_str(),
                 originating_item_id: originating_item_id.as_ref(),
@@ -121,7 +126,7 @@ pub(crate) async fn process_mcp_tool_result(
 pub(crate) async fn notify_tool_finish(invocation: &ToolInvocation, outcome: ToolCallOutcome) {
     notify_tool_finish_parts(
         invocation.session.as_ref(),
-        invocation.turn.as_ref(),
+        invocation.step_context.turn.as_ref(),
         invocation.call_id.as_str(),
         &invocation.tool_name,
         invocation.source.clone(),

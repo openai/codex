@@ -2738,7 +2738,6 @@ async fn guardian_review_retries_two_parse_failures_then_approves() -> anyhow::R
     let invocation = crate::tools::context::ToolInvocation {
         session: Arc::clone(&session),
         step_context: crate::session::step_context::StepContext::for_test(Arc::clone(&turn)),
-        turn,
         cancellation_token: CancellationToken::new(),
         tracker: Arc::new(tokio::sync::Mutex::new(
             crate::turn_diff_tracker::TurnDiffTracker::new(),

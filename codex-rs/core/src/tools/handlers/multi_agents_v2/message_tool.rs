@@ -46,11 +46,12 @@ pub(super) async fn handle_message_string_tool(
     let message = message_content(message)?;
     let ToolInvocation {
         session,
-        turn,
+        step_context,
         call_id,
         source,
         ..
     } = invocation;
+    let turn = step_context.turn.clone();
     let receiver_thread_id = resolve_agent_target(&session, &turn, &target).await?;
     analytics.set_receiver(receiver_thread_id);
     let resume_config =
