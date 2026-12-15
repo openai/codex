@@ -83,6 +83,7 @@ use codex_protocol::error::SandboxErr;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::ExecCommandSource;
 use codex_protocol::protocol::TerminalInteractionEvent;
+use codex_protocol::sandbox::SandboxType;
 use codex_protocol::shell_environment::is_non_inheritable_env_var;
 use codex_tools::ToolName;
 use codex_utils_head_tail_buffer::HeadTailBuffer;
@@ -582,6 +583,7 @@ impl UnifiedExecProcessManager {
             }
         };
         let UnifiedExecAttempt {
+            launch_started_at_ms,
             mut command_approval,
             process,
             mut metrics_sidecar,
@@ -671,6 +673,20 @@ impl UnifiedExecProcessManager {
                 );
                 event_ctx.model_context = Some(&model_context);
                 event_ctx.proposal_started_at_ms = started_at_ms;
+                // Legacy waits for the child to spawn, while MXC returns a launcher.
+                // Use the same start for both without moving the output collection deadline.
+                if started_at_ms.is_none()
+                    && matches!(
+                        process.sandbox_type(),
+                        Some(SandboxType::WindowsRestrictedToken | SandboxType::WindowsMxc)
+                    )
+                {
+                    event_ctx
+                        .turn
+                        .turn_timing_state
+                        .record_item_started(context.call_id.clone(), launch_started_at_ms)
+                        .await;
+                }
                 emitter.begin(event_ctx).await;
                 // Serialize remote collection with later polls and final transcript publication.
                 let interaction = if process.output_handles().drain_policy

@@ -52,8 +52,7 @@ use serde_json::Value;
 use serde_json::json;
 use std::fs;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
-use std::sync::atomic::Ordering;
+use std::sync::OnceLock;
 use std::time::Duration;
 use test_case::test_case;
 use tokio::net::TcpListener;
@@ -299,7 +298,8 @@ async fn respond_environment_info(
 async fn serve_exec_with_pushed_events(
     listener: TcpListener,
     scenario: PushedExecScenario,
-    process_started: Arc<AtomicBool>,
+    process_start_ms: Arc<OnceLock<i64>>,
+    windows_backend: Option<&'static str>,
     output_ready: Arc<tokio::sync::Notify>,
     drain_read_ready: Arc<tokio::sync::Notify>,
 ) -> PushedExecServerResult {
@@ -316,7 +316,9 @@ async fn serve_exec_with_pushed_events(
         let request = read_exec_server_json(&mut websocket, STARTUP_TIMEOUT).await;
         match request["method"].as_str() {
             Some("process/start") => {
-                process_started.store(true, Ordering::SeqCst);
+                process_start_ms
+                    .set(chrono::Utc::now().timestamp_millis())
+                    .expect("first process/start");
                 break request;
             }
             Some("environment/info") => {
@@ -496,11 +498,24 @@ async fn serve_exec_with_pushed_events(
         .await;
     }
 
+    let mut result = json!({ "processId": &process_id });
+    if let Some(backend) = windows_backend {
+        result["sandboxType"] = json!(backend);
+        // A post-launch timestamp must be distinguishable even on fast loopback.
+        let received_at_ms = *process_start_ms.get().expect("process/start");
+        timeout(STARTUP_TIMEOUT, async {
+            while chrono::Utc::now().timestamp_millis() <= received_at_ms {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("clock should advance before the launch response");
+    }
     send_exec_server_json(
         &mut websocket,
         json!({
             "id": process_start["id"],
-            "result": { "processId": &process_id }
+            "result": result
         }),
     )
     .await;
@@ -1138,13 +1153,19 @@ async fn exec_command_consumes_pushed_remote_process_events(
     }
     let response_mock = mount_sse_sequence(&server, responses).await;
     let exec_server_url = format!("ws://{}", listener.local_addr()?);
-    let process_started = Arc::new(AtomicBool::new(false));
+    let process_start_ms = Arc::new(OnceLock::new());
+    let windows_backend = match (scenario, foreign_cwd) {
+        (PushedExecScenario::ElevatedPowerShell, true) => Some("windowsRestrictedToken"),
+        (PushedExecScenario::Complete, true) => Some("windowsMxc"),
+        _ => None,
+    };
     let output_ready = Arc::new(tokio::sync::Notify::new());
     let drain_read_ready = Arc::new(tokio::sync::Notify::new());
     let exec_server = tokio::spawn(serve_exec_with_pushed_events(
         listener,
         scenario,
-        Arc::clone(&process_started),
+        Arc::clone(&process_start_ms),
+        windows_backend,
         Arc::clone(&output_ready),
         Arc::clone(&drain_read_ready),
     ));
@@ -1424,6 +1445,7 @@ timeout = 900
         )
         .await?;
     let mut saw_exec_command_begin = false;
+    let mut item_started_at_ms = None;
     let mut exec_command_begin_command = None;
     let mut saw_patch_denial_approval = false;
     let mut command_end = None;
@@ -1449,7 +1471,16 @@ timeout = 900
                 .context("turn should complete")??
                 .msg;
             match event {
+                EventMsg::ItemStarted(event) if event.item.id() == CALL_ID => {
+                    item_started_at_ms = Some(event.started_at_ms);
+                }
                 EventMsg::ExecCommandBegin(event) if event.call_id == CALL_ID => {
+                    if windows_backend.is_some() {
+                        let received_at_ms = *process_start_ms.get().expect("process/start");
+                        let started_at_ms = item_started_at_ms.expect("command ItemStarted");
+                        assert!((1..=received_at_ms).contains(&started_at_ms));
+                        assert_eq!(event.started_at_ms, started_at_ms);
+                    }
                     saw_exec_command_begin = true;
                     exec_command_begin_command = Some(event.command);
                     if cancel_after_exit || output_after_yield || terminate_initial_collection {
@@ -1579,7 +1610,7 @@ timeout = 900
                 .expect("upgrade rejection should include output")
                 .contains("upgrade the exec-server")
         );
-        assert!(!process_started.load(Ordering::SeqCst));
+        assert!(process_start_ms.get().is_none());
         exec_server.abort();
         return Ok(());
     }
