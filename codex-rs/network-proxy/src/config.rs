@@ -381,13 +381,13 @@ pub(crate) fn clamp_bind_addrs(
     socks_addr: SocketAddr,
     cfg: &NetworkProxyConfig,
 ) -> (SocketAddr, SocketAddr) {
-    let http_addr = clamp_non_loopback(
+    let mut http_addr = clamp_non_loopback(
         http_addr,
         cfg.dangerously_allow_non_loopback_proxy,
         "HTTP proxy",
         "dangerously_allow_non_loopback_proxy",
     );
-    let socks_addr = clamp_non_loopback(
+    let mut socks_addr = clamp_non_loopback(
         socks_addr,
         cfg.dangerously_allow_non_loopback_proxy,
         "SOCKS5 proxy",
@@ -407,16 +407,15 @@ pub(crate) fn clamp_bind_addrs(
         warn!(
             "unix socket proxying is enabled; ignoring dangerously_allow_non_loopback_proxy and clamping HTTP proxy to loopback"
         );
+        http_addr = SocketAddr::from(([127, 0, 0, 1], http_addr.port()));
     }
     if cfg.dangerously_allow_non_loopback_proxy && !socks_addr.ip().is_loopback() {
         warn!(
             "unix socket proxying is enabled; ignoring dangerously_allow_non_loopback_proxy and clamping SOCKS5 proxy to loopback"
         );
+        socks_addr = SocketAddr::from(([127, 0, 0, 1], socks_addr.port()));
     }
-    (
-        SocketAddr::from(([127, 0, 0, 1], http_addr.port())),
-        SocketAddr::from(([127, 0, 0, 1], socks_addr.port())),
-    )
+    (http_addr, socks_addr)
 }
 
 pub struct RuntimeConfig {
@@ -1085,10 +1084,12 @@ mod tests {
         let http_addr = "0.0.0.0:3128".parse::<SocketAddr>().unwrap();
         let socks_addr = "0.0.0.0:8081".parse::<SocketAddr>().unwrap();
 
+        let ipv6 = "[::1]:3128".parse::<SocketAddr>().unwrap();
         let (http_addr, socks_addr) = clamp_bind_addrs(http_addr, socks_addr, &cfg);
 
         assert_eq!(http_addr, "127.0.0.1:3128".parse::<SocketAddr>().unwrap());
         assert_eq!(socks_addr, "127.0.0.1:8081".parse::<SocketAddr>().unwrap());
+        assert_eq!(clamp_bind_addrs(ipv6, socks_addr, &cfg), (ipv6, socks_addr));
     }
 
     #[test]

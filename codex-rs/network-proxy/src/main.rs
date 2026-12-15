@@ -7,12 +7,14 @@ use clap::Parser;
 use codex_network_proxy::ConfigReloader;
 use codex_network_proxy::ConfigReloaderFuture;
 use codex_network_proxy::ConfigState;
+use codex_network_proxy::NetworkMitmCaConfig;
 use codex_network_proxy::NetworkProxy;
 use codex_network_proxy::NetworkProxyState;
 use codex_network_proxy::Platform;
 use codex_network_proxy::StaticNetworkProxyConfig;
 use std::io::Read;
-#[cfg(unix)]
+use std::io::Write;
+use std::net::SocketAddr;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -33,6 +35,48 @@ struct Args {
     #[cfg(unix)]
     #[arg(long, value_name = "PATH", requires = "strict")]
     policy_socket: Option<PathBuf>,
+    /// Host-local HTTP listener, independent of the exported policy endpoint.
+    #[arg(long, value_parser = parse_loopback_addr)]
+    http_addr: Option<SocketAddr>,
+    /// Host-local SOCKS listener, independent of the exported policy endpoint.
+    #[arg(long, value_parser = parse_loopback_addr)]
+    socks_addr: Option<SocketAddr>,
+    /// Publish listener addresses atomically at a fresh path protected from workload writes.
+    #[arg(long, value_name = "PATH")]
+    ready_file: Option<PathBuf>,
+    /// Use direct upstream transport even if policy permits environment proxies.
+    #[arg(long)]
+    ignore_proxy_env: bool,
+    /// Host-owned certificate material for the policy's TLS interception.
+    #[arg(long, requires = "mitm_ca_key", value_name = "PATH")]
+    mitm_ca_certificate: Option<String>,
+    /// Host-owned private key; never expose this file to the workload.
+    #[arg(long, requires = "mitm_ca_certificate", value_name = "PATH")]
+    mitm_ca_key: Option<String>,
+}
+
+fn parse_loopback_addr(value: &str) -> Result<SocketAddr> {
+    let addr: SocketAddr = value.parse()?;
+    ensure!(
+        addr.ip().is_loopback(),
+        "listener override must be loopback-only"
+    );
+    Ok(addr)
+}
+
+fn publish_readiness(path: &Path, proxy: &NetworkProxy, socks_enabled: bool) -> Result<()> {
+    let local = proxy.local_runtime().context("missing proxy listeners")?;
+    let parent = path.parent().context("missing readiness directory")?;
+    let mut staging =
+        tempfile::NamedTempFile::new_in(parent).context("create readiness staging file")?;
+    let status = serde_json::json!({
+        "http_addr": local.http_addr(),
+        "socks_addr": socks_enabled.then(|| local.socks_addr()),
+    });
+    staging.write_all(&serde_json::to_vec(&status)?)?;
+    staging.as_file().sync_all()?;
+    // Publish the complete file without replacing an existing readiness marker.
+    std::fs::hard_link(staging.path(), path).context("publish readiness at a new path")
 }
 
 impl Args {
@@ -152,6 +196,55 @@ impl codex_network_proxy::NetworkPolicyDecider for SocketPolicy {
     }
 }
 
+impl Args {
+    async fn build_proxy(&self, mut config: StaticNetworkProxyConfig) -> Result<NetworkProxy> {
+        if let (Some(certificate_file), Some(private_key_file)) =
+            (&self.mitm_ca_certificate, &self.mitm_ca_key)
+        {
+            config.network.mitm_ca = Some(NetworkMitmCaConfig {
+                certificate_file: certificate_file.clone(),
+                private_key_file: private_key_file.clone(),
+            });
+        }
+        ensure!(
+            config.network.mitm || config.network.mitm_ca.is_none(),
+            "CA override requires TLS interception in a policy"
+        );
+        if self.ignore_proxy_env {
+            config.network.allow_upstream_proxy = false;
+        }
+        ensure!(
+            self.ready_file.is_none() || config.network.enabled,
+            "disabled proxy cannot publish readiness"
+        );
+        let config_state = config
+            .build_state(Platform::native())
+            .context("failed to initialize network proxy policy")?;
+        let reloader = Arc::new(StaticConfigReloader {
+            state: config_state.clone(),
+        });
+        let state = NetworkProxyState::from_standalone_config(config_state, reloader);
+        let mut builder = NetworkProxy::builder().state(Arc::new(state));
+        if self.ready_file.is_some() || self.http_addr.is_some() || self.socks_addr.is_some() {
+            builder = builder.reserve_listeners();
+        }
+        #[cfg(unix)]
+        if let Some(path) = &self.policy_socket {
+            builder = builder.policy_decider(SocketPolicy {
+                path: path.clone(),
+                slots: tokio::sync::Semaphore::new(32),
+            });
+        }
+        if let Some(addr) = self.http_addr {
+            builder = builder.http_addr(addr);
+        }
+        if let Some(addr) = self.socks_addr {
+            builder = builder.socks_addr(addr);
+        }
+        builder.build_standalone().await
+    }
+}
+
 struct StaticConfigReloader {
     state: ConfigState,
 }
@@ -193,34 +286,17 @@ async fn main() -> Result<()> {
     let config = args
         .parse_config(&bytes)
         .with_context(|| format!("invalid network proxy config: {}", args.config.display()))?;
-    let config_state = config
-        .build_state(Platform::native())
-        .context("failed to initialize network proxy policy")?;
-    let reloader = Arc::new(StaticConfigReloader {
-        state: config_state.clone(),
-    });
-    let state = Arc::new(NetworkProxyState::from_standalone_config(
-        config_state,
-        reloader,
-    ));
-    let builder = NetworkProxy::builder();
-    #[cfg(unix)]
-    let builder = if let Some(path) = args.policy_socket {
-        builder.policy_decider(SocketPolicy {
-            path,
-            slots: tokio::sync::Semaphore::new(32),
-        })
-    } else {
-        builder
-    };
-    builder
-        .state(state)
-        .build_standalone()
-        .await?
-        .run()
-        .await?
-        .wait()
-        .await
+    let socks_enabled = config.network.enable_socks5;
+    let proxy = args.build_proxy(config).await?;
+    let handle = proxy.run().await?;
+    if let Some(path) = args.ready_file.as_ref() {
+        publish_readiness(path, &proxy, socks_enabled)?;
+    }
+    let result = handle.wait().await;
+    if let Some(path) = args.ready_file {
+        let _ = std::fs::remove_file(path);
+    }
+    result
 }
 
 #[cfg(test)]

@@ -188,3 +188,92 @@ async fn a_policy_socket_grants_only_a_complete_true_reply() {
         NetworkDecision::deny("policy_unavailable")
     );
 }
+
+#[test]
+fn listener_overrides_reject_non_loopback_and_require_both_ca_paths() {
+    for extra in [
+        vec!["--http-addr", "0.0.0.0:8080"],
+        vec!["--socks-addr", "[::]:8081"],
+        vec!["--mitm-ca-certificate", "/host/ca.pem"],
+        vec!["--mitm-ca-key", "/host/key.pem"],
+    ] {
+        let mut args = vec!["codex-network-proxy", "--config", "policy.json"];
+        args.extend(extra);
+        assert!(super::Args::try_parse_from(args).is_err());
+    }
+}
+
+#[tokio::test]
+async fn readiness_reports_reserved_ports_and_requests_are_enforced() -> anyhow::Result<()> {
+    use tokio::io::AsyncReadExt;
+    use tokio::io::AsyncWriteExt;
+    for enable_socks5 in [false, true] {
+        let config =
+            StaticNetworkProxyConfig::from_slice(&serde_json::to_vec(&json!({"network": {
+                "enabled": true, "enable_socks5": enable_socks5,
+                "proxy_url": "http://127.0.0.1:9876",
+                "socks_url": "socks5://127.0.0.1:9877",
+            }}))?)?;
+        let args = super::Args::try_parse_from([
+            "codex-network-proxy",
+            "--config",
+            "policy.json",
+            "--http-addr",
+            "127.0.0.1:0",
+            "--socks-addr",
+            "127.0.0.1:0",
+            "--ignore-proxy-env",
+        ])?;
+        let proxy = args.build_proxy(config.clone()).await?;
+        let handle = proxy.run().await?;
+        let local = proxy.local_runtime().expect("standalone listeners");
+        let dir = tempfile::tempdir()?;
+        let ready = dir.path().join("ready.json");
+        super::publish_readiness(&ready, &proxy, enable_socks5)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            assert_eq!(
+                std::fs::metadata(&ready)?.permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&std::fs::read(&ready)?)?,
+            json!({
+                "http_addr": local.http_addr(),
+                "socks_addr": enable_socks5.then(|| local.socks_addr()),
+            })
+        );
+        assert_ne!(local.http_addr().port(), 0);
+        assert!(super::publish_readiness(&ready, &proxy, enable_socks5).is_err());
+        let mut client = tokio::net::TcpStream::connect(local.http_addr()).await?;
+        client.write_all(b"GET http://exfiltrated.invalid/ HTTP/1.1\r\nHost: exfiltrated.invalid\r\nConnection: close\r\n\r\n").await?;
+        let mut response = Vec::new();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            client.read_to_end(&mut response),
+        )
+        .await??;
+        assert!(String::from_utf8(response)?.starts_with("HTTP/1.1 403"));
+        if enable_socks5 {
+            assert_ne!(local.socks_addr().port(), 0);
+            let mut socks = tokio::net::TcpStream::connect(local.socks_addr()).await?;
+            socks.write_all(&[5, 1, 0]).await?;
+            let mut response = [0; 2];
+            tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                socks.read_exact(&mut response),
+            )
+            .await??;
+            assert_eq!(response, [5, 0]);
+        }
+        let occupied = super::Args {
+            http_addr: Some(local.http_addr()),
+            ..args
+        };
+        assert!(occupied.build_proxy(config).await.is_err());
+        handle.shutdown().await?;
+    }
+    Ok(())
+}

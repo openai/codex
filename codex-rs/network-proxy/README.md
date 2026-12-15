@@ -153,6 +153,25 @@ command identity and never saves a domain grant.
 An unavailable engine, invalid reply, 30-second timeout, or more than 32 pending checks
 denies the affected request. Without `--policy-socket`, misses stay denied.
 
+### Run under a supervisor
+
+For a host supervisor, `--http-addr 127.0.0.1:0` and `--socks-addr 127.0.0.1:0`
+override only local listener addresses; the policy file is unchanged. Overrides must be
+loopback addresses. `--ready-file /run/proxy/generation-ready.json` atomically creates a
+new JSON file after listeners are reserved and started:
+`{"http_addr":"127.0.0.1:PORT","socks_addr":null}` (or the SOCKS address when enabled).
+Use a fresh path for each launch in a private supervisor directory. The workload must
+be unable to write or replace the file or any parent directory, or it can forge readiness.
+File permissions alone cannot protect the marker from a workload running as the same user.
+Monitor the process and close workload routing when it exits.
+
+`--ignore-proxy-env` disables environment-selected upstream proxies without changing the
+resolved policy, including for intercepted HTTPS. This permits direct transport when the
+host has its own routing adapter and avoids accidentally looping through inherited proxy
+variables. `--mitm-ca-certificate PATH --mitm-ca-key PATH` selects host-owned CA material
+when the policy already enables interception. Both paths are required; keep the private
+key outside the workload. These runtime options do not widen domain or method permissions.
+
 ### 3) Point a client at it
 
 For HTTP(S) traffic:

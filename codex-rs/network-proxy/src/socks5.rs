@@ -114,7 +114,7 @@ pub async fn run_socks5_with_std_listener(
     .await
 }
 
-async fn run_socks5_with_listener(
+pub(crate) async fn run_socks5_with_listener(
     state: Arc<NetworkProxyState>,
     listener: TcpListener,
     policy_decider: Option<Arc<dyn NetworkPolicyDecider>>,
@@ -122,11 +122,9 @@ async fn run_socks5_with_listener(
     enable_socks5_udp: bool,
     guard: ShutdownGuard,
 ) -> Result<()> {
-    let addr = listener
-        .local_addr()
-        .context("read SOCKS5 listener local addr")?;
-
-    info!("SOCKS5 proxy listening on {addr}");
+    if let Ok(addr) = listener.local_addr() {
+        info!("SOCKS5 proxy listening on {addr}");
+    }
 
     match state.network_mode().await {
         Ok(NetworkMode::Limited) => {

@@ -32,6 +32,7 @@ use anyhow::Context;
 use anyhow::Result;
 use clap::Parser;
 use codex_utils_absolute_path::AbsolutePathBuf;
+use rama_tcp::server::TcpListener;
 use serde::Deserialize;
 use serde::Serialize;
 use std::collections::HashMap;
@@ -187,6 +188,7 @@ pub struct NetworkProxyBuilder {
     http_addr: Option<SocketAddr>,
     socks_addr: Option<SocketAddr>,
     managed_by_codex: bool,
+    reserve_listeners: bool,
     managed_proxy_routing: ManagedProxyRouting,
     policy_decider: Option<Arc<dyn NetworkPolicyDecider>>,
     blocked_request_observer: Option<Arc<dyn BlockedRequestObserver>>,
@@ -200,6 +202,7 @@ impl Default for NetworkProxyBuilder {
             http_addr: None,
             socks_addr: None,
             managed_by_codex: true,
+            reserve_listeners: false,
             managed_proxy_routing: ManagedProxyRouting::default(),
             policy_decider: None,
             blocked_request_observer: None,
@@ -228,6 +231,13 @@ impl NetworkProxyBuilder {
     )]
     pub fn managed_by_codex(mut self, managed_by_codex: bool) -> Self {
         self.managed_by_codex = managed_by_codex;
+        self
+    }
+
+    /// Bind standalone listeners while building, so errors precede readiness and
+    /// address accessors report actual ports when zero was requested.
+    pub fn reserve_listeners(mut self) -> Self {
+        self.reserve_listeners = true;
         self
     }
 
@@ -353,6 +363,24 @@ impl NetworkProxyBuilder {
         // Reapply bind clamping for caller overrides so unix-socket proxying stays loopback-only.
         let (http_addr, socks_addr) =
             config::clamp_bind_addrs(requested_http_addr, requested_socks_addr, &current_cfg);
+        let (http_addr, socks_addr, reserved_listeners) = if self.reserve_listeners
+            && reserved_listeners.is_none()
+            && !self.managed_by_codex
+        {
+            let http = StdTcpListener::bind(http_addr).context("reserve HTTP proxy listener")?;
+            let socks = current_cfg
+                .enable_socks5
+                .then(|| StdTcpListener::bind(socks_addr).context("reserve SOCKS5 proxy listener"))
+                .transpose()?;
+            let reserved = ReservedListenerSet::new(http, socks);
+            (
+                reserved.http_addr()?,
+                reserved.socks_addr(socks_addr)?,
+                Some(reserved.into_reserved_listeners()),
+            )
+        } else {
+            (http_addr, socks_addr, reserved_listeners)
+        };
 
         #[cfg(target_os = "windows")]
         let windows_runtime = windows_ingress.map(|ingress| {
@@ -1881,8 +1909,18 @@ impl NetworkProxy {
         }
 
         let reserved_listeners = local.reserved_listeners.as_ref();
-        let http_listener = reserved_listeners.and_then(|listeners| listeners.take_http());
-        let socks_listener = reserved_listeners.and_then(|listeners| listeners.take_socks());
+        // A supervisor can publish readiness as soon as run() returns. Register both
+        // reserved sockets with the runtime before starting either task.
+        let http_listener = reserved_listeners
+            .and_then(|listeners| listeners.take_http())
+            .map(TcpListener::try_from)
+            .transpose()
+            .context("convert reserved HTTP proxy listener")?;
+        let socks_listener = reserved_listeners
+            .and_then(|listeners| listeners.take_socks())
+            .map(TcpListener::try_from)
+            .transpose()
+            .context("convert reserved SOCKS5 proxy listener")?;
 
         let mut listeners = ProxyListeners::new();
         let http_state = self.state.clone();
@@ -1891,7 +1929,7 @@ impl NetworkProxy {
         listeners.spawn(move |guard| async move {
             match http_listener {
                 Some(listener) => {
-                    http_proxy::run_http_proxy_with_std_listener(
+                    http_proxy::run_http_proxy_with_listener(
                         http_state,
                         listener,
                         http_decider,
@@ -1921,7 +1959,7 @@ impl NetworkProxy {
             listeners.spawn(move |guard| async move {
                 match socks_listener {
                     Some(listener) => {
-                        socks5::run_socks5_with_std_listener(
+                        socks5::run_socks5_with_listener(
                             socks_state,
                             listener,
                             socks_decider,
