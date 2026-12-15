@@ -67,7 +67,9 @@ fn sensitive_capture_returns_a_denial_without_logging_the_path() -> std::io::Res
     }
 
     let logs = std::fs::read_to_string(capture.path())?;
-    assert!(logs.contains(ordinary_path));
+    assert!(logs.contains(&format!(
+        "recorded sandbox violation: resource=filesystem backend=seatbelt reason=permission_denied path={ordinary_path}"
+    )));
     assert!(!logs.contains(sensitive_path));
     Ok(())
 }
