@@ -4754,6 +4754,7 @@ pub(super) enum HistoryCapabilities {
     ThreadStartDuringLegacyShutdown,
     ConfigReadUnsupported(i64),
     ConfigReadFails,
+    ConfigRequirementsReadFails,
     LegacyRateLimits,
     LegacyRateLimitsIgnoresThreadId,
     SuperBindingsUnsupported,
@@ -5071,9 +5072,14 @@ pub(super) async fn start_recording_app_server_with_realtime_speech(
                                 message: "unknown variant `config/read`".to_string(),
                             },
                         })
-                    } else if history_capabilities == HistoryCapabilities::ConfigReadFails
-                        && request.method == "config/read"
-                    {
+                    } else if matches!(
+                        (history_capabilities, request.method.as_str()),
+                        (HistoryCapabilities::ConfigReadFails, "config/read")
+                            | (
+                                HistoryCapabilities::ConfigRequirementsReadFails,
+                                "configRequirements/read"
+                            )
+                    ) {
                         JSONRPCMessage::Error(JSONRPCError {
                             id: request_id,
                             error: JSONRPCErrorError {

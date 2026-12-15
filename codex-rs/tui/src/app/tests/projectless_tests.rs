@@ -1,6 +1,7 @@
 //! Exercise implicit defaults and permission inheritance through TUI session requests.
 
 use super::session_lifecycle_requests::HistoryCapabilities;
+use super::session_lifecycle_requests::recorded_params;
 use super::session_lifecycle_requests::start_recording_app_server_with_history;
 use super::*;
 use crate::app::session_lifecycle::FreshSessionStart;
@@ -9,6 +10,11 @@ use pretty_assertions::assert_eq;
 
 #[tokio::test]
 async fn projectless_new_uses_the_reviewer_for_the_final_permissions() -> Result<()> {
+    check_projectless_new(HistoryCapabilities::Current).await?;
+    check_projectless_new(HistoryCapabilities::ConfigRequirementsReadFails).await
+}
+
+async fn check_projectless_new(capabilities: HistoryCapabilities) -> Result<()> {
     let (mut app, _events, _) = make_test_app_with_channels().await;
     let home = tempfile::tempdir()?;
     let cwd = tempfile::tempdir()?;
@@ -21,7 +27,25 @@ async fn projectless_new_uses_the_reviewer_for_the_final_permissions() -> Result
     assert_eq!(app.config.approvals_reviewer, ApprovalsReviewer::User);
     let previous = ThreadId::new();
     app.configure_test_session_quiet(test_thread_session(previous, cwd.path().to_path_buf()));
-    let mut server = crate::start_embedded_app_server_for_picker(&app.config).await?;
+    let requirements = home.path().join("requirements.toml");
+    if matches!(capabilities, HistoryCapabilities::Current) {
+        std::fs::write(
+            &requirements,
+            "allowed_approval_policies = ['never', 'on-request']",
+        )?;
+    }
+    let (mut server, requests, proxy) = start_recording_app_server_with_history(
+        &app.config,
+        capabilities,
+        /*blocked_thread_list*/ None,
+        /*failed_thread_name*/ None,
+        crate::app_server_session::ThreadParamsMode::Embedded,
+        LoaderOverrides {
+            system_requirements_path: Some(requirements),
+            ..LoaderOverrides::without_managed_config_for_tests()
+        },
+    )
+    .await?;
     let mut tui = crate::tui::test_support::make_test_tui()?;
     tui.pause_events();
     app.start_fresh_session(
@@ -37,7 +61,15 @@ async fn projectless_new_uses_the_reviewer_for_the_final_permissions() -> Result
         app.chat_widget.config_ref().approvals_reviewer,
         ApprovalsReviewer::User
     );
+    assert!(!recorded_params(&requests, "configRequirements/read").is_empty());
+    let starts = recorded_params(&requests, "thread/start");
+    assert!(starts[0]["approvalPolicy"].is_null());
+    assert_eq!(
+        app.config.permissions.approval_policy.value(),
+        AskForApproval::OnRequest.to_core()
+    );
     server.shutdown().await?;
+    proxy.await??;
     Ok(())
 }
 

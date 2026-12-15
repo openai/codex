@@ -1579,7 +1579,7 @@ impl App {
         app_server: &mut AppServerSession,
         session_start_source: Option<ThreadStartSource>,
     ) -> Result<PreparedFreshSession> {
-        let (config, local_settings, choices) =
+        let (config, local_settings, mut choices) =
             crate::boxed_future!(self.load_new_session_config(app_server))
                 .await
                 .map_err(|err| {
@@ -1593,6 +1593,11 @@ impl App {
             Some((_, environment)) => CloudThreadStart::Saved(environment.id.clone()),
             None => CloudThreadStart::Project(self.backend_preference_context.local_cwd.as_deref()),
         };
+        let selected_profile = self.new_session_permission_selection();
+        // A same-directory picker edit supersedes selectors, retaining configured roots and rules.
+        if let Some(selection) = &selected_profile {
+            choices.apply_permission_selection(selection);
+        }
         let (started, thread) = crate::boxed_future!(app_server.start_thread_with_environment(
             crate::session_start::SessionStartConfig {
                 local_settings: &local_settings,
@@ -1610,6 +1615,12 @@ impl App {
         })?;
         self.claim_started_thread(app_server, started.session.thread_id)
             .await?;
+        if let Some(selection) = selected_profile {
+            self.threads
+                .overview
+                .selected_permission_profiles
+                .insert(started.session.thread_id, selection.profile_id);
+        }
         Ok(PreparedFreshSession {
             started,
             thread,

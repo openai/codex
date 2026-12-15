@@ -45,7 +45,10 @@ pub(crate) use history::INITIAL_HISTORY_TURN_LIMIT;
 pub(crate) use history::thread_items_page_params;
 pub(crate) use side_chat_history::SideChat;
 pub(crate) use side_chat_history::side_chat_prompt_preview;
+pub(crate) use startup_launch::StartupApprovalPolicy;
+pub(crate) use startup_launch::StartupApprovalsReviewer;
 pub(crate) use startup_launch::StartupLaunchChoices;
+use startup_launch::StartupSandbox;
 pub(crate) use thread_list::CLOUD_ORIGINATORS;
 pub(crate) use thread_list::discovery_originators;
 
@@ -1456,11 +1459,7 @@ impl AppServerSession {
             self.thread_params_mode(),
             remote_cwd_override.or(self.remote_cwd_override.as_deref()),
             session_start_source,
-            choices.as_ref().map_or(
-                startup_launch::StartupApprovalsReviewer::Config,
-                |choices| choices.approvals_reviewer,
-            ),
-            &startup_launch::StartupApprovalPolicy::ResolvedConfig,
+            choices,
         );
         // Visualization text alone would replace any instructions the server couldn't report.
         if defaults_unavailable && config.developer_instructions.is_none() {
@@ -1493,6 +1492,23 @@ impl AppServerSession {
             params.approval_policy = selected_profile.approval_policy;
             params.approvals_reviewer = selected_profile.approvals_reviewer.map(Into::into);
             remove_permission_config_overrides(&mut params.config);
+        } else if let Some(StartupApprovalPolicy::Projectless(policy)) =
+            choices.map(|choices| &choices.approval_policy)
+            && let Ok(response) = self
+                .request_handle()
+                .request_typed::<ConfigRequirementsReadResponse>(
+                    ClientRequest::ConfigRequirementsRead {
+                        request_id: self.next_request_id(),
+                        params: None,
+                    },
+                )
+                .await
+            && response
+                .requirements
+                .and_then(|r| r.allowed_approval_policies)
+                .is_none_or(|allowed| allowed.contains(policy))
+        {
+            params.approval_policy = Some(*policy);
         }
         if self.history_support == ThreadHistorySupport::LegacyOnly {
             params.history_mode = None;
@@ -2928,8 +2944,7 @@ pub(crate) async fn start_thread_with_request_handle(
         thread_params_mode,
         remote_cwd_override.as_deref(),
         /*session_start_source*/ None,
-        launch_choices.approvals_reviewer,
-        &launch_choices.approval_policy,
+        Some(&launch_choices),
     );
     apply_prewarm_reasoning_summary(&mut params, &config, &request_handle);
     let additional_dirs = std::mem::take(&mut launch_choices.additional_dirs);
@@ -3272,8 +3287,7 @@ pub(crate) fn thread_start_params_from_config(
         thread_params_mode,
         remote_cwd_override,
         session_start_source,
-        startup_launch::StartupApprovalsReviewer::Config,
-        &startup_launch::StartupApprovalPolicy::ResolvedConfig,
+        /*choices*/ None,
     )
 }
 
@@ -3311,8 +3325,7 @@ fn thread_start_params_with_reviewer(
     thread_params_mode: ThreadParamsMode,
     remote_cwd_override: Option<&std::path::Path>,
     session_start_source: Option<ThreadStartSource>,
-    reviewer_source: startup_launch::StartupApprovalsReviewer,
-    policy_source: &startup_launch::StartupApprovalPolicy,
+    choices: Option<&StartupLaunchChoices>,
 ) -> ThreadStartParams {
     if thread_params_mode.settings_owner() == ThreadSettingsOwner::Server {
         return ThreadStartParams {
@@ -3321,16 +3334,35 @@ fn thread_start_params_with_reviewer(
             ..ThreadStartParams::default()
         };
     }
-    let permissions = permissions_selection_from_config(config, thread_params_mode);
-    let sandbox = permissions
-        .is_none()
-        .then(|| {
-            sandbox_mode_from_permission_profile(
-                &config.permissions.effective_permission_profile(),
-                config.cwd.as_path(),
-            )
-        })
-        .flatten();
+    let (sandbox, policy_source, reviewer_source) = match choices {
+        Some(choices) => (
+            &choices.sandbox,
+            &choices.approval_policy,
+            choices.approvals_reviewer,
+        ),
+        None => (
+            &StartupSandbox::ResolvedConfig,
+            &StartupApprovalPolicy::ResolvedConfig,
+            StartupApprovalsReviewer::Config,
+        ),
+    };
+    let (sandbox, permissions) = match sandbox {
+        StartupSandbox::Server => (None, None),
+        StartupSandbox::Mode(mode) => (Some(*mode), None),
+        StartupSandbox::Profile(name) => (None, Some(name.clone())),
+        StartupSandbox::ResolvedConfig => {
+            match permissions_selection_from_config(config, thread_params_mode) {
+                Some(name) => (None, Some(name)),
+                None => (
+                    sandbox_mode_from_permission_profile(
+                        &config.permissions.effective_permission_profile(),
+                        config.cwd.as_path(),
+                    ),
+                    None,
+                ),
+            }
+        }
+    };
     let model = launch.model.take();
     let service_tier = launch.service_tier.take();
     let overrides = launch.into_request();
@@ -3345,6 +3377,7 @@ fn thread_start_params_with_reviewer(
                 Some(config.permissions.approval_policy.value().into())
             }
             startup_launch::StartupApprovalPolicy::Invocation(policy) => *policy,
+            startup_launch::StartupApprovalPolicy::Projectless(_) => None,
             startup_launch::StartupApprovalPolicy::ConfigOverride(_) => None,
         },
         approvals_reviewer: match reviewer_source {

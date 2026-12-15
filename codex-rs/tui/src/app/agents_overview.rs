@@ -1616,6 +1616,7 @@ impl App {
         if let Some(draft) = startup_draft.as_deref_mut() {
             draft.apply_settings(&local_settings, config.cwd.as_path());
         }
+        let mut projectless = crate::projectless::AppliedDefaults::default();
         let defaults = match StartupDraftPump::run_with_optional_draft(
             startup_draft,
             tui,
@@ -1627,7 +1628,7 @@ impl App {
         .await
         {
             Ok(Some(defaults)) => {
-                crate::projectless::apply_defaults(
+                projectless = crate::projectless::apply_defaults(
                     &mut config,
                     &self.harness_overrides,
                     app_server,
@@ -1644,15 +1645,13 @@ impl App {
                 return None;
             }
         };
-        // New sessions inherit explicit choices, not permissions restored from another task.
-        if let Err(error) = self
-            .apply_runtime_policy_overrides(&mut config, RuntimePolicyOverrideScope::ExplicitOnly)
-        {
-            self.add_agents_overview_error(format!("{error:#}"));
-            return None;
-        }
-        let choices =
+        let mut choices =
             self.new_session_execution(&mut config, app_server, &local_settings, defaults.as_ref());
+        super::new_session::apply_new_session_permissions(
+            &mut choices,
+            projectless,
+            &self.runtime_overrides(),
+        );
         Some((config, local_settings, remote_cwd, choices))
     }
 

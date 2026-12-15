@@ -643,8 +643,8 @@ impl App {
         let has_preset = initial_permission_config.is_some();
         launch_choices.select_startup_permissions(
             initial_permission_config.as_deref(),
-            startup_defaults.approval_policy,
-            bootstrap.allowed_approval_policies.as_deref(),
+            &startup_defaults,
+            Some(&bootstrap),
         );
         tracing::debug!(
             has_platform_family = app_server.app_server_platform_family().is_some(),

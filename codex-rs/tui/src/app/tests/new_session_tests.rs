@@ -785,14 +785,17 @@ async fn new_sessions_preserve_yolo_launch_and_later_permission_choices() -> Res
         .await?;
     for picker_change in [false, true] {
         if picker_change {
-            app.chat_widget
-                .set_approval_policy(AskForApproval::OnRequest);
-            app.chat_widget
-                .set_permission_profile_from_session_snapshot(PermissionProfileSnapshot::active(
-                    PermissionProfile::read_only(),
-                    ActivePermissionProfile::new(":read-only"),
-                ))?;
-            app.adopt_server_permissions();
+            // Start the next chat before the picker notification reaches the widget.
+            app.select_permission_profile(
+                &mut server,
+                PermissionProfileSelection {
+                    profile_id: ":read-only".into(),
+                    approval_policy: Some(AskForApproval::OnRequest),
+                    approvals_reviewer: Some(ApprovalsReviewer::User),
+                    display_label: "Read only".into(),
+                },
+            )
+            .await;
         }
         app.start_fresh_session(
             &mut tui,
@@ -823,7 +826,11 @@ async fn new_sessions_preserve_yolo_launch_and_later_permission_choices() -> Res
         assert!(turns[0][field].is_null(), "{field}");
     }
     assert_eq!(recorded_params(&requests, "review/start").len(), 1);
-    assert!(recorded_params(&requests, "thread/settings/update").is_empty());
+    // Only the picker edit updates settings. The first prompt and /review do not replay it.
+    assert_eq!(
+        recorded_params(&requests, "thread/settings/update").len(),
+        1
+    );
     let params = recorded_params(&requests, "thread/start");
     assert_eq!(
         params
@@ -965,6 +972,7 @@ async fn replacement_uses_server_defaults_and_preserves_explicit_launch_settings
     for (managed_effort, explicit, expected_model, expected_effort) in [
         (None, "shadowed", "server-model", "high"),
         (None, "shadowed_overview", "server-model", "high"),
+        (None, "network_only", "server-model", "high"),
         (None, "saved", "server-model", "high"),
         (None, "other_provider", "server-model", "high"),
         (Some("medium"), "model", "cli-model", "high"),
@@ -988,7 +996,9 @@ async fn replacement_uses_server_defaults_and_preserves_explicit_launch_settings
         let (mut app, mut events, _ops) = make_test_app_with_channels().await;
         let server_home = tempdir()?;
         let client_home = tempdir()?;
-        let reviewer_settings = if explicit == "other_provider" {
+        let reviewer_settings = if explicit == "shadowed_overview" {
+            "sandbox_mode = 'read-only'\napprovals_reviewer = 'user'"
+        } else if explicit == "other_provider" {
             "model_provider = 'ollama'"
         } else {
             "approvals_reviewer = 'user'"
@@ -1050,6 +1060,9 @@ async fn replacement_uses_server_defaults_and_preserves_explicit_launch_settings
             ..test_thread_session(ThreadId::new(), client_home.path().to_path_buf())
         });
         match explicit {
+            "network_only" => app
+                .cli_kv_overrides
+                .push(("network.enabled".into(), false.into())),
             "model" => app.harness_overrides.model = Some("cli-model".to_string()),
             "effort" | "shadowed" | "shadowed_overview" => app.cli_kv_overrides.push((
                 "model_reasoning_effort".to_string(),
@@ -1150,6 +1163,21 @@ async fn replacement_uses_server_defaults_and_preserves_explicit_launch_settings
             assert!(starts[0]["config"].get("model_reasoning_effort").is_none());
         }
         assert!(starts[0]["approvalsReviewer"].is_null(), "{explicit}");
+        assert!(starts[0]["permissions"].is_null(), "{explicit}");
+        assert!(starts[0]["sandbox"].is_null(), "{explicit}");
+        if explicit == "network_only" {
+            assert_eq!(starts[0]["config"]["network"]["enabled"], false);
+        }
+        if explicit == "shadowed_overview" {
+            assert_eq!(
+                app.chat_widget
+                    .config_ref()
+                    .permissions
+                    .permission_profile(),
+                &PermissionProfile::read_only()
+            );
+        }
+        assert!(starts[0]["approvalPolicy"].is_null(), "{explicit}");
         if explicit == "other_provider" {
             let session = app.root_session().await.expect("started thread");
             assert_eq!(

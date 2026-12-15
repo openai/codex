@@ -1,14 +1,13 @@
 //! Fresh-thread overrides come from invocation inputs and deliberate product choices.
-//! Explicit profile launches retain their existing resolved-config path until server profile
-//! selection is available for connected launches.
+//! A configuration profile can select a model or provider. The executing server owns its permissions.
 
 use crate::legacy_core::config::Config;
 use crate::legacy_core::config::ConfigOverrides;
 use codex_app_server_protocol::ApprovalsReviewer;
 use codex_app_server_protocol::AskForApproval;
+use codex_app_server_protocol::SandboxMode;
 use codex_app_server_protocol::ThreadStartParams;
 use codex_config::LoaderOverrides;
-use codex_protocol::protocol::AskForApproval as CoreAskForApproval;
 use std::collections::HashMap;
 
 #[derive(Clone, Default)]
@@ -22,22 +21,35 @@ pub(crate) struct StartupLaunchChoices {
     pub(crate) accepted_model_migration: bool,
     pub(crate) persistent_available: bool,
     pub(super) additional_dirs: Vec<std::path::PathBuf>,
+    pub(super) permission_flags: HashMap<String, serde_json::Value>,
     provider: Option<String>,
     selected_profile: bool,
-    pub(super) approval_policy: StartupApprovalPolicy,
-    pub(super) approvals_reviewer: StartupApprovalsReviewer,
+    pub(super) sandbox: StartupSandbox,
+    pub(crate) approval_policy: StartupApprovalPolicy,
+    pub(crate) approvals_reviewer: StartupApprovalsReviewer,
 }
 
 #[derive(Clone, Default)]
-pub(super) enum StartupApprovalPolicy {
+pub(super) enum StartupSandbox {
+    #[default]
+    Server,
+    Mode(SandboxMode),
+    Profile(String),
+    ResolvedConfig,
+}
+
+#[derive(Clone, Default)]
+pub(crate) enum StartupApprovalPolicy {
     #[default]
     ResolvedConfig,
     Invocation(Option<AskForApproval>),
+    /// Check the server allowlist only if a later picker selection hasn't superseded this default.
+    Projectless(AskForApproval),
     ConfigOverride(HashMap<String, serde_json::Value>),
 }
 
 #[derive(Clone, Copy, Default)]
-pub(super) enum StartupApprovalsReviewer {
+pub(crate) enum StartupApprovalsReviewer {
     #[default]
     Config,
     Invocation(Option<ApprovalsReviewer>),
@@ -62,19 +74,26 @@ impl StartupLaunchChoices {
         let effort = super::launch_value(layers, "model_reasoning_effort")
             .map(|value| serde_json::json!(value));
         let additional_dirs = harness_overrides.additional_writable_roots.clone();
-        if loader_overrides.user_config_profile.is_some() {
-            let mut choices = Self {
-                additional_dirs,
-                service_tier,
-                model,
-                effort,
-                provider: harness_overrides.model_provider.clone(),
-                selected_profile: true,
-                ..Self::default()
-            };
-            choices.apply_configured_reviewer(layers, harness_overrides.approvals_reviewer);
-            return choices;
-        }
+        let permission_flags = cli_overrides
+            .iter()
+            .filter(|(key, _)| {
+                matches!(
+                    key.as_str(),
+                    "default_permissions" | "sandbox_mode" | "approvals_reviewer"
+                )
+            })
+            .map(|(key, value)| (key.clone(), serde_json::json!(value)))
+            .collect();
+        let sandbox = match (
+            harness_overrides.sandbox_mode,
+            &harness_overrides.default_permissions,
+        ) {
+            (Some(mode), _) => StartupSandbox::Mode(mode.into()),
+            (_, Some(name)) => StartupSandbox::Profile(name.clone()),
+            _ if harness_overrides.permission_profile.is_some() => StartupSandbox::ResolvedConfig,
+            _ => StartupSandbox::Server,
+        };
+        let selected_profile = loader_overrides.user_config_profile.is_some();
         let value = |key| {
             cli_overrides
                 .iter()
@@ -87,31 +106,25 @@ impl StartupLaunchChoices {
         } else if let Some(value) =
             codex_config::build_cli_overrides_layer(cli_overrides).get("approval_policy")
         {
-            if value.is_str()
-                && let Ok(policy) = value.clone().try_into::<CoreAskForApproval>()
-            {
-                StartupApprovalPolicy::Invocation(Some(policy.into()))
-            } else {
-                // Preserve each original assignment boundary: parent assignments replace,
-                // while dotted assignments merge with the server's CLI layer.
-                let overrides = cli_overrides
-                    .iter()
-                    .filter_map(|(path, _)| {
-                        let mut keys = path.split('.');
-                        if keys.next()? != "approval_policy"
-                            || cli_overrides.iter().any(|(parent, _)| {
-                                path.strip_prefix(parent)
-                                    .is_some_and(|suffix| suffix.starts_with('.'))
-                            })
-                        {
-                            return None;
-                        }
-                        let value = keys.try_fold(value, |value, key| value.get(key))?;
-                        Some((path.clone(), serde_json::json!(value)))
-                    })
-                    .collect();
-                StartupApprovalPolicy::ConfigOverride(overrides)
-            }
+            // Preserve each original assignment boundary: parent assignments replace,
+            // while dotted assignments merge with the server's CLI layer.
+            let overrides = cli_overrides
+                .iter()
+                .filter_map(|(path, _)| {
+                    let mut keys = path.split('.');
+                    if keys.next()? != "approval_policy"
+                        || cli_overrides.iter().any(|(parent, _)| {
+                            path.strip_prefix(parent)
+                                .is_some_and(|suffix| suffix.starts_with('.'))
+                        })
+                    {
+                        return None;
+                    }
+                    let value = keys.try_fold(value, |value, key| value.get(key))?;
+                    Some((path.clone(), serde_json::json!(value)))
+                })
+                .collect();
+            StartupApprovalPolicy::ConfigOverride(overrides)
         } else {
             StartupApprovalPolicy::Invocation(None)
         };
@@ -124,39 +137,21 @@ impl StartupLaunchChoices {
             persistent_available: false,
             provider: harness_overrides.model_provider.clone().or_else(|| {
                 value("model_provider")
+                    .filter(|_| !selected_profile)
                     .and_then(toml::Value::as_str)
                     .map(str::to_owned)
             }),
             cloud_environment: None,
-            selected_profile: false,
+            selected_profile,
+            permission_flags,
+            sandbox,
             server_defaults_unavailable: false,
             server_model_cleared: false,
             approval_policy,
             approvals_reviewer: StartupApprovalsReviewer::Invocation(
-                harness_overrides
-                    .approvals_reviewer
-                    .or_else(|| value("approvals_reviewer")?.clone().try_into().ok())
-                    .map(Into::into),
+                harness_overrides.approvals_reviewer.map(Into::into),
             ),
         }
-    }
-
-    /// A resolved fallback belongs to the local provider and permissions. Let the
-    /// destination choose its own reviewer unless one was explicitly selected.
-    pub(crate) fn apply_configured_reviewer(
-        &mut self,
-        layers: &codex_config::ConfigLayerStack,
-        reviewer_override: Option<codex_protocol::config_types::ApprovalsReviewer>,
-    ) {
-        self.approvals_reviewer = if reviewer_override.is_some()
-            || layers
-                .layers_high_to_low()
-                .any(|layer| layer.config.get("approvals_reviewer").is_some())
-        {
-            StartupApprovalsReviewer::Config
-        } else {
-            StartupApprovalsReviewer::Invocation(None)
-        };
     }
 
     pub(crate) fn apply_model_defaults(
@@ -193,10 +188,11 @@ impl StartupLaunchChoices {
     pub(crate) fn select_startup_permissions(
         &mut self,
         preset: Option<&Config>,
-        policy: Option<CoreAskForApproval>,
-        allowed: Option<&[AskForApproval]>,
+        projectless: &crate::projectless::AppliedDefaults,
+        bootstrap: Option<&super::AppServerBootstrap>,
     ) {
         if let Some(preset) = preset {
+            self.sandbox = StartupSandbox::ResolvedConfig;
             self.approval_policy = StartupApprovalPolicy::ResolvedConfig;
             // The server enforces managed policy, warns on fallback and retains the request
             // so it can restore the reviewer if that restriction lifts.
@@ -204,21 +200,41 @@ impl StartupLaunchChoices {
                 .requested_approvals_reviewer
                 .unwrap_or(preset.approvals_reviewer);
             self.approvals_reviewer = StartupApprovalsReviewer::Invocation(Some(requested.into()));
-        } else if let StartupApprovalPolicy::Invocation(None) = self.approval_policy
-            && let Some(policy) = policy.map(AskForApproval::from)
-            && allowed.is_none_or(|allowed| allowed.contains(&policy))
-        {
-            self.approval_policy = StartupApprovalPolicy::Invocation(Some(policy));
+            return;
         }
+        if projectless.workspace_write {
+            self.sandbox = StartupSandbox::Profile(
+                codex_protocol::models::BUILT_IN_PERMISSION_PROFILE_WORKSPACE.to_string(),
+            );
+        }
+        if let StartupApprovalPolicy::Invocation(None) = self.approval_policy
+            && let Some(policy) = projectless.approval_policy.map(AskForApproval::from)
+        {
+            let Some(bootstrap) = bootstrap else {
+                self.approval_policy = StartupApprovalPolicy::Projectless(policy);
+                return;
+            };
+            let allowed = bootstrap.allowed_approval_policies.as_deref();
+            if allowed.is_none_or(|allowed| allowed.contains(&policy)) {
+                self.approval_policy = StartupApprovalPolicy::Invocation(Some(policy));
+            }
+        }
+    }
+
+    pub(crate) fn apply_permission_selection(
+        &mut self,
+        selection: &super::PermissionProfileSelection,
+    ) {
+        self.sandbox = StartupSandbox::Profile(selection.profile_id.clone());
+        self.approval_policy = StartupApprovalPolicy::Invocation(selection.approval_policy);
+        self.approvals_reviewer =
+            StartupApprovalsReviewer::Invocation(selection.approvals_reviewer.map(Into::into));
     }
 
     pub(super) fn configure(self, params: &mut ThreadStartParams) {
         if self.selected_profile {
             params.model_provider = self.provider.or(params.model_provider.take());
             return;
-        }
-        if let StartupApprovalPolicy::ConfigOverride(overrides) = self.approval_policy {
-            params.config.get_or_insert_default().extend(overrides);
         }
         params.model_provider = self.provider;
     }

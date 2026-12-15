@@ -777,7 +777,7 @@ async fn command_center_new_preserves_only_selected_server_profiles() -> Result<
             .config_ref()
             .permissions
             .active_permission_profile(),
-        None
+        Some(ActivePermissionProfile::new(":workspace"))
     );
     let thread_id = app.chat_widget.thread_id().expect("new session");
     let other = server.start_thread(&app.config).await?.session.thread_id;
@@ -980,6 +980,8 @@ async fn command_center_new_restores_blank_drafts_and_builtin_permissions() -> R
         }))?]).await?;
         app.threads.overview.blank_sessions.remove(&id);
     }
+    app.cli_kv_overrides
+        .push(("approval_policy".into(), "never".into()));
     for profile_id in [":read-only", ":workspace"] {
         app.select_agents_overview_thread(&mut tui, &mut server, first)
             .await?;
@@ -1017,6 +1019,7 @@ async fn command_center_new_restores_blank_drafts_and_builtin_permissions() -> R
                 .await?;
             let starts = recorded_params(&requests, "thread/start");
             let params = starts.last().unwrap();
+            assert!(params["config"].get("approval_policy").is_none());
             assert_eq!(
                 (&params["permissions"], &params["approvalsReviewer"]),
                 (&serde_json::json!(profile_id), &serde_json::json!("user"))

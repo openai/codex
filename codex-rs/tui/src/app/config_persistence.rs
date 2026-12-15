@@ -936,7 +936,7 @@ impl App {
                 .add_error_message(format!("Failed to enable Approve for me: {err}"));
         }
         if let Some(active) = &active_permission_profile_override {
-            self.remember_auto_review_profile(active);
+            self.remember_selected_profile(active);
         }
 
         if approval_policy_override.is_some()
@@ -1296,7 +1296,7 @@ impl App {
         }
     }
 
-    fn remember_auto_review_profile(&mut self, active: &ActivePermissionProfile) {
+    pub(super) fn remember_selected_profile(&mut self, active: &ActivePermissionProfile) {
         if let Some(id) = self.chat_widget.thread_id() {
             let selected = &mut self.threads.overview.selected_permission_profiles;
             selected.insert(id, active.id.clone());
@@ -1349,7 +1349,7 @@ impl App {
             return;
         }
 
-        self.remember_auto_review_profile(&auto_review_preset.active_permission_profile);
+        self.remember_selected_profile(&auto_review_preset.active_permission_profile);
         self.sync_active_thread_permission_settings_to_cached_session()
             .await;
 

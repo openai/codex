@@ -4130,13 +4130,19 @@ async fn command_center_attach_conflict_opens_read_only_and_retries() -> Result<
         .selected_index_for_present_view(AGENTS_OVERVIEW_VIEW_ID);
     let mut tui = crate::tui::test_support::make_test_tui()?;
 
-    app.config.approvals_reviewer = ApprovalsReviewer::AutoReview;
-    app.runtime_approvals_reviewer_override = Some(ApprovalsReviewer::AutoReview);
-    app.runtime_approval_policy_override = Some(RuntimeApprovalPolicyOverride::Explicit(
-        AskForApproval::Never,
-    ));
-    app.runtime_permission_profile_override =
-        Some(RuntimePermissionProfileOverride::from_config(&app.config));
+    // A confirmed Read Only choice supersedes --yolo, even while viewing another task.
+    app.harness_overrides.sandbox_mode =
+        Some(codex_protocol::config_types::SandboxMode::DangerFullAccess);
+    app.harness_overrides.approval_policy = Some(AskForApproval::Never.to_core());
+    app.chat_widget.set_permission_profile_with_active_profile(
+        PermissionProfile::read_only(),
+        Some(ActivePermissionProfile::read_only()),
+    )?;
+    app.chat_widget
+        .set_approval_policy(AskForApproval::OnRequest);
+    app.chat_widget
+        .set_approvals_reviewer(ApprovalsReviewer::AutoReview);
+    app.adopt_server_permissions();
     let expected_overrides = (
         app.runtime_approvals_reviewer_override,
         app.runtime_approval_policy_override,
@@ -4242,6 +4248,23 @@ async fn command_center_attach_conflict_opens_read_only_and_retries() -> Result<
             .len(),
         1
     );
+    tui.pause_events();
+    app.open_agents_overview(&server);
+    Box::pin(app.new_agents_overview_session(&mut tui, &mut server, /*cwd*/ None)).await?;
+    assert_ne!(app.chat_widget.thread_id().expect("new task"), thread_id);
+    assert_eq!(
+        app.chat_widget
+            .config_ref()
+            .permissions
+            .active_permission_profile(),
+        Some(ActivePermissionProfile::read_only())
+    );
+    assert_eq!(
+        app.config.permissions.approval_policy.value(),
+        AskForApproval::OnRequest.to_core()
+    );
+    Box::pin(app.select_agents_overview_thread(&mut tui, &mut server, thread_id)).await?;
+    assert!(app.chat_widget.is_external_writer_view());
     owner.shutdown().await?;
     Box::pin(app.handle_key_event(&mut tui, &mut server, KeyCode::Char('r').into())).await;
     assert_eq!(app.chat_widget.thread_id(), Some(thread_id));

@@ -334,6 +334,9 @@ async fn fresh_startup_uses_server_defaults_with_explicit_and_managed_precedence
         ("disabled_fast", false, None, None, None),
         ("embedded_saved", false, None, None, None),
         ("embedded_picker", false, None, None, None),
+        ("named", false, None, None, None),
+        ("selector_precedence", false, None, None, None),
+        ("sandbox", false, None, None, None),
         ("typed_reviewer", false, None, None, None),
         ("kv_reviewer", false, None, None, None),
         ("cli_model", true, Some("cli-model"), None, None),
@@ -399,6 +402,9 @@ requires_openai_auth = false
             server_home.path().join("config.toml"),
             match choice {
                 "managed" => "",
+                "named" => {
+                    "model = 'server-model'\ndefault_permissions = ':workspace'\n[permissions.server-only]\nextends = ':read-only'\n"
+                }
                 "kv_reviewer" => {
                     "model = \"server-model\"\napproval_policy = { granular = { sandbox_approval = false, rules = false, request_permissions = true, mcp_elicitations = false } }\n"
                 }
@@ -427,6 +433,16 @@ requires_openai_auth = false
             "embedded_saved" => harness_overrides
                 .additional_writable_roots
                 .push(client_home.path().canonicalize()?.abs().into_path_buf()),
+            "selector_precedence" => {
+                std::fs::write(
+                    server_home.path().join("managed.toml"),
+                    "default_permissions = ':read-only'\napproval_policy = 'on-request'\napprovals_reviewer = 'user'",
+                )?;
+            }
+            "sandbox" => {
+                harness_overrides.sandbox_mode =
+                    Some(codex_protocol::config_types::SandboxMode::ReadOnly)
+            }
             "tier_reset" => harness_overrides.service_tier = Some(None),
             "disabled_fast" => cli_kv_overrides.extend([
                 ("service_tier".into(), "fast".into()),
@@ -472,7 +488,9 @@ requires_openai_auth = false
                 let path = client_home.path().join("work.config.toml");
                 let profile = match choice {
                     "profile_model" => "model = \"profile-model\"\n",
-                    "profile_effort" => "model_reasoning_effort = \"low\"\n",
+                    "profile_effort" => {
+                        "model_reasoning_effort = \"low\"\nsandbox_mode = 'read-only'\n"
+                    }
                     _ => {
                         std::fs::write(
                             client_home.path().join("config.toml"),
@@ -510,6 +528,16 @@ requires_openai_auth = false
             .harness_overrides(harness_overrides.clone())
             .build()
             .await?;
+        // These inputs are deliberately absent from the client config.
+        if choice == "named" {
+            harness_overrides.default_permissions = Some("server-only".into());
+        } else if choice == "selector_precedence" {
+            cli_kv_overrides.extend([
+                ("default_permissions".into(), ":danger-full-access".into()),
+                ("approval_policy".into(), "never".into()),
+                ("approvals_reviewer".into(), "auto_review".into()),
+            ]);
+        }
         let mut launch_choices = crate::app_server_session::StartupLaunchChoices::from_launch(
             &cli_kv_overrides,
             &harness_overrides,
@@ -528,6 +556,8 @@ requires_openai_auth = false
             target.thread_params_mode(),
             LoaderOverrides {
                 user_config_path: Some(server_home.path().join("config.toml").abs()),
+                managed_config_path: (choice == "selector_precedence")
+                    .then(|| server_home.path().join("managed.toml")),
                 system_requirements_path: Some(server_home.path().join("requirements.toml")),
                 ..LoaderOverrides::without_managed_config_for_tests()
             },
@@ -592,8 +622,8 @@ requires_openai_auth = false
                 .await?;
             launch_choices.select_startup_permissions(
                 Some(&preset),
-                /*policy*/ None,
-                /*allowed*/ None,
+                &crate::projectless::AppliedDefaults::default(),
+                /*bootstrap*/ None,
             );
             config.permissions = preset.permissions;
             config.approvals_reviewer = preset.approvals_reviewer;
@@ -626,13 +656,35 @@ requires_openai_auth = false
                 assert_eq!(starts[0].get("serviceTier"), Some(&serde_json::Value::Null))
             }
             "disabled_fast" => assert_eq!(starts[0]["serviceTier"], "default"),
-            "saved" => assert!(starts[0].get("serviceTier").is_none()),
+            "saved" | "embedded_saved" => assert!(starts[0].get("serviceTier").is_none()),
+            "sandbox" => assert_eq!(starts[0]["sandbox"], "read-only"),
+            "named" => {
+                assert_eq!(starts[0]["permissions"], "server-only");
+                let active = started.session.active_permission_profile.as_ref().unwrap();
+                assert_eq!(active.id, "server-only");
+            }
+            "selector_precedence" => {
+                let flags = &starts[0]["config"];
+                assert_eq!(flags["default_permissions"], ":danger-full-access");
+                assert_eq!(flags["approval_policy"], "never");
+                assert_eq!(flags["approvals_reviewer"], "auto_review");
+                assert_eq!(
+                    started.session.active_permission_profile,
+                    Some(ActivePermissionProfile::read_only())
+                );
+                assert_eq!(started.session.approval_policy, AskForApproval::OnRequest);
+                assert_eq!(started.session.approvals_reviewer, ApprovalsReviewer::User);
+            }
             _ => {}
         }
+        if matches!(choice, "saved" | "embedded_saved") || choice.starts_with("profile_") {
+            assert!(starts[0]["permissions"].is_null());
+            assert!(starts[0]["sandbox"].is_null());
+            assert!(starts[0]["config"]["default_permissions"].is_null());
+            assert!(starts[0]["config"]["sandbox_mode"].is_null());
+        }
         let expected_reviewer = match choice {
-            "kv_reviewer" | "profile_model" | "profile_effort" | "managed_preset" => {
-                Some("auto_review")
-            }
+            "managed_preset" => Some("auto_review"),
             "typed_reviewer" => Some("user"),
             _ => None,
         };
@@ -641,14 +693,12 @@ requires_openai_auth = false
             serde_json::json!(expected_reviewer),
             "{choice}"
         );
-        if choice == "profile_workspace" {
+        if choice.starts_with("profile_") {
             assert_eq!(started.session.approvals_reviewer, ApprovalsReviewer::User);
+            assert_eq!(started.session.approval_policy, AskForApproval::OnRequest);
         }
         let expected_policy = match choice {
-            "typed_reviewer" | "profile_workspace" | "managed_preset" => {
-                Some(AskForApproval::OnRequest)
-            }
-            "kv_model" | "profile_model" | "profile_effort" => Some(AskForApproval::Never),
+            "typed_reviewer" | "managed_preset" => Some(AskForApproval::OnRequest),
             _ => None,
         };
         assert_eq!(
@@ -656,7 +706,15 @@ requires_openai_auth = false
             serde_json::json!(expected_policy),
             "{choice}"
         );
+        if choice == "kv_model" {
+            assert_eq!(starts[0]["config"]["approval_policy"], "never");
+            assert_eq!(started.session.approval_policy, AskForApproval::Never);
+        }
         if choice == "kv_reviewer" {
+            assert_eq!(
+                started.session.approvals_reviewer,
+                ApprovalsReviewer::AutoReview
+            );
             assert_eq!(
                 started.session.approval_policy,
                 AskForApproval::Granular {
