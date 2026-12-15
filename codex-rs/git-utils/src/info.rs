@@ -78,54 +78,54 @@ pub async fn get_git_origin_url(cwd: &Path) -> Option<SanitizedGitUrl> {
     SanitizedGitUrl::try_from(url.trim()).ok()
 }
 
-/// Collect git repository information from the given working directory using command-line git.
-/// Returns None if no git repository is found or if git operations fail.
-/// Uses timeouts to prevent freezing on large repositories.
-/// All git commands (except the initial repo check) run in parallel for better performance.
+/// Resolve HEAD and origin concurrently, keeping partial results if either lookup fails.
+/// Returns `None` if neither lookup establishes that `cwd` is in a repository.
 pub async fn collect_git_info(cwd: &Path) -> Option<GitInfo> {
-    // Check if we're in a git repository first
-    let is_git_repo = run_git_command_with_timeout(&["rev-parse", "--git-dir"], cwd)
-        .await?
-        .status
-        .success();
-
-    if !is_git_repo {
-        return None;
-    }
-
-    // Run all git info collection commands in parallel
-    let (commit_result, branch_result, repository_url) = tokio::join!(
-        run_git_command_with_timeout(&["rev-parse", "HEAD"], cwd),
-        run_git_command_with_timeout(&["rev-parse", "--abbrev-ref", "HEAD"], cwd),
+    // --abbrev-ref affects only subsequent revisions, so one Git process can
+    // supply the object ID followed by the branch. With --revs-only, an unborn
+    // HEAD produces no revisions but succeeds, unlike a non-repository.
+    let (head, repository_url) = tokio::join!(
+        run_git_command_with_timeout(
+            &["rev-parse", "--revs-only", "HEAD", "--abbrev-ref", "HEAD"],
+            cwd
+        ),
         get_git_origin_url(cwd)
     );
+    git_info_from_probes(head, repository_url)
+}
 
-    let mut git_info = GitInfo {
-        commit_hash: None,
-        branch: None,
-        repository_url,
+fn git_info_from_probes(
+    head: Option<std::process::Output>,
+    repository_url: Option<SanitizedGitUrl>,
+) -> Option<GitInfo> {
+    let Some(head) = head.filter(|output| output.status.success()) else {
+        return repository_url.map(|url| GitInfo {
+            commit_hash: None,
+            branch: None,
+            repository_url: Some(url),
+        });
     };
 
-    // Process commit hash
-    if let Some(output) = commit_result
-        && output.status.success()
-        && let Ok(hash) = String::from_utf8(output.stdout)
-    {
-        git_info.commit_hash = Some(GitSha::new(hash.trim()));
-    }
+    // A non-UTF-8 ref name must not discard an otherwise valid commit ID.
+    let mut lines = head.stdout.split(|byte| *byte == b'\n');
+    let commit_hash = lines
+        .next()
+        .and_then(|line| str::from_utf8(line).ok())
+        .map(str::trim)
+        .filter(|hash| !hash.is_empty())
+        .map(GitSha::new);
+    let branch = lines
+        .next()
+        .and_then(|line| str::from_utf8(line).ok())
+        .map(str::trim)
+        .filter(|name| !name.is_empty() && *name != "HEAD")
+        .map(str::to_owned);
 
-    // Process branch name
-    if let Some(output) = branch_result
-        && output.status.success()
-        && let Ok(branch) = String::from_utf8(output.stdout)
-    {
-        let branch = branch.trim();
-        if branch != "HEAD" {
-            git_info.branch = Some(branch.to_string());
-        }
-    }
-
-    Some(git_info)
+    Some(GitInfo {
+        commit_hash,
+        branch,
+        repository_url,
+    })
 }
 
 /// Return the current HEAD commit hash without checking whether `cwd` is in a git repo.
@@ -962,9 +962,30 @@ mod tests {
         let expected = SanitizedGitUrl::try_from("https://example.invalid/org/repo.git")
             .expect("parse expected remote URL");
 
+        // Without --revs-only, rev-parse fails on this unborn HEAD.
+        let failed = run_git_command_with_timeout(&["rev-parse", "HEAD"], repo)
+            .await
+            .expect("run rev-parse");
+        assert!(!failed.status.success());
+        for head in [None, Some(failed)] {
+            let partial = git_info_from_probes(head, git_info.repository_url.clone())
+                .expect("keep the sanitized origin when HEAD is unavailable");
+            assert_eq!(
+                (partial.commit_hash, partial.branch, partial.repository_url),
+                (None, None, Some(expected.clone()))
+            );
+        }
+
         assert_eq!(
-            (git_info.repository_url, remotes),
             (
+                git_info.commit_hash,
+                git_info.branch,
+                git_info.repository_url,
+                remotes
+            ),
+            (
+                None,
+                None,
                 Some(expected.clone()),
                 Some(BTreeMap::from([("origin".to_string(), expected)])),
             )
