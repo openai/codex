@@ -106,6 +106,11 @@ async fn daemon_exclusion_survives_resume_picker() -> Result<()> {
 }
 
 #[tokio::test]
+async fn resume_picker_escape_preserves_approve_for_me() -> Result<()> {
+    daemon_startup("resume-fresh").await
+}
+
+#[tokio::test]
 async fn daemon_exclusion_survives_fork_picker() -> Result<()> {
     daemon_startup("fork").await
 }
@@ -275,7 +280,9 @@ model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "respo
             } else if command == "restore" {
                 // Bazel may stage the native executable inside the default temporary write grant.
                 "default_permissions=\":read-only\"\ntui.status_line=[\"model\",\"thread-id\",\"thread-name\"]".to_string()
-            } else if command == "start" || (mismatch && command != "mismatch-cancel") {
+            } else if matches!(command, "start" | "resume-fresh")
+                || (mismatch && command != "mismatch-cancel")
+            {
                 "tui.status_line = ['model', 'thread-id']".to_string()
             } else if bedrock_onboarding {
                 "features.gcp_setup_wizard=false\nfeatures.gateway_setup_wizard=false".to_string()
@@ -420,6 +427,12 @@ model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "respo
             args.extend(["--search".into(), "--approve-for-me".into()]);
             steps.push_back(("GPT-5.6-Terra", b"/status\r"));
             "Server:Localbackgroundserver"
+        } else if command == "resume-fresh" {
+            args.extend(["--sandbox", "read-only", "resume", "--approve-for-me", "--add-dir", ".", "--strict-config"].map(String::from));
+            steps.push_back(("Nosessionsyet", b"\x1b"));
+            steps.push_back(("GPT-5.6-Terra", b"/status\r"));
+            steps.push_back(("Sessionstatus", b"\x1b[C"));
+            "Approveforme"
         } else if custom_oss {
             args.extend(["--oss".into(), "-m".into(), "gpt-5.6-terra".into()]);
             if command == "oss-custom-cli" {

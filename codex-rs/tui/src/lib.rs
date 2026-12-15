@@ -2251,6 +2251,7 @@ async fn run_ratatui_app(
         session_selection,
         resume_picker::SessionSelection::StartFresh
     ) && (cli.resume_last || cli.resume_picker || cli.resume_session_id.is_some())
+        && cli.initial_approval_preset.is_none()
         && let Some(warning) = add_dir_warning_message(
             &cli.add_dir,
             &config.permissions.effective_permission_profile(),
@@ -2260,13 +2261,12 @@ async fn run_ratatui_app(
         color_eyre::eyre::bail!("Error adding directories: {warning}");
     }
     let initial_permission_config = if let Some(preset) = &cli.initial_approval_preset {
-        let resuming = cli.resume_picker || cli.resume_last || cli.resume_session_id.is_some();
-        if resuming
-            && !matches!(
-                session_selection,
-                resume_picker::SessionSelection::Resume(_)
-            )
-        {
+        let resuming = matches!(
+            session_selection,
+            resume_picker::SessionSelection::Resume(_)
+        );
+        // Only a failed --last lookup should reject StartFresh. Esc requests it explicitly.
+        if cli.resume_last && !resuming {
             color_eyre::eyre::bail!("No conversation selected to resume with --approve-for-me.");
         }
         if resuming && app_server.thread_params_mode() != ThreadParamsMode::Embedded {
