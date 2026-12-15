@@ -20,6 +20,7 @@ use crate::aliases::SkillLocator;
 use super::InstallationLocation;
 use super::InstallationSource;
 use super::MAX_HANDLE_BYTES;
+use super::PackageLookup;
 use super::SkillToolAuthoritySelector;
 use super::SkillToolContext;
 use super::parse_args;
@@ -100,7 +101,7 @@ impl ToolExecutor for InstallationsTool {
                 }
                 let matches = self
                     .context
-                    .matching_packages(&args.package, /*reads*/ None, /*source*/ None)
+                    .matching_packages(&args.package, PackageLookup::Installations)
                     .inspect_err(|_| outcome = "ambiguous_name")?;
                 let (entry, _) = matches.first().ok_or_else(|| {
                     outcome = if args.package.alias_source().is_some()

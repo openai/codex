@@ -44,7 +44,6 @@ use crate::catalog::SkillSourceLocation;
 use crate::sources::SkillProviders;
 use crate::state::SkillsSessionState;
 use crate::state::SkillsThreadState;
-use crate::step_state::HostReads;
 use crate::step_state::SkillToolAuthoritySelector;
 use crate::step_state::SkillsStepState;
 use crate::telemetry::ActiveSkillTurnMetrics;
@@ -246,12 +245,16 @@ struct SkillToolContext {
     step_state: Arc<SkillsStepState>,
 }
 
+enum PackageLookup<'a> {
+    Read(Option<&'a InstallationSource>),
+    Installations,
+}
+
 impl SkillToolContext {
     fn matching_packages<'a>(
         &'a self,
         package: &SkillLocator,
-        reads: Option<&HostReads>,
-        source: Option<&InstallationSource>,
+        lookup: PackageLookup<'_>,
     ) -> Result<Vec<(&'a SkillCatalogEntry, SkillSourceLocation)>, FunctionCallError> {
         let catalog = &self.step_state.catalog.merged;
         let matching_entries = |resolved_package: &str, alias_source: Option<&SkillSourceKind>| {
@@ -281,14 +284,20 @@ impl SkillToolContext {
             return Ok(resolved.map_or_else(Vec::new, |id| matching_entries(&id, Some(source))));
         }
 
+        let for_read = matches!(lookup, PackageLookup::Read(_));
+        let host_reads = for_read && self.step_state.host_reads.is_some();
         let mut named = catalog
             .entries
             .iter()
-            .filter(|entry| entry.is_model_visible())
+            .filter(|entry| entry.enabled)
             .filter(|entry| {
+                // An unlisted skill is still readable by its exact name, just like its package ID.
+                if !entry.prompt_visible {
+                    return for_read && entry.name == locator;
+                }
                 entry.name == locator
                     || listed_name(&entry.name) == locator
-                    || (reads.is_some() && entry.prompt_name.as_deref() == Some(locator))
+                    || (host_reads && entry.prompt_name.as_deref() == Some(locator))
             })
             .filter_map(|entry| {
                 entry.source_locations().find_map(|source| {
@@ -298,13 +307,9 @@ impl SkillToolContext {
             })
             .collect::<Vec<_>>();
         // Only names can address host packages. Their internal IDs are native paths.
-        if reads.is_some()
-            && let Some(host) = &self.step_state.host_catalog
-        {
+        if host_reads && let Some(host) = &self.step_state.host_catalog {
             for entry in &host.entries {
-                if entry.authority.kind != SkillSourceKind::Host
-                    || !self.step_state.is_skill_visible(entry)
-                {
+                if entry.authority.kind != SkillSourceKind::Host || !entry.enabled {
                     continue;
                 }
                 if entry.name == locator
@@ -316,8 +321,8 @@ impl SkillToolContext {
         }
         // A merged package may match through an installation other than its primary source.
         if named.len() > 1
-            && reads.is_some()
-            && let Some(filter) = source
+            && host_reads
+            && let PackageLookup::Read(Some(filter)) = lookup
         {
             named.retain(|(entry, _)| {
                 entry
@@ -325,13 +330,21 @@ impl SkillToolContext {
                     .any(|location| filter.matches(&location))
             });
         }
+        // A hidden skill must not make a name advertised by the prompt or skills.list ambiguous.
+        if named.len() > 1
+            && named
+                .iter()
+                .any(|(entry, _)| self.step_state.is_skill_visible(entry))
+        {
+            named.retain(|(entry, _)| self.step_state.is_skill_visible(entry));
+        }
         // Separate environments can each have an installation of the same package.
         if let Some(((_, first), rest)) = named.split_first()
             && rest.iter().any(|(_, source)| {
                 source.authority != first.authority || source.package != first.package
             })
         {
-            if reads.is_some() {
+            if host_reads {
                 let mut seen = HashSet::new();
                 let choices = named
                     .iter()

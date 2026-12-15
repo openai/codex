@@ -62,7 +62,8 @@ async fn skill_names_preserve_package_and_alias_precedence_in_both_versions() ->
             if tool == "read" {
                 assert_eq!(expected["resource"], cloud.main_prompt.as_str());
             }
-            for package in [disabled_package.as_str(), "c0/disabled"] {
+            // Without host reads, the friendly cloud label is display-only.
+            for package in [disabled_package.as_str(), "c0/disabled", "team-tools:work"] {
                 assert_eq!(
                     call_tool(&tools, tool, json!({"package": package})).await,
                     Err(FunctionCallError::RespondToModel(
@@ -82,6 +83,13 @@ async fn cloud_prompt_preserves_names_when_a_readable_prefix_would_be_ambiguous(
     let mut authored =
         cloud_skill("authored").with_remote_plugin_id(/*remote_plugin_id*/ None);
     authored.name = "dev-tools:work".into();
+    let mut manual = cloud_skill("manual");
+    manual.name = "dev-0123456789abcdef0123456789abcdef:manual".into();
+    let mut hidden = installed_skill("local", "manual")?
+        .with_remote_plugin_id(/*remote_plugin_id*/ None)
+        .with_plugin_id(/*plugin_id*/ None)
+        .hidden_from_prompt();
+    hidden.name = "dev-tools:manual".into();
     // The final character doesn't fit in the 256-byte name returned by skills.list.
     let suffix = "🦀".repeat(61);
     let mut long_generated = cloud_skill("long");
@@ -92,10 +100,11 @@ async fn cloud_prompt_preserves_names_when_a_readable_prefix_would_be_ambiguous(
     let mut missing_title = cloud_skill("missing").with_remote_plugin_id(Some("Plugin_456".into()));
     missing_title.name = "app-fedcba9876543210fedcba9876543210:missing".into();
     let harness = MergeHarness::new(
-        provider(vec![]),
+        provider(vec![hidden.clone()]),
         provider(vec![
             generated.clone(),
             authored.clone(),
+            manual.clone(),
             long_generated.clone(),
             long_authored.clone(),
             missing_title.clone(),
@@ -115,6 +124,13 @@ async fn cloud_prompt_preserves_names_when_a_readable_prefix_would_be_ambiguous(
     });
     harness.turn_store.insert(selection);
     let rendered = harness.render().await?;
+    let tools = harness.tools(&harness.step_store).await;
+    let result = call_tool(&tools, "read", json!({"package": hidden.name})).await?;
+    assert_eq!(result["resource"], hidden.main_prompt.as_str());
+    assert!(!rendered.contains(&hidden.name), "{rendered}");
+    assert!(rendered.contains(&format!("- {}: Cloud manual description", manual.name)));
+    let result = call_tool(&tools, "read", json!({"package": manual.name})).await?;
+    assert_eq!(result["resource"], manual.main_prompt.as_str());
     assert!(rendered.contains(&format!("- {}: Cloud work description", generated.name)));
     assert!(rendered.contains("- dev-tools:work: Cloud authored description"));
     assert!(rendered.contains(&format!(
@@ -122,7 +138,6 @@ async fn cloud_prompt_preserves_names_when_a_readable_prefix_would_be_ambiguous(
         long_generated.name
     )));
     assert!(rendered.contains(&missing_title.name));
-    let tools = harness.tools(&harness.step_store).await;
     let result = call_tool(&tools, "read", json!({"package": "dev-tools:work"})).await?;
     assert_eq!(result["resource"], authored.main_prompt.as_str());
     for tool in ["read", "installations"] {
@@ -263,6 +278,44 @@ async fn listed_skill_names_preserve_merged_locations_and_source_filters() -> Te
 }
 
 #[tokio::test]
+async fn hidden_skills_can_be_read_by_name_without_being_listed() -> TestResult {
+    let cloud = cloud_skill("hidden").hidden_from_prompt();
+    let executor = installed_skill("local", "manual")?
+        .with_remote_plugin_id(/*remote_plugin_id*/ None)
+        .with_plugin_id(/*plugin_id*/ None)
+        .hidden_from_prompt();
+    for discovery_v2 in [false, true] {
+        let mut harness = MergeHarness::new(
+            provider(vec![executor.clone()]),
+            provider(vec![cloud.clone()]),
+            default_config(),
+        )
+        .await?;
+        if !discovery_v2 {
+            harness.snapshots = None;
+        }
+        harness.turn_store.insert(selected_plugins(&[None], &[]));
+        let tools = harness.tools(&harness.step_store).await;
+        for (kind, skill) in [("cloud", &cloud), ("executor", &executor)] {
+            let listed = call_tool(&tools, "list", json!({"authority":{"kind":kind}})).await?;
+            assert_eq!(listed["skills"], json!([]));
+            let args = json!({"package":skill.name});
+            let read = call_tool(&tools, "read", args.clone()).await?;
+            assert_eq!(read["resource"], skill.main_prompt.as_str());
+            if discovery_v2 {
+                assert_eq!(
+                    call_tool(&tools, "installations", args).await,
+                    Err(FunctionCallError::RespondToModel(
+                        "skill package is not available".to_string()
+                    )),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn ambiguous_skill_names_require_a_package_locator() -> TestResult {
     let prefix = format!("x:{}", "🦀".repeat(63));
     let mut first = cloud_skill("work");
@@ -271,11 +324,10 @@ async fn ambiguous_skill_names_require_a_package_locator() -> TestResult {
     second.name = first.name.clone();
     let mut shorter = cloud_skill("shorter");
     shorter.name = prefix.clone();
-    let hidden = cloud_skill("hidden").hidden_from_prompt();
     let disabled = cloud_skill("disabled").disabled();
     let harness = MergeHarness::new(
         provider(vec![]),
-        provider(vec![first.clone(), second, shorter, hidden, disabled]),
+        provider(vec![first.clone(), second, shorter, disabled]),
         default_config(),
     )
     .await?;
@@ -290,14 +342,12 @@ async fn ambiguous_skill_names_require_a_package_locator() -> TestResult {
                 )),
             );
         }
-        for package in ["deploy:hidden", "deploy:disabled"] {
-            assert_eq!(
-                call_tool(&tools, tool, json!({"package": package})).await,
-                Err(FunctionCallError::RespondToModel(
-                    "skill package is not available".to_string()
-                )),
-            );
-        }
+        assert_eq!(
+            call_tool(&tools, tool, json!({"package": "deploy:disabled"})).await,
+            Err(FunctionCallError::RespondToModel(
+                "skill package is not available".to_string()
+            )),
+        );
         call_tool(&tools, tool, json!({"package": first.id.0})).await?;
     }
     Ok(())

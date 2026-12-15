@@ -28,6 +28,7 @@ use super::InstallationLocation;
 use super::InstallationSource;
 use super::MAX_HANDLE_BYTES;
 use super::MAX_SKILL_RESPONSE_BYTES;
+use super::PackageLookup;
 use super::SKILLS_NAMESPACE;
 use super::SkillToolAuthority;
 use super::SkillToolContext;
@@ -172,7 +173,7 @@ impl ToolExecutor for ReadTool {
 
                 let matches = self
                     .context
-                    .matching_packages(&args.package, step.host_reads.as_ref(), source.as_ref())
+                    .matching_packages(&args.package, PackageLookup::Read(source.as_ref()))
                     .inspect_err(|_| outcome = "ambiguous_name")?;
                 let (skill_entry, selected_source) = matches
                     .iter()

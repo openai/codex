@@ -121,8 +121,8 @@ pub(crate) async fn prepare_catalogs(
     }
 }
 
-/// Keep readable cloud labels distinct from each other and from every visible
-/// name accepted by the skill tools, including shortened names from `skills.list`.
+/// Keep cloud labels distinct from each other and from names accepted by `skills.read`,
+/// including exact names of unlisted skills and shortened names from `skills.list`.
 fn set_cloud_prompt_names(catalog: &mut SkillCatalog, plugin_names: &HashMap<String, String>) {
     if plugin_names.is_empty() {
         return;
@@ -130,10 +130,13 @@ fn set_cloud_prompt_names(catalog: &mut SkillCatalog, plugin_names: &HashMap<Str
     let mut candidates = HashMap::new();
     let mut names = HashSet::new();
     for (index, entry) in catalog.entries.iter().enumerate() {
-        if !entry.is_model_visible() {
+        if !entry.enabled {
             continue;
         }
         names.insert(entry.name.as_str());
+        if !entry.prompt_visible {
+            continue;
+        }
         names.insert(listed_name(&entry.name));
         if entry.authority.kind != SkillSourceKind::Cloud {
             continue;
