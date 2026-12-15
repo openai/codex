@@ -12,6 +12,7 @@ use codex_core::X_CODEX_ROUTING_HINT_HEADER;
 use codex_core::X_RESPONSESAPI_INCLUDE_TIMING_METRICS_HEADER;
 use codex_core::test_support::EmptyUserInstructionsProvider;
 use codex_core::test_support::with_parent_turn;
+use codex_extension_api::ExtensionDataInit;
 use codex_extension_api::ExtensionFuture;
 use codex_extension_api::ExtensionRegistryBuilder;
 use codex_extension_api::ModelRequestContributor;
@@ -614,8 +615,10 @@ async fn responses_websocket_preconnect_reuses_connection_without_replacing_turn
     server.shutdown().await;
 }
 
+struct ReattachMarker(u8);
+
 struct ReattachProbe {
-    started: mpsc::UnboundedSender<String>,
+    started: mpsc::UnboundedSender<(String, Option<u8>)>,
     finish_callback: CancellationToken,
 }
 
@@ -623,7 +626,13 @@ impl ThreadLifecycleContributor<codex_core::config::Config> for ReattachProbe {
     fn on_thread_reattach<'a>(&'a self, input: ThreadReattachInput<'a>) -> ExtensionFuture<'a, ()> {
         Box::pin(async move {
             self.started
-                .send(input.thread_store.level_id().to_owned())
+                .send((
+                    input.thread_store.level_id().to_owned(),
+                    input
+                        .reattach_data
+                        .get::<ReattachMarker>()
+                        .map(|marker| marker.0),
+                ))
                 .expect("observe reattach");
             self.finish_callback.cancelled().await;
         })
@@ -698,22 +707,26 @@ async fn responses_websocket_resume_prewarm_reuses_and_repairs_connection(
     // awaits the lifecycle callback before returning.
     let instruction_loads = instructions.load_count();
     let thread_id = test.session_configured.thread_id.to_string();
+    let mut reattach_data = ExtensionDataInit::new();
+    reattach_data.insert(ReattachMarker(7));
     tokio::time::timeout(Duration::from_secs(10), async {
-        let prepare = test.codex.prewarm_with_history();
+        let prepare = test
+            .codex
+            .prewarm_with_history_and_reattach_data(&reattach_data);
         tokio::pin!(prepare);
-        let reattached_thread_id = tokio::select! {
+        let reattached = tokio::select! {
             biased;
             () = &mut prepare => panic!("warm prepare returned before the reattach hook finished"),
             result = reattachments.recv() => result,
         };
-        assert_eq!(reattached_thread_id.as_ref(), Some(&thread_id));
+        assert_eq!(reattached, Some((thread_id.clone(), Some(7))));
         assert!((&mut prepare).now_or_never().is_none());
         finish_callback.cancel();
         prepare.await;
     })
     .await?;
     test.codex.prewarm_with_history().await;
-    assert_eq!(reattachments.try_recv(), Ok(thread_id));
+    assert_eq!(reattachments.try_recv(), Ok((thread_id, None)));
     test.submit_text_turn("continue").await?;
 
     assert_eq!(instructions.load_count(), instruction_loads + 1);

@@ -23,6 +23,7 @@ use codex_diagnostics::Gauge;
 use codex_diagnostics::GaugeGuard;
 use codex_exec_server::SelectedCapabilityRootsStatus;
 use codex_extension_api::ConversationHistorySnapshot;
+use codex_extension_api::ExtensionDataInit;
 use codex_extension_api::SessionIsolation;
 use codex_extension_api::ThreadIdleCause;
 use codex_features::Feature;
@@ -433,6 +434,12 @@ impl CodexThread {
     /// still extends this history and its request settings match. Uses the same handoff as `prewarm`.
     /// Also awaits the thread reattach lifecycle hook, independently of the model connection.
     pub async fn prewarm_with_history(&self) {
+        self.prewarm_with_history_and_reattach_data(&ExtensionDataInit::new())
+            .await;
+    }
+
+    /// Prewarm with history and pass the host's per-call data to the reattach hook.
+    pub async fn prewarm_with_history_and_reattach_data(&self, reattach_data: &ExtensionDataInit) {
         let PrewarmEligibility::Eligible = self
             .session
             .schedule_startup_prewarm(PrewarmInput::History)
@@ -451,6 +458,7 @@ impl CodexThread {
                 .on_thread_reattach(codex_extension_api::ThreadReattachInput {
                     session_store: &self.session.services.session_extension_data,
                     thread_store: &self.session.services.thread_extension_data,
+                    reattach_data,
                 })
                 .await;
         }
