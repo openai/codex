@@ -266,6 +266,10 @@ impl Environment for ProcessEnvironment {
     }
 }
 
+pub fn is_ssh_session() -> bool {
+    std::env::var_os("SSH_TTY").is_some() || std::env::var_os("SSH_CONNECTION").is_some()
+}
+
 /// Returns a sanitized terminal identifier for User-Agent strings.
 pub fn user_agent() -> String {
     terminal_info().user_agent_token()

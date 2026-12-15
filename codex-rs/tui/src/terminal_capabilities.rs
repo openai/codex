@@ -24,6 +24,7 @@ use codex_terminal_detection::terminal_info;
 use std::io::IsTerminal;
 
 pub use codex_terminal_detection::StdoutColorLevel;
+pub(crate) use codex_terminal_detection::is_ssh_session;
 pub use codex_terminal_detection::stdout_color_level;
 pub(crate) use codex_terminal_detection::terminal_color_level;
 pub(crate) use codex_terminal_detection::user_agent;
@@ -47,10 +48,6 @@ pub(crate) fn is_wsl_session() -> bool {
 /// Image paste can invoke the Windows clipboard helper for this session.
 pub(crate) fn needs_image_paste_worker() -> bool {
     is_wsl_session()
-}
-
-pub(crate) fn is_ssh_session() -> bool {
-    std::env::var_os("SSH_TTY").is_some() || std::env::var_os("SSH_CONNECTION").is_some()
 }
 
 /// A forwarded terminal can be controlling a different desktop from the one running Codex.

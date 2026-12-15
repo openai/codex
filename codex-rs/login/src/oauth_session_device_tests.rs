@@ -47,6 +47,64 @@ async fn device_login_presents_prompt_and_persists_grant() {
     assert_ne!(sign_in_id, "previous-grant");
 }
 
+#[tokio::test]
+async fn rejected_refresh_recovers_after_external_device_login() -> anyhow::Result<()> {
+    // Give only this test an SSH terminal, even on machines with a browser.
+    if std::env::var_os("SSH_TTY").is_none() {
+        let output = codex_utils_process::background_command(std::env::current_exe()?)
+            .args(["--exact", std::thread::current().name().unwrap()])
+            .env("SSH_TTY", "/dev/pts/0")
+            .output()?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return Ok(());
+    }
+
+    let server = MockServer::start().await;
+    let keyring = Arc::new(MockKeyringStore::default());
+    let (manager, home) = client(device_config(&server), keyring.clone());
+    manager.control.allow_automatic_login();
+    save_token(&manager, "expired", Some("revoked"), /*expires_at*/ 0);
+    Mock::given(path("/token"))
+        .and(body_string_contains("grant_type=refresh_token"))
+        .respond_with(
+            ResponseTemplate::new(/*s*/ 400).set_body_json(json!({"error": "invalid_grant"})),
+        )
+        .expect(/*r*/ 1)
+        .mount(&server)
+        .await;
+
+    let resolve = || {
+        manager.resolve_with_browser(super::super::RefreshPolicy::WhenExpired, |_| {
+            panic!("unexpected browser")
+        })
+    };
+    for _ in 0..2 {
+        let error = resolve().await.unwrap_err();
+        assert_eq!(
+            error.get_ref().and_then(|error| error.downcast_ref()),
+            Some(&crate::OAuthSessionError::DeviceLoginRequired)
+        );
+    }
+
+    let _grant = mount_device_code_grant(&server, approved_device_tokens()).await;
+    let other_session = OAuthSessionManager::new(
+        device_config(&server),
+        home.path().to_path_buf(),
+        transport_default_auth_route_config().http_client_factory(),
+        keyring,
+    )?;
+    other_session
+        .login_with_device_code(std::future::pending(), |_| {})
+        .await?;
+    assert_eq!(resolve().await?, "device-access");
+    Ok(())
+}
+
 async fn mount_device_challenge(server: &MockServer, verification_uri: &str, user_code: &str) {
     Mock::given(method("POST"))
         .and(path("/devicecode"))

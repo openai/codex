@@ -68,6 +68,12 @@ const HTTP_TIMEOUT: Duration = Duration::from_secs(/*secs*/ 20);
 pub enum OAuthSessionError {
     #[error("Gateway sign-in required. Choose Sign in or Reconnect, then retry your request")]
     LoginRequired,
+    #[error(
+        "Gateway sign-in required. Start a new interactive session with `codex` to sign in, then retry.
+
+If you use `[model_providers.<id>.gateway_oauth]` and sign-in doesn't start, try `codex --no-daemon`."
+    )]
+    DeviceLoginRequired,
     #[error("Another sign-in for this credential is in progress. Finish or cancel it, then retry.")]
     LoginInProgress,
 }
@@ -246,8 +252,7 @@ impl OAuthSessionManager {
             && cached.token == cached.login_required
         {
             if self.interactive_login_allowed() {
-                let _attempt = self.try_start_login()?;
-                return self.authorize_with_browser(&mut cached, open_browser).await;
+                return self.automatic_login(&mut cached, open_browser).await;
             }
             return Err(self.login_required_error(cached.token.as_ref()));
         }
@@ -290,8 +295,7 @@ impl OAuthSessionManager {
         .await
         .map_err(|_| io::Error::other("provider OAuth refresh task failed"))?;
         if result.as_ref().is_err_and(login_required) && self.interactive_login_allowed() {
-            let _attempt = self.try_start_login()?;
-            return self.authorize_with_browser(&mut cached, open_browser).await;
+            return self.automatic_login(&mut cached, open_browser).await;
         }
         result
     }
@@ -451,6 +455,27 @@ impl OAuthSessionManager {
 
     fn save_token(&self, token: &StoredToken) -> io::Result<()> {
         self.state.storage.save(&self.credential_id(), token)
+    }
+
+    async fn automatic_login(
+        &self,
+        cached: &mut OAuthSessionCache,
+        open_browser: impl FnOnce(&Url),
+    ) -> io::Result<StoredToken> {
+        let prefer_device =
+            self.config().device_authorization_url.is_some() && crate::prefer_device_login().await;
+        // Another client can require explicit login while we check browser availability.
+        if !self.interactive_login_allowed() {
+            return Err(self.login_required_error(cached.token.as_ref()));
+        }
+        if prefer_device {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                OAuthSessionError::DeviceLoginRequired,
+            ));
+        }
+        let _attempt = self.try_start_login()?;
+        self.authorize_with_browser(cached, open_browser).await
     }
 
     async fn authorize_with_browser(

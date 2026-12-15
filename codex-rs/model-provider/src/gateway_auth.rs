@@ -102,7 +102,7 @@ fn gateway_auth_error(error: std::io::Error) -> CodexErr {
         .and_then(|source| source.downcast_ref::<GatewayAuthError>())
     {
         return match login_error {
-            GatewayAuthError::LoginRequired => {
+            GatewayAuthError::LoginRequired | GatewayAuthError::DeviceLoginRequired => {
                 CodexErrorDetails::GatewayLoginRequired(login_error.to_string()).into()
             }
             GatewayAuthError::LoginInProgress => CodexErr::InvalidRequest(login_error.to_string()),

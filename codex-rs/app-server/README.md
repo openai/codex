@@ -947,8 +947,8 @@ process control and custom output caps do not apply to MXC.
 
 ### Gateway OAuth sign-in
 
-A provider can obtain its gateway token through browser OAuth or a credential
-export command. Clients with a gateway sign-in UI set
+A provider can obtain its gateway token through browser sign-in, device
+authorization, or a credential export command. Clients with a gateway sign-in UI set
 `initialize.capabilities.explicitGatewayOauth: true`, complete initialization, and
 successfully call `account/gatewayOAuth/read` before sending authenticated requests,
 including startup `model/list` and inference requests. Repeat this probe on each
@@ -979,11 +979,18 @@ access and reject HTTP redirects. After an inference HTTP 401 or a rejected
 WebSocket upgrade with status 401, Codex clears the cached export and reruns
 the command once for the retry.
 
-Clients that omit the capability or set it to `false`, including the TUI, retain
-automatic browser authorization after initialization. Startup credential reads
+Clients that omit the capability or set it to `false`, including the TUI, allow
+automatic browser authorization after initialization. If the provider supports
+device authorization and the app-server environment prefers it, the request
+fails immediately with sign-in instructions instead. Startup credential reads
 cannot open a browser before initialization. Explicit opt-in is shared by gateway
 managers using the same home and network configuration within the process and
 cannot be undone by a later connection that omits the capability.
+
+To recover in the TUI, start `codex` with the same provider, sign in, and retry
+the request. If sign-in doesn't start for `[model_providers.<id>.gateway_oauth]`,
+run `codex --no-daemon`. This lets Codex open a browser available to the current
+terminal even when the shared daemon is headless.
 
 - `account/gatewayOAuth/read` returns the selected `providerId`,
   `providerName`, `required`, `supportsDeviceAuth`, `status`, and `error`. `required` indicates that this

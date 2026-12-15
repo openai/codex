@@ -766,18 +766,23 @@ async fn disconnect_cancels_only_the_owning_connections_login() -> Result<()> {
 
 #[tokio::test]
 async fn initialization_selects_legacy_or_explicit_gateway_login() -> Result<()> {
-    for explicit in [false, true] {
+    for (explicit, device_auth) in [(false, false), (false, true), (true, false), (true, true)] {
         let home = TempDir::new()?;
         let oauth = MockServer::start().await;
         // Force automatic authorization to fail before launching a real browser.
         let callback = std::net::TcpListener::bind("127.0.0.1:0")?;
         let port = callback.local_addr()?.port();
-        std::fs::write(
-            home.path().join("config.toml"),
-            format!("{}\nredirect_port = {port}\n", gateway_config(&oauth)),
-        )?;
+        let mut config = format!("{}\nredirect_port = {port}\n", gateway_config(&oauth));
+        if device_auth {
+            config.push_str(&format!(
+                "device_authorization_url = '{}/devicecode'\n",
+                oauth.uri()
+            ));
+        }
+        std::fs::write(home.path().join("config.toml"), &config)?;
         let mut server = TestAppServer::builder()
             .with_codex_home(home.path())
+            .with_env_overrides(&[("SSH_TTY", Some("/dev/pts/0"))])
             .build()
             .await?;
         server
@@ -796,8 +801,7 @@ async fn initialization_selects_legacy_or_explicit_gateway_login() -> Result<()>
             .await?;
         std::fs::write(
             home.path().join("config.toml"),
-            format!("{}\nredirect_port = {port}\n", gateway_config(&oauth))
-                .replace("app-server-explicit-test", "gateway-after-initialize"),
+            config.replace("app-server-explicit-test", "gateway-after-initialize"),
         )?;
         let thread = server
             .send_thread_start_request_with_auto_env(ThreadStartParams::default())
@@ -821,8 +825,11 @@ async fn initialization_selects_legacy_or_explicit_gateway_login() -> Result<()>
             completed.turn.error.context("gateway failure")?.message,
             if explicit {
                 "Gateway sign-in required. Choose Sign in or Reconnect, then retry your request"
+                    .to_string()
+            } else if device_auth {
+                codex_login::OAuthSessionError::DeviceLoginRequired.to_string()
             } else {
-                "Gateway OAuth authentication failed; check the gateway configuration and credential store."
+                "Gateway OAuth authentication failed; check the gateway configuration and credential store.".to_string()
             }
         );
         assert!(oauth.received_requests().await.unwrap().is_empty());
