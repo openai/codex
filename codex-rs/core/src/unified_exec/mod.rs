@@ -7,7 +7,7 @@
 //!   retry semantics in a single, descriptive flow.
 //! - Spawns the PTY from a sandbox-transformed `ExecRequest`; on sandbox denial,
 //!   retries without sandbox when policy allows (no re‑prompt thanks to caching).
-//! - Uses the shared `is_likely_sandbox_denied` heuristic to keep denial messages
+//! - Uses the shared `SandboxDenial::detect` heuristic to keep denial messages
 //!   consistent with other exec paths.
 //!
 //! Flow at a glance (open process)

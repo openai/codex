@@ -30,12 +30,6 @@ const SANDBOX_DENIED_KEYWORDS: [(FileSystemSandboxViolationReason, &str); 7] = [
     ),
 ];
 
-// Quick rejects: well-known non-sandbox shell exit codes.
-// 2: misuse of shell builtins
-// 126: permission denied
-// 127: command not found
-const QUICK_REJECT_EXIT_CODES: [i32; 3] = [2, 126, 127];
-
 /// A normalized sandbox violation observed by Codex sandbox enforcement.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SandboxViolationEvent {
@@ -132,67 +126,70 @@ impl NetworkSandboxViolation {
     }
 }
 
-/// Classify a sandboxed process result as a filesystem sandbox violation.
-fn classify_filesystem_sandbox_violation(
-    sandbox_type: SandboxType,
-    exec_output: &ExecToolCallOutput,
-) -> Option<FileSystemSandboxViolation> {
-    if exec_output.exit_code == 0 {
-        return None;
-    }
-    let backend = match sandbox_type {
-        SandboxType::None => return None,
-        SandboxType::MacosSeatbelt => SandboxViolationBackend::Seatbelt,
-        SandboxType::LinuxSeccomp => SandboxViolationBackend::LinuxSandbox,
-        SandboxType::WindowsRestrictedToken => SandboxViolationBackend::WindowsSandbox,
-        SandboxType::WindowsMxc => SandboxViolationBackend::WindowsMxc,
-    };
+/// A likely denial, borrowing the matching stream until the caller opts into diagnostics.
+pub struct SandboxDenial<'a> {
+    backend: SandboxViolationBackend,
+    reason: FileSystemSandboxViolationReason,
+    output: &'a str,
+}
 
-    if let Some((reason, output)) = filesystem_reason_from_output(exec_output) {
-        return Some(FileSystemSandboxViolation {
-            backend,
-            reason,
-            path: extract_denied_path_from_text(output),
-            output_snippet: output_snippet(output),
-        });
-    }
+impl<'a> SandboxDenial<'a> {
+    /// Infer a denial without recording output. Shell startup files can also produce
+    /// permission errors, so this is a heuristic for deciding whether to offer a retry.
+    pub fn detect(sandbox_type: SandboxType, exec_output: &'a ExecToolCallOutput) -> Option<Self> {
+        let backend = match sandbox_type {
+            SandboxType::None => return None,
+            SandboxType::MacosSeatbelt => SandboxViolationBackend::Seatbelt,
+            SandboxType::LinuxSeccomp => SandboxViolationBackend::LinuxSandbox,
+            SandboxType::WindowsRestrictedToken => SandboxViolationBackend::WindowsSandbox,
+            SandboxType::WindowsMxc => SandboxViolationBackend::WindowsMxc,
+        };
+        if let Some((reason, output)) = filesystem_reason_from_output(exec_output) {
+            return Some(Self {
+                backend,
+                reason,
+                output,
+            });
+        }
 
-    if QUICK_REJECT_EXIT_CODES.contains(&exec_output.exit_code) {
-        return None;
-    }
-
-    #[cfg(unix)]
-    {
+        // Only a seccomp SIGSYS is sufficient without a matching message.
+        #[cfg(unix)]
         if sandbox_type == SandboxType::LinuxSeccomp
             && exec_output.exit_code == EXIT_CODE_SIGNAL_BASE + libc::SIGSYS
         {
-            return Some(FileSystemSandboxViolation {
+            return Some(Self {
                 backend,
                 reason: FileSystemSandboxViolationReason::SignalSyscall,
-                path: None,
-                output_snippet: [
-                    &exec_output.stderr.text,
-                    &exec_output.stdout.text,
-                    &exec_output.aggregated_output.text,
-                ]
-                .into_iter()
-                .find(|section| !section.trim().is_empty())
-                .map_or_else(String::new, |section| output_snippet(section)),
+                output: output_sections(exec_output)
+                    .find(|section| !section.trim().is_empty())
+                    .unwrap_or_default(),
             });
         }
+        None
     }
 
-    None
+    /// Record the detected denial only when the caller permits output-derived diagnostics.
+    pub fn record(&self) {
+        record_sandbox_violation(&SandboxViolationEvent::FileSystem(self.to_violation()));
+    }
+
+    fn to_violation(&self) -> FileSystemSandboxViolation {
+        FileSystemSandboxViolation {
+            backend: self.backend,
+            reason: self.reason,
+            path: if self.reason == FileSystemSandboxViolationReason::SignalSyscall {
+                None
+            } else {
+                extract_denied_path_from_text(self.output)
+            },
+            output_snippet: output_snippet(self.output),
+        }
+    }
 }
 
-/// Record a filesystem sandbox violation, returning the classified event when one was found.
-pub fn record_filesystem_sandbox_violation(
-    sandbox_type: SandboxType,
-    exec_output: &ExecToolCallOutput,
-) -> Option<FileSystemSandboxViolation> {
-    let violation = classify_filesystem_sandbox_violation(sandbox_type, exec_output)?;
-    record_sandbox_violation(&SandboxViolationEvent::FileSystem(violation.clone()));
-    Some(violation)
+/// An executor that did not report its backend only supports text-based detection.
+pub fn is_likely_executor_managed_sandbox_denied(exec_output: &ExecToolCallOutput) -> bool {
+    filesystem_reason_from_output(exec_output).is_some()
 }
 
 /// Record a network sandbox violation from a managed-proxy blocked request.
@@ -232,17 +229,22 @@ pub fn record_sandbox_violation(event: &SandboxViolationEvent) {
     }
 }
 
+fn output_sections(exec_output: &ExecToolCallOutput) -> impl Iterator<Item = &str> {
+    [
+        exec_output.stderr.text.as_str(),
+        exec_output.stdout.text.as_str(),
+        exec_output.aggregated_output.text.as_str(),
+    ]
+    .into_iter()
+}
+
 fn filesystem_reason_from_output(
     exec_output: &ExecToolCallOutput,
 ) -> Option<(FileSystemSandboxViolationReason, &str)> {
-    [
-        &exec_output.stderr.text,
-        &exec_output.stdout.text,
-        &exec_output.aggregated_output.text,
-    ]
-    .into_iter()
-    .find_map(|section| {
-        let section = section.as_str();
+    if exec_output.exit_code == 0 {
+        return None;
+    }
+    output_sections(exec_output).find_map(|section| {
         let lower = section.to_lowercase();
         SANDBOX_DENIED_KEYWORDS
             .iter()

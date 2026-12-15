@@ -3,7 +3,6 @@
 //! Assumes `apply_patch` verification/approval happened upstream. Reuses the
 //! selected turn environment filesystem for both local and remote turns, with
 //! sandboxing enforced by the explicit filesystem sandbox context.
-use crate::exec::is_likely_sandbox_denied;
 use crate::session::turn_context::TurnEnvironment;
 use crate::tools::sandboxing::Approvable;
 use crate::tools::sandboxing::ApprovalAction;
@@ -27,11 +26,11 @@ use codex_protocol::exec_output::StreamOutput;
 use codex_protocol::models::AdditionalPermissionProfile;
 use codex_protocol::protocol::AskForApproval;
 use codex_protocol::protocol::FileChange;
+use codex_sandboxing::SandboxDenial;
 use codex_sandboxing::SandboxType;
 use codex_sandboxing::SandboxablePreference;
 use codex_sandboxing::is_likely_executor_managed_sandbox_denied;
 use codex_sandboxing::policy_transforms::effective_permission_profile;
-use codex_sandboxing::record_filesystem_sandbox_violation;
 use codex_utils_path_uri::PathUri;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -216,11 +215,9 @@ impl ToolRuntime<ApplyPatchRequest, ApplyPatchRuntimeOutput> for ApplyPatchRunti
         .await;
         let stdout = String::from_utf8_lossy(&stdout).into_owned();
         let stderr = String::from_utf8_lossy(&stderr).into_owned();
-        let failed = result.is_err();
-        let exit_code = if failed { 1 } else { 0 };
-        let delta = match result {
-            Ok(delta) => delta,
-            Err(failure) => failure.into_parts().1,
+        let (exit_code, delta) = match result {
+            Ok(delta) => (0, delta),
+            Err(failure) => (1, failure.into_parts().1),
         };
         // Count committed paths, including changes made before a later patch failure.
         for change in delta.changes() {
@@ -247,24 +244,22 @@ impl ToolRuntime<ApplyPatchRequest, ApplyPatchRuntimeOutput> for ApplyPatchRunti
         self.committed_delta.append(delta);
         let output = ExecToolCallOutput {
             exit_code,
-            stdout: StreamOutput::new(stdout.clone()),
-            stderr: StreamOutput::new(stderr.clone()),
             aggregated_output: StreamOutput::new(format!("{stdout}{stderr}")),
+            stdout: StreamOutput::new(stdout),
+            stderr: StreamOutput::new(stderr),
             duration: started_at.elapsed(),
             timed_out: false,
         };
-        let sandbox_denied = failed
-            && if local_backend == SandboxType::None {
-                attempt.sandbox_requested && is_likely_executor_managed_sandbox_denied(&output)
-            } else {
-                is_likely_sandbox_denied(local_backend, &output)
-            };
-        if sandbox_denied {
+        let sandbox_denied = if local_backend == SandboxType::None {
             // TODO(iceweasel): Report executor filesystem sandbox backends like process/start so
             // executor-managed apply_patch denials can emit backend-specific violation telemetry.
-            if local_backend != SandboxType::None {
-                record_filesystem_sandbox_violation(local_backend, &output);
-            }
+            attempt.sandbox_requested && is_likely_executor_managed_sandbox_denied(&output)
+        } else {
+            SandboxDenial::detect(local_backend, &output)
+                .inspect(SandboxDenial::record)
+                .is_some()
+        };
+        if sandbox_denied {
             return Err(ToolError::Codex(CodexErr::Sandbox(SandboxErr::Denied {
                 output: Box::new(output),
                 network_policy_decision: None,

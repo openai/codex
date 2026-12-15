@@ -37,7 +37,11 @@ fn classifies_legacy_denial_keywords() {
         let output = make_exec_output(/*exit_code*/ 1, "", keyword, "");
 
         assert!(
-            classify_filesystem_sandbox_violation(SandboxType::LinuxSeccomp, &output).is_some(),
+            SandboxDenial::detect(SandboxType::LinuxSeccomp, &output).is_some(),
+            "{keyword}"
+        );
+        assert!(
+            is_likely_executor_managed_sandbox_denied(&output),
             "{keyword}"
         );
     }
@@ -49,7 +53,8 @@ fn normalizes_backend_keywords_as_policy_denied() {
         let output = make_exec_output(/*exit_code*/ 1, "", keyword, "");
 
         assert_eq!(
-            classify_filesystem_sandbox_violation(SandboxType::LinuxSeccomp, &output),
+            SandboxDenial::detect(SandboxType::LinuxSeccomp, &output)
+                .map(|denial| denial.to_violation()),
             Some(FileSystemSandboxViolation {
                 backend: SandboxViolationBackend::LinuxSandbox,
                 reason: FileSystemSandboxViolationReason::PolicyDenied,
@@ -61,38 +66,31 @@ fn normalizes_backend_keywords_as_policy_denied() {
 }
 
 #[test]
-fn preserves_legacy_denial_ordering() {
-    let quick_reject_without_keyword =
-        make_exec_output(/*exit_code*/ 127, "", "command not found", "");
-    let quick_reject_with_keyword =
-        make_exec_output(/*exit_code*/ 127, "", "Permission denied", "");
-    let zero_exit_with_keyword =
-        make_exec_output(/*exit_code*/ 0, "", "Operation not permitted", "");
-    let non_sandbox_with_keyword =
-        make_exec_output(/*exit_code*/ 1, "", "Operation not permitted", "");
+fn shell_errors_require_a_denial_message() {
+    const COMMAND_NOT_FOUND: i32 = 127;
+    let empty = make_exec_output(/*exit_code*/ 1, "", "", "");
+    let missing = make_exec_output(COMMAND_NOT_FOUND, "", "command not found", "");
+    let denied = make_exec_output(COMMAND_NOT_FOUND, "", "Permission denied", "");
+    let success = make_exec_output(/*exit_code*/ 0, "", "Operation not permitted", "");
 
-    assert!(
-        classify_filesystem_sandbox_violation(
-            SandboxType::LinuxSeccomp,
-            &quick_reject_without_keyword
-        )
-        .is_none()
+    for output in [empty, missing, success] {
+        assert!(SandboxDenial::detect(SandboxType::LinuxSeccomp, &output).is_none());
+        assert!(!is_likely_executor_managed_sandbox_denied(&output));
+    }
+    assert!(SandboxDenial::detect(SandboxType::LinuxSeccomp, &denied).is_some());
+    assert!(is_likely_executor_managed_sandbox_denied(&denied));
+}
+
+#[test]
+fn ignores_network_policy_text_on_success() {
+    let output = make_exec_output(
+        /*exit_code*/ 0,
+        "",
+        "",
+        r#"CODEX_NETWORK_POLICY_DECISION {"decision":"ask","reason":"not_allowed","source":"decider","protocol":"http","host":"google.com","port":80}"#,
     );
-    assert!(
-        classify_filesystem_sandbox_violation(
-            SandboxType::LinuxSeccomp,
-            &quick_reject_with_keyword
-        )
-        .is_some()
-    );
-    assert!(
-        classify_filesystem_sandbox_violation(SandboxType::LinuxSeccomp, &zero_exit_with_keyword)
-            .is_none()
-    );
-    assert!(
-        classify_filesystem_sandbox_violation(SandboxType::None, &non_sandbox_with_keyword)
-            .is_none()
-    );
+    assert!(SandboxDenial::detect(SandboxType::None, &output).is_none());
+    assert!(SandboxDenial::detect(SandboxType::LinuxSeccomp, &output).is_none());
 }
 
 #[test]
@@ -105,7 +103,8 @@ fn classifies_filesystem_violation_with_path() {
     );
 
     assert_eq!(
-        classify_filesystem_sandbox_violation(SandboxType::MacosSeatbelt, &output),
+        SandboxDenial::detect(SandboxType::MacosSeatbelt, &output)
+            .map(|denial| denial.to_violation()),
         Some(FileSystemSandboxViolation {
             backend: SandboxViolationBackend::Seatbelt,
             reason: FileSystemSandboxViolationReason::OperationNotPermitted,
@@ -125,7 +124,8 @@ fn classifies_filesystem_violation_with_unicode_before_marker() {
     );
 
     assert_eq!(
-        classify_filesystem_sandbox_violation(SandboxType::MacosSeatbelt, &output),
+        SandboxDenial::detect(SandboxType::MacosSeatbelt, &output)
+            .map(|denial| denial.to_violation()),
         Some(FileSystemSandboxViolation {
             backend: SandboxViolationBackend::Seatbelt,
             reason: FileSystemSandboxViolationReason::OperationNotPermitted,
@@ -146,7 +146,8 @@ fn classifies_filesystem_violation_from_aggregated_output() {
     );
 
     assert_eq!(
-        classify_filesystem_sandbox_violation(SandboxType::MacosSeatbelt, &output),
+        SandboxDenial::detect(SandboxType::MacosSeatbelt, &output)
+            .map(|denial| denial.to_violation()),
         Some(FileSystemSandboxViolation {
             backend: SandboxViolationBackend::Seatbelt,
             reason: FileSystemSandboxViolationReason::ReadOnlyFileSystem,
@@ -166,7 +167,8 @@ fn keeps_output_snippet_on_the_stream_that_matched() {
     );
 
     assert_eq!(
-        classify_filesystem_sandbox_violation(SandboxType::MacosSeatbelt, &output),
+        SandboxDenial::detect(SandboxType::MacosSeatbelt, &output)
+            .map(|denial| denial.to_violation()),
         Some(FileSystemSandboxViolation {
             backend: SandboxViolationBackend::Seatbelt,
             reason: FileSystemSandboxViolationReason::PermissionDenied,
@@ -186,8 +188,11 @@ fn classifies_linux_sigsys_exit() {
         "",
     );
 
+    assert!(!is_likely_executor_managed_sandbox_denied(&output));
+    assert!(SandboxDenial::detect(SandboxType::MacosSeatbelt, &output).is_none());
     assert_eq!(
-        classify_filesystem_sandbox_violation(SandboxType::LinuxSeccomp, &output),
+        SandboxDenial::detect(SandboxType::LinuxSeccomp, &output)
+            .map(|denial| denial.to_violation()),
         Some(FileSystemSandboxViolation {
             backend: SandboxViolationBackend::LinuxSandbox,
             reason: FileSystemSandboxViolationReason::SignalSyscall,
@@ -201,7 +206,7 @@ fn classifies_linux_sigsys_exit() {
 fn does_not_classify_non_sandbox_mode() {
     let output = make_exec_output(/*exit_code*/ 1, "", "Operation not permitted", "");
 
-    assert!(classify_filesystem_sandbox_violation(SandboxType::None, &output).is_none());
+    assert!(SandboxDenial::detect(SandboxType::None, &output).is_none());
 }
 
 #[test]

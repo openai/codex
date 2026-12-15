@@ -21,9 +21,9 @@ use codex_protocol::exec_output::ExecToolCallOutput;
 use codex_protocol::exec_output::StreamOutput;
 use codex_protocol::shell_environment;
 use codex_protocol::shell_environment::CODEX_THREAD_ID_ENV_VAR;
+use codex_sandboxing::SandboxDenial;
 use codex_sandboxing::SandboxType;
 use codex_sandboxing::SpawnOptions;
-use codex_sandboxing::is_likely_sandbox_denied;
 use codex_utils_pty::ExecCommandSession;
 use codex_utils_pty::ProcessSignal as PtyProcessSignal;
 use opentelemetry::trace::SpanContext;
@@ -1200,7 +1200,7 @@ fn watch_exit(
                     };
                     // Keep the classification in the result for caller approval/retry handling.
                     process.sandbox_denied =
-                        is_likely_sandbox_denied(process.sandbox, &exec_output);
+                        SandboxDenial::detect(process.sandbox, &exec_output).is_some();
                     if process.sandbox_denied {
                         telemetry.log(ProcessTelemetryEvent::SandboxDenied, process.sandbox);
                     }
