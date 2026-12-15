@@ -54,7 +54,7 @@ fn granted_visualization_root_overrides_thread_id_derived_root() {
 
     let context = InlineVisualizationContext::new_with_writable_roots(
         codex_home.path(),
-        ThreadId::new(),
+        &relative_thread_dir(ThreadId::new()).expect("default directory"),
         [granted_context.thread_dir.as_path()],
     )
     .expect("context");
@@ -529,6 +529,29 @@ fn transcript_overlay_remeasures_visualization_when_artifact_becomes_available()
     insta::assert_snapshot!(
         "transcript_overlay_visualization_becomes_available",
         format!("before:\n{unavailable}\n\nafter:\n{available}")
+    );
+}
+
+#[test]
+fn question_titles_have_independent_code_fences() {
+    let questions = [
+        "Example:\n```text",
+        r#"::codex-inline-vis{file="chart.html"}"#,
+    ]
+    .map(|title| AsyncUserInputQuestion {
+        title: title.into(),
+        options: None,
+    });
+    let source = format!("{}\n\n{}", questions[0].title, questions[1].title);
+    let (home, context) = context_with_fragment("<div>chart</div>");
+    let viewer = needs_viewer(&source, &questions).then_some(context);
+    let cell = AgentMarkdownCell::new_with_inline_visualizations(source, home.path(), viewer)
+        .with_questions(&questions);
+    let lines = cell.display_hyperlink_lines(/*width*/ 80);
+    assert!(
+        lines
+            .iter()
+            .any(|line| line_text(&line.line).contains("Open chart visualization"))
     );
 }
 

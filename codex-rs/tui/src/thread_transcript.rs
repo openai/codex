@@ -14,7 +14,7 @@ use crate::history_cell::HistoryCell;
 use crate::history_cell::PlainHistoryCell;
 use crate::history_cell::ReasoningSummaryCell;
 use crate::history_cell::split_reasoning_summary_parts;
-use crate::inline_visualization::InlineVisualizationContext;
+use crate::inline_visualization::MessageVisualizations;
 use crate::legacy_core::config::Config;
 use codex_app_server_protocol::Thread;
 use codex_app_server_protocol::ThreadItemPayload;
@@ -171,21 +171,14 @@ pub(crate) fn thread_items_to_transcript_cells(
     raw_reasoning_visibility: RawReasoningVisibility,
     config: Option<&Config>,
 ) -> TranscriptCells {
-    let inline_visualization_context = config.and_then(|config| {
-        thread_id.and_then(|thread_id| InlineVisualizationContext::from_config(config, thread_id))
-    });
+    let visualizations = MessageVisualizations::new(config, thread_id);
     let mut cells: TranscriptCells = Vec::new();
     let mut pending = None;
     for item in items {
         if matches!(item, ThreadItemPayload::Reasoning { .. })
             && let Some(group) = &mut pending
         {
-            for cell in item_to_cells(
-                item,
-                cwd,
-                raw_reasoning_visibility,
-                inline_visualization_context.clone(),
-            ) {
+            for cell in item_to_cells(item, cwd, raw_reasoning_visibility, &visualizations) {
                 match group {
                     PendingActivity::Computer(group) => group.group.push_detail(cell),
                     PendingActivity::Exploration(group) => group.group.push_detail(cell),
@@ -244,12 +237,7 @@ pub(crate) fn thread_items_to_transcript_cells(
                 }
             }
             item => {
-                let projected = item_to_cells(
-                    item,
-                    cwd,
-                    raw_reasoning_visibility,
-                    inline_visualization_context.clone(),
-                );
+                let projected = item_to_cells(item, cwd, raw_reasoning_visibility, &visualizations);
                 if !projected.is_empty() {
                     PendingActivity::flush(&mut pending, &mut cells);
                     cells.extend(projected);
@@ -266,7 +254,7 @@ fn item_to_cells(
     item: ThreadItemPayload,
     cwd: &Path,
     raw_reasoning_visibility: RawReasoningVisibility,
-    inline_visualization_context: Option<InlineVisualizationContext>,
+    visualizations: &MessageVisualizations<'_>,
 ) -> TranscriptCells {
     let mut cells: TranscriptCells = Vec::new();
     match item {
@@ -324,6 +312,9 @@ fn item_to_cells(
         } => {
             let parsed = parse_assistant_markdown(&text, cwd);
             if !parsed.visible_markdown.trim().is_empty() {
+                let questions = questions.as_deref().unwrap_or_default();
+                let inline_visualization_context =
+                    visualizations.for_message(&parsed.visible_markdown, questions);
                 cells.push(Arc::new(
                     AgentMarkdownCell::new_with_inline_visualizations(
                         parsed.visible_markdown,
@@ -332,7 +323,7 @@ fn item_to_cells(
                     )
                     .with_completed_item(Some(id))
                     .with_phase(phase)
-                    .with_questions(questions.as_deref().unwrap_or_default()),
+                    .with_questions(questions),
                 ));
             }
         }

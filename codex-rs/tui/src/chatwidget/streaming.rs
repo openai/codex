@@ -5,6 +5,8 @@
 
 use super::*;
 use crate::app_event::ConsolidationScrollbackReflow;
+use crate::inline_visualization::InlineVisualizationContext;
+use crate::inline_visualization::MessageVisualizations;
 use crate::markdown_render::ListSpacing;
 
 fn streamed_message_matches_completed(streamed: &str, completed: &str) -> bool {
@@ -12,6 +14,10 @@ fn streamed_message_matches_completed(streamed: &str, completed: &str) -> bool {
 }
 
 impl ChatWidget {
+    fn visualizations(&self) -> MessageVisualizations<'_> {
+        MessageVisualizations::new(Some(&self.config), self.thread_id)
+    }
+
     /// Finish the visible line and remember the latest one for the next sample.
     fn refresh_reasoning_heading(&mut self) -> bool {
         let item_id = self.status_state.reasoning_item_id.as_deref();
@@ -168,12 +174,7 @@ impl ChatWidget {
             // Keep the raw cloud fragment for later joins, without a finalizer-added newline.
             let copy_source = interrupted_source.or(copy_source);
             if let Some(source) = source {
-                let inline_visualization_context = self.thread_id.and_then(|thread_id| {
-                    crate::inline_visualization::InlineVisualizationContext::from_config(
-                        &self.config,
-                        thread_id,
-                    )
-                });
+                let inline_visualization_context = self.visualizations().for_message(&source, &[]);
                 self.note_stream_consolidation_queued();
                 self.app_event_tx.send(AppEvent::ConsolidateAgentMessage {
                     emitted_cells: controller.emitted_cells(),
@@ -691,17 +692,12 @@ impl ChatWidget {
                 self.mark_safety_buffering_agent_message_started();
                 self.bottom_pane.hide_status_indicator();
             }
-            let context = self.thread_id.and_then(|thread_id| {
-                crate::inline_visualization::InlineVisualizationContext::from_config(
-                    &self.config,
-                    thread_id,
-                )
-            });
             let mut cell = history_cell::AgentMarkdownCell::from_parsed_message(
                 parsed.visible_markdown.clone(),
                 message.clone(),
                 self.config.cwd.as_path(),
-                context,
+                self.visualizations()
+                    .for_message(&parsed.visible_markdown, questions),
                 questions,
             )
             .with_phase(item.phase.clone());
@@ -890,12 +886,10 @@ impl ChatWidget {
         }
         if self.stream_controller.is_none() {
             self.prepare_assistant_message();
-            let inline_visualization_context = self.thread_id.and_then(|thread_id| {
-                crate::inline_visualization::InlineVisualizationContext::from_config(
-                    &self.config,
-                    thread_id,
-                )
-            });
+            // A directive may span deltas or arrive later in the stream.
+            let inline_visualization_context = self
+                .thread_id
+                .and_then(|id| InlineVisualizationContext::from_config(&self.config, id));
             self.stream_controller = Some(
                 StreamController::new_with_inline_visualizations(
                     self.current_stream_width(/*reserved_cols*/ 2),
