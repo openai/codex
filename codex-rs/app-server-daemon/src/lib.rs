@@ -25,6 +25,7 @@ mod settings;
 pub mod telemetry;
 mod thread_recovery;
 mod update_loop;
+pub use update_loop::request_background_update_check;
 mod update_policy;
 
 use std::collections::BTreeMap;
@@ -1039,14 +1040,11 @@ impl Daemon {
 
     async fn ensure_managed_updater(&self, settings: &DaemonSettings) -> Result<bool> {
         let updater = backend::pid_update_loop_backend(self.backend_paths(settings));
-        let allowed = if settings.auto_update_enabled {
-            crate::update_policy::allowed(self).await
-        } else {
-            Ok(false)
-        };
-        if !matches!(&allowed, Ok(true)) {
+        // On a policy read error leave the worker alive. Its scheduled check
+        // retries policy loading before it can install anything.
+        if !settings.auto_update_enabled || !crate::update_policy::allowed(self).await? {
             updater.stop().await?;
-            return allowed;
+            return Ok(false);
         }
         if !self.is_stable_standalone_release()? {
             // An installer publishes current and the latest marker separately.

@@ -2488,6 +2488,7 @@ async fn run_ratatui_app(
 
     // Keep the large event-loop future out of the enclosing startup futures so session
     // transitions have enough stack headroom to rebuild configuration and the chat widget.
+    let mut daemon_update_task = None;
     let app_result = boxed_future!(App::run(
         &mut tui,
         initial_backends,
@@ -2515,6 +2516,7 @@ async fn run_ratatui_app(
         startup_hooks_browser,
         daemon_startup_warning,
         managed_daemon,
+        &mut daemon_update_task,
         startup_draft,
         managed_worktree,
         daemon_cli_executable,
@@ -2522,6 +2524,10 @@ async fn run_ratatui_app(
     .await;
 
     terminal_restore_guard.restore_silently();
+    // Finish any in-flight updater launch with terminal input already restored.
+    if let Some(task) = daemon_update_task {
+        let _ = task.await;
+    }
     codex_statsig::StatsigRuntime::finish(statsig).await;
     // Mark the end of the recorded session.
     session_log::log_session_end();

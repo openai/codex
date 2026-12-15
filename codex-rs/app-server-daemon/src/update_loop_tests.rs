@@ -593,6 +593,144 @@ async fn manual_request_recovers_when_one_shot_updater_exits() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn policy_read_error_preserves_running_updater() {
+    let home = TempDir::new().unwrap();
+    let (mut daemon, _) = manual_update_daemon(&home);
+    let settings = crate::settings::DaemonSettings::default();
+    let updater = crate::backend::pid_update_loop_backend(daemon.backend_paths(&settings));
+    updater.start().await.unwrap();
+    // No parent directory from which to load policy.
+    daemon.settings_file = "/settings.json".into();
+    let result = daemon.ensure_managed_updater(&settings).await;
+    let running = updater.is_starting_or_running().await;
+    updater.stop().await.unwrap();
+    assert!(result.is_err());
+    assert!(running.unwrap());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn background_request_replaces_killed_updater_without_restarting_daemon() {
+    use tokio::io::AsyncReadExt;
+
+    let home = TempDir::new().unwrap();
+    let (daemon, _) = manual_update_daemon(&home);
+    codex_utils_cargo_bin::write_executable(
+        &daemon.managed_codex_bin,
+        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo codex 1.0.0; exit 0; fi\nif [ \"$3\" = --help ] || [ \"$4\" = --help ]; then exit 0; fi\nexec sleep 30\n",
+    ).unwrap();
+    let settings = daemon.load_settings().await.unwrap();
+    let backend = crate::backend::pid_backend(daemon.backend_paths(&settings));
+    let updater = crate::backend::pid_update_loop_backend(daemon.backend_paths(&settings));
+    backend.start().await.unwrap();
+    let daemon_record = std::fs::read(&daemon.pid_file).unwrap();
+    let pid = updater.start().await.unwrap().unwrap();
+    // A manual worker can still be running when automatic updates are disabled.
+    std::fs::write(
+        &daemon.settings_file,
+        r#"{"updater":{"autoUpdateEnabled":false}}"#,
+    )
+    .unwrap();
+    super::request_background_update_check_for(&daemon, std::future::pending())
+        .await
+        .unwrap();
+    assert!(updater.is_starting_or_running().await.unwrap());
+    std::fs::remove_file(&daemon.settings_file).unwrap();
+
+    // Leave the stale PID record behind, as an abrupt exit would.
+    assert_eq!(
+        unsafe { libc::kill(pid.try_into().unwrap(), libc::SIGKILL) },
+        0
+    );
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        crate::backend::wait_for_process_exit(&daemon.update_pid_file),
+    )
+    .await
+    .unwrap();
+
+    // The shim models process lifetime. Stand in for its request listener here.
+    let mut listener = codex_uds::UnixListener::bind(&daemon.manual_update_socket_path())
+        .await
+        .unwrap();
+    super::request_background_update_check_for(&daemon, std::future::pending())
+        .await
+        .unwrap();
+    assert!(updater.is_starting_or_running().await.unwrap());
+    assert!(backend.is_starting_or_running().await.unwrap());
+    assert_eq!(std::fs::read(&daemon.pid_file).unwrap(), daemon_record);
+    let mut stream = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    let mut request = Vec::new();
+    stream.read_to_end(&mut request).await.unwrap();
+    updater.stop().await.unwrap();
+    backend.stop().await.unwrap();
+    assert_eq!(request, super::CHECK_REQUEST);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn background_request_advances_first_check_and_coalesces_launches() {
+    use tokio::io::AsyncReadExt;
+    use tokio::io::AsyncWriteExt;
+
+    struct Fetches(tokio::sync::Notify);
+
+    impl InstallerHttp for Fetches {
+        async fn get(&self, url: &str) -> anyhow::Result<InstallerResponse> {
+            assert_eq!(url, INSTALL_URL);
+            self.0.notify_one();
+            Ok(InstallerResponse::Success(Vec::new()))
+        }
+    }
+
+    let home = TempDir::new().unwrap();
+    let (daemon, _) = manual_update_daemon(&home);
+    std::fs::write(
+        &daemon.settings_file,
+        r#"{"updater":{"updateIntervalMinutes":17}}"#,
+    )
+    .unwrap();
+    let identity = executable_identity(&daemon.managed_codex_bin)
+        .await
+        .unwrap();
+    let http = Fetches(tokio::sync::Notify::new());
+    let socket = daemon.manual_update_socket_path();
+    let request = || async {
+        let mut stream = codex_uds::UnixStream::connect(&socket).await.unwrap();
+        stream.write_all(super::CHECK_REQUEST).await.unwrap();
+        assert_eq!(stream.read_to_end(&mut Vec::new()).await.unwrap(), 0);
+    };
+    let clients = async {
+        let start = tokio::time::timeout(Duration::from_secs(5), async {
+            while !socket.exists() {
+                tokio::task::yield_now().await;
+            }
+            let start = tokio::time::Instant::now();
+            request().await;
+            http.0.notified().await;
+            request().await;
+            start
+        })
+        .await
+        .unwrap();
+
+        // Keep polling the worker until it fetches again. The paused clock advances
+        // to the next scheduled check only when the worker has no immediate work.
+        tokio::time::pause();
+        http.0.notified().await;
+        assert_eq!(start.elapsed().as_secs() / 60, 17);
+    };
+    tokio::select! {
+        result = super::run_with_http(&http, &daemon, &identity, /*restore_release*/ None) => panic!("worker exited: {result:?}"),
+        () = clients => {}
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn unsupported_request_preserves_updater_schedule() {
     use tokio::io::AsyncReadExt;
     use tokio::io::AsyncWriteExt;

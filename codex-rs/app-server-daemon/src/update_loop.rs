@@ -65,6 +65,87 @@ pub(crate) async fn request_manual_update(
     manual_update::request(daemon).await
 }
 
+// Same frame length as "update\n". Older workers discard unknown requests.
+const CHECK_REQUEST: &[u8; 7] = b"check?\n";
+
+/// Ensure the managed updater is running and ask it to advance its first scheduled check.
+/// Shutdown cancels waits but lets an in-progress launch finish publishing its PID.
+pub async fn request_background_update_check(shutdown: impl Future<Output = ()>) -> Result<()> {
+    request_background_update_check_for(&Daemon::from_environment()?, shutdown).await
+}
+
+async fn request_background_update_check_for(
+    daemon: &Daemon,
+    shutdown: impl Future<Output = ()>,
+) -> Result<()> {
+    tokio::pin!(shutdown);
+    let mut launched_updater = false;
+    let mut delay = crate::START_POLL_INTERVAL;
+    let mut deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let lock = tokio::select! {
+            biased;
+            _ = &mut shutdown => return Ok(()),
+            _ = sleep_until(deadline) => return Ok(()),
+            lock = daemon.acquire_operation_lock() => lock?,
+        };
+        let selected = daemon.current_installation()?;
+        let settings = selected.load_settings().await?;
+        if !settings.auto_update_enabled
+            || !selected.is_stable_standalone_release()?
+            || selected.running_backend(&settings).await?.is_none()
+        {
+            return Ok(());
+        }
+        // Leave an existing worker (including a one-shot manual update) alone.
+        // Never cancel a launch during stale PID cleanup, publication or Windows readiness.
+        // A worker can exit before binding. Retry liveness checks, but launch at most once.
+        if !launched_updater
+            && !crate::backend::pid_update_loop_backend(selected.backend_paths(&settings))
+                .is_starting_or_running()
+                .await?
+        {
+            if shutdown.as_mut().now_or_never().is_some()
+                || !selected.ensure_managed_updater(&settings).await?
+            {
+                return Ok(());
+            }
+            launched_updater = true;
+            // Unix workers verify their executable before binding the listener.
+            deadline = Instant::now() + Duration::from_secs(30);
+        }
+        let socket = selected.manual_update_socket_path();
+        let send = async {
+            let mut connection = codex_uds::UnixStream::connect(&socket).await?;
+            #[cfg(windows)]
+            connection.ensure_non_elevated_peer()?;
+            connection.write_all(CHECK_REQUEST).await
+        };
+        let result = tokio::select! {
+            biased;
+            _ = &mut shutdown => return Ok(()),
+            _ = sleep_until(deadline) => return Ok(()),
+            result = send => result,
+        };
+        match result {
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+                ) =>
+            {
+                drop(lock);
+                tokio::select! {
+                    _ = &mut shutdown => return Ok(()),
+                    _ = sleep(delay) => {}
+                }
+                delay = (delay * 2).min(Duration::from_secs(1));
+            }
+            result => return result.map_err(Into::into),
+        }
+    }
+}
+
 const INITIAL_UPDATE_DELAY: Duration = Duration::from_secs(5 * 60);
 const RESTART_RETRY_INTERVAL: Duration = Duration::from_millis(50);
 // Manual update responses are capped after JSON serialization. This leaves room for the status,
@@ -157,11 +238,13 @@ async fn run_with_http(
         .await
         .map(|settings| settings.auto_update_enabled)
         .unwrap_or(true);
+    let mut initial_delay =
+        restore_release.is_none() && !needs_managed_handoff && auto_update_enabled;
     let mut next_check = Instant::now()
-        + if restore_release.is_some() || needs_managed_handoff || !auto_update_enabled {
-            Duration::from_secs(15)
-        } else {
+        + if initial_delay {
             INITIAL_UPDATE_DELAY
+        } else {
+            Duration::from_secs(15)
         };
     let mut manual_handoff_pending = needs_managed_handoff;
     loop {
@@ -172,9 +255,13 @@ async fn run_with_http(
                 let connection = connection.context("failed to accept updater request")?;
                 // Only a manual CLI launch under the operation lock supplies this
                 // single-use authority. Ordinary socket requests cannot undo a pin.
-                let restoration = restore_release.take();
-                let trigger = restoration.as_deref().map_or(UpdateTrigger::Manual, UpdateTrigger::RestoreProduction);
-                let disposition = match manual_update::handle_request(connection, http, daemon, running_updater_identity, &mut terminate, trigger).await {
+                let disposition = match manual_update::handle_request(connection, http, daemon, running_updater_identity, &mut terminate, &mut restore_release).await {
+                    Ok(manual_update::RequestDisposition::Check) => {
+                        if initial_delay {
+                            next_check = Instant::now();
+                        }
+                        continue;
+                    }
                     Ok(manual_update::RequestDisposition::Stop) => return Ok(()),
                     Ok(disposition) => disposition,
                     Err(_) => manual_update::RequestDisposition::Continue,
@@ -190,6 +277,7 @@ async fn run_with_http(
                 if matches!(disposition, manual_update::RequestDisposition::Unchanged) {
                     continue;
                 }
+                initial_delay = false;
                 manual_handoff_pending = true;
                 next_check = Instant::now();
             }
@@ -198,6 +286,8 @@ async fn run_with_http(
                 if restore_release.is_some() {
                     return Ok(());
                 }
+                // Later launches must respect both the configured interval and retry backoff.
+                initial_delay = false;
                 match crate::update_policy::allowed(daemon).await {
                     Ok(false) => return Ok(()),
                     Err(_) => {
