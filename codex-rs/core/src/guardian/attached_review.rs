@@ -135,6 +135,7 @@ impl AttachedApproval {
             };
             let model = reservation.insert(model);
             let config = &self.config;
+            let optional = model.take_optional_inputs();
             let runtime = model.runtime();
             analytics = runtime.analytics(
                 &config.review_model,
@@ -178,6 +179,7 @@ impl AttachedApproval {
                 request,
                 evidence: PendingReviewContext {
                     context: action_context,
+                    optional,
                     elastic: config.spawn_config.guardian_sync_elastic_budget.clone(),
                 },
                 node_repl_evidence_sequence: None,
@@ -201,7 +203,7 @@ impl AttachedApproval {
         let result = async {
             let (runtime, turn) = prepared??;
             // Let the runner interrupt and drain the turn before it finalizes a provisional denial.
-            let (turn, _) = runtime
+            let (turn, admitted) = runtime
                 .run_sync_verdict(
                     &approval.context,
                     turn,
@@ -229,11 +231,11 @@ impl AttachedApproval {
             {
                 analytics.verdict_validated_at = Some(std::time::Instant::now());
             }
-            Ok((turn.outcome, turn.disposition))
+            Ok((turn.outcome, turn.disposition, admitted.unwrap_or_default()))
         }
         .await;
-        let (outcome, disposition) =
-            result.unwrap_or_else(|outcome| (outcome, SessionDisposition::Discard));
+        let (outcome, disposition, included) =
+            result.unwrap_or_else(|outcome| (outcome, SessionDisposition::Discard, 0));
         let Some(model) = reservation else {
             return (outcome.into(), analytics);
         };
@@ -265,7 +267,7 @@ impl AttachedApproval {
         } else {
             disposition
         };
-        model.finish(disposition);
+        model.finish(disposition, included);
         (outcome, analytics)
     }
 }

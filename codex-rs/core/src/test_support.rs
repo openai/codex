@@ -41,6 +41,29 @@ use crate::responses_metadata::subagent_metadata_kind;
 use crate::thread_manager;
 use crate::unified_exec;
 
+/// Supply the typed approval request for a mocked Guardian reviewer turn.
+pub fn set_pending_guardian_review(
+    thread: &crate::CodexThread,
+    context: codex_guardian_context::ComposedContext,
+    optional: crate::guardian_review::OptionalReviewInputs,
+) {
+    thread
+        .thread_extension_data()
+        .insert(crate::guardian::PendingReviewContext {
+            context,
+            optional,
+            elastic: None,
+        });
+}
+
+/// Read the admission result after a mocked Guardian turn.
+pub fn take_guardian_input_count(thread: &crate::CodexThread) -> Option<usize> {
+    thread
+        .thread_extension_data()
+        .remove::<crate::guardian::AdmittedReviewInputs>()
+        .map(|accepted| accepted.0)
+}
+
 /// Supply fixed model metadata to tests without implementing a provider.
 pub fn fixed_model_catalog(
     manager: SharedModelsManager,

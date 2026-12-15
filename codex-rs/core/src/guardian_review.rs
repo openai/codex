@@ -149,6 +149,19 @@ pub trait AttachedReviewer: Send + Sync {
     >;
 }
 
+/// Additional evidence for a single review. Only an ordered prefix may be included.
+#[derive(Clone, Default)]
+pub struct OptionalReviewInputs {
+    pub items: Vec<ResponseItem>,
+    /// The caller has more evidence than it supplied.
+    pub has_more: bool,
+}
+
+/// Estimate one input using the same accounting as the complete review request.
+pub fn review_input_tokens(item: &ResponseItem) -> usize {
+    usize::try_from(crate::context_manager::estimate_item_token_count(item)).unwrap_or(usize::MAX)
+}
+
 /// Holds the model session until the host accepts or discards its verdict.
 /// Dropping an interrupted reservation discards its partially admitted conversation.
 pub trait PreparedAssessment: Send + Sync {
@@ -157,5 +170,11 @@ pub trait PreparedAssessment: Send + Sync {
     fn session_kind(&self) -> codex_analytics::GuardianReviewSessionKind;
     /// A fork can start either cold or with a prior completed review.
     fn has_prior_review_context(&self) -> bool;
-    fn finish(self: Box<Self>, disposition: codex_guardian_reviewer::SessionDisposition);
+    fn take_optional_inputs(&mut self) -> OptionalReviewInputs;
+    /// The count excludes the required action and any omission notice.
+    fn finish(
+        self: Box<Self>,
+        disposition: codex_guardian_reviewer::SessionDisposition,
+        included: usize,
+    );
 }

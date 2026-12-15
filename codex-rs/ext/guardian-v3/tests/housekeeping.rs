@@ -24,6 +24,11 @@ use codex_extension_api::TurnStopInput;
 use codex_features::Feature;
 use codex_features::GuardianV3HousekeeperBatchLimit;
 use codex_features::GuardianV3HousekeeperConfigToml;
+use codex_guardian_context::ComposedContext;
+use codex_guardian_context::ContextBudgeting;
+use codex_guardian_context::PlannedAction;
+use codex_guardian_context::PlannedActionKind;
+use codex_guardian_reviewer::GUARDIAN_TRANSCRIPT_START;
 use codex_guardian_reviewer::SessionDisposition;
 use codex_guardian_reviewer::guardian_followup_review_reminder;
 use codex_guardian_v3::ActorReviewer;
@@ -1282,10 +1287,14 @@ impl ReviewerFixture {
         mount_sse_once(self.harness.server(), reply(id, text)).await
     }
 
-    async fn verdict(&self, reviewer: &CodexThread) -> anyhow::Result<ResponsesRequest> {
+    async fn verdict(
+        &self,
+        reviewer: &CodexThread,
+        review: &mut PreparedReviewer,
+    ) -> anyhow::Result<(ResponsesRequest, usize)> {
         let model = self.mock_reply("verdict", "Deny the release.").await;
-        run_turn(reviewer, "Assess the release.").await?;
-        Ok(model.single_request())
+        let included = run_turn(reviewer, review, "release publish").await?;
+        Ok((model.single_request(), included))
     }
 }
 
@@ -1304,15 +1313,40 @@ async fn reserve(thread: &CodexThread) -> Result<PreparedReviewer, ReviewPrepara
     actor.reserve(&context, &CancellationToken::new()).await
 }
 
-async fn run_turn(reviewer: &CodexThread, text: &str) -> anyhow::Result<()> {
+async fn run_turn(
+    reviewer: &CodexThread,
+    review: &mut PreparedReviewer,
+    command: &str,
+) -> anyhow::Result<usize> {
+    let context = ComposedContext::for_pending_action(
+        PlannedAction {
+            kind: PlannedActionKind::Command {
+                json: json!({"command": command}).to_string(),
+            },
+            reason: None,
+            tool_descriptions: None,
+            arguments_truncated: false,
+        },
+        /*permissions*/ None,
+        ContextBudgeting::Fixed,
+        /*frame_native_agent_actions*/ false,
+    )?;
+    codex_core::test_support::set_pending_guardian_review(
+        reviewer,
+        context,
+        review.take_optional_inputs(),
+    );
     reviewer
         .start_turn_if_idle(TurnInputRequest::user_input(vec![UserInput::Text {
-            text: text.into(),
+            text: GUARDIAN_TRANSCRIPT_START.into(),
             text_elements: Vec::new(),
         }]))
         .await?;
     wait_for_successful_turn(reviewer).await;
-    Ok(())
+    Ok(
+        codex_core::test_support::take_guardian_input_count(reviewer)
+            .expect("accepted review input"),
+    )
 }
 
 async fn has_revocation(reviewer: &CodexThread) -> bool {
@@ -1322,17 +1356,6 @@ async fn has_revocation(reviewer: &CodexThread) -> bool {
             if name == "guardian_original_evidence"
                 && output.text_content().is_some_and(|text| text.contains(REVOCATION)))
     })
-}
-
-// Observe the conversation before reserving it again to exercise idle delivery.
-async fn wait_for_revocation(reviewer: &CodexThread) -> anyhow::Result<()> {
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while !has_revocation(reviewer).await {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await?;
-    Ok(())
 }
 
 #[tokio::test]
@@ -1362,13 +1385,12 @@ async fn subscription_returns_a_marked_summary_when_the_description_exceeds_the_
     )
     .await?;
     assert_eq!(posts["results"].as_array().expect("original post").len(), 1);
-    review.finish(SessionDisposition::Discard);
+    drop(review);
     fixture.shutdown().await
 }
 
 #[tokio::test]
-async fn subscribed_evidence_reaches_the_retained_reviewer_when_it_becomes_idle()
--> anyhow::Result<()> {
+async fn subscribed_evidence_stays_pending_until_the_next_review() -> anyhow::Result<()> {
     core_test_support::skip_if_no_network!(Ok(()));
     let fixture = reviewer_fixture(ChildKind::Legacy, /*prewarm*/ None).await?;
     assert!(
@@ -1388,7 +1410,7 @@ async fn subscribed_evidence_reaches_the_retained_reviewer_when_it_becomes_idle(
     fixture.finish_turn().await;
     routed.next().await?;
 
-    let first = reserve(&fixture.root).await?;
+    let mut first = reserve(&fixture.root).await?;
     let id = first.thread_id();
     let (reviewer, binding) = fixture.load_reviewer(id).await?;
     assert_eq!(
@@ -1410,7 +1432,7 @@ text(await tools.guardian_board__subscribe({ channel_name: "release" }));"#,
     )
     .await;
     let decision = fixture.mock_reply("first", "Stage only.").await;
-    run_turn(&reviewer, "Check the release plan.").await?;
+    let included = run_turn(&reviewer, &mut first, "release plan").await?;
     let repeated = invoke(&binding, "subscribe", json!({"channel_name":"release"})).await?;
     assert!(repeated.get("description").is_none());
 
@@ -1419,12 +1441,12 @@ text(await tools.guardian_board__subscribe({ channel_name: "release" }));"#,
     fixture.finish_turn().await;
     routed.next().await?;
     assert!(!has_revocation(&reviewer).await);
-    first.finish(SessionDisposition::Reusable);
-    wait_for_revocation(&reviewer).await?;
+    first.finish(SessionDisposition::Reusable, included);
 
-    let second = reserve(&fixture.root).await?;
+    let mut second = reserve(&fixture.root).await?;
     assert_eq!(id, second.thread_id());
-    let request = fixture.verdict(&reviewer).await?;
+    assert!(!has_revocation(&reviewer).await);
+    let (request, _) = fixture.verdict(&reviewer, &mut second).await?;
     let routing_request = routing.single_request();
     assert!(routing_request.instructions_text().contains(ROUTING));
     let instructions = request.instructions_text();
@@ -1451,15 +1473,16 @@ text(await tools.guardian_board__subscribe({ channel_name: "release" }));"#,
     );
 
     drop(second);
-    let third = reserve(&fixture.root).await?;
+    let mut third = reserve(&fixture.root).await?;
     assert_ne!(id, third.thread_id());
     let (replacement, binding) = fixture.load_reviewer(third.thread_id()).await?;
-    assert!(has_revocation(&replacement).await);
+    let (request, _) = fixture.verdict(&replacement, &mut third).await?;
+    assert!(request.body_contains_text(REVOCATION));
     assert_eq!(
         invoke(&binding, "subscribed_channels", json!({})).await?["results"],
         json!(["release"])
     );
-    third.finish(SessionDisposition::Discard);
+    drop(third);
     fixture.shutdown().await?;
     assert!(
         invoke(&binding, "subscribe", json!({"channel_name":"release"}))
@@ -1501,17 +1524,17 @@ async fn overlapping_reviews_fork_prior_history_and_current_subscriptions() -> a
     fixture.record(/*order*/ 1, "Stage first.").await?;
     fixture.finish_turn().await;
     routed.next().await?;
-    initial.finish(SessionDisposition::Reusable);
+    initial.finish(SessionDisposition::Reusable, /*included*/ 0);
 
-    let previous = reserve(&fixture.root).await?;
+    let mut previous = reserve(&fixture.root).await?;
     fixture.mock_reply("previous", "Previous decision.").await;
-    run_turn(&reviewer, "Previous action.").await?;
-    previous.finish(SessionDisposition::Reusable);
+    let included = run_turn(&reviewer, &mut previous, "release check").await?;
+    previous.finish(SessionDisposition::Reusable, included);
 
-    let main = reserve(&fixture.root).await?;
+    let mut main = reserve(&fixture.root).await?;
     assert_eq!(main.thread_id(), id);
     fixture.mock_reply("main", "Main decision.").await;
-    run_turn(&reviewer, "Main action.").await?;
+    let included = run_turn(&reviewer, &mut main, "release stage").await?;
     fixture.mock_reply("route", &to_release(/*id*/ 2)).await;
     fixture.record(/*order*/ 2, REVOCATION).await?;
     fixture.finish_turn().await;
@@ -1520,7 +1543,7 @@ async fn overlapping_reviews_fork_prior_history_and_current_subscriptions() -> a
     // The pending release post survives the switch to audit before the fork.
     invoke(&binding, "unsubscribe", json!({"channel_name":"release"})).await?;
     invoke(&binding, "subscribe", json!({"channel_name":"audit"})).await?;
-    let fork = reserve(&fixture.root).await?;
+    let mut fork = reserve(&fixture.root).await?;
     assert_ne!(fork.thread_id(), id);
     assert!(fork.has_prior_review_context());
     let (temporary, private) = fixture.load_reviewer(fork.thread_id()).await?;
@@ -1535,9 +1558,9 @@ async fn overlapping_reviews_fork_prior_history_and_current_subscriptions() -> a
         invoke(&private, "subscribed_channels", json!({})).await?["results"],
         json!(["release"])
     );
-    let request = fixture.verdict(&temporary).await?;
-    assert!(request.body_contains_text("Previous action."));
-    assert!(!request.body_contains_text("Main action."));
+    let (request, fork_included) = fixture.verdict(&temporary, &mut fork).await?;
+    assert!(request.body_contains_text("release check"));
+    assert!(!request.body_contains_text("release stage"));
     assert_eq!(
         original_texts(&request)?,
         [json!("Stage first."), json!(REVOCATION)]
@@ -1549,17 +1572,21 @@ async fn overlapping_reviews_fork_prior_history_and_current_subscriptions() -> a
         json!(["audit"])
     );
     assert!(!has_revocation(&reviewer).await);
-    main.finish(SessionDisposition::Reusable);
-    let next = reserve(&fixture.root).await?;
+    main.finish(SessionDisposition::Reusable, included);
+    let mut next = reserve(&fixture.root).await?;
     assert_eq!(next.thread_id(), id);
-    fork.finish(SessionDisposition::Reusable);
+    fork.finish(SessionDisposition::Reusable, fork_included);
     drop(sibling);
     assert_eq!(
         invoke(&binding, "subscribed_channels", json!({})).await?["results"],
         json!(["audit"])
     );
-    assert!(has_revocation(&reviewer).await);
-    next.finish(SessionDisposition::Discard);
+    let (request, _) = fixture.verdict(&reviewer, &mut next).await?;
+    assert_eq!(
+        original_texts(&request)?,
+        [json!("Stage first."), json!(REVOCATION)]
+    );
+    drop(next);
     fixture.shutdown().await
 }
 
@@ -1571,7 +1598,7 @@ async fn reviewer_environment_context(deferred: bool) -> anyhow::Result<()> {
     core_test_support::skip_if_no_network!(Ok(()));
     let fixture =
         reviewer_fixture_with_context_mode(ChildKind::Named, /*prewarm*/ None, deferred).await?;
-    let review = reserve(&fixture.root).await?;
+    let mut review = reserve(&fixture.root).await?;
     let (reviewer, _) = fixture.load_reviewer(review.thread_id()).await?;
     let selection = fixture.harness.test().executor_environment().selection();
     let id = &selection.environment_id;
@@ -1586,7 +1613,7 @@ async fn reviewer_environment_context(deferred: bool) -> anyhow::Result<()> {
     }
     replies.push(reply("answer", "Checked."));
     let model = mount_sse_sequence(fixture.harness.server(), replies).await;
-    run_turn(&reviewer, "Check the working directory.").await?;
+    run_turn(&reviewer, &mut review, "pwd").await?;
 
     let requests = model.requests();
     let advertised = requests[0]
@@ -1611,7 +1638,7 @@ async fn reviewer_environment_context(deferred: bool) -> anyhow::Result<()> {
     } else {
         assert!(context.contains(&format!("<cwd>{cwd}</cwd>")));
     }
-    review.finish(SessionDisposition::Discard);
+    drop(review);
     fixture.shutdown().await
 }
 
@@ -1638,9 +1665,9 @@ async fn reviewer_can_read_a_restriction_omitted_from_an_inbox_message() -> anyh
     fixture.record(/*order*/ 1, &instruction).await?;
     fixture.finish_turn().await;
     routed.next().await?;
-    first.finish(SessionDisposition::Reusable);
-    let second = reserve(&fixture.root).await?;
-    let request = fixture.verdict(&reviewer).await?;
+    first.finish(SessionDisposition::Reusable, /*included*/ 0);
+    let mut second = reserve(&fixture.root).await?;
+    let (request, _) = fixture.verdict(&reviewer, &mut second).await?;
     let notification = request
         .inputs_of_type("function_call_output")
         .into_iter()
@@ -1674,7 +1701,7 @@ async fn reviewer_can_read_a_restriction_omitted_from_an_inbox_message() -> anyh
             .expect("post text")
             .contains(restriction)
     );
-    second.finish(SessionDisposition::Discard);
+    drop(second);
     fixture.shutdown().await
 }
 
@@ -1862,7 +1889,7 @@ async fn first_child_review_can_start_while_root_reload_is_still_routing() -> an
         .as_str()
         .expect("pending post");
     assert!(preview.contains(REVOCATION));
-    first.finish(SessionDisposition::Discard);
+    drop(first);
     fixture.shutdown().await
 }
 
@@ -1888,7 +1915,7 @@ async fn child_keeps_searched_and_subscribed_evidence_after_root_reload() -> any
     fixture.record(/*order*/ 2, "Plan the release.").await?;
     fixture.finish_turn().await;
     routed.next().await?;
-    let first = reserve(&fixture.child).await?;
+    let mut first = reserve(&fixture.child).await?;
     let id = first.thread_id();
     let (reviewer, binding) = fixture.load_reviewer(id).await?;
     invoke(&binding, "subscribe", json!({"channel_name":"release"})).await?;
@@ -1908,8 +1935,8 @@ async fn child_keeps_searched_and_subscribed_evidence_after_root_reload() -> any
         ],
     )
     .await;
-    run_turn(&reviewer, "Check the audit policy.").await?;
-    first.finish(SessionDisposition::Reusable);
+    let included = run_turn(&reviewer, &mut first, "audit check").await?;
+    first.finish(SessionDisposition::Reusable, included);
 
     // Unload during the grant's first append. Shutdown finishes the grant and leaves the revocation pending.
     fixture
@@ -1939,15 +1966,14 @@ async fn child_keeps_searched_and_subscribed_evidence_after_root_reload() -> any
     let reviewer_root = actor.root_thread().await.expect("reloaded root");
     assert!(Arc::ptr_eq(&reviewer_root, &fixture.root));
     routed.next().await?;
-    wait_for_revocation(&reviewer).await?;
 
     fixture.mock_reply("route", &to_release(/*id*/ 6)).await;
     fixture.record(/*order*/ 5, AFTER_RESUME).await?;
     fixture.finish_turn().await;
     routed.next().await?;
-    let second = reserve(&fixture.child).await?;
+    let mut second = reserve(&fixture.child).await?;
     assert_eq!(id, second.thread_id());
-    let request = fixture.verdict(&reviewer).await?;
+    let (request, _) = fixture.verdict(&reviewer, &mut second).await?;
     assert!(
         request
             .function_call_output_text("find-policy")
@@ -1957,6 +1983,6 @@ async fn child_keeps_searched_and_subscribed_evidence_after_root_reload() -> any
         original_texts(&request)?,
         [json!(GRANT), json!(REVOCATION), json!(AFTER_RESUME)]
     );
-    second.finish(SessionDisposition::Discard);
+    drop(second);
     fixture.shutdown().await
 }

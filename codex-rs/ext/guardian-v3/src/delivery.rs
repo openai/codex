@@ -33,6 +33,13 @@ struct DeliveryInput<'a> {
     sources: [RoutedOriginal<'a>; 1],
 }
 
+/// Leave room for the action and reviewer policy even when the tool budget exceeds the window.
+/// Core budgets the complete request and can admit multiple posts.
+pub(super) fn post_policy(tool: TruncationPolicy, window: usize) -> TruncationPolicy {
+    let half_window = TruncationPolicy::Tokens(window / 2);
+    TruncationPolicy::Bytes(tool.byte_budget().min(half_window.byte_budget()))
+}
+
 /// Keep the existing evidence format, with one original per reviewer input.
 pub(super) fn evidence_item(
     ordinal: u64,

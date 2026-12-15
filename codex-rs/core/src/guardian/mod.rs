@@ -8,6 +8,7 @@ mod decision;
 mod input_budget;
 mod permissions;
 mod prompt;
+pub(crate) use input_budget::AdmittedReviewInputs;
 pub(crate) use input_budget::PendingReviewContext;
 pub(crate) use input_budget::check_pending as check_pending_guardian_input;
 pub(crate) use input_budget::finalize as finalize_guardian_input;

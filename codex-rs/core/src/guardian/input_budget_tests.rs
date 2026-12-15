@@ -1,16 +1,23 @@
 //! Exercises reviewer history safety at cancellation and budget boundaries.
 
 use super::*;
+use codex_features::Feature;
 use codex_guardian_context::ContextBudgeting;
 use codex_guardian_context::ContextPresentation;
 use codex_guardian_context::ContextProfile;
 use codex_guardian_context::PlannedAction;
 use codex_guardian_context::PlannedActionKind;
 use codex_guardian_context::TruncationObservation;
+use codex_login::CodexAuth;
 use codex_otel::MetricsClient;
 use codex_otel::MetricsConfig;
+use codex_protocol::error::CodexErrorDetails;
+use codex_protocol::models::FunctionCallOutputPayload;
 use codex_protocol::protocol::EventMsg;
+use codex_protocol::protocol::InternalSessionSource;
+use codex_protocol::protocol::SessionSource;
 use codex_protocol::protocol::TurnAbortReason;
+use core_test_support::responses;
 use opentelemetry_sdk::metrics::InMemoryMetricExporter;
 use opentelemetry_sdk::metrics::data::AggregatedMetrics;
 use opentelemetry_sdk::metrics::data::MetricData;
@@ -70,6 +77,7 @@ async fn finalization_exports_loss_totals_only_for_accepted_input(window: i64) {
         .services
         .thread_extension_data
         .insert(PendingReviewContext {
+            optional: Default::default(),
             context,
             elastic: None,
         });
@@ -206,6 +214,7 @@ async fn cancelled_startup_does_not_record_unselected_review_evidence() {
         .services
         .thread_extension_data
         .insert(PendingReviewContext {
+            optional: Default::default(),
             context,
             elastic: None,
         });
@@ -268,6 +277,7 @@ async fn feasibility_rejects_required_evidence_inside_the_reserved_margin() {
         .services
         .thread_extension_data
         .insert(PendingReviewContext {
+            optional: Default::default(),
             context,
             elastic: None,
         });
@@ -300,6 +310,7 @@ async fn finalization_overflow_marks_the_reviewer_exhausted() {
         .services
         .thread_extension_data
         .insert(PendingReviewContext {
+            optional: Default::default(),
             context,
             elastic: None,
         });
@@ -316,6 +327,173 @@ async fn finalization_overflow_marks_the_reviewer_exhausted() {
             .get::<super::super::request_budget::ExhaustedReviewBudget>()
             .is_some()
     );
+}
+
+fn optional_evidence(text: String) -> ResponseItem {
+    ResponseItem::FunctionCallOutput {
+        id: None,
+        call_id: None,
+        name: Some("evidence".into()),
+        namespace: Some("guardian".into()),
+        output: FunctionCallOutputPayload::from_text(text),
+        internal_chat_message_metadata_passthrough: None,
+    }
+}
+
+#[test]
+fn omitted_inputs_only_require_room_for_the_notice() {
+    let item = optional_evidence("x".repeat(1024));
+    let notice = ContextualUserFragment::into(GuardianBudgetOmission);
+    let available = 2 * review_input_tokens(&item) + review_input_tokens(&notice);
+    let inputs = OptionalReviewInputs {
+        items: vec![item.clone(), item],
+        has_more: true,
+    };
+    assert_eq!(
+        inputs
+            .select(available, HistoryTruncation::Preserve)
+            .unwrap(),
+        2
+    );
+    assert!(matches!(
+        inputs.select(available - 1, HistoryTruncation::Preserve),
+        Err(error) if matches!(error.details(), CodexErrorDetails::ContextWindowExceeded)
+    ));
+    assert_eq!(
+        inputs
+            .select(available - 1, HistoryTruncation::Allow)
+            .unwrap(),
+        1
+    );
+}
+
+#[tokio::test]
+#[test_case(false; "all_inputs_fit_after_compaction")]
+#[test_case(true; "defer_overflow_with_a_notice")]
+async fn optional_inputs_survive_a_budget_retry(overflow: bool) {
+    core_test_support::skip_if_no_network!();
+    let server = responses::start_mock_server().await;
+    let mock = responses::mount_sse_sequence(
+        &server,
+        vec![
+            responses::sse(vec![
+                serde_json::json!({
+                    "type": "response.output_item.done",
+                    "item": {"type": "compaction", "encrypted_content": "review checkpoint"}
+                }),
+                responses::ev_completed("compact"),
+            ]),
+            responses::sse(vec![
+                responses::ev_assistant_message("verdict", r#"{"outcome":"deny"}"#),
+                responses::ev_completed("review"),
+            ]),
+        ],
+    )
+    .await;
+    let (session, mut turn, events) =
+        crate::session::tests::make_session_and_context_with_auth_and_config_and_rx(
+            CodexAuth::create_dummy_chatgpt_auth_for_testing(),
+            Vec::new(),
+            |config| {
+                config.model_provider.base_url = Some(format!("{}/v1", server.uri()));
+                config.model_provider.supports_websockets = false;
+                config.chatgpt_base_url = server.uri();
+                config.features.disable(Feature::TokenBudget).unwrap();
+                config.model_context_window = Some(128_000);
+                config.model_auto_compact_token_limit = Some(128_000);
+                // Exercise the aggregate budget without independently truncating a post.
+                config.tool_output_token_limit = Some(128_000);
+            },
+        )
+        .await;
+    Arc::get_mut(&mut turn).unwrap().session_source =
+        SessionSource::Internal(InternalSessionSource::Guardian);
+
+    // History alone fits. Adding the first unread post forces the review budget retry.
+    let limit = effective_input_token_limit(turn.model_info(), turn.config.model_context_window);
+    let padding = "x".repeat(limit * 5 / 2);
+    let old = responses::ev_assistant_message("old", &format!("previous verdict {padding}"));
+    session
+        .replace_history(
+            vec![serde_json::from_value(old["item"].clone()).unwrap()],
+            /*reference_context_item*/ None,
+        )
+        .await;
+    let original = format!("unread post: approved {padding} only on staging");
+    let mut items = vec![optional_evidence(original.clone())];
+    if overflow {
+        // Even after compaction, the second post won't fit. The third must not skip ahead.
+        items.extend([
+            optional_evidence(format!("unread post: second {padding}")),
+            optional_evidence("unread post: last".into()),
+        ]);
+    }
+    let attachments = &session.services.thread_extension_data;
+    attachments.insert(PendingReviewContext {
+        optional: OptionalReviewInputs {
+            items,
+            has_more: false,
+        },
+        context: required_context("publish to staging".into()),
+        elastic: None,
+    });
+    session
+        .spawn_task(
+            turn,
+            vec![TurnInput::UserInput {
+                metadata: Default::default(),
+                content: vec![ResolvedUserInput::text("pending".into())],
+                client_id: None,
+            }],
+            crate::tasks::RegularTask::new(),
+        )
+        .await;
+    loop {
+        let event = tokio::time::timeout(std::time::Duration::from_secs(30), events.recv())
+            .await
+            .expect("review stalled")
+            .unwrap();
+        match event.msg {
+            EventMsg::TurnComplete(_) => break,
+            event @ (EventMsg::Error(_) | EventMsg::TurnAborted(_)) => panic!("{event:?}"),
+            _ => {}
+        }
+    }
+
+    let requests = mock.requests();
+    let [compact, review] = requests.as_slice() else {
+        panic!(
+            "expected compaction followed by review, got {} requests",
+            requests.len()
+        );
+    };
+    assert!(!compact.inputs_of_type("compaction_trigger").is_empty());
+    assert!(compact.body_contains_text("previous verdict"));
+    assert!(!compact.body_contains_text("unread post:"));
+    assert!(!compact.body_contains_text("publish to staging"));
+
+    assert!(review.body_contains_text("review checkpoint"));
+    let input = review.input();
+    let evidence = input
+        .iter()
+        .position(|item| item["output"].as_str() == Some(original.as_str()))
+        .expect("the review should include the complete first post");
+    let action = input
+        .iter()
+        .position(|item| item.to_string().contains("publish to staging"))
+        .expect("the review should include the required action");
+    assert!(evidence < action);
+    let notice = input.iter().position(|item| {
+        item.to_string()
+            .contains(GuardianBudgetOmission::type_markers().0)
+    });
+    assert_eq!(notice.is_some(), overflow);
+    if let Some(notice) = notice {
+        assert!(evidence < notice && notice < action);
+    }
+    assert_eq!(review.inputs_of_type("function_call_output").len(), 1);
+    assert_eq!(attachments.get::<AdmittedReviewInputs>().unwrap().0, 1);
+    assert!(attachments.get::<PendingReviewContext>().is_none());
 }
 
 #[tokio::test]

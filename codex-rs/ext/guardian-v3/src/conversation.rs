@@ -8,6 +8,7 @@ use codex_core::CodexThread;
 use codex_core::ThreadManager;
 use codex_core::config::Config;
 use codex_core::guardian_review::GuardianReviewSession;
+use codex_core::guardian_review::OptionalReviewInputs;
 use codex_core::guardian_review::PreparedGuardianContext;
 use codex_extension_api::ExtensionRegistryBuilder;
 use codex_extension_api::IsolatedSessionExtensions;
@@ -32,37 +33,27 @@ pub(super) struct Conversation {
     pub(super) inbox: Arc<ActorInbox>,
     pub(super) delivered: usize,
     policy: TruncationPolicy,
+    window: usize,
     pub(super) runtime: Arc<GuardianReviewSession>,
 }
 
 impl Conversation {
-    pub(super) async fn deliver(
-        &mut self,
-        actor: ThreadId,
-        board: &dyn AgentMessageBoard,
-    ) -> anyhow::Result<()> {
-        self.deliver_through(actor, board, self.inbox.len()).await
-    }
-
-    /// Keep each conversation's progress independent, even when reading the same posts.
-    pub(super) async fn deliver_through(
-        &mut self,
+    pub(super) async fn read_inbox(
+        &self,
         actor: ThreadId,
         board: &dyn AgentMessageBoard,
         through: usize,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<OptionalReviewInputs> {
         if self.delivered >= through {
-            return Ok(());
+            return Ok(OptionalReviewInputs::default());
         }
-        let thread = &self.thread;
         self.inbox
-            .deliver(
+            .read_posts(
                 actor,
                 board,
-                &mut self.delivered,
-                through,
+                self.delivered..through,
                 self.policy,
-                |items| async move { Ok(thread.inject_response_items(items).await?) },
+                self.window,
             )
             .await
     }
@@ -129,12 +120,12 @@ impl Conversation {
                 &owner.tasks,
             )
             .await?;
-        let policy = spawned
-            .thread
-            .selected_model_info()
-            .await
-            .truncation_policy
-            .into();
+        let model = spawned.thread.selected_model_info().await;
+        let window = model
+            .usable_context_window()
+            .and_then(|window| usize::try_from(window).ok())
+            .unwrap_or(codex_guardian_context::DEFAULT_MAX_INPUT_TOKENS);
+        let policy = crate::delivery::post_policy(model.truncation_policy.into(), window);
         let runtime = prepared
             .bind_thread(&spawned.thread, key, state, stop)
             .await;
@@ -145,6 +136,7 @@ impl Conversation {
             delivered: 0,
             inbox,
             policy,
+            window,
             runtime: Arc::new(runtime),
         })
     }

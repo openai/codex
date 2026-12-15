@@ -9,6 +9,8 @@ use crate::GUARDIAN_BOARD_NAMESPACE;
 use crate::delivery::evidence_item;
 use crate::housekeeper::BatchInterruption;
 use anyhow::ensure;
+use codex_core::guardian_review::OptionalReviewInputs;
+use codex_core::guardian_review::review_input_tokens;
 use codex_guardian_reviewer::ReviewDeadline;
 use codex_guardian_reviewer::run_before_review_deadline;
 use codex_message_board::AgentMessageBoard;
@@ -19,19 +21,16 @@ use codex_message_board::SubscriptionChange;
 use codex_protocol::ThreadId;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::Result as CodexResult;
-use codex_protocol::models::ResponseItem;
 use codex_protocol::protocol::TruncationPolicy;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::collections::HashSet;
-use std::future::Future;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
 use std::sync::PoisonError;
 use std::sync::Weak;
 use tokio::sync::RwLock;
-use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -95,7 +94,6 @@ impl LiveDelivery {
             delivery: Arc::clone(self),
             actor,
             state: Mutex::new(Some(InboxState::default())),
-            length: watch::Sender::new(0),
         })
     }
 
@@ -154,7 +152,6 @@ pub(super) struct ActorInbox {
     pub(super) actor: ThreadId,
     // None once the owning ActorReviewer has shut down.
     state: Mutex<Option<InboxState>>,
-    length: watch::Sender<usize>,
 }
 
 #[derive(Default)]
@@ -199,7 +196,6 @@ impl ActorInbox {
             );
         }
         state.posts.push((id.ordinal, post));
-        self.length.send_replace(state.posts.len());
         Ok(())
     }
 
@@ -207,7 +203,6 @@ impl ActorInbox {
         let Some(state) = self.state().take() else {
             return;
         };
-        self.length.send_replace(0);
         let mut subscribers = self.delivery.subscribers();
         for channel in state.channels {
             unsubscribe(&mut subscribers, &channel, self.id);
@@ -267,29 +262,19 @@ impl ActorInbox {
             .unwrap_or_default()
     }
 
-    pub(super) fn subscribe(&self) -> watch::Receiver<usize> {
-        self.length.subscribe()
-    }
-
     pub(super) fn len(&self) -> usize {
-        *self.length.borrow()
+        self.state().as_ref().map_or(0, |state| state.posts.len())
     }
 
-    /// Drain a finite prefix. New arrivals can wake the consumer again without holding
-    /// the housekeeper's write queue or changing the current operation's target.
-    pub(super) async fn deliver<F, Fut>(
+    /// Read a finite range. The reservation advances its cursor only after input admission.
+    pub(super) async fn read_posts(
         &self,
         actor: ThreadId,
         board: &dyn AgentMessageBoard,
-        delivered: &mut usize,
-        through: usize,
+        range: std::ops::Range<usize>,
         policy: TruncationPolicy,
-        mut admit: F,
-    ) -> anyhow::Result<()>
-    where
-        F: FnMut(Vec<ResponseItem>) -> Fut,
-        Fut: Future<Output = anyhow::Result<()>>,
-    {
+        window: usize,
+    ) -> anyhow::Result<OptionalReviewInputs> {
         ensure!(
             actor == self.actor
                 && board.identity() == self.delivery.root.into()
@@ -297,13 +282,15 @@ impl ActorInbox {
             "Guardian inbox opened with the wrong board or caller"
         );
         ensure!(
-            *delivered <= self.len() && through <= self.len(),
+            range.start <= range.end && range.end <= self.len(),
             "invalid Guardian inbox cursor"
         );
+        // Bound reads by the full window. Guardian budgets the action and history later.
+        let mut remaining = window;
+        let mut inputs = OptionalReviewInputs::default();
         let page_size = PageRequest::default().limit.get() as usize;
-        while *delivered < through {
-            let start = *delivered;
-            let end = through.min(start.saturating_add(page_size));
+        for start in (range.start..range.end).step_by(page_size) {
+            let end = range.end.min(start.saturating_add(page_size));
             let positions = self
                 .state()
                 .as_ref()
@@ -316,17 +303,17 @@ impl ActorInbox {
                 texts.len() == positions.len(),
                 "board returned an incomplete evidence page"
             );
-            let items = positions
-                .into_iter()
-                .zip(texts)
-                .map(|((ordinal, message_id), text)| {
-                    evidence_item(ordinal, message_id, &text, policy)
-                })
-                .collect::<anyhow::Result<Vec<_>>>()?;
-            // Keep each post separate without checkpointing reviewer history for every post.
-            admit(items).await?;
-            *delivered = end;
+            for ((ordinal, message_id), text) in positions.into_iter().zip(texts) {
+                let item = evidence_item(ordinal, message_id, &text, policy)?;
+                let cost = review_input_tokens(&item);
+                if cost > remaining {
+                    inputs.has_more = true;
+                    return Ok(inputs);
+                }
+                remaining -= cost;
+                inputs.items.push(item);
+            }
         }
-        Ok(())
+        Ok(inputs)
     }
 }

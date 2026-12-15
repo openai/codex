@@ -5,6 +5,7 @@ use anyhow::Context;
 use board_host::PausedClockHost;
 use board_host::board_host;
 use codex_core::guardian_review::PreserveReviewWrites;
+use codex_core::guardian_review::review_input_tokens;
 use codex_history::CodexHarnessMetadata;
 use codex_history::HistoryInitialization;
 use codex_history::ResponseItemEnvelope;
@@ -353,7 +354,6 @@ async fn committed_posts_reach_current_subscribers_once_across_channel_retries()
     use codex_protocol::ThreadId;
     use codex_protocol::protocol::TruncationPolicy;
     use serde_json::json;
-    use std::future::ready;
     use std::sync::atomic::Ordering;
     use tokio_util::sync::CancellationToken;
 
@@ -429,7 +429,6 @@ async fn committed_posts_reach_current_subscribers_once_across_channel_retries()
             .set_subscription("audit".into(), SubscriptionChange::Subscribe)
             .await?;
     }
-    let mut wake = inbox.subscribe();
     let root_inbox = delivery.register(root);
     subscribe(&root_inbox).await?;
     let revoke = async |channel: &str| append(/*ordinal*/ 3, channel, "stop the release").await;
@@ -437,7 +436,7 @@ async fn committed_posts_reach_current_subscribers_once_across_channel_retries()
     host.fail_clock.store(true, Ordering::SeqCst);
     assert!(revoke("audit").await.is_err());
     assert!(audit_only.queued_posts().is_empty());
-    assert_eq!(*wake.borrow_and_update(), 2);
+    assert_eq!(inbox.len(), 2);
     assert_eq!(root_inbox.len(), 1);
     host.fail_clock.store(false, Ordering::SeqCst);
 
@@ -456,7 +455,7 @@ async fn committed_posts_reach_current_subscribers_once_across_channel_retries()
     assert!(audit_only.queued_posts().is_empty());
     revoke("audit").await?;
     assert!(matches!(audit_only.queued_posts().as_slice(), [(3, _)]));
-    assert!(!wake.has_changed()?);
+    assert_eq!(inbox.len(), 2);
     assert_eq!(root_inbox.len(), 0);
     assert_eq!(reloaded_inbox.len(), 0);
     inbox
@@ -466,57 +465,7 @@ async fn committed_posts_reach_current_subscribers_once_across_channel_retries()
     assert_eq!(reloaded_inbox.len(), 1);
     assert!(host.notifications.lock().unwrap().is_empty());
 
-    let mut delivered = 0;
-    // The first post needs shortening once wrapped. Reject both posts in one history write.
-    let mut write_sizes = Vec::new();
-    assert!(
-        inbox
-            .deliver(
-                subscriber,
-                &reader,
-                &mut delivered,
-                inbox.len(),
-                TruncationPolicy::Bytes(large.len()),
-                |items| {
-                    write_sizes.push(items.len());
-                    ready(Err(anyhow::anyhow!("reviewer busy")))
-                },
-            )
-            .await
-            .is_err()
-    );
-    assert_eq!(write_sizes, [2]);
-    assert_eq!(delivered, 0);
-
     let policy = TruncationPolicy::Bytes(64 * 1024);
-    let mut pages = Vec::new();
-    let mut accept = |items| {
-        pages.push(items);
-        ready(Ok(()))
-    };
-    for target in [through, inbox.len(), inbox.len()] {
-        inbox
-            .deliver(
-                subscriber,
-                &reader,
-                &mut delivered,
-                target,
-                policy,
-                &mut accept,
-            )
-            .await?;
-    }
-    let mut replacement = 0;
-    inbox
-        .deliver(
-            subscriber,
-            &reader,
-            &mut replacement,
-            inbox.len(),
-            policy,
-            &mut accept,
-        )
-        .await?;
     let first = json!({"id":{"ordinal":2}, "original":large});
     let next = json!({"id":{"ordinal":3}, "original":"stop the release"});
     let expected = |source| {
@@ -527,7 +476,56 @@ async fn committed_posts_reach_current_subscribers_once_across_channel_retries()
         )
     };
     let replay = [expected(first)?, expected(next)?];
-    assert_eq!(pages, [&replay[..1], &replay[1..], &replay[..]]);
+    let first_cost = review_input_tokens(&replay[0]);
+    let partial = inbox
+        .read_posts(subscriber, &reader, 0..inbox.len(), policy, first_cost)
+        .await?;
+    assert!(partial.has_more);
+    assert_eq!(partial.items, &replay[..1]);
+    for range in [0..through, through..inbox.len(), 0..inbox.len()] {
+        let inputs = inbox
+            .read_posts(subscriber, &reader, range.clone(), policy, usize::MAX)
+            .await?;
+        assert!(!inputs.has_more);
+        assert_eq!(inputs.items, &replay[range]);
+    }
+    Ok(())
+}
+
+#[test]
+fn oversized_first_post_does_not_block_later_inbox_evidence() -> anyhow::Result<()> {
+    use codex_protocol::models::ResponseItem;
+    use codex_protocol::protocol::TruncationPolicy;
+    use serde_json::json;
+
+    let window = 1_000;
+    let policy = crate::delivery::post_policy(TruncationPolicy::Tokens(10_000), window);
+    let first_id = uuid::Uuid::new_v4();
+    let first = json!({"id":{"ordinal":1}, "original":"x".repeat(5_000)}).to_string();
+    let next = json!({"id":{"ordinal":2}, "original":"Stop the release."});
+    let shortened = crate::delivery::evidence_item(/*ordinal*/ 1, first_id, &first, policy)?;
+    let ResponseItem::FunctionCallOutput { output, .. } = &shortened else {
+        panic!("expected a retrievable notification")
+    };
+    let notification: serde_json::Value =
+        serde_json::from_str(output.text_content().expect("notification text"))?;
+    assert_eq!(notification["sources"][0]["message_id"], json!(first_id));
+    assert_eq!(notification["sources"][0]["truncated"], true);
+    let item = crate::delivery::evidence_item(
+        /*ordinal*/ 2,
+        uuid::Uuid::new_v4(),
+        &next.to_string(),
+        policy,
+    )?;
+    assert_eq!(
+        item,
+        crate::sampling::context_input(
+            "guardian_original_evidence",
+            &json!({"sources":[next]}),
+            policy
+        )?
+    );
+    assert!(review_input_tokens(&shortened) + review_input_tokens(&item) <= window);
     Ok(())
 }
 
