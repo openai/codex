@@ -1148,7 +1148,6 @@ impl App {
             let fresh_start = started
                 .as_ref()
                 .is_some_and(|thread| thread.session.forked_from_id.is_none());
-            let preserve_explicit_permissions = fresh_start;
             let (mut resume_config, mut local_settings) = if let Some(settings) = prepared {
                 settings
             } else if unloaded {
@@ -1303,28 +1302,16 @@ impl App {
                 None => release.await,
             }
             self.capture_root_for_navigation().await;
-            // Read-only views retain explicit choices but never another task's restored state.
-            let preserve_explicit_permissions =
-                preserve_explicit_permissions || !view.is_interactive();
-            self.runtime_approvals_reviewer_override = self
-                .runtime_approvals_reviewer_override
-                .filter(|_| preserve_explicit_permissions);
-            self.runtime_approval_policy_override =
-                self.runtime_approval_policy_override.filter(|policy| {
-                    preserve_explicit_permissions
-                        && matches!(policy, RuntimeApprovalPolicyOverride::Explicit(_))
-                });
-            self.runtime_permission_profile_override = self
-                .runtime_permission_profile_override
-                .take()
-                .filter(|profile| {
-                    preserve_explicit_permissions
-                        && profile.turn_override
-                            == RuntimePermissionProfileTurnOverride::LegacySandbox
-                });
             self.local_settings = local_settings;
             self.refresh_server_version_overview_notice(CODEX_CLI_VERSION);
             self.config = resume_config;
+            if fresh_start {
+                self.prepare_fresh_permission_overrides(/*preset*/ None);
+            } else if view.is_interactive() {
+                self.clear_runtime_permission_overrides();
+            } else {
+                self.retain_explicit_permission_overrides();
+            }
             tui.set_notification_settings(
                 self.local_settings.tui.notification_settings.method,
                 self.local_settings.tui.notification_settings.condition,
@@ -1362,10 +1349,16 @@ impl App {
                     .set_workspace_roots(self.config.permissions.workspace_roots().to_vec());
             }
             self.config = destination_config;
-            if fresh_start {
-                self.remember_launch_permissions();
-            }
-            if view.is_interactive() {
+            // A blank task uses the thread/start summary as its baseline unless
+            // the server confirmed a deliberate picker choice.
+            let selected = self
+                .threads
+                .overview
+                .selected_permission_profiles
+                .get(&root_thread_id);
+            let active = self.config.permissions.active_permission_profile();
+            let picked = active.is_some_and(|p| selected == Some(&p.id));
+            if view.is_interactive() && (picked || !fresh_start) {
                 let approval = self.config.permissions.approval_policy.value();
                 if self
                     .runtime_approval_policy_override
@@ -1374,10 +1367,11 @@ impl App {
                     self.runtime_approval_policy_override = (approval != baseline_approval)
                         .then_some(RuntimeApprovalPolicyOverride::Restored(approval.into()));
                 }
-                if self
-                    .runtime_permission_profile_override
-                    .as_ref()
-                    .is_none_or(|profile| !profile.matches_config(&self.config))
+                if (picked || !restored_blank_session)
+                    && self
+                        .runtime_permission_profile_override
+                        .as_ref()
+                        .is_none_or(|profile| !profile.matches_config(&self.config))
                 {
                     self.runtime_permission_profile_override = (!baseline_permissions
                         .matches_config(&self.config)
@@ -1573,21 +1567,22 @@ impl App {
             .await
             .ok()?;
         if let Some(profile) = self.runtime_permission_profile_override.as_ref()
-            && profile.turn_override == RuntimePermissionProfileTurnOverride::LegacySandbox
-            && profile
-                .active_permission_profile
-                .as_ref()
-                .is_some_and(|active| !active.id.starts_with(':'))
-            && self.chat_widget.thread_id().is_none_or(|thread_id| {
-                self.threads
-                    .overview
-                    .selected_permission_profiles
-                    .get(&thread_id)
-                    != profile
-                        .active_permission_profile
-                        .as_ref()
-                        .map(|active| &active.id)
-            })
+            && profile.turn_override != RuntimePermissionProfileTurnOverride::Preserve
+            && match &profile.active_permission_profile {
+                Some(active) => {
+                    !active.id.starts_with(':')
+                        && self.chat_widget.thread_id().is_none_or(|thread_id| {
+                            self.threads
+                                .overview
+                                .selected_permission_profiles
+                                .get(&thread_id)
+                                != Some(&active.id)
+                        })
+                }
+                None => {
+                    profile.turn_override == RuntimePermissionProfileTurnOverride::DirectoryGuard
+                }
+            }
             && (!profile.matches_config(&config)
                 || config.permissions.profile_workspace_roots()
                     != self.config.permissions.profile_workspace_roots())

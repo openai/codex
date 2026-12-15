@@ -619,10 +619,16 @@ impl App {
                 "Failed to carry forward approval policy override: {err}"
             ));
         }
-        let profile_override = runtime.permission_profile.as_ref().filter(|profile| {
-            scope == RuntimePolicyOverrideScope::All
-                || profile.turn_override == RuntimePermissionProfileTurnOverride::LegacySandbox
-        });
+        let profile_override = runtime
+            .permission_profile
+            .as_ref()
+            .filter(|profile| match profile.turn_override {
+                RuntimePermissionProfileTurnOverride::LegacySandbox => true,
+                RuntimePermissionProfileTurnOverride::Preserve => {
+                    scope == RuntimePolicyOverrideScope::All
+                }
+                RuntimePermissionProfileTurnOverride::DirectoryGuard => false,
+            });
         if let Some(reviewer) = runtime.approvals_reviewer.or_else(|| {
             profile_override
                 .filter(|profile| {

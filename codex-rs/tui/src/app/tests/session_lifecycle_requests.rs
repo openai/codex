@@ -9539,6 +9539,11 @@ async fn change_directory_scenario() -> Result<()> {
     app.config.codex_home = codex_home.path().to_path_buf().abs();
     app.config.sqlite = SqliteConfig::new_for_testing(codex_home.path().abs());
     app.harness_overrides.permission_profile = Some(PermissionProfile::workspace_write());
+    // The server must support workspace-write for the denied override case below.
+    fs::write(
+        codex_home.path().join("config.toml"),
+        "windows.sandbox = 'unelevated'\n",
+    )?;
     let names = ["root", "trusted", "unknown", "untrusted", "p", "failure"];
     let [current, trusted, unknown, untrusted, mismatch, failed] =
         names.map(|name| codex_home.path().join(name));
@@ -9648,6 +9653,9 @@ async fn change_directory_scenario() -> Result<()> {
         ("../trusted", "reviewer", "reviewer"),
         ("../trusted", "standalone_reviewer", "reviewer"),
         ("../p", "named", "different settings"),
+        ("../failure", "sandbox", "different settings"),
+        ("../failure", "sandbox_mode", "different settings"),
+        ("../trusted", "legacy", "different settings"),
         (
             "../trusted",
             "restored",
@@ -9690,6 +9698,31 @@ async fn change_directory_scenario() -> Result<()> {
         app.runtime_permission_profile_override =
             matches!(kind, "profile" | "reviewer" | "named" | "restored").then_some(profile);
         app.app_server_target = crate::AppServerTarget::Embedded;
+        if matches!(kind, "sandbox" | "sandbox_mode") {
+            app.harness_overrides.permission_profile = None;
+            if kind == "sandbox" {
+                app.harness_overrides.sandbox_mode = Some(SandboxMode::WorkspaceWrite);
+            } else {
+                app.cli_kv_overrides
+                    .push(("sandbox_mode".into(), "workspace-write".into()));
+            }
+            let launch = app.rebuild_config_for_cwd(current.clone()).await?;
+            app.prepare_fresh_permission_overrides(Some(&launch));
+            fs::write(
+                failed.join(".codex/config.toml"),
+                "sandbox_workspace_write.network_access = true",
+            )?;
+        }
+        if kind == "legacy" {
+            app.cli_kv_overrides.push((
+                "sandbox_workspace_write.network_access".into(),
+                false.into(),
+            ));
+            let launch = app.rebuild_config_for_cwd(current.clone()).await?;
+            app.cli_kv_overrides.pop();
+            app.prepare_fresh_permission_overrides(Some(&launch));
+            app.harness_overrides.permission_profile = Some(PermissionProfile::Disabled);
+        }
         if kind == "workspace" {
             let endpoint = crate::resolve_remote_addr("ws://127.0.0.1:8765")?;
             app.app_server_target = crate::AppServerTarget::Remote { endpoint };
@@ -9703,11 +9736,25 @@ async fn change_directory_scenario() -> Result<()> {
         } else if kind == "child" {
             app.threads.thread_event_channels.remove(&child);
         }
+        if kind == "legacy" {
+            tui.pause_events();
+            app.new_agents_overview_session(&mut tui, &mut server, Some(trusted.clone()))
+                .await?;
+            assert!(recorded_params(&requests, "thread/start").is_empty());
+            history();
+        }
         let thread_id = [original, ThreadId::new()][usize::from(kind == "stale")];
         app.handle_event(&mut tui, &mut server, change(thread_id, path))
             .await?;
         if let Some(pending) = app.pending_working_directory_change.take() {
             Box::pin(app.finish_working_directory_change(&mut tui, &mut server, pending)).await;
+        }
+        if matches!(kind, "sandbox" | "sandbox_mode") {
+            app.harness_overrides.sandbox_mode = None;
+            if kind == "sandbox_mode" {
+                app.cli_kv_overrides.pop();
+            }
+            fs::write(failed.join(".codex/config.toml"), "")?;
         }
         assert_eq!(app.chat_widget.thread_id(), Some(original));
         assert_eq!(app.config.cwd, current.clone().abs());
@@ -9730,7 +9777,7 @@ async fn change_directory_scenario() -> Result<()> {
         } else if kind == "restored" {
             assert_snapshot!(output, @"■ Permission profile cannot be preserved by /cd.");
         }
-        assert!(output.contains(expected), "{path}");
+        assert!(output.contains(expected), "{kind}: {output}");
         app.clear_committed_mcp_inventory_loading();
     }
     let tracked = server.start_thread(&app.config).await?;

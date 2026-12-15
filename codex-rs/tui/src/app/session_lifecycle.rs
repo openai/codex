@@ -1708,7 +1708,7 @@ impl App {
         self.local_settings = local_settings;
         self.refresh_server_version_overview_notice(CODEX_CLI_VERSION);
         self.config = config;
-        self.remember_launch_permissions();
+        self.prepare_fresh_permission_overrides(/*preset*/ None);
 
         let name_error = if let Some(name) = new_thread_name {
             match app_server

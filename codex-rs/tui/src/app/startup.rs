@@ -17,6 +17,7 @@ use crate::session_start::SessionStartOutcome;
 use crate::session_start::cancel_session_start;
 use crate::session_start::complete_session_start;
 use crate::unarchive_prompt::run_unarchive_prompt;
+use codex_protocol::config_types::SandboxMode;
 use color_eyre::eyre::ContextCompat;
 
 fn spawn_startup_thread_start(
@@ -174,7 +175,63 @@ pub(super) fn startup_model(
 }
 
 impl App {
-    /// Keep explicit local launch choices available for new sessions.
+    pub(super) fn retain_explicit_permission_overrides(&mut self) {
+        self.runtime_approval_policy_override = self
+            .runtime_approval_policy_override
+            .filter(|policy| matches!(policy, RuntimeApprovalPolicyOverride::Explicit(_)));
+        self.runtime_permission_profile_override = self
+            .runtime_permission_profile_override
+            .take()
+            .filter(|profile| {
+                profile.turn_override == RuntimePermissionProfileTurnOverride::LegacySandbox
+            });
+    }
+
+    pub(super) fn prepare_fresh_permission_overrides(&mut self, preset: Option<&Config>) {
+        self.retain_explicit_permission_overrides();
+        // Compare explicit launch restrictions across directories without replaying them on turns.
+        if self.app_server_target.uses_remote_workspace()
+            || self.runtime_permission_profile_override.is_some()
+        {
+            return;
+        }
+        let source = preset.unwrap_or(&self.config);
+        let layers = &source.config_layer_stack;
+        let guard = match source.permissions.active_permission_profile() {
+            Some(active) => {
+                // A rule supplied at launch may apply through an inherited profile.
+                let explicit = crate::resume_permissions::ResumePermissions::from_overrides(
+                    source,
+                    &self.harness_overrides,
+                );
+                !active.id.starts_with(':')
+                    && (explicit.profile
+                        || crate::app_server_session::launch_value(layers, "default_permissions")
+                            .and_then(toml::Value::as_str)
+                            == Some(active.id.as_str())
+                        || crate::app_server_session::launch_value(layers, "permissions")
+                            .is_some_and(|rules| rules.get(&active.id).is_some()))
+            }
+            None => {
+                let mode = self.harness_overrides.sandbox_mode.or_else(|| {
+                    let flags = &self.cli_kv_overrides;
+                    let (_, mode) = flags.iter().rfind(|(key, _)| key == "sandbox_mode")?;
+                    mode.clone().try_into().ok()
+                });
+                mode == Some(SandboxMode::WorkspaceWrite)
+                    || crate::app_server_session::launch_value(layers, "sandbox_workspace_write")
+                        .is_some()
+            }
+        };
+        if guard {
+            self.runtime_permission_profile_override = Some(RuntimePermissionProfileOverride {
+                turn_override: RuntimePermissionProfileTurnOverride::DirectoryGuard,
+                ..RuntimePermissionProfileOverride::from_config(source)
+            });
+        }
+    }
+
+    /// Retain the existing explicit overrides for resume and managed worktree forks.
     pub(super) fn remember_launch_permissions(&mut self) {
         if self.app_server_target.thread_params_mode()
             == crate::app_server_session::ThreadParamsMode::Remote
@@ -1386,7 +1443,9 @@ See the Codex keymap documentation for supported actions and examples."
         }
         // The confirmed server settings own the first turn. Replaying a different
         // launch profile here could undo the preset. /new reloads the launch flags.
-        if !has_preset && !forking_thread {
+        if fresh_start || start_in_agents_overview {
+            app.prepare_fresh_permission_overrides(scoped.as_deref());
+        } else if !has_preset && !forking_thread {
             app.remember_launch_permissions();
         }
         if !tui.is_terminal_focused() {

@@ -32,6 +32,8 @@ pub(crate) struct MessageHistoryMetadata {
 /// A profile name does not imply that we know the profile's full definition.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ConfirmedPermissions {
+    /// The legacy projection cannot verify that a directory fork preserves read denials.
+    pub(crate) block_directory_fork: bool,
     pub(crate) profile: PermissionProfile,
     pub(crate) active: Option<ActivePermissionProfile>,
     pub(crate) policy: AskForApproval,
@@ -78,6 +80,8 @@ impl ConfirmedPermissions {
                 .unwrap_or_default(),
         };
         Arc::new(Self {
+            // Core preserves read denials across in-thread profile changes.
+            block_directory_fork: previous.is_some_and(|p| p.block_directory_fork),
             profile: profile.clone(),
             active: settings.active_permission_profile.clone().map(Into::into),
             policy: settings.approval_policy,

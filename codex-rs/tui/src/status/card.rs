@@ -216,6 +216,7 @@ pub(crate) fn new_status_output_with_rate_limits(
         config,
         model_name.to_string(),
         Some(&ConfirmedPermissions {
+            block_directory_fork: false,
             profile: config.permissions.effective_permission_profile(),
             active: config.permissions.active_permission_profile(),
             policy: config.permissions.approval_policy.value().into(),

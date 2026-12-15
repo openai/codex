@@ -50,6 +50,7 @@ fn confirmed_session(cwd: &Path) -> ThreadSessionState {
     chat.runtime_workspace_roots
         .push(PathUri::from_host_native_path(cwd.join("optional")).unwrap());
     chat.confirmed_permissions = Some(Arc::new(crate::session_state::ConfirmedPermissions {
+        block_directory_fork: false,
         profile: chat.permission_profile.clone(),
         active: chat.active_permission_profile.clone(),
         policy: chat.approval_policy,

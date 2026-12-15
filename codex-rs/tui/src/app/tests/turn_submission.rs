@@ -416,6 +416,43 @@ async fn launch_permissions_preserve_server_owned_constrained_profile() -> Resul
         Some(codex_protocol::config_types::SandboxMode::WorkspaceWrite);
     app.remember_launch_permissions();
     assert_eq!(app.runtime_permission_profile_override, None);
+    let mut server = start_config_write_test_app_server(&app).await?;
+    let mut session = server.start_thread(&app.config).await?.session;
+    let thread_id = session.thread_id;
+    let cwd = session.cwd.clone();
+    server
+        .thread_settings_update(codex_app_server_protocol::ThreadSettingsUpdateParams {
+            thread_id: thread_id.to_string(),
+            permissions: Some(":read-only".into()),
+            ..Default::default()
+        })
+        .await?;
+    let update = next_thread_settings_updated(&mut server, thread_id).await;
+    crate::app::thread_settings::apply_thread_settings_to_session(
+        &mut session,
+        &update.thread_settings,
+        &cwd,
+    );
+    assert!(session.confirmed_permissions.unwrap().block_directory_fork);
+    let selected = PermissionProfileSelection {
+        profile_id: ":read-only".into(),
+        approval_policy: Some(AskForApproval::OnRequest),
+        approvals_reviewer: Some(ApprovalsReviewer::User),
+        display_label: "Read only".into(),
+    };
+    let fresh = server
+        .start_thread_in_directory(
+            &app.local_settings,
+            &app.config,
+            Some(&selected),
+            &[],
+            /*persistent_available*/ false,
+        )
+        .await?;
+    let confirmed = fresh.session.confirmed_permissions.unwrap();
+    assert_eq!(confirmed.active, Some(ActivePermissionProfile::read_only()));
+    assert!(confirmed.block_directory_fork);
+    server.shutdown().await?;
     Ok(())
 }
 

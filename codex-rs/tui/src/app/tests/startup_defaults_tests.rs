@@ -333,6 +333,7 @@ async fn fresh_startup_uses_server_defaults_with_explicit_and_managed_precedence
         ("tier_reset", false, None, None, None),
         ("disabled_fast", false, None, None, None),
         ("embedded_saved", false, None, None, None),
+        ("embedded_picker", false, None, None, None),
         ("typed_reviewer", false, None, None, None),
         ("kv_reviewer", false, None, None, None),
         ("cli_model", true, Some("cli-model"), None, None),
@@ -487,8 +488,8 @@ requires_openai_auth = false
             _ => {}
         }
         let (target, server_home) = match choice {
-            "embedded_saved" => (AppServerTarget::Embedded, &client_home),
-            "managed_embedded" => (AppServerTarget::Embedded, &server_home),
+            "embedded_picker" => (AppServerTarget::Embedded, &client_home),
+            "embedded_saved" | "managed_embedded" => (AppServerTarget::Embedded, &server_home),
             "managed_daemon" | "managed_preset" | "oss_daemon" => (
                 AppServerTarget::LocalDaemon {
                     endpoint: crate::resolve_remote_addr("ws://127.0.0.1:4500")?,
@@ -691,10 +692,6 @@ requires_openai_auth = false
                     .runtime_workspace_roots
                     .contains(&client_home.path().canonicalize()?.abs().into())
             );
-            assert_eq!(
-                started.session.approvals_reviewer,
-                ApprovalsReviewer::AutoReview
-            );
         }
         assert_eq!(
             (
@@ -718,25 +715,27 @@ requires_openai_auth = false
                 serde_json::json!({"cwd": server_config.cwd.display().to_string(), "includeLayers": true})
             ],
         );
-        if matches!(choice, "saved" | "embedded_saved") {
-            let expected_turn_policy = if choice == "saved" {
-                AskForApproval::OnRequest
+        if matches!(choice, "saved" | "embedded_saved" | "embedded_picker") {
+            let editing = choice == "embedded_picker";
+            let (expected_turn_policy, reviewer) = if editing {
+                (AskForApproval::Never, ApprovalsReviewer::AutoReview)
             } else {
-                AskForApproval::Never
+                (AskForApproval::OnRequest, ApprovalsReviewer::User)
             };
-            assert_eq!(
-                started.session.approvals_reviewer,
-                if choice == "saved" {
-                    ApprovalsReviewer::User
-                } else {
-                    ApprovalsReviewer::AutoReview
-                }
-            );
+            assert_eq!(started.session.approvals_reviewer, reviewer);
             let (mut app, _events, mut ops) = make_test_app_with_channels().await;
             app.app_server_target = target;
             app.config.permissions.approval_policy =
                 codex_config::Constrained::allow_only(AskForApproval::Never.to_core());
             app.set_approvals_reviewer_in_app_and_widget(ApprovalsReviewer::AutoReview);
+            let server_profile = started.session.active_permission_profile.clone();
+            if choice == "embedded_saved" {
+                app.chat_widget.set_permission_profile_with_active_profile(
+                    PermissionProfile::Disabled,
+                    /*active_permission_profile*/ None,
+                )?;
+                assert!(server_profile.is_some());
+            }
             app.pending_startup_thread_start = true;
             let thread_id = started.session.thread_id;
             app.handle_startup_thread_started(&mut server, Ok(started))
@@ -745,16 +744,46 @@ requires_openai_auth = false
                 app.config.permissions.approval_policy.value(),
                 expected_turn_policy.to_core()
             );
+            if choice == "embedded_saved" {
+                assert_eq!(
+                    app.chat_widget
+                        .config_ref()
+                        .permissions
+                        .active_permission_profile(),
+                    server_profile
+                );
+            }
             app.chat_widget.insert_str("first turn");
             app.chat_widget
                 .handle_key_event(KeyEvent::from(KeyCode::Enter));
-            app.submit_thread_op(&mut server, thread_id, next_user_turn_op(&mut ops))
-                .await?;
+            let op = next_user_turn_op(&mut ops);
+            if editing {
+                // The prompt was composed before the edit. Its confirmation is still queued.
+                app.select_permission_profile(
+                    &mut server,
+                    PermissionProfileSelection {
+                        profile_id: ":read-only".into(),
+                        approval_policy: Some(AskForApproval::OnRequest),
+                        approvals_reviewer: Some(ApprovalsReviewer::User),
+                        display_label: "Read only".into(),
+                    },
+                )
+                .await;
+            }
+            app.submit_thread_op(&mut server, thread_id, op).await?;
             let turn = &recorded_params(&requests, "turn/start")[0];
-            assert!(turn["approvalsReviewer"].is_null());
+            if editing {
+                assert_eq!(turn["permissions"], ":read-only");
+                assert_eq!(turn["approvalPolicy"], "on-request");
+                assert_eq!(turn["approvalsReviewer"], "user");
+            } else {
+                assert!(turn["permissions"].is_null());
+                assert!(turn["approvalsReviewer"].is_null());
+                assert!(turn["approvalPolicy"].is_null());
+            }
+            assert!(turn["sandboxPolicy"].is_null());
             assert!(turn["runtimeWorkspaceRoots"].is_null());
             assert!(turn["cwd"].is_null());
-            assert!(turn["approvalPolicy"].is_null());
         }
         server.shutdown().await?;
         proxy.await??;

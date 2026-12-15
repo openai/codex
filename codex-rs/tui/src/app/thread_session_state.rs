@@ -168,6 +168,7 @@ mod tests {
             thread_settings_confirmed: true,
             confirmed_permissions: Some(std::sync::Arc::new(
                 crate::session_state::ConfirmedPermissions {
+                    block_directory_fork: false,
                     profile: PermissionProfile::read_only(),
                     active: None,
                     policy: AskForApproval::Never,

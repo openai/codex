@@ -1753,6 +1753,7 @@ impl App {
             .filter(|reviewer| *reviewer == config.approvals_reviewer);
         // A confirmed named profile can have different metadata protections in the resumed cwd.
         if let Some(profile) = &mut self.runtime_permission_profile_override
+            && profile.turn_override != RuntimePermissionProfileTurnOverride::DirectoryGuard
             && profile.active_permission_profile.is_some()
             && profile.active_permission_profile == config.permissions.active_permission_profile()
             && profile.permission_profile != *config.permissions.permission_profile()
@@ -1761,6 +1762,9 @@ impl App {
         }
         if let Some(profile) = &self.runtime_permission_profile_override
             && !profile.matches_config(config)
+            && (profile.turn_override != RuntimePermissionProfileTurnOverride::DirectoryGuard
+                || profile.active_permission_profile
+                    != config.permissions.active_permission_profile())
         {
             if profile.network == config.permissions.network {
                 thread_view

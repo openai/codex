@@ -802,7 +802,28 @@ async fn new_sessions_preserve_yolo_launch_and_later_permission_choices() -> Res
             /*new_thread_name*/ None,
         )
         .await;
+        let id = app.chat_widget.thread_id().expect("new thread");
+        let action = if picker_change {
+            AppCommand::review(codex_app_server_protocol::ReviewTarget::UncommittedChanges)
+        } else {
+            app.chat_widget
+                .submit_user_message_as_plain_user_turn("hello".into())
+                .expect("first turn")
+        };
+        app.submit_thread_op(&mut server, id, action).await?;
     }
+    let turns = recorded_params(&requests, "turn/start");
+    assert_eq!(turns.len(), 1);
+    for field in [
+        "approvalPolicy",
+        "approvalsReviewer",
+        "permissions",
+        "sandboxPolicy",
+    ] {
+        assert!(turns[0][field].is_null(), "{field}");
+    }
+    assert_eq!(recorded_params(&requests, "review/start").len(), 1);
+    assert!(recorded_params(&requests, "thread/settings/update").is_empty());
     let params = recorded_params(&requests, "thread/start");
     assert_eq!(
         params

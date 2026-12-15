@@ -1350,22 +1350,30 @@ impl AppServerSession {
         additional_dirs: &[PathBuf],
         persistent_available: bool,
     ) -> Result<AppServerStartedThread> {
-        self.start_thread_with_environment(
-            crate::session_start::SessionStartConfig {
-                local_settings,
-                config,
-            },
-            ThreadStartChoices::Session {
-                additional_dirs,
-                persistent_available,
-            },
-            /*session_start_source*/ None,
-            /*remote_cwd_override*/ None,
-            selected_profile,
-            CloudThreadStart::Project(None),
-        )
-        .await
-        .map(|(started, _)| started)
+        let (mut started, _) = self
+            .start_thread_with_environment(
+                crate::session_start::SessionStartConfig {
+                    local_settings,
+                    config,
+                },
+                ThreadStartChoices::Session {
+                    additional_dirs,
+                    persistent_available,
+                },
+                /*session_start_source*/ None,
+                /*remote_cwd_override*/ None,
+                selected_profile,
+                CloudThreadStart::Project(None),
+            )
+            .await?;
+        // Embedded directory changes still validate their scoped policy separately.
+        if self.thread_params_mode() == ThreadParamsMode::Embedded && selected_profile.is_none() {
+            let profile = config.permissions.effective_permission_profile();
+            if profile != PermissionProfile::Disabled {
+                started.session.permission_profile = profile;
+            }
+        }
+        Ok(started)
     }
 
     /// Keep the server's task metadata available before the thread/started notification arrives.
@@ -1510,11 +1518,7 @@ impl AppServerSession {
         if history_support == ThreadHistorySupport::LegacyOnly {
             self.history_support = ThreadHistorySupport::LegacyOnly;
         }
-        // An explicit server selection must not reuse the client's local display policy.
         let cwd = decode_thread_cwd(&response.cwd, self.path_convention())?;
-        let selected_permissions = selected_profile
-            .map(|_| response.sandbox.permission_profile_for_cwd(&cwd))
-            .transpose()?;
         let (mut started, thread) = started_thread_from_start_response(
             response,
             local_settings,
@@ -1526,9 +1530,6 @@ impl AppServerSession {
         if let Err(error) = confirm_added_directories(&started.session, additions) {
             let _ = self.thread_unsubscribe(started.session.thread_id).await;
             return Err(error);
-        }
-        if let Some(permissions) = selected_permissions {
-            started.session.permission_profile = permissions;
         }
         started.task_tools_available = task_tools_available;
         if task_tools_available {
@@ -3601,12 +3602,10 @@ async fn thread_session_state_from_thread_start_response(
     thread_params_mode: ThreadParamsMode,
     cwd: PathUri,
 ) -> Result<ThreadSessionState, String> {
-    let permission_profile = display_permission_profile_from_thread_response(
-        &response.sandbox,
-        &cwd,
-        config,
-        thread_params_mode,
-    )?;
+    let permission_profile = response
+        .sandbox
+        .permission_profile_for_cwd(&cwd)
+        .map_err(|err| err.to_string())?;
     let mut session = thread_session_state_from_thread_response(
         &response.thread.id,
         response.thread.environments.as_deref(),
@@ -3618,8 +3617,8 @@ async fn thread_session_state_from_thread_start_response(
         response.service_tier.clone(),
         response.approval_policy,
         response.approvals_reviewer.to_core(),
-        permission_profile,
-        response.sandbox.permission_profile_for_cwd(&cwd).ok(),
+        permission_profile.clone(),
+        Some(permission_profile),
         response.active_permission_profile.clone().map(Into::into),
         cwd,
         decode_workspace_roots(
@@ -3631,6 +3630,16 @@ async fn thread_session_state_from_thread_start_response(
         local_settings,
     )
     .await?;
+    if config
+        .permissions
+        .permission_profile()
+        .file_system_sandbox_policy()
+        .has_denied_read_restrictions()
+        && let Some(confirmed) = &mut session.confirmed_permissions
+    {
+        // Even a confirmed built-in profile can inherit managed read denials.
+        Arc::make_mut(confirmed).block_directory_fork = true;
+    }
     session.daybreak_enabled = response
         .thread
         .daybreak_enabled
@@ -3718,33 +3727,6 @@ async fn thread_session_state_from_thread_fork_response(
     Ok(session)
 }
 
-fn display_permission_profile_from_thread_response(
-    sandbox: &codex_app_server_protocol::SandboxPolicy,
-    cwd: &PathUri,
-    config: &Config,
-    thread_params_mode: ThreadParamsMode,
-) -> Result<PermissionProfile, String> {
-    match thread_params_mode {
-        ThreadParamsMode::Embedded
-            if matches!(
-                config.permissions.effective_permission_profile(),
-                PermissionProfile::Disabled
-            ) && !matches!(
-                sandbox,
-                codex_app_server_protocol::SandboxPolicy::DangerFullAccess
-            ) =>
-        {
-            sandbox
-                .permission_profile_for_cwd(cwd)
-                .map_err(|err| err.to_string())
-        }
-        ThreadParamsMode::Embedded => Ok(config.permissions.effective_permission_profile()),
-        ThreadParamsMode::Remote | ThreadParamsMode::Cloud => sandbox
-            .permission_profile_for_cwd(cwd)
-            .map_err(|err| err.to_string()),
-    }
-}
-
 // The server leaves the top-level list empty when there is no single default executor.
 fn reported_workspace_roots<'a>(
     thread: &'a Thread,
@@ -3830,6 +3812,7 @@ async fn thread_session_state_from_thread_response(
         // Embedded execution settings can differ from the server's confirmed profile.
         confirmed_permissions: confirmed_profile.map(|profile| {
             Arc::new(crate::session_state::ConfirmedPermissions {
+                block_directory_fork: false,
                 profile,
                 active: active_permission_profile.clone(),
                 policy: approval_policy,
@@ -3917,7 +3900,6 @@ mod tests {
     use codex_protocol::config_types::ServiceTier;
     use codex_protocol::config_types::Verbosity;
     use codex_protocol::config_types::WebSearchMode;
-    use codex_protocol::models::BUILT_IN_PERMISSION_PROFILE_READ_ONLY;
     use codex_protocol::models::BUILT_IN_PERMISSION_PROFILE_WORKSPACE;
     use codex_protocol::models::ManagedFileSystemPermissions;
     use codex_protocol::openai_models::ModelServiceTier;
@@ -4693,6 +4675,17 @@ mod tests {
 
             let started = app_server.start_thread(&config).await?;
 
+            let expected_profile = match mode {
+                ThreadParamsMode::Embedded => config.permissions.effective_permission_profile(),
+                ThreadParamsMode::Remote | ThreadParamsMode::Cloud => started
+                    .session
+                    .confirmed_permissions
+                    .as_ref()
+                    .unwrap()
+                    .profile
+                    .clone(),
+            };
+            assert_eq!(started.session.permission_profile, expected_profile);
             assert_eq!(
                 (
                     started.session.permission_profile.network_sandbox_policy(),
@@ -6249,54 +6242,6 @@ mod tests {
         assert_eq!(next.as_deref(), Some("oldest"));
         drop(server);
         worker.await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn remote_thread_response_uses_legacy_sandbox_fallback() {
-        let temp_dir = tempfile::tempdir().expect("tempdir");
-        let config = build_config(&temp_dir).await;
-        let cwd = test_path_buf("/tmp/project").abs();
-        let sandbox = PermissionProfile::read_only()
-            .to_legacy_sandbox_policy(cwd.as_path())
-            .expect("read-only profile must be legacy-compatible")
-            .into();
-
-        assert_eq!(
-            display_permission_profile_from_thread_response(
-                &sandbox,
-                &PathUri::from_abs_path(&cwd),
-                &config,
-                ThreadParamsMode::Remote,
-            )
-            .unwrap(),
-            PermissionProfile::read_only()
-        );
-    }
-
-    #[tokio::test]
-    async fn embedded_thread_response_uses_local_config_profile() {
-        let temp_dir = tempfile::tempdir().expect("tempdir");
-        let config = ConfigBuilder::default()
-            .codex_home(temp_dir.path().to_path_buf())
-            .harness_overrides(ConfigOverrides {
-                default_permissions: Some(BUILT_IN_PERMISSION_PROFILE_READ_ONLY.to_string()),
-                ..ConfigOverrides::default()
-            })
-            .build()
-            .await
-            .expect("config should build");
-        let cwd = test_path_buf("/tmp/project").abs();
-
-        assert_eq!(
-            display_permission_profile_from_thread_response(
-                &codex_app_server_protocol::SandboxPolicy::DangerFullAccess,
-                &PathUri::from_abs_path(&cwd),
-                &config,
-                ThreadParamsMode::Embedded,
-            )
-            .unwrap(),
-            PermissionProfile::read_only()
-        );
     }
 
     #[tokio::test]

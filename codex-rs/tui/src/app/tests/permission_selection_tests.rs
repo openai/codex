@@ -567,6 +567,15 @@ async fn accepted_permissions_survive_directory_change_before_notification() -> 
         std::fs::write(&requirements, "allowed_approval_policies = [\"never\"]")?;
         app.loader_overrides.system_requirements_path = Some(requirements.to_path_buf());
         let mut tui = crate::tui::test_support::make_test_tui()?;
+        if preserve_history {
+            let original = app.chat_widget.confirmed_permissions.clone();
+            Arc::make_mut(app.chat_widget.confirmed_permissions.as_mut().unwrap())
+                .block_directory_fork = true;
+            app.change_working_directory(&mut tui, &mut server, destination.clone())
+                .await;
+            assert_eq!(app.chat_widget.thread_id(), Some(source));
+            app.chat_widget.confirmed_permissions = original;
+        }
         app.change_working_directory(&mut tui, &mut server, destination.clone())
             .await;
         assert_ne!(app.chat_widget.thread_id(), Some(source));
