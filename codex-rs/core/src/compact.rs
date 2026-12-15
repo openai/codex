@@ -46,6 +46,7 @@ use codex_analytics::CompactionTrigger;
 use codex_analytics::now_unix_seconds;
 use codex_async_utils::OrCancelExt;
 use codex_context_fragments::AnnotatedContent;
+use codex_context_fragments::RenderedFragment;
 use codex_context_fragments::set_annotated_content;
 use codex_context_fragments::truncate_annotated_text;
 use codex_history::CodexHarnessMetadata;
@@ -60,11 +61,10 @@ use codex_protocol::models::AgentMessageInputContent;
 use codex_protocol::models::BaseInstructions;
 use codex_protocol::models::ContentItem;
 use codex_protocol::models::ContentItemKind;
+use codex_protocol::models::ContentItemMetadata;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::protocol::EventMsg;
 use codex_rollout_trace::InferenceTraceContext;
-use codex_user_input::LocalImagePreparation;
-use codex_user_input::ResolvedUserInput;
 use codex_utils_output_truncation::approx_token_count;
 use tracing::error;
 
@@ -132,20 +132,10 @@ pub(crate) async fn run_inline_auto_compact_task(
     reason: CompactionReason,
     phase: CompactionPhase,
 ) -> CodexResult<bool> {
-    let prompt = step_context
-        .turn
-        .config
-        .compact_prompt
-        .as_deref()
-        .unwrap_or(SUMMARIZATION_PROMPT)
-        .to_string();
-    let input = vec![ResolvedUserInput::text(prompt)];
-
     run_compact_task_inner(
         sess,
         step_context,
         replacement_step_context,
-        input,
         world_state,
         CompactionTurnMetadata::new(
             CompactionTrigger::Auto,
@@ -161,13 +151,11 @@ pub(crate) async fn run_compact_task(
     sess: Arc<Session>,
     step_context: Arc<StepContext>,
     world_state: Arc<WorldState>,
-    input: Vec<ResolvedUserInput>,
 ) -> CodexResult<()> {
     run_compact_task_inner(
         sess.clone(),
         Arc::clone(&step_context),
         step_context,
-        input,
         world_state,
         CompactionTurnMetadata::new(
             CompactionTrigger::Manual,
@@ -184,7 +172,6 @@ async fn run_compact_task_inner(
     sess: Arc<Session>,
     step_context: Arc<StepContext>,
     replacement_step_context: Arc<StepContext>,
-    input: Vec<ResolvedUserInput>,
     world_state: Arc<WorldState>,
     compaction_metadata: CompactionTurnMetadata,
 ) -> CodexResult<bool> {
@@ -221,7 +208,6 @@ async fn run_compact_task_inner(
         Arc::clone(&sess),
         step_context,
         replacement_step_context,
-        input,
         world_state,
         compaction_metadata,
     )
@@ -272,7 +258,6 @@ async fn run_compact_task_inner_impl(
     sess: Arc<Session>,
     step_context: Arc<StepContext>,
     replacement_step_context: Arc<StepContext>,
-    input: Vec<ResolvedUserInput>,
     world_state: Arc<WorldState>,
     compaction_metadata: CompactionTurnMetadata,
 ) -> CodexResult<String> {
@@ -286,13 +271,23 @@ async fn run_compact_task_inner_impl(
         sess.emit_turn_item_started(&turn_context, &compaction_item)
             .await;
     }
-    let (initial_input_for_turn, _) =
-        ResolvedUserInput::into_message(&input, LocalImagePreparation::Process);
+    let prompt = RenderedFragment::new(
+        "user",
+        AnnotatedContent::text(
+            turn_context
+                .config
+                .compact_prompt
+                .as_deref()
+                .unwrap_or(SUMMARIZATION_PROMPT),
+            ContentItemKind("compaction.prompt".to_string()),
+            ContentItemMetadata::harness(),
+        ),
+    );
 
     let mut history = sess.clone_history().await;
     let input_goal_ids = UserGoalUpdate::message_ids(history.raw_items());
     history.record_items(
-        &[initial_input_for_turn.into()],
+        &[prompt.into()],
         turn_context.model_info().truncation_policy.into(),
     );
     let mut fallback_instructions = sess.get_prompt_base_instructions().await;
