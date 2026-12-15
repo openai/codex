@@ -38,7 +38,7 @@ pub(super) fn record_origins(
                 {
                     if matches!(
                         path.last().map(String::as_str),
-                        Some("network_proxy" | "send_message_to_user_async")
+                        Some("guardianv2" | "network_proxy" | "send_message_to_user_async")
                     ) {
                         origins.insert(path.join("."), meta.clone());
                     }

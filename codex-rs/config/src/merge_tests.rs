@@ -256,6 +256,7 @@ fn multi_agent_v2_cli_overrides_preserve_boolean_and_nested_configuration() {
 }
 
 #[test_case::test_case("code_mode", "enabled", "experimental_show_cell_overhead"; "code mode")]
+#[test_case::test_case("guardianv2", "enabled", "async_elastic_budgeting"; "guardian v2")]
 #[test_case::test_case("send_message_to_user_async", "root_agent", "subagents"; "async user messages")]
 fn boolean_overrides_preserve_nested_option(feature: &str, toggle_field: &str, option: &str) {
     for feature_path in ["features", "profiles.work.features"] {

@@ -109,7 +109,7 @@ no_memories_if_mcp_or_web_search = true
 
 /// Legacy feature toggles own the semantic enabled leaf after layered merging.
 #[test]
-fn origins_attribute_multi_agent_v2_enabled_to_overriding_boolean_layer() {
+fn origins_attribute_feature_toggles_to_boolean_layer() {
     let temp_dir = TempDir::new().expect("tempdir");
     let user_layer = ConfigLayerEntry::new(
         ConfigLayerSource::User {
@@ -124,7 +124,8 @@ fn origins_attribute_multi_agent_v2_enabled_to_overriding_boolean_layer() {
     let user_metadata = user_layer.metadata();
     let session_layer = ConfigLayerEntry::new(
         ConfigLayerSource::SessionFlags,
-        toml::from_str("[features]\nmulti_agent_v2 = false\n").expect("session config"),
+        toml::from_str("[features]\nguardianv2 = true\nmulti_agent_v2 = false\n")
+            .expect("session config"),
     );
     let session_metadata = session_layer.metadata();
     let stack = ConfigLayerStack::new(
@@ -136,10 +137,13 @@ fn origins_attribute_multi_agent_v2_enabled_to_overriding_boolean_layer() {
 
     let origins = stack.origins();
 
-    assert_eq!(
-        origins.get("features.multi_agent_v2.enabled"),
-        Some(&session_metadata)
-    );
+    for path in [
+        "features.guardianv2",
+        "features.guardianv2.enabled",
+        "features.multi_agent_v2.enabled",
+    ] {
+        assert_eq!(origins.get(path), Some(&session_metadata), "{path}");
+    }
     assert_eq!(
         origins.get("features.multi_agent_v2.subagent_usage_hint_text"),
         Some(&user_metadata)
