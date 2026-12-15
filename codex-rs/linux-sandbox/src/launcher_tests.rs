@@ -84,33 +84,52 @@ fn detects_fd_backed_mount_support_in_system_bwrap_help() {
 }
 
 #[test]
-fn translates_fd_mounts_for_legacy_system_bubblewrap() {
-    let mut argv = vec![
+fn translates_multiple_fd_mounts_for_legacy_system_bubblewrap() {
+    use crate::mounts::Op;
+    use crate::mounts::Source;
+    use std::os::fd::AsRawFd;
+    let source = || Source::Fd(File::open("/").unwrap());
+    let args = vec![
         "bwrap".to_string(),
-        "--ro-bind-fd".to_string(),
-        "7".to_string(),
-        "/tmp/socket-root".to_string(),
+        "--die-with-parent".to_string(),
         "--".to_string(),
-        "/usr/bin/codex-linux-sandbox".to_string(),
+        "codex-linux-sandbox".to_string(),
         "--apply-seccomp-then-exec".to_string(),
         "--".to_string(),
         "echo".to_string(),
         "--ro-bind-fd".to_string(),
     ];
-
-    translate_legacy_bwrap_fd_mounts(&mut argv).expect("fd mount should translate");
-
+    let plan = crate::bwrap::BwrapArgs {
+        args,
+        mounts: vec![
+            Op::Write(source()).at("/tmp/first"),
+            Op::Read(source()).at("/tmp/second:with-colon"),
+        ],
+        preserved_files: Vec::new(),
+        synthetic_mount_targets: Vec::new(),
+        proc_self_fd_access: crate::bwrap::ProcAccess::Fresh,
+    }
+    .render(/*native_fd_binds*/ false)
+    .unwrap();
+    let first = plan.preserved_files[0].as_raw_fd();
+    let second = plan.preserved_files[1].as_raw_fd();
     assert_eq!(
-        argv,
+        plan.args,
         vec![
             "bwrap".to_string(),
+            "--die-with-parent".to_string(),
+            "--bind".to_string(),
+            format!("/proc/self/fd/{first}"),
+            "/tmp/first".to_string(),
             "--ro-bind".to_string(),
-            "/proc/self/fd/7".to_string(),
-            "/tmp/socket-root".to_string(),
+            format!("/proc/self/fd/{second}"),
+            "/tmp/second:with-colon".to_string(),
             "--".to_string(),
-            "/usr/bin/codex-linux-sandbox".to_string(),
+            "codex-linux-sandbox".to_string(),
             "--verify-fd-mount".to_string(),
-            "7:/tmp/socket-root".to_string(),
+            format!("{first}:/tmp/first"),
+            "--verify-fd-mount".to_string(),
+            format!("{second}:/tmp/second:with-colon"),
             "--apply-seccomp-then-exec".to_string(),
             "--".to_string(),
             "echo".to_string(),
@@ -120,98 +139,17 @@ fn translates_fd_mounts_for_legacy_system_bubblewrap() {
 }
 
 #[test]
-fn translates_multiple_fd_mounts_for_legacy_system_bubblewrap() {
-    let mut argv = vec![
-        "bwrap".to_string(),
-        "--bind-fd".to_string(),
-        "7".to_string(),
-        "/tmp/first".to_string(),
-        "--ro-bind-fd".to_string(),
-        "9".to_string(),
-        "/tmp/second:with-colon".to_string(),
-        "--".to_string(),
-        "codex-linux-sandbox".to_string(),
-        "--apply-seccomp-then-exec".to_string(),
-        "--".to_string(),
-        "true".to_string(),
-    ];
-
-    translate_legacy_bwrap_fd_mounts(&mut argv).expect("fd mounts should translate");
-
-    assert_eq!(
-        argv,
-        vec![
-            "bwrap".to_string(),
-            "--bind".to_string(),
-            "/proc/self/fd/7".to_string(),
-            "/tmp/first".to_string(),
-            "--ro-bind".to_string(),
-            "/proc/self/fd/9".to_string(),
-            "/tmp/second:with-colon".to_string(),
-            "--".to_string(),
-            "codex-linux-sandbox".to_string(),
-            "--verify-fd-mount".to_string(),
-            "7:/tmp/first".to_string(),
-            "--verify-fd-mount".to_string(),
-            "9:/tmp/second:with-colon".to_string(),
-            "--apply-seccomp-then-exec".to_string(),
-            "--".to_string(),
-            "true".to_string(),
-        ]
-    );
-}
-
-#[test]
-fn rejects_malformed_legacy_bubblewrap_fd_mounts() {
-    for (fd, destination) in [
-        ("invalid", "/tmp/socket-root"),
-        ("2", "/tmp/socket-root"),
-        ("7", "relative/socket-root"),
-    ] {
-        let mut argv = vec![
-            "bwrap".to_string(),
-            "--ro-bind-fd".to_string(),
-            fd.to_string(),
-            destination.to_string(),
-            "--".to_string(),
-            "codex-linux-sandbox".to_string(),
-        ];
-
-        assert!(translate_legacy_bwrap_fd_mounts(&mut argv).is_err());
-    }
-}
-
-#[test]
 fn rejects_fd_mounts_without_the_trusted_inner_sandbox_stage() {
     let mut argv = vec![
         "bwrap".to_string(),
-        "--ro-bind-fd".to_string(),
-        "7".to_string(),
-        "/tmp/socket-root".to_string(),
         "--".to_string(),
         "/bin/true".to_string(),
         "--".to_string(),
         "--apply-seccomp-then-exec".to_string(),
     ];
 
-    assert!(translate_legacy_bwrap_fd_mounts(&mut argv).is_err());
-}
-
-#[test]
-fn rejects_duplicate_legacy_bubblewrap_fd_mounts() {
-    let mut argv = vec![
-        "bwrap".to_string(),
-        "--ro-bind-fd".to_string(),
-        "7".to_string(),
-        "/tmp/first".to_string(),
-        "--ro-bind-fd".to_string(),
-        "7".to_string(),
-        "/tmp/second".to_string(),
-        "--".to_string(),
-        "codex-linux-sandbox".to_string(),
-    ];
-
-    assert!(translate_legacy_bwrap_fd_mounts(&mut argv).is_err());
+    let verify = vec!["--verify-fd-mount".into(), "7:/tmp".into()];
+    assert!(insert_mount_verification(&mut argv, verify).is_err());
 }
 
 #[test]

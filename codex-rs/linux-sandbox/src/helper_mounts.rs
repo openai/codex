@@ -1,6 +1,7 @@
 //! Validate the complete Bubblewrap mount view before reusing a read helper.
 
 use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 use std::fs;
 use std::io;
 use std::os::unix::fs::MetadataExt;
@@ -15,6 +16,8 @@ use crate::bwrap::WSLG_DISTRO_ROOT;
 use crate::bwrap::create_filesystem_plan;
 use crate::daemon_mounts::DaemonMasks;
 use crate::linux_run_main::LinuxSandboxCommand;
+use crate::mounts::Op;
+use crate::mounts::Source;
 use clap::Parser;
 use codex_protocol::protocol::FileSystemSandboxPolicy;
 use rustix::fs::AtFlags;
@@ -39,7 +42,8 @@ pub(crate) struct MountSnapshot {
     // used to find daemon aliases, and include its raw bytes in the launch digest.
     #[serde(skip)]
     masks: Arc<DaemonMasks>,
-    flags: Vec<String>,
+    operations: [u8; 32],
+    checks: BTreeMap<PathBuf, ExpectedMount>,
     targets: BTreeMap<PathBuf, MountTarget>,
 }
 
@@ -75,8 +79,7 @@ impl HelperMounts {
     pub fn configure_launch(&self, command: &mut Vec<String>) -> Option<Vec<u8>> {
         let digest = self.snapshot.digest()?;
         command.insert(1, format!("--expected-helper-mounts={digest}"));
-        let checks = self.snapshot.checks()?;
-        serde_json::to_vec(&checks).ok()
+        serde_json::to_vec(&self.snapshot.checks).ok()
     }
 
     /// Resolve the current helper view using the launcher's own plan.
@@ -135,7 +138,7 @@ impl HelperMounts {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(PartialEq, Eq, Serialize, Deserialize)]
 enum ExpectedMount {
     Bind {
         dev: u64,
@@ -163,89 +166,81 @@ impl MountSnapshot {
         if !plan.synthetic_mount_targets.is_empty() {
             return None;
         }
-        let masks = plan
-            .args
-            .windows(3)
-            .filter_map(|args| match args[0].as_str() {
-                "--ro-bind-data" => Some(Path::new(&args[2])),
-                "--tmpfs" if args[1] != "/" => Some(Path::new(&args[1])),
-                _ => None,
-            })
-            .collect::<std::collections::BTreeSet<_>>();
+        // Include operation order, modes, paths and source identities, never
+        // process-local descriptor numbers. Non-UTF-8 paths use one-shot helpers.
+        let mut operations = Sha256::new();
+        serde_json::to_writer(&mut operations, &plan.mounts).ok()?;
         let mut targets = BTreeMap::new();
-        for arg in &plan.args {
-            let path = Path::new(arg);
-            if path.is_absolute() && !targets.contains_key(path) {
-                let resolved = fs::canonicalize(path).ok()?;
-                let metadata = fs::metadata(&resolved).ok()?;
-                targets.insert(
-                    path.to_owned(),
-                    MountTarget {
-                        resolved,
-                        dev: metadata.dev(),
-                        ino: metadata.ino(),
-                        masked_change: masks
-                            .contains(path)
-                            .then(|| (metadata.ctime(), metadata.ctime_nsec())),
-                    },
-                );
-            }
-        }
-        Some(Self {
-            flags: plan.args.clone(),
-            targets,
-            masks: daemon_masks,
-        })
-    }
-
-    // Only the last overlay at a destination is visible. Reject unknown plan
-    // operations so new mount types cannot silently bypass verification.
-    fn checks(&self) -> Option<BTreeMap<PathBuf, ExpectedMount>> {
         let mut checks = BTreeMap::new();
-        let mut args = self.flags.iter().map(String::as_str);
-        let mut permissions = None;
-        while let Some(flag) = args.next() {
-            let expected = match flag {
-                "--bind" | "--bind-try" | "--ro-bind" | "--ro-bind-try" => {
-                    let target = self.targets.get(Path::new(args.next()?))?;
+        for mount in &plan.mounts {
+            let path = &mount.dest;
+            let resolved = fs::canonicalize(path).ok()?;
+            let meta = fs::metadata(&resolved).ok()?;
+            let (dev, ino) = (meta.dev(), meta.ino());
+            let target = match targets.entry(path.clone()) {
+                Entry::Vacant(entry) => entry.insert(MountTarget {
+                    resolved,
+                    dev,
+                    ino,
+                    masked_change: None,
+                }),
+                Entry::Occupied(entry) => {
+                    let target = entry.into_mut();
+                    if target.resolved != resolved || (target.dev, target.ino) != (dev, ino) {
+                        return None;
+                    }
+                    target
+                }
+            };
+            if matches!(mount.op, Op::FileMask)
+                || (matches!(mount.op, Op::Tmpfs(_)) && path != Path::new("/"))
+            {
+                target.masked_change = Some((meta.ctime(), meta.ctime_nsec()));
+            }
+            let expected = match &mount.op {
+                Op::Read(source) => {
+                    let bound = match source {
+                        Source::Path(path) => fs::metadata(path).ok()?,
+                        Source::Fd(file) => file.metadata().ok()?,
+                    };
+                    if (bound.dev(), bound.ino()) != (dev, ino) {
+                        return None;
+                    }
                     ExpectedMount::Bind {
                         dev: target.dev,
                         ino: target.ino,
-                        read_only: flag.starts_with("--ro-"),
+                        read_only: true,
                     }
                 }
-                "--ro-bind-data" => {
-                    args.next()?;
-                    permissions = None;
-                    ExpectedMount::FileMask
-                }
-                "--perms" => {
-                    permissions = Some(u16::from_str_radix(args.next()?, 8).ok()?);
-                    continue;
-                }
-                "--tmpfs" | "--dev" => ExpectedMount::Tmpfs {
-                    permissions: permissions.take(),
+                Op::FileMask => ExpectedMount::FileMask,
+                Op::Tmpfs(_) | Op::Dev => ExpectedMount::Tmpfs {
+                    permissions: mount.op.mode().map(|mode| mode as u16),
                     read_only: false,
                 },
-                "--proc" => ExpectedMount::Proc,
-                "--remount-ro" => {
-                    let ExpectedMount::Tmpfs { read_only, .. } =
-                        checks.get_mut(Path::new(args.next()?))?
-                    else {
+                Op::Proc => ExpectedMount::Proc,
+                Op::RemountReadOnly => {
+                    let ExpectedMount::Tmpfs { read_only, .. } = checks.get_mut(path)? else {
                         return None;
                     };
                     *read_only = true;
                     continue;
                 }
-                "--dir" => {
-                    args.next()?;
-                    continue;
-                }
-                _ => return None,
+                Op::Dir(None) => continue,
+                Op::Write(_)
+                | Op::SharedMemory
+                | Op::EmptyFile
+                | Op::Dir(Some(_))
+                | Op::Symlink(_)
+                | Op::Data(..) => return None,
             };
-            checks.insert(PathBuf::from(args.next()?), expected);
+            checks.insert(path.clone(), expected);
         }
-        Some(checks)
+        Some(Self {
+            operations: operations.finalize().into(),
+            checks,
+            targets,
+            masks: daemon_masks,
+        })
     }
 }
 

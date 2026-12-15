@@ -1,5 +1,6 @@
 use std::ffi::CStr;
 use std::ffi::CString;
+use std::ffi::OsString;
 use std::fs::File;
 use std::os::raw::c_char;
 use std::os::unix::ffi::OsStrExt;
@@ -39,25 +40,23 @@ struct SystemBwrapCapabilities {
 
 static LAUNCHER: OnceLock<BubblewrapLauncher> = OnceLock::new();
 
-pub(crate) fn exec_bwrap(
-    mut argv: Vec<String>,
-    preserved_files: Vec<File>,
-    transparent_tcp: bool,
-) -> ! {
+pub(crate) fn exec_bwrap(plan: crate::bwrap::BwrapArgs, transparent_tcp: bool) -> ! {
+    let launcher = preferred_bwrap_launcher();
+    let native_fd_binds =
+        !matches!(launcher, BubblewrapLauncher::System(system, _) if !system.supports_fd_binds);
+    let (mut argv, preserved_files) = plan
+        .render_argv(native_fd_binds)
+        .unwrap_or_else(|err| crate::linux_run_main::exit_with_bwrap_build_error(err.into()));
     if argv
         .iter()
-        .take_while(|arg| arg.as_str() != "--")
+        .take_while(|arg| arg.as_os_str() != "--")
         .any(|arg| arg == "--unshare-pid")
     {
-        argv.insert(1, "--as-pid-1".to_string());
+        argv.insert(1, "--as-pid-1".into());
     }
 
-    match preferred_bwrap_launcher() {
+    match launcher {
         BubblewrapLauncher::System(launcher, _) => {
-            if !launcher.supports_fd_binds {
-                translate_legacy_bwrap_fd_mounts(&mut argv)
-                    .unwrap_or_else(|error| panic!("invalid legacy bubblewrap fd mount: {error}"));
-            }
             make_files_inheritable(&preserved_files);
             if transparent_tcp {
                 crate::tcp_net_setup::exec_setup(launcher.program.as_path(), &argv[1..]);
@@ -75,63 +74,15 @@ pub(crate) fn exec_bwrap(
     }
 }
 
-fn translate_legacy_bwrap_fd_mounts(argv: &mut Vec<String>) -> Result<(), String> {
+// Verification flags belong to the trusted Codex stage, never the user command.
+pub(crate) fn insert_mount_verification(
+    argv: &mut Vec<String>,
+    verification_args: Vec<String>,
+) -> Result<(), String> {
     let command_separator = argv
         .iter()
         .position(|argument| argument == "--")
         .ok_or_else(|| "bubblewrap argv is missing the command separator '--'".to_string())?;
-    let mut verification_args = Vec::new();
-    let mut verified_fds = Vec::new();
-    let mut argument_index = 0;
-
-    while argument_index < command_separator {
-        let fd_flag = argv[argument_index].as_str();
-        let flag = match fd_flag {
-            "--bind-fd" => "--bind",
-            "--ro-bind-fd" => "--ro-bind",
-            _ => {
-                argument_index += 1;
-                continue;
-            }
-        };
-
-        let fd_argument = argv
-            .get(argument_index + 1)
-            .filter(|_| argument_index + 1 < command_separator)
-            .ok_or_else(|| format!("{fd_flag} is missing its file descriptor"))?;
-        let fd = fd_argument
-            .parse::<libc::c_int>()
-            .map_err(|_| format!("invalid {fd_flag} file descriptor: {fd_argument}"))?;
-        if fd <= libc::STDERR_FILENO {
-            return Err(format!(
-                "{fd_flag} file descriptor must not use standard descriptors: {fd}"
-            ));
-        }
-        if verified_fds.contains(&fd) {
-            return Err(format!("duplicate {fd_flag} file descriptor: {fd}"));
-        }
-
-        let destination = argv
-            .get(argument_index + 2)
-            .filter(|_| argument_index + 2 < command_separator)
-            .ok_or_else(|| format!("{fd_flag} is missing its mount destination"))?;
-        if !Path::new(destination).is_absolute() {
-            return Err(format!(
-                "{fd_flag} mount destination must be absolute: {destination}"
-            ));
-        }
-
-        verification_args.push("--verify-fd-mount".to_string());
-        verification_args.push(format!("{fd}:{destination}"));
-        verified_fds.push(fd);
-        argv[argument_index] = flag.to_string();
-        argv[argument_index + 1] = format!("/proc/self/fd/{fd}");
-        argument_index += 3;
-    }
-
-    if verification_args.is_empty() {
-        return Ok(());
-    }
     let inner_command = command_separator + 1;
     if argv.get(inner_command).is_none() {
         return Err("bubblewrap argv is missing the inner command after '--'".to_string());
@@ -274,11 +225,11 @@ fn system_bwrap_capabilities(system_bwrap_path: &Path) -> Option<SystemBwrapCapa
     })
 }
 
-fn exec_system_bwrap(program: &AbsolutePathBuf, argv: Vec<String>) -> ! {
+fn exec_system_bwrap(program: &AbsolutePathBuf, argv: Vec<OsString>) -> ! {
     let program_path = program.as_path().display().to_string();
     let program = CString::new(program.as_path().as_os_str().as_bytes())
         .unwrap_or_else(|err| panic!("invalid system bubblewrap path: {err}"));
-    let cstrings = argv_to_cstrings(&argv);
+    let cstrings = argv_to_cstrings(argv);
     let mut argv_ptrs: Vec<*const c_char> = cstrings
         .iter()
         .map(CString::as_c_str)

@@ -24,7 +24,7 @@ const SETUP_ARG: &str = "--setup-transparent-tcp";
 /// Replace the forked supervisor image before creating user-namespace ID maps.
 /// Exec drops the inherited attribution token from memory and restores normal
 /// dumpability so an unprivileged caller can write its own UID/GID mappings.
-pub(super) fn exec_setup(bwrap: &Path, args: &[String]) -> ! {
+pub(super) fn exec_setup(bwrap: &Path, args: &[OsString]) -> ! {
     let err = Command::new("/proc/self/exe")
         .arg0(CODEX_LINUX_SANDBOX_ARG0)
         .arg(SETUP_ARG)
@@ -86,25 +86,12 @@ pub(super) fn mount_resolver(
     let mut resolv = File::from(move_fd_above_stdio(fd)?);
     resolv.write_all(b"nameserver 127.0.0.53\n")?;
     resolv.rewind()?;
-    let separator = bwrap
-        .args
-        .iter()
-        .position(|arg| arg == "--")
-        .ok_or_else(|| io::Error::other("missing inner command"))?;
-    bwrap.args.splice(
-        separator..separator,
-        [
-            "--perms".into(),
-            "0444".into(),
-            "--ro-bind-data".into(),
-            resolv.as_raw_fd().to_string(),
-            target
-                .to_str()
-                .ok_or_else(|| io::Error::other("non-UTF-8 resolver path"))?
-                .into(),
-        ],
-    );
-    bwrap.preserved_files.push(resolv);
+    let path = target
+        .to_str()
+        .ok_or_else(|| io::Error::other("non-UTF-8 resolver path"))?;
+    bwrap
+        .mounts
+        .push(crate::mounts::Op::Data(resolv, 0o444).at(path));
     Ok(())
 }
 

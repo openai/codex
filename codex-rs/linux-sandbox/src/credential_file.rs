@@ -3,6 +3,8 @@
 //! A host-created alias in a live directory can expose the original under another name.
 
 use crate::bwrap::BwrapArgs;
+use crate::mounts::Op;
+use crate::mounts::Source;
 use codex_protocol::permissions::FileSystemAccessMode;
 use codex_protocol::permissions::FileSystemSandboxPolicy;
 use codex_protocol::permissions::ReadDenyMatcher;
@@ -135,10 +137,13 @@ impl Projection {
             .iter()
             .position(|arg| arg == "--")
             .ok_or_else(|| refuse("missing bubblewrap command separator"))?;
-        let mounts = &args.args[..separator];
-        let root = mounts
-            .windows(3)
-            .position(|args| args == ["--ro-bind", "/", "/"])
+        let root = args
+            .mounts
+            .iter()
+            .position(|m| {
+                m.dest == Path::new("/")
+                    && matches!(&m.op, Op::Read(Source::Path(p)) if p == Path::new("/"))
+            })
             .ok_or_else(|| refuse("credential projection requires a read-only root bind"))?;
 
         let parents: BTreeSet<PathBuf> = self
@@ -149,38 +154,30 @@ impl Projection {
             .collect();
         // No later host bind may reopen a protected subtree, including through a
         // symlink or a differently named destination. Pin the checked object.
-        let mut remaining = &mut args.args[root + 3..separator];
-        while let Some((op, rest)) = remaining.split_first_mut() {
-            remaining = rest;
-            let file: &File = match op.as_str() {
-                "--bind" | "--ro-bind" => {
-                    let file = File::from(rustix::fs::open(
-                        remaining[0].as_str(),
-                        OFlags::PATH | OFlags::CLOEXEC,
-                        Mode::empty(),
-                    )?);
-                    op.push_str("-fd");
-                    remaining[0] = file.as_raw_fd().to_string();
-                    args.preserved_files.push_mut(file)
-                }
-                "--bind-fd" => {
-                    // The planner already pinned this writable ancestor. Check that same object.
-                    let fd = remaining[0]
-                        .parse::<RawFd>()
-                        .map_err(|_| refuse("invalid bind descriptor"))?;
-                    args.preserved_files
-                        .iter()
-                        .find(|file| file.as_raw_fd() == fd)
-                        .ok_or_else(|| refuse("missing bind descriptor"))?
-                }
-                "--ro-bind-data" => continue,
-                op if op.starts_with("--") && op.contains("bind") => {
+        for mount in &mut args.mounts[root + 1..] {
+            let source = match &mut mount.op {
+                Op::Read(source) | Op::Write(source) => source,
+                Op::SharedMemory | Op::Symlink(_) => {
                     return Err(refuse("unsupported bind in credential projection"));
                 }
-                _ => continue,
+                Op::Tmpfs(_)
+                | Op::Dir(_)
+                | Op::RemountReadOnly
+                | Op::Dev
+                | Op::Proc
+                | Op::FileMask
+                | Op::EmptyFile
+                | Op::Data(..) => continue,
+            };
+            if let Source::Path(path) = source {
+                let flags = OFlags::PATH | OFlags::CLOEXEC;
+                *source = Source::Fd(rustix::fs::open(&*path, flags, Mode::empty())?.into());
+            }
+            let Source::Fd(file) = source else {
+                unreachable!()
             };
             let resolved = fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))?;
-            let dest = Path::new(&remaining[1]);
+            let dest = &mount.dest;
             let meta = file.metadata()?;
             if self.identities.contains(&(meta.dev(), meta.ino()))
                 || self
@@ -192,7 +189,6 @@ impl Projection {
                     "overlapping bind exposes a projected credential path",
                 ));
             }
-            remaining = &mut remaining[2..];
         }
 
         args.args.splice(
@@ -204,7 +200,7 @@ impl Projection {
             ],
         );
         args.preserved_files.push(self.command_env);
-        let mut tree = vec!["--tmpfs".to_owned(), "/".to_owned()];
+        let mut tree = vec![Op::Tmpfs(None).at("/")];
         let mut pending = vec![(PathBuf::from("/"), File::open("/")?)];
         let mut count = 0;
         while let Some((dir, directory)) = pending.pop() {
@@ -221,7 +217,7 @@ impl Projection {
                     .to_owned();
                 if path == Path::new("/dev") || path == Path::new("/proc") {
                     // Both are supplied by fresh bubblewrap mounts after the root.
-                    tree.extend(["--dir".into(), destination]);
+                    tree.push(Op::Dir(None).at(destination));
                     continue;
                 }
                 let file = File::from(openat(
@@ -238,14 +234,7 @@ impl Projection {
                     {
                         return Err(refuse("credential file changed before projection"));
                     }
-                    tree.extend([
-                        "--perms".into(),
-                        "0400".into(),
-                        "--ro-bind-data".into(),
-                        masked.as_raw_fd().to_string(),
-                        destination,
-                    ]);
-                    args.preserved_files.push(masked);
+                    tree.push(Op::Data(masked, 0o400).at(destination));
                 } else if self.identities.contains(&(meta.dev(), meta.ino())) {
                     return Err(refuse(
                         "credential file is visible at another installed path",
@@ -254,41 +243,27 @@ impl Projection {
                     if !meta.is_dir() {
                         return Err(refuse("credential ancestor changed before projection"));
                     }
-                    tree.extend([
-                        "--perms".into(),
-                        format!("{:o}", meta.mode() & 0o777),
-                        "--dir".into(),
-                        destination,
-                    ]);
+                    tree.push(Op::Dir(Some(meta.mode() & 0o777)).at(destination));
                     pending.push((path, file));
                 } else if meta.is_symlink() {
                     let target = readlinkat(&file, "", Vec::new())?;
                     if target.as_bytes().starts_with(b"--") {
                         return Err(refuse("ambiguous sibling symlink target"));
                     }
-                    tree.extend([
-                        "--symlink".into(),
-                        target
-                            .to_str()
-                            .map_err(|_| refuse("non-UTF-8 sibling symlink"))?
-                            .to_owned(),
-                        destination,
-                    ]);
+                    let target = target
+                        .to_str()
+                        .map_err(|_| refuse("non-UTF-8 sibling symlink"))?;
+                    tree.push(Op::Symlink(target.to_owned()).at(destination));
                 } else {
-                    tree.extend([
-                        "--ro-bind-fd".into(),
-                        file.as_raw_fd().to_string(),
-                        destination,
-                    ]);
-                    args.preserved_files.push(file);
+                    tree.push(Op::Read(Source::Fd(file)).at(destination));
                 }
             }
         }
         if !self.files.is_empty() {
             return Err(refuse("credential file disappeared before projection"));
         }
-        tree.extend(["--remount-ro".into(), "/".into()]);
-        args.args.splice(root..root + 3, tree);
+        tree.push(Op::RemountReadOnly.at("/"));
+        args.mounts.splice(root..=root, tree);
         Ok(())
     }
 }

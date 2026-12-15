@@ -217,6 +217,8 @@ fn masks_wsl_interop_with_full_network_and_restricted_filesystem() {
         },
     )
     .expect("build bwrap argv")
+    .render(/*native_fd_binds*/ true)
+    .unwrap()
     .args;
 
     assert!(argv.windows(2).any(|args| args == ["--tmpfs", "/run/WSL"]));
@@ -238,6 +240,8 @@ fn masks_inherited_procfs_when_wsl_interop_is_masked_without_fresh_proc() {
         },
     )
     .expect("build bwrap argv")
+    .render(/*native_fd_binds*/ true)
+    .unwrap()
     .args;
 
     assert!(argv.windows(2).any(|args| args == ["--tmpfs", "/run/WSL"]));
@@ -328,6 +332,8 @@ fn managed_proxy_preflight_argv_unshares_network() {
 fn proc_mount_preflight_does_not_bind_the_full_filesystem() {
     let argv = build_preflight_bwrap_argv(BwrapOptions::default())
         .expect("build preflight argv")
+        .render(/*native_fd_binds*/ true)
+        .unwrap()
         .args;
 
     assert!(argv.windows(2).any(|window| window == ["--tmpfs", "/"]));
@@ -348,6 +354,8 @@ fn proc_mount_preflight_preserves_wsl_masks() {
         ..Default::default()
     })
     .expect("build WSL preflight argv")
+    .render(/*native_fd_binds*/ true)
+    .unwrap()
     .args;
 
     assert!(argv.windows(2).any(|window| window == ["--proc", "/proc"]));

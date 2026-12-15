@@ -15,6 +15,7 @@ use codex_protocol::permissions::NetworkSandboxPolicy;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_cargo_bin::write_executable;
 use pretty_assertions::assert_eq;
+use std::os::unix::ffi::OsStrExt;
 
 enum DeniedFileRules {
     ExactPaths,
@@ -149,6 +150,8 @@ printf '%s\000' "$CODEX_TEST_DENIED_PATH_0" "$CODEX_TEST_DENIED_PATH_1" "$CODEX_
     } else {
         None
     };
+    let raw = workspace.join(std::ffi::OsStr::from_bytes(b"key\xff.env"));
+    let twin = workspace.join("key�.env");
     match rules {
         DeniedFileRules::ExactPaths => {
             entries.extend(denied_files.iter().map(|(path, _)| {
@@ -159,7 +162,10 @@ printf '%s\000' "$CODEX_TEST_DENIED_PATH_0" "$CODEX_TEST_DENIED_PATH_1" "$CODEX_
         | DeniedFileRules::GlobsFromRoot
         | DeniedFileRules::GlobsWithProtectedRg
         | DeniedFileRules::GlobsWithoutRg => {
+            std::fs::write(&raw, "private").unwrap();
+            std::fs::write(&twin, "public").unwrap();
             for suffix in [
+                "key?.env",
                 "**/*.key",
                 "**/.env.local",
                 "nest*/.env",
@@ -181,14 +187,22 @@ printf '%s\000' "$CODEX_TEST_DENIED_PATH_0" "$CODEX_TEST_DENIED_PATH_1" "$CODEX_
         &FileSystemSandboxPolicy::restricted(entries),
         NetworkSandboxPolicy::Enabled,
     );
+    let literal = matches!(rules, DeniedFileRules::ExactPaths);
     let output = run_cmd_result_with_permission_profile_for_cwd(
         &[
             "/bin/sh",
             "-c",
             r#"set -eu
 cd "$1"
+if [ "$2" = glob ]; then
+    set -- "key$(printf '\377').env"
+    test "$(/bin/cat key�.env)" = public
+    printf edited > key�.env
+else
+    set --
+fi
 /bin/cat AGENTS.md
-for blocked in one.key nested/two.key .env.local nested/.env '#report-1.csv' '!report.csv' 'notes.txt ' root-only.cfg; do
+for blocked in "$@" one.key nested/two.key .env.local nested/.env '#report-1.csv' '!report.csv' 'notes.txt ' root-only.cfg; do
     if (: < "$blocked") 2>/dev/null; then
         printf 'read unexpectedly allowed: %s\n' "$blocked" >&2
         exit 10
@@ -209,6 +223,7 @@ printf 'allowed\n' > allowed.txt
 "#,
             "sh",
             workspace.to_str().expect("UTF-8 workspace"),
+            if literal { "literal" } else { "glob" },
         ],
         if matches!(rules, DeniedFileRules::GlobsFromRoot) {
             AbsolutePathBuf::try_from("/").expect("absolute root")
@@ -235,6 +250,10 @@ printf 'allowed\n' > allowed.txt
         std::fs::read_to_string(workspace.join("allowed.txt")).expect("read allowed file"),
         "allowed\n"
     );
+    if !literal {
+        assert_eq!(std::fs::read_to_string(raw).unwrap(), "private");
+        assert_eq!(std::fs::read_to_string(twin).unwrap(), "edited");
+    }
     for (path, contents) in &denied_files {
         assert_eq!(
             std::fs::read_to_string(path).expect("read host dummy file"),

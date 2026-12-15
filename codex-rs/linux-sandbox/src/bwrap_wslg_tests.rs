@@ -1,5 +1,6 @@
 //! Regression coverage for excluding WSLg's duplicate filesystem view.
 
+use super::tests::create_bwrap_command_args;
 use super::*;
 use codex_protocol::protocol::FileSystemSandboxEntry;
 use pretty_assertions::assert_eq;

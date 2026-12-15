@@ -2,6 +2,42 @@
 
 use super::*;
 
+// Text-only fixtures still check the argv produced by the native renderer.
+impl BwrapArgs {
+    pub(crate) fn render(mut self, native_fd_binds: bool) -> std::io::Result<Self> {
+        let proc_self_fd_access = self.proc_self_fd_access;
+        let synthetic_mount_targets = std::mem::take(&mut self.synthetic_mount_targets);
+        let (argv, preserved_files) = self.render_argv(native_fd_binds)?;
+        Ok(Self {
+            args: argv.into_iter().map(|s| s.into_string().unwrap()).collect(),
+            mounts: Vec::new(),
+            proc_self_fd_access,
+            preserved_files,
+            synthetic_mount_targets,
+        })
+    }
+}
+
+fn create_filesystem_args(
+    policy: &FileSystemSandboxPolicy,
+    cwd: &Path,
+    options: BwrapOptions<'_>,
+) -> Result<BwrapArgs> {
+    let plan = super::create_filesystem_args(policy, cwd, options)?;
+    Ok(plan.render(/*native_fd_binds*/ true)?)
+}
+
+pub(super) fn create_bwrap_command_args(
+    command: Vec<String>,
+    policy: &FileSystemSandboxPolicy,
+    cwd: &Path,
+    command_cwd: &Path,
+    options: BwrapOptions<'_>,
+) -> Result<BwrapArgs> {
+    let plan = super::create_bwrap_command_args(command, policy, cwd, command_cwd, options)?;
+    Ok(plan.render(/*native_fd_binds*/ true)?)
+}
+
 use codex_protocol::models::PermissionProfile;
 use codex_protocol::protocol::FileSystemAccessMode;
 use codex_protocol::protocol::FileSystemPath;
@@ -147,12 +183,12 @@ fn full_disk_write_proxy_only_keeps_full_filesystem_but_unshares_network() {
             "--bind-try".to_string(),
             "/dev/shm".to_string(),
             "/dev/shm".to_string(),
+            "--proc".to_string(),
+            "/proc".to_string(),
             "--unshare-user".to_string(),
             "--unshare-ipc".to_string(),
             "--unshare-pid".to_string(),
             "--unshare-net".to_string(),
-            "--proc".to_string(),
-            "/proc".to_string(),
             "--cap-drop".to_string(),
             "ALL".to_string(),
             "--".to_string(),
@@ -1513,9 +1549,10 @@ fn helper_rejects_plans_with_synthetic_metadata_targets() -> Result<()> {
         /*previous*/ None,
     )?;
     assert!(!plan.args.synthetic_mount_targets.is_empty());
-    assert_file_masked(&plan.args.args, &secret);
     assert!(plan.args.preserved_files.is_empty());
     assert!(crate::helper_mounts::MountSnapshot::from_plan(&plan.args, plan.masks).is_none());
+    let launch = plan.args.render(/*native_fd_binds*/ true)?;
+    assert_file_masked(&launch.args, &secret);
     Ok(())
 }
 

@@ -32,6 +32,8 @@ mod managed_tcp;
 #[cfg(target_os = "linux")]
 mod managed_tcp_dns;
 #[cfg(target_os = "linux")]
+mod mounts;
+#[cfg(target_os = "linux")]
 mod proxy_lifecycle;
 #[cfg(target_os = "linux")]
 mod proxy_routing;

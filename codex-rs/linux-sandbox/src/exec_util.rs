@@ -1,11 +1,13 @@
 use std::ffi::CString;
+use std::ffi::OsString;
 use std::fs::File;
 use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStringExt;
 
-pub(crate) fn argv_to_cstrings(argv: &[String]) -> Vec<CString> {
+pub(crate) fn argv_to_cstrings(argv: Vec<OsString>) -> Vec<CString> {
     let mut cstrings: Vec<CString> = Vec::with_capacity(argv.len());
     for arg in argv {
-        match CString::new(arg.as_str()) {
+        match CString::new(arg.into_vec()) {
             Ok(value) => cstrings.push(value),
             Err(err) => panic!("failed to convert argv to CString: {err}"),
         }

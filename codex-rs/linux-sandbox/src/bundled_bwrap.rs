@@ -156,7 +156,7 @@ fn find_program(
 }
 
 impl BundledBwrapLauncher {
-    pub(crate) fn exec(&self, argv: Vec<String>, preserved_files: Vec<File>) -> ! {
+    pub(crate) fn exec(&self, argv: Vec<OsString>, preserved_files: Vec<File>) -> ! {
         let bwrap_file = File::open(self.program.as_path()).unwrap_or_else(|err| {
             panic!(
                 "failed to open bundled bubblewrap {}: {err}",
@@ -172,12 +172,12 @@ impl BundledBwrapLauncher {
     }
 }
 
-pub(crate) fn exec_file(bwrap_file: &File, argv: Vec<String>, preserved_files: Vec<File>) -> ! {
+pub(crate) fn exec_file(bwrap_file: &File, argv: Vec<OsString>, preserved_files: Vec<File>) -> ! {
     make_files_inheritable(&preserved_files);
     let fd_path = format!("/proc/self/fd/{}", bwrap_file.as_raw_fd());
     let program_cstring = CString::new(fd_path.as_str())
         .unwrap_or_else(|err| panic!("invalid bundled bubblewrap fd path: {err}"));
-    let cstrings = argv_to_cstrings(&argv);
+    let cstrings = argv_to_cstrings(argv);
     let mut argv_ptrs: Vec<*const c_char> = cstrings
         .iter()
         .map(CString::as_c_str)

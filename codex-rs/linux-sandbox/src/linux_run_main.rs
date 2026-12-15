@@ -815,7 +815,7 @@ fn run_bwrap_with_proc_fallback(
             let _ = socket.write(&[route]);
         }
     }
-    exec_bwrap(bwrap_args.args, bwrap_args.preserved_files, transparent_tcp);
+    exec_bwrap(bwrap_args, transparent_tcp);
 }
 
 fn inner_route_marker(fd_install_path: Option<&Path>, system_bwrap: bool) -> u8 {
@@ -875,7 +875,7 @@ fn build_bwrap_argv(
     })
 }
 
-fn exit_with_bwrap_build_error(err: codex_protocol::error::CodexErr) -> ! {
+pub(crate) fn exit_with_bwrap_build_error(err: codex_protocol::error::CodexErr) -> ! {
     eprintln!("error building bubblewrap command: {err}");
     std::process::exit(1);
 }
@@ -999,7 +999,7 @@ fn start_bwrap_supervisors(
         track_launcher(&mut bwrap_args, options);
         let child_pid = fork_supervised_child();
         if child_pid > 0 {
-            drop(bwrap_args.preserved_files);
+            drop(bwrap_args);
             // Bridge threads inherit the blocked signals. The supervising thread
             // receives cancellation and forwards it to the child.
             start_host_proxy_bridges(proxy_bridges);
@@ -1016,7 +1016,7 @@ fn start_bwrap_supervisors(
         track_launcher(&mut bwrap_args, options);
         let child_pid = fork_supervised_child();
         if child_pid > 0 {
-            drop(bwrap_args.preserved_files);
+            drop(bwrap_args);
             supervise_child(child_pid, &setup_signal_mask, || {
                 cleanup_synthetic_mount_targets(&registrations);
             });
@@ -1527,15 +1527,10 @@ fn exit_with_wait_status(status: libc::c_int) -> ! {
 ///   command, and reads are bounded to a fixed max size.
 fn run_bwrap_in_child_capture_stderr(bwrap_args: crate::bwrap::BwrapArgs) -> String {
     const MAX_PREFLIGHT_STDERR_BYTES: u64 = 64 * 1024;
-    let crate::bwrap::BwrapArgs {
-        args,
-        preserved_files,
-        synthetic_mount_targets,
-        ..
-    } = bwrap_args;
     let setup_signal_mask = ForwardedSignalMask::block();
-    let synthetic_mount_registrations = register_synthetic_mount_targets(&synthetic_mount_targets)
-        .unwrap_or_else(|err| exit_with_bwrap_build_error(err));
+    let synthetic_mount_registrations =
+        register_synthetic_mount_targets(&bwrap_args.synthetic_mount_targets)
+            .unwrap_or_else(|err| exit_with_bwrap_build_error(err));
 
     let mut pipe_fds = [0; 2];
     let pipe_res = unsafe { libc::pipe2(pipe_fds.as_mut_ptr(), libc::O_CLOEXEC) };
@@ -1565,7 +1560,7 @@ fn run_bwrap_in_child_capture_stderr(bwrap_args: crate::bwrap::BwrapArgs) -> Str
             close_fd_or_panic(write_fd, "close write end in bubblewrap child");
         }
 
-        exec_bwrap(args, preserved_files, /*transparent_tcp*/ false);
+        exec_bwrap(bwrap_args, /*transparent_tcp*/ false);
     }
 
     let signal_forwarders = install_bwrap_signal_forwarders(pid);
