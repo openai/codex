@@ -111,6 +111,8 @@ const REOPEN_CLOUD_THREAD: &str = "Cloud stream ended. Reopen the conversation t
 
 #[derive(Debug, thiserror::Error)]
 enum CloudHistoryCheck {
+    #[error("Cloud history is still catching up to a live reply.")]
+    PendingReply,
     #[error("Cloud could not restore the reply stream in time. Your draft is still here.")]
     LockTimedOut,
     #[error(
@@ -391,6 +393,7 @@ impl App {
         let scan_for_receipt = self.chat_widget.needs_cloud_receipt_scan();
         let admitted = self.chat_widget.admitted_turn_id().map(str::to_owned);
         let confirmed = channel.confirmed_cloud_turn.clone();
+        let prior_gap = channel.history_may_be_incomplete;
         let streaming = self.chat_widget.streamed_answers();
         let local_order = self.chat_widget.interrupted_cloud_order().clone();
         let flushed: HashMap<_, _> = self
@@ -536,6 +539,16 @@ impl App {
                         buffered,
                     )
                 };
+                let live_replies = evidence
+                    .values()
+                    .flatten()
+                    .filter_map(|reply| {
+                        let (rank, owner, retained, _) = order.get(reply.id())?;
+                        (!retained && active.as_ref() == Some(owner)).then_some((reply, *rank))
+                    })
+                    .collect::<Vec<_>>();
+                let can_retry =
+                    !scan_for_receipt && active != confirmed && !live_replies.is_empty();
                 let (response, release) = handle
                     .resume_disconnected_thread(
                         thread_id.to_string(),
@@ -567,7 +580,9 @@ impl App {
                 let require_complete = !local_settings.transcript_mode.is_owned()
                     && !view.pages_on_demand(Some(thread_id));
                 let mut scan_beyond_viewport = scan_for_receipt;
-                for delay_ms in [0, 500, LAST_SAMPLE_MS] {
+                let mut samples = [0, 500, LAST_SAMPLE_MS].iter();
+                let mut settling = Some([500, LAST_SAMPLE_MS].iter());
+                while let Some(&delay_ms) = samples.next() {
                     if delay_ms != 0 {
                         tokio::time::sleep(Duration::from_millis(delay_ms)).await;
                     }
@@ -595,6 +610,18 @@ impl App {
                         },
                     )
                     .await?;
+                    // A final answer sent between attachments can trail its completed header.
+                    if delay_ms == LAST_SAMPLE_MS
+                        && thread.turns.iter().any(|t| {
+                            active.as_ref() == Some(&t.id) && t.status == TurnStatus::Completed
+                        })
+                        && let Some(tail) = settling.take()
+                    {
+                        samples = tail;
+                        if prior_gap && can_retry {
+                            continue;
+                        }
+                    }
                     // An exhausted page can still predate the interrupted steer receipt.
                     if scan_for_receipt && delay_ms != LAST_SAMPLE_MS {
                         continue;
@@ -688,6 +715,31 @@ impl App {
                         {
                             complete_turns.insert(turn.id.clone());
                         }
+                    }
+                    // A missing completion can also make a later delta impossible to place.
+                    if delay_ms == LAST_SAMPLE_MS
+                        && can_retry
+                        && let Some(turn) = turns.last()
+                        && turn.status == TurnStatus::InProgress
+                        && active.as_ref() == Some(&turn.id)
+                        && live_replies.iter().any(|&(reply, rank)| {
+                            let Some(item) = turn.items.iter().find(|row| row.id() == reply.id())
+                            else {
+                                // Older turns can interleave. Require overlap within this turn.
+                                return exhausted
+                                    || complete_turns.contains(&turn.id)
+                                    || turn.items.iter().any(|row| {
+                                        order.get(row.id()).is_some_and(|r| r.0 < rank)
+                                    });
+                            };
+                            (item.started_at_ms.is_none() || item.completed_at_ms.is_some())
+                                && matches!((&reply.payload, &item.payload),
+                                    (ThreadItemPayload::AgentMessage { text: prior, .. },
+                                     ThreadItemPayload::AgentMessage { text, .. })
+                                    if prior != text && prior.starts_with(text.as_str()))
+                        })
+                    {
+                        return Err(CloudHistoryCheck::PendingReply.into());
                     }
                     if streaming.iter().chain(&flushed).any(|(id, (turn, text))| {
                         let reply = VisibleReply {
@@ -903,6 +955,9 @@ impl App {
             if matches!(
                 error.kind(),
                 io::ErrorKind::ConnectionAborted | io::ErrorKind::TimedOut
+            ) || matches!(
+                error.get_ref().and_then(|reason| reason.downcast_ref()),
+                Some(CloudHistoryCheck::PendingReply)
             ) || (attempt.phase == ResumePhase::InstallInterruptedByNavigation
                 && error.kind() == io::ErrorKind::BrokenPipe)
             {
