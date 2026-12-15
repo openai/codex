@@ -259,7 +259,7 @@ async fn explicit_update_migrates_running_and_stopped_installations() {
         let dedicated = home.path().join("packages/app-server-daemon");
         let old_installer = FakeInstallerHttp::new(InstallerResponse::Success(b"exit 99".to_vec()));
         assert!(
-            super::migration::run(&old_installer, &legacy)
+            super::migration::run(&old_installer, &legacy, super::UpdateTrigger::Manual)
                 .await
                 .unwrap_err()
                 .to_string()
@@ -282,7 +282,9 @@ printf '{release}' > "$root/auto-update-version"
 "#
         );
         let http = FakeInstallerHttp::new(InstallerResponse::Success(script.as_bytes().to_vec()));
-        let error = super::migration::run(&http, &legacy).await.unwrap_err();
+        let error = super::migration::run(&http, &legacy, super::UpdateTrigger::Manual)
+            .await
+            .unwrap_err();
         assert!(
             error
                 .to_string()
@@ -301,7 +303,14 @@ printf '{release}' > "$root/auto-update-version"
             (running, running)
         );
         let compatible = FakeInstallerHttp::new(InstallerResponse::Success(script.replace("else exit 2", "elif [ \"$4\" = --check-package-ownership ] || [ \"$4\" = --help ]; then exit 0; else exec sleep 30").into_bytes()));
-        let output = super::migration::run(&compatible, &legacy).await.unwrap();
+        let output = if running && !local {
+            super::CliUpdate(legacy.clone())
+                .run_with_http(&compatible)
+                .await
+        } else {
+            super::migration::run(&compatible, &legacy, super::UpdateTrigger::Manual).await
+        }
+        .unwrap();
         assert_eq!(output, UpdateOutput {
         status: UpdateStatus::Updated,
         installed_version: Some("1.0.0".to_string()),
@@ -403,6 +412,7 @@ async fn cancelling_installer_stops_children_and_releases_fallback_lock() {
         super::run_installer_script(
             script.as_bytes(),
             super::InstallerMode::Update("0.150.0-test"),
+            super::UpdateTrigger::Scheduled,
             &home.path().join("packages/standalone"),
             async { cancelled.await.ok() },
         ),
@@ -454,9 +464,8 @@ fn manual_update_daemon(home: &TempDir) -> (Daemon, String) {
 }
 
 #[cfg(unix)]
-fn test_terminate() -> tokio::signal::unix::Signal {
-    tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-        .expect("install test signal handler")
+fn test_terminate() -> std::future::Pending<Option<()>> {
+    std::future::pending()
 }
 
 #[cfg(unix)]
@@ -1367,7 +1376,6 @@ async fn check_manual_update_restart(package_directory: &str) {
     let output = manual_update_once(
         &no_op,
         &daemon,
-        &executable_identity_from_reader(&b"updater"[..]).expect("updater identity"),
         &mut test_terminate(),
         super::UpdateTrigger::Manual,
     )
@@ -1399,6 +1407,7 @@ Test-Installer
     super::run_installer_script(
         &script,
         super::InstallerMode::RestoreProduction("0.150.0-x86_64-pc-windows-msvc"),
+        super::UpdateTrigger::RestoreProduction("0.150.0-x86_64-pc-windows-msvc"),
         std::path::Path::new("packages/app-server-daemon"),
     )
     .await
@@ -1412,6 +1421,7 @@ Test-Installer
     let error = super::run_installer_script(
         &script,
         super::InstallerMode::RestoreProduction("0.150.0-x86_64-pc-windows-msvc"),
+        super::UpdateTrigger::RestoreProduction("0.150.0-x86_64-pc-windows-msvc"),
         std::path::Path::new("packages/app-server-daemon"),
     )
     .await
@@ -1430,6 +1440,7 @@ async fn installer_failure_includes_stderr() {
     let error = super::run_installer_script(
         script.as_bytes(),
         super::InstallerMode::Update("0.150.0-x86_64-unknown-linux-gnu"),
+        super::UpdateTrigger::Scheduled,
         std::path::Path::new("packages/app-server-daemon"),
         futures::future::pending(),
     )
@@ -1449,6 +1460,7 @@ async fn installer_failure_preserves_stderr_before_drain_timeout() {
         super::run_installer_script(
             b"printf 'installer failed' >&2\nsleep 5 &\nexit 1\n",
             super::InstallerMode::Update("0.150.0-x86_64-unknown-linux-gnu"),
+            super::UpdateTrigger::Scheduled,
             std::path::Path::new("packages/app-server-daemon"),
             futures::future::pending(),
         ),
@@ -1477,13 +1489,9 @@ async fn update_rejects_a_package_root_change_during_download() {
     }
     let home = TempDir::new().unwrap();
     let (daemon, _) = manual_update_daemon(&home);
-    let identity = executable_identity(&daemon.managed_codex_bin)
-        .await
-        .unwrap();
     let error = manual_update_once(
         &ChangingRoot(home.path()),
         &daemon,
-        &identity,
         &mut test_terminate(),
         super::UpdateTrigger::Manual,
     )
@@ -1500,16 +1508,12 @@ async fn daemon_owned_updates_require_and_request_an_isolated_installer() {
     let root = home.path().join("packages/app-server-daemon");
     std::fs::rename(home.path().join("packages/standalone"), &root).unwrap();
     daemon.managed_codex_bin = root.join("current/codex");
-    let identity = executable_identity(&daemon.managed_codex_bin)
-        .await
-        .unwrap();
     let old = FakeInstallerHttp::new(InstallerResponse::Success(
         b"# CODEX_INSTALL_IF_LATEST\nexit 0\n".to_vec(),
     ));
     let error = manual_update_once(
         &old,
         &daemon,
-        &identity,
         &mut test_terminate(),
         super::UpdateTrigger::Manual,
     )
@@ -1521,17 +1525,11 @@ async fn daemon_owned_updates_require_and_request_an_isolated_installer() {
             .contains("does not support daemon-owned packages")
     );
     let current = FakeInstallerHttp::new(InstallerResponse::Success(
-        b"# CODEX_INSTALL_IF_LATEST\ntest \"$CODEX_INSTALL_IF_LATEST\" = 1 && test \"$CODEX_INSTALL_DAEMON_ONLY\" = 1\n".to_vec(),
+        b"# CODEX_INSTALL_IF_LATEST\ntest \"$CODEX_INSTALL_IF_LATEST\" = 1 && test \"$CODEX_INSTALL_DAEMON_ONLY\" = 1 && test . -ef / && test -d \"$TMPDIR\"\n".to_vec(),
     ));
-    let output = manual_update_once(
-        &current,
-        &daemon,
-        &identity,
-        &mut test_terminate(),
-        super::UpdateTrigger::Manual,
-    )
-    .await
-    .unwrap();
+    daemon.pid_file = daemon.pid_file.with_file_name(crate::DAEMON_PID_FILE_NAME);
+    let update = super::CliUpdate(daemon.clone());
+    let output = update.run_with_http(&current).await.unwrap();
     assert_eq!(output.status, UpdateStatus::NoUpdate);
     assert!(!home.path().join("packages/standalone").exists());
 
@@ -1557,10 +1555,11 @@ printf '%s' '{release}' > '{marker}'
         let settings = format!(r#"{{"updater":{{"autoUpdateEnabled":{auto_update_enabled}}}}}"#);
         std::fs::write(&daemon.settings_file, &settings).unwrap();
         std::fs::remove_file(&marker).unwrap();
+        let skipped = update.run_with_http(&no_op).await.unwrap_err();
+        assert!(skipped.is::<super::CliUpdateSkipped>());
         let error = manual_update_once(
             &no_op,
             &daemon,
-            &identity,
             &mut test_terminate(),
             super::UpdateTrigger::RestoreProduction(&release),
         )
@@ -1575,7 +1574,6 @@ printf '%s' '{release}' > '{marker}'
         let restored = manual_update_once(
             &restore,
             &daemon,
-            &identity,
             &mut test_terminate(),
             super::UpdateTrigger::RestoreProduction(&release),
         )

@@ -46,6 +46,79 @@ mod manual_update;
 #[path = "migration.rs"]
 mod migration;
 
+/// A managed stable installation eligible for an update alongside the CLI.
+pub struct CliUpdate(Daemon);
+
+impl CliUpdate {
+    pub async fn pending() -> Result<Option<Self>> {
+        let daemon = Daemon::from_environment();
+        if let Err(err) = &daemon
+            && let Some(io) = err.downcast_ref::<std::io::Error>()
+            && io.kind() == std::io::ErrorKind::NotFound
+        {
+            return Ok(None);
+        }
+        let daemon = daemon?;
+        if !Self::allowed(&daemon).await? {
+            return Ok(None);
+        }
+        crate::ensure_supported_platform()?;
+        #[cfg(windows)]
+        if crate::backend::windows::is_elevated()? {
+            eprintln!(
+                "Skipping the background server update. Run it from a non-elevated terminal."
+            );
+            return Ok(None);
+        }
+        Ok(Some(Self(daemon)))
+    }
+
+    async fn allowed(daemon: &Daemon) -> Result<bool> {
+        let reason = if !daemon.is_stable_standalone_release()? {
+            if !manual_update::is_managed_release(daemon)? {
+                return Ok(false);
+            }
+            "the installed version is pinned or outside the stable channel"
+        } else if !daemon.load_settings().await?.auto_update_enabled {
+            "automatic updates are disabled"
+        } else if !crate::update_policy::allowed(daemon).await? {
+            "managed policy disables updates"
+        } else {
+            return Ok(true);
+        };
+        daemon.diagnostic(format_args!(
+            "Skipping the background server update because {reason}."
+        ));
+        Ok(false)
+    }
+
+    pub async fn run(self, factory: HttpClientFactory) -> Result<Option<crate::UpdateOutput>> {
+        let http =
+            RouteAwareClientPool::new_without_request_logging(factory, ClientRouteClass::Other);
+        match self.run_with_http(&http).await {
+            Err(err) if err.is::<CliUpdateSkipped>() => Ok(None),
+            result => result.map(Some),
+        }
+    }
+
+    async fn run_with_http(&self, http: &impl InstallerHttp) -> Result<crate::UpdateOutput> {
+        let daemon = &self.0;
+        if daemon.pid_file.ends_with(crate::LEGACY_PID_FILE_NAME) {
+            return migration::run(http, daemon, UpdateTrigger::Cli).await;
+        }
+        // The manual update socket can restore pins. Run the same installer locally.
+        {
+            let _lock = daemon.acquire_operation_lock().await?;
+            anyhow::ensure!(
+                daemon.current_installation()?.pid_file == daemon.pid_file,
+                "daemon installation changed during the update"
+            );
+            ensure_allowed(daemon, UpdateTrigger::Cli).await?;
+        }
+        manual_update::run(http, daemon, foreground_cancellation()?, UpdateTrigger::Cli).await
+    }
+}
+
 pub(crate) async fn request_manual_update(
     daemon: &Daemon,
     http_client_factory: HttpClientFactory,
@@ -60,7 +133,7 @@ pub(crate) async fn request_manual_update(
             http_client_factory,
             ClientRouteClass::Other,
         );
-        return migration::run(&http, daemon).await;
+        return migration::run(&http, daemon, UpdateTrigger::Manual).await;
     }
     manual_update::request(daemon).await
 }
@@ -255,7 +328,7 @@ async fn run_with_http(
                 let connection = connection.context("failed to accept updater request")?;
                 // Only a manual CLI launch under the operation lock supplies this
                 // single-use authority. Ordinary socket requests cannot undo a pin.
-                let disposition = match manual_update::handle_request(connection, http, daemon, running_updater_identity, &mut terminate, &mut restore_release).await {
+                let disposition = match manual_update::handle_request(connection, http, daemon, &mut terminate, &mut restore_release).await {
                     Ok(manual_update::RequestDisposition::Check) => {
                         if initial_delay {
                             next_check = Instant::now();
@@ -337,7 +410,7 @@ async fn run_with_http(
                     continue;
                 }
                 let started = std::time::Instant::now();
-                match update_once(http, daemon, running_updater_identity, &mut terminate, UpdateTrigger::Scheduled).await {
+                match update_once(http, daemon, running_updater_identity, terminate.recv(), UpdateTrigger::Scheduled).await {
                     Ok((UpdateLoopControl::Continue, Some(_))) => {
                         manual_handoff_pending = true;
                         next_check = Instant::now();
@@ -411,13 +484,6 @@ async fn adopt_managed_updater(
     }
 }
 
-async fn sleep_or_terminate(duration: Duration, terminate: &mut Signal) -> bool {
-    tokio::select! {
-        _ = sleep(duration) => false,
-        _ = terminate.recv() => true,
-    }
-}
-
 enum UpdateLoopControl {
     Continue,
     Stop,
@@ -426,18 +492,54 @@ enum UpdateLoopControl {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum UpdateTrigger<'a> {
     Scheduled,
+    Cli,
     Manual,
     RestoreProduction(&'a str),
+}
+
+// Preserve a reported skip across both installer paths without masking real failures.
+#[derive(Debug)]
+struct CliUpdateSkipped;
+
+impl std::fmt::Display for CliUpdateSkipped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("daemon update skipped")
+    }
+}
+
+async fn ensure_allowed(daemon: &Daemon, trigger: UpdateTrigger<'_>) -> Result<()> {
+    if trigger == UpdateTrigger::Cli {
+        anyhow::ensure!(CliUpdate::allowed(daemon).await?, CliUpdateSkipped);
+        return Ok(());
+    }
+    crate::update_policy::ensure_allowed(daemon).await
+}
+
+// Keep one listener through download, installation and restart retries.
+fn foreground_cancellation() -> Result<impl Future<Output = Option<()>>> {
+    #[cfg(unix)]
+    let mut terminate = signal(SignalKind::terminate())?;
+    #[cfg(windows)]
+    let mut interrupt = tokio::signal::windows::ctrl_c()?;
+    Ok(async move {
+        #[cfg(unix)]
+        tokio::select! {
+            signal = terminate.recv() => signal,
+            _ = tokio::signal::ctrl_c() => Some(()),
+        }
+        #[cfg(windows)]
+        interrupt.recv().await
+    })
 }
 
 async fn update_once(
     http: &impl InstallerHttp,
     daemon: &Daemon,
     running_updater_identity: &ExecutableIdentity,
-    terminate: &mut Signal,
+    cancellation: impl Future<Output = Option<()>>,
     trigger: UpdateTrigger<'_>,
 ) -> Result<(UpdateLoopControl, Option<RestartIfRunningOutcome>)> {
-    crate::update_policy::ensure_allowed(daemon).await?;
+    ensure_allowed(daemon, trigger).await?;
     if trigger == UpdateTrigger::Scheduled
         && !UpdaterSettings::load(&daemon.settings_file)
             .await?
@@ -472,9 +574,10 @@ async fn update_once(
             )
         };
     let started = std::time::Instant::now();
+    let mut cancellation = std::pin::pin!(cancellation);
     let script = tokio::select! {
         result = fetch_installer_script(http) => crate::diagnostics::result("installer_fetch", started, result)?,
-        _ = terminate.recv() => return Ok((UpdateLoopControl::Stop, None)),
+        _ = &mut cancellation => return Ok((UpdateLoopControl::Stop, None)),
     };
     anyhow::ensure!(
         script
@@ -490,6 +593,7 @@ async fn update_once(
             "installer does not support daemon-owned packages"
         );
     }
+    ensure_allowed(daemon, trigger).await?;
     if trigger == UpdateTrigger::Scheduled
         && !UpdaterSettings::load(&daemon.settings_file)
             .await?
@@ -504,14 +608,20 @@ async fn update_once(
         crate::managed_install::package_root(codex_home) == package_root,
         "daemon package root changed during the update; retry the command"
     );
-    crate::update_policy::ensure_allowed(daemon).await?;
     let started = std::time::Instant::now();
     #[cfg(unix)]
     if matches!(
         crate::diagnostics::result(
             "installer_run",
             started,
-            run_installer_script(&script, installer_mode, &package_root, terminate.recv()).await
+            run_installer_script(
+                &script,
+                installer_mode,
+                trigger,
+                &package_root,
+                &mut cancellation
+            )
+            .await
         )?,
         UpdateLoopControl::Stop
     ) {
@@ -519,8 +629,8 @@ async fn update_once(
     }
     #[cfg(windows)]
     tokio::select! {
-        result = run_installer_script(&script, installer_mode, &package_root) => { crate::diagnostics::result("installer_run", started, result)?; },
-        _ = terminate.recv() => return Ok((UpdateLoopControl::Stop, None)),
+        result = run_installer_script(&script, installer_mode, trigger, &package_root) => { crate::diagnostics::result("installer_run", started, result)?; },
+        _ = &mut cancellation => return Ok((UpdateLoopControl::Stop, None)),
     }
     anyhow::ensure!(
         trigger == UpdateTrigger::Scheduled || daemon.is_stable_standalone_release()?,
@@ -540,7 +650,7 @@ async fn update_once(
         }),
     );
     let restart_mode = match trigger {
-        UpdateTrigger::Manual | UpdateTrigger::RestoreProduction(_) => {
+        UpdateTrigger::Cli | UpdateTrigger::Manual | UpdateTrigger::RestoreProduction(_) => {
             RestartMode::IfBinaryOrVersionChanged
         }
         // Updater adoption does not imply daemon replacement.
@@ -553,7 +663,7 @@ async fn update_once(
     };
 
     loop {
-        if terminate.recv().now_or_never().flatten().is_some() {
+        if cancellation.as_mut().now_or_never().is_some() {
             return Ok((UpdateLoopControl::Stop, None));
         }
         match daemon
@@ -561,8 +671,9 @@ async fn update_once(
             .await?
         {
             RestartIfRunningOutcome::Busy => {
-                if sleep_or_terminate(RESTART_RETRY_INTERVAL, terminate).await {
-                    return Ok((UpdateLoopControl::Stop, None));
+                tokio::select! {
+                    _ = sleep(RESTART_RETRY_INTERVAL) => {},
+                    _ = &mut cancellation => return Ok((UpdateLoopControl::Stop, None)),
                 }
             }
             RestartIfRunningOutcome::Restarted => {
@@ -677,6 +788,7 @@ enum InstallerMode<'a> {
 async fn run_installer_script(
     script: &[u8],
     mode: InstallerMode<'_>,
+    trigger: UpdateTrigger<'_>,
     package_root: &Path,
     #[cfg(unix)] terminate: impl std::future::Future<Output = Option<()>>,
 ) -> Result<UpdateLoopControl> {
@@ -689,7 +801,12 @@ async fn run_installer_script(
     };
     #[cfg(windows)]
     let mut command = {
-        let mut command = Command::new("powershell.exe");
+        let system_root = std::path::PathBuf::from(
+            std::env::var_os("SystemRoot").context("SystemRoot is not set")?,
+        );
+        anyhow::ensure!(system_root.is_absolute(), "SystemRoot must be absolute");
+        let mut command =
+            Command::new(system_root.join(r"System32\WindowsPowerShell\v1.0\powershell.exe"));
         command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
         command.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); try { Invoke-Expression ([Console]::In.ReadToEnd()) } catch { Write-Error $_; exit 1 }"])
             .kill_on_drop(true);
@@ -700,6 +817,20 @@ async fn run_installer_script(
         InstallerMode::RestoreProduction(release) => ("0", "1", release, "0"),
         InstallerMode::Migration => ("0", "0", "", "1"),
     };
+    // Isolate codex update from the project without changing other installers’ relative paths.
+    let installer_dir;
+    if trigger == UpdateTrigger::Cli {
+        installer_dir = tempfile::tempdir()?;
+        crate::background_command::set_working_directory(
+            command.as_std_mut(),
+            installer_dir.path(),
+        )?;
+        #[cfg(unix)]
+        // TMPDIR can be inside the checkout. Resolve relative PATH entries from /.
+        command
+            .current_dir("/")
+            .env("TMPDIR", std::path::absolute(installer_dir.path())?);
+    }
     let mut child = command
         .env(
             "CODEX_HOME",

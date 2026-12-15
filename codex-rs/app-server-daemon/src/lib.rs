@@ -25,6 +25,7 @@ mod settings;
 pub mod telemetry;
 mod thread_recovery;
 mod update_loop;
+pub use update_loop::CliUpdate;
 pub use update_loop::request_background_update_check;
 mod update_policy;
 

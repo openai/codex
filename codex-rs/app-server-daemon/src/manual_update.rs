@@ -147,9 +147,10 @@ pub(crate) async fn request(daemon: &Daemon) -> Result<UpdateOutput> {
 }
 
 pub(super) fn supported(daemon: &Daemon) -> Result<bool> {
-    if daemon.is_stable_standalone_release()? {
-        return Ok(true);
-    }
+    Ok(daemon.is_stable_standalone_release()? || is_managed_release(daemon)?)
+}
+
+pub(super) fn is_managed_release(daemon: &Daemon) -> Result<bool> {
     let Ok((root, release, _)) = selected_release(daemon) else {
         return Ok(false);
     };
@@ -181,7 +182,6 @@ pub(super) async fn handle_request(
     mut connection: UnixStream,
     http: &impl InstallerHttp,
     daemon: &Daemon,
-    running_updater_identity: &crate::managed_install::ExecutableIdentity,
     terminate: &mut Signal,
     restore_release: &mut Option<String>,
 ) -> Result<RequestDisposition> {
@@ -206,7 +206,7 @@ pub(super) async fn handle_request(
     let trigger = restoration
         .as_deref()
         .map_or(UpdateTrigger::Manual, UpdateTrigger::RestoreProduction);
-    let result = run(http, daemon, running_updater_identity, terminate, trigger).await;
+    let result = run(http, daemon, terminate.recv(), trigger).await;
     let interrupted = result.as_ref().err().is_some_and(|err| {
         err.downcast_ref::<std::io::Error>()
             .is_some_and(|err| err.kind() == std::io::ErrorKind::Interrupted)
@@ -238,8 +238,7 @@ pub(super) enum RequestDisposition {
 pub(super) async fn run(
     http: &impl InstallerHttp,
     daemon: &Daemon,
-    running_updater_identity: &crate::managed_install::ExecutableIdentity,
-    terminate: &mut Signal,
+    cancellation: impl Future<Output = Option<()>>,
     trigger: UpdateTrigger<'_>,
 ) -> Result<UpdateOutput> {
     let settings = daemon.load_settings().await?;
@@ -255,7 +254,7 @@ pub(super) async fn run(
     let (_, previous_release, _) = selected_release(daemon)?;
     let previous_identity = executable_identity(&managed_codex_path).await?;
     let (control, restart) =
-        update_once(http, daemon, running_updater_identity, terminate, trigger).await?;
+        update_once(http, daemon, &previous_identity, cancellation, trigger).await?;
     if matches!(control, UpdateLoopControl::Stop) {
         return Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into());
     }
