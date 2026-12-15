@@ -1,5 +1,7 @@
 use std::collections::HashMap;
 use std::future::Future;
+use std::net::IpAddr;
+use std::net::Ipv4Addr;
 use std::net::SocketAddr;
 use std::string::String;
 use std::sync::Arc;
@@ -28,6 +30,7 @@ use tiny_http::Response;
 use tiny_http::Server;
 use tokio::sync::oneshot;
 use tokio::time::timeout;
+use url::Host;
 use url::Url;
 use urlencoding::decode;
 
@@ -542,33 +545,18 @@ pub(crate) struct OauthLoginFlow {
 }
 
 fn resolve_callback_port(callback_port: Option<u16>) -> Result<Option<u16>> {
-    if let Some(config_port) = callback_port {
-        if config_port == 0 {
-            bail!(
-                "invalid MCP OAuth callback port `{config_port}`: port must be between 1 and 65535"
-            );
-        }
-        return Ok(Some(config_port));
+    if callback_port == Some(0) {
+        bail!("invalid MCP OAuth callback port `0`: port must be between 1 and 65535");
     }
-
-    Ok(None)
+    Ok(callback_port)
 }
 
 fn local_redirect_uri(server: &Server) -> Result<String> {
-    match server.server_addr() {
-        tiny_http::ListenAddr::IP(std::net::SocketAddr::V4(addr)) => {
-            let ip = addr.ip();
-            let port = addr.port();
-            Ok(format!("http://{ip}:{port}/callback"))
-        }
-        tiny_http::ListenAddr::IP(std::net::SocketAddr::V6(addr)) => {
-            let ip = addr.ip();
-            let port = addr.port();
-            Ok(format!("http://[{ip}]:{port}/callback"))
-        }
-        #[cfg(not(target_os = "windows"))]
-        _ => Err(anyhow!("unable to determine callback address")),
-    }
+    let address = server
+        .server_addr()
+        .to_ip()
+        .context("unable to determine callback address")?;
+    Ok(format!("http://{address}/callback"))
 }
 
 fn resolve_redirect_uri(server: &Server, callback_url: Option<&str>) -> Result<String> {
@@ -584,8 +572,8 @@ fn resolve_redirect_uri(server: &Server, callback_url: Option<&str>) -> Result<S
     // servers to accept any request-time port for loopback IP redirects.
     // https://www.rfc-editor.org/rfc/rfc8252#section-7.3
     if parsed.scheme() == "http"
-        && parsed.host_str() == Some("127.0.0.1")
-        && parsed.port().is_none()
+        && loopback_ip(&parsed).is_some()
+        && explicit_callback_port(callback_url, &parsed).is_none()
     {
         let listener_port = server
             .server_addr()
@@ -607,18 +595,45 @@ fn callback_path_from_redirect_uri(redirect_uri: &str) -> Result<String> {
     Ok(parsed.path().to_string())
 }
 
-fn callback_bind_host(callback_url: Option<&str>) -> &'static str {
-    let Some(callback_url) = callback_url else {
-        return "127.0.0.1";
+fn explicit_callback_port(raw: &str, url: &Url) -> Option<u16> {
+    // Url normalizes away :80, which can be the port of a forwarding proxy.
+    url.port()
+        .or_else(|| raw.parse::<http::Uri>().ok()?.port_u16())
+}
+
+fn loopback_ip(url: &Url) -> Option<IpAddr> {
+    let ip = match url.host()? {
+        Host::Ipv4(ip) => IpAddr::V4(ip),
+        Host::Ipv6(ip) => IpAddr::V6(ip),
+        // Custom schemes can expose a numeric host as a domain.
+        Host::Domain(host) => host.parse().ok()?,
+    };
+    ip.is_loopback().then_some(ip)
+}
+
+fn callback_bind_ip(callback_url: Option<&str>, listener_port: Option<u16>) -> IpAddr {
+    let local = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    let Some(raw) = callback_url else {
+        return local;
+    };
+    let Ok(url) = Url::parse(raw) else {
+        return local;
+    };
+    let Some(ip) = loopback_ip(&url) else {
+        return match url.host_str() {
+            Some("localhost") | None => local,
+            Some(_) => Ipv4Addr::UNSPECIFIED.into(),
+        };
     };
 
-    let Ok(parsed) = Url::parse(callback_url) else {
-        return "127.0.0.1";
-    };
-
-    match parsed.host_str() {
-        Some("localhost" | "127.0.0.1" | "::1") | None => "127.0.0.1",
-        Some(_) => "0.0.0.0",
+    // Codex serves plain HTTP. A different scheme or advertised port needs a
+    // forwarder, which can still reach the listener on IPv4 loopback.
+    if url.scheme() == "http"
+        && explicit_callback_port(raw, &url).is_none_or(|port| Some(port) == listener_port)
+    {
+        ip
+    } else {
+        local
     }
 }
 
@@ -734,10 +749,8 @@ impl OauthLoginFlow {
             callback_url
         };
 
-        let bind_ip = match enterprise_bind_ip {
-            Some(ip) => ip,
-            None => callback_bind_host(callback_url).parse()?,
-        };
+        let bind_ip =
+            enterprise_bind_ip.unwrap_or_else(|| callback_bind_ip(callback_url, callback_port));
         // Port zero asks the OS for a free ephemeral port; the resolved
         // redirect receives that port after the listener has been bound.
         let bind_addr = SocketAddr::new(bind_ip, callback_port.unwrap_or(0));
@@ -1786,22 +1799,23 @@ mod tests {
 
     #[test]
     fn portless_loopback_callbacks_use_the_active_listener_port() {
-        let server = tiny_http::Server::http("127.0.0.1:0").expect("start callback listener");
-        let listener_port = server
-            .server_addr()
-            .to_ip()
-            .expect("resolve callback listener address")
-            .port();
-
-        for path in ["/callback", "/callback/callback-id", "/custom/callback"] {
-            let callback = format!("http://127.0.0.1{path}");
+        for callback in [
+            "http://127.0.0.1/callback",
+            "http://127.0.0.1/callback/callback-id",
+            "http://[::1]/custom/callback",
+        ] {
+            let ip = super::callback_bind_ip(Some(callback), /*listener_port*/ None);
+            let server = tiny_http::Server::http((ip, 0)).expect("start callback listener");
+            let listener = server.server_addr().to_ip().expect("callback address");
+            let path = callback_path_from_redirect_uri(callback).expect("callback path");
             assert_eq!(
-                super::resolve_redirect_uri(&server, Some(&callback))
+                super::resolve_redirect_uri(&server, Some(callback))
                     .expect("insert active listener port"),
-                format!("http://127.0.0.1:{listener_port}{path}")
+                format!("http://{listener}{path}")
             );
         }
 
+        let server = tiny_http::Server::http("127.0.0.1:0").expect("start callback listener");
         for callback in [
             "http://localhost/callback",
             "http://127.0.0.1:3080/callback",
@@ -1814,6 +1828,31 @@ mod tests {
                 callback
             );
         }
+    }
+
+    #[test]
+    fn forwarded_loopback_callbacks_keep_their_registered_origin() -> anyhow::Result<()> {
+        for callback in [
+            "https://[::1]/callback",
+            "myapp://127.0.0.1/callback",
+            "http://[::1]:80/callback",
+            "http://127.0.0.2:80/callback",
+            "http://[::1]:3080/callback",
+        ] {
+            let ip = super::callback_bind_ip(Some(callback), /*listener_port*/ None);
+            let server = tiny_http::Server::http((ip, 0)).expect("start callback listener");
+            let address = server.server_addr().to_ip().expect("callback address");
+            assert_eq!(address.ip(), std::net::Ipv4Addr::LOCALHOST);
+            assert_eq!(
+                super::resolve_redirect_uri(&server, Some(callback))?,
+                callback
+            );
+        }
+        assert_eq!(
+            super::callback_bind_ip(Some("http://[::1]:3080/callback"), Some(3080)),
+            std::net::Ipv6Addr::LOCALHOST
+        );
+        Ok(())
     }
 
     #[test]
