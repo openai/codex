@@ -1062,6 +1062,23 @@ impl NetworkProxyState {
         Ok(())
     }
 
+    /// Select requests to capture without resolving a statically allowed hostname.
+    /// The full policy check still runs before calling the reviewer or dialing.
+    pub(crate) async fn host_requires_review(&self, host: &str, port: u16) -> Result<bool> {
+        let host = Host::parse(host)?;
+        let decision = if crate::policy::is_local_literal(host.as_str()) {
+            // Apply local restrictions before buffering. Literals need no DNS lookup.
+            self.host_blocked(host.as_str(), port).await?
+        } else {
+            self.reload_if_needed().await?;
+            self.state
+                .read()
+                .await
+                .configured_host_decision(host.as_str())
+        };
+        Ok(decision == HostBlockDecision::Blocked(HostBlockReason::NotAllowed))
+    }
+
     pub async fn host_blocked(&self, host: &str, port: u16) -> Result<HostBlockDecision> {
         self.host_blocked_with_local_binding(
             host,

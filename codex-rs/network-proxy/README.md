@@ -153,6 +153,26 @@ command identity and never saves a domain grant.
 An unavailable engine, invalid reply, 30-second timeout, or more than 32 pending checks
 denies the affected request. Without `--policy-socket`, misses stay denied.
 
+#### Review individual HTTP requests
+
+Add `--review-requests --ignore-proxy-env` to the strict policy socket command.
+Only a parsed HTTP request can be approved. A CONNECT miss by itself is denied.
+Explicit denials still win. On an eligible miss the proxy holds one request
+before upstream DNS, dialing, or credential substitution. Static allows retain
+their usual behavior. Direct transport is required. Opaque tunnels, upgrades,
+trailers, ambiguous paths, unsupported methods, and bodies over 16 MiB cannot
+escalate. The shared buffer budget limits concurrency. Body reads time out
+after 30 seconds.
+
+The JSON line adds `protocol` and a `transaction` with `method`, `body_bytes`,
+`target_sha256`, `headers_sha256`, and `body_sha256`. The lower-case hex hashes
+cover the original path with query, parsed header fields, and untransformed body.
+Header fields are sorted by lower-case name with values in received order. Each
+name and value is prefixed by its byte length as a big-endian u64. The engine
+can recognize known inputs but cannot inspect their contents. Treat hashes as
+sensitive. Return the JSON string `"allow_once"` and close this stream to approve
+only that request. A boolean, malformed answer, timeout or disconnect denies it.
+
 ### Run under a supervisor
 
 For a host supervisor, `--http-addr 127.0.0.1:0` and `--socks-addr 127.0.0.1:0`

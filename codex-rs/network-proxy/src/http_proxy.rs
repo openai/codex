@@ -789,17 +789,27 @@ async fn http_plain_proxy(
         exec_policy_hint: None,
     });
 
+    let mut reviewed = false;
     request.disconnect = Some(disconnect.clone());
     match disconnect
-        .track_http_request(
-            started_at,
+        .track_http_request(started_at, async {
+            if let Some(decider) = &policy_decider
+                && crate::transaction::requires_review(&app_state, decider, &request).await?
+            {
+                reviewed = true;
+                return crate::transaction::evaluate(
+                    &app_state, decider, &request, &authority, &mut req,
+                )
+                .await;
+            }
             evaluate_host_policy_for_dial(
                 &app_state,
                 policy_decider.as_ref(),
                 &request,
                 Some((&authority, req.extensions_mut())),
-            ),
-        )
+            )
+            .await
+        })
         .await
     {
         Ok(NetworkDecision::Deny {
@@ -1019,7 +1029,7 @@ async fn http_plain_proxy(
         Ok(allow) => allow,
         Err(resp) => return Ok(resp),
     };
-    let client = if allow_upstream_proxy {
+    let client = if allow_upstream_proxy && !reviewed {
         UpstreamClient::from_env_proxy(app_state.clone())
     } else {
         UpstreamClient::direct(app_state.clone())

@@ -35,6 +35,7 @@ mod state;
 #[cfg(any(target_os = "macos", windows))]
 mod system_dns;
 mod tcp_upstream;
+mod transaction;
 mod upstream;
 #[cfg(target_os = "windows")]
 mod windows_proxy_ingress;
@@ -152,3 +153,4 @@ pub use state::NetworkProxyConstraints;
 pub use state::PartialNetworkProxyConfig;
 pub use state::validate_policy_against_constraints;
 pub use tcp_upstream::TcpUpstreamProxy;
+pub use transaction::HttpTransaction;

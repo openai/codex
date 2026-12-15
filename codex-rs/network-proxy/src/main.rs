@@ -41,6 +41,10 @@ struct Args {
     #[cfg(unix)]
     #[arg(long, value_name = "PATH", requires = "strict")]
     policy_socket: Option<PathBuf>,
+    /// Review individual HTTP requests on allowlist misses. Never grant an opaque tunnel.
+    #[cfg(unix)]
+    #[arg(long, requires = "policy_socket")]
+    review_requests: bool,
     /// Host-local HTTP listener, independent of the exported policy endpoint.
     #[arg(long, value_parser = parse_loopback_addr)]
     http_addr: Option<SocketAddr>,
@@ -179,6 +183,7 @@ async fn connect_policy(path: &Path) -> Result<tokio::net::UnixStream> {
 
 #[cfg(unix)]
 struct SocketPolicy {
+    review_requests: bool,
     controller_pid: Option<i32>,
     path: PathBuf,
     slots: tokio::sync::Semaphore,
@@ -190,6 +195,29 @@ impl codex_network_proxy::NetworkPolicyDecider for SocketPolicy {
         &self,
         request: codex_network_proxy::NetworkPolicyRequest,
     ) -> codex_network_proxy::NetworkPolicyDeciderFuture<'_> {
+        self.ask(request, /*transaction*/ None)
+    }
+
+    fn reviews_requests(&self) -> bool {
+        self.review_requests
+    }
+
+    fn decide_transaction(
+        &self,
+        request: codex_network_proxy::NetworkPolicyRequest,
+        transaction: codex_network_proxy::HttpTransaction,
+    ) -> codex_network_proxy::NetworkPolicyDeciderFuture<'_> {
+        self.ask(request, Some(transaction))
+    }
+}
+
+#[cfg(unix)]
+impl SocketPolicy {
+    fn ask(
+        &self,
+        request: codex_network_proxy::NetworkPolicyRequest,
+        transaction: Option<codex_network_proxy::HttpTransaction>,
+    ) -> codex_network_proxy::NetworkPolicyDeciderFuture<'_> {
         use codex_network_proxy::NetworkDecision;
         use tokio::io::AsyncReadExt as _;
         use tokio::io::AsyncWriteExt as _;
@@ -200,11 +228,15 @@ impl codex_network_proxy::NetworkPolicyDecider for SocketPolicy {
             port: u16,
             #[serde(skip_serializing_if = "Option::is_none")]
             protocol: Option<codex_network_proxy::NetworkProtocol>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            transaction: Option<codex_network_proxy::HttpTransaction>,
         }
 
         Box::pin(async move {
             // Neither protocol permits UDP escalation.
-            if request.protocol == codex_network_proxy::NetworkProtocol::Socks5Udp {
+            if request.protocol == codex_network_proxy::NetworkProtocol::Socks5Udp
+                || self.review_requests != transaction.is_some()
+            {
                 return NetworkDecision::deny("not_allowed");
             }
             let Ok(_slot) = self.slots.try_acquire() else {
@@ -219,7 +251,9 @@ impl codex_network_proxy::NetworkPolicyDecider for SocketPolicy {
                 let mut question = serde_json::to_vec(&Destination {
                     host: request.host,
                     port: request.port,
-                    protocol: self.controller_pid.map(|_| request.protocol),
+                    protocol: (self.controller_pid.is_some() || self.review_requests)
+                        .then_some(request.protocol),
+                    transaction,
                 })?;
                 question.push(b'\n');
                 stream.write_all(&question).await?;
@@ -232,7 +266,12 @@ impl codex_network_proxy::NetworkPolicyDecider for SocketPolicy {
                     .read_to_end(&mut reply)
                     .await?;
                 ensure!(reply.len() <= MAX_REPLY, "oversized policy reply");
-                Ok::<_, anyhow::Error>(serde_json::from_slice::<bool>(&reply)?)
+                // An older destination-only engine cannot accidentally approve a transaction.
+                Ok::<_, anyhow::Error>(if self.review_requests {
+                    serde_json::from_slice::<&str>(&reply).is_ok_and(|s| s == "allow_once")
+                } else {
+                    serde_json::from_slice::<bool>(&reply)?
+                })
             };
             match tokio::time::timeout(std::time::Duration::from_secs(30), exchange).await {
                 Ok(Ok(true)) => NetworkDecision::Allow,
@@ -269,6 +308,17 @@ impl Args {
             self.ready_file.is_none() || config.network.enabled,
             "disabled proxy cannot publish readiness"
         );
+        #[cfg(unix)]
+        if self.review_requests {
+            ensure!(
+                !config.network.allow_upstream_proxy,
+                "request review requires direct transport"
+            );
+            ensure!(
+                !config.network.mitm || config.network.mitm_ca.is_some(),
+                "reviewed TLS requires host-owned CA material"
+            );
+        }
         let config_state = config
             .build_state(Platform::native())
             .context("failed to initialize network proxy policy")?;
@@ -285,6 +335,7 @@ impl Args {
         #[cfg(unix)]
         if let Some(path) = &self.policy_socket {
             builder = builder.policy_decider(SocketPolicy {
+                review_requests: self.review_requests,
                 path: path.clone(),
                 controller_pid,
                 slots: tokio::sync::Semaphore::new(32),

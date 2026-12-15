@@ -307,12 +307,37 @@ fn audit_timestamp() -> String {
 /// approved prefixes like `curl *`).
 pub trait NetworkPolicyDecider: Send + Sync + 'static {
     fn decide(&self, req: NetworkPolicyRequest) -> NetworkPolicyDeciderFuture<'_>;
+
+    /// Require a held HTTP transaction instead of a destination grant on misses.
+    fn reviews_requests(&self) -> bool {
+        false
+    }
+
+    fn decide_transaction(
+        &self,
+        _req: NetworkPolicyRequest,
+        _transaction: crate::HttpTransaction,
+    ) -> NetworkPolicyDeciderFuture<'_> {
+        Box::pin(async { NetworkDecision::deny("request_not_reviewable") })
+    }
 }
 
 pub type NetworkPolicyDeciderFuture<'a> =
     Pin<Box<dyn Future<Output = NetworkDecision> + Send + 'a>>;
 
 impl<D: NetworkPolicyDecider + ?Sized> NetworkPolicyDecider for Arc<D> {
+    fn reviews_requests(&self) -> bool {
+        (**self).reviews_requests()
+    }
+
+    fn decide_transaction(
+        &self,
+        req: NetworkPolicyRequest,
+        transaction: crate::HttpTransaction,
+    ) -> NetworkPolicyDeciderFuture<'_> {
+        (**self).decide_transaction(req, transaction)
+    }
+
     fn decide(&self, req: NetworkPolicyRequest) -> NetworkPolicyDeciderFuture<'_> {
         Box::pin(async move { (**self).decide(req).await })
     }
@@ -345,6 +370,19 @@ pub(crate) async fn evaluate_host_policy_for_dial(
         &mut rama_core::extensions::Extensions,
     )>,
 ) -> Result<NetworkDecision> {
+    evaluate_for_transaction(state, decider, request, dial, /*transaction*/ None).await
+}
+
+pub(crate) async fn evaluate_for_transaction(
+    state: &NetworkProxyState,
+    decider: Option<&Arc<dyn NetworkPolicyDecider>>,
+    request: &NetworkPolicyRequest,
+    dial: Option<(
+        &rama_net::address::HostWithPort,
+        &mut rama_core::extensions::Extensions,
+    )>,
+    transaction: Option<crate::HttpTransaction>,
+) -> Result<NetworkDecision> {
     let execution_id = state.execution_id();
     let host_decision = state.host_blocked(&request.host, request.port).await?;
     let (decision, policy_override) = match host_decision {
@@ -359,7 +397,15 @@ pub(crate) async fn evaluate_host_policy_for_dial(
                 }
                 attributed_request.execution_id = execution_id.clone();
                 let mut decider_decision =
-                    map_decider_decision(decider.decide(attributed_request).await);
+                    map_decider_decision(match (decider.reviews_requests(), transaction) {
+                        (true, Some(transaction)) => {
+                            decider
+                                .decide_transaction(attributed_request, transaction)
+                                .await
+                        }
+                        (false, None) => decider.decide(attributed_request).await,
+                        _ => NetworkDecision::deny("request_not_reviewable"),
+                    });
                 // Approval permits DNS, but cannot bypass private-address or explicit deny policy.
                 if matches!(decider_decision, NetworkDecision::Allow)
                     && let HostBlockDecision::Blocked(reason) = state
@@ -721,7 +767,10 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn policy_audit_observer_receives_domain_and_non_domain_decisions() {
-        let mut state = network_proxy_state_for_policy(NetworkProxyConfig::default());
+        let mut state = network_proxy_state_for_policy(NetworkProxyConfig {
+            allow_upstream_proxy: false,
+            ..Default::default()
+        });
         let (captured_tx, captured_rx) = std::sync::mpsc::channel();
         state.set_policy_audit_observer(Arc::new(move |event| {
             captured_tx
@@ -743,18 +792,20 @@ mod tests {
         evaluate_host_policy(&state, Some(&decider), &request)
             .await
             .expect("evaluate domain policy");
-        emit_block_decision_audit_event(
+        let mut upgrade = rama_http::Request::builder()
+            .uri("http://example.com/")
+            .header("upgrade", "websocket")
+            .body(rama_http::Body::empty())
+            .unwrap();
+        crate::transaction::evaluate(
             &state,
-            BlockDecisionAuditEventArgs {
-                source: NetworkDecisionSource::ModeGuard,
-                reason: REASON_METHOD_NOT_ALLOWED,
-                protocol: NetworkProtocol::Http,
-                server_address: "unix-socket",
-                server_port: 0,
-                method: Some("POST"),
-                client_addr: None,
-            },
-        );
+            &decider,
+            &request,
+            &"example.com:80".parse().unwrap(),
+            &mut upgrade,
+        )
+        .await
+        .unwrap();
 
         let events: Vec<_> = captured_rx.try_iter().collect();
         assert_eq!(
@@ -764,6 +815,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![("domain", "allow"), ("non_domain", "deny")]
         );
+        assert_eq!(events[1].reason, "request_not_reviewable");
     }
 
     #[tokio::test(flavor = "current_thread")]

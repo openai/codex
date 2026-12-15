@@ -130,7 +130,7 @@ fn strict_flag_controls_config_parsing() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn a_policy_socket_grants_only_a_complete_true_reply() {
+async fn a_policy_socket_requires_a_complete_grant_for_the_selected_mode() {
     use codex_network_proxy::NetworkDecision;
     use codex_network_proxy::NetworkPolicyDecider as _;
     use codex_network_proxy::NetworkPolicyRequest;
@@ -140,7 +140,8 @@ async fn a_policy_socket_grants_only_a_complete_true_reply() {
     use tokio::io::AsyncWriteExt as _;
 
     let dir = tempfile::tempdir_in("/tmp").unwrap();
-    let policy = super::SocketPolicy {
+    let mut policy = super::SocketPolicy {
+        review_requests: false,
         path: dir.path().canonicalize().unwrap().join("policy"),
         controller_pid: None,
         slots: tokio::sync::Semaphore::new(1),
@@ -161,8 +162,32 @@ async fn a_policy_socket_grants_only_a_complete_true_reply() {
         environment_id: None,
         exec_policy_hint: None,
     });
-    for reply in ["true\n", "false", "true false", "true                 "] {
-        let (decision, ()) = tokio::join!(policy.decide(req.clone()), async {
+    for (requests, reply, allow) in [
+        (true, "true", false),
+        (true, r#""allow_once""#, true),
+        (true, r#""allow_once" 0"#, false),
+        (false, "true\n", true),
+        (false, "false", false),
+        (false, "true false", false),
+        (false, "true                 ", false),
+    ] {
+        policy.review_requests = requests;
+        let mut expected = json!({"host":"example.org","port":443});
+        let decision = if requests {
+            let transaction = codex_network_proxy::HttpTransaction {
+                method: "GET".into(),
+                target_sha256: "1".repeat(64),
+                headers_sha256: "2".repeat(64),
+                body_sha256: "3".repeat(64),
+                body_bytes: 0,
+            };
+            expected["protocol"] = json!("https_connect");
+            expected["transaction"] = json!(transaction);
+            policy.decide_transaction(req.clone(), transaction)
+        } else {
+            policy.decide(req.clone())
+        };
+        let (decision, ()) = tokio::join!(decision, async {
             let (mut stream, _) = listener.accept().await.unwrap();
             let mut question = String::new();
             tokio::io::BufReader::new(&mut stream)
@@ -171,11 +196,11 @@ async fn a_policy_socket_grants_only_a_complete_true_reply() {
                 .unwrap();
             assert_eq!(
                 serde_json::from_str::<serde_json::Value>(&question).unwrap(),
-                json!({"host":"example.org","port":443})
+                expected
             );
             stream.write_all(reply.as_bytes()).await.unwrap();
         });
-        assert_eq!(decision == NetworkDecision::Allow, reply == "true\n");
+        assert_eq!(decision == NetworkDecision::Allow, allow);
     }
     drop(listener);
     let mut udp = req.clone();
