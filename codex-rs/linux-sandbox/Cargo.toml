@@ -30,7 +30,6 @@ etherparse = { version = "=0.21.1", default-features = false }
 hickory-proto = "=0.26.3"
 ignore = { workspace = true }
 indexmap = { workspace = true }
-landlock = { workspace = true }
 rand = { workspace = true }
 libc = { workspace = true }
 rustix = { workspace = true, features = ["process", "thread"] }

@@ -1,28 +1,14 @@
 //! In-process Linux sandbox primitives: `no_new_privs` and seccomp.
 //!
 //! Filesystem restrictions are enforced by bubblewrap in `linux_run_main`.
-//! The legacy Landlock filesystem implementation is retained here, but the
-//! helper rejects legacy mode for filesystem-restricted policies.
 use std::collections::BTreeMap;
-use std::path::Path;
 
 use codex_network_proxy::ManagedNetworkSandboxContext;
-use codex_protocol::error::CodexErr;
 use codex_protocol::error::Result;
 use codex_protocol::error::SandboxErr;
 use codex_protocol::protocol::FileSystemSandboxPolicy;
 use codex_protocol::protocol::NetworkSandboxPolicy;
-use codex_utils_absolute_path::AbsolutePathBuf;
 
-use landlock::ABI;
-#[allow(unused_imports)]
-use landlock::Access;
-use landlock::AccessFs;
-use landlock::CompatLevel;
-use landlock::Compatible;
-use landlock::Ruleset;
-use landlock::RulesetAttr;
-use landlock::RulesetCreatedAttr;
 use seccompiler::BpfProgram;
 use seccompiler::SeccompAction;
 use seccompiler::SeccompCmpArgLen;
@@ -33,20 +19,10 @@ use seccompiler::SeccompRule;
 use seccompiler::TargetArch;
 use seccompiler::apply_filter;
 
-/// Apply sandbox policies inside this thread so only the child inherits
-/// them, not the entire CLI process.
-///
-/// This function is responsible for:
-/// - enabling `PR_SET_NO_NEW_PRIVS` when restrictions apply, and
-/// - installing seccomp restrictions for network isolation and VM sockets.
-///
-/// Filesystem restrictions are normally handled by bubblewrap. The legacy
-/// Landlock implementation is only selected by `apply_landlock_fs`.
-pub(crate) fn apply_sandbox_policies_to_current_thread(
+/// Apply the seccomp filter for this thread and its children.
+pub(crate) fn apply_seccomp_to_current_thread(
     file_system_sandbox_policy: &FileSystemSandboxPolicy,
     network_sandbox_policy: NetworkSandboxPolicy,
-    cwd: &Path,
-    apply_landlock_fs: bool,
     managed_network: Option<&ManagedNetworkSandboxContext>,
     proxy_routing: Option<ProxyRouting>,
 ) -> Result<()> {
@@ -64,34 +40,10 @@ pub(crate) fn apply_sandbox_policies_to_current_thread(
             .then_some(NetworkSeccompMode::VmSocketRestricted)
     });
 
-    // `PR_SET_NO_NEW_PRIVS` is required for seccomp, but it also prevents
-    // setuid privilege elevation. Many `bwrap` deployments rely on setuid, so
-    // we avoid this unless we need seccomp or we are explicitly using the
-    // legacy Landlock filesystem pipeline.
-    if network_seccomp_mode.is_some()
-        || (apply_landlock_fs && !file_system_sandbox_policy.has_full_disk_write_access())
-    {
-        set_no_new_privs()?;
-    }
-
     if let Some(mode) = network_seccomp_mode {
+        // Seccomp requires no_new_privs. Setting it also disables setuid privilege elevation.
+        set_no_new_privs()?;
         install_network_seccomp_filter_on_current_thread(mode, managed_network)?;
-    }
-
-    if apply_landlock_fs && !file_system_sandbox_policy.has_full_disk_write_access() {
-        if !file_system_sandbox_policy.has_full_disk_read_access() {
-            return Err(CodexErr::UnsupportedOperation(
-                "Restricted read-only access is not supported by the legacy Linux Landlock filesystem backend."
-                    .to_string(),
-            ));
-        }
-
-        let writable_roots = file_system_sandbox_policy
-            .get_writable_roots_with_cwd(cwd)
-            .into_iter()
-            .map(|writable_root| writable_root.root)
-            .collect();
-        install_filesystem_landlock_rules_on_current_thread(writable_roots)?;
     }
 
     Ok(())
@@ -139,43 +91,6 @@ fn set_no_new_privs() -> Result<()> {
     if result != 0 {
         return Err(std::io::Error::last_os_error().into());
     }
-    Ok(())
-}
-
-/// Installs Landlock file-system rules on the current thread allowing read
-/// access to the entire file-system while restricting write access to
-/// `/dev/null` and the provided list of `writable_roots`.
-///
-/// # Errors
-/// Returns [`CodexErr::Sandbox`] variants when the ruleset fails to apply.
-///
-/// Retained for the legacy pipeline. The helper currently rejects legacy mode
-/// for filesystem-restricted policies, so filesystem sandboxing uses bubblewrap.
-fn install_filesystem_landlock_rules_on_current_thread(
-    writable_roots: Vec<AbsolutePathBuf>,
-) -> Result<()> {
-    let abi = ABI::V5;
-    let access_rw = AccessFs::from_all(abi);
-    let access_ro = AccessFs::from_read(abi);
-
-    let mut ruleset = Ruleset::default()
-        .set_compatibility(CompatLevel::BestEffort)
-        .handle_access(access_rw)?
-        .create()?
-        .add_rules(landlock::path_beneath_rules(&["/"], access_ro))?
-        .add_rules(landlock::path_beneath_rules(&["/dev/null"], access_rw))?
-        .set_no_new_privs(true);
-
-    if !writable_roots.is_empty() {
-        ruleset = ruleset.add_rules(landlock::path_beneath_rules(&writable_roots, access_rw))?;
-    }
-
-    let status = ruleset.restrict_self()?;
-
-    if status.ruleset == landlock::RulesetStatus::NotEnforced {
-        return Err(CodexErr::Sandbox(SandboxErr::LandlockRestrict));
-    }
-
     Ok(())
 }
 

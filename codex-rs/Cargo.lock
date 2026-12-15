@@ -4191,7 +4191,6 @@ dependencies = [
  "hickory-proto 0.26.3",
  "ignore",
  "indexmap 2.14.0",
- "landlock",
  "libc",
  "pretty_assertions",
  "rand 0.9.3",
@@ -4934,7 +4933,6 @@ dependencies = [
  "icu_decimal",
  "icu_locale_core",
  "icu_provider",
- "landlock",
  "libc",
  "pretty_assertions",
  "quick-xml",
@@ -10708,17 +10706,6 @@ name = "lab"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bf36173d4167ed999940f804952e6b08197cae5ad5d572eb4db150ce8ad5d58f"
-
-[[package]]
-name = "landlock"
-version = "0.4.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "49fefd6652c57d68aaa32544a4c0e642929725bdc1fd929367cdeb673ab81088"
-dependencies = [
- "enumflags2",
- "libc",
- "thiserror 2.0.18",
-]
 
 [[package]]
 name = "lazy_static"

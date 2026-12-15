@@ -29,7 +29,7 @@ use crate::proxy_routing::activate_proxy_routes_in_netns;
 use crate::proxy_routing::prepare_host_proxy_route_spec;
 use crate::proxy_routing::start_host_proxy_bridges;
 use crate::seccomp::ProxyRouting;
-use crate::seccomp::apply_sandbox_policies_to_current_thread;
+use crate::seccomp::apply_seccomp_to_current_thread;
 use codex_network_proxy::ManagedNetworkSandboxContext;
 use codex_protocol::error::Result as CodexResult;
 use codex_protocol::models::PermissionProfile;
@@ -92,7 +92,7 @@ pub struct LinuxSandboxCommand {
     #[arg(long, hide = true, conflicts_with_all = ["use_legacy_landlock", "apply_seccomp_then_exec"])]
     expected_helper_mounts: Option<String>,
 
-    /// Request legacy Landlock mode. Bubblewrap is the default.
+    /// Request the legacy seccomp-only mode. Filesystem restrictions require bubblewrap.
     #[arg(long = "use-legacy-landlock", hide = true, default_value_t = false)]
     pub use_legacy_landlock: bool,
 
@@ -307,7 +307,9 @@ pub fn run_main() -> ! {
         file_system_sandbox_policy,
         network_sandbox_policy,
     } = resolve_permission_profile(permission_profile).unwrap_or_else(|err| panic!("{err}"));
-    ensure_legacy_landlock_mode_supports_policy(use_legacy_landlock, &file_system_sandbox_policy);
+    if use_legacy_landlock && !file_system_sandbox_policy.has_full_disk_write_access() {
+        panic!("filesystem-restricted execution requires bubblewrap to isolate app-server sockets");
+    }
 
     if credential_file_command_env_fd.is_some()
         != (!credential_file_path.is_empty() || verify_credential_procfs)
@@ -395,11 +397,9 @@ pub fn run_main() -> ! {
         } else {
             (None, None)
         };
-        if let Err(e) = apply_sandbox_policies_to_current_thread(
+        if let Err(e) = apply_seccomp_to_current_thread(
             &file_system_sandbox_policy,
             network_sandbox_policy,
-            &sandbox_policy_cwd,
-            /*apply_landlock_fs*/ false,
             managed_network.as_ref(),
             proxy_routing,
         ) {
@@ -509,11 +509,9 @@ pub fn run_main() -> ! {
     }
 
     if file_system_sandbox_policy.has_full_disk_write_access() && !allow_network_for_proxy {
-        if let Err(e) = apply_sandbox_policies_to_current_thread(
+        if let Err(e) = apply_seccomp_to_current_thread(
             &file_system_sandbox_policy,
             network_sandbox_policy,
-            &sandbox_policy_cwd,
-            /*apply_landlock_fs*/ false,
             managed_network.as_ref(),
             /*proxy_routing*/ None,
         ) {
@@ -524,8 +522,7 @@ pub fn run_main() -> ! {
 
     if !use_legacy_landlock {
         // Outer stage: bubblewrap first, then re-enter this binary in the
-        // sandboxed environment to apply seccomp. This path never falls back
-        // to legacy Landlock on failure.
+        // sandboxed environment to apply seccomp.
         let (proxy_route_spec, proxy_bridges) = if let Some(context) = &managed_network {
             let (proxy_route_spec, bridges) = prepare_host_proxy_route_spec(context, routing)
                 .unwrap_or_else(|err| panic!("failed to prepare host proxy routing bridge: {err}"));
@@ -605,12 +602,10 @@ pub fn run_main() -> ! {
         );
     }
 
-    // Legacy pipeline: apply in-process restrictions without bubblewrap.
-    if let Err(e) = apply_sandbox_policies_to_current_thread(
+    // Legacy mode reaches this path only with full filesystem write access.
+    if let Err(e) = apply_seccomp_to_current_thread(
         &file_system_sandbox_policy,
         network_sandbox_policy,
-        &sandbox_policy_cwd,
-        /*apply_landlock_fs*/ true,
         managed_network.as_ref(),
         /*proxy_routing*/ None,
     ) {
@@ -673,15 +668,6 @@ fn resolve_permission_profile(
 fn ensure_inner_stage_mode_is_valid(apply_seccomp_then_exec: bool, use_legacy_landlock: bool) {
     if apply_seccomp_then_exec && use_legacy_landlock {
         panic!("--apply-seccomp-then-exec is incompatible with --use-legacy-landlock");
-    }
-}
-
-fn ensure_legacy_landlock_mode_supports_policy(
-    use_legacy_landlock: bool,
-    file_system_sandbox_policy: &FileSystemSandboxPolicy,
-) {
-    if use_legacy_landlock && !file_system_sandbox_policy.has_full_disk_write_access() {
-        panic!("filesystem-restricted execution requires bubblewrap to isolate app-server sockets");
     }
 }
 

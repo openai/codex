@@ -9,7 +9,7 @@ This crate is responsible for producing:
 
 The helper uses bubblewrap for filesystem and namespace isolation, and seccomp
 for syscall filtering. `src/seccomp.rs` installs `PR_SET_NO_NEW_PRIVS` and the
-seccomp filters; it also retains the legacy Landlock filesystem implementation.
+seccomp filters.
 `src/linux_run_main.rs` coordinates these stages through `LinuxSandboxCommand`.
 End-to-end coverage lives in `tests/suite/sandbox.rs` and the other suite modules.
 

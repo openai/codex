@@ -1,9 +1,30 @@
 use super::*;
+use codex_utils_cargo_bin::cargo_bin;
 use pretty_assertions::assert_eq;
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixListener;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
+
+#[test]
+fn legacy_mode_rejects_a_read_only_profile_before_exec() {
+    let profile = serde_json::to_string(&PermissionProfile::read_only()).unwrap();
+    let helper = cargo_bin("codex-linux-sandbox").expect("resolve sandbox helper");
+    let output = std::process::Command::new(helper)
+        .args(["--sandbox-policy-cwd", "/", "--permission-profile"])
+        .arg(profile)
+        .args(["--use-legacy-landlock", "--", "/bin/echo", "command-ran"])
+        .output()
+        .expect("run sandbox helper");
+
+    assert!(!output.status.success(), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("filesystem-restricted execution requires bubblewrap"),
+        "{stderr}"
+    );
+}
 
 #[tokio::test]
 async fn private_tmp_mount_preserves_daemon_socket_isolation() {
