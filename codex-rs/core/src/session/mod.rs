@@ -3283,9 +3283,14 @@ impl Session {
         metadata: Option<RolloutEventMetadata>,
         at_publication: impl FnOnce() -> T,
     ) -> T {
-        let flush_guardian_completion = persist
-            && matches!(event.msg, EventMsg::TurnComplete(_))
-            && self.is_private_guardian_reviewer().await;
+        let private_completion = match &event.msg {
+            EventMsg::TurnComplete(completion)
+                if persist && self.is_private_guardian_reviewer().await =>
+            {
+                Some(completion)
+            }
+            _ => None,
+        };
         // Keep realtime reduction, canonical append, and delivery in the same order.
         // This lock must not acquire SessionState or ActiveTurn: event producers can
         // already hold those locks. Host presentation policies are synchronous.
@@ -3313,13 +3318,13 @@ impl Session {
             warn!("failed to persist realtime history: {error}");
         }
         // Persist the event into rollout storage; the store applies its persistence policy.
-        if persist {
-            let rollout_items = vec![RolloutItem::EventMsg {
-                event: event.msg.clone(),
-                metadata,
-            }];
-            self.persist_rollout_items(&rollout_items).await;
-        }
+        let appended = persist
+            && self
+                .persist_rollout_items(&[RolloutItem::EventMsg {
+                    event: event.msg.clone(),
+                    metadata,
+                }])
+                .await;
         self.services
             .rollout_thread_trace
             .record_protocol_event(&event.msg);
@@ -3328,10 +3333,47 @@ impl Session {
         {
             warn!("failed to persist realtime history: {error}");
         }
-        // Save the completed review and its terminal event together before the parent sees
-        // the decision. Turn completion skips its separate before/after barriers for this case.
-        if flush_guardian_completion && let Err(err) = self.flush_rollout().await {
-            warn!("failed to flush completed Guardian review: {err}");
+        if let Some(completion) = private_completion
+            && let Some(thread) = self.live_thread()
+        {
+            let started = std::time::Instant::now();
+            // Bound the wait for queue space, including any deferred metadata. Dropping
+            // the request before flushing leaves accepted writes with the ordered writer.
+            const ADMISSION_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(250);
+            let (accepted, path) = if appended
+                && completion.error.is_none()
+                && !self.services.thread_store.as_any().is::<LocalThreadStore>()
+            {
+                match tokio::time::timeout(
+                    ADMISSION_TIMEOUT,
+                    thread.persist(PersistContext::PrivateGuardianCompletion),
+                )
+                .await
+                {
+                    Ok(Ok(())) => (true, "background_request_accepted"),
+                    Ok(Err(err)) => {
+                        warn!("failed to checkpoint completed Guardian review: {err}");
+                        (false, "fallback_flush")
+                    }
+                    Err(_) => (false, "timeout_flush"),
+                }
+            } else {
+                // A full local flush also applies deferred SQLite metadata on NFS.
+                (false, "flush")
+            };
+            if !accepted && let Err(err) = thread.flush().await {
+                warn!("failed to flush completed Guardian review: {err}");
+            }
+            let elapsed = started.elapsed();
+            tracing::Span::current().record("codex.turn.guardian_completion", path);
+            if let Some(metrics) = codex_otel::global() {
+                let _ = metrics.record_duration_seconds_with_description(
+                    "codex.guardian.completion_wait_seconds",
+                    "Time waiting for a private Guardian checkpoint or flush before delivery.",
+                    elapsed,
+                    &[("path", path)],
+                );
+            }
         }
         // Freeze timing after awaited preparation. Host predicates and observers
         // run in the caller, outside both the history and timing locks.

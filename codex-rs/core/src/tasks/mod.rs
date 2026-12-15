@@ -497,6 +497,7 @@ impl Session {
             codex.turn.token_usage.output_tokens = field::Empty,
             codex.turn.token_usage.reasoning_output_tokens = field::Empty,
             codex.turn.token_usage.total_tokens = field::Empty,
+            codex.turn.guardian_completion = field::Empty,
         );
         let storage_originator = AuthStorageOriginator::from_client_name(&turn_context.originator);
         let span_link = codex_otel::SpanLink::capture(&task_span);
@@ -1166,16 +1167,16 @@ impl Session {
                 time_to_first_token_ms,
             })
         };
-        let saved_guardian_completion =
+        let private_guardian_completion =
             matches!(event, EventMsg::TurnComplete(_)) && self.is_private_guardian_reviewer().await;
         self.finish_turn_diff(&turn_context, &event).await;
-        if !saved_guardian_completion {
+        if !private_guardian_completion {
             self.send_event(turn_context.as_ref(), event.clone()).await;
         }
 
         let cleared_active_turn = self.clear_taskless_turn(&turn_state).await;
         drop(slot_released);
-        if saved_guardian_completion {
+        if private_guardian_completion {
             // The parent can request another review as soon as it receives this event.
             self.send_event(turn_context.as_ref(), event).await;
         }
@@ -1184,9 +1185,9 @@ impl Session {
         if cleared_active_turn && !sampling_interrupted {
             self.emit_thread_idle_lifecycle_if_idle(idle_cause).await;
         }
-        // Private reviewers already flushed the terminal event before delivering it.
+        // Private reviewers already queued or flushed the save before delivering the terminal event.
         // Other buffering writers still need a barrier for the terminal event.
-        if !saved_guardian_completion && let Err(err) = self.flush_rollout().await {
+        if !private_guardian_completion && let Err(err) = self.flush_rollout().await {
             warn!("failed to flush rollout after emitting terminal turn event: {err}");
         }
         if cleared_active_turn {

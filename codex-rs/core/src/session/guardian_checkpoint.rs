@@ -1,5 +1,6 @@
 //! Reads Guardian history lifetimes and captures completed reviewer contexts for fork replay.
-//! Both operate on live state. Transcript durability remains part of turn completion.
+//! Forks read the reviewer's live history. A remote writer may still be saving the
+//! completed review when the parent receives its decision.
 
 use super::session::Session;
 use crate::state::SessionState;

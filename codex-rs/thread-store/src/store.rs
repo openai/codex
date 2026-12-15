@@ -159,6 +159,9 @@ pub enum PersistContext {
     /// Accepted user input is being recorded before an active turn's next sampling request.
     /// This does not apply to tool outputs, cancellation, or task cleanup.
     SteeredUserInput,
+    /// A private reviewer has appended its terminal event. An ordered writer may accept
+    /// the checkpoint before the action runs and finish it before its next flush or shutdown.
+    PrivateGuardianCompletion,
 }
 
 impl PersistContext {
@@ -167,7 +170,10 @@ impl PersistContext {
     pub fn allows_background_persistence(self) -> bool {
         match self {
             Self::ThreadPreparation | Self::Standard => false,
-            Self::SubagentSpawn | Self::TurnStart | Self::SteeredUserInput => true,
+            Self::SubagentSpawn
+            | Self::TurnStart
+            | Self::SteeredUserInput
+            | Self::PrivateGuardianCompletion => true,
         }
     }
 }
