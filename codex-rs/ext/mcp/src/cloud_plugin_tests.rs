@@ -9,6 +9,8 @@ use crate::PluginsThreadState;
 use crate::install_plugin_providers;
 use anyhow::Context;
 use codex_config::test_support::CloudConfigBundleFixture;
+use codex_core::StartThreadOptions;
+use codex_core::TurnInputRequest;
 use codex_core_plugins::ExecutorPluginProvider;
 use codex_core_plugins::PluginCatalog;
 use codex_core_plugins::PluginCatalogEntry;
@@ -25,8 +27,12 @@ use codex_features::Feature;
 use codex_protocol::capabilities::CapabilityRootLocation;
 use codex_protocol::capabilities::SelectedCapabilityRoot;
 use codex_protocol::protocol::Op;
+use codex_protocol::protocol::SessionSource;
+use codex_protocol::protocol::SubAgentSource;
+use codex_protocol::user_input::UserInput;
 use codex_utils_path_uri::PathUri;
 use core_test_support::apps_test_server::AppsTestServer;
+use core_test_support::apps_test_server::apps_enabled_builder;
 use core_test_support::apps_test_server::recorded_apps_tool_calls;
 use core_test_support::responses;
 use core_test_support::responses::ev_completed;
@@ -473,6 +479,7 @@ struct CloudProvider {
     resources: Mutex<Option<Arc<McpResourceClient>>>,
     pause_discovery: AtomicBool,
     discovery_started: Notify,
+    discovery_completed: Notify,
     resume_discovery: Notify,
 }
 
@@ -518,6 +525,7 @@ impl Default for CloudProvider {
             resources: Mutex::new(None),
             pause_discovery: AtomicBool::new(false),
             discovery_started: Notify::new(),
+            discovery_completed: Notify::new(),
             resume_discovery: Notify::new(),
         }
     }
@@ -550,6 +558,7 @@ impl PluginProvider for CloudProvider {
                 self.discovery_started.notify_one();
                 self.resume_discovery.notified().await;
             }
+            self.discovery_completed.notify_one();
             reply.map_err(PluginProviderError::Message)
         })
     }
@@ -592,6 +601,145 @@ fn app_tool(connector: &str, action: &str) -> serde_json::Value {
             },
         },
     })
+}
+
+#[tokio::test]
+async fn child_reuses_a_completed_plugin_list_after_model_warmup() -> anyhow::Result<()> {
+    check_child_lookup(Ok(cloud_catalog()), /*finish_before_warmup*/ true).await
+}
+
+#[tokio::test]
+async fn child_awaits_pending_catalogs_and_applies_retry_policy() -> anyhow::Result<()> {
+    for catalog in [
+        PluginCatalog {
+            is_partial: true,
+            ..cloud_catalog()
+        },
+        PluginCatalog {
+            warnings: vec!["catalog diagnostic".to_string()],
+            ..cloud_catalog()
+        },
+    ] {
+        check_child_lookup(Ok(catalog), /*finish_before_warmup*/ false).await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn child_starts_a_fresh_lookup_after_a_failed_prewarm() -> anyhow::Result<()> {
+    check_child_lookup(
+        Err("prewarm failed".to_string()),
+        /*finish_before_warmup*/ true,
+    )
+    .await
+}
+
+async fn check_child_lookup(
+    prewarm_reply: Result<PluginCatalog, String>,
+    finish_before_warmup: bool,
+) -> anyhow::Result<()> {
+    core_test_support::skip_if_no_network!(Ok(()));
+    let apps_server = responses::start_mock_server().await;
+    let apps = AppsTestServer::mount(&apps_server).await?;
+    let server = responses::start_websocket_server(vec![
+        vec![vec![ev_response_created("parent"), ev_completed("parent")]],
+        vec![
+            vec![ev_response_created("warm"), ev_completed("warm")],
+            vec![ev_response_created("child"), ev_completed("child")],
+        ],
+    ])
+    .await;
+    let release_warmup = server.gate_response_event(&ev_completed("warm"));
+    let provider = Arc::new(CloudProvider::default());
+    provider.pause_discovery.store(true, Ordering::SeqCst);
+    let expected_calls = if prewarm_reply.is_ok() { 1 } else { 2 };
+    let expected_catalog = prewarm_reply.clone().unwrap_or_else(|_| cloud_catalog());
+    provider.set_reply(prewarm_reply);
+    let mut extensions = ExtensionRegistryBuilder::new();
+    install_plugin_providers(
+        &mut extensions,
+        PluginProviders::new(Arc::new(ExecutorPluginProvider::new(Arc::new(
+            EnvironmentManager::default_for_tests(),
+        ))))
+        .with_cloud_provider(provider.clone()),
+    );
+    let parent = apps_enabled_builder(apps.chatgpt_base_url)
+        .with_extensions(Arc::new(extensions.build()))
+        .with_config(|config| config.features.enable(Feature::Plugins).unwrap())
+        .build_with_websocket_server(&server)
+        .await?;
+    server
+        .wait_for_request(/*connection_index*/ 0, /*request_index*/ 0)
+        .await;
+    let child = parent
+        .thread_manager
+        .start_thread(StartThreadOptions {
+            session_source: Some(SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
+                parent_thread_id: parent.session_configured.thread_id,
+                depth: 1,
+                agent_path: None,
+                agent_nickname: None,
+                agent_role: None,
+            })),
+            ..parent.start_thread_options().await
+        })
+        .await?
+        .thread;
+    server
+        .wait_for_request(/*connection_index*/ 1, /*request_index*/ 0)
+        .await;
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
+    child
+        .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
+            text: "Hi".to_string(),
+            text_elements: Vec::new(),
+        }]))
+        .await?;
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        provider.discovery_started.notified(),
+    )
+    .await
+    .context("child should list plugins while its model warmup is pending")?;
+    // Any fresh lookup will see the complete catalog.
+    provider.set_reply(Ok(cloud_catalog()));
+    if finish_before_warmup {
+        provider.resume_discovery.notify_one();
+        provider.discovery_completed.notified().await;
+    }
+    let state = child
+        .thread_extension_data()
+        .get::<PluginsThreadState>()
+        .unwrap();
+    assert_eq!(state.cloud_catalog(), None);
+    release_warmup.send(()).unwrap();
+    if !finish_before_warmup {
+        // Hold the provider until step discovery has claimed the prewarm.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while state.contributor_state().can_prewarm_initial_catalog {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .context("the first step should claim the pending plugin list")?;
+        provider.resume_discovery.notify_one();
+    }
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        server.wait_for_request(/*connection_index*/ 1, /*request_index*/ 1),
+    )
+    .await
+    .context("the first step should proceed once plugin discovery finishes")?;
+    assert_eq!(provider.calls.load(Ordering::SeqCst), expected_calls);
+    assert_eq!(
+        state.contributor_state().cloud_retry.is_some(),
+        expected_catalog.is_partial || !expected_catalog.warnings.is_empty()
+    );
+    assert_eq!(state.cloud_catalog(), Some(expected_catalog));
+    child.shutdown_and_wait().await?;
+    parent.codex.shutdown_and_wait().await?;
+    server.shutdown().await;
+    Ok(())
 }
 
 #[test]

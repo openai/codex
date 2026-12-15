@@ -1,7 +1,8 @@
 //! Refreshes cloud plugins explicitly or when their accepted auth/resource generation is stale.
 //! Partial catalogs and warnings remain usable and retry with exponential backoff.
 //! Complete and partial results replace the catalog; failed attempts retain same-auth fallback.
-//! Core serializes discovery and step snapshots with its per-thread catalog lock.
+//! Native children may start their first lookup during turn startup. Core serializes
+//! publication and step snapshots with its per-thread catalog lock.
 
 use crate::PluginListQuery;
 use crate::PluginsThreadState;
@@ -9,6 +10,7 @@ use crate::plugin_contributor::PluginContributor;
 use codex_core::config::Config;
 use codex_core_plugins::PluginCatalog;
 use codex_core_plugins::PluginIdentity;
+use codex_core_plugins::PluginProviderResult;
 use codex_extension_api::CatalogRefreshBackoff;
 use codex_extension_api::CatalogRefreshInput as StepCatalogRefreshInput;
 use codex_extension_api::CloudCatalogRefreshInput;
@@ -19,10 +21,19 @@ use codex_extension_api::ExtensionFuture;
 use codex_extension_api::McpServerContribution;
 use codex_extension_api::ThreadLifecycleContributor;
 use codex_extension_api::ThreadStartInput;
+use codex_extension_api::TurnAbortInput;
 use codex_extension_api::TurnLifecycleContributor;
+use codex_extension_api::TurnStartInput;
+use codex_extension_api::TurnStartPhase;
+use codex_extension_api::TurnStopInput;
 use codex_mcp::CODEX_APPS_MCP_SERVER_NAME;
 use codex_mcp::McpResourceClient;
+use codex_mcp::McpResourceClientAuthKey;
+use codex_mcp::McpResourceServerCacheKey;
 use std::collections::HashSet;
+use std::sync::Arc;
+use tokio::task::JoinSet;
+use tracing::Instrument;
 
 const MAX_PROJECTED_CLOUD_PLUGINS: usize = 100;
 pub(crate) const MAX_PLUGIN_DISPLAY_NAME_CHARS: usize = 64;
@@ -34,6 +45,27 @@ struct CloudPluginRefreshError {
     /// Cooldown for the step caller to store after a current-generation failure.
     /// Superseded attempts return `None`, allowing the next step to retry immediately.
     retry_backoff: Option<CatalogRefreshBackoff>,
+}
+
+/// A child turn owns its initial Apps lookup until step preparation claims it.
+/// Dropping an unclaimed lookup aborts the request.
+struct CloudPluginPrewarm {
+    auth: McpResourceClientAuthKey,
+    resources: McpResourceServerCacheKey,
+    request: JoinSet<PluginProviderResult<PluginCatalog>>,
+}
+
+impl CloudPluginPrewarm {
+    async fn into_catalog(
+        mut self,
+        auth: Option<&McpResourceClientAuthKey>,
+        resources: Option<&McpResourceServerCacheKey>,
+    ) -> Option<PluginCatalog> {
+        if auth != Some(&self.auth) || resources != Some(&self.resources) {
+            return None;
+        }
+        self.request.join_next().await?.ok()?.ok()
+    }
 }
 
 fn cloud_catalog_query(
@@ -55,15 +87,18 @@ impl PluginContributor {
         &self,
         state: &PluginsThreadState,
         query: PluginListQuery,
+        prewarm: Option<CloudPluginPrewarm>,
     ) -> Result<bool, CloudPluginRefreshError> {
         let Some(provider) = &self.providers.cloud else {
             return Ok(false);
         };
-        let (auth_cache_key, resource_cache_key, catalog_cleared) = {
+        let (auth_cache_key, resource_cache_key, catalog_cleared, prewarm) = {
             let mut state = state.contributor_state();
             if !state.plugins_enabled {
                 return Ok(false);
             }
+            let prewarm = prewarm.filter(|_| state.can_prewarm_initial_catalog);
+            state.can_prewarm_initial_catalog = false;
             let resource_cache_key = query
                 .mcp_resources
                 .as_ref()
@@ -77,9 +112,20 @@ impl PluginContributor {
                 state.prepare_cloud_generation(query.mcp_resources.as_deref().cloned());
             let catalog_cleared =
                 previous_catalog_auth.is_some_and(|previous| previous != auth_cache_key);
-            (auth_cache_key, resource_cache_key, catalog_cleared)
+            (auth_cache_key, resource_cache_key, catalog_cleared, prewarm)
         };
-        let result = provider.list(query).await;
+        let prewarmed_catalog = match prewarm {
+            Some(prewarm) => {
+                prewarm
+                    .into_catalog(auth_cache_key.as_ref(), resource_cache_key.as_ref())
+                    .await
+            }
+            None => None,
+        };
+        let result = match prewarmed_catalog {
+            Some(catalog) => Ok(catalog),
+            None => provider.list(query).await,
+        };
         let mut state = state.contributor_state();
         match result {
             Ok(catalog) => {
@@ -148,6 +194,8 @@ impl ThreadLifecycleContributor<Config> for PluginContributor {
             {
                 let mut state = state.contributor_state();
                 state.plugins_enabled = self.providers.cloud_enabled(input.config);
+                state.can_prewarm_initial_catalog =
+                    state.plugins_enabled && input.session_source.parent_thread_id().is_some();
                 state.extension_metrics = input.extension_metrics;
             }
             if let Some(resources) = &input.mcp_resource_client {
@@ -173,6 +221,7 @@ impl ConfigContributor<Config> for PluginContributor {
         }
         state.plugins_enabled = plugins_enabled;
         if !plugins_enabled {
+            state.can_prewarm_initial_catalog = false;
             state.cloud_generation = None;
             state.cloud_retry = None;
         }
@@ -180,6 +229,60 @@ impl ConfigContributor<Config> for PluginContributor {
 }
 
 impl TurnLifecycleContributor for PluginContributor {
+    fn turn_start_phase(&self, _thread_store: &ExtensionData) -> TurnStartPhase {
+        TurnStartPhase::RegularTaskStart
+    }
+
+    fn on_turn_start<'a>(&'a self, input: TurnStartInput<'a>) -> ExtensionFuture<'a, ()> {
+        Box::pin(async move {
+            let Some(provider) = &self.providers.cloud else {
+                return;
+            };
+            let Some(state) = input.thread_store.get::<PluginsThreadState>() else {
+                return;
+            };
+            if !state.contributor_state().can_prewarm_initial_catalog {
+                return;
+            }
+            let query = cloud_catalog_query(
+                CloudCatalogRefreshInput {
+                    session_store: input.session_store,
+                    thread_store: input.thread_store,
+                },
+                Some(input.turn_id),
+            );
+            let Some(client) = &query.mcp_resources else {
+                return;
+            };
+            let Some(resources) = client.server_cache_key(CODEX_APPS_MCP_SERVER_NAME) else {
+                return;
+            };
+            let auth = client.auth_cache_key_for_server(CODEX_APPS_MCP_SERVER_NAME);
+            let provider = Arc::clone(provider);
+            let mut request = JoinSet::new();
+            let span = tracing::info_span!("plugins.cloud.initial_lookup", turn.id = input.turn_id)
+                .or_current();
+            request.spawn(async move { provider.list(query).await }.instrument(span));
+            input.turn_store.insert(CloudPluginPrewarm {
+                auth,
+                resources,
+                request,
+            });
+        })
+    }
+
+    fn on_turn_stop<'a>(&'a self, input: TurnStopInput<'a>) -> ExtensionFuture<'a, ()> {
+        Box::pin(async move {
+            input.turn_store.remove::<CloudPluginPrewarm>();
+        })
+    }
+
+    fn on_turn_abort<'a>(&'a self, input: TurnAbortInput<'a>) -> ExtensionFuture<'a, ()> {
+        Box::pin(async move {
+            input.turn_store.remove::<CloudPluginPrewarm>();
+        })
+    }
+
     fn refresh_catalog_for_step<'a>(
         &'a self,
         input: StepCatalogRefreshInput<'a>,
@@ -189,6 +292,10 @@ impl TurnLifecycleContributor for PluginContributor {
                 return false;
             };
             let query = cloud_catalog_query(input.into(), Some(input.turn_id));
+            let prewarm = input
+                .turn_store
+                .remove::<CloudPluginPrewarm>()
+                .and_then(Arc::into_inner);
             {
                 let mut state = state.contributor_state();
                 let auth = query
@@ -219,7 +326,7 @@ impl TurnLifecycleContributor for PluginContributor {
                     return false;
                 }
             }
-            match self.discover_cloud_catalog(&state, query).await {
+            match self.discover_cloud_catalog(&state, query, prewarm).await {
                 Ok(changed) => changed,
                 Err(failure) => {
                     if let Some(retry_backoff) = failure.retry_backoff {
@@ -242,7 +349,11 @@ impl TurnLifecycleContributor for PluginContributor {
             // A failed explicit attempt gets an immediate retry on the next step.
             state.contributor_state().cloud_retry = None;
             match self
-                .discover_cloud_catalog(&state, cloud_catalog_query(input, /*turn_id*/ None))
+                .discover_cloud_catalog(
+                    &state,
+                    cloud_catalog_query(input, /*turn_id*/ None),
+                    /*prewarm*/ None,
+                )
                 .await
             {
                 Ok(needs_mcp_refresh) => CloudCatalogRefreshOutcome {

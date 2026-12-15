@@ -44,6 +44,8 @@ impl PluginsThreadState {
 pub(crate) struct PluginContributorState {
     pub(crate) extension_metrics: Option<Arc<dyn ExtensionMetrics>>,
     pub(crate) plugins_enabled: bool,
+    /// Revoked on the first authoritative discovery or when cloud plugins are disabled.
+    pub(crate) can_prewarm_initial_catalog: bool,
     pub(crate) cloud_generation: Option<CloudPluginGeneration>,
     pub(crate) cloud_retry: Option<CatalogRefreshBackoff>,
     pub(crate) executor_catalog: Option<PluginCatalog>,
