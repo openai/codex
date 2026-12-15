@@ -47,7 +47,12 @@ pub(crate) struct PendingReviewContext {
 pub(crate) struct AdmittedReviewInputs(pub usize);
 
 impl OptionalReviewInputs {
-    fn select(&self, available: usize, truncation: HistoryTruncation) -> CodexResult<usize> {
+    fn select(
+        &self,
+        available: usize,
+        truncation: HistoryTruncation,
+        context: &ComposedContext,
+    ) -> CodexResult<(usize, Option<ResponseItem>)> {
         let fitting_prefix = |mut remaining: usize| {
             for (index, item) in self.items.iter().enumerate() {
                 let cost = review_input_tokens(item);
@@ -59,18 +64,20 @@ impl OptionalReviewInputs {
             self.items.len()
         };
         if !self.has_more && fitting_prefix(available) == self.items.len() {
-            return Ok(self.items.len());
+            return Ok((self.items.len(), None));
         }
-        let notice = ContextualUserFragment::into(GuardianBudgetOmission);
+        // The action and inbox share one omission notice for the whole request.
+        let notice = (!context.has_budget_omission())
+            .then(|| ContextualUserFragment::into(GuardianBudgetOmission));
         let available = available
-            .checked_sub(review_input_tokens(&notice))
+            .checked_sub(notice.as_ref().map_or(0, review_input_tokens))
             .ok_or(CodexErr::ContextWindowExceeded)?;
         let included = fitting_prefix(available);
         // Retry only if compaction could admit more of the supplied items.
         if included < self.items.len() && truncation == HistoryTruncation::Preserve {
             return Err(CodexErr::ContextWindowExceeded);
         }
-        Ok(included)
+        Ok((included, notice))
     }
 }
 
@@ -336,15 +343,15 @@ pub(crate) async fn finalize(
     // Both the action and optional evidence stay pending on a compaction retry.
     let attachments = &session.services.thread_extension_data;
     let optional = &pending.optional;
-    let included = if optional.items.is_empty() && !optional.has_more {
-        0
+    let (included, notice) = if optional.items.is_empty() && !optional.has_more {
+        (0, None)
     } else {
         let available = budget
             .max_input_tokens
             .saturating_sub(budget.existing_context_tokens)
             .saturating_sub(context.estimated_tokens());
         optional
-            .select(available, history_truncation)
+            .select(available, history_truncation, &context)
             .inspect_err(|_| {
                 attachments.insert(super::request_budget::ExhaustedReviewBudget::Detected);
             })?
@@ -490,11 +497,10 @@ pub(crate) async fn finalize(
         elastic: pending.elastic.clone(),
         history_version,
     });
-    let omitted = optional.has_more || included < optional.items.len();
     let evidence = optional.items[..included]
         .iter()
         .cloned()
-        .chain(omitted.then(|| ContextualUserFragment::into(GuardianBudgetOmission)))
+        .chain(notice)
         .map(|item| TurnInput::ResponseItem(ResponseItemEnvelope::new(item)));
     input.splice(..0, evidence);
     attachments.insert(AdmittedReviewInputs(included));

@@ -15,6 +15,7 @@ use codex_extension_api::IsolatedSessionExtensions;
 use codex_extension_api::SessionIsolation;
 use codex_extension_api::ToolName;
 use codex_extension_api::ToolPolicy;
+use codex_guardian_context::effective_input_token_limit;
 use codex_guardian_reviewer::ReviewerTasks;
 use codex_history::InitialHistory;
 use codex_message_board::AgentMessageBoard;
@@ -108,6 +109,7 @@ impl Conversation {
         let stop_guard = stop.clone().drop_guard();
         let until = stop.clone();
         let reset = prepared.history_reset.clone();
+        let settings = options.config.to_models_manager_config();
         let spawned = manager
             .start_thread_until(
                 options,
@@ -120,11 +122,11 @@ impl Conversation {
                 &owner.tasks,
             )
             .await?;
-        let model = spawned.thread.selected_model_info().await;
-        let window = model
-            .usable_context_window()
-            .and_then(|window| usize::try_from(window).ok())
-            .unwrap_or(codex_guardian_context::DEFAULT_MAX_INPUT_TOKENS);
+        let model = spawned
+            .thread
+            .model_info(&spawned.session_configured.model, &settings)
+            .await;
+        let window = effective_input_token_limit(&model, settings.model_context_window);
         let policy = crate::delivery::post_policy(model.truncation_policy.into(), window);
         let runtime = prepared
             .bind_thread(&spawned.thread, key, state, stop)

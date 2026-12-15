@@ -451,6 +451,13 @@ impl ComposedContext {
             .fold(0usize, usize::saturating_add)
     }
 
+    /// Whether the selected evidence already includes the request's omission notice.
+    pub fn has_budget_omission(&self) -> bool {
+        self.sections
+            .iter()
+            .any(|section| section.id == "budget_omission")
+    }
+
     /// Stable section names and numeric costs; never exposes evidence in diagnostics.
     pub fn section_costs(&self) -> impl Iterator<Item = (&'static str, SectionCost)> + '_ {
         let mut costs: Vec<(&'static str, SectionCost)> = Vec::new();

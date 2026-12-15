@@ -12,6 +12,7 @@ use codex_core::context::GuardianReviewEvidence;
 use codex_core::guardian_review::AttachedReviewer;
 use codex_core::guardian_review::PreparedAssessment;
 use codex_core::guardian_review::PreserveReviewWrites;
+use codex_core::guardian_review::RecordedReviewMode;
 use codex_core::guardian_review::ReviewPreparationError;
 use codex_core::guardian_review::prepare_review_prewarm;
 use codex_extension_api::ExtensionData;
@@ -1045,6 +1046,26 @@ fn to_release(id: u64) -> String {
     json!({"routes":[{"id":id,"channels":["release"]}],"descriptions":[]}).to_string()
 }
 
+fn route_all_to_release(request: &ResponsesRequest) -> Option<String> {
+    if !request.body_json()["text"]["format"]["schema"]["properties"]["routes"].is_object() {
+        return None;
+    }
+    let items = request.inputs_of_type("function_call_output");
+    let input: Value = serde_json::from_str(
+        items.last().expect("routing input")["output"]
+            .as_str()
+            .expect("input text"),
+    )
+    .expect("batch JSON");
+    let sources = input["sources"].as_array().expect("batch sources");
+    let mut routing: Value = serde_json::from_str(CREATE_RELEASE).expect("valid release route");
+    routing["routes"] = sources
+        .iter()
+        .map(|source| json!({"id":source["id"]["ordinal"],"channels":["release"]}))
+        .collect();
+    Some(reply("route", &routing.to_string()))
+}
+
 enum ChildKind {
     Legacy,
     Named,
@@ -1065,13 +1086,14 @@ async fn reviewer_fixture(
     kind: ChildKind,
     prewarm: Option<&WebSocketTestServer>,
 ) -> anyhow::Result<ReviewerFixture> {
-    reviewer_fixture_with_context_mode(kind, prewarm, /*deferred*/ false).await
+    reviewer_fixture_with_config(kind, prewarm, /*deferred*/ false, |_| {}).await
 }
 
-async fn reviewer_fixture_with_context_mode(
+async fn reviewer_fixture_with_config(
     kind: ChildKind,
     prewarm: Option<&WebSocketTestServer>,
     deferred: bool,
+    configure: impl FnOnce(&mut Config) + Send + 'static,
 ) -> anyhow::Result<ReviewerFixture> {
     let named = matches!(kind, ChildKind::Named);
     let url = prewarm.map(|server| format!("{}/v1", server.uri()));
@@ -1101,6 +1123,7 @@ retrieval_instructions = "{RETRIEVAL}"
                 model.tool_mode = Some(codex_protocol::openai_models::ToolMode::Direct);
             }
         })
+        .with_config(configure)
         .with_config(move |config| {
             // Enable auto-review only for the manually installed GV3 lifecycle below.
             // The fixture manager installs GV2 before it knows about GV3.
@@ -1511,6 +1534,96 @@ fn original_texts(request: &ResponsesRequest) -> anyhow::Result<Vec<Value>> {
 }
 
 #[tokio::test]
+async fn reused_reviewer_advances_only_past_admitted_posts() -> anyhow::Result<()> {
+    const ALLOW: &str = r#"{"outcome":"allow"}"#;
+
+    core_test_support::skip_if_no_network!(Ok(()));
+    let fixture = reviewer_fixture_with_config(
+        ChildKind::Named,
+        /*prewarm*/ None,
+        /*deferred*/ false,
+        |config| {
+            config.model_context_window = Some(32_000);
+            config.tool_output_token_limit = Some(32_000);
+            config
+                .features
+                .disable(Feature::TokenBudget)
+                .expect("use fixed input budgeting");
+        },
+    )
+    .await?;
+    let review = async |id: &str| -> anyhow::Result<()> {
+        let call = ev_function_call(id, "exec_command", r#"{"cmd":"echo release"}"#);
+        fixture
+            .root
+            .review_recorded_call(
+                &serde_json::from_value(call["item"].clone())?,
+                RecordedReviewMode::Attached(Box::pin(codex_guardian_v3::route_pending_history(
+                    Arc::clone(&fixture.root),
+                ))),
+                &CancellationToken::new(),
+            )
+            .await?;
+        Ok(())
+    };
+    let server = fixture.harness.server();
+    mount_sse_once(
+        server,
+        sse(vec![
+            ev_function_call_with_namespace(
+                "follow",
+                "guardian_board",
+                "subscribe",
+                r#"{"channel_name":"release"}"#,
+            ),
+            ev_completed("follow"),
+        ]),
+    )
+    .await;
+    fixture.mock_reply("seed", ALLOW).await;
+    review("seed").await?;
+
+    let responses = mount_response_handler(server, |request| {
+        let response = if let Some(routing) = route_all_to_release(&request) {
+            routing
+        } else if !request.inputs_of_type("compaction_trigger").is_empty() {
+            sse(vec![
+                json!({
+                    "type": "response.output_item.done",
+                    "item": {"type": "compaction", "encrypted_content": "review checkpoint"}
+                }),
+                ev_completed("compact"),
+            ])
+        } else {
+            reply("verdict", ALLOW)
+        };
+        sse_response(response)
+    })
+    .await;
+    // Both posts fit the inbox read. Only A fits alongside the policy and action.
+    let a = "A".repeat(58_000);
+    let b = "B".repeat(58_000);
+    fixture.record(/*order*/ 1, &a).await?;
+    fixture.record(/*order*/ 2, &b).await?;
+    review("first").await?;
+    let first = responses.requests().pop().expect("first review");
+    assert!(first.body_contains_text("review checkpoint"));
+    assert!(first.body_contains_text("echo release"));
+    assert!(first.body_contains_text("<guardian_context_omission>"));
+    assert_eq!(original_texts(&first)?, vec![json!(a)]);
+
+    fixture.record(/*order*/ 3, "C").await?;
+    review("next").await?;
+    let mut requests = responses.requests();
+    let next = requests.pop().expect("next review");
+    let previous = requests.pop().expect("compacted history");
+    assert!(!previous.inputs_of_type("compaction_trigger").is_empty());
+    assert_eq!(original_texts(&previous)?, vec![json!(a)]);
+    assert_eq!(original_texts(&next)?, vec![json!(b), json!("C")]);
+    fixture.shutdown().await
+}
+
+#[tokio::test]
 async fn overlapping_reviews_fork_prior_history_and_current_subscriptions() -> anyhow::Result<()> {
     core_test_support::skip_if_no_network!(Ok(()));
     let fixture = reviewer_fixture(ChildKind::Legacy, /*prewarm*/ None).await?;
@@ -1597,7 +1710,7 @@ async fn overlapping_reviews_fork_prior_history_and_current_subscriptions() -> a
 async fn reviewer_environment_context(deferred: bool) -> anyhow::Result<()> {
     core_test_support::skip_if_no_network!(Ok(()));
     let fixture =
-        reviewer_fixture_with_context_mode(ChildKind::Named, /*prewarm*/ None, deferred).await?;
+        reviewer_fixture_with_config(ChildKind::Named, /*prewarm*/ None, deferred, |_| {}).await?;
     let mut review = reserve(&fixture.root).await?;
     let (reviewer, _) = fixture.load_reviewer(review.thread_id()).await?;
     let selection = fixture.harness.test().executor_environment().selection();
@@ -1746,26 +1859,8 @@ async fn first_approval_and_retry_reuse_the_prewarmed_root_reviewer() -> anyhow:
         .expect("prewarmed reviewer");
 
     let responses = mount_response_handler(fixture.harness.server(), |request| {
-        let body = request.body_json();
-        let routes = &body["text"]["format"]["schema"]["properties"]["routes"];
-        let response = if routes.is_object() {
-            let items = request.inputs_of_type("function_call_output");
-            let input: Value = serde_json::from_str(
-                items.last().expect("routing input")["output"]
-                    .as_str()
-                    .expect("input text"),
-            )
-            .expect("batch JSON");
-            let sources = input["sources"].as_array().expect("batch sources");
-            let mut routing: Value =
-                serde_json::from_str(CREATE_RELEASE).expect("valid release route");
-            routing["routes"] = json!(
-                sources
-                    .iter()
-                    .map(|s| json!({"id":s["id"]["ordinal"],"channels":["release"]}))
-                    .collect::<Vec<_>>()
-            );
-            reply("route", &routing.to_string())
+        let response = if let Some(routing) = route_all_to_release(&request) {
+            routing
         } else if request.function_call_output_text("network").is_some() {
             reply("done", "Done.")
         } else {

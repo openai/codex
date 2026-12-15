@@ -5,6 +5,7 @@ use codex_features::Feature;
 use codex_guardian_context::ContextBudgeting;
 use codex_guardian_context::ContextPresentation;
 use codex_guardian_context::ContextProfile;
+use codex_guardian_context::GuardianToolDescriptions;
 use codex_guardian_context::PlannedAction;
 use codex_guardian_context::PlannedActionKind;
 use codex_guardian_context::TruncationObservation;
@@ -342,6 +343,7 @@ fn optional_evidence(text: String) -> ResponseItem {
 
 #[test]
 fn omitted_inputs_only_require_room_for_the_notice() {
+    let context = required_context("release".into());
     let item = optional_evidence("x".repeat(1024));
     let notice = ContextualUserFragment::into(GuardianBudgetOmission);
     let available = 2 * review_input_tokens(&item) + review_input_tokens(&notice);
@@ -351,19 +353,57 @@ fn omitted_inputs_only_require_room_for_the_notice() {
     };
     assert_eq!(
         inputs
-            .select(available, HistoryTruncation::Preserve)
+            .select(available, HistoryTruncation::Preserve, &context)
             .unwrap(),
-        2
+        (2, Some(notice.clone()))
     );
     assert!(matches!(
-        inputs.select(available - 1, HistoryTruncation::Preserve),
+        inputs.select(available - 1, HistoryTruncation::Preserve, &context),
         Err(error) if matches!(error.details(), CodexErrorDetails::ContextWindowExceeded)
     ));
     assert_eq!(
         inputs
-            .select(available - 1, HistoryTruncation::Allow)
+            .select(available - 1, HistoryTruncation::Allow, &context)
             .unwrap(),
-        1
+        (1, Some(notice))
+    );
+}
+
+#[test]
+fn deferred_inbox_reuses_the_actions_omission_notice() {
+    let context = ComposedContext::for_pending_action(
+        PlannedAction {
+            kind: PlannedActionKind::Command {
+                json: "release".into(),
+            },
+            tool_descriptions: GuardianToolDescriptions::new(
+                Some(&"x".repeat(4_000)),
+                /*connector*/ None,
+            ),
+            reason: None,
+            arguments_truncated: false,
+        },
+        /*permissions*/ None,
+        ContextBudgeting::Fixed,
+        /*frame_native_agent_actions*/ false,
+    )
+    .unwrap();
+    let budget = RequestBudget {
+        max_input_tokens: context.estimated_tokens() - 1,
+        existing_context_tokens: 0,
+    };
+    let context = PreparedReviewContext::Fixed(context)
+        .enforce_budget(budget, HistoryTruncation::Allow)
+        .unwrap();
+    let inputs = OptionalReviewInputs {
+        items: vec![optional_evidence("deferred".into())],
+        has_more: false,
+    };
+    assert_eq!(
+        inputs
+            .select(/*available*/ 0, HistoryTruncation::Allow, &context)
+            .unwrap(),
+        (0, None)
     );
 }
 
