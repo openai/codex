@@ -89,8 +89,7 @@ impl Drop for FirewallComApartment {
 
 pub fn ensure_offline_proxy_allowlist(
     offline_sid: &str,
-    proxy_ports: &[u16],
-    allow_local_binding: bool,
+    blocked_tcp: Option<&[(u16, u16)]>,
     log: &mut dyn Write,
 ) -> Result<()> {
     let local_user_spec = format!("O:LSD:(A;;CC;;;{offline_sid})");
@@ -114,14 +113,14 @@ pub fn ensure_offline_proxy_allowlist(
                 ))
             })?;
 
-            if allow_local_binding {
+            let Some(blocked_tcp) = blocked_tcp else {
                 // Remove the legacy overlapping allow rule before returning to the local-binding
                 // mode so stale proxy exceptions do not linger.
                 remove_rule_if_present(&rules, OFFLINE_PROXY_ALLOW_RULE_NAME, log)?;
                 remove_rule_if_present(&rules, OFFLINE_BLOCK_LOOPBACK_UDP_RULE_NAME, log)?;
                 remove_rule_if_present(&rules, OFFLINE_BLOCK_LOOPBACK_TCP_RULE_NAME, log)?;
                 return Ok(());
-            }
+            };
 
             ensure_block_rule(
                 &rules,
@@ -159,7 +158,7 @@ pub fn ensure_offline_proxy_allowlist(
             // place so transitions back to proxy-only mode do not fail open.
             remove_rule_if_present(&rules, OFFLINE_PROXY_ALLOW_RULE_NAME, log)?;
 
-            if let Some(blocked_remote_ports) = blocked_loopback_tcp_remote_ports(proxy_ports) {
+            if let Some(blocked_remote_ports) = blocked_loopback_tcp_remote_ports(blocked_tcp) {
                 ensure_block_rule(
                     &rules,
                     &BlockRuleSpec {
@@ -450,45 +449,30 @@ fn configure_rule_network_scope(rule: &INetFwRule3, spec: &BlockRuleSpec<'_>) ->
     Ok(())
 }
 
-fn blocked_loopback_tcp_remote_ports(proxy_ports: &[u16]) -> Option<String> {
-    let mut allowed_ports = proxy_ports
+fn blocked_loopback_tcp_remote_ports(ranges: &[(u16, u16)]) -> Option<String> {
+    let ports = ranges
         .iter()
-        .copied()
-        .filter(|port| *port != 0)
+        .map(|(start, end)| {
+            if start == end {
+                start.to_string()
+            } else {
+                format!("{start}-{end}")
+            }
+        })
         .collect::<Vec<_>>();
-    allowed_ports.sort_unstable();
-    allowed_ports.dedup();
-
-    let mut blocked_ranges = Vec::new();
-    let mut start = 1_u32;
-    for port in allowed_ports {
-        let port = u32::from(port);
-        if port < start {
-            continue;
-        }
-        if port > start {
-            blocked_ranges.push(port_range_string(start, port - 1));
-        }
-        start = port + 1;
-    }
-
-    if start <= u32::from(u16::MAX) {
-        blocked_ranges.push(port_range_string(start, u32::from(u16::MAX)));
-    }
-
-    if blocked_ranges.is_empty() {
-        None
-    } else {
-        Some(blocked_ranges.join(","))
-    }
+    (!ports.is_empty()).then(|| ports.join(","))
 }
 
-fn port_range_string(start: u32, end: u32) -> String {
-    if start == end {
-        start.to_string()
-    } else {
-        format!("{start}-{end}")
-    }
+pub(super) fn blocked_loopback_tcp_ranges(proxy_ports: &[u16]) -> Vec<(u16, u16)> {
+    // Bracket the valid ports so each gap is one inclusive block, even at 1 and 65535.
+    let mut ports: Vec<_> = proxy_ports.iter().copied().map(u32::from).collect();
+    ports.extend([0, u32::from(u16::MAX) + 1]);
+    ports.sort_unstable();
+    ports
+        .windows(2)
+        .filter(|pair| pair[0] + 1 < pair[1])
+        .map(|pair| ((pair[0] + 1) as u16, (pair[1] - 1) as u16))
+        .collect()
 }
 
 fn log_line(log: &mut dyn Write, msg: &str) -> Result<()> {
@@ -508,6 +492,19 @@ mod tests {
     use windows::Win32::NetworkManagement::WindowsFirewall::NET_FW_MODIFY_STATE_GP_OVERRIDE;
 
     use super::*;
+
+    #[test]
+    fn blocked_loopback_tcp_ranges_preserve_configured_proxy_ports() {
+        assert_eq!(blocked_loopback_tcp_ranges(&[]), vec![(1, u16::MAX)]);
+        assert_eq!(
+            blocked_loopback_tcp_ranges(&[8080]),
+            vec![(1, 8079), (8081, u16::MAX)]
+        );
+        assert_eq!(
+            blocked_loopback_tcp_ranges(&[u16::MAX, 2, 2, 0, 4]),
+            vec![(1, 1), (3, 3), (5, u16::MAX - 1)]
+        );
+    }
 
     #[test]
     fn configured_remote_address_literals_are_accepted_by_firewall_com() {
@@ -549,7 +546,8 @@ mod tests {
         let local_user_spec = "O:LSD:(A;;CC;;;S-1-5-18)";
         let offline_sid = "S-1-5-18";
         let blocked_remote_ports =
-            blocked_loopback_tcp_remote_ports(&[8080]).expect("proxy-port complement should exist");
+            blocked_loopback_tcp_remote_ports(&blocked_loopback_tcp_ranges(&[8080]))
+                .expect("proxy-port complement should exist");
         let specs = [
             BlockRuleSpec {
                 internal_name: OFFLINE_BLOCK_LOOPBACK_UDP_RULE_NAME,

@@ -1,4 +1,5 @@
 mod filter_specs;
+mod loopback;
 
 use crate::to_wide;
 use anyhow::Result;
@@ -60,9 +61,10 @@ use windows_sys::Win32::System::Rpc::RPC_C_AUTHN_DEFAULT;
 use windows_sys::Win32::System::Threading::INFINITE;
 use windows_sys::core::GUID;
 
+use filter_specs::BASE_FILTERS;
 use filter_specs::ConditionSpec;
-use filter_specs::FILTER_SPECS;
 use filter_specs::FilterSpec;
+use filter_specs::all_filters;
 
 const SESSION_NAME: &str = "Codex Windows Sandbox WFP";
 const PROVIDER_NAME: &str = "Codex Windows Sandbox WFP";
@@ -76,36 +78,35 @@ const SUBLAYER_DESCRIPTION: &str = "Persistent WFP sublayer for Codex Windows sa
 const PROVIDER_KEY: GUID = GUID::from_u128(0x2e31d31c_3948_4753_9117_e5d1a6496f41);
 const SUBLAYER_KEY: GUID = GUID::from_u128(0xe65054fd_4d32_4c7c_95ef_621f0cf6431a);
 
-/// Installs the persistent Codex WFP filters for `account`.
-///
-/// This is intended to run from the already-elevated setup helper. Callers
-/// may continue ordinary setup after an error, but must restore these filters
-/// before re-enabling accounts left disabled by interrupted cleanup.
-pub fn install_wfp_filters_for_account(account: &str) -> Result<usize> {
+/// Replace the whole policy atomically, including filters omitted when local binding is on.
+pub fn install_wfp_filters_for_account(
+    account: &str,
+    blocked_tcp: Option<&[(u16, u16)]>,
+) -> Result<usize> {
     let engine = Engine::open(INFINITE)?;
     let mut transaction = engine.begin_transaction()?;
     ensure_provider(engine.handle)?;
     ensure_sublayer(engine.handle)?;
+    delete_filters(engine.handle)?;
 
-    let user_condition = UserMatchCondition::for_account(account)?;
-    let mut installed_filter_count = 0;
-    for spec in FILTER_SPECS {
-        delete_filter_if_present(engine.handle, &spec.key)?;
-        add_filter(engine.handle, spec, &user_condition)?;
-        installed_filter_count += 1;
+    let user = UserMatchCondition::for_account(account)?;
+    for spec in BASE_FILTERS {
+        add_filter(engine.handle, spec, &user, Some(&PROVIDER_KEY), &[])?;
     }
-
+    let loopback_count = loopback::install(engine.handle, &user, blocked_tcp)?;
     transaction.commit()?;
-    Ok(installed_filter_count)
+    Ok(BASE_FILTERS.len() + loopback_count)
+}
+
+fn delete_filters(engine: HANDLE) -> Result<()> {
+    all_filters().try_for_each(|spec| delete_filter_if_present(engine, &spec.key))
 }
 
 pub(crate) fn remove_wfp_filters() -> Result<()> {
     // Leave time for other cleanup if a WFP policy writer holds the transaction lock.
     let engine = Engine::open(/*transaction_wait_timeout_ms*/ 1_000)?;
     let mut transaction = engine.begin_transaction()?;
-    for spec in FILTER_SPECS {
-        delete_filter_if_present(engine.handle, &spec.key)?;
-    }
+    delete_filters(engine.handle)?;
     for (result, operation, missing) in [
         (
             unsafe { FwpmSubLayerDeleteByKey0(engine.handle, &SUBLAYER_KEY) },
@@ -292,16 +293,17 @@ fn ensure_sublayer(engine: HANDLE) -> Result<()> {
     ensure_success_or(result, "FwpmSubLayerAdd0", &[FWP_E_ALREADY_EXISTS as u32])
 }
 
-/// Adds one blocking WFP filter from the static filter spec list.
 fn add_filter(
     engine: HANDLE,
     spec: &FilterSpec,
     user_condition: &UserMatchCondition,
+    provider: Option<&GUID>,
+    extra_conditions: &[FWPM_FILTER_CONDITION0],
 ) -> Result<()> {
     let filter_name = to_wide(OsStr::new(spec.name));
     let filter_description = to_wide(OsStr::new(spec.description));
     let mut filter_conditions = build_conditions(spec.conditions, user_condition);
-    let provider_key = PROVIDER_KEY;
+    filter_conditions.extend_from_slice(extra_conditions);
     let filter = FWPM_FILTER0 {
         filterKey: spec.key,
         displayData: FWPM_DISPLAY_DATA0 {
@@ -309,7 +311,7 @@ fn add_filter(
             description: filter_description.as_ptr() as *mut _,
         },
         flags: FWPM_FILTER_FLAG_PERSISTENT,
-        providerKey: &provider_key as *const _ as *mut _,
+        providerKey: provider.map_or(null_mut(), |key| std::ptr::from_ref(key).cast_mut()),
         providerData: empty_blob(),
         layerKey: spec.layer_key,
         subLayerKey: SUBLAYER_KEY,
@@ -420,14 +422,13 @@ fn zero_guid() -> GUID {
 
 #[cfg(test)]
 mod tests {
-    use super::FILTER_SPECS;
+    use super::all_filters;
     use pretty_assertions::assert_eq;
     use std::collections::BTreeSet;
 
     #[test]
     fn filter_keys_are_unique() {
-        let keys = FILTER_SPECS
-            .iter()
+        let keys = all_filters()
             .map(|spec| {
                 (
                     spec.key.data1,
@@ -437,15 +438,12 @@ mod tests {
                 )
             })
             .collect::<BTreeSet<_>>();
-        assert_eq!(keys.len(), FILTER_SPECS.len());
+        assert_eq!(keys.len(), all_filters().count());
     }
 
     #[test]
     fn filter_names_are_unique() {
-        let names = FILTER_SPECS
-            .iter()
-            .map(|spec| spec.name)
-            .collect::<BTreeSet<_>>();
-        assert_eq!(names.len(), FILTER_SPECS.len());
+        let names = all_filters().map(|spec| spec.name).collect::<BTreeSet<_>>();
+        assert_eq!(names.len(), all_filters().count());
     }
 }
