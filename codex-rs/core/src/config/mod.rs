@@ -792,7 +792,7 @@ pub struct Config {
     pub guardian_v3: Option<Arc<GuardianV3ConfigToml>>,
     /// Shared section limits when synchronous Guardian uses elastic budgeting.
     pub guardian_sync_elastic_budget: Option<codex_guardian_context::ElasticBudgetConfig>,
-    /// The same limits when asynchronous scoring opts into elastic budgeting.
+    /// The same limits when asynchronous scoring uses elastic budgeting.
     pub guardian_async_elastic_budget: Option<codex_guardian_context::ElasticBudgetConfig>,
 
     /// Optional replacement for the gated history-retrieval instructions.
@@ -4614,7 +4614,10 @@ impl Config {
             );
         }
         let sync_elastic = guardian.and_then(|g| g.sync_elastic_budgeting);
-        let async_elastic = guardian.is_some_and(|g| g.async_elastic_budgeting == Some(true));
+        let async_elastic = guardian
+            .and_then(|g| g.async_elastic_budgeting)
+            .or(sync_elastic)
+            .unwrap_or(true);
         let sections = guardian.and_then(|g| g.sync_elastic_sections.as_ref());
         // An omitted sync switch selects the built-in policy. With sync explicitly
         // disabled, async can still use the shared table without changing capture.

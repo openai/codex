@@ -364,7 +364,7 @@ async fn soft_reset_uses_latest_usage_but_bounds_growth_from_the_fresh_request()
 async fn fixed_window_eviction_preserves_the_committed_prefix(tokens: i64) -> Result<()> {
     skip_if_no_network!(Ok(()));
     let fixture = GuardianFailureFixture::with_config(
-        "[features.guardianv2.transcript]\nmax_recent_non_user_entries = 4\n",
+        "[features.guardianv2]\nasync_elastic_budgeting = false\n[features.guardianv2.transcript]\nmax_recent_non_user_entries = 4\n",
     )
     .await?;
     let store = fixture.test.codex.thread_extension_data();

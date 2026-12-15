@@ -194,6 +194,7 @@ impl ElasticBudgetConfig {
             (Section::TranscriptTools, 10_000, 1_000),
             (Section::RootConversationMessages, 16_000, 1_000),
             (Section::NodeReplEvidence, 12_000, 6_000),
+            (Section::PreviousReviews, 8_000, 1_000),
         ] {
             let limits =
                 ElasticSectionLimits::new(total, entry)?.with_max_total_section_tokens(total)?;
@@ -204,7 +205,6 @@ impl ElasticBudgetConfig {
             (Section::TrustedUserAnswers, 8_000, 8_000),
             (Section::SenderUserMessages, 8_000, 8_000),
             (Section::PlannedAction, 4_000, 4_000),
-            (Section::PreviousReviews, 8_000, 8_000),
             (Section::TrustedTools, 2_000, 2_000),
             (Section::TrustedSkills, 2_000, 2_000),
             (Section::TranscriptImages, 20_000, 9_000),

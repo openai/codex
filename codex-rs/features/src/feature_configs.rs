@@ -187,7 +187,7 @@ pub struct GuardianElasticSectionConfigToml {
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GuardianV2ConfigToml {
-    /// Use the shared elastic limits for asynchronous scoring. Defaults to false.
+    /// Asynchronous scoring follows synchronous budgeting by default. Set false to use fixed limits.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub async_elastic_budgeting: Option<bool>,
     /// Deprecated and ignored. Use `sync_elastic_sections` with an explicit `sync_elastic_budgeting` setting.

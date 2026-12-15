@@ -935,7 +935,16 @@ async fn guardian_v2_routes_scoped_tool_approvals(
     let truncated_review = !elastic_review && matches!(review_outcome, ReviewOutcome::Deny);
     let classifier_config = match legacy_classifier_mode {
         codex_protocol::openai_models::AsyncClassifierMode::Snapshot if elastic_review => {
-            "\nasync_classifier_mode = \"snapshot\"\nsync_elastic_budgeting = false\nasync_elastic_budgeting = true"
+            r#"
+async_classifier_mode = "snapshot"
+sync_elastic_budgeting = false
+async_elastic_budgeting = true
+[features.guardianv2.sync_elastic_sections.previous_reviews]
+min_total_section_tokens = 8000
+max_section_entry_tokens = 8000"#
+        }
+        codex_protocol::openai_models::AsyncClassifierMode::Snapshot if truncated_review => {
+            "\nasync_classifier_mode = \"snapshot\"\nasync_elastic_budgeting = false"
         }
         codex_protocol::openai_models::AsyncClassifierMode::Snapshot => {
             "\nasync_classifier_mode = \"snapshot\""

@@ -139,6 +139,8 @@ async fn host_owned_orchestrator_connector_reaches_guardian_context(
                     limits(DEFAULT_MAX_INPUT_TOKENS - other_minimums),
                 );
                 config.guardian_async_elastic_budget = Some(policy);
+            } else {
+                config.guardian_async_elastic_budget = None;
             }
         })
         .build_with_auto_env(&server)

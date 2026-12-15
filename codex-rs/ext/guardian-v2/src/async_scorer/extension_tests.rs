@@ -120,6 +120,7 @@ const TEST_CATALOG_GUARDIAN_POLICY: &str =
 const TEST_THREAD_REVIEWER_POLICY: &str = "Policy from the thread reviewer.";
 const ASYNC_TEST_TIMEOUT: Duration = Duration::from_secs(30);
 const PREWARM_TIMEOUT: Duration = Duration::from_secs(30);
+const FIXED_ASYNC: &str = "[features.guardianv2]\nasync_elastic_budgeting = false";
 
 struct RefreshableAuth(std::sync::Mutex<&'static str>);
 
@@ -166,14 +167,15 @@ async fn review_retention_uses_the_async_budget_at_session_start() -> Result<()>
     skip_if_no_network!(Ok(()));
     let server = responses::start_mock_server().await;
     let actions: [_; MAX_PREVIOUS_REVIEWS + 1] = std::array::from_fn(|i| format!("read {i}"));
-    const FIXED: &str = "[features.guardianv2]\nasync_elastic_budgeting = false";
+    const FIXED_SYNC: &str = "[features.guardianv2]\nsync_elastic_budgeting = false";
     const ASYNC_ELASTIC: &str =
         "[features.guardianv2]\nsync_elastic_budgeting = false\nasync_elastic_budgeting = true";
     const ELASTIC_WITHOUT_APPROVAL: &str =
         "[features]\nguardian_approval = false\nguardianv2.async_elastic_budgeting = true";
     for (config, provider_id, expected) in [
-        ("", None, &actions[1..]),
-        (FIXED, None, &actions[1..]),
+        ("", None, &actions[..]),
+        (FIXED_ASYNC, None, &actions[1..]),
+        (FIXED_SYNC, None, &actions[1..]),
         (ASYNC_ELASTIC, None, &actions[..]),
         (ELASTIC_WITHOUT_APPROVAL, None, &actions[..]),
         (ASYNC_ELASTIC, Some("host"), &actions[1..]),
@@ -218,7 +220,7 @@ async fn review_retention_uses_the_async_budget_at_session_start() -> Result<()>
         let retained: Vec<_> = snapshot.iter().map(|r| r.action.as_str()).collect();
         assert_eq!(retained, expected);
         if expected.len() > MAX_PREVIOUS_REVIEWS {
-            const ACTION_BYTES: usize = 16 * 1024;
+            const ACTION_BYTES: usize = 2 * 1024;
             const STORE_BYTES: usize = 4 * 1024 * 1024;
             const HALF_STORE: usize = STORE_BYTES / 2;
             // Keep evidence for the classifier's omission notice until the store fills.
@@ -230,7 +232,7 @@ async fn review_retention_uses_the_async_budget_at_session_start() -> Result<()>
                 record(index, &usable)?;
             }
             // Individually unsendable actions together exceed the store budget.
-            let sizes = [HALF_STORE, HALF_STORE, STORE_BYTES];
+            let sizes = [HALF_STORE, HALF_STORE, STORE_BYTES, ACTION_BYTES * 2];
             for (i, size) in sizes.into_iter().enumerate() {
                 record(latest + i + 1, &"x".repeat(size))?;
             }
@@ -2030,6 +2032,7 @@ async fn contributor_uses_configured_prompt_and_expires_scores_at_default_lag() 
     let configuration = r#"
 [features.guardianv2]
 enabled = true
+async_elastic_budgeting = false
 classifier_instructions = "Use the experimental security classification prompt."
 review_threshold = 0.60
 reasoning_effort = "minimal"
@@ -2698,7 +2701,7 @@ async fn contributor_samples_tool_calls_with_the_existing_luna_pool() -> Result<
         conversation_history,
         r#"{"path":"README.md"}"#,
         Some(TEST_GUARDIAN_POLICY),
-        "[features.guardianv2]\nasync_classifier_mode = \"snapshot\"\n[features.guardianv2.transcript]\nmax_message_entry_tokens = 100\nmax_message_transcript_tokens = 100\n",
+        "[features.guardianv2]\nasync_classifier_mode = \"snapshot\"\nasync_elastic_budgeting = false\n[features.guardianv2.transcript]\nmax_message_entry_tokens = 100\nmax_message_transcript_tokens = 100\n",
         /*model_defaults*/ None,
     )
     .await?;
@@ -3711,7 +3714,7 @@ async fn contributor_preserves_final_assistant_messages_after_tool_eviction() ->
         call_id: format!("call-{index}"),
         internal_chat_message_metadata_passthrough: None,
     }));
-    let configuration = "[features.guardianv2]\nenabled = true\n\n[features.guardianv2.transcript]\nmax_recent_non_user_entries = 4\n";
+    let configuration = "[features.guardianv2]\nenabled = true\nasync_elastic_budgeting = false\n\n[features.guardianv2.transcript]\nmax_recent_non_user_entries = 4\n";
 
     let (request, _test, _registry) = sample_configured_conversation_history(
         history,
@@ -3840,10 +3843,12 @@ async fn contributor_sends_compacted_conversation_history_to_luna() -> Result<()
         },
     ]);
 
-    let (request, _test, _registry) = sample_conversation_history(
+    let (request, _test, _registry) = sample_configured_conversation_history(
         history,
         r#"{"path":"README.md"}"#,
         Some(TEST_GUARDIAN_POLICY),
+        FIXED_ASYNC,
+        /*model_defaults*/ None,
     )
     .await?;
     let content = request["input"][2]["content"]

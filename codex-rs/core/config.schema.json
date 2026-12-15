@@ -2451,7 +2451,7 @@
           "description": "Deprecated and ignored; asynchronous classification always uses conversations."
         },
         "async_elastic_budgeting": {
-          "description": "Use the shared elastic limits for asynchronous scoring. Defaults to false.",
+          "description": "Asynchronous scoring follows synchronous budgeting by default. Set false to use fixed limits.",
           "type": "boolean"
         },
         "async_elastic_sections": {
