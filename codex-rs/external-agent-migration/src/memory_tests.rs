@@ -2,6 +2,69 @@ use super::*;
 use pretty_assertions::assert_eq;
 use tempfile::TempDir;
 
+fn session_record(cwd: &Path) -> String {
+    serde_json::json!({
+        "type": "user",
+        "cwd": cwd,
+        "timestamp": "2026-07-13T00:00:00Z",
+        "message": { "content": "remember this" },
+    })
+    .to_string()
+}
+
+fn write_old_session(project: &Path, cwd: &Path) {
+    let oldest = project.join("oldest.jsonl");
+    fs::write(&oldest, session_record(cwd)).expect("write old session");
+    fs::File::options()
+        .write(true)
+        .open(&oldest)
+        .expect("open old session")
+        .set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000))
+        .expect("backdate session");
+}
+
+#[test]
+fn scope_lookup_uses_only_complete_records_in_the_session_prefix() {
+    let root = TempDir::new().expect("create tempdir");
+    let project = root.path().join("projects/project-a");
+    fs::create_dir_all(project.join("memory")).expect("create memory directory");
+    fs::write(project.join("memory/MEMORY.md"), "index").expect("write index");
+    write_old_session(&project, &project);
+    let session = project.join("session.jsonl");
+    let record = session_record(root.path());
+    let padding = " ".repeat(MAX_SCOPE_PREFIX_BYTES);
+    fs::write(&session, format!("{padding}\n{record}")).expect("write late scope");
+    let files = discover_external_memory_files(root.path()).expect("discover memories");
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].project_cwd, None);
+
+    // The byte limit splits the last line in the middle of a UTF-8 character.
+    let padding = " ".repeat(MAX_SCOPE_PREFIX_BYTES - record.len() - 2);
+    fs::write(&session, format!("{record}\n{padding}é")).expect("write early scope");
+    assert_eq!(
+        project_cwd_from_sessions(&project).expect("read scope"),
+        Some(fs::canonicalize(root.path()).expect("canonicalize cwd"))
+    );
+}
+
+#[test]
+fn scope_lookup_stops_after_the_newest_sessions() {
+    let root = TempDir::new().expect("create tempdir");
+    write_old_session(root.path(), root.path());
+    for i in 0..MAX_SCOPE_SESSIONS_PER_PROJECT {
+        fs::write(root.path().join(format!("{i}.jsonl")), "{}").expect("write recent session");
+    }
+    assert_eq!(
+        project_cwd_from_sessions(root.path()).expect("read scope"),
+        None
+    );
+    fs::remove_file(root.path().join("0.jsonl")).expect("remove one recent session");
+    assert_eq!(
+        project_cwd_from_sessions(root.path()).expect("read scope"),
+        Some(fs::canonicalize(root.path()).expect("canonicalize cwd"))
+    );
+}
+
 #[test]
 fn discovers_arbitrary_project_markdown() {
     let root = TempDir::new().expect("create tempdir");
@@ -13,13 +76,7 @@ fn discovers_arbitrary_project_markdown() {
     fs::create_dir_all(&project_cwd).expect("create project cwd");
     fs::write(
         project_root.join("session.jsonl"),
-        serde_json::json!({
-            "type": "user",
-            "cwd": &project_cwd,
-            "timestamp": "2026-07-13T00:00:00Z",
-            "message": { "content": "remember this" },
-        })
-        .to_string(),
+        session_record(&project_cwd),
     )
     .expect("write session");
     fs::write(project_memory.join("MEMORY.md"), "index").expect("write index");
@@ -72,13 +129,7 @@ fn leaves_project_unscoped_without_an_existing_absolute_cwd() {
     fs::create_dir_all(&project_memory).expect("create memory directory");
     fs::write(
         project_root.join("session.jsonl"),
-        serde_json::json!({
-            "type": "user",
-            "cwd": root.path().join("missing-project"),
-            "timestamp": "2026-07-13T00:00:00Z",
-            "message": { "content": "remember this" },
-        })
-        .to_string(),
+        session_record(&root.path().join("missing-project")),
     )
     .expect("write session");
     fs::write(project_memory.join("MEMORY.md"), "index").expect("write index");

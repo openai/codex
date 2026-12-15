@@ -63,7 +63,12 @@ impl ExternalAgentConfigService {
                 &self.codex_home,
                 &self.external_agent_home,
                 self.memory_version,
-            )?
+            )
+            .unwrap_or_else(|err| {
+                // A partial memory scan could mistake unreadable projects for deleted projects.
+                tracing::warn!(error = %err, "skipping external agent memory detection");
+                None
+            })
         {
             items.push(item);
             emit_migration_metric(

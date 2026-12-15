@@ -872,14 +872,32 @@ async fn external_agent_config_records_externally_completed_import_history() -> 
     Ok(())
 }
 
-#[tokio::test]
-async fn external_agent_memory_import_requires_feature_config() -> Result<()> {
-    let codex_home = TempDir::new()?;
-    let source_home = external_agent_home(codex_home.path());
-    let source_memory = source_home.join("projects/project-a/memory");
+fn write_project_memory(source_project: &Path, project_cwd: &Path) -> Result<()> {
+    let source_memory = source_project.join("memory");
     std::fs::create_dir_all(&source_memory)?;
-    let source_file = source_memory.join("MEMORY.md");
-    std::fs::write(&source_file, "project A memory")?;
+    std::fs::write(source_memory.join("MEMORY.md"), "project A memory")?;
+    std::fs::write(
+        source_project.join("session.jsonl"),
+        serde_json::json!({
+            "type": "user",
+            "cwd": project_cwd,
+            "timestamp": "2026-07-13T00:00:00Z",
+            "message": { "content": "remember this" },
+        })
+        .to_string(),
+    )?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn external_agent_memory_import_respects_explicit_opt_out() -> Result<()> {
+    let codex_home = TempDir::new()?;
+    let source_project = external_agent_home(codex_home.path()).join("projects/project-a");
+    write_project_memory(&source_project, codex_home.path())?;
+    std::fs::write(
+        codex_home.path().join("config.toml"),
+        "[features]\nexternal_agent_memory_import = false\n",
+    )?;
     let home_dir = codex_home.path().display().to_string();
     let mut mcp = TestAppServer::builder()
         .with_codex_home(codex_home.path())
@@ -896,7 +914,12 @@ async fn external_agent_memory_import_requires_feature_config() -> Result<()> {
         .await?;
     let detected: ExternalAgentConfigDetectResponse =
         timeout(DEFAULT_TIMEOUT, mcp.read_response(request_id)).await??;
-    assert_eq!(detected.items, Vec::new());
+    assert!(
+        !detected
+            .items
+            .iter()
+            .any(|item| item.item_type == ExternalAgentConfigMigrationItemType::Memory)
+    );
 
     let request_id = mcp
         .send_raw_request(
@@ -989,24 +1012,13 @@ async fn external_agent_config_detects_and_imports_project_memory_files(
     let codex_home = TempDir::new()?;
     let source_home = external_agent_home(codex_home.path());
     let source_project = source_home.join("projects/project-a");
-    let source_memory = source_project.join("memory");
     let project_cwd = codex_home.path().join("project-a");
-    std::fs::create_dir_all(&source_memory)?;
     std::fs::create_dir_all(&project_cwd)?;
     let project_cwd = std::fs::canonicalize(project_cwd)?;
-    let source_file = source_memory.join("MEMORY.md");
-    let source_topic = source_memory.join("release-process.md");
-    std::fs::write(&source_file, "project A memory")?;
-    std::fs::write(&source_topic, "project A release process")?;
+    write_project_memory(&source_project, &project_cwd)?;
     std::fs::write(
-        source_project.join("session.jsonl"),
-        serde_json::json!({
-            "type": "user",
-            "cwd": &project_cwd,
-            "timestamp": "2026-07-13T00:00:00Z",
-            "message": { "content": "remember this" },
-        })
-        .to_string(),
+        source_project.join("memory/release-process.md"),
+        "project A release process",
     )?;
     if legacy_workspace {
         std::fs::create_dir_all(codex_home.path().join("memories"))?;
@@ -1016,7 +1028,7 @@ async fn external_agent_config_detects_and_imports_project_memory_files(
     std::fs::write(unscoped_memory.join("MEMORY.md"), "memory without a cwd")?;
     std::fs::write(
         codex_home.path().join("config.toml"),
-        format!("[features]\nexternal_agent_memory_import = true\n[memories]\n{memory_config}\n"),
+        format!("[memories]\n{memory_config}\n"),
     )?;
     let home_dir = codex_home.path().display().to_string();
     let mut mcp = TestAppServer::builder()

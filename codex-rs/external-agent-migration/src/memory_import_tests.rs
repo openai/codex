@@ -17,6 +17,23 @@ fn write_project_session(project_root: &Path, project_cwd: &Path) {
     .expect("write project session");
 }
 
+#[tokio::test]
+async fn rejects_invalid_project_keys_before_opening_a_workspace() {
+    let root = TempDir::new().expect("create tempdir");
+    for key in ["", ".", "..", "project/subdir", "project/", "/project"] {
+        let err = import(
+            root.path(),
+            root.path(),
+            /*state_db*/ None,
+            MemoryVersion::V2,
+            &[key.to_string()],
+        )
+        .await
+        .expect_err("reject invalid project key");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput, "key: {key:?}");
+    }
+}
+
 #[test]
 fn copies_only_selected_projects_and_recopies_changed_content() {
     let root = TempDir::new().expect("create tempdir");
@@ -202,6 +219,22 @@ fn uses_scope_file_to_identify_owned_projects() {
         projects_needing_import(&codex_home, &[]).expect("detect removed projects"),
         BTreeSet::from([".project".to_string(), "project-a".to_string()])
     );
+
+    // An unrelated project that cannot be decoded must not block cleanup.
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let sibling = resources_root.join(OsStr::from_bytes(b"other-\xff"));
+        fs::create_dir(&sibling).expect("create unrelated project");
+        fs::write(sibling.join("scope.json"), b"{}").expect("write unrelated scope");
+    }
+    let selected = BTreeSet::from(["project-a", "metadata", ".DS_Store"]);
+    let outcome = copy_resources(&codex_home, &[], &selected).expect("clean up owned project");
+    assert_eq!(outcome.synchronized_projects, vec!["project-a"]);
+    assert!(!resources_root.join("project-a").exists());
+    assert!(resources_root.join(".project").is_dir());
+    assert!(resources_root.join("metadata").is_dir());
+    assert!(resources_root.join(".DS_Store").is_file());
 }
 
 #[test]
@@ -218,28 +251,45 @@ fn project_rename_removes_the_old_target_and_imports_the_new_target() {
     let memory_files = discover_external_memory_files(&source_home).expect("discover memories");
     copy_resources(&codex_home, &memory_files, &project_a_selection).expect("copy project");
 
-    fs::rename(&project_a_root, source_home.join("projects/project-b"))
-        .expect("rename source project");
+    // Include a stale name that sorts before both sides of the case-only rename.
+    let stale = resources_root(&codex_home).join("0-stale");
+    fs::create_dir(&stale).expect("create stale project");
+    fs::write(stale.join("scope.json"), b"{}").expect("write stale scope");
+    let intermediate = source_home.join("projects/intermediate");
+    fs::rename(&project_a_root, &intermediate).expect("move source project");
+    fs::rename(intermediate, source_home.join("projects/Project-a"))
+        .expect("change source project case");
     let memory_files = discover_external_memory_files(&source_home).expect("rediscover memories");
-    let selected_memory = BTreeSet::from(["project-a", "project-b"]);
+    let selected_memory = BTreeSet::from(["0-stale", "Project-a", "project-a"]);
 
     assert_eq!(
         projects_needing_import(&codex_home, &memory_files).expect("detect renamed project"),
-        BTreeSet::from(["project-a".to_string(), "project-b".to_string()])
+        selected_memory
+            .iter()
+            .copied()
+            .map(String::from)
+            .collect::<BTreeSet<_>>()
     );
     assert_eq!(
         copy_resources(&codex_home, &memory_files, &selected_memory)
             .expect("synchronize renamed project"),
         MemoryImportOutcome {
-            synchronized_projects: vec!["project-a".to_string(), "project-b".to_string()],
+            synchronized_projects: vec![
+                "0-stale".to_string(),
+                "project-a".to_string(),
+                "Project-a".to_string()
+            ],
             failures: Vec::new(),
         }
     );
-    assert!(!resources_root(&codex_home).join("project-a").exists());
+    assert_eq!(
+        owned_project_keys(&codex_home).expect("check exact on-disk name"),
+        BTreeSet::from(["Project-a".to_string()])
+    );
     assert!(
-        resources_root(&codex_home)
-            .join("project-b/scope.json")
-            .is_file()
+        projects_needing_import(&codex_home, &memory_files)
+            .expect("redetect")
+            .is_empty()
     );
 }
 

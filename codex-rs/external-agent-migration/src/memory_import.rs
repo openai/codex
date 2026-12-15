@@ -4,8 +4,11 @@ use codex_memories_write::MemoryWorkspaceLock;
 use codex_protocol::MemoryVersion;
 use codex_rollout::StateDbHandle;
 use serde::Serialize;
+use std::cell::LazyCell;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
+use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -63,6 +66,17 @@ pub(super) async fn import(
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "memory import requires at least one selected memory",
+        ));
+    }
+    // Discovery takes project keys from directory entries. Require the same
+    // single, unmodified file name before preparing either workspace.
+    if selected_memory
+        .iter()
+        .any(|key| Path::new(key).file_name() != Some(OsStr::new(key)))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid memory project key",
         ));
     }
     let state_db = state_db.ok_or_else(|| {
@@ -160,10 +174,7 @@ pub(crate) fn projects_needing_import(
 ) -> io::Result<BTreeSet<String>> {
     let mut projects = BTreeSet::new();
     let files_by_project = group_memory_files(memory_files);
-    let source_projects = files_by_project
-        .keys()
-        .map(|project_key| (*project_key).to_string())
-        .collect::<BTreeSet<_>>();
+    let owned_projects = owned_project_keys(memory_root)?;
     for (&project_key, project_files) in &files_by_project {
         let Some(project_cwd) = project_cwd(project_files) else {
             if project_has_unscoped_target(memory_root, project_key)? {
@@ -171,14 +182,17 @@ pub(crate) fn projects_needing_import(
             }
             continue;
         };
-        if project_needs_import(memory_root, project_key, project_cwd, project_files)? {
+        // A case-only rename can still resolve to the old copy on disk.
+        if !owned_projects.contains(project_key)
+            || project_needs_import(memory_root, project_key, project_cwd, project_files)?
+        {
             projects.insert(project_key.to_string());
         }
     }
     projects.extend(
-        owned_project_keys(memory_root)?
-            .difference(&source_projects)
-            .cloned(),
+        owned_projects
+            .into_iter()
+            .filter(|key| !files_by_project.contains_key(key.as_str())),
     );
     Ok(projects)
 }
@@ -189,30 +203,36 @@ fn copy_resources(
     selected_memory: &BTreeSet<&str>,
 ) -> io::Result<MemoryImportOutcome> {
     let files_by_project = group_memory_files(memory_files);
+    let entries = LazyCell::new(|| resource_entries(memory_root));
     let mut synchronized_projects = Vec::new();
     let mut failures = Vec::new();
-    for &project_key in selected_memory {
-        let sync_result = match files_by_project.get(project_key) {
-            Some(project_files) => {
+    // Remove old names before writing replacements on case-insensitive filesystems.
+    let (stale, current): (Vec<_>, Vec<_>) = selected_memory
+        .iter()
+        .copied()
+        .partition(|key| !files_by_project.contains_key(*key));
+    for selected_key in stale.into_iter().chain(current) {
+        let sync_result = match files_by_project.get_key_value(selected_key) {
+            Some((&project_key, project_files)) => {
                 if let Some(project_cwd) = project_cwd(project_files) {
                     replace_project_resources(memory_root, project_key, project_cwd, project_files)
                         .map(|()| true)
                 } else if project_has_unscoped_target(memory_root, project_key)? {
-                    remove_project_resources(memory_root, project_key)
+                    remove_project_resources(&resources_root(memory_root).join(project_key))
                 } else {
                     Ok(false)
                 }
             }
-            None => remove_project_resources(memory_root, project_key),
+            None => remove_stale_project(&entries, selected_key),
         };
         match sync_result {
             Ok(true) => {
-                synchronized_projects.push(project_key.to_string());
+                synchronized_projects.push(selected_key.to_string());
             }
             Ok(false) => {}
             Err(err) => failures.push(MemoryImportFailure {
-                project_key: project_key.to_string(),
-                message: format!("failed to synchronize selected memory {project_key}: {err}"),
+                project_key: selected_key.to_string(),
+                message: format!("failed to synchronize selected memory {selected_key}: {err}"),
             }),
         }
     }
@@ -247,26 +267,52 @@ fn project_cwd<'a>(memory_files: &'a [&ExternalMemoryFile]) -> Option<&'a Path> 
         .and_then(|memory_file| memory_file.project_cwd.as_deref())
 }
 
-fn owned_project_keys(memory_root: &Path) -> io::Result<BTreeSet<String>> {
+fn resource_entries(memory_root: &Path) -> io::Result<BTreeMap<OsString, fs::DirEntry>> {
     let entries = match fs::read_dir(resources_root(memory_root)) {
         Ok(entries) => entries,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
         Err(err) => return Err(err),
     };
+    entries
+        .map(|entry| entry.map(|entry| (entry.file_name(), entry)))
+        .collect()
+}
+
+fn is_owned_project(entry: &fs::DirEntry) -> io::Result<bool> {
+    if !entry.file_type()?.is_dir() {
+        return Ok(false);
+    }
+    match fs::symlink_metadata(entry.path().join(PROJECT_SCOPE_FILE)) {
+        Ok(metadata) => Ok(metadata.file_type().is_file()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err),
+    }
+}
+
+fn remove_stale_project(
+    entries: &io::Result<BTreeMap<OsString, fs::DirEntry>>,
+    selected_key: &str,
+) -> io::Result<bool> {
+    // Check ownership only for the exact selected name in this workspace.
+    let entries = entries
+        .as_ref()
+        .map_err(|err| io::Error::new(err.kind(), err.to_string()))?;
+    let Some(entry) = entries.get(OsStr::new(selected_key)) else {
+        return Ok(false);
+    };
+    if !is_owned_project(entry)? {
+        return Ok(false);
+    }
+    remove_project_resources(&entry.path())
+}
+
+fn owned_project_keys(memory_root: &Path) -> io::Result<BTreeSet<String>> {
     let mut project_keys = BTreeSet::new();
-    for entry in entries {
-        let entry = entry?;
-        if !entry.file_type()?.is_dir() {
+    for (name, entry) in resource_entries(memory_root)? {
+        if !is_owned_project(&entry)? {
             continue;
         }
-        match fs::symlink_metadata(entry.path().join(PROJECT_SCOPE_FILE)) {
-            Ok(metadata) if metadata.file_type().is_file() => {}
-            Ok(_) => continue,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
-            Err(err) => return Err(err),
-        }
-        let project_key = entry
-            .file_name()
+        let project_key = name
             .into_string()
             .map_err(|_| invalid_data_error("memory project key is not valid UTF-8"))?;
         project_keys.insert(project_key);
@@ -349,8 +395,8 @@ fn replace_project_resources(
         .collect::<io::Result<Vec<_>>>()?;
     let scope_content = project_scope_content(project_cwd)?;
 
-    remove_project_resources(memory_root, project_key)?;
     let target_root = resources_root(memory_root).join(project_key);
+    remove_project_resources(&target_root)?;
     fs::create_dir_all(&target_root)?;
     fs::write(target_root.join(PROJECT_SCOPE_FILE), scope_content)?;
     for (relative_path, content) in source_files {
@@ -367,11 +413,10 @@ fn replace_project_resources(
     Ok(())
 }
 
-fn remove_project_resources(memory_root: &Path, project_key: &str) -> io::Result<bool> {
-    let target_root = resources_root(memory_root).join(project_key);
-    match fs::symlink_metadata(&target_root) {
-        Ok(metadata) if metadata.file_type().is_dir() => fs::remove_dir_all(&target_root)?,
-        Ok(_) => fs::remove_file(&target_root)?,
+fn remove_project_resources(target_root: &Path) -> io::Result<bool> {
+    match fs::symlink_metadata(target_root) {
+        Ok(metadata) if metadata.file_type().is_dir() => fs::remove_dir_all(target_root)?,
+        Ok(_) => fs::remove_file(target_root)?,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(err) => return Err(err),
     }

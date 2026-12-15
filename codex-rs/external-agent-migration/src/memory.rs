@@ -1,12 +1,19 @@
-use crate::sessions::summarize_session;
+use crate::sessions::records_cla::summarize_session_from_reader;
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 use std::fs;
 use std::io;
+use std::io::Read;
 use std::path::Path;
 use std::path::PathBuf;
 use std::time::SystemTime;
 
 const EXTERNAL_PROJECTS_SUBDIR: &str = "projects";
 const EXTERNAL_MEMORY_SUBDIR: &str = "memory";
+// Project memory can outlive recent chats. Bound the work per project without
+// expiring old projects or letting one project exhaust the budget for others.
+const MAX_SCOPE_SESSIONS_PER_PROJECT: usize = 4;
+const MAX_SCOPE_PREFIX_BYTES: usize = 64 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExternalMemoryFile {
@@ -62,51 +69,81 @@ fn discover_project_memory(
             continue;
         }
         let project_key = project_entry.file_name().to_string_lossy().into_owned();
+        let start = files.len();
+        collect_markdown_files(&memory_root, &memory_root, &project_key, files)?;
+        if files.len() == start {
+            continue;
+        }
+        // Keep unscoped files so a failed lookup never looks like a deleted project.
         let project_cwd = project_cwd_from_sessions(&project_entry.path())?;
-        collect_markdown_files(
-            &memory_root,
-            &memory_root,
-            &project_key,
-            project_cwd.as_deref(),
-            files,
-        )?;
+        for file in &mut files[start..] {
+            file.project_cwd.clone_from(&project_cwd);
+        }
     }
     Ok(())
 }
 
 fn project_cwd_from_sessions(project_root: &Path) -> io::Result<Option<PathBuf>> {
-    let mut sessions = fs::read_dir(project_root)?
-        .collect::<Result<Vec<_>, _>>()?
-        .into_iter()
-        .filter_map(|entry| {
-            let file_type = entry.file_type().ok()?;
-            let path = entry.path();
-            if !file_type.is_file()
-                || path.extension().and_then(|extension| extension.to_str()) != Some("jsonl")
-            {
-                return None;
-            }
-            let modified = entry
-                .metadata()
-                .and_then(|metadata| metadata.modified())
-                .unwrap_or(SystemTime::UNIX_EPOCH);
-            Some((modified, path))
-        })
-        .collect::<Vec<_>>();
-    sessions.sort_by(|left, right| right.cmp(left));
+    let mut sessions = BinaryHeap::new();
+    for entry in fs::read_dir(project_root)? {
+        let entry = entry?;
+        let path = entry.path();
+        if path.extension().and_then(|extension| extension.to_str()) != Some("jsonl")
+            || !entry.file_type().is_ok_and(|kind| kind.is_file())
+        {
+            continue;
+        }
+        let modified = entry
+            .metadata()
+            .and_then(|metadata| metadata.modified())
+            .unwrap_or(SystemTime::UNIX_EPOCH);
+        sessions.push(Reverse((modified, path)));
+        if sessions.len() > MAX_SCOPE_SESSIONS_PER_PROJECT {
+            sessions.pop();
+        }
+    }
 
-    for (_, session_path) in sessions {
-        if let Ok(Some(summary)) = summarize_session(&session_path) {
-            let cwd = summary.migration.cwd;
-            if !cwd.is_absolute() {
-                continue;
-            }
-            let Ok(cwd) = fs::canonicalize(cwd) else {
-                continue;
+    let mut prefix = Vec::new();
+    for Reverse((_, session_path)) in sessions.into_sorted_vec() {
+        let Ok(file) = fs::File::open(&session_path) else {
+            continue;
+        };
+        prefix.clear();
+        if file
+            .take(MAX_SCOPE_PREFIX_BYTES as u64 + 1)
+            .read_to_end(&mut prefix)
+            .is_err()
+        {
+            continue;
+        }
+        let truncated = prefix.len() > MAX_SCOPE_PREFIX_BYTES;
+        if truncated {
+            // Never interpret a partial JSONL record, including a split UTF-8 sequence.
+            let Some(end) = prefix[..MAX_SCOPE_PREFIX_BYTES]
+                .iter()
+                .rposition(|&b| b == b'\n')
+            else {
+                return Ok(None);
             };
-            if cwd.is_dir() {
-                return Ok(Some(cwd));
+            prefix.truncate(end);
+        }
+        let Ok(Some(summary)) = summarize_session_from_reader(&session_path, prefix.as_slice())
+        else {
+            // The unread suffix could establish a different scope than an older session.
+            if truncated {
+                return Ok(None);
             }
+            continue;
+        };
+        let cwd = summary.migration.cwd;
+        if !cwd.is_absolute() {
+            continue;
+        }
+        let Ok(cwd) = fs::canonicalize(cwd) else {
+            continue;
+        };
+        if cwd.is_dir() {
+            return Ok(Some(cwd));
         }
     }
     Ok(None)
@@ -116,7 +153,6 @@ fn collect_markdown_files(
     source_root: &Path,
     current_dir: &Path,
     project_key: &str,
-    project_cwd: Option<&Path>,
     files: &mut Vec<ExternalMemoryFile>,
 ) -> io::Result<()> {
     let mut entries = fs::read_dir(current_dir)?.collect::<Result<Vec<_>, _>>()?;
@@ -127,7 +163,7 @@ fn collect_markdown_files(
             continue;
         }
         if file_type.is_dir() {
-            collect_markdown_files(source_root, &entry.path(), project_key, project_cwd, files)?;
+            collect_markdown_files(source_root, &entry.path(), project_key, files)?;
             continue;
         }
         if !file_type.is_file() || !is_markdown_file(&entry.path()) {
@@ -140,7 +176,7 @@ fn collect_markdown_files(
             .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
         files.push(ExternalMemoryFile {
             project_key: project_key.to_string(),
-            project_cwd: project_cwd.map(Path::to_path_buf),
+            project_cwd: None,
             source_path: entry.path(),
             relative_path,
         });
