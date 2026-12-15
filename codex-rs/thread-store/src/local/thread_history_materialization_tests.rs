@@ -464,6 +464,7 @@ async fn paginated_command_history_caps_aggregated_output() {
     let output = format!("head\n{}\ntail", "x".repeat(128 * 1024));
     let command = CommandExecutionItem {
         sandbox_type: None,
+        executor_environment_id: None,
         model_context: None,
         id: "exec-1".to_string(),
         plugin_id: None,

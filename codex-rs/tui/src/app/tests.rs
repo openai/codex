@@ -5232,6 +5232,7 @@ async fn handle_start_side_seeds_navigation_before_thread_started() -> Result<()
         command_actions: Vec::new(),
         model_context: None,
         sandbox_type: None,
+        executor_environment_id: None,
         process_id: None,
         plugin_id: None,
         script_path: None,

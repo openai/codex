@@ -316,6 +316,7 @@ fn projected_items_report_post_projection_bytes() {
         turn_id: "turn".to_string(),
         item: TurnItem::CommandExecution(CommandExecutionItem {
             sandbox_type: None,
+            executor_environment_id: None,
             model_context: None,
             id: "exec".to_string(),
             plugin_id: None,

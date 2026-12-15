@@ -42,8 +42,17 @@ pub(super) async fn with_launch_failure_events(
         }
         result => result,
     };
+    // A command can outlive its turn. Only provisioned executors have a Ready report.
+    let target = &req.turn_environment;
+    let executor_environment_id = target
+        .environment()
+        .last_ready_info()
+        .map(|_| target.selection.environment_id.clone());
     let error = match result {
-        Ok(process) => return Ok(process),
+        Ok(mut process) => {
+            process.executor_environment_id = executor_environment_id;
+            return Ok(process);
+        }
         Err(UnifiedExecError::Cancelled) => return Err(ToolError::Codex(CodexErr::TurnAborted)),
         Err(error) => error,
     };
@@ -54,6 +63,7 @@ pub(super) async fn with_launch_failure_events(
             id: ctx.call_id.clone(),
             model_context: Some(ctx.step_context.model_context()),
             sandbox_type,
+            executor_environment_id,
             plugin_id: None,
             script_path: None,
             process_id: Some(request.process_id.to_string()),

@@ -55,6 +55,7 @@ impl CommandApproval {
             id: request.call_id.clone(),
             model_context: request.model_context.clone(),
             sandbox_type: None,
+            executor_environment_id: None,
             plugin_id: request.plugin_id.clone(),
             script_path: request.script_path.clone(),
             command: request.command.clone(),
@@ -130,6 +131,7 @@ impl CommandApproval {
         // Start events carry no result. Avoid cloning potentially large output.
         let output = item.aggregated_output.take();
         let start = CommandExecutionItem {
+            executor_environment_id: None,
             exit_code: None,
             duration: None,
             ..item.clone()

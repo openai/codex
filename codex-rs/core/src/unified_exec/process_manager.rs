@@ -378,7 +378,7 @@ fn fail_process_with_message(process: &UnifiedExecProcess, message: String) -> U
 #[allow(clippy::too_many_arguments)]
 async fn emit_failed_initial_exec_end_if_unstored(
     process_stored: bool,
-    sandbox_type: Option<codex_protocol::sandbox::SandboxType>,
+    process: &UnifiedExecProcess,
     context: &UnifiedExecContext,
     request: &ExecCommandRequest,
     cwd: PathUri,
@@ -393,7 +393,7 @@ async fn emit_failed_initial_exec_end_if_unstored(
     }
 
     emit_failed_exec_end_for_unified_exec(
-        sandbox_type,
+        process,
         Arc::clone(&context.session),
         Arc::clone(&context.step_context.turn),
         Arc::clone(&context.step_context.settings.model_info),
@@ -811,7 +811,7 @@ impl UnifiedExecProcessManager {
             let message = network_denial_message(deferred_network_approval.take());
             emit_failed_initial_exec_end_if_unstored(
                 process_stored,
-                process.sandbox_type(),
+                &process,
                 context,
                 &request,
                 cwd.clone(),
@@ -829,7 +829,7 @@ impl UnifiedExecProcessManager {
             let finish_result = finish_network_approval(deferred_network_approval.take());
             emit_failed_initial_exec_end_if_unstored(
                 process_stored,
-                process.sandbox_type(),
+                &process,
                 context,
                 &request,
                 cwd.clone(),
@@ -910,7 +910,7 @@ impl UnifiedExecProcessManager {
             if let Err(message) = finish_result {
                 emit_failed_initial_exec_end_if_unstored(
                     process_stored,
-                    process.sandbox_type(),
+                    &process,
                     context,
                     &request,
                     cwd.clone(),
@@ -932,7 +932,7 @@ impl UnifiedExecProcessManager {
                 () = initial_exec_command_guard.finish_plugin_metrics(context, exit) => {}
             }
             emit_exec_end_for_unified_exec(
-                process.sandbox_type(),
+                &process,
                 Arc::clone(&context.session),
                 Arc::clone(&context.step_context.turn),
                 Arc::clone(&context.step_context.settings.model_info),

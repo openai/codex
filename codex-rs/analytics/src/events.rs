@@ -901,6 +901,8 @@ pub(crate) enum WebSearchActionKind {
 #[derive(Serialize)]
 pub(crate) struct CodexCommandExecutionEventParams {
     pub(crate) sandbox_backend: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) executor_environment_id: Option<String>,
     pub(crate) model_slug: Option<String>,
     pub(crate) reasoning_effort: Option<String>,
     #[serde(flatten)]

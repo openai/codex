@@ -199,6 +199,7 @@ async fn git_status_requires_approval_under_unless_trusted(
                     }
                     assert_eq!(item.id, call_id);
                     assert_eq!(item.process_id, process_id);
+                    assert_eq!(item.executor_environment_id, None);
                     events.push("finish");
                 }
             }

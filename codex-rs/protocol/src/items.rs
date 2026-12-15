@@ -285,6 +285,11 @@ pub struct CommandExecutionItem {
     #[schemars(skip)]
     #[ts(skip)]
     pub sandbox_type: Option<crate::sandbox::SandboxType>,
+    /// Provisioned environment at launch. Used only for live command analytics.
+    #[serde(skip)]
+    #[schemars(skip)]
+    #[ts(skip)]
+    pub executor_environment_id: Option<String>,
     #[serde(skip)]
     #[schemars(skip)]
     #[ts(skip)]

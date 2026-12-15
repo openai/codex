@@ -300,6 +300,7 @@ async fn adjacent_exploration_groups_across_reasoning_live_and_replayed() {
             let mut item = AppServerThreadItemPayload::CommandExecution {
                 model_context: None,
                 sandbox_type: None,
+                executor_environment_id: None,
                 id: id.to_string(),
                 command: codex_shell_command::parse_command::shlex_join(&command),
                 cwd: chat.config.cwd.clone().into(),
@@ -395,6 +396,7 @@ async fn replayed_commands_preserve_individual_output_and_failure_status() {
         AppServerThreadItemPayload::CommandExecution {
             model_context: None,
             sandbox_type: None,
+            executor_environment_id: None,
             id: id.to_string(),
             command: format!("printf {output}"),
             cwd: cwd.clone().into(),
@@ -598,6 +600,7 @@ async fn exec_end_without_begin_uses_event_command() {
         AppServerThreadItemPayload::CommandExecution {
             model_context: None,
             sandbox_type: None,
+            executor_environment_id: None,
             id: "call-orphan".to_string(),
             command: codex_shell_command::parse_command::shlex_join(&command),
             cwd: cwd.into(),

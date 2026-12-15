@@ -421,6 +421,7 @@ fn agent_message(id: &str, text: &str) -> ThreadItemPayload {
 fn command(id: &str) -> ThreadItemPayload {
     ThreadItemPayload::CommandExecution {
         sandbox_type: None,
+        executor_environment_id: None,
         model_context: None,
         id: id.to_string(),
         plugin_id: None,

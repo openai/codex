@@ -2795,6 +2795,7 @@ async fn ready_before_selection_resolves_resumed_thread_capability_root_after_wa
     owner_provided: bool,
 ) -> Result<()> {
     const WAIT_CALL_ID: &str = "wait-ready-before-selection";
+    const COMMAND_ID: &str = "ready-command";
 
     let rendezvous = TcpListener::bind("127.0.0.1:0").await?;
     let rendezvous_url = format!("ws://{}", rendezvous.local_addr()?);
@@ -2823,7 +2824,11 @@ async fn ready_before_selection_resolves_resumed_thread_capability_root_after_wa
 
     let runtime_paths = ExecServerRuntimeOptions::new(
         core_test_support::exec_server_helper_exe()?,
-        /*codex_linux_sandbox_exe*/ None,
+        #[cfg(target_os = "linux")]
+        Some(core_test_support::find_codex_linux_sandbox_exe()?),
+        #[cfg(not(target_os = "linux"))]
+        /*codex_linux_sandbox_exe*/
+        None,
     )?;
     let remote_config = RemoteEnvironmentConfig::new(
         registry.uri(),
@@ -2870,6 +2875,15 @@ async fn ready_before_selection_resolves_resumed_thread_capability_root_after_wa
                 ev_completed("ready-first-wait"),
             ]),
             sse(vec![
+                ev_response_created("ready-first-exec"),
+                ev_function_call(
+                    COMMAND_ID,
+                    "exec_command",
+                    r#"{"cmd":"echo ready","login":false}"#,
+                ),
+                ev_completed("ready-first-exec"),
+            ]),
+            sse(vec![
                 ev_response_created("ready-first-done"),
                 ev_assistant_message("ready-first-message", "done"),
                 ev_completed("ready-first-done"),
@@ -2888,6 +2902,12 @@ async fn ready_before_selection_resolves_resumed_thread_capability_root_after_wa
         .with_config(|config| {
             config.project_doc_max_bytes = 0;
             assert!(config.features.enable(Feature::DeferredExecutor).is_ok());
+            // The in-process executor inherits the test runner's Seatbelt sandbox.
+            #[cfg(target_os = "macos")]
+            config
+                .permissions
+                .set_permission_profile(PermissionProfile::Disabled)
+                .expect("avoid nesting Seatbelt in the test executor");
         });
     let test = builder.build(&server).await?;
     let refreshed_root = SelectedCapabilityRoot {
@@ -2998,10 +3018,44 @@ async fn ready_before_selection_resolves_resumed_thread_capability_root_after_wa
             text_elements: Vec::new(),
         }]))
         .await?;
-    wait_for_event(&resumed.thread, |event| {
-        matches!(event, EventMsg::TurnComplete(_))
-    })
-    .await;
+    let mut turn_done = false;
+    let mut command_done = false;
+    while !turn_done || !command_done {
+        match wait_for_event(&resumed.thread, |_| true).await {
+            // Windows can require approval even for echo in a read-only workspace.
+            EventMsg::ExecApprovalRequest(request) => {
+                assert_eq!(request.call_id, COMMAND_ID);
+                resumed
+                    .thread
+                    .submit(Op::ExecApproval {
+                        id: request.effective_approval_id(),
+                        turn_id: Some(request.turn_id),
+                        decision: ReviewDecision::Approved,
+                    })
+                    .await?;
+            }
+            EventMsg::ItemCompleted(completed) => {
+                let codex_protocol::items::TurnItem::CommandExecution(command) = completed.item
+                else {
+                    continue;
+                };
+                assert_eq!(command.id, COMMAND_ID);
+                assert_eq!(
+                    command.exit_code,
+                    Some(0),
+                    "{:?}",
+                    command.aggregated_output
+                );
+                assert_eq!(
+                    command.executor_environment_id.as_deref(),
+                    Some(REMOTE_ENVIRONMENT_ID)
+                );
+                command_done = true;
+            }
+            EventMsg::TurnComplete(_) => turn_done = true,
+            _ => {}
+        }
+    }
 
     assert_eq!(
         resumed.thread.environment_selections().await,
@@ -3016,7 +3070,7 @@ async fn ready_before_selection_resolves_resumed_thread_capability_root_after_wa
     );
 
     let requests = response_mock.requests();
-    assert_eq!(requests.len(), 2);
+    assert_eq!(requests.len(), 3);
     assert_eq!(provider.calls.load(Ordering::Relaxed), 2);
     // Provisioning was reported ready before selection, but selection materialization remains
     // nonblocking while the transport starts.

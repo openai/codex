@@ -14,6 +14,7 @@ fn agent_status_uses_bounded_buffered_activity() {
             ThreadItemPayload::CommandExecution {
                 model_context: None,
                 sandbox_type: None,
+                executor_environment_id: None,
                 id: "command-1".to_string(),
                 command: "cargo test -p codex-tui".to_string(),
                 cwd: AbsolutePathBuf::try_from("/workspace")

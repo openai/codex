@@ -100,6 +100,7 @@ pub fn build_command_execution_begin_item(payload: &ExecCommandBeginEvent) -> Th
     ThreadItemPayload::CommandExecution {
         model_context: None,
         sandbox_type: None,
+        executor_environment_id: None,
         id: payload.call_id.clone(),
         plugin_id: payload.plugin_id.clone(),
         script_path: payload.script_path.clone(),
@@ -128,6 +129,7 @@ pub fn build_command_execution_end_item(payload: &ExecCommandEndEvent) -> Thread
     ThreadItemPayload::CommandExecution {
         model_context: None,
         sandbox_type: None,
+        executor_environment_id: None,
         id: payload.call_id.clone(),
         plugin_id: payload.plugin_id.clone(),
         script_path: payload.script_path.clone(),
@@ -209,6 +211,7 @@ pub fn build_item_from_guardian_event(
                 id: id.clone(),
                 model_context: assessment.model_context.clone(),
                 sandbox_type: None,
+                executor_environment_id: None,
                 plugin_id: assessment.plugin_id.clone(),
                 script_path: assessment.script_path.clone(),
                 command,
@@ -249,6 +252,7 @@ pub fn build_item_from_guardian_event(
                 id: id.clone(),
                 model_context: assessment.model_context.clone(),
                 sandbox_type: None,
+                executor_environment_id: None,
                 plugin_id: assessment.plugin_id.clone(),
                 script_path: assessment.script_path.clone(),
                 command,

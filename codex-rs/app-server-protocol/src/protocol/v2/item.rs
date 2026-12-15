@@ -385,6 +385,10 @@ pub enum ThreadItemPayload {
         #[serde(skip)]
         #[schemars(skip)]
         #[ts(skip)]
+        executor_environment_id: Option<String>,
+        #[serde(skip)]
+        #[schemars(skip)]
+        #[ts(skip)]
         model_context: Option<codex_protocol::items::ModelInvocationContext>,
         id: String,
         /// Trusted first-party plugin id when this command resolves to one plugin script.
@@ -1020,6 +1024,7 @@ impl From<CoreTurnItem> for ThreadItemPayload {
                     id: command.id,
                     model_context: command.model_context,
                     sandbox_type: command.sandbox_type,
+                    executor_environment_id: command.executor_environment_id,
                     plugin_id: command.plugin_id,
                     script_path: command.script_path,
                     command: presentation.command,

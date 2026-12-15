@@ -770,9 +770,16 @@ async fn failed_initial_end_for_unstored_process_uses_fallback_output() {
         .await
         .push_chunk(ExecOutputStream::Stdout, b"PARTIAL_TRANSCRIPT");
 
+    let mut process = crate::unified_exec::process_tests::remote_process(
+        codex_exec_server::WriteStatus::Accepted,
+        /*terminate_error*/ None,
+        Some(codex_protocol::sandbox::SandboxType::WindowsMxc),
+    )
+    .await;
+    process.executor_environment_id = Some("executor".to_string());
     emit_failed_initial_exec_end_if_unstored(
         /*process_stored*/ false,
-        Some(codex_protocol::sandbox::SandboxType::WindowsMxc),
+        &process,
         &context,
         &request,
         request.prepared.cwd.clone(),
@@ -795,6 +802,7 @@ async fn failed_initial_end_for_unstored_process_uses_fallback_output() {
         panic!("expected CommandExecution item");
     };
     assert_eq!(item.id, "call-unified-denied");
+    assert_eq!(item.executor_environment_id.as_deref(), Some("executor"));
     assert_eq!(
         item.sandbox_type,
         Some(codex_protocol::sandbox::SandboxType::WindowsMxc)

@@ -16,6 +16,7 @@ fn command_item(status: CommandExecutionStatus) -> ThreadItemPayload {
         script_path: None,
         model_context: None,
         sandbox_type: None,
+        executor_environment_id: None,
         command: "cargo check".to_string(),
         cwd: LegacyAppPathString::from_string("/tmp/project"),
         process_id: None,
