@@ -228,7 +228,7 @@ async fn v2_steps_refresh_metadata_and_preserve_separate_environments() -> TestR
         } else {
             snapshots.clear();
         }
-        expected_metrics.push(expected_catalog_entries("executor", status, count));
+        expected_metrics.push(expected_executor_entries("v2", status, count));
         for _ in 0..2 {
             let step_store = ExtensionData::new("step");
             step_store.insert(snapshots.clone());

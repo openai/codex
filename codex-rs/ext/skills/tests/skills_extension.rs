@@ -475,8 +475,8 @@ async fn host_world_state_records_catalog_metrics_on_publish_and_change() -> Tes
     let published_snapshot = published_snapshot.unwrap();
     assert!(fragment.is_some());
     let mut expected = expected_catalog_metric_samples("host_world_state", /*count*/ 1);
-    let expected_discovery = vec![expected_catalog_entries(
-        "executor", "complete", /*count*/ 0,
+    let expected_discovery = vec![expected_executor_entries(
+        "direct", "complete", /*count*/ 0,
     )];
     assert_eq!(startup_metrics.samples(), expected_discovery);
     assert_eq!(turn_metrics.samples(), expected);
@@ -3324,6 +3324,14 @@ impl ExtensionMetrics for RecordingMetrics {
                     .collect(),
             });
     }
+}
+
+fn expected_executor_entries(version: &str, status: &str, count: i64) -> RecordedHistogram {
+    let mut sample = expected_catalog_entries("executor", status, count);
+    sample
+        .tags
+        .push(("discovery_version".to_string(), version.to_string()));
+    sample
 }
 
 fn expected_catalog_entries(stage: &str, status: &str, count: i64) -> RecordedHistogram {

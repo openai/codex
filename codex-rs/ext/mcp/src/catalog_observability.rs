@@ -13,6 +13,7 @@ pub(crate) fn record_catalog(
         metrics,
         "codex.plugins.catalog.entries",
         stage,
+        /*discovery_version*/ None,
         catalog.entries.len(),
         catalog.is_partial,
         catalog.warnings.len(),

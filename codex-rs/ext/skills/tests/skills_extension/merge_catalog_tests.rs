@@ -464,7 +464,7 @@ async fn v2_merged_skills_preserve_cloud_metadata_and_accepted_plugin_routes() -
         harness.catalog_metrics.samples(),
         vec![
             expected_catalog_entries("cloud", "warning", /*count*/ 2),
-            expected_catalog_entries("executor", "warning", /*count*/ 6),
+            expected_executor_entries("v2", "warning", /*count*/ 6),
         ]
     );
     Ok(())
@@ -749,8 +749,8 @@ async fn v2_only_complete_cloud_catalog_excludes_unmatched_remote_skills() -> Te
         if let Some(status) = cloud_status {
             expected.push(expected_catalog_entries("cloud", status, /*count*/ 0));
         }
-        expected.push(expected_catalog_entries(
-            "executor", "complete", /*count*/ 2,
+        expected.push(expected_executor_entries(
+            "v2", "complete", /*count*/ 2,
         ));
         assert_eq!(harness.catalog_metrics.samples(), expected);
     }
@@ -1334,6 +1334,35 @@ async fn v2_implicit_and_explicit_invocations_retain_their_step_catalog() -> Tes
     assert_eq!(
         read_request_keys(&executor_reads),
         vec![(installed.authority, installed.id, installed.main_prompt)]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn v1_partial_catalog_is_recorded_once_for_repeated_discovery() -> TestResult {
+    let mut executor = provider(Vec::new());
+    executor.catalog.is_partial = true;
+    let mut harness = MergeHarness::new(
+        executor,
+        provider(Vec::new()),
+        TestConfig {
+            cloud_skill_enabled: false,
+            ..default_config()
+        },
+    )
+    .await?;
+    harness.snapshots = None;
+    harness.discovery = Some(ExecutorCapabilityDiscoverySnapshot::new(
+        &harness.roots,
+        vec![Err("discovery unavailable".to_string())],
+        Default::default(),
+    ));
+    for step in ["step-1", "step-2"] {
+        harness.tools(&ExtensionData::new(step)).await;
+    }
+    assert_eq!(
+        harness.catalog_metrics.samples(),
+        vec![expected_executor_entries("v1", "partial", /*count*/ 0)]
     );
     Ok(())
 }

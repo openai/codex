@@ -25,6 +25,7 @@ pub fn record_catalog_entries(
     metrics: Option<&dyn ExtensionMetrics>,
     name: &str,
     stage: &str,
+    discovery_version: Option<&str>,
     entry_count: usize,
     is_partial: bool,
     warning_count: usize,
@@ -39,10 +40,16 @@ pub fn record_catalog_entries(
     } else {
         "complete"
     };
+    let stage = ("stage", stage);
+    let status = ("status", status);
+    let tags: &[_] = match discovery_version {
+        Some(version) => &[stage, status, ("discovery_version", version)],
+        None => &[stage, status],
+    };
     metrics.histogram_with_boundaries(
         name,
         i64::try_from(entry_count).unwrap_or(i64::MAX),
         &[0., 1., 2., 5., 10., 20., 50., 100., 200., 500., 1000.],
-        &[("stage", stage), ("status", status)],
+        tags,
     );
 }

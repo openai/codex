@@ -19,6 +19,7 @@ use crate::catalog::SkillProviderError;
 use crate::catalog::SkillProviderResult;
 use crate::catalog::SkillReadResult;
 use crate::catalog::SkillSourceKind;
+use crate::catalog_observability::CatalogSource;
 use crate::catalog_observability::record_catalog;
 use crate::catalog_state::CachedExecutorCatalog;
 use crate::catalog_state::CachedExecutorDiscoveryCatalog;
@@ -167,7 +168,11 @@ impl SkillsThreadState {
                     let catalog = providers.list_executor_for_turn(query).await;
                     // Failed snapshots are rebuilt for callers, but each is still one observation.
                     if !already_observed {
-                        record_catalog(self.extension_metrics.as_deref(), "executor", &catalog);
+                        record_catalog(
+                            self.extension_metrics.as_deref(),
+                            CatalogSource::ExecutorV2,
+                            &catalog,
+                        );
                     }
                     self.catalog_state
                         .lock()
@@ -209,7 +214,11 @@ impl SkillsThreadState {
             } else {
                 providers.list_executor_for_turn(query).await
             };
-            record_catalog(self.extension_metrics.as_deref(), "executor", &catalog);
+            record_catalog(
+                self.extension_metrics.as_deref(),
+                CatalogSource::Direct,
+                &catalog,
+            );
             self.catalog_state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -255,7 +264,11 @@ impl SkillsThreadState {
         let include_bundled_skills = query.include_bundled_skills;
         let discovered = providers.list_executor_for_turn(query).await;
         if !already_observed {
-            record_catalog(self.extension_metrics.as_deref(), "executor", &discovered);
+            record_catalog(
+                self.extension_metrics.as_deref(),
+                CatalogSource::ExecutorV1,
+                &discovered,
+            );
         }
         let mut state = self
             .catalog_state
@@ -421,7 +434,11 @@ impl SkillsThreadState {
             None
         };
         catalogs.cloud_resources = CloudResourceCache::default();
-        record_catalog(self.extension_metrics.as_deref(), "cloud", &catalog);
+        record_catalog(
+            self.extension_metrics.as_deref(),
+            CatalogSource::Cloud,
+            &catalog,
+        );
         let generation = Arc::new(CloudSkillGeneration {
             auth_cache_key: cache.auth_cache_key.clone(),
             resource_cache_key,
