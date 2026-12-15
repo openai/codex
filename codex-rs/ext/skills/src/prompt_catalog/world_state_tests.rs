@@ -8,6 +8,48 @@ use codex_extension_api::PreviousWorldStateSection::Unknown;
 use pretty_assertions::assert_eq;
 
 #[test]
+fn authority_labels_follow_plugin_name_collisions() {
+    use crate::catalog::SkillSourceKind;
+    use crate::prompt_catalog::catalog_entries;
+
+    let mut step = fixture(/*mask*/ 6);
+    let project = |step: &SkillsStepState| {
+        catalog_entries(
+            &PluginIndex::default(),
+            step,
+            &BTreeMap::new(),
+            &CatalogAccess::default(),
+        )
+    };
+    let shared = project(&step);
+    let mut snapshot = CatalogSnapshot::default();
+    let layout = SkillCatalogLayout::Descriptions;
+    let budget = SkillMetadataBudget::Tokens(1000);
+    let initial = snapshot.update(&shared, layout, budget).unwrap();
+    assert!(initial.contains("- notes (plugin, 1 skill)"));
+
+    // A local plugin now has the same name as the Cloud plugin.
+    for skill in &mut step.catalog.merged.entries {
+        if skill.authority.kind == SkillSourceKind::Executor && skill.plugin_id.is_some() {
+            skill.plugin_id = Some("notes@local".into());
+            skill.remote_plugin_id = None;
+        }
+    }
+    let distinct = project(&step);
+    assert!(
+        snapshot
+            .update(&distinct, layout, SkillMetadataBudget::Tokens(0))
+            .is_none()
+    );
+    let update = snapshot.update(&distinct, layout, budget).unwrap();
+    assert!(update.contains("- notes [cloud] (plugin, 1 skill)"));
+    assert!(update.contains("- notes [executor] (plugin, 1 skill)"));
+    assert!(snapshot.update(&distinct, layout, budget).is_none());
+    let restored = snapshot.update(&shared, layout, budget).unwrap();
+    assert!(restored.contains("- notes (plugin, 1 skill)"));
+}
+
+#[test]
 fn added_rows_fit_the_remaining_window_and_keep_their_allocation() {
     for layout in [
         SkillCatalogLayout::Descriptions,
@@ -26,7 +68,7 @@ fn added_rows_fit_the_remaining_window_and_keep_their_allocation() {
         ] {
             let mut snapshot = CatalogSnapshot::default();
             let body = snapshot.update(&entries, layout, budget).unwrap();
-            assert!(body.contains("- notes [cloud] (plugin, 3 skills) - x"));
+            assert!(body.contains("- notes (plugin, 3 skills) - x"));
             assert!(
                 budget.cost(&format!(
                     "{SKILLS_INSTRUCTIONS_OPEN_TAG}{body}{SKILLS_INSTRUCTIONS_CLOSE_TAG}"

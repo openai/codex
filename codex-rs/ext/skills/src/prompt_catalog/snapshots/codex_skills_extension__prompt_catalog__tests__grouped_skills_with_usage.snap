@@ -12,7 +12,7 @@ To discover and read skills, use the listed filesystem paths or `skills.list` an
 - `r0` = `/skills`
 
 ### Available plugins and skills
-- notes [cloud, executor via skills.installations, r0/notes:find/SKILL.md] (plugin, 1 skill) - Organize notes. | find
+- notes [executor via skills.installations, r0/notes:find/SKILL.md] (plugin, 1 skill) - Organize notes. | find
 - search [cloud skill://cloud/search]
 - search [executor skill://executor/search]
 - search [r0/search/SKILL.md]

@@ -107,11 +107,17 @@ fn catalog_entries(
     let mut aliases = build_alias_plan(&host).unwrap_or_default();
     aliases.preserve_host_roots(published_roots);
     let catalog = VisibleSkillCatalog::new(plugins, step.catalog.merged.entries.iter().chain(host));
+    // Count identities after grouping so multiple installations count as one plugin.
+    let mut name_counts = BTreeMap::new();
+    for plugin in &catalog.plugins {
+        *name_counts.entry(plugin.name).or_insert(0) += 1;
+    }
     let mut entries = Vec::with_capacity(catalog.plugins.len() + catalog.standalone_skills.len());
     for plugin in catalog.plugins {
         let mut entry = Entry {
             id: format!("plugin:{}", plugin.identity.as_str()),
             name: plugin.name.to_owned(),
+            ambiguous_name: name_counts[plugin.name] > 1,
             description: single_line(plugin.description.unwrap_or_default()),
             prioritized: plugin.installed_by_default,
             ..Default::default()
@@ -169,13 +175,18 @@ fn single_line(text: &str) -> String {
 struct Entry {
     id: String,
     name: String,
+    ambiguous_name: bool,
     description: String,
-    // Each printable route owns only the children that can be read through it.
+    // Keep membership by source even when skills.list makes its label redundant.
     routes: BTreeMap<String, BTreeSet<String>>,
     omitted_children: usize,
     prioritized: bool,
     roots: BTreeMap<String, String>,
     access: BTreeMap<String, bool>,
+}
+
+fn show_route(route: &str, ambiguous_name: bool) -> bool {
+    ambiguous_name || !matches!(route, "host" | "cloud" | "executor")
 }
 
 fn plugin_label(count: usize) -> String {
@@ -198,23 +209,30 @@ impl Entry {
             return;
         }
         let count = self.children().len();
-        let header = format!("- {} []{}\n", self.name, plugin_label(count));
+        let header = format!("- {}{}\n", self.name, plugin_label(count));
         let capacity = codex_utils_string::approx_bytes_for_tokens(ENTRY_TOKENS);
-        let route_bytes = self.routes.keys().map(|r| r.len() + 2).sum::<usize>() - 2;
-        if header.len() + route_bytes <= capacity {
+        // Charge two bytes per separator and one extra for the surrounding " []".
+        let cost = |route: &str| {
+            if show_route(route, self.ambiguous_name) {
+                route.len() + 2
+            } else {
+                0
+            }
+        };
+        let route_bytes = self.routes.keys().map(|route| cost(route)).sum::<usize>();
+        if route_bytes == 0 || header.len() + 1 + route_bytes <= capacity {
             return;
         }
         let mut routes = std::mem::take(&mut self.routes)
             .into_iter()
             .collect::<Vec<_>>();
-        routes.sort_by_key(|(path, _)| path.len());
-        let mut used = header.len();
+        routes.sort_by_key(|(path, _)| cost(path));
+        let mut used = header.len() + 1;
         for (route, skills) in routes {
-            let extra = route.len() + if self.routes.is_empty() { 0 } else { 2 };
-            if used + extra > capacity && !self.routes.is_empty() {
+            used += cost(&route);
+            if used > capacity && !self.routes.is_empty() {
                 break;
             }
-            used += extra;
             self.routes.insert(route, skills);
         }
         self.omitted_children = count - self.children().len();
@@ -259,7 +277,7 @@ impl Entry {
                 self.add_route(format!("custom resource {}", skill.rendered_path()), child);
             }
             SkillSourceKind::Host if access.pathless_host.is_some() => {
-                // Routes are always printed, even when the child list is hidden.
+                // Discover unnamed children through the plugin without printing handles.
                 let route =
                     if child.is_some() && step.catalog_layout == SkillCatalogLayout::Descriptions {
                         "host".to_owned()

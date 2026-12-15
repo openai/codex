@@ -189,9 +189,7 @@ async fn grouped_skill_catalog_updates_survive_resume_and_rebuild_at_compaction(
         }
         let block = catalogs[0];
         assert_eq!(
-            block
-                .matches("- writing [cloud, executor] (plugin, 2 skills)")
-                .count(),
+            block.matches("- writing (plugin, 2 skills)").count(),
             1,
             "{block}"
         );
@@ -215,7 +213,7 @@ async fn grouped_skill_catalog_updates_survive_resume_and_rebuild_at_compaction(
             .expect("the grouped catalog is present in this request");
         rows.push_str(&format!("\n{phase}:\n"));
         for line in latest.lines().filter(|line| {
-            ["- outline [", "- copyedit [", "- writing ["]
+            ["- outline [", "- copyedit [", "- writing (plugin,"]
                 .iter()
                 .any(|prefix| line.starts_with(prefix))
         }) {

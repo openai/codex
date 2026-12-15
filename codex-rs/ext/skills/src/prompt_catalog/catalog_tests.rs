@@ -45,9 +45,7 @@ fn layouts_differ_only_in_whether_they_show_plugin_children() {
             .unwrap();
         assert_eq!(
             row,
-            format!(
-                "- notes [cloud, executor, r0/notes:find/SKILL.md] (plugin, 1 skill) - Organize notes.{suffix}"
-            )
+            format!("- notes [r0/notes:find/SKILL.md] (plugin, 1 skill) - Organize notes.{suffix}")
         );
     }
 }
@@ -65,7 +63,7 @@ fn pathless_plugin_routes_only_show_skill_names_in_the_names_layout() {
     for (layout, expected) in [
         (
             SkillCatalogLayout::Descriptions,
-            "- notes [host] (plugin, 2 skills) - Organize notes.",
+            "- notes (plugin, 2 skills) - Organize notes.",
         ),
         (
             SkillCatalogLayout::DescriptionsAndNames,
@@ -200,14 +198,14 @@ fn both_caps_preserve_names_and_share_remaining_space() {
                 .all(|row| approx_token_count(&format!("{row}\n")) <= 100)
         );
         if rows.len() == 1 {
-            assert_eq!(rows[0], "- alpha [cloud] (plugin, 3 skills)");
+            assert_eq!(rows[0], "- alpha (plugin, 3 skills)");
             saw_suffix_omitted = true;
         } else {
             assert_eq!(rows[0].matches('é').count(), rows[1].matches('é').count());
             saw_two_names_only |= rows.iter().all(|row| !row.contains(" - "));
         }
         for row in rows {
-            assert!(row.contains("[cloud] (plugin, 3 skills)"), "{row}");
+            assert!(row.contains("(plugin, 3 skills)"), "{row}");
             observed_child_lists.insert(row.split_once(" | ").map(|(_, names)| names.to_owned()));
             let chars = row.matches('é').count();
             assert!(chars * 2 + "alpha - ".len() <= 64 * 4);
@@ -311,7 +309,7 @@ fn grouped_updates_only_emit_visible_changes_within_the_remaining_window_budget(
                 .body()
                 .clone()
                 .expect_text()
-                .contains("notes [cloud] (plugin, 1 skill) - Save notes.")
+                .contains("notes (plugin, 1 skill) - Save notes.")
         );
         assert!(edited.render_diff(Known(&updated.unwrap())).1.is_none());
         let cost = |body: &str| {

@@ -30,7 +30,11 @@ async fn frozen_cloud_catalog_and_read_use_native_skills_interface(grouped: bool
                     "list",
                     "skills",
                     "list",
-                    r#"{"authority":{"kind":"cloud"}}"#,
+                    if grouped {
+                        r#"{"plugin":"demo"}"#
+                    } else {
+                        r#"{"authority":{"kind":"cloud"}}"#
+                    },
                 ),
                 responses::ev_completed("list-skills"),
             ]),
@@ -127,7 +131,7 @@ stream_max_retries = 0
     assert_eq!(requests.len(), 3);
     let catalog = requests[0].message_input_texts("developer").join("\n");
     if grouped {
-        assert!(catalog.contains("- demo [cloud] (plugin, 1 skill) - Review a draft.\n"));
+        assert!(catalog.contains("- demo (plugin, 1 skill) - Review a draft.\n"));
         assert!(!catalog.contains("demo:work"));
     } else {
         assert!(catalog.contains("- `c0` = `skill://demo`"));

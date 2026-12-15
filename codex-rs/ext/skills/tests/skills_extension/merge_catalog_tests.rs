@@ -347,9 +347,7 @@ async fn grouped_v2_catalog_routes_through_the_cloud_package_to_an_executor() ->
     let tools = harness.tools(&harness.step_store).await;
     let rendered = harness.render().await?;
     assert!(
-        rendered.contains(
-            "- deploy [cloud, executor via skills.installations] (plugin, 1 skill) | work"
-        ),
+        rendered.contains("- deploy [executor via skills.installations] (plugin, 1 skill) | work"),
         "{rendered}"
     );
     let list = call_tool(&tools, "list", json!({"authority":{"kind":"cloud"}})).await?;
