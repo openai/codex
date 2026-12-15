@@ -1421,13 +1421,7 @@ impl NetworkProxy {
             runtime_settings.allow_local_binding,
             runtime_settings.mitm_ca_trust_bundle.as_ref(),
         );
-        let credential_environment_id = environment_id
-            .or_else(|| {
-                self.execution_scope
-                    .as_ref()
-                    .map(|scope| scope.environment_id.as_str())
-            })
-            .or(self.state.environment_id());
+        let credential_environment_id = environment_id.or(self.credential_environment_id());
         self.state
             .virtualize_child_credentials_for_environment(env, credential_environment_id);
         if let Some(execution_scope) = self.execution_scope.as_ref() {
@@ -1493,13 +1487,8 @@ impl NetworkProxy {
     /// the proxy. Actual child execution must use `apply_to_env` instead.
     pub fn apply_to_env_for_snapshot(&self, env: &mut HashMap<String, String>) -> Result<()> {
         self.apply_to_env(env)?;
-        let environment_id = self
-            .execution_scope
-            .as_ref()
-            .map(|scope| scope.environment_id.as_str())
-            .or(self.state.environment_id());
         self.state
-            .virtualize_snapshot_credentials(env, environment_id);
+            .virtualize_snapshot_credentials(env, self.credential_environment_id());
         Ok(())
     }
 
@@ -1548,6 +1537,64 @@ impl NetworkProxy {
         env: &HashMap<String, String>,
     ) -> bool {
         self.state.virtualize_brokered_text(text, env)
+    }
+
+    /// Masks one plaintext field using existing environment-scoped broker provider registrations.
+    /// An unscoped controller supplies the environment that owns the field. A scoped proxy
+    /// uses its own environment and refuses a conflicting caller-supplied identity.
+    /// A disabled broker passes text through for its own scope.
+    /// `None` means the entire field must be withheld, including on ambiguity or exceeded limits.
+    pub fn mask_context_text_for_environment<'a>(
+        &self,
+        text: &'a str,
+        environment_id: Option<&str>,
+    ) -> Option<std::borrow::Cow<'a, str>> {
+        let scope = self.credential_environment_id();
+        if let (Some(scope), Some(requested)) = (scope, environment_id)
+            && scope != requested
+        {
+            return None;
+        }
+        self.state.mask_context_text(text, scope.or(environment_id))
+    }
+
+    /// Checks adjacent text blocks both separately and joined, preserving block boundaries.
+    /// Withhold the entire run on `None`, including a scope conflict or an ambiguous match.
+    pub fn redact_context_blocks_for_environment(
+        &self,
+        blocks: &[&str],
+        environment_id: Option<&str>,
+    ) -> Option<Vec<String>> {
+        let scope = self.credential_environment_id();
+        if let (Some(scope), Some(requested)) = (scope, environment_id)
+            && scope != requested
+        {
+            return None;
+        }
+        self.state
+            .redact_context_blocks(blocks, scope.or(environment_id))
+    }
+
+    /// Reuses existing in-scope aliases and redacts other matches. Returns `None` for unchanged text.
+    /// Pass `None` for text that must be withheld regardless of its contents, such as partial output.
+    pub fn context_text_replacement(
+        &self,
+        text: Option<&str>,
+        environment_id: Option<&str>,
+    ) -> Option<String> {
+        let scope = self.credential_environment_id();
+        let conflicting = scope
+            .zip(environment_id)
+            .is_some_and(|(scope, id)| scope != id);
+        self.state
+            .context_text_replacement(text.filter(|_| !conflicting), scope.or(environment_id))
+    }
+
+    fn credential_environment_id(&self) -> Option<&str> {
+        self.execution_scope
+            .as_ref()
+            .map(|scope| scope.environment_id.as_str())
+            .or(self.state.environment_id())
     }
 
     /// Applies the selected failure mode to recognized credentials left unmasked after preparation.
@@ -2686,6 +2733,13 @@ mod tests {
             .await?;
         let handle = proxy.run().await?;
         let real = "ghp-private-context-test";
+        let scoped = proxy.for_execution(
+            "snapshot-context",
+            "text-test",
+            "text-test-attribution".to_string(),
+            /*environment_policy*/ None,
+            /*fallback_policy_decider*/ None,
+        )?;
         for previous in [None, Some(""), Some("visible.example")] {
             let mut env = HashMap::from([("GH_ENTERPRISE_TOKEN".to_string(), real.to_string())]);
             if let Some(previous) = previous {
@@ -2700,6 +2754,24 @@ mod tests {
             assert_eq!(prepared.env.get("GH_HOST").map(String::as_str), previous);
             let dummy = &prepared.env["GH_ENTERPRISE_TOKEN"];
             assert_ne!(dummy, real);
+            assert_eq!(
+                scoped
+                    .mask_context_text_for_environment(real, /*environment_id*/ None)
+                    .as_deref(),
+                Some(dummy.as_str())
+            );
+            assert_eq!(
+                scoped.mask_context_text_for_environment(real, Some("sibling")),
+                None
+            );
+            assert_eq!(
+                proxy.mask_context_text_for_environment(dummy, Some("sibling")),
+                None
+            );
+            assert_eq!(
+                scoped.redact_context_blocks_for_environment(&[real, ""], Some("sibling")),
+                None
+            );
             for (host, expected) in [
                 ("private.enterprise.example", real),
                 ("visible.example", dummy.as_str()),

@@ -405,12 +405,19 @@ pub(super) fn is_operational_path_match(text: &str, start: usize, end: usize) ->
     path.has_root() || path.components().count() > 1 || value.contains('\\')
 }
 
-fn ignored_credential_match(
+pub(super) fn ignored_credential_match(
     provider: &providers::CredentialProvider,
     text: &str,
     start: usize,
     credential: &str,
 ) -> bool {
+    // Only a digest starting before the minimum token length can be a path artifact.
+    // Keep this lookup bounded even if a candidate contains many different digest segments.
+    const HEX_DIGEST_LEN: usize = 64;
+    let search_end = credential
+        .len()
+        .min(provider.minimum_credential_len + HEX_DIGEST_LEN - 1);
+    let digest_prefix = &credential.as_bytes()[..search_end];
     provider
         .ignored_credential_prefixes
         .iter()
@@ -423,11 +430,11 @@ fn ignored_credential_match(
                 .credential_watermark
                 .is_none_or(|watermark| !credential.contains(watermark))
             && credential[3..].split(['-', '_']).any(|segment| {
-                segment.len() == 64
+                segment.len() == HEX_DIGEST_LEN
                     && segment.bytes().all(|byte| byte.is_ascii_hexdigit())
-                    && credential
-                        .find(segment)
-                        .is_some_and(|offset| offset < provider.minimum_credential_len)
+                    && digest_prefix
+                        .windows(HEX_DIGEST_LEN)
+                        .any(|window| window == segment.as_bytes())
             })
             && text[..start]
                 .rsplit(|character: char| {

@@ -228,6 +228,39 @@ impl ConfiguredCredentialProvider {
             .any(|pattern| pattern.full_matcher.is_match(value))
     }
 
+    /// Check every recognized plaintext span, including short and overlapping matches that
+    /// environment discovery can skip. Charge each suffix search before examining it.
+    pub(super) fn check_context_matches(
+        &self,
+        text: &str,
+        budget: &mut usize,
+        mut accept: impl FnMut(std::ops::Range<usize>) -> bool,
+    ) -> Option<()> {
+        for pattern in &self.patterns {
+            *budget = budget.checked_sub(text.len() + 1)?;
+            if pattern.full_matcher.is_match(text) && !accept(0..text.len()) {
+                return None;
+            }
+            let mut offset = 0;
+            let mut cache = None;
+            while offset < text.len() {
+                *budget = budget.checked_sub(text.len() - offset)?;
+                let Some(found) = pattern.matcher.find_at(text, offset) else {
+                    break;
+                };
+                let start = found.start();
+                let input = Input::new(text).range(start..).anchored(Anchored::Yes);
+                let cache = cache.get_or_insert_with(|| pattern.longest_matcher.create_cache());
+                let matched = pattern.longest_matcher.find(cache, input)?;
+                if !accept(matched.range()) {
+                    return None;
+                }
+                offset = start + text[start..].chars().next()?.len_utf8();
+            }
+        }
+        Some(())
+    }
+
     pub(super) fn find_credential_matches<'a>(
         &'a self,
         value: &'a str,

@@ -839,6 +839,33 @@ impl NetworkProxyState {
         self.credential_broker().virtualize_text(text, env)
     }
 
+    pub(crate) fn mask_context_text<'a>(
+        &self,
+        text: &'a str,
+        environment_id: Option<&str>,
+    ) -> Option<std::borrow::Cow<'a, str>> {
+        self.credential_broker()
+            .mask_context_text(text, environment_id)
+    }
+
+    pub(crate) fn redact_context_blocks(
+        &self,
+        blocks: &[&str],
+        environment_id: Option<&str>,
+    ) -> Option<Vec<String>> {
+        self.credential_broker()
+            .redact_context_blocks(blocks, environment_id)
+    }
+
+    pub(crate) fn context_text_replacement(
+        &self,
+        text: Option<&str>,
+        environment_id: Option<&str>,
+    ) -> Option<String> {
+        self.credential_broker()
+            .context_text_replacement(text, environment_id)
+    }
+
     pub(crate) fn handle_unmasked_credentials(
         &self,
         env: &mut HashMap<String, String>,

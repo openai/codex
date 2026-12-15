@@ -1,4 +1,5 @@
 mod configured;
+mod context_text;
 mod destination;
 mod environment;
 mod file;
@@ -358,6 +359,8 @@ fn env_contains_credential_value(env: &HashMap<String, String>, credential: &str
             && !crate::is_managed_proxy_env_var(key, value)
     })
 }
+
+const REDACTED: &str = "[redacted]";
 
 impl CredentialBroker {
     pub(crate) fn new(enabled: bool) -> Self {
@@ -1208,6 +1211,45 @@ impl CredentialBroker {
         matching::virtualize_text(&state, text, env)
     }
 
+    pub(crate) fn mask_context_text<'a>(
+        &self,
+        text: &'a str,
+        environment_id: Option<&str>,
+    ) -> Option<std::borrow::Cow<'a, str>> {
+        context_text::mask(&self.read_state(), text, environment_id)
+    }
+
+    pub(crate) fn redact_context_blocks(
+        &self,
+        blocks: &[&str],
+        environment_id: Option<&str>,
+    ) -> Option<Vec<String>> {
+        context_text::redact_blocks(&self.read_state(), blocks, environment_id)
+    }
+
+    pub(crate) fn context_text_replacement(
+        &self,
+        text: Option<&str>,
+        environment_id: Option<&str>,
+    ) -> Option<String> {
+        let state = self.read_state();
+        if state.enabled
+            && let Some(text) = text
+            && let Some(checked) = context_text::mask_field(
+                &state,
+                text,
+                environment_id,
+                context_text::Substitution::RedactUnmatched,
+            )
+        {
+            return match checked {
+                std::borrow::Cow::Borrowed(_) => None,
+                std::borrow::Cow::Owned(text) => Some(text),
+            };
+        }
+        Some(state.safe_redaction_marker().to_owned())
+    }
+
     pub(crate) fn handle_unmasked_credentials(
         &self,
         env: &mut HashMap<String, String>,
@@ -1578,6 +1620,28 @@ fn brokerable_credential_value<'a>(
 }
 
 impl CredentialBrokerState {
+    fn safe_redaction_marker(&self) -> &'static str {
+        let marker = REDACTED;
+        // A configured provider can issue the marker itself as a usable alias.
+        // Check every scope and provider, even before the first credential is registered.
+        let in_marker = |value: &str| !value.is_empty() && marker.contains(value);
+        let mut budget = context_text::SCAN_BUDGET_BYTES;
+        let collides = self
+            .credential_owners
+            .iter()
+            .any(|owner| in_marker(&owner.real_value))
+            || self
+                .credentials
+                .iter()
+                .any(|record| in_marker(&record.real_value) || in_marker(&record.dummy_value))
+            || self.configured_providers.iter().any(|provider| {
+                provider
+                    .check_context_matches(marker, &mut budget, |_| false)
+                    .is_none()
+            });
+        if collides { "" } else { marker }
+    }
+
     fn restore_child_env(
         &self,
         env: &mut HashMap<String, String>,
