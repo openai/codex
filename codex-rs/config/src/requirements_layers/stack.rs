@@ -334,6 +334,7 @@ fn populate_merged_regular_fields_with_sources(
         hooks: _,
         mcp_servers,
         plugins,
+        workspace_announcements,
         marketplaces,
         otel: _,
         apps,
@@ -398,6 +399,7 @@ fn populate_merged_regular_fields_with_sources(
     set_sourced!(feature_requirements, &["features", "feature_requirements"]);
     set_sourced!(mcp_servers, &["mcp_servers"]);
     set_sourced!(plugins, &["plugins"]);
+    set_sourced!(workspace_announcements, &["workspace_announcements"]);
     set_sourced!(marketplaces, &["marketplaces"]);
     set_sourced!(apps, &["apps"]);
     set_sourced!(enforce_residency, &["enforce_residency"]);

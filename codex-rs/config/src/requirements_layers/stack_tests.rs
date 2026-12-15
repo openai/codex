@@ -69,6 +69,42 @@ fn empty_layers_compose_to_none() {
 }
 
 #[test]
+fn higher_priority_workspace_announcements_replace_the_list_in_file_order() {
+    let low = r#"workspace_announcements = [{ id = "old", message = "Old notice" }]"#;
+    let message = "é".repeat(200);
+    let high = format!(
+        r#"
+[[workspace_announcements]]
+id = "z"
+message = "{message}"
+
+[[workspace_announcements]]
+id = "a"
+message = "Another notice"
+"#
+    );
+    let composed = compose(vec![layer("low", "Low", low), layer("high", "High", &high)])
+        .expect("compose workspace announcements")
+        .expect("announcements alone are requirements");
+    assert_eq!(
+        composed.workspace_announcements,
+        Some(vec![
+            crate::WorkspaceAnnouncementToml {
+                id: "z".to_string(),
+                message,
+            },
+            crate::WorkspaceAnnouncementToml {
+                id: "a".to_string(),
+                message: "Another notice".to_string(),
+            },
+        ])
+    );
+
+    let clear = "workspace_announcements = []";
+    assert_composed(low, clear, clear);
+}
+
+#[test]
 fn allow_local_defaults_to_true_after_composition() {
     for (contents, configured, allowed) in [
         ("", None, true),

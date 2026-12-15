@@ -70,6 +70,10 @@ fn merge_unset_fields_copies_every_field_and_sets_sources() {
             service_tier: Some("fast".to_string()),
         }),
     };
+    let workspace_announcements = vec![WorkspaceAnnouncementToml {
+        id: "maintenance".to_string(),
+        message: "Scheduled maintenance on Friday.".to_string(),
+    }];
     let sqlite_home = AbsolutePathBuf::try_from(std::env::temp_dir().join("managed-state"))
         .expect("managed sqlite home should be absolute");
     let log_dir = AbsolutePathBuf::try_from(std::env::temp_dir().join("managed-logs"))
@@ -130,6 +134,7 @@ fn merge_unset_fields_copies_every_field_and_sets_sources() {
         hooks: None,
         mcp_servers: None,
         plugins: None,
+        workspace_announcements: Some(workspace_announcements.clone()),
         marketplaces: None,
         otel: Some(Box::new(OtelRequirementsToml {
             environment: Some("managed".to_string()),
@@ -221,6 +226,7 @@ fn merge_unset_fields_copies_every_field_and_sets_sources() {
             hooks: None,
             mcp_servers: None,
             plugins: None,
+            workspace_announcements: Some(Sourced::new(workspace_announcements, source.clone())),
             marketplaces: None,
             otel: Some(Box::new(Sourced::new(
                 OtelRequirementsToml {

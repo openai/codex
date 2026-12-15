@@ -33,6 +33,28 @@ fn system_requirements_toml_file_for_test() -> Result<AbsolutePathBuf> {
 }
 
 #[test]
+fn rejects_invalid_workspace_announcements() {
+    let over_limit = "é".repeat(201);
+    for entries in [
+        "['a', 'Notice']",
+        "{ message = 'Notice' }",
+        "{ id = 'a' }",
+        "{ id = 1, message = 'Notice' }",
+        "{ id = 'a', message = false }",
+        "{ id = '  ', message = 'Notice' }",
+        "{ id = 'a', message = '  ' }",
+        "{ id = 'a', message = 'First' }, { id = 'a', message = 'Second' }",
+        &format!("{{ id = 'a', message = '{over_limit}' }}"),
+    ] {
+        let input = format!("workspace_announcements = [{entries}]");
+        assert!(
+            from_str::<ConfigRequirementsToml>(&input).is_err(),
+            "{input}"
+        );
+    }
+}
+
+#[test]
 fn exact_requirement_for_config_path_matches_overlapping_paths() {
     let managed_path = AbsolutePathBuf::try_from(std::env::temp_dir().join("managed"))
         .expect("managed path should be absolute");

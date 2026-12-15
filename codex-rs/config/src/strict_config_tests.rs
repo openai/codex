@@ -5,6 +5,7 @@ use crate::ConfigRequirements;
 use crate::config_toml::ConfigToml;
 use crate::diagnostics::TextPosition;
 use crate::diagnostics::TextRange;
+use codex_protocol::models::PermissionProfile;
 use pretty_assertions::assert_eq;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -303,6 +304,37 @@ fn removed_settings_have_migration_hints(contents: &str, expected: &str) {
     assert_eq!(
         ignored_config_warning(&config, &[]).as_deref(),
         Some(expected)
+    );
+}
+
+#[test]
+fn sandbox_policy_must_precede_workspace_announcements() {
+    let config = ConfigLayerStack::default();
+    let announcement = "[[workspace_announcements]]\nid = 'update'\nmessage = 'New release'";
+    let policy = "allowed_sandbox_modes = ['read-only']";
+    let misplaced = RequirementsLayerEntry::from_toml(
+        crate::RequirementSource::Unknown,
+        format!("{announcement}\n{policy}"),
+    );
+    assert_eq!(
+        ignored_config_warning(&config, &[misplaced]).as_deref(),
+        Some(
+            "Codex is ignoring 1 unrecognized configuration setting. Check for typos or deprecated settings.\n  requirements (<unspecified>): `workspace_announcements.0.allowed_sandbox_modes` is ignored."
+        )
+    );
+
+    let valid = [RequirementsLayerEntry::from_toml(
+        crate::RequirementSource::Unknown,
+        format!("{policy}\n{announcement}"),
+    )];
+    assert_eq!(ignored_config_warning(&config, &valid), None);
+    let merged = crate::compose_requirements(valid).unwrap().unwrap();
+    let requirements = ConfigRequirements::try_from(merged).unwrap();
+    assert!(
+        requirements
+            .permission_profile
+            .can_set(&PermissionProfile::Disabled)
+            .is_err()
     );
 }
 
