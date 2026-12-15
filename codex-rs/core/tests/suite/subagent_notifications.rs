@@ -108,6 +108,9 @@ use super::direct_tool_metadata::tool_call_metadata;
 #[path = "spawn_settings_tests.rs"]
 mod spawn_settings_tests;
 
+#[path = "collab_local_media_tests.rs"]
+mod collab_local_media_tests;
+
 #[path = "guardian_subagent_notification_tests.rs"]
 mod guardian_subagent_notification_tests;
 

@@ -290,6 +290,34 @@ async fn spawn_agent_rejects_empty_message() {
 }
 
 #[tokio::test]
+async fn spawn_agent_rejects_local_attachments_with_multiple_selected_environments() {
+    let (session, mut turn) = make_session_and_context().await;
+    let environments = &mut turn.initial_environments.environments;
+    let mut selection = environments[0].selection().clone();
+    selection.environment_id = "other".to_string();
+    environments.push(TurnEnvironmentState::Failed {
+        selection,
+        required_skills: Vec::new(),
+        error: "offline".to_string(),
+    });
+    let invocation = invocation(
+        Arc::new(session),
+        Arc::new(turn),
+        "spawn_agent",
+        function_payload(json!({"items": [{"type": "local_audio", "path": "clip.wav"}]})),
+    );
+    let Err(err) = SpawnAgentHandler::default().handle(invocation).await else {
+        panic!("ambiguous attachment should be rejected");
+    };
+    assert_eq!(
+        err,
+        FunctionCallError::RespondToModel(
+            "Local attachments require exactly one selected environment.".to_string()
+        )
+    );
+}
+
+#[tokio::test]
 async fn spawn_agent_rejects_when_message_and_items_are_both_set() {
     let (session, turn) = make_session_and_context().await;
     let invocation = invocation(

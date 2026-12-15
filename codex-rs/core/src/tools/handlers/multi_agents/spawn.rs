@@ -59,6 +59,7 @@ async fn handle_spawn_agent(
     let ToolInvocation {
         session,
         step_context,
+        environments,
         payload,
         call_id,
         ..
@@ -81,10 +82,15 @@ async fn handle_spawn_agent(
             "Agent depth limit reached. Solve the task yourself.".to_string(),
         ));
     }
-    let input_items = input_items
-        .into_iter()
-        .map(ResolvedUserInput::from_client)
-        .collect();
+    let mut resolved_items = Vec::with_capacity(input_items.len());
+    for item in input_items {
+        let resolved = ResolvedUserInput::resolve_in_executor(item, || {
+            delegated_media_source(&step_context, &environments)
+        })
+        .await
+        .map_err(FunctionCallError::RespondToModel)?;
+        resolved_items.push(resolved);
+    }
     let prepared = prepare_agent_spawn_config(
         &session,
         step_context.as_ref(),
@@ -124,7 +130,7 @@ async fn handle_spawn_agent(
         .spawn(SpawnRequest {
             caller: session.thread_id,
             config,
-            input: AgentInput::UserInput(input_items),
+            input: AgentInput::UserInput(resolved_items),
             source: thread_spawn_source(
                 session.thread_id,
                 &turn.session_source,

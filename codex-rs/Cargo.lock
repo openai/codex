@@ -5673,9 +5673,12 @@ name = "codex-user-input"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "codex-file-system",
  "codex-protocol",
  "codex-utils-image",
+ "codex-utils-path-uri",
  "derive_more 2.1.1",
+ "futures",
  "pretty_assertions",
  "serde",
  "serde_json",

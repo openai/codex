@@ -38,6 +38,8 @@ impl Handler {
         let ToolInvocation {
             session,
             turn,
+            step_context,
+            environments,
             payload,
             call_id,
             ..
@@ -47,10 +49,15 @@ impl Handler {
         let receiver_thread_id = parse_agent_id_target(&args.target)?;
         let input_items = parse_collab_input(args.message, args.items)?;
         let prompt = render_input_preview(&input_items);
-        let input_items = input_items
-            .into_iter()
-            .map(ResolvedUserInput::from_client)
-            .collect();
+        let mut resolved_items = Vec::with_capacity(input_items.len());
+        for item in input_items {
+            let resolved = ResolvedUserInput::resolve_in_executor(item, || {
+                delegated_media_source(&step_context, &environments)
+            })
+            .await
+            .map_err(FunctionCallError::RespondToModel)?;
+            resolved_items.push(resolved);
+        }
         let local_agent_control = session
             .services
             .local_agent_runtime
@@ -101,7 +108,7 @@ impl Handler {
         let result = local_agent_control
             .send_input_to_thread(
                 &thread,
-                input_items,
+                resolved_items,
                 crate::TurnStartOptions {
                     parent_turn_id: Some(turn.sub_id.clone()),
                     root_turn_id: turn.turn_metadata_state.root_turn_id(),

@@ -984,6 +984,8 @@ pub enum PathUriParseError {
     FragmentNotAllowed,
     #[error("path `{0}` must resolve to a relative descendant when joining a path URI")]
     JoinPathMustBeDescendant(String),
+    #[error("path contains a parent component: {0}")]
+    ParentComponent(String),
 }
 
 /// Path syntax used to render a [`PathUri`] as an operating-system path.

@@ -3,6 +3,26 @@ use crate::PathUri;
 use crate::PathUriParseError;
 
 impl PathUri {
+    /// Like [`Self::join_native_bytes`], but rejects `..` before lexical normalization
+    /// can change which file a path through a symlink refers to.
+    pub fn join_native_no_dotdot(&self, path: &[u8]) -> Result<Self, PathUriParseError> {
+        let windows = self.infer_path_convention() == Some(PathConvention::Windows);
+        // A drive-relative path can start with a parent component directly after the colon.
+        let components = match path {
+            [drive, b':', rest @ ..] if windows && drive.is_ascii_alphabetic() => rest,
+            _ => path,
+        };
+        if components
+            .split(|&byte| byte == b'/' || (windows && byte == b'\\'))
+            .any(|component| component == b"..")
+        {
+            return Err(PathUriParseError::ParentComponent(
+                String::from_utf8_lossy(path).into_owned(),
+            ));
+        }
+        self.join_native_bytes(path)
+    }
+
     /// Resolves a native path stored as bytes, using this URI's path convention.
     ///
     /// UTF-8 paths follow [`Self::join`]. Non-UTF-8 POSIX names are preserved
