@@ -186,6 +186,11 @@ impl ClientToolCatalog {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) async fn block_catalog_reads(&self) -> impl Drop + '_ {
+        self.current.write().await
+    }
+
     pub(crate) fn notifications_current(&self, notifications: &ToolListRevision) -> bool {
         self.listed_notification_revision.load(Ordering::Acquire) == notifications.current()
     }

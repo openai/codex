@@ -3905,7 +3905,7 @@ async fn capture_binding_uses_cache_published_during_optional_startup() {
     );
     assert!(catalog(McpProtocolMode::DiscoverLocalStdio).is_none());
     let cache_context = catalog(McpProtocolMode::V20260728).expect("modern catalog");
-    let (mut client, started, _release) = create_gated_async_managed_client(
+    let (mut client, started, release) = create_gated_async_managed_client(
         create_test_managed_client(vec![create_test_tool("pending", "live_tool")]).await,
     );
     client.tool_catalog_cache_context = Some(cache_context.clone());
@@ -3915,6 +3915,12 @@ async fn capture_binding_uses_cache_published_during_optional_startup() {
         /*prefix_mcp_tool_names*/ true,
     );
     manager.insert_test_client("pending", client);
+    let server = McpServerKey::unscoped("pending");
+    manager
+        .servers
+        .get_mut(&server)
+        .expect("pending server")
+        .startup_readiness = McpStartupReadiness::Catalog;
     let manager = Arc::new(manager);
 
     let binding = capture_binding(&manager);
@@ -3932,7 +3938,7 @@ async fn capture_binding_uses_cache_published_during_optional_startup() {
 
     let binding = binding.await;
     assert!(
-        !manager.servers[&McpServerKey::unscoped("pending")]
+        !manager.servers[&server]
             .connection
             .client
             .startup_complete
@@ -3941,6 +3947,33 @@ async fn capture_binding_uses_cache_published_during_optional_startup() {
     assert_eq!(
         model_tool_names(binding.tools()),
         HashSet::from([ToolName::namespaced("mcp__pending", "peer_tool")]),
+    );
+
+    // Startup can finish between the cache lookup and rebinding. The cached
+    // server has no ready client for the per-client revision checks.
+    let revisions = manager
+        .stable_catalog_revisions(&[], &HashSet::new())
+        .await
+        .expect("cached catalog");
+    release.send(()).expect("finish startup");
+    assert!(manager.wait_for_server_startup(&server).await);
+    assert!(
+        manager
+            .rebind_catalog(
+                Arc::clone(&binding.catalog),
+                &revisions,
+                binding.config(),
+                binding.plugins_available(),
+                /*required_servers*/ &[],
+                /*required_plugins*/ &HashSet::new(),
+            )
+            .await
+            .is_none(),
+        "the live catalog must replace the cached declarations"
+    );
+    assert_eq!(
+        model_tool_names(capture_binding(&manager).await.tools()),
+        HashSet::from([ToolName::namespaced("mcp__pending", "live_tool")]),
     );
 }
 
@@ -6620,6 +6653,34 @@ async fn reconciliation_reuses_connection_without_relisting_regular_tools() -> a
             .await
     });
     started.await?;
+    // A notification can arrive between scanning revisions and rebinding a cached catalog.
+    let revisions = reconciled
+        .stable_catalog_revisions(&[], &HashSet::new())
+        .await
+        .expect("stable before notification");
+    let required_plugins = HashSet::new();
+    let rebind = || {
+        reconciled.rebind_catalog(
+            Arc::clone(&new_step.catalog),
+            &revisions,
+            new_step.config(),
+            new_step.plugins_available(),
+            /*required_servers*/ &[],
+            &required_plugins,
+        )
+    };
+    assert!(rebind().await.is_some());
+
+    // Pause the revision scan after the pending check but before the catalog read.
+    let docs = reconciled.servers[&McpServerKey::unscoped("docs")]
+        .connection
+        .client
+        .ready_client()
+        .expect("ready client");
+    let guard = docs.tool_catalog.block_catalog_reads().await;
+    let mut scan = std::pin::pin!(reconciled.stable_catalog_revisions(&[], &required_plugins));
+    assert!(futures::poll!(&mut scan).is_pending());
+
     // Refresh must not wait for this admitted call or lose healthy resource endpoints.
     client
         .call_tool(
@@ -6629,6 +6690,12 @@ async fn reconciliation_reuses_connection_without_relisting_regular_tools() -> a
             /*timeout*/ None,
         )
         .await?;
+    drop(guard);
+    assert!(
+        scan.await.is_none(),
+        "notification during the scan invalidates it"
+    );
+    assert!(rebind().await.is_none(), "must recapture notified tools");
     assert!(
         reconciled
             .stable_catalog_revisions(&[], &HashSet::new())
