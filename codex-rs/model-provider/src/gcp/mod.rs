@@ -156,20 +156,21 @@ impl ModelProvider for GcpModelProvider {
         } else {
             codex_models_manager::ModelOrigin::Provider
         };
-        let mut model_catalog = config_model_catalog
-            .or_else(|| codex_models_manager::bundled_models_response().ok())
-            .unwrap_or_default();
-        model_catalog.models.retain(|model| {
-            matches!(
-                model.slug.as_str(),
-                "gpt-6-astra"
-                    | "gpt-6-luna"
-                    | "gpt-6.1-sol"
-                    | "gpt-6.1-terra"
-                    | "gpt-6.2-astra"
-                    | "gpt-6.2-sol"
-                    | "gpt-6.3-astra"
-            )
+        let mut model_catalog = config_model_catalog.unwrap_or_else(|| {
+            let mut catalog = codex_models_manager::bundled_models_response().unwrap_or_default();
+            catalog.models.retain(|model| {
+                matches!(
+                    model.slug.as_str(),
+                    "gpt-6-astra"
+                        | "gpt-6-luna"
+                        | "gpt-6.1-sol"
+                        | "gpt-6.1-terra"
+                        | "gpt-6.2-astra"
+                        | "gpt-6.2-sol"
+                        | "gpt-6.3-astra"
+                )
+            });
+            catalog
         });
         // Vertex does not support Fast, advertised as `fast` or `priority`.
         let is_fast = |tier: &str| ServiceTier::from_request_value(tier) == Some(ServiceTier::Fast);

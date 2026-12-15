@@ -104,11 +104,12 @@ async fn setup_gcp_saves_overrides_restores_adc_and_refreshes_catalog() -> Resul
         .context("bundled catalog must include a supported Vertex model")?;
     model.visibility = ModelVisibility::List;
     model.supported_in_api = true;
-    let mut unsupported_model = model.clone();
-    unsupported_model.slug = "test-non-vertex-model".to_string();
-    // Make the startup catalog's default distinguishable from the GCP default.
-    unsupported_model.priority = model.priority - 1;
-    catalog.models.push(unsupported_model);
+    let mut custom_model = model.clone();
+    custom_model.slug = "custom-vertex-model".to_string();
+    custom_model.priority = model.priority - 1;
+    // Switching providers should keep the custom default and remove Fast.
+    custom_model.additional_speed_tiers = vec!["fast".to_string()];
+    catalog.models.push(custom_model);
     let catalog_path = home.join("models.json");
     std::fs::write(&catalog_path, serde_json::to_vec(&catalog)?)?;
     let config_path = home.join("config.toml");
@@ -139,6 +140,8 @@ async fn setup_gcp_saves_overrides_restores_adc_and_refreshes_catalog() -> Resul
         })
         .await?;
     assert_eq!(before.data.len(), 2);
+    assert_eq!(before.data[0].model, "custom-vertex-model");
+    assert_eq!(before.data[0].additional_speed_tiers, ["fast"]);
 
     let _: GcpSetupResponse = app_server
         .request(|request_id| ClientRequest::GcpSetup {
@@ -165,8 +168,11 @@ async fn setup_gcp_saves_overrides_restores_adc_and_refreshes_catalog() -> Resul
             params: ModelListParams::default(),
         })
         .await?;
-    assert_eq!(after.data.len(), 1);
-    assert_eq!(after.data[0].model, "gpt-6.1-sol");
+    assert_eq!(after.data.len(), 2);
+    assert_eq!(after.data[0].model, "custom-vertex-model");
+    assert!(after.data[0].is_default);
+    assert!(after.data[0].additional_speed_tiers.is_empty());
+    assert_eq!(after.data[1].model, "gpt-6.1-sol");
 
     // A managed GCP selection takes precedence without replacing the user's preference.
     expected_config["model_provider"] = json!("openai");

@@ -270,6 +270,9 @@ async fn bundled_vertex_models_filter_catalog_and_normalize_capabilities() {
             .clone()
     })
     .collect();
+    let configured = provider.models_manager_without_cache(Some(ModelsResponse {
+        models: expected.clone(),
+    }));
     for model in &mut expected {
         model.apply_patch_tool_type = None;
         model.additional_speed_tiers.clear();
@@ -284,9 +287,6 @@ async fn bundled_vertex_models_filter_catalog_and_normalize_capabilities() {
     }
 
     assert_eq!(manager.get_remote_models().await, expected);
-    let configured = provider.models_manager_without_cache(Some(ModelsResponse {
-        models: bundled_models,
-    }));
     assert_eq!(configured.get_remote_models().await, expected);
     assert_eq!(
         manager
@@ -308,7 +308,7 @@ async fn bundled_vertex_models_filter_catalog_and_normalize_capabilities() {
 }
 
 #[tokio::test]
-async fn configured_vertex_models_preserve_tool_mode_response_format_and_custom_tiers() {
+async fn custom_vertex_slugs_preserve_tool_mode_response_format_and_custom_tiers() {
     for (model, use_responses_lite, tool_mode) in [
         ("gpt-6.1-sol", false, ToolMode::Direct),
         ("gpt-6.1-terra", true, ToolMode::CodeModeOnly),
@@ -323,6 +323,7 @@ async fn configured_vertex_models_preserve_tool_mode_response_format_and_custom_
             .into_iter()
             .find(|info| info.slug == model)
             .expect("bundled model catalog should contain the supported Vertex model");
+        configured_model.slug = format!("custom-{model}");
         configured_model.use_responses_lite = use_responses_lite;
         configured_model.tool_mode = Some(tool_mode);
         configured_model.apply_patch_tool_type = Some(ApplyPatchToolType::Freeform);
@@ -341,12 +342,8 @@ async fn configured_vertex_models_preserve_tool_mode_response_format_and_custom_
         expected_model.apply_patch_tool_type = None;
         expected_model.additional_speed_tiers = vec![custom_tier.id.clone()];
         expected_model.service_tiers = vec![custom_tier];
-        let mut unsupported_model = configured_model.clone();
-        unsupported_model.slug = "gpt-6-sol".to_string();
-        let mut unsupported_variant = configured_model.clone();
-        unsupported_variant.slug = format!("{model}-extra");
         let manager = provider.models_manager_without_cache(Some(ModelsResponse {
-            models: vec![unsupported_model, configured_model, unsupported_variant],
+            models: vec![configured_model],
         }));
 
         assert_eq!(manager.get_remote_models().await, vec![expected_model]);
