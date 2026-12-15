@@ -52,7 +52,6 @@ impl<'a> PrefixCompactionInstallation<'a> {
         let current = state.history.annotated_items();
         let suffix = &current[self.prefix.len..];
         let initial_context = self.initial_context;
-        // The unchanged suffix already contains updates through this baseline.
         let previous = state.history.world_state_baseline();
         // A retained suffix may use short paths assigned by the old prefix. If the
         // rebuilt prefix changed their meaning we cannot safely splice the two.
@@ -81,7 +80,10 @@ impl<'a> PrefixCompactionInstallation<'a> {
                 .into_iter()
                 .map(ResponseItemEnvelope::new),
         );
-        items.extend_from_slice(suffix);
+        let retained = suffix
+            .iter()
+            .filter(|entry| !matches!(entry.item, ResponseItem::Reasoning { .. }));
+        items.extend(retained.cloned());
         // Volatile sections must refresh in the new window even if their
         // previous messages and comparison state survived in the suffix.
         for section_id in self.reset_world_state_sections {

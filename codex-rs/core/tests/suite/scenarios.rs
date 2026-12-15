@@ -5001,6 +5001,11 @@ async fn astra_async_compaction_keeps_work_added_after_its_snapshot(
                 /*gate*/ None,
                 vec![
                     ev_response_created("team-response"),
+                    core_test_support::responses::ev_reasoning_item(
+                        "team-reasoning",
+                        &["Check the team."],
+                        &[],
+                    ),
                     ev_assistant_message("team-check", "I will check who is available."),
                 ],
             ),
@@ -5202,6 +5207,23 @@ async fn astra_async_compaction_keeps_work_added_after_its_snapshot(
             && !baseline.state.contains_key("install_budget")
     )));
     let input = requests[3]["input"].as_array().expect("request input");
+    // The rollout still records what was sampled against the old prefix.
+    assert!(history.iter().any(|item| matches!(item,
+        RolloutItem::ResponseItem(entry) if matches!(entry.item, ResponseItem::Reasoning { .. })
+    )));
+    let checkpoint = history
+        .iter()
+        .find_map(|item| match item {
+            RolloutItem::Compacted(compacted) => compacted.replacement_history.as_ref(),
+            _ => None,
+        })
+        .expect("async compaction checkpoint");
+    assert!(
+        !checkpoint
+            .iter()
+            .any(|entry| matches!(entry.item, ResponseItem::Reasoning { .. }))
+    );
+    assert!(!input.iter().any(|item| item["type"] == "reasoning"));
     // The full snapshot normalizes mode text; check the cutoff and later update explicitly.
     let position = |text: &str| {
         let positions = input
