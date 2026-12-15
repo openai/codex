@@ -31,6 +31,15 @@ fn describe_error(error: &Report) -> (Span<'static>, String) {
             String::new(),
         );
     }
+    #[cfg(windows)]
+    if let Some(reason) =
+        error.downcast_ref::<crate::app_server_session::fs::windows_preview::PreviewError>()
+    {
+        return (
+            reason.to_string().set_style(style::secondary_text_style()),
+            String::new(),
+        );
+    }
     // The server sends the OS message, but uses the same RPC code for unrelated failures.
     // Only classify errors for the previewed path.
     let failure = style::status_style(StatusTone::Failure);

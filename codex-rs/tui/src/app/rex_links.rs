@@ -1,25 +1,31 @@
 //! Native Rex resolves file links against the pane's host. Keep those links out of
 //! Markdown and scrollback: only the visible conversation has a live workspace.
 use super::App;
+#[cfg(unix)]
 use crate::app_server_session::AppServerSession;
 use crate::app_server_session::fs::AppServerFileSystem;
 use crate::app_server_session::fs::resolve_preview_path;
 use crate::backend_id::BackendId;
 use crate::backend_id::ThreadKey;
 use crate::sidebar_file::LocalFile;
+#[cfg(unix)]
 use crate::sidebar_image::SidebarImage;
 use crate::terminal_hyperlinks::SAFE_WORKSPACE_EXTENSIONS;
 use crate::terminal_hyperlinks::mark_hyperlink_cells;
 use crate::tui::FrameRequester;
 use cap_fs_ext::DirExt;
+#[cfg(unix)]
 use cap_fs_ext::FollowSymlinks;
+#[cfg(unix)]
 use cap_fs_ext::OpenOptionsFollowExt;
 use cap_std::fs::Dir;
+#[cfg(unix)]
 use cap_std::fs::OpenOptions;
 use codex_app_server_client::AppServerPath;
 use codex_utils_path_uri::PathUri;
 use ratatui::buffer::Buffer;
 use std::collections::HashMap;
+#[cfg(unix)]
 use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
@@ -32,6 +38,7 @@ use uuid::Uuid;
 
 // Bound both speculative reads and watches. Plain clicks remain available for every link.
 const MAX_FILES: usize = 16;
+#[cfg(unix)]
 const MAX_BYTES: u64 = 8 << 20;
 
 #[derive(Default)]
@@ -322,6 +329,12 @@ impl Validation {
         }
     }
 
+    #[cfg(not(unix))]
+    async fn version(&self) -> Option<LocalFile> {
+        None
+    }
+
+    #[cfg(unix)]
     async fn version(&self) -> Option<LocalFile> {
         let workspace = Arc::clone(&self.workspace);
         let path = self.path.to_path_buf();
@@ -339,6 +352,7 @@ impl Validation {
 
 // Unlike a sidebar click, painting a transcript isn't consent to follow a symlink or
 // read an arbitrary path. Walk from the workspace handle, then check the open file.
+#[cfg(unix)]
 fn validate(workspace: &Workspace, path: &Path, identity: LocalFile) -> Result<bool, Retry> {
     if identity.viewer.is_none() {
         return Ok(false);
@@ -347,11 +361,8 @@ fn validate(workspace: &Workspace, path: &Path, identity: LocalFile) -> Result<b
     let name = path.file_name().ok_or(Retry)?;
     let mut options = OpenOptions::new();
     options.read(true).follow(FollowSymlinks::No);
-    #[cfg(unix)]
-    {
-        use cap_std::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY);
-    }
+    use cap_std::fs::OpenOptionsExt;
+    options.custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY);
     let file = dir.open_with(name, &options).map_err(|_| Retry)?.into_std();
     let metadata = file.metadata().map_err(|_| Retry)?;
     if LocalFile::from_metadata(path, &metadata) != Some(identity) {
@@ -372,6 +383,13 @@ fn validate(workspace: &Workspace, path: &Path, identity: LocalFile) -> Result<b
     } else {
         Ok(AppServerSession::preview_text(bytes).is_ok())
     }
+}
+
+// Rex transcript links require Unix file identity. On Windows only an
+// explicit action in a file tab can hand the file to the desktop.
+#[cfg(not(unix))]
+fn validate(_workspace: &Workspace, _path: &Path, _identity: LocalFile) -> Result<bool, Retry> {
+    Ok(false)
 }
 
 #[cfg(all(test, unix))]

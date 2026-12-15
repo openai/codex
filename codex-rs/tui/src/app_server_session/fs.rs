@@ -140,10 +140,10 @@ impl AppServerFileSystem {
         file: Option<LocalFile>,
     ) -> Option<LocalFile> {
         let mut file = file?;
-        let cwd = self
-            .checked_preview_workspace(source, original, path)
-            .await
-            .ok()?;
+        let cwd = self.preview_workspace(source).await.ok()?;
+        if !same_document_path(&resolve_preview_path(original, &cwd).ok()?, path) {
+            return None;
+        }
         if file.viewer == Some(crate::sidebar_file::Viewer::Preview) {
             let image = tokio::fs::canonicalize(path.to_abs_path().ok()?.as_path())
                 .await
@@ -225,6 +225,22 @@ async fn read_snapshot_bytes(reader: impl tokio::io::AsyncRead + Unpin) -> Resul
     Ok(bytes)
 }
 
+/// URI equality folds ASCII case for Windows. Two tabs must not share a
+/// target when the directory allows case-sensitive names.
+pub(crate) fn same_document_path(left: &PathUri, right: &PathUri) -> bool {
+    #[cfg(windows)]
+    if left.infer_path_convention() == Some(PathConvention::Windows) {
+        return matches!(
+            (left.to_abs_path(), right.to_abs_path()),
+            (Ok(a), Ok(b)) if a.as_path() == b.as_path()
+        );
+    }
+    left == right
+}
+
+#[cfg(windows)]
+pub(crate) mod windows_preview;
+
 impl AppServerSession {
     pub(crate) fn can_use_local_desktop(&self) -> bool {
         !self.uses_remote_workspace()
@@ -259,6 +275,7 @@ impl AppServerSession {
         let file = options.open(path.as_path()).await?;
         let metadata = file.metadata().await?;
         color_eyre::eyre::ensure!(metadata.is_file(), "File previews require a regular file");
+        #[cfg(not(windows))]
         if self.can_use_local_desktop() {
             *local_file = LocalFile::from_metadata(path.as_path(), &metadata);
         }
@@ -269,6 +286,10 @@ impl AppServerSession {
             "Workspace changed. Reopen the file to try again."
         );
         Ok(bytes)
+    }
+
+    pub(crate) fn supports_local_windows_file_tabs(&self) -> bool {
+        cfg!(windows) && self.can_use_local_desktop()
     }
 
     pub(crate) fn supports_document_previews(&self) -> bool {

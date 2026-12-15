@@ -60,7 +60,7 @@ pub(crate) fn can_use_local_desktop() -> bool {
     {
         return false;
     }
-    cfg!(any(target_os = "macos", target_os = "linux"))
+    cfg!(any(target_os = "macos", target_os = "linux", windows))
         && std::io::stdin().is_terminal()
         && direct_stdout()
         && local_desktop_session()
@@ -68,12 +68,22 @@ pub(crate) fn can_use_local_desktop() -> bool {
 
 fn local_desktop_session() -> bool {
     let terminal = terminal_info();
+    let identified = terminal.name != TerminalName::Unknown;
+    #[cfg(windows)]
+    let identified = identified || {
+        use windows_sys::Win32::System::Console::GetConsoleWindow;
+        use windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+        // A real console can have no TERM metadata. Pseudoconsoles have a hidden window.
+        // SAFETY: both calls query the current console and transfer no ownership.
+        unsafe { IsWindowVisible(GetConsoleWindow()) != 0 }
+    };
     // Use this pane's launch environment. A local Rex server may also have
     // unrelated remote connections, and clients can attach after startup.
     let remote_rex = std::env::var("REX_SERVER").is_ok_and(|server| {
         server.contains(':') && !server.starts_with("unix://") && !server.starts_with('/')
     });
-    !matches!(terminal.name, TerminalName::Unknown | TerminalName::Dumb)
+    identified
+        && terminal.name != TerminalName::Dumb
         && !remote_rex
         && direct_file_session(&terminal)
 }

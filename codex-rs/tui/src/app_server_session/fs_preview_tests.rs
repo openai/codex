@@ -130,6 +130,24 @@ async fn remote_preview_validates_workspace_text_and_file_size() -> Result<()> {
     );
     let path = AppServerPath::from_app_server("notes.md");
     let fs = session.file_system();
+    #[cfg(windows)]
+    {
+        // Even a locally readable file must never be treated as this remote workspace's file.
+        let dir = tempfile::tempdir()?;
+        let local = dir.path().join("notes.md");
+        std::fs::write(&local, "local only")?;
+        let uri = PathUri::from_host_native_path(&local)?;
+        let file = LocalFile::inspect(&uri).await.expect("regular local file");
+        let (_tab, changes) = tokio::sync::watch::channel(());
+        let error = windows_preview::WindowsPreview::new(changes)
+            .read(&session, source, &path, &uri, Some(file))
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            error.downcast_ref::<PreviewUnavailable>(),
+            Some(PreviewUnavailable::Windows)
+        ));
+    }
     // The local daemon also uses a socket. Only its paths refer to this machine.
     // The mock has no bounded read RPC and rejects unexpected filesystem requests.
     #[cfg(unix)]
@@ -225,5 +243,48 @@ async fn remote_preview_validates_workspace_text_and_file_size() -> Result<()> {
     assert!(watch.is_err());
     session.shutdown().await?;
     server.await??;
+    Ok(())
+}
+
+#[cfg(windows)]
+#[tokio::test(start_paused = true)]
+async fn windows_preview_pins_outlive_the_ui_timeout() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("notes.txt");
+    let moved = dir.path().join("moved.txt");
+    std::fs::write(&path, "original")?;
+    let uri = PathUri::from_host_native_path(&path)?;
+    let file = LocalFile::inspect(&uri).await.expect("text file");
+    let handles = file.pin_text_preview(&uri).await.expect("pinned file");
+    let (release, pending) = tokio::sync::oneshot::channel();
+    let (finished, result) = tokio::sync::oneshot::channel();
+    let original = path.clone();
+    let (tab, changes) = tokio::sync::watch::channel(());
+    let preview = windows_preview::WindowsPreview::new(changes);
+    let read = preview.read_pinned(handles, async move {
+        pending.await?;
+        let bytes = std::fs::read(original)?;
+        finished.send(bytes.clone()).unwrap();
+        Ok(bytes)
+    });
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_secs(5), read)
+            .await
+            .is_err()
+    );
+    assert!(!preview.can_start());
+    assert!(std::fs::rename(&path, &moved).is_err());
+    release.send(()).unwrap();
+    assert_eq!(result.await?, b"original");
+    std::fs::rename(&path, &moved)?;
+    assert!(preview.can_start());
+
+    // A close after inspection but before the worker starts must skip dispatch.
+    drop(tab);
+    let error = preview
+        .read_pinned(Vec::new(), async { panic!("closed tab sent a read") })
+        .await
+        .unwrap_err();
+    assert!(error.is::<windows_preview::PreviewError>());
     Ok(())
 }

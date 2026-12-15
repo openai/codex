@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use super::*;
+#[cfg(not(windows))]
 use crate::sidebar_file::Viewer;
 use pretty_assertions::assert_eq;
 use tokio::sync::oneshot;
@@ -78,6 +79,7 @@ fn dismissal_keeps_copy_feedback_without_reopening_the_path() {
     ));
 }
 
+#[cfg(not(windows))]
 #[tokio::test]
 async fn local_media_keeps_click_targets_when_shortcuts_conflict() -> color_eyre::Result<()> {
     let video = tempfile::Builder::new().suffix(" sample.webm").tempfile()?;
@@ -369,5 +371,39 @@ async fn image_actions_fit_the_remaining_rows() -> color_eyre::Result<()> {
     actions.set_local_file(/*file*/ None);
     let _ = render(&mut actions, 34, 9);
     assert!(actions.targets.is_empty());
+    Ok(())
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_files_use_notepad_only_for_text_and_reject_replacements() -> color_eyre::Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("release notes.txt");
+    let uri = PathUri::from_host_native_path(&path)?;
+    std::fs::write(&path, "one")?;
+    let original = LocalFile::inspect(&uri).await.expect("text");
+    let mut actions = PathActions::default();
+    actions.set_local_file(Some(original));
+    let lines = actions.footer_lines(
+        Vec::new(),
+        Rect::new(0, 0, 45, 3),
+        usize::from(actions.footer_limit()),
+        available(&RuntimeKeymap::defaults()),
+        HintFocus::Active,
+    );
+    insta::assert_snapshot!(ratatui::text::Text::from(lines).to_string(), @"
+    o open in Notepad · f show in Explorer
+    c copy path · p show path
+    ");
+    let next = dir.path().join("sample.cmd");
+    std::fs::write(&next, "two")?;
+    let command = PathUri::from_host_native_path(&next)?;
+    assert_eq!(
+        LocalFile::inspect(&command).await.expect("file").viewer,
+        None
+    );
+    std::fs::rename(next, path)?;
+    assert_ne!(LocalFile::inspect(&uri).await, Some(original));
     Ok(())
 }

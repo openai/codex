@@ -14,6 +14,7 @@ use super::sidebar::PaneFocus;
 use super::sidebar::SidebarContent;
 use super::*;
 use crate::app_server_session::fs::ManualOpen;
+use crate::app_server_session::fs::same_document_path;
 use crate::custom_terminal::Frame;
 use crate::footer_hint::Hint;
 use crate::footer_hint::HintFocus;
@@ -746,7 +747,7 @@ impl App {
     ) -> bool {
         self.conversation_focus_available(tui)
             && self.sidebar_chooser_available()
-            && server.supports_document_previews()
+            && (server.supports_document_previews() || server.supports_local_windows_file_tabs())
             && self.current_displayed_thread_id().is_some()
     }
 
@@ -845,7 +846,11 @@ impl App {
         let existing = self.sidebar().and_then(|pane| {
             pane.documents
                 .iter()
-                .find(|(_, doc)| !doc.is_diff() && doc.backend == backend_id && doc.path == path)
+                .find(|(_, doc)| {
+                    !doc.is_diff()
+                        && doc.backend == backend_id
+                        && same_document_path(&doc.path, &path)
+                })
                 .map(|(&id, _)| id)
         });
         if let Some(id) = existing {
@@ -920,7 +925,12 @@ impl App {
             }
         };
         let pane = self.sidebar_mut();
-        if matches!(access, DocumentAccess::User) && !pane.opened_files.contains(&path) {
+        if matches!(access, DocumentAccess::User)
+            && !pane
+                .opened_files
+                .iter()
+                .any(|opened| same_document_path(opened, &path))
+        {
             pane.opened_files.push(path.clone());
         }
         let mut doc = Document::new(
@@ -1013,7 +1023,11 @@ impl App {
                         doc.state = State::Loading(Instant::now());
                     }
                     doc.subscribe(id, parent, server, self.app_event_tx.clone());
-                    if !pane.opened_files.contains(&doc.path) {
+                    if !pane
+                        .opened_files
+                        .iter()
+                        .any(|opened| same_document_path(opened, &doc.path))
+                    {
                         pane.opened_files.push(doc.path.clone());
                     }
                     tui.frame_requester().schedule_frame();
@@ -1222,3 +1236,7 @@ impl App {
 #[cfg(test)]
 #[path = "sidebar_document_tests.rs"]
 mod tests;
+
+#[cfg(all(test, windows))]
+#[path = "sidebar_windows_preview_tests.rs"]
+mod windows_preview_tests;

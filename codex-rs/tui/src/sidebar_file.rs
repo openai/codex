@@ -1,14 +1,18 @@
 //! Bind explicit desktop requests to the regular file observed during the preview read.
-//! A failed decoder doesn't prevent Finder from selecting the file.
+//! A failed decoder doesn't prevent the file manager from selecting the file.
 
 use crate::terminal_hyperlinks::SAFE_WORKSPACE_EXTENSIONS;
+#[cfg(not(windows))]
 use codex_utils_path_uri::PathUri;
+#[cfg(not(windows))]
 use std::path::Path;
 
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
 pub(crate) use linux::perform;
+#[cfg(windows)]
+mod windows;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Viewer {
@@ -20,6 +24,8 @@ pub(crate) enum Viewer {
 pub(crate) struct LocalFile {
     #[cfg(unix)]
     identity: (u64, u64, i64, i64),
+    #[cfg(windows)]
+    identity: (u32, u64, u64, u64),
     pub(crate) viewer: Option<Viewer>,
 }
 
@@ -34,12 +40,15 @@ impl LocalFile {
         let open = self.viewer.map(|viewer| {
             let label = match viewer {
                 Viewer::Default | Viewer::Preview if cfg!(target_os = "linux") => "open with…",
+                Viewer::Default if cfg!(windows) => "open in Notepad",
                 Viewer::Default => "open",
                 Viewer::Preview => "open in Preview",
             };
             ('o', label, Action::Open)
         });
-        let reveal = if cfg!(target_os = "linux") {
+        let reveal = if cfg!(windows) {
+            "show in Explorer"
+        } else if cfg!(target_os = "linux") {
             "show in folder"
         } else {
             "show in Finder"
@@ -55,12 +64,14 @@ impl LocalFile {
         self == current
     }
 
+    #[cfg(not(windows))]
     pub(crate) async fn inspect(path: &PathUri) -> Option<Self> {
         let path = path.to_abs_path().ok()?;
         let metadata = tokio::fs::symlink_metadata(path.as_path()).await.ok()?;
         Self::from_metadata(path.as_path(), &metadata)
     }
 
+    #[cfg(not(windows))]
     pub(crate) fn from_metadata(path: &Path, metadata: &std::fs::Metadata) -> Option<Self> {
         Self::from_cap_metadata(
             path,
@@ -68,6 +79,7 @@ impl LocalFile {
         )
     }
 
+    #[cfg(not(windows))]
     pub(crate) fn from_cap_metadata(path: &Path, metadata: &cap_std::fs::Metadata) -> Option<Self> {
         if !metadata.is_file() {
             return None;
@@ -215,7 +227,7 @@ impl LocalFile {
         })
     }
 
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     pub(crate) fn perform(
         self,
         _: Action,
