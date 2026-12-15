@@ -106,6 +106,21 @@ async fn daemon_exclusion_survives_resume_picker() -> Result<()> {
 }
 
 #[tokio::test]
+async fn missing_resume_prints_the_migration_hint_once_before_the_error() -> Result<()> {
+    daemon_startup("missing-resume").await
+}
+
+#[tokio::test]
+async fn database_recovery_prints_the_migration_hint_once_across_attempts() -> Result<()> {
+    daemon_startup("db-recovery").await
+}
+
+#[tokio::test]
+async fn add_dir_failure_prints_the_migration_hint_once_before_exiting() -> Result<()> {
+    daemon_startup("invalid-add-dir").await
+}
+
+#[tokio::test]
 async fn resume_picker_escape_preserves_approve_for_me() -> Result<()> {
     daemon_startup("resume-fresh").await
 }
@@ -423,6 +438,20 @@ model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "respo
         };
         let expected = if command == "restore" {
             "GPT-5.6-Terra"
+        } else if matches!(command, "missing-resume" | "db-recovery") {
+            if command == "db-recovery" {
+                let sqlite = codex_state::SqliteConfig::new_for_testing(
+                    home.path().to_path_buf().try_into()?,
+                );
+                fs::write(sqlite.state_db_path(), b"not a SQLite database")?;
+                steps.push_back(("PressEntertocontinue.", b"\r"));
+            }
+            let missing_id = "00000000-0000-0000-0000-000000000001";
+            args.extend(["-c", "log_dir=logs", "resume", missing_id].map(str::to_owned));
+            "NosavedsessionfoundwithID"
+        } else if command == "invalid-add-dir" {
+            args.extend(["--config", "log_dir=logs", "--sandbox", "read-only", "--add-dir", "."].map(str::to_owned));
+            "Erroraddingdirectories:"
         } else if command == "start" {
             args.extend(["--search".into(), "--approve-for-me".into()]);
             steps.push_back(("GPT-5.6-Terra", b"/status\r"));
@@ -640,6 +669,12 @@ model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "respo
                 if let Some((ready, input)) = steps.front()
                     && text.contains(ready)
                 {
+                    if command == "db-recovery" {
+                        ensure!(
+                            text.matches("-c/--configisdeprecatedforlog_dir.").count() == 1,
+                            "expected one hint before the recovery prompt: {text}"
+                        );
+                    }
                     if command == "agents-untrusted" && *ready == "Notasksyet" {
                         initial_agents_screen = screen.screen().contents();
                         if !initial_agents_screen.contains("n new") {
@@ -699,6 +734,22 @@ model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "respo
                     steps.pop_front();
                     output.clear();
                 } else if steps.is_empty() && text.contains(expected) {
+                    if command == "db-recovery" {
+                        // The raw output starts over when we answer the recovery prompt.
+                        ensure!(
+                            !output.contains("-c/--config"),
+                            "repeated hint after recovery: {text}"
+                        );
+                    }
+                    if matches!(command, "missing-resume" | "invalid-add-dir") {
+                        let hint = "-c/--configisdeprecatedforlog_dir.";
+                        ensure!(
+                            text.matches(hint).count() == 1
+                                && text.split_once(expected).is_some_and(|(before, _)| before.contains(hint)),
+                            "expected one migration hint before the {command} error: {}",
+                            screen.screen().contents()
+                        );
+                    }
                     if trust_restart {
                         let config = fs::read_to_string(home.path().join("config.toml"))?;
                         ensure!(!config.contains("trust_level"), "restart must not grant trust");
@@ -810,7 +861,11 @@ model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "respo
             )
         })
         .await;
-        if matches!(command, "restore" | "mismatch-cancel") && matches!(result, Ok(Ok(()))) {
+        if matches!(
+            command,
+            "restore" | "mismatch-cancel" | "missing-resume" | "db-recovery" | "invalid-add-dir"
+        ) && matches!(result, Ok(Ok(())))
+        {
             let status = tokio::time::timeout(Duration::from_secs(/*secs*/ 5), exit).await??;
             ensure!((status == 0) == (command == "restore"), "{command} exited with {status}");
         }

@@ -1,9 +1,7 @@
-//! Retain one startup draft in memory until the intended session accepts the handoff.
-//!
-//! Recovery belongs to the startup task, never a process-global file, log, or session. After a
-//! startup error the caller restores the terminal before showing the unsent text. Printing takes
-//! the snapshot, so nested fatal/error paths cannot print it twice.
+//! Keep the unsent draft and an undelivered CLI migration hint private to one TUI startup.
+//! Each is taken independently, so nested error paths cannot print either twice.
 
+use std::cell::Cell;
 use std::cell::RefCell;
 use std::future::Future;
 use std::io::Write;
@@ -13,7 +11,13 @@ use crate::bottom_pane::ComposerDraftSnapshot;
 use crate::bottom_pane::InputResult;
 
 tokio::task_local! {
-    static DRAFT: RefCell<Option<RecoveryDraft>>;
+    static RECOVERY: StartupRecovery;
+}
+
+#[derive(Default)]
+struct StartupRecovery {
+    draft: RefCell<Option<RecoveryDraft>>,
+    migration_hint: Cell<Option<String>>,
 }
 
 struct RecoveryDraft {
@@ -28,15 +32,33 @@ enum RecoveryStage {
     Dispatched(String),
 }
 
-/// Keep draft recovery isolated to this startup, including futures polled during initialization.
+/// Keep recovery isolated to this startup, including futures polled during initialization.
 pub(crate) async fn scope<F: Future>(future: F) -> F::Output {
-    DRAFT.scope(RefCell::new(/*value*/ None), future).await
+    RECOVERY.scope(StartupRecovery::default(), future).await
+}
+
+pub(crate) fn remember_migration_hint(hint: String) {
+    RECOVERY.with(|recovery| recovery.migration_hint.set(Some(hint)));
+}
+
+pub(crate) fn take_migration_hint() -> Option<String> {
+    RECOVERY
+        .try_with(|recovery| recovery.migration_hint.take())
+        .ok()
+        .flatten()
+}
+
+/// Direct exits bypass run_main, so fatal startup errors also call this after terminal restoration.
+pub(crate) fn print_migration_hint() {
+    if let Some(hint) = take_migration_hint() {
+        let _ = writeln!(std::io::stderr().lock(), "Warning: {hint}");
+    }
 }
 
 /// Replace the single recovery copy after input changes or before handing the draft off.
 pub(crate) fn remember(snapshot: ComposerDraftSnapshot) {
-    let _ = DRAFT.try_with(|draft| {
-        *draft.borrow_mut() = Some(RecoveryDraft {
+    let _ = RECOVERY.try_with(|recovery| {
+        *recovery.draft.borrow_mut() = Some(RecoveryDraft {
             snapshot,
             stage: RecoveryStage::Startup,
         });
@@ -45,8 +67,8 @@ pub(crate) fn remember(snapshot: ComposerDraftSnapshot) {
 
 /// Track the merged destination only once startup has transferred its draft into ChatWidget.
 pub(crate) fn handed_off(snapshot: impl FnOnce() -> ComposerDraftSnapshot) {
-    let _ = DRAFT.try_with(|draft| {
-        if let Some(draft) = draft.borrow_mut().as_mut() {
+    let _ = RECOVERY.try_with(|recovery| {
+        if let Some(draft) = recovery.draft.borrow_mut().as_mut() {
             draft.snapshot = snapshot();
             draft.stage = RecoveryStage::HandedOff;
         }
@@ -55,8 +77,8 @@ pub(crate) fn handed_off(snapshot: impl FnOnce() -> ComposerDraftSnapshot) {
 
 /// Refresh pending recovery after local edits without retaining any post-startup input.
 pub(crate) fn refresh_after_handoff(snapshot: impl FnOnce() -> ComposerDraftSnapshot) {
-    let _ = DRAFT.try_with(|draft| {
-        if let Some(draft) = draft.borrow_mut().as_mut()
+    let _ = RECOVERY.try_with(|recovery| {
+        if let Some(draft) = recovery.draft.borrow_mut().as_mut()
             && matches!(draft.stage, RecoveryStage::HandedOff)
         {
             draft.snapshot = snapshot();
@@ -84,8 +106,8 @@ pub(crate) fn submitted(result: &InputResult) {
         | InputResult::ServiceTierCommand(_)
         | InputResult::CommandWithArgs(..) => return,
     };
-    let _ = DRAFT.try_with(|draft| {
-        if let Some(draft) = draft.borrow_mut().as_mut()
+    let _ = RECOVERY.try_with(|recovery| {
+        if let Some(draft) = recovery.draft.borrow_mut().as_mut()
             && matches!(draft.stage, RecoveryStage::HandedOff)
         {
             if let Some((text, text_elements, pending_pastes)) = submission {
@@ -102,8 +124,8 @@ pub(crate) fn submitted(result: &InputResult) {
 
 /// Associate the recovered submission with its actual queued request, not an earlier CLI prompt.
 pub(crate) fn bind_submission(text: &str, client_id: &str) {
-    let _ = DRAFT.try_with(|draft| {
-        if let Some(draft) = draft.borrow_mut().as_mut()
+    let _ = RECOVERY.try_with(|recovery| {
+        if let Some(draft) = recovery.draft.borrow_mut().as_mut()
             && matches!(draft.stage, RecoveryStage::Submitted)
         {
             let expanded = ChatComposer::expand_pending_pastes(
@@ -125,8 +147,8 @@ pub(crate) fn bind_submission(text: &str, client_id: &str) {
 
 /// Only acceptance of the recovered message releases its unsent copy.
 pub(crate) fn acknowledged(client_id: &str) {
-    let _ = DRAFT.try_with(|draft| {
-        let mut draft = draft.borrow_mut();
+    let _ = RECOVERY.try_with(|recovery| {
+        let mut draft = recovery.draft.borrow_mut();
         if draft.as_ref().is_some_and(
             |draft| matches!(&draft.stage, RecoveryStage::Dispatched(id) if id == client_id),
         ) {
@@ -135,16 +157,16 @@ pub(crate) fn acknowledged(client_id: &str) {
     });
 }
 
-/// Forget recovery once startup safely transfers the draft or the user cancels the session.
+/// Forget only the draft when startup transfers it or the user cancels the session.
 pub(crate) fn clear() {
-    let _ = DRAFT.try_with(|draft| {
-        draft.borrow_mut().take();
+    let _ = RECOVERY.try_with(|recovery| {
+        recovery.draft.borrow_mut().take();
     });
 }
 
 fn take_unsent_text() -> Option<String> {
-    let snapshot = DRAFT
-        .try_with(|draft| draft.borrow_mut().take())
+    let snapshot = RECOVERY
+        .try_with(|recovery| recovery.draft.borrow_mut().take())
         .ok()??
         .snapshot;
     let (text, _) = ChatComposer::expand_pending_pastes(

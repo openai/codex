@@ -47,3 +47,40 @@ fn aliases_count_as_one_canonical_field() {
     assert_eq!(usage.explicit_entries(), 2);
     assert_eq!(usage.keys, super::BTreeSet::from([key.to_string()]));
 }
+
+#[test]
+fn tui_migration_hint_groups_only_explicit_migrating_keys() {
+    let mut overrides = CliConfigOverrides {
+        raw_overrides: vec!["personality=pragmatic".into()],
+    };
+    assert_eq!(
+        OverrideUsage::capture(&overrides)
+            .unwrap()
+            .tui_migration_hint(),
+        None
+    );
+    overrides.raw_overrides.extend([
+        "log_dir=private-path".into(),
+        "memories={use_memories=true,generate_memories=false}".into(),
+        "memories.use_memories=false".into(),
+    ]);
+    let usage = OverrideUsage::capture(&overrides).unwrap();
+    assert_eq!(
+        usage.tui_migration_hint().as_deref(),
+        Some(
+            "-c/--config is deprecated for memories.use_memories, log_dir. Save defaults in config.toml. Use an absolute path for log_dir. Relative paths start in the folder containing config.toml."
+        )
+    );
+}
+
+#[test]
+fn tui_model_hint_recommends_model_flag_for_new_conversations() {
+    let usage = OverrideUsage::capture(&CliConfigOverrides {
+        raw_overrides: vec!["model=private-model".into(), "model=another-model".into()],
+    })
+    .unwrap();
+    assert_eq!(
+        usage.tui_migration_hint().as_deref(),
+        Some("-c/--config is deprecated for model. Use --model <MODEL> for new conversations.")
+    );
+}

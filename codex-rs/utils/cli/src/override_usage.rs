@@ -17,7 +17,8 @@ impl OverrideUsage {
         })
     }
 
-    pub(crate) fn contains(&self, key: &str) -> bool {
+    /// Whether an explicit override matched this key in the frozen schema.
+    pub fn contains(&self, key: &str) -> bool {
         self.keys.contains(key)
     }
 

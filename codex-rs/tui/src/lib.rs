@@ -1183,6 +1183,7 @@ fn restore_terminal_before_fatal_exit() {
     if crossterm::terminal::is_raw_mode_enabled().unwrap_or(false) {
         let _ = tui::restore_after_exit();
     }
+    startup_recovery::print_migration_hint();
     startup_recovery::print_unsent_draft();
 }
 
@@ -1238,7 +1239,7 @@ pub async fn run_main(
         // An early return must cancel and drain the lookup without waiting for the portal.
         #[cfg(target_os = "linux")]
         motion.shutdown().await;
-        match result {
+        let result = match result {
             Err(err) if startup_draft::StartupCancelled::matches(&err) => {
                 Ok(AppExitInfo::default())
             }
@@ -1251,7 +1252,10 @@ pub async fn run_main(
                 Ok(info)
             }
             result => result,
-        }
+        };
+        // A canceled picker or a switch to Agents can skip chat entirely.
+        startup_recovery::print_migration_hint();
+        result
     })
     .await
 }

@@ -380,6 +380,13 @@ impl App {
                 .any(|event| matches!(event, ThreadBufferedEvent::Request(_))))
     }
 
+    /// Only an attached chat can keep the hint. Cloud previews get replaced by history.
+    pub(super) fn ready_for_migration_hint(&self) -> bool {
+        self.current_displayed_thread_id().is_some()
+            && self.pending_thread_switch_resets == 0
+            && !self.chat_widget.cloud_connection_pending()
+    }
+
     fn probe_startup_colors(&mut self, tui: &mut tui::Tui) {
         tui.probe_default_colors_after_protected_startup();
         // Windows learns the background only after startup may have cached Mocha.
@@ -1685,7 +1692,18 @@ See the Codex keymap documentation for supported actions and examples."
         let exit_reason_result = if let Some(exit_reason) = pre_loop_exit_reason {
             Ok(exit_reason)
         } else {
+            // Leave the hint for stderr if startup fails or the user exits from Agents.
+            let mut awaiting_first_chat = true;
             loop {
+                if awaiting_first_chat && app.ready_for_migration_hint() {
+                    awaiting_first_chat = false;
+                    if let Some(hint) = crate::startup_recovery::take_migration_hint() {
+                        app.insert_history_cell(
+                            tui,
+                            Box::new(history_cell::StartupWarningsCell::new(vec![hint])),
+                        );
+                    }
+                }
                 // Wait until startup RPCs have finished and we can reconnect after a restart.
                 if check_daemon_update
                     && !app.pending_startup_thread_start

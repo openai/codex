@@ -23,6 +23,10 @@ pub struct Cli {
     #[clap(skip)]
     pub(crate) terminal_resume: Option<crate::terminal_resume::Launch>,
 
+    /// Database recovery retries reuse the overrides after the first attempt printed the hint.
+    #[clap(skip)]
+    pub skip_migration_hint: bool,
+
     /// Optional user prompt to start the session.
     #[arg(value_name = "PROMPT", value_hint = clap::ValueHint::Other)]
     pub prompt: Option<String>,

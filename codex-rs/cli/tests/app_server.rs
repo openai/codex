@@ -240,14 +240,68 @@ fn app_server_warns_when_explicit_log_dir_is_a_file() -> Result<()> {
 }
 
 #[test]
-fn tui_points_legacy_log_dir_users_to_config() -> Result<()> {
+fn tui_without_daemon_explains_log_dir_paths_without_a_restart() -> Result<()> {
+    for (provider, flags) in [
+        ("ollama", &["--no-daemon"][..]),
+        ("ollama", &["--oss", "--local-provider", "custom"]),
+        ("custom", &["--oss"]),
+    ] {
+        let home = TempDir::new()?;
+        std::fs::write(
+            home.path().join("config.toml"),
+            format!(
+                r#"
+oss_provider = "{provider}"
+[model_providers.custom]
+name = "Custom"
+base_url = "http://127.0.0.1:1/v1"
+"#
+            ),
+        )?;
+        codex_command(home.path())?
+            .env("TERM", "xterm-256color")
+            .env_remove("CODEX_EXEC_SERVER_URL")
+            .env_remove("CODEX_OSS_BASE_URL")
+            .env_remove("CODEX_OSS_PORT")
+            .args(flags)
+            .args(["-c", "log_dir=logs", "--model", "example"])
+            .current_dir(home.path())
+            .assert()
+            .stderr(contains("-c/--config is deprecated for log_dir."))
+            .stderr(contains("Save defaults in config.toml"))
+            .stderr(contains("Use an absolute path for log_dir.").count(1))
+            .stderr(contains(
+                "Relative paths start in the folder containing config.toml.",
+            ))
+            .stderr(contains("restart the Codex background server").count(0));
+    }
+    Ok(())
+}
+
+#[test]
+fn tui_groups_model_and_file_guidance_into_one_warning() -> Result<()> {
     let home = TempDir::new()?;
-    codex_command(home.path())?
+    let output = codex_command(home.path())?
         .env("TERM", "xterm-256color")
-        .args(["-c", "log_dir=logs"])
+        .env_remove("CODEX_EXEC_SERVER_URL")
+        .args(["--config", "model=private-model", "-c", "log_dir=logs"])
         .current_dir(home.path())
-        .assert()
-        .stderr(contains("Set log_dir in config.toml"));
+        .output()?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let hints = stderr
+        .lines()
+        .filter(|line| line.contains("-c/--config") && line.contains("deprecated"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    // Elevated Windows launches always use an embedded server.
+    #[cfg(windows)]
+    let elevated = codex_app_server_daemon::is_elevated()?;
+    #[cfg(not(windows))]
+    let elevated = false;
+    let without_restart =
+        hints.strip_suffix(" If logs stay in the old folder, restart the Codex background server.");
+    assert_eq!(without_restart.is_some(), !elevated);
+    insta::assert_snapshot!(without_restart.unwrap_or(&hints), @"Warning: -c/--config is deprecated for model, log_dir. Use --model <MODEL> for new conversations. Save defaults in config.toml. Use an absolute path for log_dir. Relative paths start in the folder containing config.toml.");
     Ok(())
 }
 

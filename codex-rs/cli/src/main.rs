@@ -2604,8 +2604,11 @@ async fn run_interactive_tui(
         }
     }
     let start_tui = || {
+        let attempt = interactive.clone();
+        // Only a local database failure can retry, after the TUI has flushed its warning.
+        interactive.skip_migration_hint = true;
         codex_tui::run_main(
-            interactive.clone(),
+            attempt,
             arg0_paths.clone(),
             codex_config::LoaderOverrides::default(),
             remote_endpoint.clone(),

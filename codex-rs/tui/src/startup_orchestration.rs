@@ -166,7 +166,6 @@ pub(super) async fn run_main_inner(
     let workload_identity_selected = is_workload_identity_selected();
 
     let override_usage = std::mem::take(&mut cli.shared.override_usage);
-    override_usage.warn_about_server_options();
     let exclusion = |overrides: &[_]| {
         daemon_startup::exclusion(
             &cli,
@@ -212,7 +211,31 @@ pub(super) async fn run_main_inner(
         cli_kv_overrides.push(("web_search".into(), "live".into()));
     }
 
-    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+    let interactive = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    let implicit_connection = !cli.cloud.enabled && explicit_remote_endpoint.is_none();
+    if !cli.skip_migration_hint
+        && let Some(hint) = override_usage.tui_migration_hint()
+    {
+        startup_recovery::remember_migration_hint(hint);
+    }
+    let may_reconnect = implicit_connection && overrides_block_initial_discovery;
+    let hint_on_stderr = cli.agents_overview || !interactive;
+    let finish_migration_hint = |can_reconnect: bool| {
+        if can_reconnect
+            && override_usage.contains("log_dir")
+            && let Some(mut hint) = startup_recovery::take_migration_hint()
+        {
+            hint.push_str(" If logs stay in the old folder, restart the Codex background server.");
+            startup_recovery::remember_migration_hint(hint);
+        }
+        if hint_on_stderr {
+            startup_recovery::print_migration_hint();
+        }
+    };
+    if !cli.oss {
+        finish_migration_hint(may_reconnect);
+    }
+    if !interactive {
         let validation_target = app_server_target_for_launch(
             cli.cloud.enabled,
             explicit_remote_endpoint.clone(),
@@ -391,8 +414,22 @@ pub(super) async fn run_main_inner(
             err
         }
     })?;
+    // Without a chat panel we must print before the terminal redirects stderr.
+    // Only recommend a restart if we already know the OSS provider supports a daemon.
+    if cli.oss && hint_on_stderr {
+        let provider = resolve_oss_provider(
+            cli.oss_provider.as_deref(),
+            &presentation.bootstrap_config.config_toml,
+        );
+        finish_migration_hint(
+            may_reconnect
+                && provider
+                    .as_deref()
+                    .is_some_and(daemon_startup::is_builtin_oss_provider),
+        );
+    }
     let bootstrap_auth = bootstrap_auth_config(&codex_home, &presentation.bootstrap_config)?;
-    let resolution = if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
+    let resolution = if interactive {
         codex_cloud_config::ensure_config_server_login(
             embedded_network_policy.bind_bootstrap_auth(bootstrap_auth.clone()),
             presentation
@@ -438,7 +475,6 @@ pub(super) async fn run_main_inner(
         screen,
     )?;
 
-    let implicit_connection = !cli.cloud.enabled && explicit_remote_endpoint.is_none();
     let default_daemon = if implicit_connection && reuse_implicit_local_daemon {
         startup_draft
             .run_until(maybe_probe_default_daemon_socket(&codex_home))
@@ -555,6 +591,10 @@ pub(super) async fn run_main_inner(
     let custom_oss_provider = model_provider_override
         .as_deref()
         .is_some_and(|provider| !daemon_startup::is_builtin_oss_provider(provider));
+    let overrides_block_discovery = may_reconnect && !custom_oss_provider;
+    if cli.oss && !hint_on_stderr {
+        finish_migration_hint(overrides_block_discovery);
+    }
     if implicit_connection && daemon_exclusion.is_none() && custom_oss_provider {
         daemon_exclusion = Some(daemon_startup::CUSTOM_OSS_PROVIDER_EXCLUSION);
         app_server_target = AppServerTarget::Embedded;
@@ -669,8 +709,6 @@ pub(super) async fn run_main_inner(
         && implicit_connection
         && !cli.no_daemon
         && !app_server_target.uses_remote_workspace();
-    let overrides_block_discovery =
-        implicit_connection && overrides_block_initial_discovery && !custom_oss_provider;
     let wizard_possible = auto_start_daemon
         && (daemon_exclusion.is_none() || overrides_block_discovery)
         && [Feature::GcpSetupWizard, Feature::GatewaySetupWizard]

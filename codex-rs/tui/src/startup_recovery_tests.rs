@@ -1,4 +1,4 @@
-//! Verify unsent startup text survives edits, buffered pastes, and handoff.
+//! Verify unsent text and pending startup hints survive until their separate handoffs.
 
 use super::*;
 use codex_protocol::user_input::ByteRange;
@@ -22,6 +22,18 @@ fn snapshot(text: &str) -> ComposerDraftSnapshot {
         last_composer_activity_at: None,
         sparkle_draft: Default::default(),
     }
+}
+
+#[tokio::test]
+async fn draft_cleanup_preserves_the_hint_until_chat_or_stderr_takes_it() {
+    scope(async {
+        remember_migration_hint("migration".into());
+        remember(snapshot("unsent"));
+        clear();
+        assert_eq!(take_migration_hint().as_deref(), Some("migration"));
+        assert_eq!(take_migration_hint(), None);
+    })
+    .await;
 }
 
 #[tokio::test]

@@ -123,6 +123,7 @@ async fn exercise_cloud_navigation(archived: bool) -> Result<()> {
     app.focus_cloud(tui, hosts, &target, ok).await.unwrap();
     assert_eq!(app.thread_views.current_key(), Some(key));
     assert!(app.chat_widget.cloud_connection_pending());
+    assert!(!app.ready_for_migration_hint());
     assert!(!app.agents_overview.workspace.is_open());
     let widget = app.chat_widget.view_id().clone();
     app.chat_widget.handle_paste("abc".into());
@@ -275,6 +276,7 @@ async fn exercise_cloud_navigation(archived: bool) -> Result<()> {
         }
 
         if visit == "initial" {
+            assert!(app.ready_for_migration_hint());
             assert!(app.chat_widget.cloud_submission_pending());
             app.chat_widget.handle_key_event(KeyCode::Esc.into());
         }

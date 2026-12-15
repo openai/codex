@@ -1250,6 +1250,7 @@ async fn startup_draft_handoff_protects_delayed_question_until_resolved() -> Res
 async fn fresh_startup_thread_drains_buffered_approval_before_draft_handoff() -> Result<()> {
     let (mut app, mut app_event_rx, mut op_rx) = make_test_app_with_channels().await;
     app.pending_startup_thread_start = true;
+    assert!(!app.ready_for_migration_hint());
     let thread_id = ThreadId::new();
     let approval_request =
         exec_approval_request(thread_id, "turn-1", "call-1", /*approval_id*/ None);
@@ -1299,6 +1300,7 @@ async fn fresh_startup_thread_drains_buffered_approval_before_draft_handoff() ->
     }
 
     assert!(!waiting_for_initial_session_configured);
+    assert!(app.ready_for_migration_hint());
     assert!(app.chat_widget.has_active_view());
     app.chat_widget
         .restore_startup_draft_when_ready(&mut pending_startup_draft);
