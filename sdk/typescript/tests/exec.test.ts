@@ -73,7 +73,7 @@ describe("CodexExec", () => {
     }
   });
 
-  it("places resume args before image args", async () => {
+  it("keeps a flag-like thread ID positional after resume image options", async () => {
     const { CodexExec } = await import("../src/exec");
     spawnMock.mockClear();
     const child = new FakeChildProcess();
@@ -86,17 +86,19 @@ describe("CodexExec", () => {
     });
 
     const exec = new CodexExec("codex");
-    for await (const _ of exec.run({ input: "hi", images: ["img.png"], threadId: "thread-id" })) {
+    for await (const _ of exec.run({ input: "hi", images: ["img.png"], threadId: "--last" })) {
       // no-op
     }
 
-    const commandArgs = spawnMock.mock.calls[0]?.[1] as string[] | undefined;
-    expect(commandArgs).toBeDefined();
-    const resumeIndex = commandArgs!.indexOf("resume");
-    const imageIndex = commandArgs!.indexOf("--image");
-    expect(resumeIndex).toBeGreaterThan(-1);
-    expect(imageIndex).toBeGreaterThan(-1);
-    expect(resumeIndex).toBeLessThan(imageIndex);
+    expect(spawnMock.mock.calls[0]?.[1]).toEqual([
+      "exec",
+      "--experimental-json",
+      "resume",
+      "--image",
+      "img.png",
+      "--",
+      "--last",
+    ]);
   });
 
   const configOverrideCases: {
@@ -257,6 +259,7 @@ describe("CodexExec", () => {
       "--config",
       'approval_policy="on-request"',
       "resume",
+      "--",
       "thread-id",
     ]);
   });

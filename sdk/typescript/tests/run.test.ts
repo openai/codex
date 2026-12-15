@@ -262,7 +262,7 @@ describe("Codex", () => {
       expectPair(spawnArgs[2], ["--cyber-access-program", "standard"]);
       expect(spawnArgs[3]).not.toContain("--cyber-access-program");
       for (const args of spawnArgs.slice(1)) {
-        expectPair(args, ["resume", threadId!]);
+        expect(args.slice(-3)).toEqual(["resume", "--", threadId]);
       }
     } finally {
       cleanup();

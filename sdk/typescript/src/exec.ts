@@ -171,13 +171,18 @@ export class CodexExec {
     }
 
     if (args.threadId) {
-      commandArgs.push("resume", args.threadId);
+      commandArgs.push("resume");
     }
 
     if (args.images?.length) {
       for (const image of args.images) {
         commandArgs.push("--image", image);
       }
+    }
+
+    if (args.threadId) {
+      // End option parsing so a thread ID starting with "-" stays positional.
+      commandArgs.push("--", args.threadId);
     }
 
     const env: Record<string, string> = {};
