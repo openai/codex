@@ -14,6 +14,11 @@ use codex_config::McpServerAuth;
 use codex_features::Feature;
 use tracing::warn;
 
+enum McpPrewarmTiming {
+    Immediate,
+    OnTurnStart,
+}
+
 impl Session {
     pub(crate) async fn disable_mcp_enterprise_auth(&self) {
         {
@@ -148,6 +153,36 @@ impl Session {
         expected_config: Arc<Config>,
         next_config: Config,
         scope: RuntimeConfigRefresh,
+    ) -> ConfigRefreshOutcome {
+        self.refresh_config_with_prewarm(
+            expected_config,
+            next_config,
+            scope,
+            McpPrewarmTiming::Immediate,
+        )
+        .await
+    }
+
+    pub(crate) async fn refresh_mcp_config_for_turn(
+        &self,
+        expected_config: Arc<Config>,
+        next_config: Config,
+    ) -> ConfigRefreshOutcome {
+        self.refresh_config_with_prewarm(
+            expected_config,
+            next_config,
+            RuntimeConfigRefresh::Mcp,
+            McpPrewarmTiming::OnTurnStart,
+        )
+        .await
+    }
+
+    async fn refresh_config_with_prewarm(
+        &self,
+        expected_config: Arc<Config>,
+        next_config: Config,
+        scope: RuntimeConfigRefresh,
+        prewarm: McpPrewarmTiming,
     ) -> ConfigRefreshOutcome {
         let (mut config, mut outcome, rejection_kind) =
             match expected_config.resolve_runtime_refresh(&next_config, scope) {
@@ -315,7 +350,14 @@ impl Session {
             self.services.mcp_runtime.quiesce_ema().await;
         }
         self.emit_config_changed_contributors(previous_config.as_ref(), new_config.as_ref());
-        self.schedule_mcp_prewarm();
+        // A rejected update can still revoke access and may never start a turn.
+        if matches!(prewarm, McpPrewarmTiming::OnTurnStart)
+            && outcome == ConfigRefreshOutcome::Published
+        {
+            self.reproject_mcp_on_next_turn();
+        } else {
+            self.schedule_mcp_prewarm();
+        }
         self.refresh_hooks(config).await;
         outcome
     }

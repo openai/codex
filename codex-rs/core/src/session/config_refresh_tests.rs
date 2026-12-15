@@ -121,6 +121,36 @@ async fn guardian_refresh_reports_a_suspended_live_update() -> anyhow::Result<()
 }
 
 #[tokio::test]
+async fn turn_config_publishes_before_prewarming_once_at_turn_start() -> anyhow::Result<()> {
+    let (mut session, _) = make_session_and_context().await;
+    // Ignore the initial projection and record every wake without running the worker.
+    session.mcp_refresh.take_pending();
+    let (tx, requests) = async_channel::unbounded();
+    session.mcp_prewarm_tx = tx;
+
+    let current = session.get_config().await;
+    let mut next = current.as_ref().clone();
+    next.config_layer_stack = next
+        .config_layer_stack
+        .with_session_plugins(toml::toml! { _default.enabled = false }.into())?;
+
+    assert_eq!(
+        session.refresh_mcp_config_for_turn(current, next).await,
+        crate::ConfigRefreshOutcome::Published
+    );
+    assert!(!session.get_config().await.plugins.allows_plugin("browser"));
+    assert!(requests.is_empty());
+
+    // The active turn can consume the reload before the next turn starts.
+    assert!(!session.mcp_refresh.take_pending().is_empty());
+    session.start_deferred_mcp_reprojection();
+    session.start_deferred_mcp_reprojection();
+    assert!(session.mcp_refresh.is_pending());
+    assert_eq!(requests.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
 async fn mcp_reload_survives_guardian_only_publications() {
     let (session, _) = make_session_and_context().await;
     let before = session.get_config().await;

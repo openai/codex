@@ -1769,6 +1769,21 @@ impl CodexThread {
         .await
     }
 
+    /// Publishes MCP and plugin settings before input admission, delaying prewarm until
+    /// the next regular turn has applied its environment selection. An active turn
+    /// can still reconcile the published settings at its next step.
+    pub async fn refresh_mcp_config_for_turn(
+        &self,
+        expected_config: Arc<crate::config::Config>,
+        next_config: crate::config::Config,
+    ) -> ConfigRefreshOutcome {
+        Box::pin(
+            self.session
+                .refresh_mcp_config_for_turn(expected_config, next_config),
+        )
+        .await
+    }
+
     /// Invalidates this thread's executor DiscoveryV2 inventory. The next discovery
     /// consumer reloads it; unchanged turns and other reads share the cached inventory.
     /// Environment/session, cwd, and sandbox changes also trigger discovery independently.
