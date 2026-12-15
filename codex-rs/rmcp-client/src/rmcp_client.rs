@@ -884,6 +884,10 @@ impl RmcpClient {
         result: Result<T, impl Into<ClientOperationError>>,
     ) -> Result<T, ClientOperationError> {
         match result.map_err(Into::into) {
+            // Decode errors can include server values in the error chain logged by callers.
+            Err(ClientOperationError::Service(ServiceError::ResponseDecode { .. })) => {
+                Err(ServiceError::UnexpectedResponse.into())
+            }
             Err(ClientOperationError::Service(ServiceError::McpError(error)))
                 if optional && error.code == ErrorCode::METHOD_NOT_FOUND =>
             {

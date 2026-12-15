@@ -13,6 +13,7 @@ use codex_rmcp_client::LocalStdioServerLauncher;
 use codex_rmcp_client::McpProtocolMode;
 use codex_rmcp_client::RmcpClient;
 use codex_rmcp_client::StdioServerLauncher;
+use codex_rmcp_client::request_error_code;
 use futures::FutureExt;
 use rmcp::model::ClientCapabilities;
 use rmcp::model::Implementation;
@@ -231,7 +232,7 @@ async fn legacy_http_keeps_existing_large_json_response_behavior() -> anyhow::Re
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn modern_local_and_executor_stdio_reject_oversized_lines() -> anyhow::Result<()> {
+async fn stdio_enforces_transport_specific_message_limits() -> anyhow::Result<()> {
     let server = codex_utils_cargo_bin::cargo_bin("test_mcp_2026_stdio_server")?;
 
     for (mode, modern, executor) in [
@@ -271,6 +272,19 @@ async fn modern_local_and_executor_stdio_reject_oversized_lines() -> anyhow::Res
         )
         .await?;
         initialize(&client).await?;
+        if !modern && !executor {
+            // Both explicit legacy and discovery fallback use rmcp's native stdio codec.
+            let error = client
+                .call_tool(
+                    "echo".to_owned(),
+                    /*arguments*/ None,
+                    |_| Ok(None),
+                    Some(Duration::from_secs(10)),
+                )
+                .await
+                .expect_err("an oversized reply must fail the pending call");
+            assert_eq!(request_error_code(&error), Some("response_too_large"));
+        }
         let result = client
             .list_tools(/*params*/ None, Some(Duration::from_secs(10)))
             .await;
@@ -279,7 +293,7 @@ async fn modern_local_and_executor_stdio_reject_oversized_lines() -> anyhow::Res
             assert_eq!(
                 tools.tools[0].description.as_deref().map(str::len),
                 Some(MAX_MCP_MESSAGE_BYTES + 1),
-                "legacy local stdio must preserve the existing unbounded native codec"
+                "legacy local stdio must still accept a subsequent reply above the modern limit"
             );
         } else {
             assert!(

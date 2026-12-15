@@ -572,7 +572,8 @@ async fn automatic_event_stream_reconnect_refreshes_request_auth() -> anyhow::Re
             InitializeRequestParams::new(
                 ClientCapabilities::default(),
                 Implementation::new("codex-test", "1"),
-            ),
+            )
+            .with_protocol_version(client.protocol_mode().preferred_protocol_version()),
             Some(Duration::from_secs(5)),
             Box::new(|_, _| Box::pin(async { anyhow::bail!("unexpected elicitation") })),
         )

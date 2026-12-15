@@ -284,6 +284,19 @@ fn main() -> Result<()> {
                     json!({"jsonrpc": "2.0", "id": message["id"], "result": result}),
                 )?;
             }
+            "tools/call" if mode == "oversized-stdout-legacy" => {
+                assert!(initialized);
+                // The JSON-RPC envelope pushes the response over the native stdio limit.
+                let text = "x".repeat(rmcp::transport::async_rw::DEFAULT_MAX_LINE_LENGTH);
+                write_message(
+                    &mut stdout,
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": message["id"],
+                        "result": {"content": [{"type": "text", "text": text}]},
+                    }),
+                )?;
+            }
             "tools/call" if is_legacy => {
                 assert!(initialized);
                 pending_legacy_call = Some(message["id"].clone());

@@ -13,6 +13,7 @@ use codex_rmcp_client::LocalStdioServerLauncher;
 use codex_rmcp_client::McpProtocolMode;
 use codex_rmcp_client::RmcpClient;
 use codex_rmcp_client::mcp_error;
+use codex_rmcp_client::request_error_code;
 use futures::FutureExt;
 use pretty_assertions::assert_eq;
 use rmcp::model::ClientCapabilities;
@@ -250,6 +251,36 @@ async fn only_unadvertised_first_page_listings_can_return_empty_on_method_not_fo
         assert_eq!(mcp_error(&templates.unwrap_err()), Some(&error));
         client.shutdown().await;
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn malformed_resource_list_keeps_server_values_out_of_errors() -> anyhow::Result<()> {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/mcp"))
+        .respond_with(|request: &Request| {
+            let body: Value = request.body_json().expect("JSON-RPC request");
+            match body["method"].as_str() {
+                Some("initialize") => legacy_initialize_response(&body),
+                Some("notifications/initialized") => ResponseTemplate::new(202),
+                Some("resources/list") => ResponseTemplate::new(200).set_body_json(json!({
+                    "jsonrpc": "2.0", "id": body["id"], "result": {"resources": "private-marker"},
+                })),
+                other => panic!("unexpected request: {other:?}"),
+            }
+        })
+        .mount(&server)
+        .await;
+    let client = create_client(&server, McpProtocolMode::Legacy).await?;
+    initialize_client(&client).await?;
+    let error = client
+        .list_resources(/*params*/ None, Some(Duration::from_secs(5)))
+        .await
+        .expect_err("malformed resource list must fail");
+    assert!(!format!("{error:#}").contains("private-marker"));
+    assert_eq!(request_error_code(&error), Some("unexpected_response"));
+    client.shutdown().await;
     Ok(())
 }
 
