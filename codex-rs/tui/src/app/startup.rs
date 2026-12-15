@@ -380,6 +380,23 @@ impl App {
                 .any(|event| matches!(event, ThreadBufferedEvent::Request(_))))
     }
 
+    fn probe_startup_colors(&mut self, tui: &mut tui::Tui) {
+        tui.probe_default_colors_after_protected_startup();
+        // Windows learns the background only after startup may have cached Mocha.
+        #[cfg(windows)]
+        self.apply_startup_palette();
+    }
+
+    #[cfg(any(windows, test))]
+    pub(super) fn apply_startup_palette(&mut self) {
+        if self.local_settings.tui.theme.is_none()
+            && crate::terminal_palette::default_bg().is_some()
+        {
+            self.restore_runtime_theme_from_config();
+            self.refresh_status_line();
+        }
+    }
+
     /// Wait until visible and queued startup decisions cannot consume a delayed OSC response.
     pub(super) fn ready_for_terminal_color_probe(&self, has_pending_app_events: bool) -> bool {
         !has_pending_app_events
@@ -1579,7 +1596,7 @@ See the Codex keymap documentation for supported actions and examples."
 
         let mut terminal_color_probe_pending = true;
         if app.ready_for_terminal_color_probe(!app_event_rx.is_empty()) {
-            tui.probe_default_colors_after_protected_startup();
+            app.probe_startup_colors(tui);
             terminal_color_probe_pending = false;
         }
 
@@ -2384,7 +2401,7 @@ See the Codex keymap documentation for supported actions and examples."
                         if terminal_color_probe_pending
                             && app.ready_for_terminal_color_probe(!app_event_rx.is_empty())
                         {
-                            tui.probe_default_colors_after_protected_startup();
+                            app.probe_startup_colors(tui);
                             terminal_color_probe_pending = false;
                         }
                     }

@@ -1,0 +1,14 @@
+---
+source: tui/src/app/tests/startup.rs
+expression: "(render_markdown_text(\"Use `codex`\"), model_color)"
+---
+(
+    Text::from(Line::from_iter([Span::from("Use "), Span::from("codex").fg(Color::Rgb(64, 160, 43))])),
+    Some(
+        Rgb(
+            156,
+            105,
+            35,
+        ),
+    ),
+)
