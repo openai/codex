@@ -52,21 +52,28 @@ async fn foreground_update_honors_metrics_exporter_and_reports_unconfirmed() -> 
             .received_requests()
             .await
             .context("metric requests")?;
-        assert_eq!(requests.len(), usize::from(metrics_enabled));
         if !metrics_enabled {
+            assert!(requests.is_empty());
             continue;
         }
-        let body: Value = serde_json::from_slice(&requests[0].body)?;
-        let metric = body["resourceMetrics"]
-            .as_array()
-            .into_iter()
-            .flatten()
+
+        // Histograms can use a separate batch, but the update counter must appear only once.
+        let payloads = requests
+            .iter()
+            .map(|request| serde_json::from_slice::<Value>(&request.body))
+            .collect::<serde_json::Result<Vec<_>>>()?;
+        let updates = payloads
+            .iter()
+            .flat_map(|payload| payload["resourceMetrics"].as_array().into_iter().flatten())
             .flat_map(|resource| resource["scopeMetrics"].as_array().into_iter().flatten())
             .flat_map(|scope| scope["metrics"].as_array().into_iter().flatten())
-            .find(|metric| metric["name"] == "codex.daemon.update")
-            .context("daemon update metric")?;
+            .filter(|metric| metric["name"] == "codex.daemon.update")
+            .flat_map(|metric| metric["sum"]["dataPoints"].as_array().into_iter().flatten())
+            .collect::<Vec<_>>();
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0]["asInt"], 1);
         assert!(
-            metric["sum"]["dataPoints"][0]["attributes"]
+            updates[0]["attributes"]
                 .as_array()
                 .context("metric attributes")?
                 .iter()

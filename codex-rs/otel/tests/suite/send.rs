@@ -2,6 +2,7 @@ use crate::harness::attributes_to_map;
 use crate::harness::build_metrics_with_defaults;
 use crate::harness::find_metric;
 use crate::harness::histogram_data;
+use crate::harness::histogram_point;
 use crate::harness::latest_metrics;
 use codex_otel::ADDITIONAL_CONTEXT_VALUE_BYTES_BUCKETS;
 use codex_otel::ADDITIONAL_CONTEXT_VALUE_BYTES_METRIC;
@@ -14,10 +15,27 @@ use codex_otel::THREAD_SKILLS_TRUNCATED_BUCKETS;
 use codex_otel::THREAD_SKILLS_TRUNCATED_METRIC;
 use codex_otel::THREAD_TOOLS_FRAGMENT_BYTES_METRIC;
 use codex_otel::THREAD_TOOLS_METRIC_BUCKETS;
+use opentelemetry_sdk::metrics::data::AggregatedMetrics;
+use opentelemetry_sdk::metrics::data::Metric;
+use opentelemetry_sdk::metrics::data::MetricData;
+use opentelemetry_sdk::metrics::data::SumDataPoint;
 use pretty_assertions::assert_eq;
 use std::collections::BTreeMap;
 
-// Ensures counters/histograms render with default + per-call tags.
+fn counter_point(metric: &Metric) -> &SumDataPoint<u64> {
+    let AggregatedMetrics::U64(MetricData::Sum(sum)) = metric.data() else {
+        panic!("expected counter for {}", metric.name());
+    };
+    let mut points = sum.data_points();
+    let point = points.next().expect("counter point");
+    assert!(
+        points.next().is_none(),
+        "multiple points for {}",
+        metric.name()
+    );
+    point
+}
+
 #[test]
 fn send_builds_payload_with_tags_and_histograms() -> Result<()> {
     let (metrics, exporter) =
@@ -46,19 +64,9 @@ fn send_builds_payload_with_tags_and_histograms() -> Result<()> {
 
     let counter = find_metric(&resource_metrics, "codex.turns").expect("counter metric missing");
     assert_eq!(counter.description(), "Total number of Codex turns.");
-    let counter_attributes = match counter.data() {
-        opentelemetry_sdk::metrics::data::AggregatedMetrics::U64(data) => match data {
-            opentelemetry_sdk::metrics::data::MetricData::Sum(sum) => {
-                let points: Vec<_> = sum.data_points().collect();
-                assert_eq!(points.len(), 1);
-                assert_eq!(points[0].value(), 1);
-                attributes_to_map(points[0].attributes())
-            }
-            _ => panic!("unexpected counter aggregation"),
-        },
-        _ => panic!("unexpected counter data type"),
-    };
-
+    let point = counter_point(counter);
+    assert_eq!(point.value(), 1);
+    let counter_attributes = attributes_to_map(point.attributes());
     let expected_counter_attributes = BTreeMap::from([
         ("service".to_string(), "codex-cli".to_string()),
         ("env".to_string(), "dev".to_string()),
@@ -66,26 +74,11 @@ fn send_builds_payload_with_tags_and_histograms() -> Result<()> {
     ]);
     assert_eq!(counter_attributes, expected_counter_attributes);
 
-    let (bounds, bucket_counts, sum, count) =
-        histogram_data(&resource_metrics, "codex.tool_latency");
-    assert!(!bounds.is_empty());
-    assert_eq!(bucket_counts.iter().sum::<u64>(), 1);
-    assert_eq!(sum, 25.0);
-    assert_eq!(count, 1);
-
-    let histogram_attrs = attributes_to_map(
-        find_metric(&resource_metrics, "codex.tool_latency")
-            .and_then(|metric| match metric.data() {
-                opentelemetry_sdk::metrics::data::AggregatedMetrics::F64(
-                    opentelemetry_sdk::metrics::data::MetricData::Histogram(histogram),
-                ) => histogram
-                    .data_points()
-                    .next()
-                    .map(opentelemetry_sdk::metrics::data::HistogramDataPoint::attributes),
-                _ => None,
-            })
-            .expect("codex.tool_latency histogram attributes should exist"),
-    );
+    let histogram = histogram_point(&resource_metrics, "codex.tool_latency");
+    assert!(histogram.bounds().next().is_some());
+    assert_eq!(histogram.bucket_counts().sum::<u64>(), 1);
+    assert_eq!((histogram.sum(), histogram.count()), (25.0, 1));
+    let histogram_attrs = attributes_to_map(histogram.attributes());
     let expected_histogram_attributes = BTreeMap::from([
         ("service".to_string(), "codex-cli".to_string()),
         ("env".to_string(), "prod".to_string()),
@@ -95,15 +88,10 @@ fn send_builds_payload_with_tags_and_histograms() -> Result<()> {
 
     let gauge = find_metric(&resource_metrics, "codex.active").expect("gauge metric missing");
     assert_eq!(gauge.description(), "Number of active Codex operations.");
-    let gauge_point = match gauge.data() {
-        opentelemetry_sdk::metrics::data::AggregatedMetrics::I64(data) => match data {
-            opentelemetry_sdk::metrics::data::MetricData::Gauge(gauge) => {
-                gauge.data_points().next().expect("gauge point")
-            }
-            _ => panic!("unexpected gauge aggregation"),
-        },
-        _ => panic!("unexpected gauge metric data type"),
+    let AggregatedMetrics::I64(MetricData::Gauge(data)) = gauge.data() else {
+        panic!("expected gauge");
     };
+    let gauge_point = data.data_points().next().expect("gauge point");
     assert_eq!(gauge_point.value(), 2);
     assert_eq!(
         attributes_to_map(gauge_point.attributes()),
@@ -248,17 +236,7 @@ fn send_merges_default_tags_per_line() -> Result<()> {
     let resource_metrics = latest_metrics(&exporter);
     let alpha_metric =
         find_metric(&resource_metrics, "codex.alpha").expect("codex.alpha metric missing");
-    let alpha_point = match alpha_metric.data() {
-        opentelemetry_sdk::metrics::data::AggregatedMetrics::U64(data) => match data {
-            opentelemetry_sdk::metrics::data::MetricData::Sum(sum) => {
-                let points: Vec<_> = sum.data_points().collect();
-                assert_eq!(points.len(), 1);
-                points[0]
-            }
-            _ => panic!("unexpected counter aggregation"),
-        },
-        _ => panic!("unexpected counter data type"),
-    };
+    let alpha_point = counter_point(alpha_metric);
     assert_eq!(alpha_point.value(), 1);
     let alpha_attrs = attributes_to_map(alpha_point.attributes());
     let expected_alpha_attrs = BTreeMap::from([
@@ -271,17 +249,7 @@ fn send_merges_default_tags_per_line() -> Result<()> {
 
     let beta_metric =
         find_metric(&resource_metrics, "codex.beta").expect("codex.beta metric missing");
-    let beta_point = match beta_metric.data() {
-        opentelemetry_sdk::metrics::data::AggregatedMetrics::U64(data) => match data {
-            opentelemetry_sdk::metrics::data::MetricData::Sum(sum) => {
-                let points: Vec<_> = sum.data_points().collect();
-                assert_eq!(points.len(), 1);
-                points[0]
-            }
-            _ => panic!("unexpected counter aggregation"),
-        },
-        _ => panic!("unexpected counter data type"),
-    };
+    let beta_point = counter_point(beta_metric);
     assert_eq!(beta_point.value(), 2);
     let beta_attrs = attributes_to_map(beta_point.attributes());
     let expected_beta_attrs = BTreeMap::from([
@@ -295,55 +263,17 @@ fn send_merges_default_tags_per_line() -> Result<()> {
     Ok(())
 }
 
-// Verifies enqueued metrics are delivered by the background worker.
-#[test]
-fn client_sends_enqueued_metric() -> Result<()> {
-    let (metrics, exporter) = build_metrics_with_defaults(&[])?;
-
-    metrics.counter("codex.turns", /*inc*/ 1, &[("model", "gpt-5.1")])?;
-    metrics.shutdown()?;
-
-    let resource_metrics = latest_metrics(&exporter);
-    let counter = find_metric(&resource_metrics, "codex.turns").expect("counter metric missing");
-    let points = match counter.data() {
-        opentelemetry_sdk::metrics::data::AggregatedMetrics::U64(data) => match data {
-            opentelemetry_sdk::metrics::data::MetricData::Sum(sum) => {
-                sum.data_points().collect::<Vec<_>>()
-            }
-            _ => panic!("unexpected counter aggregation"),
-        },
-        _ => panic!("unexpected counter data type"),
-    };
-    assert_eq!(points.len(), 1);
-    let point = points[0];
-    assert_eq!(point.value(), 1);
-    let attrs = attributes_to_map(point.attributes());
-    assert_eq!(attrs.get("model").map(String::as_str), Some("gpt-5.1"));
-
-    Ok(())
-}
-
-// Ensures shutdown flushes successfully with in-memory exporters.
 #[test]
 fn shutdown_flushes_in_memory_exporter() -> Result<()> {
     let (metrics, exporter) = build_metrics_with_defaults(&[])?;
-
-    metrics.counter("codex.turns", /*inc*/ 1, &[])?;
+    metrics.counter("codex.turns", /*inc*/ 1, &[("model", "gpt-5.1")])?;
     metrics.shutdown()?;
 
-    let resource_metrics = latest_metrics(&exporter);
-    let counter = find_metric(&resource_metrics, "codex.turns").expect("counter metric missing");
-    let points = match counter.data() {
-        opentelemetry_sdk::metrics::data::AggregatedMetrics::U64(data) => match data {
-            opentelemetry_sdk::metrics::data::MetricData::Sum(sum) => {
-                sum.data_points().collect::<Vec<_>>()
-            }
-            _ => panic!("unexpected counter aggregation"),
-        },
-        _ => panic!("unexpected counter data type"),
-    };
-    assert_eq!(points.len(), 1);
-
+    let snapshot = latest_metrics(&exporter);
+    let point = counter_point(find_metric(&snapshot, "codex.turns").expect("turns counter"));
+    assert_eq!(point.value(), 1);
+    let attrs = attributes_to_map(point.attributes());
+    assert_eq!(attrs.get("model").map(String::as_str), Some("gpt-5.1"));
     Ok(())
 }
 

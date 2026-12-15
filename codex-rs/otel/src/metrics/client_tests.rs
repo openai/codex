@@ -291,3 +291,43 @@ fn delta_readers_skip_idle_catalog_lookups_and_resume_with_only_new_counts() -> 
     }
     Ok(())
 }
+
+#[test]
+fn idle_delta_interval_advances_v2_and_shutdown_drains_a_late_sample() {
+    let sink = opentelemetry_sdk::metrics::InMemoryMetricExporterBuilder::new()
+        .with_temporality(Temporality::Delta)
+        .build();
+    let resource = Resource::builder_empty().build();
+    let interval = Some(Duration::from_secs(60));
+    let (exporter, meter) =
+        HistogramExporter::with_v2_reader(sink.clone(), resource.clone(), interval);
+    let HistogramExporter::Original { v2_provider, .. } = &exporter else {
+        panic!("expected the original reader to own the v2 provider");
+    };
+    let histogram = meter.f64_histogram("test.v2.duration_ms").build();
+    let idle = std::time::SystemTime::now();
+    v2_provider.force_flush().unwrap();
+    assert!(sink.get_finished_metrics().unwrap().is_empty());
+
+    // Simulate collection between the two record calls. Only v2 has data left.
+    let original = build_provider(resource, exporter, interval, /*runtime_reader*/ None);
+    histogram.record(42.0, &[]);
+    original.shutdown().unwrap();
+
+    let batches = sink.get_finished_metrics().unwrap();
+    assert_eq!(batches.len(), 1);
+    let metric = batches[0]
+        .scope_metrics()
+        .flat_map(ScopeMetrics::metrics)
+        .next()
+        .unwrap();
+    let AggregatedMetrics::F64(MetricData::ExponentialHistogram(data)) = metric.data() else {
+        panic!("expected a v2 histogram");
+    };
+    assert!(data.start_time() >= idle);
+    let points: Vec<_> = data
+        .data_points()
+        .map(|point| (point.count(), point.sum()))
+        .collect();
+    assert_eq!(points, vec![(1, 42.0)]);
+}

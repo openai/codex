@@ -50,6 +50,7 @@ opentelemetry_sdk = { workspace = true, features = [
     "logs",
     "metrics",
     "rt-tokio",
+    "spec_unstable_metrics_views",
     "testing",
     "trace",
 ] }

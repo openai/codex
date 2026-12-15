@@ -222,6 +222,16 @@ Modes:
 - OTLP: exports metrics via the OpenTelemetry OTLP exporter (HTTP or gRPC).
 - In-memory: records via `opentelemetry_sdk::metrics::InMemoryMetricExporter` for tests/assertions; call `shutdown()` to flush.
 
+Record a histogram once. The OTLP provider keeps the original fixed buckets
+(including custom boundaries) and exports a base-2 exponential histogram with
+`v2` before the measurement. Examples include `codex.tool.call.v2.duration_ms`,
+`codex.turn.v2.token_usage` and `exec_server_request_v2_duration_seconds`.
+The two versions use independent readers with the same export interval and
+shared OTLP transport. They arrive in separate requests, in either order, so
+a collector can reject exponential histograms independently. Query
+one version at a time to avoid double counting. Built-in Statsig exclusions
+apply to both names. Host-owned global meters choose their own aggregation.
+
 Configured OTLP metrics exporters (HTTP or gRPC) default to delta temporality. Set
 `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=cumulative` for backends that require
 cumulative metrics. The values `delta`, `cumulative`, and `lowmemory` are case-insensitive;

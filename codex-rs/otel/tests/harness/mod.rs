@@ -4,6 +4,7 @@ use codex_otel::Result;
 use opentelemetry::KeyValue;
 use opentelemetry_sdk::metrics::InMemoryMetricExporter;
 use opentelemetry_sdk::metrics::data::AggregatedMetrics;
+use opentelemetry_sdk::metrics::data::HistogramDataPoint;
 use opentelemetry_sdk::metrics::data::Metric;
 use opentelemetry_sdk::metrics::data::MetricData;
 use opentelemetry_sdk::metrics::data::ResourceMetrics;
@@ -57,23 +58,29 @@ pub(crate) fn attributes_to_map<'a>(
         .collect()
 }
 
+pub(crate) fn histogram_point<'a>(
+    resource_metrics: &'a ResourceMetrics,
+    name: &str,
+) -> &'a HistogramDataPoint<f64> {
+    let metric = find_metric(resource_metrics, name).unwrap_or_else(|| panic!("missing {name}"));
+    let AggregatedMetrics::F64(MetricData::Histogram(histogram)) = metric.data() else {
+        panic!("expected fixed histogram for {name}");
+    };
+    let mut points = histogram.data_points();
+    let point = points.next().expect("histogram point");
+    assert!(points.next().is_none(), "multiple points for {name}");
+    point
+}
+
 pub(crate) fn histogram_data(
     resource_metrics: &ResourceMetrics,
     name: &str,
 ) -> (Vec<f64>, Vec<u64>, f64, u64) {
-    let metric = find_metric(resource_metrics, name).expect("metric should exist");
-    match metric.data() {
-        AggregatedMetrics::F64(data) => match data {
-            MetricData::Histogram(histogram) => {
-                let points: Vec<_> = histogram.data_points().collect();
-                assert_eq!(points.len(), 1);
-                let point = points[0];
-                let bounds = point.bounds().collect();
-                let bucket_counts = point.bucket_counts().collect();
-                (bounds, bucket_counts, point.sum(), point.count())
-            }
-            _ => panic!("unexpected histogram aggregation"),
-        },
-        _ => panic!("unexpected metric data type"),
-    }
+    let point = histogram_point(resource_metrics, name);
+    (
+        point.bounds().collect(),
+        point.bucket_counts().collect(),
+        point.sum(),
+        point.count(),
+    )
 }
