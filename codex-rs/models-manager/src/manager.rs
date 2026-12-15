@@ -83,6 +83,11 @@ pub trait ModelsEndpointClient: fmt::Debug + Send + Sync {
     /// Returns whether the currently resolved auth can use Codex backend-only models.
     fn uses_codex_backend(&self) -> ModelsEndpointFuture<'_, bool>;
 
+    /// Whether the inference route supports tool search without model metadata.
+    fn supports_tool_search_fallback(&self) -> bool {
+        false
+    }
+
     /// Returns whether this provider supports an authoritative catalog with OpenAI API keys.
     fn supports_api_key_models(&self) -> bool {
         false
@@ -756,7 +761,15 @@ impl ModelsManager for OpenAiModelsManager {
                     model: model.into(),
                 })
             };
-            construct_model_info(model, remote, config)
+            let mut resolved = construct_model_info(model, remote, config);
+            // Sending every tool schema can exhaust the context even after compaction.
+            if resolved.origin == ModelOrigin::Synthetic
+                && config.model_catalog.is_none()
+                && self.endpoint_client.supports_tool_search_fallback()
+            {
+                resolved.supports_search_tool = true;
+            }
+            resolved
         })
     }
 

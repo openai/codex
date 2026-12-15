@@ -25,6 +25,44 @@ use wiremock::matchers::method;
 use wiremock::matchers::path;
 use wiremock::matchers::query_param;
 
+#[test]
+fn tool_search_fallback_requires_the_default_codex_inference_route() {
+    let auth =
+        AuthManager::from_auth_for_testing(CodexAuth::create_dummy_chatgpt_auth_for_testing());
+    let supports = |configure: fn(&mut ModelProviderInfo)| {
+        let mut info = ModelProviderInfo::create_openai_provider(/*base_url*/ None);
+        configure(&mut info);
+        OpenAiModelsEndpoint::new(
+            info,
+            Some(Arc::clone(&auth)),
+            /*gateway_auth_manager*/ None,
+        )
+        .supports_tool_search_fallback()
+    };
+    assert!(supports(|_| {}));
+    assert!(supports(
+        |info| info.model_catalog_url = Some("https://catalog.test/models".into())
+    ));
+    assert!(supports(
+        |info| info.base_url = Some(format!("{CHATGPT_CODEX_BASE_URL}/"))
+    ));
+    assert!(supports(
+        |info| info.base_url = Some(format!("{CHATGPT_CODEX_BASE_URL}/."))
+    ));
+    assert!(supports(
+        |info| info.base_url = Some("https://chatgpt.com:443/backend-api/codex".into())
+    ));
+    assert!(!supports(
+        |info| info.base_url = Some("https://chatgpt.com:8443/backend-api/codex".into())
+    ));
+    assert!(!supports(
+        |info| info.base_url = Some("https://proxy.test/backend-api/codex".into())
+    ));
+    assert!(!supports(
+        |info| info.env_key = Some("CUSTOM_API_KEY".into())
+    ));
+}
+
 #[tokio::test]
 async fn cold_resume_dispatch_target_honors_the_configured_route() {
     let endpoint = "https://provider.test/api/models";

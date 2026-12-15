@@ -9,6 +9,8 @@ use codex_core::config::Config;
 use codex_extension_api::ExtensionData;
 use codex_extension_api::ExtensionRegistryBuilder;
 use codex_extension_api::ToolContributor;
+use codex_extension_api::ToolPolicy;
+use codex_extension_api::ToolRestriction;
 use codex_features::Feature;
 use codex_login::CodexAuth;
 use codex_protocol::dynamic_tools::DynamicToolCallOutputContentItem;
@@ -48,6 +50,7 @@ use core_test_support::apps_test_server::SEARCH_CALENDAR_APP_ONLY_TOOL;
 use core_test_support::apps_test_server::SEARCH_CALENDAR_CREATE_TOOL;
 use core_test_support::apps_test_server::SEARCH_CALENDAR_LIST_TOOL;
 use core_test_support::apps_test_server::SEARCH_CALENDAR_NAMESPACE;
+use core_test_support::apps_test_server::apps_enabled_builder;
 use core_test_support::apps_test_server::configure_search_capable_apps;
 use core_test_support::apps_test_server::configure_search_capable_model;
 use core_test_support::apps_test_server::recorded_apps_tool_call_by_call_id;
@@ -64,6 +67,7 @@ use core_test_support::responses::mount_sse_once;
 use core_test_support::responses::mount_sse_sequence;
 use core_test_support::responses::namespace_child_tool;
 use core_test_support::responses::sse;
+use core_test_support::responses::sse_completed;
 use core_test_support::responses::start_mock_server;
 use core_test_support::skip_if_no_network;
 use core_test_support::skip_if_wine_exec;
@@ -76,6 +80,11 @@ use serde_json::json;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
+use wiremock::Mock;
+use wiremock::MockServer;
+use wiremock::ResponseTemplate;
+use wiremock::matchers::method;
+use wiremock::matchers::path;
 
 use super::rmcp_client::remote_aware_environment_id;
 use super::rmcp_client::remote_aware_stdio_server_bin;
@@ -198,6 +207,152 @@ async fn search_tool_enabled_by_default_adds_tool_search() -> Result<()> {
         })
     );
 
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn catalog_miss_defers_and_dispatches_mcp_tools() -> Result<()> {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .respond_with(ResponseTemplate::new(503))
+        .expect(1..)
+        .mount(&server)
+        .await;
+    let apps = AppsTestServer::mount_searchable(&server).await?;
+    let mock = mount_sse_sequence(
+        &server,
+        vec![
+            sse(vec![
+                ev_response_created("search"),
+                ev_tool_search_call("find", &json!({"query": "list calendar events"})),
+                ev_completed("search"),
+            ]),
+            sse(vec![
+                ev_response_created("invoke"),
+                ev_function_call_with_namespace(
+                    "list",
+                    SEARCH_CALENDAR_NAMESPACE,
+                    SEARCH_CALENDAR_LIST_TOOL,
+                    "{}",
+                ),
+                ev_completed("invoke"),
+            ]),
+            sse_completed("done"),
+        ],
+    )
+    .await;
+    let test = apps_enabled_builder(apps.chatgpt_base_url)
+        .with_model("future-model")
+        .with_config(|config| {
+            config
+                .model_provider
+                .capabilities
+                .get_or_insert_default()
+                .tool_search_fallback = true;
+        })
+        .build_with_auto_env(&server)
+        .await?;
+    test.submit_turn("List calendar events.").await?;
+
+    let requests = mock.requests();
+    assert_eq!(requests.len(), 3);
+    let initial = requests[0].body_json();
+    assert_eq!(initial["model"], "future-model");
+    let tools = tool_names(&initial);
+    assert!(tool_search_description(&initial).is_some(), "{tools:?}");
+    assert!(
+        tools.iter().all(|name| !name.starts_with("mcp__")),
+        "{tools:?}"
+    );
+    assert!(tool_search_output_has_namespace_child(
+        &requests[1],
+        "find",
+        SEARCH_CALENDAR_NAMESPACE,
+        SEARCH_CALENDAR_LIST_TOOL,
+    ));
+    let call = recorded_apps_tool_call_by_call_id(&server, "list").await;
+    assert_eq!(call["params"]["name"], "calendar_list_events");
+    let output = requests[2]
+        .function_call_output_text("list")
+        .expect("calendar tool output");
+    assert!(
+        output.contains("connector://calendar/tools/calendar_list_events"),
+        "{output}"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn host_can_allow_mcp_and_agent_tools_without_search() -> Result<()> {
+    let server = start_mock_server().await;
+    let apps = AppsTestServer::mount_searchable(&server).await?;
+    let mock = mount_sse_once(&server, sse_completed("done")).await;
+    let policy = Arc::new(ToolPolicy {
+        allowed_tools: Some(vec![
+            ToolName::namespaced(SEARCH_CALENDAR_NAMESPACE, SEARCH_CALENDAR_LIST_TOOL),
+            ToolName::namespaced("multi_agent_v1", "spawn_agent"),
+        ]),
+        ..Default::default()
+    });
+    let extensions =
+        ExtensionRegistryBuilder::new().build_with_tool_policy(Some(Arc::new(move |_, _, _| {
+            Some(ToolRestriction::Remove(Arc::clone(&policy)))
+        })));
+    let test = configured_builder(apps.chatgpt_base_url)
+        .with_extensions(Arc::new(extensions))
+        .with_config(|config| {
+            config.features.enable(Feature::Collab).unwrap();
+            config.features.disable(Feature::MultiAgentV2).unwrap();
+        })
+        .build_with_auto_env(&server)
+        .await?;
+    test.submit_turn("list tools").await?;
+    let body = mock.single_request().body_json();
+    assert!(tool_search_description(&body).is_none());
+    assert!(
+        namespace_child_tool(&body, SEARCH_CALENDAR_NAMESPACE, SEARCH_CALENDAR_LIST_TOOL).is_some()
+    );
+    assert!(namespace_child_tool(&body, "multi_agent_v1", "spawn_agent").is_some());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mcp_deferral_preserves_client_tool_search() -> Result<()> {
+    let server = start_mock_server().await;
+    let apps = AppsTestServer::mount_searchable(&server).await?;
+    let mock = mount_sse_once(&server, sse_completed("done")).await;
+    let mut test = configured_builder(apps.chatgpt_base_url)
+        .with_config(|config| config.tool_registry.error_on_tool_collisions = true)
+        .build_with_auto_env(&server)
+        .await?;
+    let thread = test
+        .thread_manager
+        .start_thread(StartThreadOptions {
+            dynamic_tools: vec![DynamicToolSpec::Function(DynamicToolFunctionSpec {
+                name: TOOL_SEARCH_TOOL_NAME.into(),
+                description: "Search the client's tools.".into(),
+                input_schema: json!({"type": "object", "properties": {}}),
+                output_schema: None,
+                defer_loading: false,
+            })],
+            ..StartThreadOptions::new(test.config.clone())
+        })
+        .await?;
+    test.codex = thread.thread;
+    test.session_configured = thread.session_configured;
+    test.submit_turn("list tools").await?;
+    let body = mock.single_request().body_json();
+    assert!(
+        body["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| tool["type"] == "function" && tool["name"] == TOOL_SEARCH_TOOL_NAME)
+    );
+    assert!(
+        namespace_child_tool(&body, SEARCH_CALENDAR_NAMESPACE, SEARCH_CALENDAR_LIST_TOOL).is_some()
+    );
     Ok(())
 }
 

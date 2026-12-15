@@ -358,6 +358,30 @@ impl ModelsEndpointClient for OpenAiModelsEndpoint {
         }))
     }
 
+    fn supports_tool_search_fallback(&self) -> bool {
+        let info = &self.provider_info;
+        if !crate::provider_uses_first_party_auth_path(info)
+            || !self
+                .auth_manager
+                .as_deref()
+                .is_some_and(AuthManager::current_auth_uses_codex_backend)
+        {
+            return false;
+        }
+        if info
+            .capabilities
+            .is_some_and(|caps| caps.tool_search_fallback)
+        {
+            return true;
+        }
+
+        info.is_openai()
+            && info.base_url.as_deref().is_none_or(|base_url| {
+                url::Url::parse(base_url)
+                    .is_ok_and(|url| url.as_str().trim_end_matches('/') == CHATGPT_CODEX_BASE_URL)
+            })
+    }
+
     fn supports_api_key_models(&self) -> bool {
         is_provider_catalog(&self.provider_info)
             || (self.provider_info.is_openai() && self.provider_info.base_url.is_none())

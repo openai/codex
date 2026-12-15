@@ -580,8 +580,9 @@ where
             && step_store
                 .get::<ModelInfo>()
                 .is_some_and(|model| model.supports_search_tool)
-            && thread_store
+            && step_store
                 .get::<ToolPolicy>()
+                .or_else(|| thread_store.get::<ToolPolicy>())
                 .is_none_or(|policy| policy.allows(&ToolName::plain(TOOL_SEARCH_TOOL_NAME)))
             // Goal deferral must not activate native search over a client's own tool.
             && step_store.get::<Arc<[DynamicToolSpec]>>().is_none_or(|tools| {

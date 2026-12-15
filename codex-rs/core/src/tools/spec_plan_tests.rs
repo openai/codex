@@ -1512,6 +1512,35 @@ async fn clock_tools_in_code_mode(defer_current_time: bool) {
 }
 
 #[tokio::test]
+async fn catalog_miss_discovers_deferred_client_tools_without_mcp() {
+    let (_, mut turn) = make_session_and_context().await;
+    use_chatgpt_auth(&mut turn);
+    let model = turn
+        .provider
+        .models_manager_without_cache(/*config_model_catalog*/ None)
+        .get_model_info("future-model", &Default::default())
+        .await;
+    let mut registry = crate::tools::registry::ToolRegistry::default();
+    super::append_dynamic_tool_runtimes(
+        &[dynamic_tool(
+            Some("client"),
+            "lookup",
+            /*defer_loading*/ true,
+        )],
+        &mut registry,
+    );
+    let plan = ToolPlanProbe::from_router(ToolRouter::from_registry(
+        &turn,
+        &model,
+        registry,
+        vec![],
+        &Default::default(),
+    ));
+    plan.assert_visible_contains(&["tool_search"]);
+    plan.assert_visible_lacks(&["client"]);
+}
+
+#[tokio::test]
 async fn mcp_and_tool_search_follow_direct_and_deferred_tool_exposure() {
     let direct_mcp = probe_with(
         |_| {},

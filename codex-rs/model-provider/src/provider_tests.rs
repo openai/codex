@@ -156,6 +156,28 @@ fn openai_provider_enables_remote_compaction() {
     );
 }
 
+#[tokio::test]
+async fn host_can_opt_in_a_codex_endpoint_without_enabling_api_keys() {
+    let mut info =
+        ModelProviderInfo::create_openai_provider(Some("https://host.test/api/codex".into()));
+    info.name = "Company Codex".into();
+    let supports = async |info, auth, catalog| {
+        create_model_provider(info, Some(AuthManager::from_auth_for_testing(auth)))
+            .models_manager_without_cache(catalog)
+            .get_model_info("future-model", &ModelsManagerConfig::default())
+            .await
+            .supports_search_tool
+    };
+    let auth = CodexAuth::Headers(codex_login::AuthHeaders::new(http::HeaderMap::new()));
+    assert!(!supports(info.clone(), auth.clone(), None).await);
+    info.capabilities
+        .get_or_insert_default()
+        .tool_search_fallback = true;
+    assert!(supports(info.clone(), auth.clone(), None).await);
+    assert!(!supports(info.clone(), auth, Some(ModelsResponse::default())).await);
+    assert!(!supports(info, CodexAuth::from_api_key("test-key"), None).await);
+}
+
 #[test]
 fn configured_provider_remote_compaction_matches_provider_support() {
     let cases = [
