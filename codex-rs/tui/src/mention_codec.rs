@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::collections::VecDeque;
 use std::ops::Range;
 
@@ -116,10 +117,6 @@ fn plugin_mention_target(path: &str) -> Option<&str> {
     path.strip_prefix("plugin://")
         .and_then(|target| target.split('?').next())
         .filter(|id| !id.is_empty())
-}
-
-pub(crate) fn is_account_plugin_mention_path(path: &str) -> bool {
-    plugin_mention_target(path).is_some_and(is_valid_remote_plugin_id)
 }
 
 pub(crate) fn is_cloud_plugin_mention_path(path: &str) -> bool {
@@ -309,6 +306,15 @@ pub(crate) fn encode_history_mentions(text: &str, mentions: &[LinkedMention]) ->
     encode_history_mentions_at_elements(text, mentions, &[], HistoryMentionMode::Standard)
 }
 
+// Same-label tools must also keep their spans so recall binds them in selection order.
+fn plugin_tokens(mentions: &[LinkedMention]) -> HashSet<(char, &str)> {
+    mentions
+        .iter()
+        .filter(|mention| is_cloud_plugin_mention_path(&mention.path))
+        .map(|mention| (mention.sigil, mention.mention.as_str()))
+        .collect()
+}
+
 pub(crate) fn encode_history_mentions_at_elements(
     text: &str,
     mentions: &[LinkedMention],
@@ -320,12 +326,11 @@ pub(crate) fn encode_history_mentions_at_elements(
     }
     let uses_span = |path| match mode {
         HistoryMentionMode::Standard => {
-            is_cloud_skill_uri(path)
-                || is_account_plugin_mention_path(path)
-                || (is_cloud_plugin_mention_path(path) && path.contains('?'))
+            is_cloud_skill_uri(path) || is_cloud_plugin_mention_path(path)
         }
         HistoryMentionMode::Cloud => is_cloud_mention_path(path),
     };
+    let plugin_tokens = plugin_tokens(mentions);
     let mut mentions_by_token: HashMap<(char, &str), VecDeque<&str>> = HashMap::new();
     for mention in mentions {
         if !matches!(
@@ -359,6 +364,7 @@ pub(crate) fn encode_history_mentions_at_elements(
                     .and_then(VecDeque::front)
                     .is_some_and(|path| {
                         uses_span(path)
+                            || plugin_tokens.contains(&(sigil, name))
                             || (sigil == PLUGIN_TEXT_MENTION_SIGIL
                                 && crate::task_mentions::valid_thread_path(path).is_some())
                     })
@@ -393,7 +399,8 @@ pub(crate) fn encode_history_mentions_at_elements(
                             .and_then(VecDeque::front)
                             .is_some_and(|path| {
                                 crate::task_mentions::valid_thread_path(path).is_none()
-                                    && (!uses_span(path)
+                                    && ((!uses_span(path)
+                                        && !plugin_tokens.contains(&(sigil, name)))
                                         || elements.is_empty() && !is_cloud_skill_uri(path))
                             })
                         && let Some(path) = mentions_by_token
@@ -486,9 +493,7 @@ pub(crate) fn decode_history_mentions_with_at_mentions(
             let start = out.len();
             out.push(sigil);
             out.push_str(name);
-            if is_cloud_mention_path(path) {
-                linked_mention_ranges.push(start..out.len());
-            }
+            linked_mention_ranges.push(start..out.len());
             mentions.push(LinkedMention {
                 sigil,
                 mention: name.to_string(),
@@ -519,6 +524,17 @@ pub(crate) fn decode_history_mentions_with_at_mentions(
         index += ch.len_utf8();
     }
 
+    let plugin_tokens = plugin_tokens(&mentions);
+    let linked_mention_ranges = linked_mention_ranges
+        .into_iter()
+        .zip(&mentions)
+        .filter_map(|(range, mention)| {
+            (is_cloud_mention_path(&mention.path)
+                || crate::task_mentions::valid_thread_path(&mention.path).is_some()
+                || plugin_tokens.contains(&(mention.sigil, mention.mention.as_str())))
+            .then_some(range)
+        })
+        .collect();
     DecodedHistoryText {
         text: out,
         mentions,
@@ -859,6 +875,7 @@ mod tests {
             ('@', true, "plugin://plugins~Plugin_path"),
             ('$', false, "plugin://plugins~Plugin_path"),
             ('@', true, "plugin://path@openai-curated-remote"),
+            ('@', true, "plugin://path@local"),
         ] {
             let mention = LinkedMention {
                 sigil,

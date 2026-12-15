@@ -1865,7 +1865,7 @@ async fn plugin_mention_does_not_suppress_same_name_skill() {
         text: "@foo $foo".to_string(),
         local_images: Vec::new(),
         remote_image_urls: Vec::new(),
-        text_elements: Vec::new(),
+        text_elements: vec![TextElement::new((0..4).into(), Some("@foo".into()))],
         mention_bindings: vec![MentionBinding {
             sigil: '@',
             mention: "foo".to_string(),
@@ -1876,23 +1876,60 @@ async fn plugin_mention_does_not_suppress_same_name_skill() {
     let Op::UserTurn { items, .. } = next_submit_op(&mut op_rx) else {
         panic!("expected Op::UserTurn");
     };
+    let plugin = "plugin://app-0123456789abcdef0123456789abcdef@test";
+    let link = format!("[@foo]({plugin})");
     assert_eq!(
         items,
         vec![
             UserInput::Text {
-                text: "@foo $foo".to_string(),
-                text_elements: Vec::new(),
+                text: format!("{link} $foo"),
+                text_elements: vec![
+                    TextElement::new((0..link.len()).into(), Some("@foo".into())).into(),
+                ],
             },
             UserInput::Skill {
                 name: "foo".to_string(),
                 path: skill_path.to_path_buf(),
             },
-            UserInput::Mention {
-                name: "foo".to_string(),
-                path: "plugin://app-0123456789abcdef0123456789abcdef@test".to_string(),
-            },
         ]
     );
+
+    // Surplus spans are ambiguous only when multiple native targets share the label.
+    let skill = skill_path.to_string_lossy();
+    for connector in [false, true] {
+        let mut repeated = items.clone();
+        repeated[0] = UserInput::Text {
+            text: format!("$foo $foo $foo $foo {link}"),
+            text_elements: [5..9, 10..14, 15..19, 20..20 + link.len()]
+                .map(|range| TextElement::new(range.into(), Some("$foo".into())).into())
+                .into(),
+        };
+        let mut expected = vec![(5, skill.as_ref())];
+        if connector {
+            repeated.push(UserInput::Mention {
+                name: "foo".into(),
+                path: "app://foo".into(),
+            });
+            expected.push((10, "app://foo"));
+        } else {
+            expected.extend([(10, skill.as_ref()), (15, skill.as_ref())]);
+        }
+        expected.push((20, plugin));
+        let (mut chat, _events, _ops) = make_chatwidget_manual(/*model_override*/ None).await;
+        chat.thread_id = Some(ThreadId::new());
+        let replay = ReplayKind::ResumeInitialMessages;
+        replay_user_message_inputs(&mut chat, "user-2", repeated, replay);
+        chat.handle_key_event(KeyCode::Up.into());
+        let draft = chat.bottom_pane.composer_draft_snapshot();
+        assert_eq!(draft.text_elements.len(), draft.mention_bindings.len());
+        let selected = draft
+            .text_elements
+            .iter()
+            .zip(&draft.mention_bindings)
+            .map(|(e, b)| (e.byte_range.start, b.path.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(selected, expected);
+    }
 }
 
 #[tokio::test]
@@ -2908,6 +2945,7 @@ async fn cloud_follow_up_returns_to_draft_when_either_interrupt_succeeds() {
             ));
         }
         chat.queue_user_message("after both interrupts".to_owned().into());
+        chat.input_queue.recovered_queue = true;
         chat.replay_cloud_recovery(
             turns,
             Some("second"),
@@ -2917,6 +2955,7 @@ async fn cloud_follow_up_returns_to_draft_when_either_interrupt_succeeds() {
         );
         assert_eq!(chat.composer_text_with_pending(), "before both interrupts");
         assert_eq!(chat.queued_user_message_texts(), ["after both interrupts"]);
+        assert!(chat.input_queue.recovered_queue);
         assert_no_submit_op(&mut ops);
     }
 }
@@ -3452,6 +3491,29 @@ fn task_and_plugin_mentions_with_same_name_keep_prompt_order() {
     assert_eq!(
         mention_bindings_from_user_inputs(&split_items),
         mention_bindings_from_user_inputs(&items)
+    );
+
+    // Either old selection could have lost its ID. Only the explicit link is unambiguous.
+    let linked = "[@same](plugin://other@test)";
+    let ambiguous = [
+        UserInput::Text {
+            text: format!("@same @same {linked}"),
+            text_elements: [0..5, 6..11, 12..12 + linked.len()]
+                .map(|range| TextElement::new(range.into(), Some("@same".into())).into())
+                .into(),
+        },
+        items[1].clone(),
+    ];
+    assert_eq!(
+        recalled_mentions(&ambiguous),
+        (
+            vec![MentionBinding {
+                sigil: '@',
+                mention: "same".into(),
+                path: "plugin://other@test".into(),
+            }],
+            vec![TextElement::new((12..17).into(), Some("@same".into()))],
+        )
     );
 
     let prefix = "Context mentions @second.\n## My request for Codex:\n";

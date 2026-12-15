@@ -769,7 +769,7 @@ impl App {
         } else if chat.preview.is_empty()
             && let Some(preview) = prompt.and_then(|content| side_chat_prompt_preview(content))
         {
-            chat.preview = preview.to_owned();
+            chat.preview = preview.into_owned();
         } else {
             return;
         }

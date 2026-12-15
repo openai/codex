@@ -297,7 +297,7 @@ fn item_to_cells(
             let message = item.message();
             let replies = crate::async_question_reply::parse(&message).unwrap_or_default();
             let (message, elements) = if replies.is_empty() {
-                (message, item.text_elements())
+                crate::task_mentions::decode_mention_links(&message, item.text_elements())
             } else {
                 (
                     crate::async_question_reply::display_replies(&replies),

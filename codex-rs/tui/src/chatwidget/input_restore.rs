@@ -823,6 +823,7 @@ impl ChatWidget {
             pending_pastes.extend(message_pastes);
             to_merge.push(message);
         }
+        self.input_queue.recovered_queue &= self.input_queue.has_queued_follow_up_messages();
         if to_merge.is_empty() {
             return None;
         }
@@ -858,6 +859,18 @@ impl ChatWidget {
 
     pub(crate) fn restore_user_message_to_composer(&mut self, user_message: UserMessage) {
         self.restore_composer_state(self.composer_state_with_user_message(user_message));
+    }
+
+    pub(super) fn restore_user_message_with_shell_policy(
+        &mut self,
+        user_message: UserMessage,
+        shell_escape_policy: ShellEscapePolicy,
+    ) {
+        let mut composer = self.composer_state_with_user_message(user_message);
+        if shell_escape_policy == ShellEscapePolicy::Disallow {
+            composer.command_prefix = CommandPrefixHandling::NO_SHELL;
+        }
+        self.restore_composer_state(composer);
     }
 
     pub(super) fn composer_state_with_user_message(

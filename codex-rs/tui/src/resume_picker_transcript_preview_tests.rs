@@ -18,6 +18,7 @@ use codex_app_server_protocol::UserInput;
 use codex_protocol::protocol::AgentMessageEvent;
 use codex_protocol::protocol::ThreadRolledBackEvent;
 use codex_protocol::protocol::UserMessageEvent;
+use codex_protocol::user_input::TextElement;
 use codex_rollout::CompactedItem;
 use codex_rollout::RolloutLine;
 use core_test_support::responses;
@@ -362,9 +363,12 @@ async fn transcript_preview_for_history_mode(
     let thread_id = ThreadId::from_string(&started.thread.id).expect("thread id");
     for index in 0..=invisible_newer_turns {
         let input = if index == 0 {
+            let link = "[@sample](plugin://sample@test)";
             UserInput::Text {
-                text: String::from("recent user"),
-                text_elements: Vec::new(),
+                text: format!("{link} recent user"),
+                text_elements: vec![
+                    TextElement::new((0..link.len()).into(), Some("@sample".into())).into(),
+                ],
             }
         } else {
             UserInput::Image {
@@ -451,7 +455,7 @@ async fn transcript_preview_preserves_legacy_and_paginated_output() {
     assert_eq!(
         paginated,
         vec![
-            preview_line(TranscriptPreviewSpeaker::User, "recent user"),
+            preview_line(TranscriptPreviewSpeaker::User, "@sample recent user"),
             preview_line(TranscriptPreviewSpeaker::Assistant, "commentary one"),
             preview_line(TranscriptPreviewSpeaker::Assistant, "commentary two"),
             preview_line(TranscriptPreviewSpeaker::Assistant, "final one"),
@@ -472,7 +476,7 @@ async fn paginated_transcript_preview_pages_past_old_item_budget() {
     assert_eq!(
         lines,
         vec![
-            preview_line(TranscriptPreviewSpeaker::User, "recent user"),
+            preview_line(TranscriptPreviewSpeaker::User, "@sample recent user"),
             preview_line(TranscriptPreviewSpeaker::Assistant, "commentary one"),
             preview_line(TranscriptPreviewSpeaker::Assistant, "commentary two"),
             preview_line(TranscriptPreviewSpeaker::Assistant, "final one"),

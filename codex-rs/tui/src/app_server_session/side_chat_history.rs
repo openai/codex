@@ -13,6 +13,7 @@ use codex_rollout::ResponseItemEnvelope;
 use codex_rollout::RolloutItem;
 use futures::StreamExt;
 use itertools::Itertools;
+use std::borrow::Cow;
 use std::io;
 use std::path::Path;
 
@@ -98,33 +99,42 @@ impl From<ThreadId> for SideChat {
     }
 }
 
-pub(crate) fn side_chat_prompt_preview(content: &[UserInput]) -> Option<&str> {
-    side_chat_prompt_parts(content)?
-        .next()?
-        .lines()
-        .next()
-        .map(str::trim)
-}
-
-fn side_chat_prompt_parts(content: &[UserInput]) -> Option<impl Iterator<Item = &str>> {
+pub(crate) fn side_chat_prompt_preview(content: &[UserInput]) -> Option<Cow<'_, str>> {
     if crate::chatwidget::realtime_delegation_input(content).is_some() {
         return None;
     }
     let mut text = content.iter().filter_map(|input| {
-        let UserInput::Text { text, .. } = input else {
+        let UserInput::Text {
+            text,
+            text_elements,
+        } = input
+        else {
             return None;
         };
-        let text = codex_protocol::protocol::strip_user_message_prefix(text);
-        (!text.is_empty()).then_some(text)
+        fn first_line(text: &str) -> Option<&str> {
+            codex_protocol::protocol::strip_user_message_prefix(text)
+                .lines()
+                .next()
+                .map(str::trim)
+        }
+        let line = first_line(text)?;
+        if line.contains("plugin://") {
+            let (decoded, _) = crate::task_mentions::decode_mention_links(
+                text,
+                text_elements.iter().cloned().map(Into::into).collect(),
+            );
+            return Some(Cow::Owned(first_line(&decoded)?.to_owned()));
+        }
+        Some(Cow::Borrowed(line))
     });
-    let first = text.next().or_else(|| {
-        content.iter().find_map(|input| match input {
+    text.next().or_else(|| {
+        let media = content.iter().find_map(|input| match input {
             UserInput::Image { .. } | UserInput::LocalImage { .. } => Some("[Image]"),
             UserInput::Audio { .. } | UserInput::LocalAudio { .. } => Some("[Audio]"),
             _ => None,
-        })
-    })?;
-    Some(std::iter::once(first).chain(text))
+        })?;
+        Some(Cow::Borrowed(media))
+    })
 }
 
 pub(super) fn is_attached_thread_store_unsupported(err: &color_eyre::Report) -> bool {
@@ -358,7 +368,7 @@ impl AppServerSession {
                 .iter()
                 .find_map(|entry| match &entry.item.payload {
                     ThreadItemPayload::UserMessage { content, .. } => match order {
-                        SortDirection::Asc => side_chat_prompt_preview(content).map(str::to_owned),
+                        SortDirection::Asc => side_chat_prompt_preview(content).map(String::from),
                         SortDirection::Desc => {
                             if crate::chatwidget::realtime_delegation_input(content).is_some() {
                                 return None;

@@ -1242,43 +1242,11 @@ async fn submit_user_message_queues_while_compaction_turn_is_running() {
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn submit_user_message_emits_structured_plugin_mentions_from_bindings() {
-    let (mut chat, _rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
-    let thread_id = ThreadId::new();
-    let rollout_file = NamedTempFile::new().unwrap();
-    let configured = crate::session_state::ThreadSessionState {
-        read_only_history: false,
-        thread_settings_confirmed: true,
-        confirmed_permissions: None,
-        default_environment_cwd: None,
-        daybreak_enabled: false,
-        windows_sandbox_host: crate::app::WindowsSandboxHost::Local,
-        thread_id,
-        forked_from_id: None,
-        fork_parent_title: None,
-        thread_name: None,
-        model: "test-model".to_string(),
-        model_provider_id: "test-provider".to_string(),
-        service_tier: None,
-        approval_policy: AskForApproval::Never,
-        approvals_reviewer: ApprovalsReviewer::User,
-        permission_profile: PermissionProfile::read_only(),
-        active_permission_profile: None,
-        cwd: test_path_buf("/home/user/project").abs().into(),
-        runtime_workspace_roots: Vec::new(),
-        instruction_source_paths: Vec::new(),
-        reasoning_effort: Some(ReasoningEffortConfig::default()),
-        collaboration_mode: None,
-        message_history: None,
-        network_proxy: None,
-        rollout_path: Some(rollout_file.path().to_path_buf()),
-    };
-    chat.handle_thread_session(configured);
+fn install_plugin(chat: &mut ChatWidget, id: &str) {
     chat.set_feature_enabled(Feature::Plugins, /*enabled*/ true);
     chat.bottom_pane
         .set_plugin_mentions(Some(vec![codex_plugin::PluginCapabilitySummary {
-            config_name: "sample@test".to_string(),
+            config_name: id.to_string(),
             display_name: "Sample Plugin".to_string(),
             plugin_namespace: None,
             description: None,
@@ -1286,35 +1254,153 @@ async fn submit_user_message_emits_structured_plugin_mentions_from_bindings() {
             mcp_server_names: Vec::new(),
             app_connector_ids: Vec::new(),
         }]));
+}
 
-    chat.submit_user_message(UserMessage {
+#[tokio::test]
+async fn local_plugin_selection_survives_unparseable_links() {
+    for (prefix, label) in [
+        ("@sample Compare [@ref]( and ", "sample"),
+        ("", "sample.tool"),
+    ] {
+        let (mut chat, _events, mut ops) = make_chatwidget_manual(/*model_override*/ None).await;
+        chat.thread_id = Some(ThreadId::new());
+        let id = format!("{label}@test");
+        install_plugin(&mut chat, &id);
+        let path = format!("plugin://{id}");
+        let binding = MentionBinding {
+            sigil: '@',
+            mention: label.into(),
+            path: path.clone(),
+        };
+        let text = format!("{prefix}@{label}");
+        chat.submit_user_message(UserMessage {
+            text_elements: vec![TextElement::new(
+                (prefix.len()..text.len()).into(),
+                Some(format!("@{label}")),
+            )],
+            text,
+            local_images: Vec::new(),
+            remote_image_urls: Vec::new(),
+            mention_bindings: vec![binding.clone()],
+        });
+        let Op::UserTurn { items, .. } = next_submit_op(&mut ops) else {
+            panic!("expected Op::UserTurn");
+        };
+        assert_eq!(mention_bindings_from_user_inputs(&items), vec![binding]);
+        assert_eq!(
+            &items[1..],
+            &[UserInput::Mention {
+                name: "Sample Plugin".into(),
+                path
+            }]
+        );
+    }
+}
+
+#[tokio::test]
+async fn oversized_plugin_link_preserves_draft_and_pauses_follow_ups() {
+    let plugin = UserMessage {
         text: "$sample".to_string(),
         local_images: Vec::new(),
         remote_image_urls: Vec::new(),
-        text_elements: Vec::new(),
+        text_elements: vec![TextElement::new((0..7).into(), Some("$sample".into()))],
         mention_bindings: vec![MentionBinding {
             sigil: '$',
             mention: "sample".to_string(),
             path: "plugin://sample@test".to_string(),
         }],
-    });
+    };
+    let limit = codex_protocol::user_input::MAX_USER_INPUT_TEXT_CHARS;
+    for prefix in ["! ", " /new ", " /xyz ", "/plan ! ", "/plan /new "] {
+        let (mut chat, _events, mut ops) = make_chatwidget_manual(/*model_override*/ None).await;
+        chat.thread_id = Some(ThreadId::new());
+        install_plugin(&mut chat, "sample@test");
+        let mut message = plugin.clone();
+        message.prepend_prefix(prefix);
+        let padding = "a".repeat(limit - message.text.len() - 1);
+        message.text = format!("{} {padding}", message.text);
+        chat.restore_user_message_with_shell_policy(message, ShellEscapePolicy::Disallow);
+        let original = chat.bottom_pane.composer_draft_snapshot();
+        if prefix == "/plan /new " {
+            handle_turn_started(&mut chat, "turn-1");
+            chat.handle_key_event(KeyCode::Tab.into());
+            chat.handle_paste(" !later".into());
+            chat.handle_key_event(KeyCode::Tab.into());
+            handle_turn_completed(&mut chat, "turn-1", /*duration_ms*/ None);
+            chat.on_modal_or_popup_closed();
+            let later = chat.pop_latest_queued_composer_state().unwrap();
+            assert_eq!(later.text, "!later");
+            assert_eq!(
+                later.command_prefix,
+                crate::bottom_pane::CommandPrefixHandling::NO_SHELL
+            );
+        } else {
+            chat.handle_key_event(KeyCode::Enter.into());
+        }
+        assert_no_submit_op(&mut ops);
+        let draft = chat.bottom_pane.composer_draft_snapshot();
+        assert!(draft.text == original.text);
+        assert_eq!(draft.command_prefix, original.command_prefix);
+        assert_eq!(draft.text_elements, original.text_elements);
+        assert_eq!(draft.mention_bindings, plugin.mention_bindings);
+    }
+}
 
+#[tokio::test]
+async fn recalled_local_plugin_mentions_send_links_for_installed_plugins() {
+    let (mut chat, mut events, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+    let thread_id = ThreadId::new();
+    chat.thread_id = Some(thread_id);
+    chat.bottom_pane
+        .set_history_metadata(thread_id, /*log_id*/ 1, /*entry_count*/ 1);
+    install_plugin(&mut chat, "sample@test");
+
+    let saved = "$sample or [$sample](plugin://sample@test)-based";
+    chat.handle_key_event(KeyEvent::from(KeyCode::Up));
+    chat.handle_history_entry_response(crate::app_event::HistoryLookupResponse::Entry {
+        log_id: 1,
+        offset: 0,
+        entry: Some(saved.into()),
+    });
+    insta::assert_snapshot!(chat.bottom_pane.composer_text(), @"$sample or $sample-based");
+    chat.handle_key_event(KeyEvent::from(KeyCode::Enter));
     let Op::UserTurn { items, .. } = next_submit_op(&mut op_rx) else {
         panic!("expected Op::UserTurn");
     };
+    let link = "[@sample](plugin://sample@test)";
+    let span = TextElement::new((11..11 + link.len()).into(), Some("$sample".into()));
     assert_eq!(
         items,
-        vec![
-            UserInput::Text {
-                text: "$sample".to_string(),
-                text_elements: Vec::new(),
-            },
-            UserInput::Mention {
-                name: "Sample Plugin".to_string(),
-                path: "plugin://sample@test".to_string(),
-            },
-        ]
+        vec![UserInput::Text {
+            text: format!("$sample or {link}-based"),
+            text_elements: vec![span.into()],
+        }]
     );
+    insta::assert_snapshot!(crate::app_server_session::side_chat_prompt_preview(&items).unwrap(), @"$sample or $sample-based");
+    let mut with_context = items.clone();
+    if let UserInput::Text { text, .. } = &mut with_context[0] {
+        text.push_str("\n## My request for Codex:\nliteral heading");
+    }
+    crate::user_prompt::apply_prompt_context_to_user_input("IDE context", &mut with_context);
+    insta::assert_snapshot!(crate::app_server_session::side_chat_prompt_preview(&with_context).unwrap(), @"$sample or $sample-based");
+    let cells = crate::thread_transcript::thread_items_to_transcript_cells(
+        Some(thread_id),
+        &chat.config.cwd,
+        [AppServerThreadItemPayload::UserMessage {
+            id: "user-1".into(),
+            client_id: None,
+            content: items,
+        }],
+        crate::thread_transcript::RawReasoningVisibility::Hidden,
+        /*config*/ None,
+    );
+    let cell = cells[0].as_any().downcast_ref::<UserHistoryCell>().unwrap();
+    assert_eq!(cell.message, "$sample or $sample-based");
+    let visible = TextElement::new((11..18).into(), Some("$sample".into()));
+    assert_eq!(cell.text_elements, vec![visible]);
+    assert!(std::iter::from_fn(|| events.try_recv().ok()).any(|event| {
+        matches!(event, AppEvent::AppendMessageHistoryEntry { text, .. } if text == saved)
+    }));
 }
 
 #[tokio::test]
