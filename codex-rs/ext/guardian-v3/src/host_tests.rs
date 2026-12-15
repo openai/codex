@@ -467,20 +467,31 @@ async fn committed_posts_reach_current_subscribers_once_across_channel_retries()
     assert!(host.notifications.lock().unwrap().is_empty());
 
     let mut delivered = 0;
-    let policy = TruncationPolicy::Bytes(64 * 1024);
+    // The first post needs shortening once wrapped. Reject both posts in one history write.
+    let mut write_sizes = Vec::new();
     assert!(
         inbox
-            .deliver(subscriber, &reader, &mut delivered, through, policy, |_| {
-                ready(Err(anyhow::anyhow!("reviewer busy")))
-            })
+            .deliver(
+                subscriber,
+                &reader,
+                &mut delivered,
+                inbox.len(),
+                TruncationPolicy::Bytes(large.len()),
+                |items| {
+                    write_sizes.push(items.len());
+                    ready(Err(anyhow::anyhow!("reviewer busy")))
+                },
+            )
             .await
             .is_err()
     );
+    assert_eq!(write_sizes, [2]);
     assert_eq!(delivered, 0);
 
-    let mut received: Vec<codex_protocol::models::ResponseItem> = Vec::new();
+    let policy = TruncationPolicy::Bytes(64 * 1024);
+    let mut pages = Vec::new();
     let mut accept = |items| {
-        received.extend(items);
+        pages.push(items);
         ready(Ok(()))
     };
     for target in [through, inbox.len(), inbox.len()] {
@@ -508,21 +519,15 @@ async fn committed_posts_reach_current_subscribers_once_across_channel_retries()
         .await?;
     let first = json!({"id":{"ordinal":2}, "original":large});
     let next = json!({"id":{"ordinal":3}, "original":"stop the release"});
-    let expected = |sources| {
+    let expected = |source| {
         crate::sampling::context_input(
             "guardian_original_evidence",
-            &json!({"sources":sources}),
+            &json!({"sources":[source]}),
             policy,
         )
     };
-    assert_eq!(
-        received,
-        [
-            expected(vec![&first])?,
-            expected(vec![&next])?,
-            expected(vec![&first, &next])?,
-        ]
-    );
+    let replay = [expected(first)?, expected(next)?];
+    assert_eq!(pages, [&replay[..1], &replay[1..], &replay[..]]);
     Ok(())
 }
 
@@ -557,9 +562,11 @@ fn inbox_trims_only_the_largest_serialized_text_in_tool_calls_and_results() -> a
             "message": {"type": "response_item", "payload": payload}, "truncated": true
         }]});
         let policy = TruncationPolicy::Bytes(expected.to_string().len());
-        let posts = std::iter::once((1, message_id, post.as_str()));
         let item = crate::sampling::context_input("guardian_original_evidence", &expected, policy)?;
-        assert_eq!(crate::delivery::evidence_batch(posts, policy)?, (item, 1));
+        assert_eq!(
+            crate::delivery::evidence_item(/*ordinal*/ 1, message_id, &post, policy)?,
+            item
+        );
     }
     Ok(())
 }

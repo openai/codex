@@ -6,7 +6,7 @@ use crate::EvidenceCursor;
 use crate::EvidenceId;
 use crate::EvidenceSnapshot;
 use crate::GUARDIAN_BOARD_NAMESPACE;
-use crate::delivery::evidence_batch;
+use crate::delivery::evidence_item;
 use crate::housekeeper::BatchInterruption;
 use anyhow::ensure;
 use codex_guardian_reviewer::ReviewDeadline;
@@ -316,15 +316,16 @@ impl ActorInbox {
                 texts.len() == positions.len(),
                 "board returned an incomplete evidence page"
             );
-            while *delivered < end {
-                let pending =
-                    positions.iter().zip(&texts).skip(*delivered - start).map(
-                        |((ordinal, message_id), text)| (*ordinal, *message_id, text.as_str()),
-                    );
-                let (item, count) = evidence_batch(pending, policy)?;
-                admit(vec![item]).await?;
-                *delivered += count;
-            }
+            let items = positions
+                .into_iter()
+                .zip(texts)
+                .map(|((ordinal, message_id), text)| {
+                    evidence_item(ordinal, message_id, &text, policy)
+                })
+                .collect::<anyhow::Result<Vec<_>>>()?;
+            // Keep each post separate without checkpointing reviewer history for every post.
+            admit(items).await?;
+            *delivered = end;
         }
         Ok(())
     }

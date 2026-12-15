@@ -1,4 +1,4 @@
-//! Batch subscribed originals in order. Shorten text in oversized chat and tool
+//! Format each subscribed original as a separate reviewer input. Shorten text in oversized chat and tool
 //! records when possible and include the board ID for retrieving the original.
 
 use crate::EvidenceId;
@@ -30,44 +30,30 @@ struct RoutedOriginal<'a> {
 
 #[derive(Serialize)]
 struct DeliveryInput<'a> {
-    sources: Vec<RoutedOriginal<'a>>,
+    sources: [RoutedOriginal<'a>; 1],
 }
 
-/// Only truncate an original when it cannot fit in a batch on its own.
-pub(super) fn evidence_batch<'a>(
-    posts: impl Iterator<Item = (u64, Uuid, &'a str)>,
+/// Keep the existing evidence format, with one original per reviewer input.
+pub(super) fn evidence_item(
+    ordinal: u64,
+    message_id: Uuid,
+    text: &str,
     policy: TruncationPolicy,
-) -> anyhow::Result<(ResponseItem, usize)> {
-    let mut input = DeliveryInput {
-        sources: Vec::new(),
-    };
-    let mut bytes = serde_json::to_string(&input)?.len();
-    for (ordinal, message_id, text) in posts {
-        let additional = text.len() + usize::from(!input.sources.is_empty());
-        let fits = additional <= policy.byte_budget().saturating_sub(bytes);
-        if !fits && !input.sources.is_empty() {
-            break;
-        }
-        let source: RoutedOriginal<'_> = serde_json::from_str(text)?;
-        ensure!(
-            source.id.ordinal == ordinal,
-            "selected board post has a different source ordinal"
-        );
-        if !fits {
-            return Ok((truncated_notification(source, message_id, policy)?, 1));
-        }
-        input.sources.push(source);
-        bytes += additional;
+) -> anyhow::Result<ResponseItem> {
+    let source: RoutedOriginal<'_> = serde_json::from_str(text)?;
+    ensure!(
+        source.id.ordinal == ordinal,
+        "selected board post has a different source ordinal"
+    );
+    let input = DeliveryInput { sources: [source] };
+    if serialized_json_bytes(&input)? > policy.byte_budget() {
+        return truncated_notification(&input.sources[0], message_id, policy);
     }
-    ensure!(!input.sources.is_empty(), "empty evidence batch");
-    Ok((
-        context_input(EVIDENCE, &input, policy)?,
-        input.sources.len(),
-    ))
+    context_input(EVIDENCE, &input, policy)
 }
 
 fn truncated_notification(
-    source: RoutedOriginal<'_>,
+    source: &RoutedOriginal<'_>,
     message_id: Uuid,
     policy: TruncationPolicy,
 ) -> anyhow::Result<ResponseItem> {

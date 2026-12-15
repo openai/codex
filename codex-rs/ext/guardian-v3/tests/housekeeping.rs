@@ -1473,10 +1473,15 @@ fn original_texts(request: &ResponsesRequest) -> anyhow::Result<Vec<Value>> {
     let mut texts = Vec::new();
     for item in request.inputs_of_type("function_call_output") {
         if item["name"] == "guardian_original_evidence" {
-            let batch: Value = serde_json::from_str(item["output"].as_str().expect("evidence"))?;
-            for source in batch["sources"].as_array().expect("originals") {
-                texts.push(source["original"]["payload"]["content"][0]["text"].clone());
-            }
+            let evidence: Value = serde_json::from_str(item["output"].as_str().expect("evidence"))?;
+            let [source] = evidence["sources"]
+                .as_array()
+                .expect("originals")
+                .as_slice()
+            else {
+                panic!("expected one inbox post per reviewer input");
+            };
+            texts.push(source["original"]["payload"]["content"][0]["text"].clone());
         }
     }
     Ok(texts)
