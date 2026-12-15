@@ -53,7 +53,7 @@ enum WithHost<T> {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ListArgs {
-    authority: WithHost<SkillToolAuthoritySelector>,
+    authority: Option<WithHost<SkillToolAuthoritySelector>>,
     plugin: Option<String>,
     cursor: Option<String>,
 }
@@ -100,7 +100,7 @@ impl ToolExecutor for ListTool {
             if self.context.short_descriptions {
                 "List skills by owner (authority). Pass the returned package to skills.read."
             } else {
-                "List skills owned by the requested authority. Returns each skill's authority, package, and main_resource. Pass the package to skills.read, and pass next_cursor back as cursor to continue."
+                "List skills, optionally filtered by plugin name or authority. Returns each skill's authority, package, and main_resource. Pass the package to skills.read, and pass next_cursor back as cursor to continue."
             },
         )
     }
@@ -111,18 +111,14 @@ impl ToolExecutor for ListTool {
             let response_byte_budget = call.response_byte_budget(MAX_SKILL_RESPONSE_BYTES);
             let step = &self.context.step_state;
             let catalog = &step.catalog;
-            let (entries, kind, warnings) = match args.authority {
-                WithHost::Host(_) if step.host_reads.is_some() => {
-                    let entries = step
-                        .host_catalog
-                        .as_ref()
-                        .map_or(&[][..], |host| host.entries.as_slice());
+            let (kind, warnings) = match args.authority {
+                None => (None, catalog.merged.warnings.as_slice()),
+                Some(WithHost::Host(_)) if step.host_reads.is_some() => {
                     // Host loader diagnostics contain native filesystem paths.
-                    (entries, SkillSourceKind::Host, &[][..])
+                    (Some(SkillSourceKind::Host), &[][..])
                 }
-                WithHost::Provider(selector) if step.tools_enabled => (
-                    catalog.merged.entries.as_slice(),
-                    SkillSourceKind::from(selector),
+                Some(WithHost::Provider(selector)) if step.tools_enabled => (
+                    Some(SkillSourceKind::from(selector)),
                     catalog.warnings_for(selector),
                 ),
                 _ => {
@@ -131,14 +127,38 @@ impl ToolExecutor for ListTool {
                     ));
                 }
             };
-            let qualified = if kind == SkillSourceKind::Host {
-                step.qualified_host_names(entries)
-            } else {
+            let host = step
+                .host_catalog
+                .as_ref()
+                .filter(|_| {
+                    step.host_reads.is_some() && matches!(kind, None | Some(SkillSourceKind::Host))
+                })
+                .map_or(&[][..], |host| host.entries.as_slice());
+            let qualified = if host.is_empty() {
                 HashSet::new()
+            } else {
+                step.qualified_host_names(host)
             };
-            let visible = entries
+            let visible = catalog
+                .merged
+                .entries
                 .iter()
-                .filter(|entry| entry.authority.kind == kind && step.is_skill_visible(entry));
+                .filter(|entry| {
+                    step.tools_enabled
+                        && matches!(
+                            entry.authority.kind,
+                            SkillSourceKind::Cloud | SkillSourceKind::Executor
+                        )
+                })
+                .chain(
+                    host.iter()
+                        .filter(|entry| entry.authority.kind == SkillSourceKind::Host),
+                )
+                .filter(|entry| {
+                    kind.as_ref()
+                        .is_none_or(|source| entry.authority.kind == *source)
+                        && step.is_skill_visible(entry)
+                });
             let mut selected = PluginMatch::All;
             if let Some(plugin) = args.plugin.as_deref() {
                 let mut prefix = PluginMatch::Missing;
@@ -154,7 +174,7 @@ impl ToolExecutor for ListTool {
                     {
                         prefix.record(id);
                     } else if matches!(prefix, PluginMatch::Missing)
-                        && kind == SkillSourceKind::Cloud
+                        && entry.authority.kind == SkillSourceKind::Cloud
                         && entry.remote_plugin_id.is_some()
                         && catalog
                             .cloud_plugin_names
@@ -188,33 +208,20 @@ impl ToolExecutor for ListTool {
                     listed
                 })
                 .collect::<Vec<_>>();
-            // Older cursors contain only the catalog fingerprint and offset. New cursors
-            // also record the budget whose omissions have already been reported.
-            let (cursor, previous_byte_budget) = match args.cursor.as_deref() {
-                Some(cursor) => match cursor.rsplit_once(':') {
-                    Some((canonical_cursor, byte_budget)) => {
-                        if canonical_cursor.contains(':') {
-                            let byte_budget = byte_budget.parse::<usize>().map_err(|_| {
-                                FunctionCallError::RespondToModel(
-                                    "skills.list cursor is invalid".to_string(),
-                                )
-                            })?;
-                            (Some(canonical_cursor), Some(byte_budget))
-                        } else {
-                            (Some(cursor), None)
-                        }
-                    }
-                    None => (Some(cursor), None),
-                },
-                None => (None, None),
-            };
             let scope = (&kind, &args.plugin, &canonical_skills);
-            let start = parse_pagination_cursor(cursor, &scope, "skills.list")?;
-            if start > canonical_skills.len() {
-                return Err(FunctionCallError::RespondToModel(
-                    "skills.list cursor is invalid".to_string(),
-                ));
-            }
+            let (start, previous_byte_budget) = if let Some(cursor) = args.cursor.as_deref() {
+                let invalid = || {
+                    FunctionCallError::RespondToModel("skills.list cursor is invalid".to_string())
+                };
+                let (page, budget) = cursor.rsplit_once(':').ok_or_else(invalid)?;
+                let start = parse_pagination_cursor(Some(page), &scope, "skills.list")?;
+                if start > canonical_skills.len() {
+                    return Err(invalid());
+                }
+                (start, budget.parse::<usize>().map_err(|_| invalid())?)
+            } else {
+                (0, 0)
+            };
             let cursor_fingerprint = value_fingerprint(&scope);
             let cursor_at =
                 |offset| format!("{cursor_fingerprint:016x}:{offset}:{response_byte_budget}");
@@ -229,14 +236,47 @@ impl ToolExecutor for ListTool {
                 }
             }
             skills.reverse();
-            let mut provider_warnings = if args.cursor.is_none() {
+            let mut provider_warnings = if args.cursor.is_none() && step.tools_enabled {
                 bounded_warnings(warnings)
             } else {
                 Vec::new()
             };
+            let cloud_warnings = catalog.warnings_for(SkillToolAuthoritySelector::Cloud);
+            if kind.is_none() {
+                // Grouped catalogs append custom providers after Cloud and executor.
+                // Their skills and diagnostics are outside the list tool's scope.
+                let executor_warnings = catalog.warnings_for(SkillToolAuthoritySelector::Executor);
+                provider_warnings.truncate(cloud_warnings.len() + executor_warnings.len());
+            }
+            // Cloud warnings come first and survive trimming from the back.
+            let cloud_warning = !provider_warnings.is_empty() && !cloud_warnings.is_empty();
+            let output = |response: &ListResponse| {
+                // The output helper marks the whole page external if any Cloud data is present.
+                let source = if let Some(source) = &kind {
+                    source.clone()
+                } else if cloud_warning
+                    || response.skills.iter().any(|skill| {
+                        matches!(
+                            skill.authority,
+                            WithHost::Provider(SkillToolAuthority::Cloud)
+                        )
+                    })
+                {
+                    SkillSourceKind::Cloud
+                } else if response
+                    .skills
+                    .iter()
+                    .any(|skill| matches!(skill.authority, WithHost::Host(_)))
+                {
+                    SkillSourceKind::Host
+                } else {
+                    SkillSourceKind::Executor
+                };
+                skill_json_output(response, source)
+            };
             let omission_warning = (omitted_oversized_entry
-                && previous_byte_budget != Some(response_byte_budget))
-            .then_some(OVERSIZED_ENTRY_WARNING);
+                && previous_byte_budget != response_byte_budget)
+                .then_some(OVERSIZED_ENTRY_WARNING);
             let mut end = MAX_SKILLS_PER_PAGE.min(skills.len());
             loop {
                 let mut response = ListResponse {
@@ -253,7 +293,7 @@ impl ToolExecutor for ListTool {
                         .then(|| cursor_at(skills[end.saturating_sub(1)].0.saturating_add(1))),
                 };
                 if serialized_len(&response)? <= response_byte_budget {
-                    return skill_json_output(&response, kind);
+                    return output(&response);
                 }
                 if end > 1 {
                     end = end.saturating_sub(1);
@@ -265,15 +305,15 @@ impl ToolExecutor for ListTool {
                     // the next call resumes at the same canonical skill offset.
                     response.next_cursor = Some(cursor_at(start));
                     if serialized_len(&response)? <= response_byte_budget {
-                        return skill_json_output(&response, kind);
+                        return output(&response);
                     }
                     if omission_warning.is_some() && !provider_warnings.is_empty() {
                         response.warnings = provider_warnings;
                         // Report discovery first without acknowledging an unshown omission.
-                        // Reusing this offset lets the next call report it before advancing.
-                        response.next_cursor = Some(format!("{cursor_fingerprint:016x}:{start}"));
+                        // A zero budget leaves the omission pending at this offset.
+                        response.next_cursor = Some(format!("{cursor_fingerprint:016x}:{start}:0"));
                         if serialized_len(&response)? <= response_byte_budget {
-                            return skill_json_output(&response, kind);
+                            return output(&response);
                         }
                     }
                     // FunctionCallError cannot carry external-context metadata, so do not

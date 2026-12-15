@@ -2137,6 +2137,27 @@ async fn skills_list_only_returns_model_visible_bounded_metadata() -> TestResult
     );
     assert_eq!(complete_response["next_cursor"], serde_json::Value::Null);
 
+    // With no matching skills, a Cloud warning still makes the page external.
+    let missing = ToolPayload::Function {
+        arguments: r#"{"plugin":"missing"}"#.into(),
+    };
+    let warnings_only = list_tool
+        .handle(ToolCall {
+            payload: missing.clone(),
+            ..call.clone()
+        })
+        .await?;
+    assert!(warnings_only.contains_external_context());
+    let warnings_only = warnings_only
+        .post_tool_use_response("call-1", &missing)
+        .unwrap();
+    assert_eq!(
+        warnings_only,
+        serde_json::json!({
+            "skills": [], "warnings": complete_response["warnings"], "next_cursor": null
+        })
+    );
+
     let mut cursor = None;
     for (
         index,
@@ -2213,33 +2234,6 @@ async fn skills_list_only_returns_model_visible_bounded_metadata() -> TestResult
                 "next_cursor": next_cursor,
             })
         );
-        if index == 2 {
-            let (legacy_cursor, _) = next_cursor
-                .as_deref()
-                .and_then(|cursor| cursor.rsplit_once(':'))
-                .ok_or("cursor should include its budget")?;
-            let legacy_payload = ToolPayload::Function {
-                arguments: serde_json::json!({
-                    "authority": {"kind": "cloud"},
-                    "cursor": legacy_cursor,
-                })
-                .to_string(),
-            };
-            let output = list_tool
-                .handle(ToolCall {
-                    payload: legacy_payload.clone(),
-                    ..call.clone()
-                })
-                .await?;
-            assert_eq!(
-                output.post_tool_use_response(&call.call_id, &legacy_payload),
-                Some(serde_json::json!({
-                    "skills": &complete_skills[2..],
-                    "warnings": [],
-                    "next_cursor": null,
-                }))
-            );
-        }
         cursor = next_cursor;
     }
 
