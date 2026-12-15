@@ -14,6 +14,7 @@ use tokio_rustls::rustls;
 use wiremock::MockServer;
 
 pub const PROBE_SERVER: &str = "CODEX_RUNTIME_AUTH_TEST_SERVER";
+const REQUEST_GATE: &str = "CODEX_RUNTIME_AUTH_TEST_REQUEST_GATE";
 
 /// Run one test in an isolated subprocess with first-party HTTP routed to the mock server.
 /// An optional Realtime target receives public and synthetic private observer upgrades.
@@ -50,32 +51,77 @@ pub async fn run_harness_through_proxy_until(
     environment: &[(&str, Option<&str>)],
     observer_completion: impl Future<Output = Result<()>>,
 ) -> Result<()> {
-    with_harness_proxy(server, realtime_target, async |mut command| {
-        command
-            .args(["--exact", test_name, "--nocapture"])
-            .kill_on_drop(true);
-        for (key, value) in environment {
-            match value {
-                Some(value) => command.env(key, value),
-                None => command.env_remove(key),
-            };
-        }
-        let output = tokio::time::timeout(Duration::from_secs(90), command.output()).await??;
-        assert!(
-            output.status.success(),
-            "harness subprocess failed\n{}\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
+    with_harness_proxy(server, realtime_target, async |command| {
+        run_probe(command, test_name, environment).await?;
         observer_completion.await
     })
     .await
+}
+
+async fn run_probe(
+    mut command: Command,
+    test_name: &str,
+    environment: &[(&str, Option<&str>)],
+) -> Result<()> {
+    command
+        .args(["--exact", test_name, "--nocapture"])
+        .kill_on_drop(true);
+    for (key, value) in environment {
+        match value {
+            Some(value) => command.env(key, value),
+            None => command.env_remove(key),
+        };
+    }
+    let output = tokio::time::timeout(Duration::from_secs(90), command.output()).await??;
+    assert!(
+        output.status.success(),
+        "harness subprocess failed\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(())
 }
 
 /// Supplies a test subprocess command with HTTPS routed to the mock server.
 pub async fn with_harness_proxy(
     server: &MockServer,
     realtime_target: Option<std::net::SocketAddr>,
+    run: impl AsyncFnOnce(Command) -> Result<()>,
+) -> Result<()> {
+    with_proxy(server, realtime_target, /*gate*/ None, run).await
+}
+
+/// Hold requests for one path until the subprocess releases each one via loopback.
+/// Waiting inside a wiremock responder would also block unrelated model requests.
+pub async fn run_harness_through_gated_proxy(
+    server: &MockServer,
+    test_name: &str,
+    path: &'static str,
+) -> Result<()> {
+    let releases = Arc::new(TcpListener::bind("127.0.0.1:0").await?);
+    let address = releases.local_addr()?.to_string();
+    with_proxy(
+        server,
+        /*realtime_target*/ None,
+        Some((path, releases)),
+        async |command| run_probe(command, test_name, &[(REQUEST_GATE, Some(&address))]).await,
+    )
+    .await
+}
+
+/// Release one matching request per connection, even if it hasn't reached the proxy yet.
+pub async fn release_proxy_requests(count: usize) -> Result<()> {
+    let address = std::env::var(REQUEST_GATE)?;
+    for _ in 0..count {
+        TcpStream::connect(&address).await?;
+    }
+    Ok(())
+}
+
+async fn with_proxy(
+    server: &MockServer,
+    realtime_target: Option<std::net::SocketAddr>,
+    gate: Option<(&'static str, Arc<TcpListener>)>,
     run: impl AsyncFnOnce(Command) -> Result<()>,
 ) -> Result<()> {
     // The production destination check stays intact. A test-only CA and CONNECT proxy route
@@ -111,6 +157,7 @@ pub async fn with_harness_proxy(
         loop {
             let (mut stream, _) = proxy.accept().await?;
             let acceptor = acceptor.clone();
+            let gate = gate.clone();
             connections.spawn(async move {
                 let mut headers = Vec::new();
                 while !headers.ends_with(b"\r\n\r\n") && headers.len() < 8192 {
@@ -143,7 +190,7 @@ pub async fn with_harness_proxy(
                 let mut stream = acceptor.accept(stream).await?;
                 let mut prefix = Vec::new();
                 let mut destination = target;
-                if let Some(realtime_target) = realtime_target.filter(|_| realtime_host) {
+                if gate.is_some() || (realtime_host && realtime_target.is_some()) {
                     // Background HTTP requests share this host with Realtime. Only upgrades
                     // belong on the WebSocket fixture; ordinary HTTP still goes to wiremock.
                     while !prefix.ends_with(b"\r\n\r\n") && prefix.len() < 65536 {
@@ -154,10 +201,16 @@ pub async fn with_harness_proxy(
                         "oversized test request headers"
                     );
                     let request_headers = std::str::from_utf8(&prefix)?;
+                    if let Some((path, releases)) = gate
+                        && request_headers.split_whitespace().nth(1) == Some(path)
+                    {
+                        releases.accept().await?;
+                    }
                     let realtime_path = request_headers.lines().next().is_some_and(|line| {
                         line.starts_with("GET /v1/realtime") || line.starts_with("GET /v1/live")
                     });
-                    if realtime_path
+                    if let Some(realtime_target) = realtime_target.filter(|_| realtime_host)
+                        && realtime_path
                         && request_headers.lines().any(|line| {
                             line.split_once(':').is_some_and(|(name, value)| {
                                 name.eq_ignore_ascii_case("upgrade")
