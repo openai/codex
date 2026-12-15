@@ -426,6 +426,8 @@ pub struct ConfigRequirements {
     pub cli_auth_credentials_store: Option<CliAuthCredentialsStoreMode>,
     pub chatgpt_base_url: Option<String>,
     pub additional_developer_instructions: Option<String>,
+    /// Managed workspace announcements in display order.
+    pub workspace_announcements: Option<Vec<WorkspaceAnnouncement>>,
     #[experimental(nested)]
     pub allowed_approval_policies: Option<Vec<AskForApproval>>,
     #[experimental("configRequirements/read.allowedApprovalsReviewers")]
@@ -477,6 +479,14 @@ pub enum CliAuthCredentialsStoreMode {
     Keyring,
     Auto,
     Ephemeral,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct WorkspaceAnnouncement {
+    pub id: String,
+    pub message: String,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema, TS)]

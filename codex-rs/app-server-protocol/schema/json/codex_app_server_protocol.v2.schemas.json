@@ -6838,6 +6838,16 @@
             "string",
             "null"
           ]
+        },
+        "workspaceAnnouncements": {
+          "description": "Managed workspace announcements in display order.",
+          "items": {
+            "$ref": "#/definitions/WorkspaceAnnouncement"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         }
       },
       "type": "object"
@@ -28893,6 +28903,21 @@
         "samplePaths"
       ],
       "title": "WindowsWorldWritableWarningNotification",
+      "type": "object"
+    },
+    "WorkspaceAnnouncement": {
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "message"
+      ],
       "type": "object"
     },
     "WorkspaceMessage": {

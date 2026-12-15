@@ -605,6 +605,13 @@ This blocks `thread/start` and `thread/resume` for unloaded threads. Clients
 can still display saved history with `thread/read` and `includeTurns: true`.
 The startup check does not revoke sessions that are already loaded.
 
+## Workspace announcements
+
+`configRequirements/read` returns the effective `[[workspace_announcements]]`
+entries from managed requirements in `requirements.workspaceAnnouncements`.
+Each entry has a stable `id` and a `message`. The list preserves file order.
+Treat a missing or null list as no configured announcements.
+
 ## Model provider admission
 
 `configRequirements/read` reports `supportsIndependentSpeedModes: true` when

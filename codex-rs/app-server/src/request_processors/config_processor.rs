@@ -44,6 +44,7 @@ use codex_app_server_protocol::NetworkUnixSocketPermission;
 use codex_app_server_protocol::NewThreadModelDefaults;
 use codex_app_server_protocol::SandboxMode;
 use codex_app_server_protocol::WindowsSandboxImplementation;
+use codex_app_server_protocol::WorkspaceAnnouncement;
 use codex_config::ConfigRequirementsToml;
 use codex_config::HookEventsToml;
 use codex_config::HookHandlerConfig as CoreHookHandlerConfig;
@@ -662,6 +663,15 @@ pub(crate) fn map_requirements_to_api(
         ),
         chatgpt_base_url: requirements.chatgpt_base_url,
         additional_developer_instructions: requirements.additional_developer_instructions,
+        workspace_announcements: requirements.workspace_announcements.map(|announcements| {
+            announcements
+                .into_iter()
+                .map(|announcement| WorkspaceAnnouncement {
+                    id: announcement.id,
+                    message: announcement.message,
+                })
+                .collect()
+        }),
         allowed_approval_policies: requirements.allowed_approval_policies.map(|policies| {
             policies
                 .into_iter()
