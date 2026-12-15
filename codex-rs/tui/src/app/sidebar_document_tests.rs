@@ -714,6 +714,34 @@ async fn document_preview_scenario() -> Result<()> {
     Image preview unavailable in this terminal
     esc close · c copy path · p show path · ←/→ tabs
     ");
+    // The same action and file identity must back the image button and footer.
+    let doc = app.sidebar_mut().active_document().unwrap();
+    let file = crate::sidebar_file::LocalFile::inspect(&doc.path)
+        .await
+        .expect("local image");
+    doc.path_actions.set_local_file(Some(file));
+    let _ = side_frame(&mut app, &mut tui, Size::new(160, 20))?;
+    let doc = app.focused_document().unwrap();
+    for ch in ['o', 'f'] {
+        let action = doc
+            .path_actions
+            .desktop_key(KeyCode::Char(ch).into(), &app.keymap)
+            .unwrap();
+        let areas: Vec<_> = doc
+            .path_actions
+            .targets
+            .iter()
+            .filter_map(|(target, rect)| (*target == action).then_some(*rect))
+            .collect();
+        assert_eq!(areas.len(), 2);
+        assert_eq!(areas[1].width, 21);
+        assert!(areas[1].bottom() < areas[0].y);
+    }
+    app.sidebar_mut()
+        .active_document()
+        .unwrap()
+        .path_actions
+        .set_local_file(/*file*/ None);
     assert_eq!(app.sidebar().unwrap().documents.len(), 2);
     app.open_document(
         &mut tui,
@@ -989,6 +1017,70 @@ size 123
     Box::pin(app.handle_tui_event(&mut tui, &mut server, TuiEvent::Key(toggle))).await?;
     assert!(app.sidebar().unwrap().visible_content() == document);
     assert!(side_frame(&mut app, &mut tui, size)?.contains("Updated ending."));
+    // A watch refresh can replace the reader between two characters of a Find query.
+    let pane = app.sidebar_mut();
+    pane.show(document.unwrap(), PaneFocus::Sidebar);
+    let doc = pane.active_document().unwrap();
+    let file = crate::sidebar_file::LocalFile::inspect(&doc.path)
+        .await
+        .expect("local guide");
+    doc.reader().unwrap().0.begin_search();
+    assert!(side_frame(&mut app, &mut tui, size)?.contains("Find:"));
+    let doc = app.sidebar_mut().active_document().unwrap();
+    doc.path_actions.set_local_file(Some(file));
+    doc.loaded(Ok(DocumentContent::Text("New contents".into())));
+    let shortcuts = |app: &App| {
+        ['o', 'f'].map(|ch| {
+            app.focused_document()
+                .unwrap()
+                .path_actions
+                .desktop_key(KeyCode::Char(ch).into(), &app.keymap)
+                .is_some()
+        })
+    };
+    assert_eq!(shortcuts(&app), [false, false]);
+    let refreshed = side_frame(&mut app, &mut tui, size)?;
+    assert!(refreshed.contains("New contents"), "{refreshed}");
+    assert_eq!(shortcuts(&app), [true, true]);
+
+    // Clicking the current tab's footer supersedes unresolved navigation.
+    app.sidebar_mut().focus_document_request = Some(uuid::Uuid::new_v4());
+    let press = link_press(&refreshed, "show path");
+    let release = MouseEvent {
+        kind: MouseEventKind::Up(MouseButton::Left),
+        ..press
+    };
+    for mouse in [press, release] {
+        Box::pin(app.handle_tui_event(&mut tui, &mut server, TuiEvent::Mouse(mouse))).await?;
+    }
+    assert_eq!(app.sidebar().unwrap().focus_document_request, None);
+    assert_eq!(app.focused_document().unwrap().path_actions.scroll, Some(0));
+    let doc = app.sidebar_mut().active_document().unwrap();
+    doc.path_actions.dismiss();
+
+    // Even when the error uses every row, a failed or timed-out request cannot block Finder.
+    doc.loaded(Err(eyre!("{}", "long path ".repeat(100))));
+    let (tx, rx) = oneshot::channel();
+    doc.path_actions.desktop = desktop_request::DesktopRequest::Pending {
+        deadline: Instant::now(),
+        result: rx,
+    };
+    tx.send(Err("No supported app. Use Finder.")).unwrap();
+    let failed = side_frame(&mut app, &mut tui, size)?;
+    assert!(!failed.contains("copy path"), "{failed}");
+    assert_eq!(shortcuts(&app), [true, true]);
+    let (tx, rx) = oneshot::channel();
+    app.sidebar_mut()
+        .active_document()
+        .unwrap()
+        .path_actions
+        .desktop = desktop_request::DesktopRequest::Pending {
+        deadline: Instant::now(),
+        result: rx,
+    };
+    side_frame(&mut app, &mut tui, size)?;
+    assert!(tx.is_closed());
+    assert_eq!(shortcuts(&app), [true, true]);
     server.shutdown().await?;
     Ok(())
 }

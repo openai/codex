@@ -226,6 +226,7 @@ fn iterm2_sidebar_preview_is_erased_before_history_and_redrawn_from_memory() {
             &mut ratatui::buffer::Buffer::empty(viewport),
             Some(ImageProtocol::KittyLocalFile),
             Some((8, 16)),
+            |_, _| panic!("a supported protocol must render pixels"),
         )
         .unwrap();
     let (flush, redraw) = kitty_history_output(preview, viewport, ScrollbackStrategy::Standard);

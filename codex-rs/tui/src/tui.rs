@@ -775,6 +775,8 @@ pub struct Tui {
     // Copies and native ownership survive closing an overlay or startup picker.
     primary_selection: Arc<AtomicBool>,
     pub(crate) clipboard: crate::clipboard_copy::worker::ClipboardWorker,
+    /// A timed-out OS request holds its slot until the native call actually returns.
+    pub(crate) desktop_worker: std::sync::Arc<tokio::sync::Semaphore>,
     // Keeps unmanaged process stderr writes out of the inline viewport.
     _stderr_guard: terminal_stderr::TerminalStderrGuard,
 }
@@ -863,6 +865,7 @@ impl Tui {
             mouse_capture: MouseCapture::Inherit,
             primary_selection: terminal_capabilities::detect_primary_selection(),
             clipboard: Default::default(),
+            desktop_worker: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
             _stderr_guard: stderr_guard,
         }
     }

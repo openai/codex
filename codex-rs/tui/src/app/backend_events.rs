@@ -20,6 +20,15 @@ impl App {
             .pending_pin_change
             .take_if(|(_, id)| *id == owner);
         self.invalidate_side_subscriptions(owner);
+        for pane in self.threads.sidebars.values_mut() {
+            for doc in pane
+                .documents
+                .values_mut()
+                .filter(|doc| doc.backend == owner)
+            {
+                doc.path_actions.set_local_file(/*file*/ None);
+            }
+        }
         let selected = self.thread_views.current_key();
         for (key, view) in self.thread_views.iter_mut() {
             if key != selected && key.is_some_and(|key| key.backend_id == owner) {

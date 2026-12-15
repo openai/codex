@@ -1,7 +1,42 @@
 #![cfg(test)]
 
 use super::*;
+use crate::sidebar_file::Viewer;
 use pretty_assertions::assert_eq;
+use tokio::sync::oneshot;
+
+#[test]
+fn launch_and_copy_do_not_hide_each_others_errors() {
+    let frames = FrameRequester::test_dummy();
+    let mut actions = PathActions::default();
+    actions.copy_result(&Ok(CopyStatus::Pending(9)));
+    let (tx, rx) = oneshot::channel();
+    actions.desktop = DesktopRequest::Pending {
+        deadline: Instant::now(),
+        result: rx,
+    };
+    tx.send(Err("No supported app. Use Finder.")).unwrap();
+    actions.begin_frame(&frames);
+    actions.finish_copy(&(9, Ok(CopyStatus::Confirmed)), /*visible*/ true);
+    assert_eq!(
+        actions.feedback_hint().unwrap().to_string(),
+        "No supported app. Use Finder."
+    );
+
+    let mut actions = PathActions::default();
+    let (tx, rx) = oneshot::channel();
+    actions.desktop = DesktopRequest::Pending {
+        deadline: Instant::now(),
+        result: rx,
+    };
+    actions.copy_result(&Ok(CopyStatus::Unconfirmed));
+    tx.send(Ok(())).unwrap();
+    actions.begin_frame(&frames);
+    assert_eq!(
+        actions.feedback_hint().unwrap().to_string(),
+        "Copy unconfirmed"
+    );
+}
 
 #[test]
 fn unconfirmed_copy_reveals_path_and_feedback_expires() {
@@ -12,7 +47,7 @@ fn unconfirmed_copy_reveals_path_and_feedback_expires() {
 
     let frames = FrameRequester::test_dummy();
     assert_eq!(
-        actions.feedback_hint(&frames).map(|line| line.to_string()),
+        actions.feedback_hint().map(|line| line.to_string()),
         Some("Copy unconfirmed".to_owned()),
     );
 
@@ -20,7 +55,8 @@ fn unconfirmed_copy_reveals_path_and_feedback_expires() {
         panic!("copy completed");
     };
     *expires_at = Instant::now();
-    assert_eq!(actions.feedback_hint(&frames), None);
+    actions.begin_frame(&frames);
+    assert_eq!(actions.feedback_hint(), None);
 }
 
 #[test]
@@ -40,4 +76,248 @@ fn dismissal_keeps_copy_feedback_without_reopening_the_path() {
             ..
         })
     ));
+}
+
+#[tokio::test]
+async fn local_media_keeps_click_targets_when_shortcuts_conflict() -> color_eyre::Result<()> {
+    let video = tempfile::Builder::new().suffix(" sample.webm").tempfile()?;
+    let path = PathUri::from_host_native_path(video.path())?;
+    let file = LocalFile::inspect(&path).await.expect("regular file");
+    let mut actions = PathActions::default();
+    let mut image = file;
+    image.viewer = Some(Viewer::Preview);
+    actions.set_local_file(Some(image));
+    let (tx, rx) = oneshot::channel();
+    actions.desktop = DesktopRequest::Pending {
+        deadline: Instant::now(),
+        result: rx,
+    };
+    tx.send(Ok(())).unwrap();
+    actions.begin_frame(&FrameRequester::test_dummy());
+    let narrow = actions.footer_lines(
+        vec![Hint::Key("esc".into(), "close".into())],
+        Rect::new(0, 0, 34, 5),
+        usize::from(actions.footer_limit()),
+        |_| true,
+        HintFocus::Active,
+    );
+    insta::assert_snapshot!(ratatui::text::Text::from(narrow).to_string(), @"
+    esc close · Request sent
+    o open in Preview
+    f show in Finder · c copy path
+    p show path
+    ");
+    assert_eq!(actions.targets.len(), 4);
+    let (tx, rx) = oneshot::channel();
+    actions.desktop = DesktopRequest::Pending {
+        deadline: Instant::now(),
+        result: rx,
+    };
+    tx.send(Err("File changed. Reopen preview.")).unwrap();
+    actions.begin_frame(&FrameRequester::test_dummy());
+    let narrow = actions.footer_lines(
+        vec![
+            Hint::Key("esc".into(), "close".into()),
+            Hint::Key("←/→".into(), "tabs".into()),
+        ],
+        Rect::new(0, 0, 34, 5),
+        usize::from(actions.footer_limit()),
+        |_| true,
+        HintFocus::Active,
+    );
+    insta::assert_snapshot!(narrow[0].to_string(), @"File changed. Reopen preview.");
+    assert_eq!(actions.targets.len(), 4);
+    assert_eq!(actions.targets.last().unwrap().0, FileAction::TogglePath);
+    actions.feedback = None;
+    actions.set_local_file(Some(file));
+    let mut keys = RuntimeKeymap::defaults();
+    let footer = |actions: &mut PathActions, keys: &RuntimeKeymap, focus| {
+        actions.begin_frame(&FrameRequester::test_dummy());
+        let base = actions
+            .scroll
+            .is_none()
+            .then(|| Hint::Key("esc".into(), "close".into()));
+        let lines = actions.footer_lines(
+            base.into_iter().collect(),
+            Rect::new(2, 3, 96, 4),
+            usize::from(actions.footer_limit()),
+            available(keys),
+            focus,
+        );
+        ratatui::text::Text::from(lines).to_string()
+    };
+    insta::assert_snapshot!(footer(&mut actions, &keys, HintFocus::Active), @"esc close · o open · f show in Finder · c copy path · p show path");
+    actions.scroll = Some(0);
+    insta::assert_snapshot!(footer(&mut actions, &keys, HintFocus::Active), @"p/esc hide path · c copy path");
+    actions.dismiss();
+    let key = |ch| KeyEvent::from(KeyCode::Char(ch));
+    assert_eq!(FileAction::path_key(key('c')), Some(FileAction::CopyPath));
+    assert_eq!(FileAction::path_key(key('p')), Some(FileAction::TogglePath));
+    let open = FileAction::Desktop(file, Action::Open);
+    assert_eq!(actions.desktop_key(key('o'), &keys), Some(open));
+    let mut repeat = key('o');
+    repeat.kind = KeyEventKind::Repeat;
+    assert_eq!(actions.desktop_key(repeat, &keys), None);
+    keys.pager.find = vec![plain(KeyCode::Char('o'))];
+    assert_eq!(actions.desktop_key(key('o'), &keys), None);
+    insta::assert_snapshot!(footer(&mut actions, &keys, HintFocus::Inactive), @"open · show in Finder · copy path · show path");
+    assert_eq!(actions.targets[0], (open, Rect::new(2, 6, 4, 1)));
+    let (tx, rx) = oneshot::channel();
+    actions.desktop = DesktopRequest::Pending {
+        deadline: Instant::now(),
+        result: rx,
+    };
+    actions.copy_result(&Ok(CopyStatus::Pending(7)));
+    tx.send(Ok(())).unwrap();
+    actions.begin_frame(&FrameRequester::test_dummy());
+    assert_eq!(
+        actions.feedback_hint().unwrap().to_string(),
+        "Copying path…"
+    );
+    actions.finish_copy(&(7, Ok(CopyStatus::Unconfirmed)), /*visible*/ true);
+    assert_eq!(actions.scroll, Some(0));
+    actions.dismiss();
+    actions.feedback = None;
+    let (tx, rx) = oneshot::channel();
+    actions.desktop = DesktopRequest::Pending {
+        deadline: Instant::now(),
+        result: rx,
+    };
+    actions.set_local_file(/*file*/ None);
+    assert!(tx.is_closed());
+    insta::assert_snapshot!(footer(&mut actions, &keys, HintFocus::Active), @"esc close · c copy path · p show path");
+    assert!(actions.targets.is_empty());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn file_identity_and_open_eligibility_are_independent_of_text_preview()
+-> color_eyre::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir()?;
+    let video = dir.path().join("capture.mov");
+    let uri = PathUri::from_host_native_path(&video)?;
+    std::fs::write(&video, [0xff, 0])?;
+    let original = LocalFile::inspect(&uri).await.expect("video");
+    let failed = super::super::decode_document(vec![0xff, 0], &uri, /*location*/ None).await;
+    assert!(failed.is_err());
+    assert_eq!(original.for_preview(&failed).viewer, Some(Viewer::Default));
+    let replacement = dir.path().join("new.mov");
+    std::fs::write(&replacement, [0, 0])?;
+    std::fs::rename(&replacement, &video)?;
+    assert_ne!(Some(original), LocalFile::inspect(&uri).await);
+    let link = dir.path().join("link.mov");
+    symlink(&video, &link)?;
+    assert_eq!(
+        LocalFile::inspect(&PathUri::from_host_native_path(link)?).await,
+        None
+    );
+    std::fs::set_permissions(&video, std::fs::Permissions::from_mode(0o755))?;
+    assert_eq!(LocalFile::inspect(&uri).await.unwrap().viewer, None);
+    for name in ["index.html", "script.command", "data.unknown", "bad.png"] {
+        let path = dir.path().join(name);
+        std::fs::write(&path, b"test")?;
+        let file = LocalFile::inspect(&PathUri::from_host_native_path(path)?)
+            .await
+            .unwrap();
+        assert_eq!(file.for_preview(&failed).viewer, None);
+    }
+    Ok(())
+}
+
+// Exercise the actual button rectangles as well as the text. The footer has
+// already been reserved when the image fallback receives this area.
+#[cfg(not(windows))]
+#[tokio::test]
+async fn image_actions_fit_the_remaining_rows() -> color_eyre::Result<()> {
+    use ratatui::buffer::Buffer;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("coast.png");
+    image::RgbImage::new(4, 2).save(&path)?;
+    let file = LocalFile::inspect(&PathUri::from_host_native_path(path)?)
+        .await
+        .expect("image");
+    let mut actions = PathActions::default();
+    let render = |actions: &mut PathActions, width, height| {
+        let area = Rect::new(2, 4, width, height);
+        let mut buf = Buffer::empty(area);
+        actions.begin_frame(&FrameRequester::test_dummy());
+        super::super::image_actions::paint(area, &mut buf, Some(actions));
+        (area.y..area.bottom())
+            .map(|y| {
+                let row: String = (area.x..area.right())
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect();
+                format!("|{}", row.trim_end())
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    actions.set_local_file(Some(file));
+    let normal = render(&mut actions, 46, 10);
+    insta::assert_snapshot!(normal, @"
+    |
+    |
+    |  Image preview unavailable in this terminal
+    |
+    |
+    |               Open in Preview
+    |
+    |               Show in Finder
+    |
+    |
+    ");
+    let targets = actions.targets.clone();
+    let tall = render(&mut actions, 46, 32);
+    assert!(tall.starts_with(&normal));
+    assert_eq!(actions.targets, targets);
+    let narrow = render(&mut actions, 34, 9);
+    insta::assert_snapshot!(narrow, @"
+    |
+    |
+    |    Image preview unavailable
+    |         in this terminal
+    |
+    |
+    |         Open in Preview
+    |
+    |         Show in Finder
+    ");
+    assert_eq!(
+        actions.targets,
+        [
+            (
+                FileAction::Desktop(file, Action::Open),
+                Rect::new(8, 10, 21, 1)
+            ),
+            (
+                FileAction::Desktop(file, Action::Reveal),
+                Rect::new(8, 12, 21, 1)
+            ),
+        ]
+    );
+    insta::assert_snapshot!(render(&mut actions, 34, 5), @"
+    |    Image preview unavailable
+    |         in this terminal
+    |
+    |         Open in Preview
+    |         Show in Finder
+    ");
+    let _ = render(&mut actions, 34, 4);
+    assert!(actions.targets.is_empty());
+    let mut reveal_only = file;
+    reveal_only.viewer = None;
+    actions.set_local_file(Some(reveal_only));
+    let _ = render(&mut actions, 34, 9);
+    assert_eq!(actions.targets.len(), 1);
+    assert_eq!(
+        actions.targets[0].0,
+        FileAction::Desktop(reveal_only, Action::Reveal)
+    );
+    actions.set_local_file(/*file*/ None);
+    let _ = render(&mut actions, 34, 9);
+    assert!(actions.targets.is_empty());
+    Ok(())
 }

@@ -3,6 +3,7 @@
 
 use super::sidebar::PaneFocus;
 use super::sidebar::SidebarContent;
+use super::sidebar_document::FileAction;
 use super::*;
 use crate::sidebar_chooser::ChooserAction;
 use crate::sidebar_tab_strip::SidebarTab;
@@ -16,6 +17,7 @@ pub(super) enum SidebarTarget {
     Tab(TabTarget<SidebarTab>),
     Row(usize),
     Footer(ChooserAction),
+    File(FileAction),
     Restore,
 }
 
@@ -37,6 +39,7 @@ enum PointerResult {
 }
 
 enum SidebarAction {
+    File(FileAction),
     StepTab(isize),
     ActivateTab(SidebarTab),
     CloseTab(SidebarTab),
@@ -63,6 +66,10 @@ impl App {
                 PointerResult::Continue => None,
                 PointerResult::Action(action) => {
                     let result = match action {
+                        SidebarAction::File(action) => {
+                            self.handle_file_action(tui, server, action);
+                            Ok(())
+                        }
                         SidebarAction::StepTab(step) => {
                             self.step_sidebar_tab(tui, server, step).await
                         }
@@ -153,12 +160,16 @@ impl App {
         {
             let down = matches!(mouse.kind, MouseEventKind::Down(_));
             let pressed = self.sidebar_press.take();
-            if over_strip || over_chooser || over_restore || pressed.is_some() {
+            let hit = frame
+                .sidebar_targets
+                .iter()
+                .find(|(_, area)| area.contains(point));
+            let file = matches!(hit, Some((SidebarTarget::File(_), _)));
+            if file && !mouse.modifiers.is_empty() {
+                return PointerResult::Consumed;
+            }
+            if over_strip || over_chooser || over_restore || pressed.is_some() || file {
                 let current = self.sidebar().map(sidebar::SidebarPane::input_state);
-                let hit = frame
-                    .sidebar_targets
-                    .iter()
-                    .find(|(_, area)| area.contains(point));
                 let can_press = frame.sidebar_input == current && self.pane_resize.is_none();
                 let candidate = if can_press {
                     hit.zip(current)
@@ -206,6 +217,9 @@ impl App {
                             _ => return PointerResult::Consumed,
                         };
                         return PointerResult::Action(action);
+                    }
+                    SidebarTarget::File(action) if button == MouseButton::Left => {
+                        return PointerResult::Action(SidebarAction::File(action));
                     }
                     SidebarTarget::Restore if button == MouseButton::Left => {
                         return PointerResult::Action(SidebarAction::Restore);

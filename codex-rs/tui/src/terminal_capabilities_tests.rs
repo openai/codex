@@ -112,6 +112,47 @@ fn wsl_image_hint_avoids_altgr_when_the_terminal_probe_is_inconclusive() {
 }
 
 #[test]
+fn rex_desktop_actions_follow_the_current_pane() {
+    const CHILD: &str = "CODEX_TEST_REX_DESKTOP";
+    let socket = ("REX_SERVER", "unix:///tmp/rex.sock");
+    let cases = [
+        (&[][..], true),
+        (&[socket], true),
+        (&[("REX_SERVER", "/tmp/rex:local.sock")], true),
+        (&[("REX_SERVER", "ssh://devbox")], false),
+        (&[("REX_SERVER", "devbox:1234")], false),
+        (&[socket, ("SSH_CLIENT", "client")], false),
+        (&[socket, ("SSH_CONNECTION", "connection")], false),
+        (&[socket, ("SSH_TTY", "/dev/pts/1")], false),
+        (&[socket, ("MOSH_IP", "192.0.2.1")], false),
+        (&[socket, ("TMUX", "session")], false),
+        (&[socket, ("HERDR_ENV", "1")], false),
+    ];
+    if let Ok(index) = std::env::var(CHILD) {
+        let (env, expected) = cases[index.parse::<usize>().unwrap()];
+        assert_eq!(super::terminal_info().name, TerminalName::Rex);
+        assert_eq!(super::local_desktop_session(), expected, "{env:?}");
+        return;
+    }
+    // Terminal identity is cached per process.
+    for (index, (env, _)) in cases.into_iter().enumerate() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "terminal_capabilities::tests::rex_desktop_actions_follow_the_current_pane",
+            ])
+            .env_clear()
+            .env("TERM_PROGRAM", "rex")
+            .env("TERM", "xterm-256color")
+            .env(CHILD, index.to_string())
+            .envs(env.iter().copied())
+            .status()
+            .unwrap();
+        assert!(status.success(), "{env:?}");
+    }
+}
+
+#[test]
 fn hc_clipboard_routing() {
     use super::ClipboardCopyMode::ClientBuffer;
     use super::ClipboardCopyMode::FallbackOsc52;

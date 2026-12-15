@@ -16,6 +16,7 @@ impl Document {
         server: &AppServerSession,
         tx: AppEventSender,
     ) {
+        self.path_actions.set_local_file(/*file*/ None);
         if !matches!(self.access, super::DocumentAccess::User) {
             return;
         }
@@ -37,6 +38,11 @@ impl Document {
         tokio::spawn(async move {
             let fs = reader.file_system();
             let load = || async {
+                let local_file = if reader.can_use_local_desktop() {
+                    crate::sidebar_file::LocalFile::inspect(&path).await
+                } else {
+                    None
+                };
                 let result = async {
                     let bytes = fs.read_preview_file(source, &original_path, &path).await?;
                     super::decode_document(bytes, &path, location).await
@@ -47,6 +53,9 @@ impl Document {
                     parent,
                     tab,
                     request,
+                    local_file: fs
+                        .verified_file(source, &original_path, &path, local_file)
+                        .await,
                     result,
                 });
             };

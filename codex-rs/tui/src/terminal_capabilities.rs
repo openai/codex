@@ -53,6 +53,42 @@ pub(crate) fn is_ssh_session() -> bool {
     std::env::var_os("SSH_TTY").is_some() || std::env::var_os("SSH_CONNECTION").is_some()
 }
 
+/// A forwarded terminal can be controlling a different desktop from the one running Codex.
+pub(crate) fn can_use_local_desktop() -> bool {
+    cfg!(target_os = "macos")
+        && std::io::stdin().is_terminal()
+        && direct_stdout()
+        && local_desktop_session()
+}
+
+fn local_desktop_session() -> bool {
+    let terminal = terminal_info();
+    // Use this pane's launch environment. A local Rex server may also have
+    // unrelated remote connections, and clients can attach after startup.
+    let remote_rex = std::env::var("REX_SERVER").is_ok_and(|server| {
+        server.contains(':') && !server.starts_with("unix://") && !server.starts_with('/')
+    });
+    !matches!(terminal.name, TerminalName::Unknown | TerminalName::Dumb)
+        && !remote_rex
+        && !terminal.is_vscode_dev_container()
+        && !attachable_session()
+        && !is_tmux_session()
+        && !zellij_session()
+        && ["SSH_CLIENT", "MOSH_IP"]
+            .iter()
+            .all(|key| std::env::var_os(key).is_none())
+        && is_direct_local_terminal(
+            &terminal,
+            std::env::var("TERM").ok().as_deref(),
+            is_ssh_session(),
+        )
+}
+
+fn attachable_session() -> bool {
+    std::env::var("HERDR_ENV").is_ok_and(|value| value == "1")
+        || std::env::var_os("HC_TERMINAL_ID").is_some_and(|value| !value.is_empty())
+}
+
 fn is_tmux_session() -> bool {
     tmux_transport() || std::env::var_os("TMUX_PANE").is_some()
 }
@@ -285,10 +321,7 @@ impl ClipboardCapabilities {
                 }
             } else if tmux {
                 ClipboardCopyMode::ClientBuffer
-            } else if ssh
-                || std::env::var("HERDR_ENV").is_ok_and(|value| value == "1")
-                || std::env::var_os("HC_TERMINAL_ID").is_some_and(|value| !value.is_empty())
-            {
+            } else if ssh || attachable_session() {
                 // An hc viewer can attach after local startup, so forward copies from the start.
                 ClipboardCopyMode::Osc52
             } else {

@@ -105,7 +105,7 @@ impl ReaderLink {
 /// An existing, inert source file proven to remain inside its session workspace.
 pub(crate) struct TrustedWorkspaceFile(Url);
 
-const SAFE_WORKSPACE_EXTENSIONS: &[&str] = &[
+pub(crate) const SAFE_WORKSPACE_EXTENSIONS: &[&str] = &[
     "rs", "go", "c", "cc", "cpp", "h", "hpp", "java", "kt", "swift", "toml", "json", "yaml", "yml",
     "md", "txt", "css",
 ];

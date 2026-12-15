@@ -71,9 +71,9 @@ impl HintFocus {
             .unwrap_or_else(|| HintLine::new([], width))
     }
 
-    pub(crate) fn render_lines(
+    pub(crate) fn render_lines<A>(
         self,
-        hints: impl IntoIterator<Item = Hint>,
+        hints: impl IntoIterator<Item = Hint<A>>,
         width: u16,
         max_rows: usize,
     ) -> Vec<Line<'static>> {
@@ -85,7 +85,7 @@ impl HintFocus {
 
     // Keep the active pane's order. In an inactive pane, put status and primary
     // mouse controls ahead of the focus cue so they survive narrow widths.
-    fn render_hints<A>(
+    pub(crate) fn render_hints<A>(
         self,
         hints: impl IntoIterator<Item = Hint<A>>,
         width: u16,

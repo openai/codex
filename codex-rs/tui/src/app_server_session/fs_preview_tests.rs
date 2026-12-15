@@ -138,22 +138,33 @@ async fn remote_preview_validates_workspace_text_and_file_size() -> Result<()> {
         std::fs::write(file.path(), "local snapshot")?;
         let path = AppServerPath::from_app_server(file.path().to_string_lossy().into_owned());
         let resolved = fs.resolve_thread_file(source, &path).await?;
+        let mut local_file = None;
         let error = session
-            .read_model_snapshot(source, &path, &resolved)
+            .read_model_snapshot(source, &path, &resolved, &mut local_file)
             .await
             .unwrap_err();
         assert_eq!(
             error.downcast_ref::<ManualOpen>(),
             Some(&ManualOpen::Remote)
         );
+        assert_eq!(local_file, None);
 
         let mut local_daemon = session.request_view();
         local_daemon.thread_params_mode = ThreadParamsMode::Embedded;
         assert_eq!(
             local_daemon
-                .read_model_snapshot(source, &path, &resolved)
+                .read_model_snapshot(source, &path, &resolved, &mut local_file)
                 .await?,
             b"local snapshot"
+        );
+        file.as_file().set_len(MAX_SNAPSHOT_BYTES + 1)?;
+        let error = local_daemon
+            .read_model_snapshot(source, &path, &resolved, &mut local_file)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<ManualOpen>(),
+            Some(&ManualOpen::TooLarge)
         );
     }
     let image = AppServerPath::from_app_server("collage.jpg");

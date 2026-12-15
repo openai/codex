@@ -86,6 +86,7 @@ impl SidebarImage {
         buf: &mut Buffer,
         protocol: Option<ImageProtocol>,
         cell_size: Option<(u32, u32)>,
+        paint_unavailable: impl FnOnce(Rect, &mut Buffer),
     ) -> Option<ImagePlacement> {
         Line::from(self.label.as_str()).dim().render(area, buf);
         let available_rows = area.height.saturating_sub(1 + u16::from(area.height > 2));
@@ -105,7 +106,7 @@ impl SidebarImage {
                 cell_size.or_else(|| (protocol != ImageProtocol::Sixel).then_some((8, 16)))?;
             Some((protocol, size))
         }) else {
-            Line::from("Image preview unavailable in this terminal").render(body, buf);
+            paint_unavailable(body, buf);
             return None;
         };
         let survives_history_insertion = protocol.survives_history_insertion();

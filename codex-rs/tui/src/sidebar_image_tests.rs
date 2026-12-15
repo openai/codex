@@ -69,6 +69,7 @@ fn sidebar_sends_pixels_directly_even_on_file_based_terminals() {
                 &mut Buffer::empty(area),
                 Some(protocol),
                 Some((8, 16)),
+                |_, _| panic!("a supported protocol must render pixels"),
             )
             .unwrap();
         let mut output = Vec::new();

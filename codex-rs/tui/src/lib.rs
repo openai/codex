@@ -223,6 +223,7 @@ mod session_start;
 mod session_state;
 mod shortcut_help;
 mod sidebar_chooser;
+mod sidebar_file;
 mod sidebar_image;
 mod sidebar_tab_strip;
 mod skills_helpers;

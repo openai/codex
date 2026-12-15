@@ -19,11 +19,11 @@ pub(in crate::app) enum PagerHints {
     WithChords,
 }
 
-pub(in crate::app) fn reading_hints(
+pub(in crate::app) fn reading_hints<A>(
     keymap: &RuntimeKeymap,
     pager_hints: PagerHints,
-    link: Option<Hint>,
-) -> impl Iterator<Item = Hint> {
+    link: Option<Hint<A>>,
+) -> impl Iterator<Item = Hint<A>> {
     let pager = &keymap.pager;
     let hint = |action, bindings: &[KeyBinding]| match pager_hints {
         PagerHints::SingleKeys => {
@@ -41,14 +41,14 @@ pub(in crate::app) fn reading_hints(
     .collect::<Vec<_>>()
     .join("/");
     [
-        (!movement.is_empty()).then(|| Hint::key(movement, "read")),
+        (!movement.is_empty()).then(|| Hint::Key(movement, "read".into())),
         hint("find", &pager.find)
             .or_else(|| keymap.primary_hint(KeymapContext::Global, "find_transcript"))
-            .map(|hint| Hint::key(hint.display_label(), "find")),
+            .map(|hint| Hint::Key(hint.display_label(), "find".into())),
         link,
         keymap
             .primary_hint(KeymapContext::Global, "select_transcript")
-            .map(|hint| Hint::key(hint.display_label(), "select")),
+            .map(|hint| Hint::Key(hint.display_label(), "select".into())),
     ]
     .into_iter()
     .flatten()

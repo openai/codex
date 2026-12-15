@@ -173,10 +173,11 @@ impl SidebarPane {
         let selected = self.visible_content();
         let visible = visible && self.close.is_none();
         for (&id, doc) in &mut self.documents {
-            if (!visible || selected != Some(SidebarContent::Document(id)))
-                && let Some((view, _)) = doc.reader()
-            {
-                view.cancel_primary();
+            if !visible || selected != Some(SidebarContent::Document(id)) {
+                doc.path_actions.desktop.cancel();
+                if let Some((view, _)) = doc.reader() {
+                    view.cancel_primary();
+                }
             }
         }
     }

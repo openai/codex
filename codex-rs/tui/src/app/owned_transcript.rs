@@ -611,6 +611,12 @@ impl App {
                         {
                             frame.cursor_position = Some(cursor);
                         }
+                        sidebar_targets.extend(
+                            doc.path_actions
+                                .targets
+                                .iter()
+                                .map(|&(action, area)| (SidebarTarget::File(action), area)),
+                        );
                     } else if let Some(creation) =
                         self.sidebar().and_then(|pane| pane.creation.as_ref())
                     {
@@ -806,7 +812,9 @@ impl App {
             }
             if let Some(point) = pointer {
                 for &(target, area) in &sidebar_targets {
-                    if matches!(target, SidebarTarget::Footer(_)) && area.contains(point) {
+                    if matches!(target, SidebarTarget::Footer(_) | SidebarTarget::File(_))
+                        && area.contains(point)
+                    {
                         frame.buffer.set_style(
                             area,
                             crate::style::hover_style(crate::style::quiet_workspace_style()),
@@ -1247,7 +1255,7 @@ impl App {
         {
             query.into()
         } else {
-            let hints = sidebar_document::footer::reading_hints(
+            let hints = sidebar_document::footer::reading_hints::<()>(
                 &self.keymap,
                 sidebar_document::footer::PagerHints::SingleKeys,
                 /*link*/ None,

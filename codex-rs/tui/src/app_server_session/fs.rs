@@ -1,6 +1,7 @@
 //! Filesystem requests and sidebar previews. Only local snapshots read on the TUI host.
 
 use super::AppServerSession;
+use crate::sidebar_file::LocalFile;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use codex_app_server_client::AppServerPath;
@@ -122,6 +123,35 @@ impl AppServerFileSystem {
         Ok(workspace)
     }
 
+    // A size limit or failed decode still leaves a file that Finder can select.
+    // Reject stale workspaces and replacements, including a symlink to the original.
+    pub(crate) async fn verified_file(
+        &self,
+        source: ThreadId,
+        original: &AppServerPath,
+        path: &PathUri,
+        file: Option<LocalFile>,
+    ) -> Option<LocalFile> {
+        let mut file = file?;
+        let cwd = self
+            .checked_preview_workspace(source, original, path)
+            .await
+            .ok()?;
+        if file.viewer == Some(crate::sidebar_file::Viewer::Preview) {
+            let image = tokio::fs::canonicalize(path.to_abs_path().ok()?.as_path())
+                .await
+                .ok()?;
+            let root = tokio::fs::canonicalize(cwd.to_abs_path().ok()?.as_path())
+                .await
+                .ok()?;
+            if !path.starts_with(&cwd) || !image.starts_with(root) {
+                file.viewer = None;
+            }
+        }
+        file.matches(LocalFile::inspect(path).await?)
+            .then_some(file)
+    }
+
     pub(crate) async fn read_preview_file(
         &self,
         source: ThreadId,
@@ -189,12 +219,20 @@ async fn read_snapshot_bytes(reader: impl tokio::io::AsyncRead + Unpin) -> Resul
 }
 
 impl AppServerSession {
+    pub(crate) fn can_use_local_desktop(&self) -> bool {
+        !self.uses_remote_workspace()
+            && crate::terminal_capabilities::can_use_local_desktop()
+            && self.request_handle.platform_os() == Some(std::env::consts::OS)
+    }
+
     pub(crate) async fn read_model_snapshot(
         &self,
         source: ThreadId,
         original_path: &AppServerPath,
         resolved_path: &PathUri,
+        local_file: &mut Option<LocalFile>,
     ) -> Result<Vec<u8>> {
+        *local_file = None;
         // Never interpret a remote path on the client. fs/readFile cannot bound a read.
         if self.uses_remote_workspace() {
             return Err(ManualOpen::Remote.into());
@@ -214,6 +252,9 @@ impl AppServerSession {
         let file = options.open(path.as_path()).await?;
         let metadata = file.metadata().await?;
         color_eyre::eyre::ensure!(metadata.is_file(), "File previews require a regular file");
+        if self.can_use_local_desktop() {
+            *local_file = LocalFile::from_metadata(path.as_path(), &metadata);
+        }
         color_eyre::eyre::ensure!(metadata.len() <= MAX_SNAPSHOT_BYTES, ManualOpen::TooLarge);
         let bytes = read_snapshot_bytes(file).await?;
         color_eyre::eyre::ensure!(

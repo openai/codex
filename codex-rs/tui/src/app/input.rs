@@ -77,6 +77,11 @@ impl App {
         } else {
             self.chat_widget.no_modal_or_popup_active()
                 && self.chat_widget.should_handle_vim_insert_escape(escape)
+                && self.focused_document().is_none_or(|doc| {
+                    doc.path_actions
+                        .desktop_key(key_event.code.into(), &self.keymap)
+                        .is_none()
+                })
         };
         // Legacy terminals encode Alt+character and Escape+character identically. Active
         // bindings and either stroke of a chord win; inactive bindings do not consume input.
