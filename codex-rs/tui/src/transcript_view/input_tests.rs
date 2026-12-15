@@ -274,6 +274,23 @@ fn workspace_file_links_show_the_title_with_subtle_hover_and_open_the_same_locat
     view.render(area, &mut idle, &cells);
     let title = ScreenPosition::new(area.x + 3, area.y);
     let path = ScreenPosition::new(area.x + 13, area.y);
+    let targets = view
+        .visible_document_links()
+        .map(|(rect, destination)| {
+            let label = rect
+                .positions()
+                .map(|point| idle[point].symbol())
+                .collect::<String>();
+            (label, destination)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        targets,
+        vec![
+            ("Guide".to_string(), "./guide.md"),
+            ("./guide.md:3:2".to_string(), "./guide.md")
+        ]
+    );
     let mut observations = vec![
         crate::transcript_view::tests::text(&idle)
             .trim()

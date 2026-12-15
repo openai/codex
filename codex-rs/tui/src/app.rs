@@ -283,6 +283,7 @@ mod replay_filter;
 mod resize_reflow;
 mod resume_config;
 mod resume_preparation;
+mod rex_links;
 mod right_click_paste;
 mod root_view;
 mod status_line_settings;

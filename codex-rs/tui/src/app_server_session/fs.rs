@@ -68,6 +68,16 @@ impl AppServerFileSystem {
     }
 
     pub(crate) async fn preview_workspace(&self, source: ThreadId) -> Result<PathUri> {
+        self.local_preview_workspace(source).await?.ok_or_else(|| {
+            color_eyre::eyre::eyre!("File previews require a workspace on the app-server host")
+        })
+    }
+
+    /// Distinguish a failed thread/read from a workspace that cannot be previewed locally.
+    pub(crate) async fn local_preview_workspace(
+        &self,
+        source: ThreadId,
+    ) -> Result<Option<PathUri>, TypedRequestError> {
         // Read only the environment metadata. Other paths in thread/read may be native
         // to a different operating system from the TUI.
         #[derive(serde::Deserialize)]
@@ -91,7 +101,7 @@ impl AppServerFileSystem {
             .await?;
         // TODO(anp): Carry the file's environment ID into preview requests to select its workspace.
         let environments = response.thread.environments.as_deref();
-        environments
+        Ok(environments
             .filter(|_| {
                 crate::windows_sandbox::host_from_environments(environments)
                     == crate::app::WindowsSandboxHost::Local
@@ -99,10 +109,7 @@ impl AppServerFileSystem {
             .and_then(|envs| match envs {
                 [only] => only.cwd.to_inferred_path_uri(),
                 _ => None,
-            })
-            .ok_or_else(|| {
-                color_eyre::eyre::eyre!("File previews require a workspace on the app-server host")
-            })
+            }))
     }
 
     async fn checked_preview_workspace(

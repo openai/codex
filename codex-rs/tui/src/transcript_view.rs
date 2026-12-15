@@ -502,6 +502,39 @@ impl TranscriptView {
         Some((row, link))
     }
 
+    fn document_regions(&self) -> impl Iterator<Item = (&VisibleRow, &TerminalHyperlink, Rect)> {
+        let area = self.area;
+        (area.top()..area.bottom())
+            .zip(&self.visible)
+            .flat_map(move |(y, row)| {
+                let (inset, links) = row.layout.row_links(row.row).unwrap_or((0, &[]));
+                links
+                    .iter()
+                    .filter(|link| link.is_document())
+                    .filter_map(move |link| {
+                        let columns = (inset + link.columns.start)
+                            ..(inset + link.columns.end).min(usize::from(area.width));
+                        (!columns.is_empty()).then(|| {
+                            (
+                                row,
+                                link,
+                                Rect::new(
+                                    area.x + columns.start as u16,
+                                    y,
+                                    columns.len() as u16,
+                                    1,
+                                ),
+                            )
+                        })
+                    })
+            })
+    }
+
+    pub(crate) fn visible_document_links(&self) -> impl Iterator<Item = (Rect, &str)> {
+        self.document_regions()
+            .map(|(_, link, area)| (area, link.destination.as_str()))
+    }
+
     pub(crate) fn paint_document_links(&self, buf: &mut Buffer, pointer: Option<ScreenPosition>) {
         let Some((hit_row, hit_link)) = pointer
             .filter(|_| self.document_links && !self.has_active_interaction())
@@ -510,34 +543,14 @@ impl TranscriptView {
         else {
             return;
         };
-        for (y, row) in (self.area.top()..self.area.bottom()).zip(&self.visible) {
-            if row.key != hit_row.key {
-                continue;
-            }
-            let Some((inset, links)) = row.layout.row_links(row.row) else {
-                continue;
-            };
-            for link in links.iter().filter(|link| link.is_document()) {
-                if !(std::ptr::eq(hit_link, link) && hit_row.row == row.row
+        for (row, link, area) in self.document_regions() {
+            if row.key == hit_row.key
+                && (std::ptr::eq(hit_link, link) && hit_row.row == row.row
                     || hit_link.markdown_source.is_some()
                         && hit_link.markdown_source == link.markdown_source
                         && hit_link.destination == link.destination)
-                {
-                    continue;
-                }
-                let columns = (inset + link.columns.start)
-                    ..(inset + link.columns.end).min(usize::from(self.area.width));
-                if !columns.is_empty() {
-                    buf.set_style(
-                        Rect::new(
-                            self.area.x + columns.start as u16,
-                            y,
-                            columns.len() as u16,
-                            1,
-                        ),
-                        ratatui::style::Style::default().bold(),
-                    );
-                }
+            {
+                buf.set_style(area, ratatui::style::Style::default().bold());
             }
         }
     }

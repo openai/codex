@@ -539,6 +539,11 @@ impl App {
                 tui_link_position.filter(|_| self.chat_widget.no_modal_or_popup_active());
             self.transcript_view
                 .paint_document_links(frame.buffer, link_pointer);
+            self.paint_rex_links(
+                frame.buffer,
+                &frames,
+                conversation_available && self.chat_widget.no_modal_or_popup_active(),
+            );
             match &self.conversation_frame.sidebar {
                 Some(sidebar::SidebarLayout::Chat(panes)) => {
                     let watch_only = self.docked_agent().is_some_and(|(_, id)| {

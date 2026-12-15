@@ -217,6 +217,7 @@ impl App {
                 );
                 self.chat_widget.finish_mcp_startup_after_lag();
                 let owner = app_server_client.backend_id();
+                self.backend_registry.rex_links.backend_changed(owner);
                 self.note_backend_stream_gap(owner);
                 self.cancel_agents_overview_refresh(owner);
                 self.reset_agents_overview_discovery(owner);
@@ -385,9 +386,22 @@ impl App {
         app_server_client: &AppServerSession,
         mut notification: ServerNotification,
     ) {
+        if let ServerNotification::ThreadSettingsUpdated(settings) = &notification
+            && let Ok(id) = ThreadId::from_string(&settings.thread_id)
+        {
+            let owner = app_server_client.backend_id().thread(id);
+            self.backend_registry.rex_links.retire(|key| key == owner);
+        }
         if let ServerNotification::FsChanged(change) = &notification
             && let Ok(request) = uuid::Uuid::parse_str(&change.watch_id)
         {
+            if self
+                .backend_registry
+                .rex_links
+                .invalidate(request, &change.changed_paths)
+            {
+                self.chat_widget.request_redraw();
+            }
             for doc in self
                 .threads
                 .sidebars

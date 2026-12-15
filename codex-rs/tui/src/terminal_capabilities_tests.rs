@@ -116,26 +116,28 @@ fn rex_desktop_actions_follow_the_current_pane() {
     const CHILD: &str = "CODEX_TEST_REX_DESKTOP";
     let socket = ("REX_SERVER", "unix:///tmp/rex.sock");
     let cases = [
-        (&[][..], true),
-        (&[socket], true),
-        (&[("REX_SERVER", "/tmp/rex:local.sock")], true),
-        (&[("REX_SERVER", "ssh://devbox")], false),
-        (&[("REX_SERVER", "devbox:1234")], false),
-        (&[socket, ("SSH_CLIENT", "client")], false),
-        (&[socket, ("SSH_CONNECTION", "connection")], false),
-        (&[socket, ("SSH_TTY", "/dev/pts/1")], false),
-        (&[socket, ("MOSH_IP", "192.0.2.1")], false),
-        (&[socket, ("TMUX", "session")], false),
-        (&[socket, ("HERDR_ENV", "1")], false),
+        (&[][..], true, true),
+        (&[socket], true, true),
+        (&[socket, ("REX_BLOCK", "")], true, false),
+        (&[("REX_SERVER", "/tmp/rex:local.sock")], true, true),
+        (&[("REX_SERVER", "ssh://devbox")], false, true),
+        (&[("REX_SERVER", "devbox:1234")], false, true),
+        (&[socket, ("SSH_CLIENT", "client")], false, false),
+        (&[socket, ("SSH_CONNECTION", "connection")], false, false),
+        (&[socket, ("SSH_TTY", "/dev/pts/1")], false, false),
+        (&[socket, ("MOSH_IP", "192.0.2.1")], false, false),
+        (&[socket, ("TMUX", "session")], false, false),
+        (&[socket, ("HERDR_ENV", "1")], false, false),
     ];
     if let Ok(index) = std::env::var(CHILD) {
-        let (env, expected) = cases[index.parse::<usize>().unwrap()];
+        let (env, expected, links) = cases[index.parse::<usize>().unwrap()];
         assert_eq!(super::terminal_info().name, TerminalName::Rex);
         assert_eq!(super::local_desktop_session(), expected, "{env:?}");
+        assert_eq!(super::rex_file_link_session(), links, "{env:?}");
         return;
     }
     // Terminal identity is cached per process.
-    for (index, (env, _)) in cases.into_iter().enumerate() {
+    for (index, (env, _, _)) in cases.into_iter().enumerate() {
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
@@ -143,6 +145,7 @@ fn rex_desktop_actions_follow_the_current_pane() {
             ])
             .env_clear()
             .env("TERM_PROGRAM", "rex")
+            .env("REX_BLOCK", "test-block")
             .env("TERM", "xterm-256color")
             .env(CHILD, index.to_string())
             .envs(env.iter().copied())

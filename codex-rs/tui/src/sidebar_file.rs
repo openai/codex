@@ -62,6 +62,13 @@ impl LocalFile {
     }
 
     pub(crate) fn from_metadata(path: &Path, metadata: &std::fs::Metadata) -> Option<Self> {
+        Self::from_cap_metadata(
+            path,
+            &cap_std::fs::Metadata::from_just_metadata(metadata.clone()),
+        )
+    }
+
+    pub(crate) fn from_cap_metadata(path: &Path, metadata: &cap_std::fs::Metadata) -> Option<Self> {
         if !metadata.is_file() {
             return None;
         }
@@ -81,7 +88,7 @@ impl LocalFile {
             _ => None,
         };
         #[cfg(unix)]
-        use std::os::unix::fs::MetadataExt;
+        use cap_std::fs::MetadataExt;
         #[cfg(unix)]
         if metadata.mode() & 0o111 != 0 {
             viewer = None;

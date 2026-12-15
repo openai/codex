@@ -323,7 +323,7 @@ pub(crate) struct ExportConflict {
 }
 
 // Open each component of an already resolved path without following new symlinks.
-fn open_export_directory(path: &Path) -> io::Result<Dir> {
+pub(super) fn open_directory_nofollow(path: &Path) -> io::Result<Dir> {
     let mut components = path.ancestors().collect::<Vec<_>>();
     let root = components.pop().ok_or(io::ErrorKind::InvalidInput)?;
     let mut dir = Dir::open_ambient_dir(root, cap_std::ambient_authority())?;
@@ -337,7 +337,7 @@ impl ExportConflict {
     pub(crate) fn new(path: &Path) -> io::Result<Self> {
         let parent = dunce::canonicalize(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
         let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
-        let dir = open_export_directory(&parent)?;
+        let dir = open_directory_nofollow(&parent)?;
         let directory = dir.dir_metadata()?;
         let file = dir.symlink_metadata(name)?;
         Ok(Self {
@@ -364,7 +364,7 @@ impl ExportConflict {
                 "cannot replace exports on network shares. Choose another name",
             ));
         }
-        let dir = open_export_directory(parent)?;
+        let dir = open_directory_nofollow(parent)?;
         let directory = dir.dir_metadata()?;
         if self.directory != (directory.dev(), directory.ino()) {
             return Err(io::Error::other(
