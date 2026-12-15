@@ -34,7 +34,8 @@ fn system_requirements_toml_file_for_test() -> Result<AbsolutePathBuf> {
 
 #[test]
 fn rejects_invalid_workspace_announcements() {
-    let over_limit = "é".repeat(201);
+    let long_message = "é".repeat(501);
+    let long_label = "é".repeat(101);
     for entries in [
         "['a', 'Notice']",
         "{ message = 'Notice' }",
@@ -43,8 +44,12 @@ fn rejects_invalid_workspace_announcements() {
         "{ id = 'a', message = false }",
         "{ id = '  ', message = 'Notice' }",
         "{ id = 'a', message = '  ' }",
+        "{ id = 'a', message = 'Notice', title = '  ' }",
+        "{ id = 'a', message = 'Notice', button_label = '  ' }",
         "{ id = 'a', message = 'First' }, { id = 'a', message = 'Second' }",
-        &format!("{{ id = 'a', message = '{over_limit}' }}"),
+        &format!("{{ id = 'a', message = '{long_message}' }}"),
+        &format!("{{ id = 'a', message = 'Notice', title = '{long_label}' }}"),
+        &format!("{{ id = 'a', message = 'Notice', button_label = '{long_label}' }}"),
     ] {
         let input = format!("workspace_announcements = [{entries}]");
         assert!(

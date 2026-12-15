@@ -669,6 +669,8 @@ pub(crate) fn map_requirements_to_api(
                 .map(|announcement| WorkspaceAnnouncement {
                     id: announcement.id,
                     message: announcement.message,
+                    title: announcement.title,
+                    button_label: announcement.button_label,
                 })
                 .collect()
         }),

@@ -487,6 +487,8 @@ pub enum CliAuthCredentialsStoreMode {
 pub struct WorkspaceAnnouncement {
     pub id: String,
     pub message: String,
+    pub title: Option<String>,
+    pub button_label: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema, TS)]

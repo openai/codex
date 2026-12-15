@@ -69,7 +69,8 @@ fn write_config(codex_home: &TempDir, contents: &str) -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn config_requirements_read_preserves_workspace_announcement_order() -> Result<()> {
+async fn config_requirements_read_preserves_workspace_announcement_order_and_labels() -> Result<()>
+{
     let codex_home = TempDir::new()?;
     std::fs::write(
         codex_home.path().join("requirements.toml"),
@@ -77,6 +78,8 @@ async fn config_requirements_read_preserves_workspace_announcement_order() -> Re
 [[workspace_announcements]]
 id = "maintenance"
 message = "Scheduled maintenance on Friday."
+title = "Upcoming downtime"
+button_label = "Dismiss"
 
 [[workspace_announcements]]
 id = "access"
@@ -94,8 +97,18 @@ message = "Review the access policy."
     assert_eq!(
         response["requirements"]["workspaceAnnouncements"],
         json!([
-            { "id": "maintenance", "message": "Scheduled maintenance on Friday." },
-            { "id": "access", "message": "Review the access policy." },
+            {
+                "id": "maintenance",
+                "message": "Scheduled maintenance on Friday.",
+                "title": "Upcoming downtime",
+                "buttonLabel": "Dismiss"
+            },
+            {
+                "id": "access",
+                "message": "Review the access policy.",
+                "title": null,
+                "buttonLabel": null
+            },
         ])
     );
     Ok(())

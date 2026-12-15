@@ -31282,11 +31282,23 @@
       },
       "WorkspaceAnnouncement": {
         "properties": {
+          "buttonLabel": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "id": {
             "type": "string"
           },
           "message": {
             "type": "string"
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [

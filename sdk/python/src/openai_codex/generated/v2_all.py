@@ -7826,8 +7826,10 @@ class WorkspaceAnnouncement(BaseModel):
     model_config = ConfigDict(
         populate_by_name=True,
     )
+    button_label: Annotated[str | None, Field(alias="buttonLabel")] = None
     id: str
     message: str
+    title: str | None = None
 
 
 class WorkspaceMessageType(Enum):

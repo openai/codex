@@ -73,6 +73,8 @@ fn merge_unset_fields_copies_every_field_and_sets_sources() {
     let workspace_announcements = vec![WorkspaceAnnouncementToml {
         id: "maintenance".to_string(),
         message: "Scheduled maintenance on Friday.".to_string(),
+        title: None,
+        button_label: None,
     }];
     let sqlite_home = AbsolutePathBuf::try_from(std::env::temp_dir().join("managed-state"))
         .expect("managed sqlite home should be absolute");

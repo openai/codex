@@ -612,6 +612,14 @@ entries from managed requirements in `requirements.workspaceAnnouncements`.
 Each entry has a stable `id` and a `message`. The list preserves file order.
 Treat a missing or null list as no configured announcements.
 
+Admins can set `title` and `button_label` independently in `requirements.toml`.
+The response exposes them as `title` and `buttonLabel`. Use the client's default
+text for each missing or null field. `buttonLabel` only sets the text of the
+dismiss button, not its action.
+
+`message` can contain up to 500 Unicode characters. `title` and `button_label`
+can each contain up to 100. All three must be nonblank when provided.
+
 ## Model provider admission
 
 `configRequirements/read` reports `supportsIndependentSpeedModes: true` when
