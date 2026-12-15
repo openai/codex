@@ -450,7 +450,7 @@ fn policy_builtins(builder: &mut GlobalsBuilder) {
                 ))
                 .into());
             }
-            if !parsed_paths.iter().any(|existing| existing == &path) {
+            if !parsed_paths.contains(&path) {
                 parsed_paths.push(path);
             }
         }
