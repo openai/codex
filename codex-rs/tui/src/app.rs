@@ -1842,6 +1842,8 @@ impl App {
                 if let Some((x, y)) = chat_widget.cursor_pos(widget_area) {
                     frame.set_cursor_style(chat_widget.cursor_style(widget_area));
                     frame.set_cursor_position((x, y));
+                } else {
+                    self.chat_widget.park_approval_cursor(frame, area);
                 }
             })
         })?;

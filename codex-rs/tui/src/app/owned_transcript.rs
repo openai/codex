@@ -149,6 +149,8 @@ impl PreparedConversation {
         {
             frame.set_cursor_style(bottom.cursor_style(bottom_area));
             frame.set_cursor_position(position);
+        } else {
+            chat_widget.park_approval_cursor(frame, bottom_area);
         }
         if chat_widget.no_modal_or_popup_active() {
             frame.image_placements.extend(view.image_placements());

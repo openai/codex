@@ -12,6 +12,7 @@ use crate::terminal_hyperlinks::HyperlinkParagraph;
 use crate::wrapping::RtOptions;
 use crate::wrapping::adaptive_wrap_lines;
 use crate::wrapping::word_wrap_lines;
+use ratatui::buffer::CellWidth;
 use ratatui::text::Span;
 use ratatui::widgets::Block;
 use std::cell::Cell;
@@ -273,6 +274,39 @@ impl ChatWidget {
 
     pub(crate) fn centered_dialog(&self) -> Option<crate::bottom_pane::CenteredView<'_>> {
         self.bottom_pane.centered_dialog()
+    }
+
+    /// Terminal.app positions uncommitted IME text at the cursor even when it's
+    /// hidden. If the text wraps on the last row, the screen can scroll while
+    /// our buffer stays put. Even a status-only redraw moves the cursor, so
+    /// park it on a blank row above the footer after each draw. Compact approvals
+    /// can omit all spacers, so use trailing space after the header in that case.
+    pub(crate) fn park_approval_cursor(
+        &self,
+        frame: &mut crate::custom_terminal::Frame<'_>,
+        area: Rect,
+    ) {
+        if area.width < 3
+            || area.height < 2
+            || !self
+                .bottom_pane
+                .keymap_contexts()
+                .contains(KeymapContext::Approval)
+        {
+            return;
+        }
+        for y in (area.top()..area.bottom() - 1).rev() {
+            let last = (area.left()..area.right()).rfind(|&x| frame.buffer[(x, y)].symbol() != " ");
+            let x = match last {
+                None => area.left() + 1,
+                Some(x) if y == area.top() => x.saturating_add(frame.buffer[(x, y)].cell_width()),
+                Some(_) => continue,
+            };
+            if x < area.right() - 1 {
+                frame.hidden_cursor_position = Some((x, y).into());
+            }
+            break;
+        }
     }
 
     fn as_backdrop_renderable<'a>(

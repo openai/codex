@@ -76,9 +76,11 @@ pub(crate) fn osc8_hyperlink_parts(symbol: &str) -> Option<(&str, &str)> {
 pub struct Frame<'a> {
     /// Where should the cursor be after drawing this frame?
     ///
-    /// If `None`, the cursor is hidden and its position is controlled by the backend. If `Some((x,
-    /// y))`, the cursor is shown and placed at `(x, y)` after the call to `Terminal::draw()`.
+    /// If `None`, the cursor is hidden. Otherwise it is shown at the requested position.
     pub(crate) cursor_position: Option<Position>,
+
+    /// Optional IME anchor for terminals that compose text even when the cursor is hidden.
+    pub(crate) hidden_cursor_position: Option<Position>,
 
     /// Visible cursor shape to apply after drawing this frame.
     cursor_style: SetCursorStyle,
@@ -286,6 +288,7 @@ where
         Frame {
             image_placements: Vec::new(),
             cursor_position: None,
+            hidden_cursor_position: None,
             cursor_style: SetCursorStyle::DefaultUserShape,
             viewport_area: self.viewport_area,
             buffer: self.current_buffer_mut(),
@@ -423,6 +426,7 @@ where
         // stdout first. But we also can't keep the frame around, since it holds a &mut to
         // Buffer. Thus, we're taking the important data out of the Frame and dropping it.
         let cursor_position = frame.cursor_position;
+        let hidden_cursor_position = frame.hidden_cursor_position;
         let cursor_style = frame.cursor_style;
         let mut images = std::mem::take(&mut frame.image_placements);
         let first_id = if let Some(base) = self.virtual_image_base {
@@ -541,8 +545,14 @@ where
         }
 
         match cursor_position {
-            None if !self.hidden_cursor => self.hide_cursor()?,
-            None => {}
+            None => {
+                if !self.hidden_cursor {
+                    self.hide_cursor()?;
+                }
+                if let Some(position) = hidden_cursor_position {
+                    self.set_cursor_position(position)?;
+                }
+            }
             Some(position) => {
                 if self.cursor_style_changed || cursor_style != SetCursorStyle::DefaultUserShape {
                     self.set_cursor_style_with_repair(cursor_style)?;

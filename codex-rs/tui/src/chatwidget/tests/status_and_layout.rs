@@ -3620,6 +3620,48 @@ async fn status_widget_and_approval_modal_snapshot() {
         "status_widget_and_approval_modal",
         normalized_backend_snapshot(terminal.backend())
     );
+
+    // An IME can display marked text at the hidden cursor. Both the full approval
+    // and a later indicator-only update must leave it in the spacer above the hints.
+    let mut terminal =
+        crate::custom_terminal::Terminal::with_options(VT100Backend::new(width, height))
+            .expect("terminal");
+    let area = Rect::new(/*x*/ 0, /*y*/ 0, width, height);
+    terminal.set_viewport_area(area);
+    for indicator in ["◦", "•"] {
+        terminal
+            .draw(|frame| {
+                chat.render(area, frame.buffer_mut());
+                frame.buffer[(0, 0)].set_symbol(indicator);
+                chat.park_approval_cursor(frame, area);
+            })
+            .expect("draw approval");
+        let screen = terminal.backend().vt100().screen();
+        assert!(screen.hide_cursor());
+        assert_eq!(screen.cursor_position(), (height - 2, 1));
+    }
+
+    // The clipped fullscreen header leaves just two columns for a wide character.
+    let compact = Rect::new(
+        /*x*/ 0,
+        height - 2,
+        /*width*/ 8,
+        /*height*/ 2,
+    );
+    terminal.set_viewport_area(compact);
+    terminal
+        .draw(|frame| {
+            chat.bottom_pane_renderable(Default::default())
+                .render(compact, frame.buffer_mut());
+            chat.park_approval_cursor(frame, compact);
+        })
+        .expect("draw compact approval");
+    let screen = terminal.backend().vt100().screen();
+    assert!(screen.hide_cursor());
+    assert_eq!(
+        screen.cursor_position(),
+        (compact.top(), compact.right() - 2)
+    );
 }
 
 // Snapshot test: status widget active (StatusIndicatorView)
