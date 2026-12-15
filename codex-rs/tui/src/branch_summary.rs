@@ -13,6 +13,7 @@
 #[cfg(test)]
 use std::collections::VecDeque;
 use std::path::Path;
+use std::time::Duration;
 
 use serde::Deserialize;
 
@@ -511,7 +512,9 @@ async fn run_gh_command(
     let mut argv = Vec::with_capacity(args.len() + 1);
     argv.push("gh".to_string());
     argv.extend(args.iter().map(|arg| (*arg).to_string()));
+    // Give gh time to save a refreshed token after GitHub rotates it.
     let mut command = WorkspaceCommand::new(argv, cwd.to_path_buf())
+        .timeout(Duration::from_secs(/*secs*/ 15))
         .env("GH_PROMPT_DISABLED", "1")
         .env("GIT_TERMINAL_PROMPT", "0");
     if let Some(profile) = profile {
