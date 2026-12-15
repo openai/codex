@@ -32,6 +32,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use crate::line_truncation::line_width;
 use crate::line_truncation::truncate_line_to_width;
+use crate::line_truncation::truncate_line_with_ellipsis_if_overflow;
 use crate::markdown_copy::table::TableLine;
 use crate::render::line_utils::line_to_borrowed;
 use crate::terminal_hyperlinks::HyperlinkLine;
@@ -71,6 +72,8 @@ pub(crate) struct TextLayout {
     pub(super) width: u16,
     pub(super) separated: bool,
     pub(super) disclosure: bool,
+    // The nested command shares this header. Keep its ID and label out of selectable text.
+    pub(super) first_command: Option<(String, String)>,
     leading_blank_hidden: bool,
     disclosure_control: Option<DisclosureControl>,
 }
@@ -258,6 +261,7 @@ impl TextLayout {
             .unwrap_or_else(|| Self::from_logical(self.logical.clone(), width));
         layout.has_markdown_images = self.has_markdown_images;
         images::place(&mut layout, images);
+        layout.first_command.clone_from(&self.first_command);
         if let Some(control) = &self.disclosure_control {
             layout = layout.with_control(control.label.clone(), control.anchor);
         }
@@ -352,6 +356,13 @@ impl TextLayout {
             usize::from(self.width),
         );
         self.insert_presentation_row(control_row, source_offset, indent, line);
+        if let Some((_, command)) = &self.first_command {
+            let line = truncate_line_with_ellipsis_if_overflow(
+                Line::from(format!("      {command}")).dim(),
+                usize::from(self.width),
+            );
+            self.insert_presentation_row(control_row + 1, source_offset, /*indent*/ 6, line);
+        }
         self.disclosure = true;
         self.disclosure_control = Some(DisclosureControl {
             anchor,
@@ -809,11 +820,13 @@ impl TextLayout {
         self.disclosure_control.as_ref().map(|control| control.row)
     }
 
-    pub(super) fn disclosure_columns(&self) -> Range<u16> {
-        let Some(row) = self.disclosure_row().and_then(|row| self.rows.get(row)) else {
+    pub(super) fn disclosure_columns(&self, index: usize) -> Range<u16> {
+        let Some(row) = self.rows.get(index) else {
             return 0..0;
         };
-        row.first_column as u16..line_width(&row.line.line).min(usize::from(self.width)) as u16
+        let end = line_width(&row.line.line).min(usize::from(self.width)) as u16;
+        let start = row.first_column as u16;
+        start.min(end)..end
     }
 
     /// Paint visible rows, including inherited styles on empty rows and trailing columns.
@@ -1272,6 +1285,7 @@ impl TextLayout {
             width,
             separated: false,
             disclosure: false,
+            first_command: None,
             leading_blank_hidden: false,
             disclosure_control: None,
         }

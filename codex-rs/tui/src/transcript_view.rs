@@ -320,12 +320,13 @@ impl TranscriptView {
         {
             self.reveal_select_cursor(cells);
         }
-        if let Some(key) = self.disclosure.anchor_control.take()
+        if let Some((key, control_offset)) = self.disclosure.anchor_control.take()
             && let Position::Reading(mut anchor) = self.position
             && anchor.key == key
             && let Some(layout) = self.layout(cells, anchor.index)
             && let Some(row) = layout.disclosure_row()
         {
+            let row = row + control_offset;
             anchor.offset = layout.position_at(row, /*column*/ 0);
             anchor.row_bias = layout.row_for_offset(anchor.offset) as isize - row as isize;
             self.position = Position::Reading(anchor);
@@ -624,7 +625,14 @@ impl TranscriptView {
             let bidi_layout = self.bidi_layout;
             self.sync_live_layout(width, key, |width| {
                 let lines = bidi::session_lines(auxiliary(width), bidi_layout);
-                Some(row.layout(width, expanded, lines))
+                Some(row.layout(
+                    width,
+                    expanded,
+                    active,
+                    lines,
+                    bidi_layout,
+                    /*first_open*/ false,
+                ))
             })
         } else {
             let mode = self.mode;

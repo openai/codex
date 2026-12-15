@@ -9,12 +9,20 @@ use crate::history_cell::FinalMessageSeparator;
 use crate::history_cell::ReasoningSummaryCell;
 use crate::history_cell::UserHistoryCell;
 use crate::history_cell::WebSearchCell;
+use crate::history_cell::activity_preview::clipped_line;
 use codex_protocol::models::MessagePhase;
 
 #[derive(Clone)]
 pub(crate) enum TurnRow {
-    Prompt { id: String, label: String },
+    Prompt {
+        id: String,
+        label: String,
+    },
     Tools(Arc<ToolGroup>),
+    Member {
+        distance: usize,
+        command: Option<String>,
+    },
     Hidden,
 }
 
@@ -23,7 +31,16 @@ impl TurnRow {
         match self {
             Self::Prompt { id, .. } => std::slice::from_ref(id),
             Self::Tools(group) => &group.ids,
+            Self::Member { command, .. } => command.as_slice(),
             Self::Hidden => &[],
+        }
+    }
+
+    /// Only the first command can share its cell with a separate group control.
+    pub(super) fn first_command(&self) -> Option<&String> {
+        match self {
+            Self::Tools(group) if group.calls.len() > 1 => group.command.as_ref(),
+            _ => None,
         }
     }
 
@@ -31,22 +48,49 @@ impl TurnRow {
         &self,
         width: u16,
         expanded: bool,
-        auxiliary: Vec<crate::terminal_hyperlinks::HyperlinkLine>,
+        cell: Option<&dyn HistoryCell>,
+        auxiliary: Vec<HyperlinkLine>,
+        bidi_layout: bool,
+        first_open: bool,
     ) -> TextLayout {
-        let Self::Tools(group) = self else {
-            return TextLayout::new(auxiliary, width);
+        let (group, command) = match self {
+            Self::Tools(group) => (Some(group), &group.command),
+            Self::Member { command, .. } => (None, command),
+            _ => return TextLayout::new(auxiliary, width),
         };
         let mut lines = Vec::new();
-        if expanded {
-            for call in &group.calls {
-                let call = call.replace(char::is_control, " ");
-                let line = Line::from(format!("      {call}")).dim();
-                lines.push(crate::history_cell::activity_preview::clipped_line(
-                    line, width,
-                ));
+        let mut first = None;
+        if (expanded || group.is_none())
+            && let Some(cell) = cell
+        {
+            let nested = self.first_command().is_some();
+            let open = if nested { first_open } else { expanded };
+            if command.is_some() && open {
+                lines = bidi::session_lines(cell.expanded_hyperlink_lines(width), bidi_layout);
+            }
+            let arrow = if open { "▾" } else { "▸" };
+            for call in cell.tool_call_labels() {
+                let label = call.replace(char::is_control, " ");
+                if command.is_none() {
+                    let line = Line::from(format!("      {label}")).dim();
+                    lines.push(clipped_line(line, width));
+                } else if nested {
+                    first = command
+                        .as_ref()
+                        .map(|id| (id.clone(), format!("{arrow} {label}")));
+                } else if group.is_none() {
+                    lines.extend(auxiliary);
+                    return TextLayout::new(lines, width).with_disclosure_control_at(
+                        format!("  {arrow} {label}"),
+                        /*source_offset*/ 0,
+                    );
+                }
             }
         }
         lines.extend(auxiliary);
+        let mut layout = TextLayout::new(lines, width);
+        let Some(group) = group else { return layout };
+        layout.first_command = first;
         let label = group.label();
         let arrow = if expanded {
             "▾"
@@ -59,8 +103,7 @@ impl TurnRow {
         } else {
             "▸"
         };
-        TextLayout::new(lines, width)
-            .with_disclosure_control_at(format!("{arrow} {label}"), /*source_offset*/ 0)
+        layout.with_disclosure_control_at(format!("{arrow} {label}"), /*source_offset*/ 0)
     }
 }
 
@@ -70,7 +113,7 @@ pub(super) struct TurnDetails {
     rows: Vec<Entry>,
     start: usize,
     source: Option<(usize, Option<EntryKey>)>,
-    live: (Vec<String>, Vec<String>),
+    live: (Vec<String>, Vec<String>, bool),
     pending: Vec<(usize, DynamicToolCallCell)>,
     indexed_snapshot: bool,
     // Counts before the mutable tail, which is rebuilt whenever live activity changes.
@@ -86,10 +129,18 @@ struct Entry {
 #[derive(Clone, Default)]
 pub(crate) struct ToolGroup {
     anchor: Option<usize>,
+    members: Vec<(usize, usize)>,
+    command: Option<String>,
     ids: Vec<String>,
     calls: Vec<String>,
     explored: usize,
     ran: usize,
+}
+
+pub(super) fn is_command(cell: &dyn HistoryCell) -> bool {
+    cell.as_any()
+        .downcast_ref::<crate::exec_cell::ExecCell>()
+        .is_some_and(|exec| !exec.is_exploring_cell())
 }
 
 fn summary_ids(cell: &dyn HistoryCell) -> Vec<String> {
@@ -104,6 +155,7 @@ impl ToolGroup {
     // Walk backwards so completion and phase information are known before folding a row.
     fn push(&mut self, rows: &mut [Entry], index: usize, ids: Vec<String>, calls: Vec<String>) {
         self.anchor = Some(index);
+        self.members.push((index, self.ids.len()));
         let key = rows[index].key;
         rows[index].row = Some(TurnRow::Hidden);
         self.ids
@@ -164,8 +216,11 @@ impl TurnDetails {
     pub(super) fn child_keys(&self, parent: usize) -> impl Iterator<Item = EntryKey> + '_ {
         self.rows
             .iter()
-            .filter(move |entry| entry.parent == Some(parent))
-            .map(|entry| entry.key)
+            .enumerate()
+            .filter_map(move |(index, entry)| {
+                let member = matches!(entry.row, Some(TurnRow::Member { distance, .. }) if index - distance == parent);
+                (entry.parent == Some(parent) || member).then_some(entry.key)
+            })
     }
 
     fn index_turn(
@@ -285,11 +340,13 @@ impl TurnDetails {
         // IDs in chronological order so a late result never takes the original group's
         // expansion or focus. Rebuild the live tail from the same prefix on every update.
         let mut counts = std::collections::HashMap::new();
-        for entry in rows.iter_mut() {
-            let Some(TurnRow::Tools(group)) = &mut entry.row else {
+        for index in 0..rows.len() {
+            let (head, tail) = rows.split_at_mut(index + 1);
+            let Some(TurnRow::Tools(group)) = &mut head[index].row else {
                 continue;
             };
-            for id in Arc::make_mut(group).ids.iter_mut().rev() {
+            let group = Arc::make_mut(group);
+            for id in group.ids.iter_mut().rev() {
                 if !id.starts_with("summary:") {
                     continue;
                 }
@@ -303,6 +360,27 @@ impl TurnDetails {
                     *id = format!("repeat:{count}:{id}");
                 }
                 *count += 1;
+            }
+            // Keep each command in its own history slot so Find, selection, and live
+            // output use the same cell as the disclosure. Only the first shares a header.
+            let mut members = std::mem::take(&mut group.members);
+            let command_id = |(member, id): (usize, usize)| {
+                cells
+                    .get(member)
+                    .map_or(self.live.2, |cell| is_command(cell.as_ref()))
+                    .then(|| format!("command:{}", group.ids[id]))
+            };
+            group.command = members.pop().and_then(command_id);
+            if members.is_empty() {
+                group.ids.extend(group.command.iter().cloned());
+                continue;
+            }
+            for (member, id) in members {
+                let command = command_id((member, id));
+                tail[member - index - 1].row = Some(TurnRow::Member {
+                    distance: member - index,
+                    command,
+                });
             }
         }
         if !latest {
@@ -391,7 +469,7 @@ impl TranscriptView {
         let cells = replaced_history.unwrap_or(cells);
         let source = (cells.len(), cells.last().map(EntryKey::cell));
         let live = active
-            .map(|cell| (cell.tool_call_labels(), summary_ids(cell)))
+            .map(|cell| (cell.tool_call_labels(), summary_ids(cell), is_command(cell)))
             .unwrap_or_default();
         let finished_tool = details.pending.iter().any(|(_, tool)| !tool.is_active());
         if details.source == Some(source) && details.live == live && !finished_tool {
@@ -422,6 +500,18 @@ impl TranscriptView {
         }
         details.indexed_snapshot = held.is_some();
         details.source = Some(source);
+        // A standalone command gaining a sibling adds a second control at offset zero.
+        if let Some(top) = self.visible.first()
+            && top.layout.disclosure_row() == Some(top.row)
+            && top.layout.first_command.is_none()
+            && self
+                .turn_row(cells, top.index)
+                .is_some_and(|row| row.first_command().is_some())
+        {
+            let key = self.entry_key(cells, top.index);
+            self.disclosure.anchor_control.get_or_insert((key, 0));
+        }
+        self.live_key = None;
         self.cache.clear_summaries();
     }
 
@@ -435,6 +525,12 @@ impl TranscriptView {
         if let Some(parent) = entry.parent
             && let Some(TurnRow::Prompt { id, .. }) = &details.rows[parent].row
             && !self.disclosure.expanded.contains(id)
+        {
+            return Some(TurnRow::Hidden);
+        }
+        if let Some(TurnRow::Member { distance, .. }) = &entry.row
+            && let Some(TurnRow::Tools(group)) = &details.rows[index - distance].row
+            && !self.disclosure.is_expanded(&group.ids)
         {
             return Some(TurnRow::Hidden);
         }

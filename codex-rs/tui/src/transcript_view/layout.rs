@@ -329,7 +329,13 @@ impl TranscriptView {
                 return None;
             }
             let live = self.live.as_ref()?;
-            if cells.is_empty() || self.live_continuation {
+            if cells.is_empty()
+                || self.live_continuation
+                || matches!(
+                    self.turn_row(cells, index),
+                    Some(turn_details::TurnRow::Member { .. })
+                )
+            {
                 return Some(Arc::clone(live));
             }
             let width = self.area.width.max(/*other*/ 1);
@@ -357,12 +363,22 @@ impl TranscriptView {
                     let arrow = if presentation.expanded { "▾" } else { "▸" };
                     turn_header = Some(format!("{arrow} {label}"));
                 }
-                turn_details::TurnRow::Tools(_) => {
-                    if presentation.expanded {
+                turn_details::TurnRow::Tools(_) | turn_details::TurnRow::Member { .. } => {
+                    if presentation.expanded && self.snapshot().is_none() {
                         self.disclosure.expanded.extend(ids.iter().cloned());
                     }
                     return Some(self.cache.get(cell, width, presentation, || {
-                        row.layout(width, presentation.expanded, Vec::new())
+                        let first_open = row
+                            .first_command()
+                            .is_some_and(|id| self.disclosure.expanded.contains(id));
+                        row.layout(
+                            width,
+                            presentation.expanded,
+                            Some(cell.as_ref()),
+                            Vec::new(),
+                            presentation.bidi_layout,
+                            first_open,
+                        )
                     }));
                 }
                 _ => return Some(Arc::new(TextLayout::new(Vec::new(), width))),
