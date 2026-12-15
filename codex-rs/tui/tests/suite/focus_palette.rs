@@ -337,7 +337,9 @@ fn quit_drains_mouse_reports_when_startup_da1_is_late() -> Result<()> {
     // Withhold the startup DA1 until the TUI has entered the alternate screen.
     terminal.keyboard_answered = true;
     terminal.wait_for_screen("GPT-5.6-Terra")?;
-    terminal.write_input(b"\x1b[?1;2c/quit")?;
+    // The popup can show "exit Codex" after just /q. Paste the whole command as one
+    // event so Enter cannot arrive while the remaining keys are buffered.
+    terminal.write_input(b"\x1b[?1;2c\x1b[200~/quit\x1b[201~")?;
     terminal.wait_for_screen("exit Codex")?;
     terminal.write_input(b"\r")?;
     check_exit_reports(&mut terminal, b"\x1b[5n", b"\x1b[0n")
