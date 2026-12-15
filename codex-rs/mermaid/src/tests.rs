@@ -25,7 +25,7 @@ fn stadiums_with_other_shapes_in_every_direction() {
     let mut cases = Vec::new();
     for direction in ["TD", "BT", "LR", "RL"] {
         let source = format!(
-            "flowchart {direction}; A([\"请求<br>Ready\"]) -- go --> B[Work<br/>next] & C{{\"Done?<br />Retry?\"}}; B -. no .-> C; C <--> A; B --- A; C -.- B; A <-.-> B"
+            "flowchart {direction}; style A stroke:#ABC;\nA([\"请求<br>Ready\"]) -- go --> B[Work<br/>next] & C{{\"Done?<br />Retry?\"}}; B -. no .-> C; C <--> A; B --- A; C -.- B; A <-.-> B"
         );
         let output = render(&source, /*max_width*/ 100).unwrap();
         let width = output.lines().map(UnicodeWidthStr::width).max().unwrap();
@@ -71,6 +71,27 @@ fn multiline_edge_labels_in_every_direction() {
 
 #[test]
 fn equivalent_flowchart_forms_preserve_graph() {
+    let plain = "flowchart TD\nA[Start] --> B[Done]";
+    assert_eq!(
+        render(
+            &format!("{plain}\nstyle A fill:#10a37f,color:#fff\nstyle B stroke: #fff ;"),
+            /*max_width*/ 80
+        )
+        .unwrap(),
+        render(plain, /*max_width*/ 80).unwrap(),
+    );
+    assert_eq!(
+        super::parse::parse(
+            "flowchart",
+            &[
+                "style B fill:#fff",
+                "A --> B[Done]",
+                "style L_A_B_1 stroke:#abc"
+            ]
+        )
+        .unwrap(),
+        super::parse::parse("flowchart", &["B", "A --> B[Done]", "L_A_B_1"]).unwrap(),
+    );
     let quoted = r#"A["Review & confirm;"] -->|"Yes & continue"| B{"Ready?"}
 B --> C(["Checkout"])
 A[Review & confirm;]"#;
@@ -349,6 +370,18 @@ fn rejects_partial_or_unsupported_input() {
         r#"flowchart TD; P --> Q; A{"`Decision`"}"#,
         r#"flowchart TD; P --> Q; A(["`Stadium`"])"#,
         r#"flowchart TD; P --> Q; A -->|"`Caption`"| B"#,
+        "flowchart TD; A --> B; style A fill:#fff,font-size:12px",
+        "flowchart TD; A --> B; style A fill:#xyz",
+        "flowchart TD; A; style A fill:#fff; B",
+        "flowchart TD; A; style A fill: #123;",
+        "flowchart TD\nstyle A fill:\r#abc",
+        "flowchart TD; A; style graph fill:#fff",
+        "flowchart TD; A; style call fill:#fff",
+        "flowchart TD; A; style  B fill:#fff",
+        "flowchart TD; A --> B; style L_A_B_0 stroke:#abc",
+        "flowchart TD; A --> B; A --> B; style L_A_B_2 stroke:#abc",
+        "flowchart TD; A --> B; style A",
+        "flowchart TD; A --> B; style --> B",
         "flowchart TD; A --> B; garbage syntax",
         "flowchart TD; A --> B &",
         "flowchart TD; A && B",

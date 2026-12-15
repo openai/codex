@@ -17,18 +17,6 @@ pub(super) fn statements(source: &str) -> Result<Vec<&str>, RenderError> {
         if rest.starts_with("%%") {
             continue;
         }
-        // Mermaid #name;/#number; and HTML &name;/&#number; need decoding. Reject before
-        // statement splitting can discard the semicolon and turn them into literal text.
-        if rest.match_indices(['#', '&']).any(|(index, _)| {
-            let after = &rest[index + 1..];
-            let len = after
-                .bytes()
-                .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
-                .count();
-            len > 0 && after[len..].starts_with(';')
-        }) {
-            return Err(RenderError::Unsupported);
-        }
         while !rest.is_empty() {
             let header = result.first().copied().unwrap_or("");
             if header == "classDiagram"
@@ -39,6 +27,9 @@ pub(super) fn statements(source: &str) -> Result<Vec<&str>, RenderError> {
                             .is_some_and(|(declaration, _)| !declaration.contains(';')))
             {
                 // Compact bodies are not supported here; let the class parser reject them.
+                if contains_entity(rest) {
+                    return Err(RenderError::Unsupported);
+                }
                 class_body = rest != "}";
                 result.push(rest);
                 break;
@@ -48,6 +39,15 @@ pub(super) fn statements(source: &str) -> Result<Vec<&str>, RenderError> {
                 header.split_whitespace().next(),
                 Some("flowchart" | "graph")
             );
+            // Mermaid strips the final semicolon for compact hex styles before decoding
+            // entities. Keep the rest of the line together so trailing text cannot become a node.
+            if flowchart && (rest.starts_with("style ") || rest.starts_with("style\t")) {
+                if rest.contains('\r') || (!rest.contains(":#") && contains_entity(rest)) {
+                    return Err(RenderError::Unsupported);
+                }
+                result.push(rest.strip_suffix(';').unwrap_or(rest).trim_end());
+                break;
+            }
             let mut close = None;
             let mut quoted = false;
             let mut literal = header == "sequenceDiagram";
@@ -69,6 +69,12 @@ pub(super) fn statements(source: &str) -> Result<Vec<&str>, RenderError> {
                 }
                 None
             });
+            // Mermaid #name;/#number; and HTML &name;/&#number; need decoding. Reject before
+            // statement splitting can discard the semicolon and turn them into literal text.
+            let raw = end.map_or(rest, |end| &rest[..=end]);
+            if contains_entity(raw) {
+                return Err(RenderError::Unsupported);
+            }
             let (statement, remaining) = match end {
                 Some(end) => (&rest[..end], &rest[end + 1..]),
                 None => (rest, ""),
@@ -80,6 +86,17 @@ pub(super) fn statements(source: &str) -> Result<Vec<&str>, RenderError> {
         }
     }
     Ok(result)
+}
+
+fn contains_entity(raw: &str) -> bool {
+    raw.match_indices(['#', '&']).any(|(index, _)| {
+        let after = &raw[index + 1..];
+        let len = after
+            .bytes()
+            .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+            .count();
+        len > 0 && after[len..].starts_with(';')
+    })
 }
 
 /// Consume a flowchart label up to its closing delimiter, protecting delimiters inside a leading

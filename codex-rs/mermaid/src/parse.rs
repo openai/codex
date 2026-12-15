@@ -85,6 +85,53 @@ pub(super) fn parse(header: &str, body: &[&str]) -> Result<Graph, RenderError> {
             }
             continue;
         }
+        if let Some(mut style) = statement
+            .strip_prefix("style")
+            .and_then(|s| s.strip_prefix([' ', '\t']))
+        {
+            if style.starts_with(char::is_whitespace) {
+                return Err(RenderError::Unsupported);
+            }
+            let id = node_id(&mut style)?;
+            if matches!(id, "graph" | "flowchart" | "interpolate" | "href" | "call") {
+                return Err(RenderError::Unsupported);
+            }
+            // Mermaid resolves generated edge IDs before introducing a node. Parallel
+            // edges for the same ordered pair are numbered 0, 2, 3, ...
+            if id.starts_with("L_") {
+                for (index, edge) in graph.edges.iter().enumerate() {
+                    let from = &graph.nodes[edge.from].id;
+                    let to = &graph.nodes[edge.to].id;
+                    let prior = graph.edges[..index]
+                        .iter()
+                        .filter(|e| e.from == edge.from && e.to == edge.to)
+                        .count();
+                    let counter = if prior == 0 { 0 } else { prior + 1 };
+                    if id == format!("L_{from}_{to}_{counter}") {
+                        return Err(RenderError::Unsupported);
+                    }
+                }
+            }
+            graph.node(id)?;
+            if !style.starts_with([' ', '\t']) {
+                return Err(RenderError::Unsupported);
+            }
+            // The terminal theme owns colors. Consume only fully recognized declarations.
+            for property in style.split(',') {
+                let (name, value) = property.split_once(':').ok_or(RenderError::Unsupported)?;
+                let hex = value
+                    .trim()
+                    .strip_prefix('#')
+                    .ok_or(RenderError::Unsupported)?;
+                if !matches!(name.trim(), "fill" | "stroke" | "color")
+                    || !matches!(hex.len(), 3 | 4 | 6 | 8)
+                    || !hex.bytes().all(|b| b.is_ascii_hexdigit())
+                {
+                    return Err(RenderError::Unsupported);
+                }
+            }
+            continue;
+        }
         let mut rest = statement;
         let mut from = nodes(&mut rest, &mut graph, block)?;
         while !rest.trim_start().is_empty() {
@@ -182,7 +229,7 @@ fn nodes(
     Ok(nodes)
 }
 
-fn node(rest: &mut &str, graph: &mut Graph, block: Option<usize>) -> Result<usize, RenderError> {
+fn node_id<'a>(rest: &mut &'a str) -> Result<&'a str, RenderError> {
     let id = identifier(rest)?;
     // Reserved constructs must not be interpreted as ordinary node declarations.
     if matches!(
@@ -191,6 +238,11 @@ fn node(rest: &mut &str, graph: &mut Graph, block: Option<usize>) -> Result<usiz
     ) {
         return Err(RenderError::Unsupported);
     }
+    Ok(id)
+}
+
+fn node(rest: &mut &str, graph: &mut Graph, block: Option<usize>) -> Result<usize, RenderError> {
+    let id = node_id(rest)?;
     // Longer shape delimiters must not become punctuation inside a simpler node.
     if ["[(", "[[", "[/", "[\\", "{{"]
         .iter()
