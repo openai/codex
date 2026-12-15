@@ -97,6 +97,7 @@ fn base_instruction_override_is_literal_and_preserves_catalog_messages() {
             usage_instructions: Some("Catalog Apps instructions.".into()),
         }),
         plugins: None,
+        async_compaction: None,
         content_filter_guidance: None,
         persistent_instructions: Some(persistent_instructions.into()),
         persistent_turn_budget: None,

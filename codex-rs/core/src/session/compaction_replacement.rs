@@ -5,10 +5,13 @@ use super::CompactionPrefix;
 use super::turn_context::TurnContext;
 use crate::compact;
 use crate::compact::CompactedHistoryMetadata;
+use crate::context::ContextualUserFragment;
+use crate::context::DeveloperInstructions;
 use crate::context::world_state::WorldStateSnapshot;
 use crate::state::SessionState;
 use codex_history::ResponseItemEnvelope;
 use codex_login::AuthOwner;
+use codex_prompts::ResolvedModelMessages;
 use codex_protocol::items::TurnItem;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::openai_models::ModelInfo;
@@ -80,10 +83,25 @@ impl<'a> PrefixCompactionInstallation<'a> {
                 .into_iter()
                 .map(ResponseItemEnvelope::new),
         );
-        let retained = suffix
+        let mut retained = suffix
             .iter()
-            .filter(|entry| !matches!(entry.item, ResponseItem::Reasoning { .. }));
+            .filter(|entry| !matches!(entry.item, ResponseItem::Reasoning { .. }))
+            .peekable();
+        // Frame only the newer conversation, leaving rebuilt context outside the pair.
+        let framing = ResolvedModelMessages::from_model(self.model_info)
+            .async_compaction_framing()
+            .filter(|_| retained.peek().is_some());
+        let instruction = |text: &str| {
+            let item = ContextualUserFragment::into(DeveloperInstructions::new(text));
+            ResponseItemEnvelope::new(item)
+        };
+        if let Some((before, _)) = framing {
+            items.push(instruction(before));
+        }
         items.extend(retained.cloned());
+        if let Some((_, after)) = framing {
+            items.push(instruction(after));
+        }
         // Volatile sections must refresh in the new window even if their
         // previous messages and comparison state survived in the suffix.
         for section_id in self.reset_world_state_sections {

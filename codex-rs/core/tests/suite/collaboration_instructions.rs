@@ -76,6 +76,7 @@ fn model_with_collaboration_messages(
     let model_messages = model.model_messages.get_or_insert(ModelMessages {
         apps: None,
         plugins: None,
+        async_compaction: None,
         content_filter_guidance: None,
         persistent_instructions: None,
         persistent_turn_budget: None,

@@ -635,6 +635,10 @@ impl ModelInfo {
 /// retained for model catalog compatibility.
 #[derive(Debug, Default, Serialize, Deserialize, Clone, PartialEq, Eq, TS, JsonSchema)]
 pub struct ModelMessages {
+    /// Optional framing for the conversation retained after async compaction.
+    /// The trigger and removal of intervening reasoning are independent of this pair.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub async_compaction: Option<AsyncCompactionMessages>,
     /// Optional time budget for each root Persistent turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub persistent_turn_budget: Option<PersistentTurnBudget>,
@@ -667,6 +671,16 @@ pub struct ModelMessages {
     /// Replacement confirmation-policy documents forwarded in actor MCP request metadata.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirmation_policies: Option<ConfirmationPolicies>,
+}
+
+/// Literal developer messages around the items appended since the summary's snapshot.
+/// Both must be nonblank and at most 512 UTF-8 bytes each to take effect.
+#[derive(Debug, Default, Serialize, Deserialize, Clone, PartialEq, Eq, TS, JsonSchema)]
+pub struct AsyncCompactionMessages {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before_suffix: Option<CodexCachedStr>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_suffix: Option<CodexCachedStr>,
 }
 
 /// Instructions and duration for one root Persistent turn.
@@ -1931,6 +1945,10 @@ mod tests {
     #[test]
     fn models_response_prefers_template_and_preserves_message_siblings() {
         let messages = ModelMessages {
+            async_compaction: Some(AsyncCompactionMessages {
+                before_suffix: Some("Later events follow.".into()),
+                after_suffix: Some("Continue from the latest event.".into()),
+            }),
             apps: Some(AppsMessages {
                 usage_instructions: Some("Literal Apps {{guidance}}".into()),
             }),

@@ -81,6 +81,7 @@ use codex_protocol::models::ImageReference;
 use codex_protocol::models::PermissionProfile;
 use codex_protocol::models::PermissionProfileSnapshot;
 use codex_protocol::models::ResponseItem;
+use codex_protocol::openai_models::AsyncCompactionMessages;
 use codex_protocol::openai_models::CodeModeToolMessages;
 use codex_protocol::openai_models::InputModality;
 use codex_protocol::openai_models::ReasoningEffort;
@@ -4947,15 +4948,38 @@ async fn async_compaction_image_checks_do_not_block_turn_completion() -> Result<
     Ok(())
 }
 
+const BEFORE_SUFFIX: &str = "The following messages arrived after the summary's cutoff.";
+const AFTER_SUFFIX: &str = "Continue from the latest message, taking the summary into account.";
+
+fn enable_async_framing(config: &mut Config) {
+    let model = config
+        .model_catalog
+        .as_mut()
+        .expect("scenario catalog")
+        .models
+        .iter_mut()
+        .find(|model| model.slug == "gpt-6-astra")
+        .expect("scenario model");
+    model
+        .model_messages
+        .get_or_insert_default()
+        .async_compaction = Some(AsyncCompactionMessages {
+        before_suffix: Some(BEFORE_SUFFIX.into()),
+        after_suffix: Some(AFTER_SUFFIX.into()),
+    });
+}
+
 #[derive(Clone, Copy)]
 enum LiveSuffix {
     User,
+    FramedUser,
     Tool,
     RetainedTool,
     OverBudgetRetainedTool,
 }
 
 #[test_case::test_case(LiveSuffix::User; "newer user")]
+#[test_case::test_case(LiveSuffix::FramedUser; "catalog frames newer work without reasoning")]
 #[test_case::test_case(LiveSuffix::Tool; "only assistant and tools")]
 #[test_case::test_case(LiveSuffix::RetainedTool; "retained standalone output")]
 #[test_case::test_case(LiveSuffix::OverBudgetRetainedTool; "ready adoption still over budget")]
@@ -4971,6 +4995,8 @@ async fn astra_async_compaction_keeps_work_added_after_its_snapshot(
 
     skip_if_no_network!(Ok(()));
     let over_budget = matches!(suffix, LiveSuffix::OverBudgetRetainedTool);
+    let framed = matches!(suffix, LiveSuffix::FramedUser);
+    let user_input = matches!(suffix, LiveSuffix::User | LiveSuffix::FramedUser);
     let retained_output = if over_budget {
         format!("delegated work {}", "x ".repeat(12_000))
     } else {
@@ -5045,7 +5071,7 @@ async fn astra_async_compaction_keeps_work_added_after_its_snapshot(
     }
     let (streaming, _completions) = start_streaming_sse_server(responses).await;
     let features = match suffix {
-        LiveSuffix::User => vec![Feature::IncrementalTools],
+        LiveSuffix::User | LiveSuffix::FramedUser => vec![Feature::IncrementalTools],
         LiveSuffix::Tool => vec![],
         LiveSuffix::RetainedTool | LiveSuffix::OverBudgetRetainedTool => {
             vec![Feature::RetainClientToolOutputs]
@@ -5055,17 +5081,20 @@ async fn astra_async_compaction_keeps_work_added_after_its_snapshot(
         remaining: 400.into(),
     });
     let mut builder = test_codex();
-    if matches!(suffix, LiveSuffix::User) {
+    if user_input {
         let mut extensions = ExtensionRegistryBuilder::new();
         extensions.prompt_contributor(reminders.clone());
         builder = builder.with_extensions(Arc::new(extensions.build()));
     }
-    let (_config_server, test) = async_compaction_test(
+    let (config_server, test) = async_compaction_test(
         builder,
         streaming.uri(),
         features,
         test_env().await?,
         move |config| {
+            if framed {
+                enable_async_framing(config);
+            }
             if over_budget {
                 config.async_compaction_threshold_percent = 1;
                 config.model_auto_compact_token_limit = Some(5_000);
@@ -5087,7 +5116,7 @@ async fn astra_async_compaction_keeps_work_added_after_its_snapshot(
     test.submit_text_turn("Draft the launch notes.").await?;
     let timeout = Duration::from_secs(/*secs*/ 20);
     tokio::time::timeout(timeout, streaming.wait_for_request_count(/*count*/ 2)).await?;
-    let next_input = if matches!(suffix, LiveSuffix::User) {
+    let next_input = if user_input {
         reminders
             .remaining
             .store(350, std::sync::atomic::Ordering::SeqCst);
@@ -5238,12 +5267,49 @@ async fn astra_async_compaction_keeps_work_added_after_its_snapshot(
     let draft = position("Draft the launch notes.");
     let compaction = position("ASYNC_LAUNCH_CHECKPOINT");
     let plan = position("Plan Mode");
-    if matches!(suffix, LiveSuffix::User) {
+    if user_input {
         let user = position("Check who can finish the notes.");
         assert!(
             draft < compaction && compaction < permissions && permissions < plan && plan < user
         );
         let entries = requests.iter().map(SnapshotEntry::body).collect::<Vec<_>>();
+        if framed {
+            insta::assert_snapshot!(
+                "astra_async_compaction_with_framed_suffix",
+                context_snapshot::format_context_snapshot(
+                    "Catalog instructions bracket the newer user message and completed tool call. Reasoning from the old prefix is omitted.",
+                    &entries[3..],
+                    &ContextSnapshotOptions::default().rewrite_known_segments(),
+                )
+            );
+            // A fresh client without the opt-in should replay the installed suffix verbatim.
+            let mock = mount_sse_once(
+                &config_server,
+                sse(vec![
+                    ev_assistant_message("resumed", "Done."),
+                    ev_completed("resumed"),
+                ]),
+            )
+            .await;
+            let resumed = test_codex()
+                .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
+                .with_config(configure_scenario_catalog)
+                .with_model("gpt-6-astra")
+                .restart_with_auto_env(&config_server, &test)
+                .await?;
+            resumed.submit_text_turn("Finish the notes.").await?;
+            let replay = mock.single_request().input();
+            assert!(!replay.iter().any(|item| item["type"] == "reasoning"));
+            let preserved = &input[position(BEFORE_SUFFIX)..=position(AFTER_SUFFIX)];
+            assert_eq!(
+                replay
+                    .windows(preserved.len())
+                    .filter(|slice| *slice == preserved)
+                    .count(),
+                1
+            );
+            return Ok(());
+        }
         insta::assert_snapshot!(
             "astra_async_compaction_with_live_suffix",
             context_snapshot::format_context_snapshot(
@@ -5738,6 +5804,9 @@ async fn async_compaction_reuses_pending_work(
         },
         env,
         move |config| {
+            if manual || !succeeds {
+                enable_async_framing(config);
+            }
             if observe_attempts {
                 config.response_process_mode =
                     codex_config::config_toml::ResponseProcessMode::AfterCompleteResponse;
@@ -5987,7 +6056,13 @@ async fn async_compaction_reuses_pending_work(
         assert_eq!(metadata["compaction"]["reason"], "user_requested");
         assert_eq!(metadata["compaction"]["phase"], "standalone_turn");
     }
-    let summaries: Vec<_> = requests.last().expect("continuation")["input"]
+    let continuation = &requests.last().expect("continuation")["input"];
+    // An empty suffix and a foreground fallback must leave no framing behind.
+    if manual || !succeeds {
+        let text = continuation.to_string();
+        assert!(!text.contains(BEFORE_SUFFIX) && !text.contains(AFTER_SUFFIX));
+    }
+    let summaries: Vec<_> = continuation
         .as_array()
         .expect("foreground input")
         .iter()

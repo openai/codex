@@ -1,0 +1,58 @@
+---
+source: core/tests/suite/scenarios.rs
+expression: "context_snapshot::format_context_snapshot(\"Catalog instructions bracket the newer user message and completed tool call. Reasoning from the old prefix is omitted.\",\n&entries[3..], &ContextSnapshotOptions::default().rewrite_known_segments(),)"
+---
+Scenario: Catalog instructions bracket the newer user message and completed tool call. Reasoning from the old prefix is omitted.
+
+## Window 1
+-- request 1 (request) --
+00:additional_tools/developer (3; hash=201f29b5f1f92e3f):
+        - namespace/functions; hash=7611e06869d676cc
+          - custom/exec
+          - function/wait
+          - function/request_user_input_async
+          - function/list_agent_models
+        - namespace/clock: Tools for reading and waiting on time.; hash=f402e8c5e9b5e317
+          - function/sleep
+        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=0fedd908bc854590
+          - function/followup_task
+          - function/interrupt_agent
+          - function/list_agents
+          - function/send_message
+          - function/spawn_agent
+          - function/wait_agent
+01:message/developer:
+    <MODEL_INSTRUCTIONS>
+02:message/user:
+    Draft the launch notes.
+03:compaction:encrypted=true; chars=23; hash=159cfcb231cc70f0
+04:message/developer[3]:
+    [01] <PERMISSIONS_INSTRUCTIONS>
+    [02] <tools>
+        Deferred tool namespaces:
+        - message_user: Ask the user questions.
+        </tools>
+    [03] install_budget: 400 tokens remain.
+05:message/developer:
+    <MULTI_AGENT_ROLE>
+06:message/developer:
+    <MULTI_AGENT_MODE>
+07:message/user:
+    <ENVIRONMENT_CONTEXT>
+08:message/developer:
+    The following messages arrived after the summary's cutoff.
+09:message/developer[3]:
+    [01] <COLLABORATION_MODE>
+    [02] cutoff_budget: 350 tokens remain.
+    [03] install_budget: 350 tokens remain.
+10:message/user:
+    Check who can finish the notes.
+11:message/assistant:
+    I will check who is available.
+12:function_call/collaboration.list_agents:{}
+13:function_call_output:{"agents":[{"agent_name":"/root","agent_status":"running"}]}
+14:message/developer:
+    Continue from the latest message, taking the summary into account.
+15:message/developer[2]:
+    [01] cutoff_budget: 325 tokens remain.
+    [02] install_budget: 325 tokens remain.

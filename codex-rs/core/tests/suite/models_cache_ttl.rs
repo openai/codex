@@ -703,6 +703,7 @@ fn test_remote_model(slug: &str, priority: i32) -> ModelInfo {
         model_messages: Some(ModelMessages {
             apps: None,
             plugins: None,
+            async_compaction: None,
             content_filter_guidance: None,
             persistent_instructions: None,
             persistent_turn_budget: None,
