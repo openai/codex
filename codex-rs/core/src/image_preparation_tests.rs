@@ -57,6 +57,21 @@ impl AttachmentStore for FailingAttachmentStore {
     }
 
     fn upload(&self, _request: UploadRequest) -> UploadFuture<'_> {
+        panic!("expected a prepared image upload")
+    }
+
+    fn upload_prepared_image(
+        &self,
+        request: UploadRequest,
+        info: PreparedImageInfo,
+    ) -> UploadFuture<'_> {
+        let UploadContent::Image { data, .. } = request.content else {
+            panic!("expected image bytes");
+        };
+        assert_eq!(
+            (info.width, info.height),
+            image::load_from_memory(&data).unwrap().dimensions()
+        );
         Box::pin(async {
             Err(AttachmentStoreError::new(
                 AttachmentStoreErrorKind::Backend,

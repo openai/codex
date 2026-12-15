@@ -24,6 +24,25 @@ pub type ResolveFuture<'a> =
 /// Future returned by [`AttachmentStore::is_resolvable`].
 pub type IsResolvableFuture<'a> = Pin<Box<dyn Future<Output = bool> + Send + 'a>>;
 
+/// Properties of the prepared bytes handed to the store.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PreparedImageInfo {
+    pub width: u32,
+    pub height: u32,
+    /// Present only when the sanitizer produced these bytes.
+    pub sanitized_color: Option<SanitizedImageColor>,
+}
+
+/// Pixel format after sanitization, including any color conversion.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SanitizedImageColor {
+    Rgb8,
+    Rgba8,
+    L8,
+    La8,
+    Other,
+}
+
 /// Uploads attachments and resolves metadata for stored files.
 ///
 /// Implementations choose whether uploaded attachments remain inline or become file references.
@@ -32,6 +51,18 @@ pub type IsResolvableFuture<'a> = Pin<Box<dyn Future<Output = bool> + Send + 'a>
 pub trait AttachmentStore: Send + Sync {
     /// Uploads an attachment and returns the representation callers should retain.
     fn upload(&self, request: UploadRequest) -> UploadFuture<'_>;
+
+    /// Uploads an image after decoding and any resizing or re-encoding.
+    ///
+    /// The dimensions describe the exact encoded bytes in the request. Stores can use
+    /// them to avoid a second decode. Use `upload` for unprocessed bytes.
+    fn upload_prepared_image(
+        &self,
+        request: UploadRequest,
+        _info: PreparedImageInfo,
+    ) -> UploadFuture<'_> {
+        self.upload(request)
+    }
 
     /// Resolves metadata and, when requested, a fresh URL for a stored attachment.
     fn resolve<'a>(&'a self, request: ResolveRequest<'a>) -> ResolveFuture<'a>;

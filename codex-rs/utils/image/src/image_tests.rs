@@ -413,6 +413,8 @@ async fn legacy_cache_entry_cannot_bypass_sanitization() {
 
     assert_eq!((legacy.width, legacy.height), (7, 11));
     assert_eq!((sanitized.width, sanitized.height), (11, 7));
+    assert_eq!(legacy.sanitized_color, None);
+    assert_eq!(sanitized.sanitized_color, Some(image::ColorType::Rgb8));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -433,6 +435,7 @@ async fn bounds_cache_by_source_length_and_output_capacity() {
             source_height: 1,
             width: 1,
             height: 1,
+            sanitized_color: None,
         })
     };
 

@@ -47,6 +47,8 @@ pub struct EncodedImage {
     pub source_height: u32,
     pub width: u32,
     pub height: u32,
+    /// Set by the sanitizer only. Legacy encodes and unchanged sources have no claim.
+    pub sanitized_color: Option<image::ColorType>,
 }
 
 impl EncodedImage {
@@ -153,6 +155,7 @@ impl PreparedImage {
                 source_height: *height,
                 width: *width,
                 height: *height,
+                sanitized_color: None,
             },
             Self::Encoded(image) => image.clone(),
         }
@@ -260,6 +263,7 @@ fn prepare_for_prompt(
         source_height: height,
         width: output.width(),
         height: output.height(),
+        sanitized_color: None,
     }))
 }
 

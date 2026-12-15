@@ -10,6 +10,8 @@ use crate::original_image_detail::can_request_original_image_detail;
 use codex_analytics::ImageDetailSetting;
 use codex_analytics::ImagePreparationMetadata;
 use codex_attachment_store::AttachmentStore;
+use codex_attachment_store::PreparedImageInfo;
+use codex_attachment_store::SanitizedImageColor;
 use codex_attachment_store::UploadContent;
 use codex_attachment_store::UploadRequest;
 use codex_attachment_store::UploadResult;
@@ -456,7 +458,22 @@ async fn prepare_image(
             data: prepared.encoded.bytes.to_vec(),
         },
     };
-    let prepared_image = match preparation.image_store.upload(request).await {
+    let info = PreparedImageInfo {
+        width: prepared.encoded.width,
+        height: prepared.encoded.height,
+        sanitized_color: prepared.encoded.sanitized_color.map(|color| match color {
+            image::ColorType::Rgb8 => SanitizedImageColor::Rgb8,
+            image::ColorType::Rgba8 => SanitizedImageColor::Rgba8,
+            image::ColorType::L8 => SanitizedImageColor::L8,
+            image::ColorType::La8 => SanitizedImageColor::La8,
+            _ => SanitizedImageColor::Other,
+        }),
+    };
+    let prepared_image = match preparation
+        .image_store
+        .upload_prepared_image(request, info)
+        .await
+    {
         Ok(UploadResult::Inline { bytes }) => ImageReference::Inline {
             image_url: data_url_from_bytes(&prepared.encoded.mime, &bytes),
         },
