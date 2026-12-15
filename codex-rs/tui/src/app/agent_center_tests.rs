@@ -2002,6 +2002,16 @@ async fn workspace_navigation_preserves_the_draft_and_reading_position() -> Resu
         .0;
     insta::assert_snapshot!(status.trim(), @"◌ Opening… · retry-fix");
     app.finish_docked_task_opening(&tui, id);
+    let (previous, primary) = (app.task_root, ThreadId::new());
+    let key = app.bind_task_root(primary);
+    let _outcome = app.threads.overview.start_archive(key, [primary].into());
+    app.repaint_agents_overview();
+    app.keymap.app.select_transcript = vec![crate::key_hint::plain(KeyCode::F(12))];
+    Box::pin(app.handle_workspace_key(&mut tui, &mut server, KeyCode::F(12).into())).await;
+    assert!(app.workspace_center_owns_input());
+    app.threads.overview.pending_archives.remove(&key);
+    app.task_root = previous;
+    app.repaint_agents_overview();
 
     let [center, conversation] = wide_styles.as_slice() else {
         panic!("expected both wide focus states");

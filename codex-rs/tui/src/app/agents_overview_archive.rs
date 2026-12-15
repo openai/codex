@@ -9,6 +9,9 @@ use std::sync::PoisonError;
 
 impl App {
     pub(super) fn archive_agents_overview_thread(&mut self, id: ThreadId) {
+        for archive in self.threads.overview.pending_archives.values_mut() {
+            archive.restored.remove(&id);
+        }
         let overview = &self.agents_overview;
         // A duplicate archive must not undo a subsequent deletion or move selection twice.
         if self.threads.overview.removed_threads.contains(&id) {
@@ -65,6 +68,23 @@ impl App {
     }
 
     pub(super) fn unarchive_agents_overview_thread(&mut self, id: ThreadId) {
+        let owner = self.backend_registry.owner(id);
+        // A restored runtime cannot own a request from before its archive.
+        let overview = &mut self.threads.overview;
+        let source = id.to_string();
+        self.threads
+            .dynamic_tool_tasks
+            .retain(|(backend, _), task| {
+                task.source != source
+                    || task.deferred.is_none()
+                    || (owner != Some(*backend)
+                        && !overview.archive_blocks_work(backend.thread(id)))
+            });
+        for (key, archive) in &mut overview.pending_archives {
+            if owner == Some(key.backend_id) || archive.protects(&id) {
+                archive.restored.insert(id);
+            }
+        }
         let overview = &mut self.agents_overview;
         self.threads.overview.removed_threads.remove(&id);
         self.threads.overview.archived_threads.remove(&id);

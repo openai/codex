@@ -254,18 +254,12 @@ async fn daemon_disconnect_exit_summary_before_and_after_turn_completion() -> Re
             .clone()
             .format_exit_messages(/*color_enabled*/ false)
     );
-    let (rejected, outcome) = tokio::sync::oneshot::channel();
-    app.threads
-        .overview
-        .pending_archives
-        .insert(thread_id, outcome);
+    let backend = app.selected_backend_id();
+    let overview = &mut app.threads.overview;
+    let (_, rejected) = overview.start_archive(backend.thread(thread_id), [thread_id].into());
     rejected.send(Err("permission denied".to_string())).unwrap();
     let pending_id = ThreadId::new();
-    let (_pending, outcome) = tokio::sync::oneshot::channel();
-    app.threads
-        .overview
-        .pending_archives
-        .insert(pending_id, outcome);
+    let _pending = overview.start_archive(backend.thread(pending_id), [pending_id].into());
     exit_info.archive_warnings = app
         .finish_pending_archives(tokio::time::Instant::now())
         .await;
@@ -314,6 +308,23 @@ async fn daemon_disconnect_exit_summary_before_and_after_turn_completion() -> Re
         lines
             .iter()
             .any(|line| line.starts_with("Stop the current turn:"))
+    );
+    let parent = ThreadId::new();
+    let key = backend.thread(parent);
+    let (_, archived) = app.threads.overview.start_archive(key, [parent].into());
+    archived.send(Ok(Some(thread_id))).unwrap();
+    app.archive_agents_overview_thread(parent);
+    app.unarchive_agents_overview_thread(parent);
+    assert!(!app.threads.overview.is_archiving(&parent));
+    assert!(app.threads.overview.blocks_archive(key));
+    let now = tokio::time::Instant::now();
+    assert_eq!(app.finish_pending_archives(now).await, Vec::<String>::new());
+    assert!(!app.threads.overview.removed_threads.contains(&parent));
+    assert_eq!(
+        app.exit_info(ExitReason::UserRequested)
+            .await
+            .format_exit_messages(/*color_enabled*/ false),
+        ["Token usage: total=8 input=3 (+ 1 cached) output=5"]
     );
     Ok(())
 }

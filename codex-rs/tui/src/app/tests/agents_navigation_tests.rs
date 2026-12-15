@@ -641,12 +641,10 @@ fn thread_links_navigate_and_missing_threads_preserve_the_draft() -> Result<()> 
         let mut tui = crate::tui::test_support::make_test_tui()?;
         while events.try_recv().is_ok() {}
 
-        if scenario == "cloud child" {
+        let root_key = app_server.backend_id().thread(root);
+        if matches!(scenario, "root" | "child" | "cloud child") {
             app.chat_widget.apply_external_edit("keep my draft".into());
-            app.threads.overview.pending_archives.insert(
-                root,
-                tokio::sync::oneshot::channel().1,
-            );
+            let _outcome = app.threads.overview.start_archive(root_key, [root].into());
             Box::pin(thread_links::open_thread_link(&mut app, &mut tui, &mut app_server, target)).await?;
             assert_eq!(
                 (
@@ -656,7 +654,7 @@ fn thread_links_navigate_and_missing_threads_preserve_the_draft() -> Result<()> 
                 ),
                 (None, None, "keep my draft".to_string()),
             );
-            app.threads.overview.pending_archives.remove(&root);
+            app.threads.overview.pending_archives.remove(&root_key);
             while events.try_recv().is_ok() {}
         }
 
@@ -834,6 +832,12 @@ fn thread_links_navigate_and_missing_threads_preserve_the_draft() -> Result<()> 
         }
         if scenario == "grandchild" {
             let closed = ThreadBufferedEvent::Notification(Box::new(thread_closed_notification(target)));
+            let _outcome = app.threads.overview.start_archive(root_key, [root].into());
+            app.ensure_thread_channel(target).pending_events.push_front(closed);
+            assert!(app.has_queued_thread_events());
+            assert!(app.pop_active_thread_event().is_none());
+            app.threads.overview.pending_archives.remove(&root_key);
+            let closed = app.pop_active_thread_event().expect("return to the live root");
             Box::pin(app.handle_active_thread_event(&mut tui, &mut app_server, closed)).await?;
             assert_eq!(app.thread_views.current_key(), Some(app_server.backend_id().thread(root)));
         }

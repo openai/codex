@@ -358,6 +358,9 @@ impl App {
             return;
         };
         if !view.owns_nested_input() && self.keymap.app.select_transcript.is_pressed(key) {
+            if !view.can_return_to_chat {
+                return;
+            }
             self.focus_workspace_composer(tui);
             self.begin_transcript_selection();
         } else {

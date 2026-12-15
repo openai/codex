@@ -14,7 +14,7 @@ use std::task::Poll;
 use std::time::Duration;
 
 #[tokio::test]
-async fn modal_consumes_input_and_finishes_after_input_closes() -> color_eyre::Result<()> {
+async fn dashboard_accepts_more_archives_while_delete_stays_modal() -> color_eyre::Result<()> {
     for (action, snapshot) in [
         (AgentsOverviewAction::Archive, "archive_progress"),
         (AgentsOverviewAction::Delete, "delete_progress"),
@@ -49,14 +49,33 @@ async fn modal_consumes_input_and_finishes_after_input_closes() -> color_eyre::R
         app.agents_overview.visible_thread_ids = view.thread_ids();
         app.chat_widget.show_bottom_pane_view(Box::new(view));
         let removed = app.agents_overview.visible_thread_ids[0];
+        let mut tui = crate::tui::test_support::make_test_tui()?;
+        tui.pause_events();
+        if action == AgentsOverviewAction::Archive {
+            let ids = app.agents_overview.visible_thread_ids.clone();
+            for id in &ids[..2] {
+                assert_eq!(app.overview_selected_thread_id(), Some(*id));
+                Box::pin(app.run_agents_overview_action(&mut tui, &mut server, *id, action))
+                    .await?;
+            }
+            assert_eq!(app.threads.overview.pending_archives.len(), 2);
+            assert_eq!(app.agents_overview.visible_thread_ids, ids[2..]);
+            assert_eq!(app.overview_selected_thread_id(), Some(ids[2]));
+            let mut terminal = Terminal::new(TestBackend::new(80, 24))?;
+            terminal.draw(|frame| app.chat_widget.render(frame.area(), frame.buffer_mut()))?;
+            let text = normalize_agent_center_snapshot(terminal.backend().to_string());
+            let age = regex_lite::Regex::new(r" +[0-9]+d ago").unwrap();
+            insta::assert_snapshot!(snapshot, age.replace_all(&text, " [age]"));
+            app.drain_archives(&mut tui, &mut server).await?;
+            server.shutdown().await?;
+            continue;
+        }
         app.prepare_agents_overview_removal(&HashSet::from([removed]));
         app.threads.overview.hidden_threads.insert(removed);
         app.agents_overview.view_state.lock().unwrap().removal = Some(action);
         app.repaint_agents_overview();
         assert!(!app.agents_overview.visible_thread_ids.contains(&removed));
         while rx.try_recv().is_ok() {}
-        let mut tui = crate::tui::test_support::make_test_tui()?;
-        tui.pause_events();
         let (finished_input, wait_for_input) = tokio::sync::oneshot::channel();
         let mut finished_input = Some(finished_input);
         let mut events = VecDeque::from([
@@ -117,4 +136,19 @@ async fn modal_consumes_input_and_finishes_after_input_closes() -> color_eyre::R
         server.shutdown().await?;
     }
     Ok(())
+}
+
+impl App {
+    pub(in crate::app) async fn drain_archives(
+        &mut self,
+        tui: &mut tui::Tui,
+        server: &mut AppServerSession,
+    ) -> color_eyre::Result<()> {
+        let (_tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+        while !self.threads.overview.pending_archives.is_empty() {
+            let event = self.saved_openings.next_event(&mut events).await.unwrap();
+            Box::pin(self.handle_event(tui, server, event)).await?;
+        }
+        Ok(())
+    }
 }

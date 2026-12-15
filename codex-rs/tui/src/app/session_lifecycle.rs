@@ -687,12 +687,7 @@ impl App {
             self.add_agents_overview_error(error.to_string());
             return Ok(());
         }
-        if self
-            .threads
-            .overview
-            .pending_archives
-            .contains_key(&thread_id)
-        {
+        if self.threads.overview.blocks_open(&thread_id) {
             return Ok(());
         }
         if self

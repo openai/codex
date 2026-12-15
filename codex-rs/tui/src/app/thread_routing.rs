@@ -4,6 +4,7 @@
 //! channels, submits thread-scoped operations through the app server, and replays buffered events
 //! when the visible thread changes.
 
+use super::agents_overview_actions::ACTION_VIEW_ID;
 use super::session_lifecycle::ThreadAttachPresentation;
 use super::*;
 use crate::app_event::ThreadTitleDestination;
@@ -56,14 +57,18 @@ impl App {
         Ok(())
     }
 
-    pub(super) async fn stop_realtime_conversation(&mut self, app_server: &mut AppServerSession) {
+    pub(super) fn take_voice_stop(&mut self) -> Option<ThreadId> {
         let thread_id = self
             .background_voice
             .as_mut()
             .and_then(|owner| owner.reset_realtime_conversation())
             .or_else(|| self.chat_widget.reset_realtime_conversation());
         self.retire_background_voice();
-        let Some(thread_id) = thread_id else {
+        thread_id.filter(|id| self.threads.overview.voice_stop.replace(*id) != Some(*id))
+    }
+
+    pub(super) async fn stop_realtime_conversation(&mut self, app_server: &mut AppServerSession) {
+        let Some(thread_id) = self.take_voice_stop() else {
             return;
         };
         let handle = match self.backend_registry.owner(thread_id) {
@@ -76,6 +81,10 @@ impl App {
             tracing::warn!(%thread_id, "voice backend disconnected before stop");
             return;
         };
+        Self::stop_thread_voice(handle, thread_id).await;
+    }
+
+    pub(super) async fn stop_thread_voice(handle: AppServerRequestHandle, thread_id: ThreadId) {
         // A parked backend has its own numeric request counter: use a unique ID on teardown.
         let request_id = RequestId::String(format!("voice-stop-{}", uuid::Uuid::new_v4()));
         let stop = AppServerSession::stop_realtime_on(&handle, request_id, thread_id);
@@ -158,7 +167,21 @@ impl App {
             .is_some_and(|channel| !channel.pending_events.is_empty())
     }
 
+    /// Defer an agent's return while its root is guarded or a lifecycle dialog is open.
+    pub(super) fn ready_thread_event(&self) -> Option<&ThreadBufferedEvent> {
+        let next = self.active_thread_channel()?.pending_events.front()?;
+        if let ThreadBufferedEvent::Notification(notification) = next
+            && let Some((_, root)) = self.closed_agent_return_target(notification)
+            && (self.threads.overview.blocks_open(&root)
+                || self.chat_widget.active_view_is(ACTION_VIEW_ID))
+        {
+            return None;
+        }
+        Some(next)
+    }
+
     pub(super) fn pop_active_thread_event(&mut self) -> Option<ThreadBufferedEvent> {
+        self.ready_thread_event()?;
         let id = self.active_thread_id()?;
         self.threads
             .thread_event_channels
@@ -320,6 +343,7 @@ impl App {
         if self.chat_widget.has_provider_error()
             || self.chat_widget.thread_stream_disconnected
             || self.active_thread_id() != Some(target_session.thread_id)
+            || self.threads.overview.blocks_open(&target_session.thread_id)
             || self
                 .threads
                 .thread_event_channels
@@ -995,6 +1019,7 @@ impl App {
             AppCommand::RealtimeConversationStop {
                 thread_id: realtime_thread_id,
             } => {
+                self.threads.overview.voice_stop = Some(*realtime_thread_id);
                 if app_server.thread_params_mode() == crate::ThreadParamsMode::Cloud {
                     let thread_id = *realtime_thread_id;
                     let attempt_id = self

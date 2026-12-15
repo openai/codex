@@ -1905,18 +1905,22 @@ impl BottomPane {
     }
 
     pub(crate) fn dismiss_active_view_if_id(&mut self, view_id: &'static str) -> bool {
+        self.take_active_view(view_id).is_some()
+    }
+
+    pub(crate) fn take_active_view(&mut self, view_id: &str) -> Option<Box<dyn BottomPaneView>> {
         let is_match = self
             .view_stack
             .last()
             .is_some_and(|view| view.view_id() == Some(view_id));
         if !is_match {
-            return false;
+            return None;
         }
 
         self.key_chord_reset_requested = true;
-        self.view_stack.pop();
+        let view = self.view_stack.pop();
         self.request_redraw();
-        true
+        view
     }
 
     /// Dismiss the newest matching view without disturbing views stacked above it.

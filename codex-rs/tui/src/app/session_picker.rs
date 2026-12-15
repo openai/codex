@@ -111,6 +111,7 @@ impl App {
                 }
                 if !self.agents_overview.workspace.is_open()
                     && self.active_thread_id() == Some(thread_id)
+                    && !self.threads.overview.blocks_open(&thread_id)
                     && self.overview_selected_index().is_some()
                 {
                     if let Ok(mut state) = self.agents_overview.view_state.lock() {

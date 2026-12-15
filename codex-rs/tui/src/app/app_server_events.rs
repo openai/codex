@@ -8,6 +8,7 @@ use super::app_server_event_targets::server_notification_thread_target;
 use super::app_server_event_targets::server_request_thread_id;
 use super::app_server_requests::BufferedServerRequest;
 use super::app_server_requests::ResolvedAppServerRequest;
+use super::dynamic_tool_tasks::DeferredTool;
 use crate::app_command::AppCommand;
 use crate::app_event::AppEvent;
 use crate::app_event::RateLimitRefreshOrigin;
@@ -533,6 +534,7 @@ impl App {
 
             return;
         }
+        self.cancel_stale_tools(app_server_client.backend_id(), &notification);
         self.handle_agent_picker_visibility_notification(app_server_client, &notification);
         if let ServerNotificationThreadTarget::Thread(id) = target {
             self.observe_side_chat_notification(
@@ -586,13 +588,6 @@ impl App {
         }
         match &notification {
             ServerNotification::ServerRequestResolved(notification) => {
-                if let Some(task) = self.threads.dynamic_tool_tasks.remove(&(
-                    app_server_client.backend_id(),
-                    notification.request_id.clone(),
-                )) && let Some(job) = task.task
-                {
-                    job.abort();
-                }
                 let notification_thread_id =
                     codex_protocol::ThreadId::from_string(&notification.thread_id).ok();
                 self.startup_events.retain(|event| {
@@ -988,18 +983,12 @@ impl App {
                     crate::dynamic_tools_mcp::ThreadToolTransport::Mcp(_)
                 );
             let completion_tx = self.saved_openings.tx.clone();
-            let archiving = thread_id
-                .is_some_and(|id| self.threads.overview.pending_archives.contains_key(&id));
             if !tui_tool
                 || requires_mcp
-                || archiving
-                || codex_protocol::ThreadId::from_string(&params.thread_id)
-                    .is_ok_and(|thread_id| self.threads.abandoned_side_threads.contains(&thread_id))
+                || thread_id.is_some_and(|id| self.threads.abandoned_side_threads.contains(&id))
             {
                 let response = crate::dynamic_tools::failure_response(if requires_mcp {
                     "TUI task tools require the approval-gated MCP server"
-                } else if archiving {
-                    "Source task is being archived"
                 } else {
                     "TUI dynamic tools require an active task in the TUI namespace"
                 });
@@ -1008,6 +997,7 @@ impl App {
                     key,
                     super::dynamic_tool_tasks::DynamicToolTask {
                         source: params.thread_id.clone(),
+                        deferred: None,
                         generation,
                         reply: buffered_request.reply,
                         task: None,
@@ -1052,16 +1042,27 @@ impl App {
                 .thread_tool_transport()
                 .configure(&mut thread_start_params);
             let features = config.features.get().clone();
+            let overview = &self.threads.overview;
+            let (deferred, ready) = thread_id
+                .filter(|id| overview.archive_blocks_work(backend_id.thread(*id)))
+                .map(|id| DeferredTool::wait_for_archive(app_server_client, id, &params))
+                .unzip();
             let task = tokio::spawn(async move {
-                let response = crate::dynamic_tools::execute(
+                let call = crate::dynamic_tools::execute(
                     request_handle,
                     params,
                     thread_start_params,
                     features,
                     status_updates,
                     Some(&app_event_tx),
-                )
-                .await;
+                );
+                let response = if let Some(wait) = ready
+                    && !wait.await
+                {
+                    crate::dynamic_tools::failure_response("Could not verify a pending tool call")
+                } else {
+                    call.await
+                };
                 if inherits_task_tools
                     && response.success
                     && let [
@@ -1091,9 +1092,10 @@ impl App {
                 (backend_id, task_request_id),
                 super::dynamic_tool_tasks::DynamicToolTask {
                     source: source_thread_id,
+                    deferred,
                     generation,
                     reply: buffered_request.reply,
-                    task: Some(task),
+                    task: Some(AbortOnDropHandle::new(task)),
                 },
             );
             return;

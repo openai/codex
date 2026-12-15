@@ -123,14 +123,8 @@ impl App {
                 AppServerEvent::ServerNotification(notification) => Some(notification.as_ref()),
                 _ => None,
             };
-            if let Some(ServerNotification::ServerRequestResolved(resolved)) = notification
-                && let Some(task) = self
-                    .threads
-                    .dynamic_tool_tasks
-                    .remove(&(event.backend_id, resolved.request_id.clone()))
-                && let Some(job) = task.task
-            {
-                job.abort();
+            if let Some(notification) = notification {
+                self.cancel_stale_tools(event.backend_id, notification);
             }
             let lifecycle_changed = matches!(
                 notification,

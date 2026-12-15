@@ -1934,7 +1934,7 @@ See the Codex keymap documentation for supported actions and examples."
                     crate::boxed_future!(app.open_archived(tui, &mut backends, key, verify)).await;
                 }
                 app.update_cloud_rows(tui, &backends);
-                let has_queued_thread_events = app.has_queued_thread_events();
+                let has_queued_thread_events = app.ready_thread_event().is_some();
                 let can_read_terminal =
                     app.can_read_terminal_after_thread_switch(tui, &app_event_rx);
                 let thread_view = app.thread_views.current_mut();

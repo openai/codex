@@ -145,7 +145,7 @@ impl CloudRows {
 }
 
 impl App {
-    fn cancel_archived_cloud_send(&mut self, key: ThreadKey) {
+    pub(super) fn cancel_archived_cloud_send(&mut self, key: ThreadKey) {
         if let Some(view) = self.thread_views.get_mut(key)
             && view.chat_widget.has_cloud_task_submission()
         {
@@ -238,7 +238,7 @@ impl App {
         let view = self.thread_views.get(key);
         self.backend_registry.owner(id) == Some(key.backend_id)
             && self.check_thread_owner(key).is_ok()
-            && !overview.pending_archives.contains_key(&id)
+            && !overview.is_archiving(&id)
             && !overview.archived_threads.contains(&id)
             && view.is_none_or(|v| !v.chat_widget.is_archived_view())
             && !overview.removed_threads.contains(&id)

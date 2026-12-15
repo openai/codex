@@ -290,14 +290,8 @@ impl Renderable for AgentsOverviewView {
                     .then(|| "Creating worktree…".to_owned())
             })
             .or_else(|| {
-                state.removal.map(|action| match action {
-                    AgentsOverviewAction::Archive => {
-                        "Archiving task…  You can still browse.".to_owned()
-                    }
-                    AgentsOverviewAction::Delete => {
-                        "Deleting task…  You can still browse.".to_owned()
-                    }
-                })
+                (state.removal == Some(AgentsOverviewAction::Delete))
+                    .then(|| "Deleting task…  You can still browse.".to_owned())
             })
             .or_else(|| {
                 let failed = state.refresh_failed || history.is_some_and(|s| s.failed);

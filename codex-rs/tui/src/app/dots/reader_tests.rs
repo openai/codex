@@ -2709,9 +2709,22 @@ async fn dot_status_stays_by_the_draft_and_background_updates_stay_out_of_histor
     let mut tui = crate::tui::test_support::make_test_tui()?;
     let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
     app.app_event_tx = crate::app_event_sender::AppEventSender::new(tx);
+    let id = server.start_thread(&app.config).await?.session.thread_id;
+    app.bind_task_root(id);
+    let archive = crate::app_event::AgentsOverviewAction::Archive;
+    Box::pin(app.run_agents_overview_action(&mut tui, &mut server, id, archive)).await?;
     install_fixture_dot(&mut app, &mut tui, client);
     app.chat_widget.local_settings.tui.animations = false;
     app.chat_widget.apply_external_edit("Dot draft".into());
+    app.threads.dots.origin = Some(id);
+    let view = app.chat_widget.view_id().clone();
+    let input = app.chat_widget.capture_thread_input_state();
+    app.drain_archives(&mut tui, &mut server).await?;
+    assert_eq!(app.chat_widget.view_id(), &view);
+    assert_eq!(app.chat_widget.capture_thread_input_state(), input);
+    assert_eq!(app.root_thread_id(), None);
+    assert_eq!(app.threads.dots.origin, None);
+    assert_eq!(app.reconnect_thread_id(), None);
     let generation = app.threads.dots.room.as_ref().unwrap().generation;
 
     let batch = Batch {

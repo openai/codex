@@ -574,6 +574,10 @@ impl ChatWidget {
         self.request_redraw();
     }
 
+    pub(crate) fn take_active_view(&mut self, view_id: &str) -> Option<Box<dyn BottomPaneView>> {
+        self.bottom_pane.take_active_view(view_id)
+    }
+
     pub(crate) fn replace_bottom_pane_view_if_present(
         &mut self,
         view_id: &'static str,

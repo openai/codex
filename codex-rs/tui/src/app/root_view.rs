@@ -176,7 +176,7 @@ impl App {
             || self.voice_owner_thread_id().is_some()
             || self.windows_sandbox_blocks_thread_switch()
             || self.pending_thread_switch_resets != 0
-            || overview.pending_archives.contains_key(&key.thread_id)
+            || overview.blocks_open(&key.thread_id)
         {
             return Ok(None);
         }

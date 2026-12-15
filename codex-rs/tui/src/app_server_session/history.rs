@@ -575,6 +575,16 @@ impl AppServerSession {
         cursor: Option<String>,
         limit: u32,
     ) -> impl Future<Output = Result<TurnsPage>> + use<> {
+        self.thread_turns_page_with_view(thread_id, cursor, limit, TurnItemsView::NotLoaded)
+    }
+
+    pub(crate) fn thread_turns_page_with_view(
+        &mut self,
+        thread_id: ThreadId,
+        cursor: Option<String>,
+        limit: u32,
+        items_view: TurnItemsView,
+    ) -> impl Future<Output = Result<TurnsPage>> + use<> {
         let request_id = self.next_request_id();
         let handle = self.request_handle();
         async move {
@@ -587,7 +597,7 @@ impl AppServerSession {
                         cursor,
                         limit: Some(limit),
                         sort_direction: Some(SortDirection::Desc),
-                        items_view: Some(TurnItemsView::NotLoaded),
+                        items_view: Some(items_view),
                     },
                 })
                 .await

@@ -1,26 +1,28 @@
 //! Server RPCs own lifecycle outcomes; cache cleanup follows the backend's removal scope.
-//! Keep the dashboard browsable during RPCs while deferring task notifications.
-//! Removing the current root leaves an unattached dashboard, even when it is empty.
+//! Archives finish in the background. Deletes defer task notifications in a modal.
+//! Removing the current root leaves an unattached dashboard unless a Dot is open.
 
 use super::App;
 use super::agents_overview::AGENTS_OVERVIEW_VIEW_ID;
+use super::agents_overview_discovery::is_overview_root;
 use super::agents_overview_pins::PinError;
 use super::agents_overview_pins::PinTarget;
 use super::agents_overview_pins::save_device_pin;
 use crate::app_event::AgentsOverviewAction;
 use crate::app_event::AppEvent;
+use crate::app_event::OverviewRemoval;
 use crate::app_server_session::AppServerSession;
 use crate::backend_id::BackendId;
 use crate::bottom_pane::BottomPaneView;
 use crate::bottom_pane::SelectionItem;
 use crate::bottom_pane::SelectionViewParams;
-use crate::chatwidget::ChatWidget;
 use crate::render::renderable::Renderable;
 use crate::tui;
 use crate::wrapping::word_wrap_lines;
 use codex_app_server_client::AppServerRequestHandle;
 use codex_app_server_client::CloudRecoverySignInChanged;
 use codex_app_server_client::CloudRequestHandle;
+use codex_app_server_client::TypedRequestError;
 use codex_app_server_protocol::ClientRequest;
 use codex_app_server_protocol::RequestId;
 use codex_app_server_protocol::SessionSource;
@@ -40,6 +42,8 @@ use std::future::Future;
 use tokio_stream::Stream;
 use tokio_stream::StreamExt;
 use uuid::Uuid;
+
+pub(super) const ACTION_VIEW_ID: &str = "agents-overview-action";
 
 struct LifecycleHeader(Vec<Line<'static>>);
 
@@ -258,14 +262,21 @@ impl App {
             pins.update(thread_id, pinned, target);
         }
         self.cancel_agents_overview_refresh(backend_id);
+        self.refresh_after_overview_action(app_server, backend_id);
+        self.repaint_agents_overview();
+    }
+
+    fn refresh_after_overview_action(
+        &mut self,
+        app_server: &AppServerSession,
+        backend_id: BackendId,
+    ) {
         if backend_id == app_server.backend_id() {
             self.refresh_agents_overview_threads(app_server);
         } else if let Some(handle) = self.backend_registry.request_handle(backend_id) {
             self.agents_overview.pin_refresh_requested = true;
             self.start_agents_overview_refresh_for_backend(backend_id, handle);
         }
-
-        self.repaint_agents_overview();
     }
 
     pub(super) fn confirm_agents_overview_action(
@@ -311,7 +322,9 @@ impl App {
                 "Permanently delete task and history",
             ),
         };
+        let app_event_tx = self.app_event_tx.clone();
         self.chat_widget.show_selection_view(SelectionViewParams {
+            view_id: Some(ACTION_VIEW_ID),
             header: Box::new(LifecycleHeader(vec![
                 title.bold().into(),
                 description.dim().into(),
@@ -324,8 +337,8 @@ impl App {
                 },
                 SelectionItem {
                     name: label.to_string(),
-                    actions: vec![Box::new(move |tx| {
-                        tx.send(AppEvent::RunAgentsOverviewAction { thread_id, action })
+                    actions: vec![Box::new(move |_| {
+                        app_event_tx.send(AppEvent::RunAgentsOverviewAction { thread_id, action })
                     })],
                     dismiss_on_select: true,
                     require_explicit_confirmation: action == AgentsOverviewAction::Delete,
@@ -373,9 +386,12 @@ impl App {
         thread_id: ThreadId,
         action: AgentsOverviewAction,
     ) -> color_eyre::Result<()> {
-        if self.windows_sandbox_blocks_thread_switch() {
+        let key = app_server.backend_id().thread(thread_id);
+        let overview = &self.threads.overview;
+        if self.windows_sandbox_blocks_thread_switch() || overview.blocks_archive(key) {
             return Ok(());
         }
+        let archive = action == AgentsOverviewAction::Archive;
         // Cloud archives only the selected thread; Local lifecycle actions include descendants.
         let removes_subtree = action != AgentsOverviewAction::Archive
             || app_server.thread_params_mode()
@@ -384,38 +400,71 @@ impl App {
         let mut removes_primary = self.root_thread_id() == Some(thread_id);
         let mut attempted = false;
         let root_thread_id = self.root_thread_id();
-        let events = tui.event_stream();
-        self.prepare_agents_overview_removal(&HashSet::from([thread_id]));
-        let hidden = self.threads.overview.hidden_threads.insert(thread_id);
+        let check_ancestry = archive && removes_subtree;
+        let targets = if check_ancestry {
+            self.known_thread_subtree(thread_id)
+        } else {
+            HashSet::from([thread_id])
+        };
+        let unchecked_primary = root_thread_id.filter(|id| {
+            let cached = overview.threads.get(id).and_then(Option::as_ref);
+            check_ancestry && !targets.contains(id) && !cached.is_some_and(is_overview_root)
+        });
+        self.prepare_agents_overview_removal(&targets);
+        let hidden = !archive && self.threads.overview.hidden_threads.insert(thread_id);
         {
             let mut state = self
                 .agents_overview
                 .view_state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            state.removal = Some(action);
+            state.removal = (!archive).then_some(action);
             // Confirmation may have been opened from the rename editor.
             state.rename_target = None;
         }
-        self.repaint_agents_overview();
-        let voice_result = if removes_subtree || self.voice_owner_thread_id() == Some(thread_id) {
+        let owner = self
+            .voice_owner_thread_id()
+            .filter(|id| archive && self.check_thread_owner(key.backend_id.thread(*id)).is_ok());
+        let voice = owner.map(|id| (id, self.cloud_title_shutdown.subscribe()));
+        let tx = self.saved_openings.tx.clone();
+        let mut stop = owner == Some(thread_id) && self.take_voice_stop().is_some();
+        let voice_result = if !archive {
+            self.repaint_agents_overview();
             self.stop_voice_for_removed_thread(app_server, thread_id)
                 .await
         } else {
             Ok(())
         };
-        let operation = async {
+        let operation = async move |app_server: &mut AppServerSession| {
             let result = async {
                 voice_result?;
+                if let Some((owner, mut shutdown)) = voice {
+                    if owner != thread_id && removes_subtree {
+                        let thread = app_server.thread_read(owner, /*include_turns*/ false).await?;
+                        if thread.session_id == thread_id.to_string() {
+                            removes_primary |= root_thread_id == Some(owner);
+                            let (ready, reset) = tokio::sync::oneshot::channel();
+                            tx.send(AppEvent::ResetRemovedVoice(key, owner, ready));
+                            stop = tokio::select! { biased; r = reset => r.unwrap_or_default(), _ = shutdown.changed() => false };
+                        }
+                    }
+                    if stop {
+                        Self::stop_thread_voice(app_server.request_handle(), owner).await;
+                    }
+                }
                 if removes_subtree
                     && let Some(primary) = root_thread_id
                     && primary != thread_id
+                    && owner != Some(primary)
                 {
                     removes_primary = app_server
                         .thread_read(primary, /*include_turns*/ false)
                         .await?
                         .session_id
                         == thread_id.to_string();
+                }
+                if unchecked_primary.is_some() {
+                    tx.send(AppEvent::ArchivePrimaryChecked(key, removes_primary));
                 }
                 attempted = true;
                 match action {
@@ -450,8 +499,40 @@ impl App {
                     cursor = Some(next);
                 }
             }
-            (result, detach_primary)
+            let removal = OverviewRemoval {
+                action,
+                removes_subtree,
+                attempted,
+                detached: root_thread_id.filter(|_| detach_primary),
+            };
+            (result, removal)
         };
+        if archive {
+            let mut server = app_server.request_view();
+            self.queue_archive(key, targets, unchecked_primary, async move {
+                let (result, removal) = operation(&mut server).await;
+                let result = result.map_err(|mut err| {
+                    let Some(TypedRequestError::Server { source, .. }) = err.downcast_mut() else {
+                        return "No valid response from the server.".into();
+                    };
+                    source.data = None;
+                    if source.message == format!("no rollout found for thread id {thread_id}") {
+                        return "No saved history for this task.".into();
+                    }
+                    if crate::app_server_session::is_active_writer_error(&err) {
+                        return "Close this task or its agents in the other session.".into();
+                    }
+                    let reason = err.root_cause().to_string();
+                    codex_utils_cli::sanitize_terminal_text(reason.into()).into()
+                });
+                (result, Some(removal))
+            })
+            .await;
+            self.repaint_agents_overview();
+            return Ok(());
+        }
+        let events = tui.event_stream();
+        let operation = operation(app_server);
         let outcome = run_lifecycle_modal(tui, self, operation, events).await;
         if hidden {
             self.threads.overview.hidden_threads.remove(&thread_id);
@@ -461,27 +542,14 @@ impl App {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .removal = None;
-        let (result, detach_primary) = outcome?;
-
+        let (result, removal) = outcome?;
         if result.is_ok() {
-            let mut removed = if removes_subtree {
-                self.known_thread_subtree(thread_id)
-            } else {
-                HashSet::from([thread_id])
-            };
-            if let Some(primary) = self.root_thread_id()
-                && removes_primary
-            {
-                removed.insert(primary);
-            }
+            let mut removed = self.known_thread_subtree(thread_id);
+            removed.extend(removal.detached);
             self.prepare_agents_overview_removal(&removed);
             for removed_id in removed {
                 self.threads.overview.clear_unused_startup(removed_id);
-                if action == AgentsOverviewAction::Archive {
-                    self.archive_agents_overview_thread(removed_id);
-                } else {
-                    self.remove_agents_overview_thread(removed_id);
-                }
+                self.remove_agents_overview_thread(removed_id);
                 self.threads.overview.activity.remove(&removed_id);
                 self.threads.overview.last_messages.remove(&removed_id);
                 self.threads.overview.usage.remove(&removed_id);
@@ -495,9 +563,33 @@ impl App {
                     .remove(&removed_id);
             }
         }
+        let result = result.map_err(|error| format!("{error:#}"));
+        self.finish_overview_removal(tui, app_server, key.backend_id, removal, result)
+            .await
+    }
+
+    pub(super) async fn finish_overview_removal(
+        &mut self,
+        tui: &mut tui::Tui,
+        app_server: &mut AppServerSession,
+        backend_id: BackendId,
+        removal: OverviewRemoval,
+        result: Result<(), String>,
+    ) -> color_eyre::Result<()> {
+        let (action, attempted) = (removal.action, removal.attempted);
+        let mut detach_primary = backend_id == app_server.backend_id()
+            && removal.detached.is_some()
+            && removal.detached == self.root_thread_id();
         if attempted {
             // Discard reads started before the mutation after recording the removed threads.
-            self.cancel_agents_overview_refresh(app_server.backend_id());
+            self.cancel_agents_overview_refresh(backend_id);
+        }
+        if detach_primary && self.chat_widget.dot_room.is_some() {
+            self.detach_current_thread_for_navigation(app_server, /*destination*/ None)
+                .await;
+            self.threads.dots.origin = None;
+            self.reset_thread_event_state().await;
+            detach_primary = false;
         }
         if detach_primary {
             self.agents_overview.selection_after_removal = self
@@ -505,23 +597,19 @@ impl App {
                 .selection_after_removal
                 .or_else(|| self.overview_selected_thread_id());
             self.reset_for_thread_switch(tui)?;
-            self.pending_thread_switch_resets += 1;
-            self.app_event_tx
-                .send(AppEvent::ResetTranscriptForThreadSwitch);
+            let action_views: Vec<_> =
+                std::iter::from_fn(|| self.chat_widget.take_active_view(ACTION_VIEW_ID)).collect();
             self.detach_current_thread_for_navigation(app_server, /*destination*/ None)
                 .await;
-            self.reset_thread_event_state().await;
-            let init = self.chatwidget_init_for_forked_or_resumed_thread(
-                tui,
-                self.config.clone(),
-                /*initial_user_message*/ None,
-            );
-            self.replace_chat_widget(ChatWidget::new_with_app_event(init));
+            self.reset_after_leaving_thread(tui).await;
             self.open_agents_overview(app_server);
+            for view in action_views.into_iter().rev() {
+                self.chat_widget.show_bottom_pane_view(view);
+            }
         } else {
             self.repaint_agents_overview();
-            if attempted {
-                self.refresh_agents_overview_threads(app_server);
+            if attempted && (!self.reconnect.offline || backend_id != app_server.backend_id()) {
+                self.refresh_after_overview_action(app_server, backend_id);
             }
         }
         if let Err(error) = result {
@@ -529,6 +617,13 @@ impl App {
                 AgentsOverviewAction::Archive => "archive",
                 AgentsOverviewAction::Delete => "delete",
             };
+            let in_overview =
+                self.agents_overview_has_focus() || self.chat_widget.active_view_is(ACTION_VIEW_ID);
+            if action == AgentsOverviewAction::Archive && !in_overview {
+                self.chat_widget
+                    .add_error_message(format!("Could not archive task {error}"));
+                return Ok(());
+            }
             let mut header = vec![
                 format!("Could not {verb} task").red().bold().into(),
                 format!("{error:#}").red().into(),
@@ -541,6 +636,7 @@ impl App {
                 );
             }
             self.chat_widget.show_selection_view(SelectionViewParams {
+                view_id: Some(ACTION_VIEW_ID),
                 header: Box::new(LifecycleHeader(header)),
                 items: vec![SelectionItem {
                     name: "Back to agents".to_string(),

@@ -749,6 +749,14 @@ async fn returning_to_a_running_task_restores_its_partial_reply() -> Result<()> 
                     .await;
                 assert!(matches!(prepared, Ok(view) if view.is_some() == reusable));
             }
+            let ancestor = backend_id.thread(ThreadId::new());
+            let targets = [ancestor.thread_id, thread_id].into();
+            let _outcome = app.threads.overview.start_archive(ancestor, targets);
+            let prepared = app
+                .prepare_loaded_root(&mut tui, source, key, &settings, /*picker*/ false)
+                .await;
+            assert!(matches!(prepared, Ok(None)));
+            app.threads.overview.pending_archives.remove(&ancestor);
             app.harness_overrides.cwd = original;
         }
         if switch_backend && matches!(timing, Timing::AfterCompletion) {

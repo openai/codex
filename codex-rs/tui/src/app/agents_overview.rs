@@ -31,6 +31,7 @@ use super::*;
 use crate::app_event::AgentsOverviewThreadRefresh;
 use crate::app_event::CloudTaskFocus;
 use crate::backend_id::BackendId;
+use crate::backend_id::ThreadKey;
 use crate::bottom_pane::BottomPaneView;
 use crate::chatwidget::ThreadInputStateRestoreMode;
 use crate::local_settings::LocalSettings;
@@ -40,8 +41,28 @@ use codex_app_server_protocol::Thread;
 use codex_app_server_protocol::ThreadHistoryMode;
 use codex_protocol::protocol::SubAgentSource;
 use std::collections::VecDeque;
+use tokio::sync::oneshot;
 
 pub(crate) const AGENTS_OVERVIEW_VIEW_ID: &str = "agents-overview";
+
+/// A successful archive can also detach a primary discovered by its ancestry check.
+type ArchiveOutcome = Result<Option<ThreadId>, String>;
+
+pub(super) struct PendingArchive {
+    /// Protect a resumed chat with missing ancestry without assuming it was removed.
+    pub(super) unchecked_primary: Option<ThreadId>,
+    pub(super) targets: HashSet<ThreadId>,
+    pub(super) restored: HashSet<ThreadId>,
+    pub(super) input_hold: Option<(ThreadKey, Arc<()>)>,
+    pub(super) outcome: oneshot::Receiver<ArchiveOutcome>,
+}
+
+impl PendingArchive {
+    pub(super) fn protects(&self, id: &ThreadId) -> bool {
+        (self.targets.contains(id) || self.unchecked_primary == Some(*id))
+            && !self.restored.contains(id)
+    }
+}
 
 #[derive(Default)]
 pub(super) struct OverviewThreads {
@@ -57,8 +78,9 @@ pub(super) struct OverviewThreads {
     /// Local visibility only; activity and metadata refreshes never reveal hidden roots.
     pub(super) hidden_threads: HashSet<ThreadId>,
     /// Hide pending archives; retain their outcomes if shutdown beats event dispatch.
-    pub(super) pending_archives:
-        HashMap<ThreadId, tokio::sync::oneshot::Receiver<Result<(), String>>>,
+    pub(super) pending_archives: HashMap<ThreadKey, PendingArchive>,
+    /// Either the UI or archive cleanup can submit the stop for the current call.
+    pub(super) voice_stop: Option<ThreadId>,
     pub(super) unread: HashSet<ThreadId>,
     pub(super) last_messages: HashMap<ThreadId, String>,
     pub(super) usage: HashMap<ThreadId, super::agents_overview_usage::AgentsOverviewUsage>,
@@ -85,6 +107,43 @@ impl OverviewThreads {
         row.or_else(|| self.search_matches.get(&id))
     }
 
+    pub(super) fn start_archive(
+        &mut self,
+        key: ThreadKey,
+        targets: HashSet<ThreadId>,
+    ) -> (&mut PendingArchive, oneshot::Sender<ArchiveOutcome>) {
+        let (sender, outcome) = oneshot::channel();
+        let archive = PendingArchive {
+            unchecked_primary: None,
+            targets,
+            restored: HashSet::new(),
+            input_hold: None,
+            outcome,
+        };
+        let entry = self.pending_archives.entry(key).insert_entry(archive);
+        (entry.into_mut(), sender)
+    }
+
+    pub(super) fn is_archiving(&self, id: &ThreadId) -> bool {
+        self.pending_archives
+            .values()
+            .any(|archive| archive.targets.contains(id) && !archive.restored.contains(id))
+    }
+
+    pub(super) fn archive_blocks_work(&self, key: ThreadKey) -> bool {
+        self.pending_archives.iter().any(|(owner, archive)| {
+            owner.backend_id == key.backend_id && archive.protects(&key.thread_id)
+        })
+    }
+
+    pub(super) fn blocks_open(&self, id: &ThreadId) -> bool {
+        self.pending_archives.values().any(|job| job.protects(id))
+    }
+
+    pub(super) fn blocks_archive(&self, key: ThreadKey) -> bool {
+        self.pending_archives.contains_key(&key) || self.is_archiving(&key.thread_id)
+    }
+
     pub(super) fn retain_search_match(&mut self, id: ThreadId) {
         if let Some(row) = self.search_matches.remove(&id) {
             self.threads.entry(id).or_default().get_or_insert(row);
@@ -106,9 +165,7 @@ impl OverviewThreads {
     }
 
     pub(super) fn retain_listed_startup(&mut self, backend: BackendId, id: ThreadId) {
-        if self.unused_startup_thread == Some((backend, id))
-            && !self.pending_archives.contains_key(&id)
-        {
+        if self.unused_startup_thread == Some((backend, id)) && !self.is_archiving(&id) {
             self.clear_unused_startup(id);
         }
     }
@@ -207,6 +264,12 @@ impl App {
     pub(super) fn overview_selected_thread_id(&self) -> Option<ThreadId> {
         let index = self.overview_selected_index()?;
         self.agents_overview.visible_thread_ids.get(index).copied()
+    }
+
+    pub(super) fn archive_blocks_chat(&self) -> bool {
+        let blocked = |id| self.threads.overview.blocks_open(&id);
+        self.current_displayed_thread_id()
+            .is_some_and(|id| blocked(id) || self.root_thread_id().is_some_and(blocked))
     }
 
     pub(super) fn agents_overview_has_focus(&self) -> bool {
@@ -381,7 +444,7 @@ impl App {
                     {
                         if refill_succeeded
                             && self.backend_registry.owner(id) == Some(refresh_backend_id)
-                            && !self.threads.overview.pending_archives.contains_key(&id)
+                            && !self.threads.overview.is_archiving(&id)
                             && !self
                                 .threads
                                 .overview
@@ -482,6 +545,12 @@ impl App {
             std::mem::take(&mut self.threads.overview.refresh_notifications).into_values()
         {
             for notification in notifications {
+                // Replaying these live events could undo a later archive or restore.
+                if let ServerNotification::ThreadArchived(_)
+                | ServerNotification::ThreadUnarchived(_) = notification
+                {
+                    continue;
+                }
                 if let ServerNotification::ThreadReverted(reverted) = &notification
                     && let Ok(thread_id) = ThreadId::from_string(&reverted.thread_id)
                 {
@@ -692,6 +761,7 @@ impl App {
         let view = self.agents_overview_view(threads, selected_thread_id);
         let matches = &mut self.threads.overview.search_matches;
         if !matches.is_empty() {
+            let pending = &self.threads.overview.pending_archives;
             let visible: HashSet<_> = view
                 .visible_indices()
                 .into_iter()
@@ -704,7 +774,7 @@ impl App {
                         .owner(*id)
                         .is_some_and(|owner| self.threads.renames.contains_key(&owner.thread(*id)))
                     || self.threads.overview.hidden_threads.contains(id)
-                    || self.threads.overview.pending_archives.contains_key(id)
+                    || pending.values().any(|job| job.protects(id))
             });
         }
         view.load_search_matches(/*additional*/ 0);
@@ -797,7 +867,7 @@ impl App {
         threads.retain(|thread| {
             is_visible_in_agents_overview(thread)
                 && !ThreadId::from_string(&thread.id)
-                    .is_ok_and(|id| self.threads.overview.pending_archives.contains_key(&id))
+                    .is_ok_and(|id| self.threads.overview.is_archiving(&id))
         });
         for thread in &mut threads {
             if let Some(name) = edited_name(thread) {
@@ -923,6 +993,7 @@ impl App {
         }
         view.can_return_to_chat =
             self.pending_startup_thread_start || self.current_displayed_thread_id().is_some();
+        view.can_return_to_chat &= !self.archive_blocks_chat();
         view.can_return_to_chat |= self.chat_widget.dot_room.is_some();
         view.pin_action_pending = self.agents_overview.pending_pin_change.is_some();
         view.select_first_ranked_match(selected_thread_id);

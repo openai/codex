@@ -274,6 +274,7 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use tempfile::tempdir;
 use tokio::time;
+use tokio_util::task::AbortOnDropHandle;
 
 macro_rules! assert_app_snapshot {
     ($name:expr, $value:expr $(,)?) => {
@@ -8699,6 +8700,7 @@ async fn background_side_cleanup_removes_local_state_and_ignores_late_events() -
         (foreign_id, request_id.clone()),
         dynamic_tool_tasks::DynamicToolTask {
             source: side_thread_id.to_string(),
+            deferred: None,
             generation: uuid::Uuid::new_v4(),
             reply: app_server
                 .request_handle()
@@ -8710,11 +8712,12 @@ async fn background_side_cleanup_removes_local_state_and_ignores_late_events() -
         (app_server.backend_id(), AppServerRequestId::Integer(123)),
         dynamic_tool_tasks::DynamicToolTask {
             source: side_thread_id.to_string(),
+            deferred: None,
             generation: uuid::Uuid::new_v4(),
             reply: app_server
                 .request_handle()
                 .server_request_reply_handle(AppServerRequestId::Integer(123)),
-            task: Some(tokio::spawn(std::future::pending::<()>())),
+            task: Some(AbortOnDropHandle::new(tokio::spawn(std::future::pending()))),
         },
     );
     app.discard_side_thread_in_background(&mut app_server, side_thread_id)

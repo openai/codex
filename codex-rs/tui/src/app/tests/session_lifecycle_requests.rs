@@ -6162,9 +6162,10 @@ async fn archive_opens_command_center_before_the_server_replies() -> Result<()> 
             tool_key.clone(),
             dynamic_tool_tasks::DynamicToolTask {
                 source: thread_id.to_string(),
+                deferred: None,
                 generation: uuid::Uuid::new_v4(),
                 reply: server.request_handle().server_request_reply_handle(tool_id),
-                task: Some(tokio::spawn(std::future::pending())),
+                task: Some(AbortOnDropHandle::new(tokio::spawn(std::future::pending()))),
             },
         );
         let mut tui = crate::tui::test_support::make_test_tui()?;
@@ -7496,11 +7497,12 @@ async fn check_dynamic_tool_requests(
         (app_server.backend_id(), AppServerRequestId::Integer(105)),
         dynamic_tool_tasks::DynamicToolTask {
             source: thread_id,
+            deferred: None,
             generation: uuid::Uuid::new_v4(),
             reply: app_server
                 .request_handle()
                 .server_request_reply_handle(AppServerRequestId::Integer(105)),
-            task: Some(tokio::spawn(std::future::pending::<()>())),
+            task: Some(AbortOnDropHandle::new(tokio::spawn(std::future::pending()))),
         },
     );
     assert_matches!(

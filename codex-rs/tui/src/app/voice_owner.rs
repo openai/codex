@@ -196,6 +196,7 @@ impl App {
             }
         } else if matches!(control, VoiceControl::Toggle)
             && !self.reconnect.offline
+            && !self.archive_blocks_chat()
             && self.ensure_voice_account().await
         {
             // Preserve the ended owner's transcript before allowing another call.

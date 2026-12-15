@@ -1251,12 +1251,7 @@ impl App {
         target_session: &SessionTarget,
         source: ResumeSource<'_>,
     ) -> std::result::Result<PreparedResume, AppRunControl> {
-        if self
-            .threads
-            .overview
-            .pending_archives
-            .contains_key(&target_session.thread_id)
-        {
+        if self.threads.overview.blocks_open(&target_session.thread_id) {
             self.add_session_picker_error("This task is still being archived.".into());
             return Err(AppRunControl::Continue);
         }

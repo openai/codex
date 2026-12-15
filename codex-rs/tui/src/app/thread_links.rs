@@ -28,6 +28,9 @@ pub(super) async fn open_thread_link(
             app.add_agents_overview_error(error.to_string());
             return Ok(AppRunControl::Continue);
         }
+        if app.threads.overview.blocks_open(&root) {
+            return Ok(AppRunControl::Continue);
+        }
         ancestors.push(root);
         let thread = match app_server.thread_read(root, /*include_turns*/ false).await {
             Ok(thread) => thread,
