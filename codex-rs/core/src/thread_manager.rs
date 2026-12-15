@@ -2222,15 +2222,21 @@ impl ThreadManager {
                 &options.config,
             )
             .await;
-        let interrupted_marker = InterruptedTurnHistoryMarker::from_config_and_version(
-            &options.config,
-            multi_agent_version,
-        );
-        options.initial_history = fork_history_from_snapshot(snapshot, history, interrupted_marker);
-        if options
+        let inherits_session = options
             .thread_extension_init
             .get::<InheritedSessionId>()
-            .is_some()
+            .is_some();
+        // Like native agent forks, close the copied turn without telling the child it was interrupted.
+        let interrupted_marker = if inherits_session && multi_agent_version.uses_v2_runtime() {
+            InterruptedTurnHistoryMarker::Disabled
+        } else {
+            InterruptedTurnHistoryMarker::from_config_and_version(
+                &options.config,
+                multi_agent_version,
+            )
+        };
+        options.initial_history = fork_history_from_snapshot(snapshot, history, interrupted_marker);
+        if inherits_session
             && let ForkPersistence::Referenced {
                 inherited_item_count,
                 ..

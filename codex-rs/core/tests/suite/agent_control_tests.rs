@@ -735,9 +735,8 @@ async fn hosted_child_persists_inherited_session_id(
     let child = match child_history {
         HostedChildHistory::Fresh => manager.start_thread(child_options).await?,
         HostedChildHistory::PreparedFork => {
-            responses::mount_sse_once(&server, responses::sse_completed("done")).await;
-            root.submit_text_turn("record the current plugin selection")
-                .await?;
+            // Fork before the first turn so the child must resolve V2 from saved history.
+            root.codex.ensure_rollout_materialized().await;
             submit_thread_settings(
                 &root.codex,
                 ThreadSettingsOverrides {
@@ -746,7 +745,6 @@ async fn hosted_child_persists_inherited_session_id(
                 },
             )
             .await?;
-            root.codex.ensure_rollout_materialized().await;
             root.codex
                 .append_rollout_items(&[
                     RolloutItem::ResponseItem(ResponseItemEnvelope {
@@ -775,13 +773,19 @@ async fn hosted_child_persists_inherited_session_id(
                 ])
                 .await?;
             root.codex.flush_rollout().await?;
-            let prepared = root
+            let mut prepared = root
                 .thread_store
                 .prepare_fork(PrepareForkParams {
                     thread_id: root.session_configured.thread_id,
                     boundary: ForkBoundary::Latest,
                 })
                 .await?;
+            let Some(RolloutItem::SessionMeta(meta)) =
+                Arc::make_mut(&mut prepared.model_context).first_mut()
+            else {
+                anyhow::bail!("expected fork source metadata");
+            };
+            meta.meta.multi_agent_version = Some(MultiAgentVersion::V2);
             manager
                 .fork_prepared_thread(
                     child_options,
@@ -809,20 +813,26 @@ async fn hosted_child_persists_inherited_session_id(
                 .disabled_plugin_ids,
             selected_plugins
         );
+        assert_eq!(
+            child.thread.multi_agent_version(),
+            Some(MultiAgentVersion::V2)
+        );
         let snapshot = child.thread.conversation_history_snapshot().await;
-        assert!(snapshot.items().any(|item| matches!(
-            item, ResponseItem::Message { role, content, .. }
-                if role == "user" && content_items_to_text(content).as_deref() == Some("ancestor instructions")
-        )));
         let retained = snapshot.retained_context().expect("child authorization");
         assert_eq!(retained.ordered_entries().count(), 0);
         assert!(retained.sender_user_messages().is_none());
+        let mock = responses::mount_sse_once(&server, responses::sse_completed("done")).await;
         child
             .thread
-            .inject_response_items(vec![responses::user_message_item(
-                "child-local instructions",
-            )])
+            .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
+                text: "child-local instructions".into(),
+                text_elements: Vec::new(),
+            }]))
             .await?;
+        core_test_support::wait_for_successful_turn(&child.thread).await;
+        let request = mock.single_request();
+        assert!(request.body_contains_text("ancestor instructions"));
+        assert!(!request.body_contains_text("<turn_aborted>"));
         let snapshot = child.thread.conversation_history_snapshot().await;
         let retained = snapshot.retained_context().expect("local authorization");
         assert!(matches!(
@@ -841,6 +851,14 @@ async fn hosted_child_persists_inherited_session_id(
             include_archived: false,
         })
         .await?;
+    if prepared_fork {
+        assert!(
+            history
+                .items
+                .iter()
+                .any(|item| matches!(item.event_msg(), Some(EventMsg::TurnAborted(_))))
+        );
+    }
     let Some(RolloutItem::SessionMeta(meta)) = history.items.first() else {
         anyhow::bail!("expected child metadata as the first rollout item");
     };
