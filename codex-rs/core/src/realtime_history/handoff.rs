@@ -536,12 +536,22 @@ impl RealtimeHistoryState {
         let Some(prepared) = self.handoff_inputs.remove(&handoff_id) else {
             return;
         };
+        let sealed_ids: std::collections::HashSet<&str> = prepared
+            .new_items
+            .iter()
+            .map(|item| item.id.as_str())
+            .collect();
+        let consumed_ids: std::collections::HashSet<&str> = prepared
+            .consumed_event_ids
+            .iter()
+            .map(String::as_str)
+            .collect();
         self.pending_handoff_seals
-            .retain(|item| !prepared.new_items.iter().any(|sealed| sealed.id == item.id));
+            .retain(|item| !sealed_ids.contains(item.id.as_str()));
         self.pending_transcript
-            .retain(|item| !prepared.consumed_event_ids.contains(&item.id));
+            .retain(|item| !consumed_ids.contains(item.id.as_str()));
         self.recovered_frame_ids
-            .retain(|id| !prepared.consumed_event_ids.contains(id));
+            .retain(|id| !consumed_ids.contains(id.as_str()));
         if let Some(turn_id) = turn_id {
             self.realtime_session_by_bem_turn
                 .insert(turn_id.to_string(), prepared.session_id);
