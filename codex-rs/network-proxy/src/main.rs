@@ -27,7 +27,13 @@ const MAX_CONFIG_BYTES: usize = 1024 * 1024;
 struct Args {
     /// Standalone JSON configuration containing a `network` object.
     #[arg(long, value_name = "PATH")]
-    config: PathBuf,
+    #[cfg_attr(target_os = "linux", arg(required_unless_present = "policy_session"))]
+    #[cfg_attr(not(target_os = "linux"), arg(required = true))]
+    config: Option<PathBuf>,
+    /// Obtain policy from the controller and exit when its lifetime stream closes.
+    #[cfg(target_os = "linux")]
+    #[arg(long, requires = "policy_socket", conflicts_with = "config")]
+    policy_session: bool,
     /// Reject unknown config fields and require explicit managed constraints.
     #[arg(long)]
     strict: bool,
@@ -64,19 +70,54 @@ fn parse_loopback_addr(value: &str) -> Result<SocketAddr> {
     Ok(addr)
 }
 
-fn publish_readiness(path: &Path, proxy: &NetworkProxy, socks_enabled: bool) -> Result<()> {
+// Neither the controller read nor runtime shutdown can wait for a stalled
+// filesystem. Tokio joins started spawn_blocking tasks even after cancellation.
+async fn readiness_io<T: Send + 'static>(
+    operation: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    let (send, receive) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new().spawn(move || {
+        let _ = send.send(operation());
+    })?;
+    receive.await?
+}
+
+async fn stage_readiness(
+    path: &Path,
+    proxy: &NetworkProxy,
+    socks_enabled: bool,
+) -> Result<tempfile::NamedTempFile> {
     let local = proxy.local_runtime().context("missing proxy listeners")?;
-    let parent = path.parent().context("missing readiness directory")?;
-    let mut staging =
-        tempfile::NamedTempFile::new_in(parent).context("create readiness staging file")?;
+    let parent = path
+        .parent()
+        .context("missing readiness directory")?
+        .to_owned();
     let status = serde_json::json!({
         "http_addr": local.http_addr(),
         "socks_addr": socks_enabled.then(|| local.socks_addr()),
     });
-    staging.write_all(&serde_json::to_vec(&status)?)?;
-    staging.as_file().sync_all()?;
-    // Publish the complete file without replacing an existing readiness marker.
-    std::fs::hard_link(staging.path(), path).context("publish readiness at a new path")
+    readiness_io(move || {
+        let mut staging =
+            tempfile::NamedTempFile::new_in(parent).context("create readiness staging file")?;
+        staging.write_all(&serde_json::to_vec(&status)?)?;
+        staging.as_file().sync_all()?;
+        Ok(staging)
+    })
+    .await
+}
+
+async fn publish_readiness(
+    path: &Path,
+    staging: tempfile::NamedTempFile,
+) -> Result<tempfile::TempPath> {
+    let path = path.to_owned();
+    readiness_io(move || {
+        // Only take responsibility for cleanup after a successful, no-clobber link.
+        // If the controller disconnected, the undelivered guard removes the marker.
+        std::fs::hard_link(staging.path(), &path).context("publish readiness at a new path")?;
+        Ok(tempfile::TempPath::try_from_path(path)?)
+    })
+    .await
 }
 
 impl Args {
@@ -138,6 +179,7 @@ async fn connect_policy(path: &Path) -> Result<tokio::net::UnixStream> {
 
 #[cfg(unix)]
 struct SocketPolicy {
+    controller_pid: Option<i32>,
     path: PathBuf,
     slots: tokio::sync::Semaphore,
 }
@@ -156,10 +198,12 @@ impl codex_network_proxy::NetworkPolicyDecider for SocketPolicy {
         struct Destination {
             host: String,
             port: u16,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            protocol: Option<codex_network_proxy::NetworkProtocol>,
         }
 
         Box::pin(async move {
-            // The wire describes a TCP destination and carries no transport selector.
+            // Neither protocol permits UDP escalation.
             if request.protocol == codex_network_proxy::NetworkProtocol::Socks5Udp {
                 return NetworkDecision::deny("not_allowed");
             }
@@ -169,9 +213,13 @@ impl codex_network_proxy::NetworkPolicyDecider for SocketPolicy {
             // A fresh stream binds the answer to this request and closes on cancellation.
             let exchange = async {
                 let mut stream = connect_policy(&self.path).await?;
+                if let Some(pid) = self.controller_pid {
+                    ensure!(stream.peer_cred()?.pid() == Some(pid), "controller changed");
+                }
                 let mut question = serde_json::to_vec(&Destination {
                     host: request.host,
                     port: request.port,
+                    protocol: self.controller_pid.map(|_| request.protocol),
                 })?;
                 question.push(b'\n');
                 stream.write_all(&question).await?;
@@ -197,7 +245,11 @@ impl codex_network_proxy::NetworkPolicyDecider for SocketPolicy {
 }
 
 impl Args {
-    async fn build_proxy(&self, mut config: StaticNetworkProxyConfig) -> Result<NetworkProxy> {
+    async fn build_proxy(
+        &self,
+        mut config: StaticNetworkProxyConfig,
+        controller_pid: Option<i32>,
+    ) -> Result<NetworkProxy> {
         if let (Some(certificate_file), Some(private_key_file)) =
             (&self.mitm_ca_certificate, &self.mitm_ca_key)
         {
@@ -223,6 +275,8 @@ impl Args {
         let reloader = Arc::new(StaticConfigReloader {
             state: config_state.clone(),
         });
+        #[cfg(not(unix))]
+        let _ = controller_pid;
         let state = NetworkProxyState::from_standalone_config(config_state, reloader);
         let mut builder = NetworkProxy::builder().state(Arc::new(state));
         if self.ready_file.is_some() || self.http_addr.is_some() || self.socks_addr.is_some() {
@@ -232,6 +286,7 @@ impl Args {
         if let Some(path) = &self.policy_socket {
             builder = builder.policy_decider(SocketPolicy {
                 path: path.clone(),
+                controller_pid,
                 slots: tokio::sync::Semaphore::new(32),
             });
         }
@@ -268,35 +323,86 @@ async fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::from_default_env())
         .init();
-    let args = Args::parse();
-    let mut bytes = Vec::new();
-    std::fs::File::open(&args.config)
-        .with_context(|| {
-            format!(
-                "failed to read network proxy config: {}",
-                args.config.display()
-            )
-        })?
-        .take((MAX_CONFIG_BYTES + 1) as u64)
-        .read_to_end(&mut bytes)?;
-    ensure!(
-        bytes.len() <= MAX_CONFIG_BYTES,
-        "network proxy config exceeds {MAX_CONFIG_BYTES} bytes"
-    );
-    let config = args
-        .parse_config(&bytes)
-        .with_context(|| format!("invalid network proxy config: {}", args.config.display()))?;
-    let socks_enabled = config.network.enable_socks5;
-    let proxy = args.build_proxy(config).await?;
-    let handle = proxy.run().await?;
-    if let Some(path) = args.ready_file.as_ref() {
-        publish_readiness(path, &proxy, socks_enabled)?;
+    run(Args::parse()).await
+}
+
+async fn run(args: Args) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    let mut lease = None;
+    let (config, controller_pid) = if let Some(path) = &args.config {
+        let mut bytes = Vec::new();
+        std::fs::File::open(path)
+            .with_context(|| format!("failed to read network proxy config: {}", path.display()))?
+            .take((MAX_CONFIG_BYTES + 1) as u64)
+            .read_to_end(&mut bytes)?;
+        ensure!(
+            bytes.len() <= MAX_CONFIG_BYTES,
+            "network proxy config exceeds {MAX_CONFIG_BYTES} bytes"
+        );
+        let config = args
+            .parse_config(&bytes)
+            .with_context(|| format!("invalid network proxy config: {}", path.display()))?;
+        (config, None)
+    } else {
+        #[cfg(not(target_os = "linux"))]
+        anyhow::bail!("missing --config");
+        #[cfg(target_os = "linux")]
+        {
+            use tokio::io::AsyncReadExt as _;
+            let path = args
+                .policy_socket
+                .as_ref()
+                .context("missing policy socket")?;
+            ensure!(
+                args.policy_session && args.strict,
+                "expected a strict policy session"
+            );
+            let handshake = async {
+                let mut stream = connect_policy(path).await?;
+                let pid = stream
+                    .peer_cred()?
+                    .pid()
+                    .filter(|pid| *pid > 0)
+                    .context("missing controller PID")?;
+                let size = stream.read_u32().await? as usize;
+                ensure!(size <= MAX_CONFIG_BYTES, "oversized session config");
+                let mut bytes = vec![0; size];
+                stream.read_exact(&mut bytes).await?;
+                let (document, reviews): (String, Vec<String>) = serde_json::from_slice(&bytes)?;
+                let mut config = args.parse_config(document.as_bytes())?;
+                config.network.review_domains = reviews;
+                lease = Some(stream);
+                Ok::<_, anyhow::Error>((config, Some(pid)))
+            };
+            tokio::time::timeout(std::time::Duration::from_secs(10), handshake).await??
+        }
+    };
+    let serve = async {
+        let socks_enabled = config.network.enable_socks5;
+        let proxy = args.build_proxy(config, controller_pid).await?;
+        let ready = if let Some(path) = &args.ready_file {
+            Some((path, stage_readiness(path, &proxy, socks_enabled).await?))
+        } else {
+            None
+        };
+        let handle = proxy.run().await?;
+        let _marker = if let Some((path, staging)) = ready {
+            Some(publish_readiness(path, staging).await?)
+        } else {
+            None
+        };
+        handle.wait().await
+    };
+    #[cfg(target_os = "linux")]
+    if let Some(mut stream) = lease {
+        use tokio::io::AsyncReadExt as _;
+        return tokio::select! {
+            biased;
+            _ = stream.read_u8() => Err(anyhow::anyhow!("policy session ended")),
+            result = serve => result,
+        };
     }
-    let result = handle.wait().await;
-    if let Some(path) = args.ready_file {
-        let _ = std::fs::remove_file(path);
-    }
-    result
+    serve.await
 }
 
 #[cfg(test)]

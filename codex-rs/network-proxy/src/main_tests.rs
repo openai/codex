@@ -142,6 +142,7 @@ async fn a_policy_socket_grants_only_a_complete_true_reply() {
     let dir = tempfile::tempdir_in("/tmp").unwrap();
     let policy = super::SocketPolicy {
         path: dir.path().canonicalize().unwrap().join("policy"),
+        controller_pid: None,
         slots: tokio::sync::Semaphore::new(1),
     };
     let listener = tokio::net::UnixListener::bind(&policy.path).unwrap();
@@ -189,6 +190,43 @@ async fn a_policy_socket_grants_only_a_complete_true_reply() {
     );
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn controller_eof_after_policy_precedes_listener_startup() -> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+    use tokio::io::AsyncWriteExt as _;
+
+    let dir = tempfile::tempdir_in("/tmp")?;
+    let path = dir.path().canonicalize()?.join("controller");
+    let listener = tokio::net::UnixListener::bind(&path)?;
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))?;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+    // If startup wins the race, binding this port will fail first.
+    let occupied = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let args = super::Args::try_parse_from([
+        "codex-network-proxy",
+        "--strict",
+        "--policy-session",
+        "--policy-socket",
+        path.to_str().unwrap(),
+        "--http-addr",
+        &occupied.local_addr()?.to_string(),
+    ])?;
+    let policy = json!({
+        "network": {"enabled": true},
+        "constraints": {"allowlist_expansion_enabled": true}
+    });
+    let frame = serde_json::to_vec(&json!([policy.to_string(), []]))?;
+    let (result, sent) = tokio::join!(super::run(args), async {
+        let (mut stream, _) = listener.accept().await?;
+        stream.write_u32(frame.len() as u32).await?;
+        stream.write_all(&frame).await
+    });
+    sent?;
+    assert_eq!(result.unwrap_err().to_string(), "policy session ended");
+    Ok(())
+}
+
 #[test]
 fn listener_overrides_reject_non_loopback_and_require_both_ca_paths() {
     for extra in [
@@ -224,12 +262,15 @@ async fn readiness_reports_reserved_ports_and_requests_are_enforced() -> anyhow:
             "127.0.0.1:0",
             "--ignore-proxy-env",
         ])?;
-        let proxy = args.build_proxy(config.clone()).await?;
+        let proxy = args
+            .build_proxy(config.clone(), /*controller_pid*/ None)
+            .await?;
         let handle = proxy.run().await?;
         let local = proxy.local_runtime().expect("standalone listeners");
         let dir = tempfile::tempdir()?;
         let ready = dir.path().join("ready.json");
-        super::publish_readiness(&ready, &proxy, enable_socks5)?;
+        let staging = super::stage_readiness(&ready, &proxy, enable_socks5).await?;
+        let marker = super::publish_readiness(&ready, staging).await?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
@@ -246,7 +287,9 @@ async fn readiness_reports_reserved_ports_and_requests_are_enforced() -> anyhow:
             })
         );
         assert_ne!(local.http_addr().port(), 0);
-        assert!(super::publish_readiness(&ready, &proxy, enable_socks5).is_err());
+        let staging = super::stage_readiness(&ready, &proxy, enable_socks5).await?;
+        assert!(super::publish_readiness(&ready, staging).await.is_err());
+        assert!(ready.exists());
         let mut client = tokio::net::TcpStream::connect(local.http_addr()).await?;
         client.write_all(b"GET http://exfiltrated.invalid/ HTTP/1.1\r\nHost: exfiltrated.invalid\r\nConnection: close\r\n\r\n").await?;
         let mut response = Vec::new();
@@ -272,8 +315,15 @@ async fn readiness_reports_reserved_ports_and_requests_are_enforced() -> anyhow:
             http_addr: Some(local.http_addr()),
             ..args
         };
-        assert!(occupied.build_proxy(config).await.is_err());
+        assert!(
+            occupied
+                .build_proxy(config, /*controller_pid*/ None)
+                .await
+                .is_err()
+        );
         handle.shutdown().await?;
+        drop(marker);
+        assert!(!ready.exists());
     }
     Ok(())
 }
