@@ -15,6 +15,7 @@ use codex_attachment_store::UploadRequest;
 use codex_attachment_store::UploadResult;
 use codex_exec_server::CreateDirectoryOptions;
 use codex_exec_server::LOCAL_FS;
+use codex_extension_api::ConversationHistory;
 use codex_extension_api::ExtensionMetrics;
 use codex_extension_api::ExtensionTurnItem;
 use codex_extension_api::FunctionCallError;
@@ -269,8 +270,7 @@ impl ImageGenerationTool {
         let PreparedImageRequest {
             request,
             input_images,
-        } = request_for_call_args(&args, call.conversation_history.items(), &call.environments)
-            .await?;
+        } = request_for_call_args(&args, call.conversation_history, &call.environments).await?;
         call.turn_item_emitter
             .emit_started(extension_turn_item(
                 ImageGenerationItem {
@@ -602,7 +602,7 @@ struct LoadedInputImage {
 
 async fn request_for_call_args(
     args: &ImagegenArgs,
-    history: &[ResponseItem],
+    history: ConversationHistory,
     environments: &[ToolEnvironment<'_>],
 ) -> Result<PreparedImageRequest, FunctionCallError> {
     let background = if args.transparent_background {
@@ -628,6 +628,8 @@ async fn request_for_call_args(
             });
         }
         (false, None) => {
+            // Don't pin the snapshot while reading files from the executor.
+            drop(history);
             let mut images = Vec::with_capacity(paths.len());
             for (index, path) in paths.iter().enumerate() {
                 // Core supplies the default computer or one per named image, in input order.
@@ -655,7 +657,7 @@ async fn request_for_call_args(
             }
             // Pathless images have no stable reference, so this bounded window may include newer
             // unrelated images. This remains best-effort until the harness provides stable refs.
-            recent_images(history, count)?
+            recent_images(history.items(), count)?
         }
         (false, Some(_)) => {
             return Err(FunctionCallError::RespondToModel(
