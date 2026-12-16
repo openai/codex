@@ -1116,6 +1116,7 @@ async fn review_uses_session_model_when_review_model_unset() {
         [false, false]
     );
     assert!(!request.has_content_kinds(&["current_time.reminder"]));
+    assert!(request.has_content_kinds(&["user.text"]));
 
     let _codex_home_guard = codex_home;
     server.verify().await;
@@ -1491,6 +1492,7 @@ async fn review_uses_overridden_cwd_for_base_branch_merge_base() {
     let body = requests[0].body_json();
     let input = body["input"].as_array().expect("input array");
 
+    assert!(requests[0].has_content_kinds(&["review.prompt"]));
     let saw_merge_base_sha = input
         .iter()
         .filter_map(|msg| msg["content"][0]["text"].as_str())

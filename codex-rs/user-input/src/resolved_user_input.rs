@@ -56,6 +56,11 @@ pub enum ResolvedUserInput {
         #[serde(default)]
         text_elements: Vec<TextElement>,
     },
+    /// Built-in review template selected by Core. Custom instructions use `Text`.
+    ReviewPrompt {
+        #[debug(skip)]
+        text: String,
+    },
     Image {
         #[debug(skip)]
         #[serde(flatten)]
@@ -205,6 +210,10 @@ impl ResolvedUserInput {
                 text: text.clone(),
                 text_elements: text_elements.clone(),
             },
+            Self::ReviewPrompt { text } => UserInput::Text {
+                text: text.clone(),
+                text_elements: Vec::new(),
+            },
             Self::Image { image, detail } => UserInput::Image {
                 image: image.as_ref().clone(),
                 detail: *detail,
@@ -230,7 +239,7 @@ impl ResolvedUserInput {
 
     pub fn as_text(&self) -> Option<&str> {
         match self {
-            Self::Text { text, .. } => Some(text),
+            Self::Text { text, .. } | Self::ReviewPrompt { text } => Some(text),
             _ => None,
         }
     }
@@ -255,7 +264,7 @@ impl ResolvedUserInput {
         for (index, item) in items.iter().enumerate() {
             let start = content.len();
             match item {
-                Self::Text { text, .. } => {
+                Self::Text { text, .. } | Self::ReviewPrompt { text } => {
                     content.push(ContentItem::InputText { text: text.clone() })
                 }
                 Self::Image { image, detail } => {
@@ -346,6 +355,9 @@ impl ResolvedUserInput {
                             "user.audio_preparation_error",
                             ContentItemMetadata::harness(),
                         ),
+                        Self::ReviewPrompt { .. } => {
+                            ("review.prompt", ContentItemMetadata::harness())
+                        }
                         _ => ("user.text", ContentItemMetadata::user()),
                     },
                 };
