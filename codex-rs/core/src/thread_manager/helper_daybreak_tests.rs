@@ -181,46 +181,6 @@ async fn paused_helpers(
     (config, manager, turns)
 }
 
-#[test_case::test_case(false; "enrolled root")]
-#[test_case::test_case(true; "opted out root")]
-#[tokio::test]
-async fn root_opt_out_controls_native_helper_inheritance(prevent: bool) -> anyhow::Result<()> {
-    let home = tempdir()?;
-    let (config, manager, mut turns) = paused_helpers(home.path(), /*programs*/ None).await;
-    let root = manager
-        .start_thread(StartThreadOptions {
-            prevent_daybreak_program_propagation_enrollment: prevent,
-            ..StartThreadOptions::new(config.clone())
-        })
-        .await?;
-    assert!(root.thread.enabled(Feature::DaybreakProgramPropagation));
-    assert_eq!(
-        root.thread.daybreak_program_propagation_enrolled(),
-        !prevent
-    );
-    save_choice(&root.thread, /*enabled*/ true).await;
-    root.thread
-        .start_or_steer_turn(TurnInputRequest::user_input(text()))
-        .await?;
-    let root_turn = admitted_turn(&mut turns, &root.thread).await;
-    let child = spawn_child(
-        &manager,
-        &config,
-        &root.thread,
-        &root_turn,
-        SpawnProgramSource::ParentTurn,
-    )
-    .await?;
-    assert_eq!(child.daybreak_program_propagation_enrolled(), !prevent);
-    let child_turn = admitted_turn(&mut turns, &child).await;
-    let expected = (!prevent).then_some(SavedDaybreakChoice::On);
-    assert_eq!(saved(child.thread_extension_data()), expected);
-    assert_eq!(saved(&child_turn.extension_data), expected);
-    child.shutdown_and_wait().await?;
-    root.thread.shutdown_and_wait().await?;
-    Ok(())
-}
-
 #[test_case::test_case(Some(false), None, None; "saved off")]
 #[test_case::test_case(None, Some(false), None; "pending off before materialization")]
 #[test_case::test_case(None, None, None; "unset")]
@@ -370,7 +330,7 @@ async fn native_spawn_captures_the_saved_choice(
                 .await,
             crate::ConfigRefreshOutcome::Published
         );
-        let unenrolled = spawn_child(
+        let after_refresh = spawn_child(
             &manager,
             &config,
             &root.thread,
@@ -379,18 +339,12 @@ async fn native_spawn_captures_the_saved_choice(
         )
         .await
         .expect("start child after parent rollout withdrawal");
-        let unenrolled_turn = admitted_turn(&mut turns, &unenrolled).await;
-        assert_eq!(saved(&unenrolled_turn.extension_data), None);
-        assert!(
-            unenrolled
-                .thread_extension_data()
-                .get::<crate::agent::helper_daybreak::Enrollment>()
-                .is_none()
-        );
-        unenrolled
+        let after_refresh_turn = admitted_turn(&mut turns, &after_refresh).await;
+        assert_eq!(saved(&after_refresh_turn.extension_data), None);
+        after_refresh
             .shutdown_and_wait()
             .await
-            .expect("shut down unenrolled child");
+            .expect("shut down child");
 
         assert!(manager.remove_thread(&root.thread_id).await.is_some());
         assert!(manager.get_thread(root.thread_id).await.is_err());
@@ -468,8 +422,10 @@ async fn native_spawn_captures_the_saved_choice(
         .expect("shut down root");
 }
 
+#[test_case::test_case(Some(CyberAccessProgram::Standard); "explicit program")]
+#[test_case::test_case(None; "saved choice")]
 #[tokio::test]
-async fn copied_program_rechecks_the_spawning_turn_owner() {
+async fn copied_program_rechecks_the_spawning_turn_owner(program: Option<CyberAccessProgram>) {
     let home = tempdir().expect("create test home");
     let blue = CyberAccessProgram::DaybreakBlue;
     let (config, mut manager, mut turns) =
@@ -560,6 +516,38 @@ async fn copied_program_rechecks_the_spawning_turn_owner() {
         .await
         .expect("stop explicit child");
     child.shutdown_and_wait().await.expect("stop child");
+
+    // A new turn can override the thread setting without changing what the child inherits.
+    root.thread
+        .session
+        .abort_all_tasks(TurnAbortReason::Interrupted)
+        .await;
+    root.thread
+        .start_or_steer_turn(
+            TurnInputRequest::user_input(text()).on_start(TurnStartOptions {
+                cyber_access_program: program,
+                ..Default::default()
+            }),
+        )
+        .await
+        .expect("start turn under the new account");
+    let foreground = admitted_turn(&mut turns, &root.thread).await;
+    let child = spawn_child(
+        &manager,
+        &config,
+        &root.thread,
+        &foreground,
+        SpawnProgramSource::ParentTurn,
+    )
+    .await
+    .expect("start child under the new account");
+    let turn = admitted_turn(&mut turns, &child).await;
+    assert_eq!(turn.cyber_access_program, program.or(Some(blue)));
+    assert_eq!(
+        saved(child.thread_extension_data()),
+        Some(SavedDaybreakChoice::On)
+    );
+    child.shutdown_and_wait().await.unwrap();
     root.thread.shutdown_and_wait().await.expect("stop root");
 }
 
@@ -578,10 +566,7 @@ async fn goal_daybreak_follows_saved_choice_without_leaking_to_foreground() {
         home.path().to_owned(),
     );
     let root = manager
-        .start_thread(StartThreadOptions {
-            prevent_daybreak_program_propagation_enrollment: true,
-            ..StartThreadOptions::new(config.clone())
-        })
+        .start_thread(StartThreadOptions::new(config.clone()))
         .await
         .expect("start root");
     let thread = &root.thread;
@@ -650,7 +635,6 @@ async fn goal_daybreak_follows_saved_choice_without_leaking_to_foreground() {
         .await
         .unwrap();
     let continuation = admitted_turn(&mut turns, thread).await;
-    assert!(!thread.daybreak_program_propagation_enrolled());
     assert_eq!(continuation.cyber_access_program, Some(standard));
 
     let auth = manager.auth_manager();

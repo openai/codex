@@ -1,7 +1,6 @@
 //! Record the Cyber program selected at turn admission for Composer predictions.
 
 use super::TurnContext;
-use crate::agent::helper_daybreak::Enrollment;
 use crate::agent::helper_daybreak::turn::SavedProgramResolution;
 use crate::session::session::Session;
 use codex_features::Feature;
@@ -34,14 +33,19 @@ impl PredictionSource {
 
 pub(crate) fn record_prediction_source(session: &Session, turn: &TurnContext) {
     let data = &session.services.thread_extension_data;
-    if data.get::<Enrollment>().as_deref() != Some(&Enrollment::Root) {
+    if turn.session_source.is_non_root_agent()
+        || !turn
+            .config
+            .features
+            .enabled(Feature::DaybreakProgramPropagation)
+    {
         return;
     }
     // Explicit selections are captured during turn preparation.
     // Goals can resolve a saved choice afterwards; check its original owner after capture.
     let saved = turn.extension_data.get::<SavedProgramResolution>();
     let selection = if saved.is_some() {
-        ContinuationCyberAccessProgram::capture(session, turn).map(Arc::new)
+        ContinuationCyberAccessProgram::capture(turn).map(Arc::new)
     } else {
         turn.extension_data.get::<ContinuationCyberAccessProgram>()
     };
@@ -59,8 +63,7 @@ pub(crate) fn record_prediction_source(session: &Session, turn: &TurnContext) {
 }
 
 impl ContinuationCyberAccessProgram {
-    pub(super) fn capture(session: &Session, turn: &TurnContext) -> Option<Self> {
-        session.services.thread_extension_data.get::<Enrollment>()?;
+    pub(super) fn capture(turn: &TurnContext) -> Option<Self> {
         let program = turn.cyber_access_program?;
         if !turn
             .config

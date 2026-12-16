@@ -1611,7 +1611,7 @@ impl Session {
         turn_context.prompt_cache_ttl = options.prompt_cache_ttl;
         turn_context.cyber_access_program =
             cyber_access_program::for_provider(&turn_context.config, options.cyber_access_program);
-        if let Some(program) = ContinuationCyberAccessProgram::capture(self, &turn_context) {
+        if let Some(program) = ContinuationCyberAccessProgram::capture(&turn_context) {
             turn_context.extension_data.insert(program);
         }
         if let Some(admission) = options.daybreak_admission {

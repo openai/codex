@@ -31,7 +31,6 @@ async fn prediction_source_records_admission_and_tracks_model_switches(
     )
     .await;
     let data = &session.services.thread_extension_data;
-    data.insert(Enrollment::Root);
     let id = "source";
     let turn = session
         .new_turn_with_default_settings(

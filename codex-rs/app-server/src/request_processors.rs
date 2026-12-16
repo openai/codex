@@ -644,7 +644,7 @@ fn apply_thread_view_settings(
     environments: Vec<ThreadEnvironment>,
 ) {
     thread.daybreak_program_propagation_enrolled =
-        Some(loaded_thread.daybreak_program_propagation_enrolled());
+        Some(loaded_thread.enabled(Feature::DaybreakProgramPropagation));
     thread.model = Some(model);
     thread.reasoning_effort = reasoning_effort;
     thread.environments = Some(environments);

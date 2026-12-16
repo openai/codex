@@ -821,9 +821,8 @@ impl LocalAgentControl {
                 // Carry the saved choice. The child resolves it for its own model and account.
                 cyber_access_program = None;
             }
-            // A resumed goal can pass its own choice to a child without enrolling its thread.
-            if config.features.enabled(Feature::DaybreakProgramPropagation)
-                && (parent.daybreak_program_propagation_enrolled() || saved_program.is_some())
+            if let Some(turn) = turn
+                && config.features.enabled(Feature::DaybreakProgramPropagation)
                 && parent
                     .session
                     .get_config()
@@ -831,54 +830,42 @@ impl LocalAgentControl {
                     .features
                     .enabled(Feature::DaybreakProgramPropagation)
             {
-                start_options
-                    .thread_extension_init
-                    .insert(helper_daybreak::Enrollment::NativeHelper);
-                if let Some(turn) = turn {
-                    let propagate_program = spawn_owner.is_some()
-                        && turn.config.model_provider_id
-                            == codex_model_provider_info::OPENAI_PROVIDER_ID
-                        && codex_model_provider::provider_uses_first_party_auth_path(
-                            turn.provider.info(),
-                        )
-                        && config.model_provider_id
-                            == codex_model_provider_info::OPENAI_PROVIDER_ID
-                        && config
-                            .model_provider
-                            .supports_cyber_access_programs(&config.model_provider_id)
-                        && codex_model_provider::provider_uses_first_party_auth_path(
-                            &config.model_provider,
-                        );
-                    if propagate_program
-                        && options.cyber_access_program_source == SpawnProgramSource::ParentTurn
-                    {
-                        inherited_program_to_resolve = cyber_access_program;
-                        if let Some(program) =
-                            helper_daybreak::turn::InheritedProgram::from_turn(&turn)
-                        {
-                            start_options.thread_extension_init.insert(program);
-                        }
-                    }
-                    if let Some(intent) = helper_daybreak::spawning_intent(
-                        &parent.session,
-                        &turn,
-                        spawn_owner.as_ref(),
+                let propagate_program = spawn_owner.is_some()
+                    && turn.config.model_provider_id
+                        == codex_model_provider_info::OPENAI_PROVIDER_ID
+                    && codex_model_provider::provider_uses_first_party_auth_path(
+                        turn.provider.info(),
                     )
-                    .await
+                    && config.model_provider_id == codex_model_provider_info::OPENAI_PROVIDER_ID
+                    && config
+                        .model_provider
+                        .supports_cyber_access_programs(&config.model_provider_id)
+                    && codex_model_provider::provider_uses_first_party_auth_path(
+                        &config.model_provider,
+                    );
+                if propagate_program
+                    && options.cyber_access_program_source == SpawnProgramSource::ParentTurn
+                {
+                    inherited_program_to_resolve = cyber_access_program;
+                    if let Some(program) = helper_daybreak::turn::InheritedProgram::from_turn(&turn)
                     {
-                        // A read failure must not become an immutable default on a live child.
-                        if propagate_program
-                            && (options.cyber_access_program.is_none()
-                                || options.cyber_access_program_source
-                                    == SpawnProgramSource::ParentTurn)
-                            && let Err(error) = &intent.choice
-                        {
-                            return Err(CodexErr::InvalidRequest(error.clone())
-                                .with_agent_context(AgentErrorContext::ChildStartup));
-                        }
-                        if intent.choice.is_ok() {
-                            start_options.thread_extension_init.insert(intent);
-                        }
+                        start_options.thread_extension_init.insert(program);
+                    }
+                }
+                if let Some(intent) =
+                    helper_daybreak::spawning_intent(&parent.session, &turn, spawn_owner.as_ref())
+                        .await
+                {
+                    // A read failure must not become an immutable default on a live child.
+                    if propagate_program
+                        && cyber_access_program.is_none()
+                        && let Err(error) = &intent.choice
+                    {
+                        return Err(CodexErr::InvalidRequest(error.clone())
+                            .with_agent_context(AgentErrorContext::ChildStartup));
+                    }
+                    if intent.choice.is_ok() {
+                        start_options.thread_extension_init.insert(intent);
                     }
                 }
             }

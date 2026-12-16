@@ -293,7 +293,7 @@ pub struct Thread {
     /// Saved Daybreak choice, independent of turn execution. Null if unset.
     #[experimental("thread.daybreakEnabled")]
     pub daybreak_enabled: Option<bool>,
-    /// Whether the live thread joined the Daybreak propagation experiment at startup.
+    /// For older clients, whether Daybreak propagation was enabled at session startup.
     /// Null when only stored metadata is available. Older servers can omit this field.
     #[experimental("thread.daybreakProgramPropagationEnrolled")]
     pub daybreak_program_propagation_enrolled: Option<bool>,

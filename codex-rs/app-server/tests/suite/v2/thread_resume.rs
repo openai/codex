@@ -198,7 +198,7 @@ enum GoalThread {
     SwitchedAccount,
 }
 
-#[test_case(true, GoalThread::Updated, Some(&[Standard, DaybreakBlue]), Some(true), Some(Standard); "live thread excluded from propagation")]
+#[test_case(true, GoalThread::Updated, Some(&[Standard, DaybreakBlue]), Some(true), Some(Standard); "live thread")]
 #[test_case(true, GoalThread::Resumed, Some(&[Standard, DaybreakBlue]), Some(false), Some(Standard); "resumed thread")]
 #[test_case(true, GoalThread::ResumedApiKey, Some(&[Standard, DaybreakBlue]), Some(false), Some(Standard); "resumed API key thread")]
 #[test_case(true, GoalThread::SwitchedAccount, Some(&[Standard, DaybreakBlue]), Some(true), Some(Standard); "saved off after an account switch")]
@@ -294,7 +294,10 @@ enable_request_compression = false
         })
         .await?
         .thread;
-    assert_eq!(thread.daybreak_program_propagation_enrolled, Some(false));
+    assert_eq!(
+        thread.daybreak_program_propagation_enrolled,
+        Some(propagation)
+    );
 
     let mut goal_params =
         json!({"threadId": thread.id, "objective": "Original goal", "tokenBudget": 100});
@@ -322,7 +325,7 @@ enable_request_compression = false
                 timeout(DEFAULT_READ_TIMEOUT, app.read_response(request)).await??;
             assert_eq!(
                 resumed.thread.daybreak_program_propagation_enrolled,
-                Some(false)
+                Some(propagation)
             );
             assert_eq!(resumed.thread.daybreak_enabled, initial_choice);
         }

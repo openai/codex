@@ -107,7 +107,7 @@ async fn start_thread_with_model(
 }
 
 #[tokio::test]
-async fn thread_start_reports_actual_daybreak_enrollment() -> Result<()> {
+async fn thread_start_reports_daybreak_propagation_for_legacy_clients() -> Result<()> {
     #[derive(Debug)]
     enum Policy {
         Enabled,
@@ -137,12 +137,7 @@ async fn thread_start_reports_actual_daybreak_enrollment() -> Result<()> {
             .with_env_overrides(&[("CODEX_SQLITE_HOME", None)])
             .build_initialized()
             .await?;
-        let cases: &[(Option<bool>, bool)] = match policy {
-            Policy::Enabled => &[(None, true), (Some(false), false), (Some(true), true)],
-            Policy::Required => &[(Some(false), true)],
-            Policy::Disabled => &[(Some(true), false)],
-        };
-        for &(requested, expected) in cases {
+        for requested in [None, Some(false), Some(true)] {
             let started = server
                 .start_thread(ThreadStartParams {
                     thread_source: Some(ThreadSource::User),
@@ -152,7 +147,7 @@ async fn thread_start_reports_actual_daybreak_enrollment() -> Result<()> {
                 .await?;
             assert_eq!(
                 started.thread.daybreak_program_propagation_enrolled,
-                Some(expected),
+                Some(enabled),
                 "policy {policy:?}, requested {requested:?}"
             );
             if !matches!(policy, Policy::Enabled) || requested.is_none() {
@@ -189,7 +184,7 @@ async fn thread_start_reports_actual_daybreak_enrollment() -> Result<()> {
             let live: ThreadReadResponse = server.request(read).await?;
             assert_eq!(
                 live.thread.daybreak_program_propagation_enrolled,
-                Some(expected)
+                Some(enabled)
             );
             let updated: ThreadMetadataUpdateResponse = server
                 .request(|request_id| ClientRequest::ThreadMetadataUpdate {
@@ -204,12 +199,12 @@ async fn thread_start_reports_actual_daybreak_enrollment() -> Result<()> {
                 .await?;
             assert_eq!(
                 updated.thread.daybreak_program_propagation_enrolled,
-                Some(expected)
+                Some(enabled)
             );
             let resumed: ThreadResumeResponse = server.request(resume).await?;
             assert_eq!(
                 resumed.thread.daybreak_program_propagation_enrolled,
-                Some(expected)
+                Some(enabled)
             );
             let list_id = server
                 .send_raw_request("thread/list", Some(json!({})))
@@ -221,7 +216,7 @@ async fn thread_start_reports_actual_daybreak_enrollment() -> Result<()> {
                 .iter()
                 .find(|thread| thread.id == thread_id)
                 .context("started thread absent from list")?;
-            assert_eq!(listed.daybreak_program_propagation_enrolled, Some(expected));
+            assert_eq!(listed.daybreak_program_propagation_enrolled, Some(enabled));
 
             let _: ThreadUnsubscribeResponse = server
                 .request(|request_id| ClientRequest::ThreadUnsubscribe {
@@ -241,7 +236,7 @@ async fn thread_start_reports_actual_daybreak_enrollment() -> Result<()> {
             let cold: ThreadResumeResponse = server.request(resume).await?;
             assert_eq!(
                 cold.thread.daybreak_program_propagation_enrolled,
-                Some(false)
+                Some(enabled)
             );
         }
     }

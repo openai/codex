@@ -10,16 +10,6 @@ use codex_protocol::openai_models::SavedDaybreakChoice;
 use codex_thread_store::PendingDaybreakPreference;
 use codex_thread_store::ThreadStoreError;
 
-/// Enrollment is local to a fresh root or a native child admitted at spawn.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Enrollment {
-    Root,
-    NativeHelper,
-}
-
-/// Request that a speculative root opt out of the propagation experiment.
-pub(crate) struct PreventRootEnrollment;
-
 /// The saved choice and the account under which the choice was observed.
 #[derive(Clone, Debug)]
 pub(crate) struct SavedIntent {
@@ -51,13 +41,7 @@ pub(crate) async fn spawning_intent(
     if let Some(intent) = turn.extension_data.get::<SavedIntent>() {
         return Some(intent.as_ref().clone());
     }
-    if parent
-        .services
-        .thread_extension_data
-        .get::<Enrollment>()
-        .as_deref()
-        != Some(&Enrollment::Root)
-    {
+    if turn.session_source.is_non_root_agent() {
         return None;
     }
     let choice = match saved_choice(parent).await {

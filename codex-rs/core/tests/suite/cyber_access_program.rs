@@ -1044,7 +1044,7 @@ async fn saved_daybreak_follows_the_child_model_and_automatic_compaction(
     } else {
         MultiAgentVersion::V1
     };
-    let test = test_codex()
+    let mut test = test_codex()
         .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
         .with_model_info_override(parent_model, move |model| {
             model.available_access_programs = Some(ModelAccessPrograms {
@@ -1141,6 +1141,25 @@ async fn saved_daybreak_follows_the_child_model_and_automatic_compaction(
                 /*include_archived*/ false,
             )
             .await?;
+        // Exercise the same model selection after a cold resume and on live threads.
+        if is_v2 {
+            let (id, history) =
+                super::agents_md::persisted_resume_history(&test.codex, test.thread_store.as_ref())
+                    .await?;
+            test.codex.shutdown_and_wait().await?;
+            test.thread_manager.remove_thread(&id).await;
+            test.codex = test
+                .thread_manager
+                .resume_thread_with_history(
+                    test.config.clone(),
+                    history,
+                    test.thread_manager.auth_manager(),
+                    /*parent_trace*/ None,
+                    Default::default(),
+                )
+                .await?
+                .thread;
+        }
     }
     let mut created_threads = test.thread_manager.subscribe_thread_created();
     submit(&test, Some(parent_program)).await?;

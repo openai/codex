@@ -1,6 +1,5 @@
 //! Resolve a helper or goal's saved Daybreak choice once, before its turn starts.
 //! The existing turn program then travels with normal and compaction requests.
-use super::Enrollment;
 use super::SavedIntent;
 use super::eligible_owner;
 use super::saved_choice;
@@ -78,10 +77,6 @@ impl DaybreakTurnAdmission {
     }
 
     pub(crate) fn for_helper(session: &Session) -> Option<Self> {
-        let enrollment = session.services.thread_extension_data.get::<Enrollment>()?;
-        if *enrollment != Enrollment::NativeHelper {
-            return None;
-        }
         eligible_owner(session)
             .or_else(|| {
                 let inherited = session
@@ -98,10 +93,12 @@ impl DaybreakTurnAdmission {
 
     pub(crate) async fn capture_intent(&self, session: &Session, turn: &mut TurnContext) {
         let mut fallback = None;
-        if !turn
-            .config
-            .features
-            .enabled(Feature::DaybreakProgramPropagation)
+        if (self.source == SavedChoiceSource::Helper
+            && turn.session_source.parent_thread_id().is_none())
+            || !turn
+                .config
+                .features
+                .enabled(Feature::DaybreakProgramPropagation)
             || turn.config.model_provider_id != codex_model_provider_info::OPENAI_PROVIDER_ID
             || !codex_model_provider::provider_uses_first_party_auth_path(turn.provider.info())
             || !turn

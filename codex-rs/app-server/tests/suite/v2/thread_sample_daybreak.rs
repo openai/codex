@@ -78,9 +78,8 @@ fn token(workspace: &str) -> Result<String> {
 
 async fn parent(app: &mut TestAppServer, params: Value) -> Result<String> {
     let params: ThreadStartParams = serde_json::from_value(params)?;
-    let enrolled = params.daybreak_program_propagation_enrolled.unwrap_or(true);
     let thread = app.start_thread(params).await?.thread;
-    assert_eq!(thread.daybreak_program_propagation_enrolled, Some(enrolled));
+    assert_eq!(thread.daybreak_program_propagation_enrolled, Some(true));
     Ok(thread.id)
 }
 
@@ -245,10 +244,10 @@ async fn completed_source_and_prediction_selections(mode: ThreadHistoryMode) -> 
     Ok(())
 }
 
-#[test_case(false; "opt out")]
+#[test_case(false; "live thread")]
 #[test_case(true; "cold resume")]
 #[tokio::test]
-async fn prediction_requires_live_enrollment(resume: bool) -> Result<()> {
+async fn prediction_omits_the_completed_turn_program(resume: bool) -> Result<()> {
     skip_if_no_network!(Ok(()));
     let server = responses::start_sse_server().await;
     let requests = responses::mount_sse_sequence(&server, vec![responses::sse(events()); 2]).await;
@@ -256,7 +255,7 @@ async fn prediction_requires_live_enrollment(resume: bool) -> Result<()> {
     let mut client = app(&home, &server.uri()).await?;
     let id = parent(
         &mut client,
-        json!({"daybreakProgramPropagationEnrolled":resume}),
+        json!({"daybreakProgramPropagationEnrolled":false}),
     )
     .await?;
     let params = source(&mut client, &id, Some(DaybreakBlue)).await?;
@@ -269,7 +268,7 @@ async fn prediction_requires_live_enrollment(resume: bool) -> Result<()> {
         let resumed: Value = client.read_response(resume).await?;
         assert_eq!(
             resumed["thread"]["daybreakProgramPropagationEnrolled"],
-            false
+            true
         );
     }
     sample(&mut client, params).await?;

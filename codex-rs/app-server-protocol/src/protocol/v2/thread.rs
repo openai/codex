@@ -145,8 +145,7 @@ pub struct ThreadStartParams {
     #[experimental("thread/start.daybreakEnabled")]
     #[ts(optional = nullable)]
     pub daybreak_enabled: Option<bool>,
-    /// False opts this new root out of Daybreak propagation unless managed policy
-    /// requires it. Omitted, null, or true uses the configured enrollment rule.
+    /// Ignored for compatibility with older clients. The configured propagation setting applies.
     #[experimental("thread/start.daybreakProgramPropagationEnrolled")]
     #[ts(optional = nullable)]
     pub daybreak_program_propagation_enrolled: Option<bool>,

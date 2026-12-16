@@ -1449,7 +1449,7 @@ impl ThreadRequestProcessor {
             thread_source,
             project_id,
             daybreak_enabled,
-            daybreak_program_propagation_enrolled,
+            daybreak_program_propagation_enrolled: _,
             environments,
         } = params;
         let explicit_instructions = if isolated_dynamic_tools {
@@ -1543,7 +1543,6 @@ impl ThreadRequestProcessor {
                 thread_source.map(Into::into),
                 project_id,
                 daybreak_enabled,
-                daybreak_program_propagation_enrolled,
                 environment_requests,
                 service_name,
                 allow_provider_model_fallback,
@@ -1635,7 +1634,6 @@ impl ThreadRequestProcessor {
         thread_source: Option<codex_protocol::protocol::ThreadSource>,
         project_id: Option<String>,
         daybreak_enabled: Option<bool>,
-        daybreak_program_propagation_enrolled: Option<bool>,
         environment_requests: Option<Vec<TurnEnvironmentRequest>>,
         service_name: Option<String>,
         allow_provider_model_fallback: bool,
@@ -1830,8 +1828,6 @@ impl ThreadRequestProcessor {
                 metrics_service_name: service_name,
                 parent_trace: request_trace,
                 environments: Some(environment_requests),
-                prevent_daybreak_program_propagation_enrollment:
-                    daybreak_program_propagation_enrolled == Some(false),
                 client_mcp_extensions,
                 ..start_options
             })
@@ -7266,7 +7262,7 @@ fn build_thread_from_loaded_snapshot(
         name: None,
         daybreak_enabled: None,
         daybreak_program_propagation_enrolled: Some(
-            loaded_thread.daybreak_program_propagation_enrolled(),
+            loaded_thread.enabled(Feature::DaybreakProgramPropagation),
         ),
         turns: Vec::new(),
     })
