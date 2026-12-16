@@ -79,6 +79,7 @@ use codex_features::CurrentTimeSource;
 use codex_features::Feature;
 use codex_features::FeatureConfigSource;
 use codex_features::FeatureOverrides;
+use codex_features::FeaturePolicy;
 use codex_features::FeatureToml;
 use codex_features::Features;
 use codex_features::FeaturesToml;
@@ -218,6 +219,7 @@ pub use codex_config::Constrained;
 pub use codex_config::ConstraintError;
 pub use codex_config::ConstraintResult;
 pub use codex_config::LoaderOverrides;
+pub use codex_config::ProjectLayers;
 pub use codex_network_proxy::NetworkProxyAuditMetadata;
 pub use codex_sandboxing::system_bwrap_warning;
 pub use managed_features::ManagedFeatures;
@@ -367,13 +369,6 @@ pub struct McpLaunchCwds {
     pub plugins: HashMap<String, HashMap<String, AbsolutePathBuf>>,
     /// Server name, expected executable, and launch directory.
     pub configured: HashMap<String, (String, AbsolutePathBuf)>,
-}
-
-/// Selects which project layers to combine with retained session flags and current policy.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum ProjectLayers {
-    Refreshed,
-    FromSession,
 }
 
 /// Application configuration loaded from disk and merged with overrides.
@@ -2297,7 +2292,7 @@ impl Config {
         project_layers: ProjectLayers,
     ) -> std::io::Result<Self> {
         let config_layer_stack =
-            Self::layer_stack_preserving_session(session_layers, refreshed_layers, project_layers)?;
+            session_layers.rebuild_preserving_session(refreshed_layers, project_layers)?;
         let cfg = config_toml_from_layers(&config_layer_stack).await?;
         Self::load_config_with_layer_stack(
             LOCAL_FS.as_ref(),
@@ -2310,42 +2305,6 @@ impl Config {
             config_layer_stack,
         )
         .await
-    }
-
-    fn layer_stack_preserving_session(
-        session_layers: &ConfigLayerStack,
-        refreshed_layers: &ConfigLayerStack,
-        project_layers: ProjectLayers,
-    ) -> std::io::Result<ConfigLayerStack> {
-        let retain = |source: &ConfigLayerSource| {
-            matches!(source, ConfigLayerSource::SessionFlags)
-                || (project_layers == ProjectLayers::FromSession
-                    && matches!(source, ConfigLayerSource::Project { .. }))
-        };
-        let mut layers = refreshed_layers
-            .all_layers_low_to_high()
-            .filter(|layer| !retain(&layer.name))
-            .cloned()
-            .collect::<Vec<_>>();
-        layers.extend(
-            session_layers
-                .all_layers_low_to_high()
-                .filter(|layer| retain(&layer.name))
-                .cloned(),
-        );
-        layers.sort_by_key(|layer| layer.name.precedence());
-
-        Ok(ConfigLayerStack::new(
-            layers,
-            refreshed_layers.requirements().clone(),
-            refreshed_layers.requirements_toml().clone(),
-        )?
-        .with_app_tool_preapproval_disabled(session_layers.app_tool_preapproval_disabled())
-        .with_cloud_config_binding(refreshed_layers.cloud_config_binding().cloned())
-        .with_applied_config_server(refreshed_layers.applied_config_server().cloned())
-        .with_user_and_project_exec_policy_rules_ignored(
-            refreshed_layers.ignore_user_and_project_exec_policy_rules(),
-        ))
     }
 
     /// This is the preferred way to create an instance of [Config].
@@ -2385,15 +2344,23 @@ impl Config {
         let cli_layer = codex_config::build_cli_overrides_layer(&cli_overrides);
         codex_config::merge_toml_values(&mut merged, &cli_layer);
         let codex_home = AbsolutePathBuf::from_absolute_path_checked(codex_home)?;
+        let stack = ConfigLayerStack::default();
+        let ignored = codex_config::filter_feature_settings(&mut merged, stack.feature_policy());
         let config_toml = deserialize_config_toml_with_base(merged, &codex_home)?;
-        Self::load_config_with_layer_stack(
+        let mut config = Self::load_config_with_layer_stack(
             LOCAL_FS.as_ref(),
             config_toml,
             ConfigOverrides::default(),
             codex_home,
-            ConfigLayerStack::default(),
+            stack,
         )
-        .await
+        .await?;
+        for key in ignored {
+            config
+                .startup_warnings
+                .push(codex_config::ignored_feature_warning(&key));
+        }
+        Ok(config)
     }
 }
 
@@ -2481,13 +2448,19 @@ pub fn validate_feature_requirements_for_config_toml(
     cfg: &ConfigToml,
     written_settings: &ConfigToml,
     feature_requirements: Option<&Sourced<FeatureRequirementsToml>>,
+    policy: FeaturePolicy,
 ) -> std::io::Result<()> {
     managed_features::resolve_runtime_auth_mode(cfg, feature_requirements)?;
     managed_features::validate_explicit_feature_settings_in_config_toml(
         written_settings,
         feature_requirements,
+        policy,
     )?;
-    managed_features::validate_feature_requirements_in_config_toml(cfg, feature_requirements)
+    managed_features::validate_feature_requirements_in_config_toml(
+        cfg,
+        feature_requirements,
+        policy,
+    )
 }
 
 fn load_catalog_json(path: &AbsolutePathBuf) -> std::io::Result<ModelsResponse> {
@@ -3458,6 +3431,12 @@ pub fn resolve_bootstrap_http_client_factory(
     );
     let features =
         ManagedFeatures::from_configured(configured_features, feature_requirements.cloned())?;
+    Ok(bootstrap_http_client_factory(&features))
+}
+
+// During config loading, reuse the host's resolved features so bootstrap auth
+// doesn't evaluate proxy settings a second time under the default policy.
+fn bootstrap_http_client_factory(features: &ManagedFeatures) -> HttpClientFactory {
     let outbound_proxy_policy = if features.enabled(Feature::RespectSystemProxy) {
         OutboundProxyPolicy::RespectSystemProxy
     } else {
@@ -3469,7 +3448,7 @@ pub fn resolve_bootstrap_http_client_factory(
     {
         factory = factory.with_system_proxy_fallback();
     }
-    Ok(factory)
+    factory
 }
 
 pub(crate) fn resolve_web_search_mode_for_turn(
@@ -3692,6 +3671,7 @@ impl Config {
             .startup_warnings()
             .unwrap_or_default()
             .to_vec();
+        startup_warnings.extend(config_layer_stack.feature_warnings());
         let configured_sqlite_home = cfg.sqlite_home.clone();
         requirements::apply_to_config(
             &mut cfg,
@@ -3833,10 +3813,11 @@ impl Config {
         let runtime_auth_mode = managed_features::resolve_runtime_auth_mode(
             &cfg, feature_requirements.as_ref(),
         )?;
-        let features = ManagedFeatures::from_configured_with_warnings(
+        let features = ManagedFeatures::from_configured_with_policy(
             configured_features,
             feature_requirements,
             &mut startup_warnings,
+            config_layer_stack.feature_policy(),
         )?;
         if let Some(FeatureToml::Config(guardian)) = cfg
             .features

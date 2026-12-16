@@ -74,7 +74,8 @@ async fn managed_runtime_mode_pins_defaults_and_rejects_overrides() -> anyhow::R
             validate_feature_requirements_for_config_toml(
                 &configured,
                 &ConfigToml::default(),
-                Some(&requirements)
+                Some(&requirements),
+                FeaturePolicy::default(),
             )
             .is_err()
         );

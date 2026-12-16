@@ -7,6 +7,7 @@ use crate::mcp_header_helper::validate_http_headers_helper_grants;
 use super::fingerprint::record_origins;
 use super::fingerprint::version_for_toml;
 use super::key_aliases::normalize_key_aliases;
+use super::merge::merge_normalized_toml_values;
 use super::merge::merge_toml_values;
 use crate::CloudConfigBundleLoader;
 use crate::ConfigLayer;
@@ -17,6 +18,7 @@ use crate::guardian_policy::GuardianFallbackLayer;
 use crate::guardian_policy::copy_guardian_requirements;
 use crate::shell_environment_policy::validate_shell_environment_policy_filter_config;
 use crate::types::AppsConfigToml;
+use codex_features::FeaturePolicy;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use serde_json::Value as JsonValue;
 use std::collections::HashMap;
@@ -24,6 +26,13 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 use toml::Value as TomlValue;
+
+/// Selects which project layers to combine with retained session flags and current policy.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ProjectLayers {
+    Refreshed,
+    FromSession,
+}
 
 /// User-facing config loading behavior that is not part of the config document.
 #[derive(Debug, Default, Clone)]
@@ -46,6 +55,10 @@ impl From<LoaderOverrides> for ConfigLoadOptions {
 /// LoaderOverrides overrides managed configuration inputs (primarily for tests).
 #[derive(Debug, Default, Clone)]
 pub struct LoaderOverrides {
+    /// Host permission for feature requests. Never deserialized from config layers.
+    pub feature_policy: FeaturePolicy,
+    /// Defer feature checks for the writable user layer until the editor validates its candidate.
+    pub editing_user_config: bool,
     /// Optional configuration file supplied with the installed Codex package.
     pub packaged_defaults_path: Option<AbsolutePathBuf>,
     /// Working directory to use when a client request supplies none.
@@ -75,6 +88,8 @@ impl LoaderOverrides {
     pub fn without_managed_config_for_tests() -> Self {
         let base = std::env::temp_dir().join("codex-config-tests");
         Self {
+            feature_policy: FeaturePolicy::default(),
+            editing_user_config: false,
             packaged_defaults_path: None,
             default_cwd: None,
             user_config_path: None,
@@ -253,6 +268,8 @@ impl ConfigLayerEntry {
 
 #[derive(Debug, Clone, Default)]
 pub struct ConfigLayerStack {
+    /// Retained across session rebuilds independently of the origin of refreshed settings.
+    feature_policy: FeaturePolicy,
     /// Host reload generation captured before reading the user layer. An MCP-only
     /// refresh retains this value along with the previous user settings.
     pub user_config_generation: u64,
@@ -308,6 +325,7 @@ pub struct ConfigLayerStack {
 impl PartialEq for ConfigLayerStack {
     fn eq(&self, other: &Self) -> bool {
         let Self {
+            feature_policy,
             user_config_generation: _,
             cloud_config_binding: _,
             mcp_ema_cancellation: _,
@@ -326,7 +344,8 @@ impl PartialEq for ConfigLayerStack {
             is_projectless,
             project_trust,
         } = self;
-        applied_config_server == &other.applied_config_server
+        *feature_policy == other.feature_policy
+            && applied_config_server == &other.applied_config_server
             && model_provider_requirements == &other.model_provider_requirements
             && loaded_model_catalog_pin == &other.loaded_model_catalog_pin
             && guardian_config == &other.guardian_config
@@ -365,12 +384,27 @@ impl ConfigLayerStack {
         requirements: ConfigRequirements,
         requirements_toml: ConfigRequirementsToml,
     ) -> std::io::Result<Self> {
+        Self::new_with_policy(
+            layers,
+            requirements,
+            requirements_toml,
+            FeaturePolicy::default(),
+        )
+    }
+
+    pub(crate) fn new_with_policy(
+        layers: Vec<ConfigLayerEntry>,
+        requirements: ConfigRequirements,
+        requirements_toml: ConfigRequirementsToml,
+        feature_policy: FeaturePolicy,
+    ) -> std::io::Result<Self> {
         validate_enabled_config_layers(&layers)?;
         verify_layer_ordering(&layers)?;
         let model_provider_requirements = Some(crate::model_provider_requirements::to_config(
             &requirements_toml,
         )?);
         let mut stack = Self {
+            feature_policy,
             user_config_generation: 0,
             cloud_config_binding: None,
             mcp_ema_cancellation: crate::McpEmaCancellation::default(),
@@ -417,6 +451,10 @@ impl ConfigLayerStack {
                     )
                 }),
         )
+    }
+
+    pub fn feature_policy(&self) -> FeaturePolicy {
+        self.feature_policy
     }
 
     /// When disabled, explicit app tool preapprovals use normal approval checks.
@@ -673,7 +711,7 @@ impl ConfigLayerStack {
 
         let mut merged = TomlValue::Table(toml::map::Map::new());
         for layer in user_layers {
-            merge_toml_values(&mut merged, &layer.config);
+            merge_normalized_toml_values(&mut merged, self.normalized_layer_values(&layer.config));
         }
         Some(merged)
     }
@@ -813,6 +851,44 @@ impl ConfigLayerStack {
         Ok(self)
     }
 
+    /// Refresh settings and requirements while retaining the session's flags
+    /// and the host permissions that governed them when the session started.
+    pub fn rebuild_preserving_session(
+        &self,
+        refreshed: &Self,
+        project_layers: ProjectLayers,
+    ) -> std::io::Result<Self> {
+        let retain = |source: &ConfigLayerSource| {
+            matches!(source, ConfigLayerSource::SessionFlags)
+                || (project_layers == ProjectLayers::FromSession
+                    && matches!(source, ConfigLayerSource::Project { .. }))
+        };
+        let mut layers = refreshed
+            .all_layers_low_to_high()
+            .filter(|layer| !retain(&layer.name))
+            .chain(
+                self.all_layers_low_to_high()
+                    .filter(|layer| retain(&layer.name)),
+            )
+            .cloned()
+            .collect::<Vec<_>>();
+        layers.sort_by_key(|layer| layer.name.precedence());
+
+        let mut stack = Self::new_with_policy(
+            layers,
+            refreshed.requirements().clone(),
+            refreshed.requirements_toml().clone(),
+            self.feature_policy,
+        )?;
+        stack.app_tool_preapproval_disabled = self.app_tool_preapproval_disabled;
+        stack.startup_warnings = refreshed.startup_warnings.clone();
+        stack.cloud_config_binding = refreshed.cloud_config_binding.clone();
+        stack.applied_config_server = refreshed.applied_config_server.clone();
+        stack.ignore_user_and_project_exec_policy_rules =
+            refreshed.ignore_user_and_project_exec_policy_rules;
+        Ok(stack)
+    }
+
     /// Returns a new stack with the user layer copied from `other`, preserving
     /// every non-user layer already present in this stack.
     pub fn with_user_layer_from(&self, other: &Self) -> Self {
@@ -837,6 +913,14 @@ impl ConfigLayerStack {
         stack
     }
 
+    // Filter each layer before merging so a denied request cannot shadow a
+    // lower-priority opt-out or disagree with the reported field origin.
+    fn normalized_layer_values(&self, config: &TomlValue) -> TomlValue {
+        let mut values = normalize_key_aliases(config);
+        crate::filter_feature_settings(&mut values, self.feature_policy);
+        values
+    }
+
     /// Returns the merged config-layer view.
     ///
     /// Required provider definitions replace local entries before deserialization.
@@ -844,7 +928,8 @@ impl ConfigLayerStack {
     pub fn effective_config(&self) -> TomlValue {
         let mut merged = TomlValue::Table(toml::map::Map::new());
         for layer in self.layers_low_to_high() {
-            merge_toml_values(&mut merged, &layer.name.effective_values(&layer.config));
+            let values = self.normalized_layer_values(&layer.name.effective_values(&layer.config));
+            merge_normalized_toml_values(&mut merged, values);
         }
         if let Some(definitions) = &self.model_provider_requirements {
             crate::model_provider_requirements::apply(
@@ -879,7 +964,7 @@ impl ConfigLayerStack {
         let mut provider_paths = vec!["features.network_proxy.credentials.".to_string()];
 
         for layer in self.layers_low_to_high() {
-            let config = normalize_key_aliases(&layer.name.effective_values(&layer.config));
+            let config = self.normalized_layer_values(&layer.name.effective_values(&layer.config));
             if let Some(profiles) = config.get("profiles").and_then(TomlValue::as_table) {
                 provider_paths.extend(
                     profiles

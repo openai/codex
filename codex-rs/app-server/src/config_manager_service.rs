@@ -333,8 +333,11 @@ impl ConfigManager {
             ));
         }
 
+        // Let strict writes repair a denied setting before checking the edited user layer.
+        let mut overrides = self.loader_overrides().clone();
+        overrides.editing_user_config = self.strict_config();
         let layers = self
-            .load_thread_agnostic_config()
+            .load_config_layers_with_overrides(/*cwd*/ None, overrides)
             .await
             .map_err(|err| ConfigManagerError::io("failed to load configuration", err))?;
         let user_layer = match layers.get_active_user_layer() {
@@ -504,7 +507,18 @@ impl ConfigManager {
             }
         }
 
-        validate_config(&user_config).map_err(|err| {
+        // Strict writes must leave a valid user layer. Other writes can retain stale
+        // settings, but must never persist a new blocked request.
+        let mut candidate = user_config.clone();
+        for key in codex_config::filter_feature_settings(&mut candidate, layers.feature_policy()) {
+            if self.strict_config() || written_features.contains(&key) {
+                return Err(ConfigManagerError::write(
+                    ConfigWriteErrorCode::ConfigValidationError,
+                    format!("The host does not allow `features.{key}`."),
+                ));
+            }
+        }
+        validate_config(&candidate).map_err(|err| {
             ConfigManagerError::write(
                 ConfigWriteErrorCode::ConfigValidationError,
                 format!("Invalid configuration: {err}"),
@@ -518,7 +532,7 @@ impl ConfigManager {
                 )
             })
         };
-        let candidate = parse_config(user_config.clone())?;
+        let candidate = parse_config(candidate)?;
         if let Some(requirements) = layers.requirements().feature_requirements.as_ref() {
             // A table upsert can leave sibling features from an older config. Validate
             // the final values of the supplied features, even for explicit no-op edits.
@@ -542,6 +556,7 @@ impl ConfigManager {
                 &candidate,
                 &explicit,
                 Some(requirements),
+                layers.feature_policy(),
             )
             .map_err(|err| {
                 ConfigManagerError::write(

@@ -1,14 +1,15 @@
 use super::Config;
 use super::ConfigTomlLoadResult;
 use super::ManagedFeatures;
+use super::bootstrap_http_client_factory;
 use super::configured_chatgpt_base_url;
-use super::resolve_bootstrap_auth_route_config;
 use codex_config::types::AuthKeyringBackendKind;
 use codex_features::Feature;
 use codex_features::FeatureConfigSource;
 use codex_features::FeatureOverrides;
 use codex_features::Features;
 use codex_login::AuthConfig;
+use codex_login::AuthRouteConfig;
 use codex_model_provider::ChatgptBaseUrl;
 use std::path::Path;
 
@@ -60,19 +61,21 @@ pub fn bootstrap_auth_config(
                 .collect::<Vec<_>>()
         })
         .filter(|workspaces| !workspaces.is_empty());
+    let features = bootstrap_features(bootstrap_config)?;
     let mut auth_config = AuthConfig {
         codex_home: codex_home.to_path_buf(),
         auth_credentials_store_mode: config.cli_auth_credentials_store.unwrap_or_default(),
-        keyring_backend_kind: resolve_bootstrap_auth_keyring_backend_kind(bootstrap_config)?,
+        keyring_backend_kind: auth_keyring_backend_kind_from_secret_auth_storage(
+            features.enabled(Feature::SecretAuthStorage),
+        ),
         forced_login_method: config.forced_login_method,
         chatgpt_base_url: configured_chatgpt_base_url(config, &bootstrap_config.config_layer_stack)
             .map(str::to_owned),
         forced_chatgpt_workspace_id,
         managed_auth_policy: requirements.managed_auth_policy(),
-        auth_route_config: resolve_bootstrap_auth_route_config(
-            config,
-            requirements.feature_requirements.as_ref(),
-        )?,
+        auth_route_config: AuthRouteConfig::from_http_client_factory(
+            bootstrap_http_client_factory(&features),
+        ),
     };
     if let Some(required) = requirements.cli_auth_credentials_store.as_ref() {
         auth_config.auth_credentials_store_mode = required.value;
@@ -88,6 +91,12 @@ pub fn bootstrap_auth_config(
 pub fn resolve_bootstrap_auth_keyring_backend_kind(
     bootstrap_config: &ConfigTomlLoadResult,
 ) -> std::io::Result<AuthKeyringBackendKind> {
+    Ok(auth_keyring_backend_kind_from_secret_auth_storage(
+        bootstrap_features(bootstrap_config)?.enabled(Feature::SecretAuthStorage),
+    ))
+}
+
+fn bootstrap_features(bootstrap_config: &ConfigTomlLoadResult) -> std::io::Result<ManagedFeatures> {
     let config_toml = &bootstrap_config.config_toml;
     let features = Features::from_sources(
         FeatureConfigSource {
@@ -97,17 +106,16 @@ pub fn resolve_bootstrap_auth_keyring_backend_kind(
         FeatureConfigSource::default(),
         FeatureOverrides::default(),
     );
-    let managed_features = ManagedFeatures::from_configured(
+    ManagedFeatures::from_configured_with_policy(
         features,
         bootstrap_config
             .config_layer_stack
             .requirements()
             .feature_requirements
             .clone(),
-    )?;
-    Ok(auth_keyring_backend_kind_from_secret_auth_storage(
-        managed_features.enabled(Feature::SecretAuthStorage),
-    ))
+        &mut Vec::new(),
+        bootstrap_config.config_layer_stack.feature_policy(),
+    )
 }
 
 fn auth_keyring_backend_kind_from_secret_auth_storage(

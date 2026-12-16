@@ -1,17 +1,15 @@
+use super::LayerOptions;
 #[cfg(target_os = "macos")]
 use super::macos::ManagedAdminConfigLayer;
 #[cfg(target_os = "macos")]
 use super::macos::load_managed_admin_config_layer;
-use crate::config_toml::ConfigToml;
 use crate::diagnostics::config_error_from_toml;
 use crate::diagnostics::io_error_from_config_error;
 use crate::state::LoaderOverrides;
-use crate::strict_config::config_error_from_ignored_toml_value_fields;
 use codex_file_system::ExecutorFileSystem;
 #[cfg(windows)]
 use codex_file_system::GetMetadataOptions;
 use codex_utils_absolute_path::AbsolutePathBuf;
-use codex_utils_absolute_path::AbsolutePathBufGuard;
 use codex_utils_path_uri::PathUri;
 use std::io;
 use std::path::Path;
@@ -103,6 +101,10 @@ pub(super) async fn load_config_layers_internal(
     #[cfg(not(windows))]
     let startup_warnings = Vec::new();
 
+    let options = LayerOptions {
+        strict_config,
+        feature_policy: overrides.feature_policy,
+    };
     let managed_config = if ignore_default_managed_config {
         None
     } else {
@@ -110,7 +112,7 @@ pub(super) async fn load_config_layers_internal(
             fs,
             &managed_config_path,
             /*log_missing_as_info*/ false,
-            strict_config,
+            options,
         )
         .await?
         .map(|loaded| MangedConfigFromFile {
@@ -120,13 +122,10 @@ pub(super) async fn load_config_layers_internal(
     };
 
     #[cfg(target_os = "macos")]
-    let managed_preferences = load_managed_admin_config_layer(
-        managed_preferences_base64.as_deref(),
-        strict_config,
-        codex_home,
-    )
-    .await?
-    .map(map_managed_admin_layer);
+    let managed_preferences =
+        load_managed_admin_config_layer(managed_preferences_base64.as_deref(), options, codex_home)
+            .await?
+            .map(map_managed_admin_layer);
 
     #[cfg(not(target_os = "macos"))]
     let managed_preferences = None;
@@ -151,7 +150,7 @@ pub(super) async fn read_config_from_path(
     fs: &dyn ExecutorFileSystem,
     path: &AbsolutePathBuf,
     log_missing_as_info: bool,
-    strict_config: bool,
+    options: LayerOptions,
 ) -> io::Result<Option<TomlValue>> {
     let path_uri = PathUri::from_abs_path(path);
     match fs
@@ -160,8 +159,20 @@ pub(super) async fn read_config_from_path(
     {
         Ok(contents) => match toml::from_str::<TomlValue>(&contents) {
             Ok(value) => {
-                if strict_config {
-                    validate_config_toml_strictly(path, &contents, &value)?;
+                if options.strict_config {
+                    let base_dir = path.as_path().parent().ok_or_else(|| {
+                        io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            format!("Config file {} has no parent directory", path.display()),
+                        )
+                    })?;
+                    super::validate_config_toml_strictly(
+                        path.as_path(),
+                        &contents,
+                        &value,
+                        base_dir,
+                        options.feature_policy,
+                    )?;
                 }
                 Ok(Some(value))
             }
@@ -188,33 +199,6 @@ pub(super) async fn read_config_from_path(
             Err(err)
         }
     }
-}
-
-fn validate_config_toml_strictly(
-    path: &AbsolutePathBuf,
-    contents: &str,
-    value: &TomlValue,
-) -> io::Result<()> {
-    let Some(base_dir) = path.as_path().parent() else {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("Config file {} has no parent directory", path.display()),
-        ));
-    };
-    let _guard = AbsolutePathBufGuard::new(base_dir);
-    if let Some(config_error) = config_error_from_ignored_toml_value_fields::<ConfigToml>(
-        path.as_path(),
-        contents,
-        value.clone(),
-    ) {
-        return Err(io_error_from_config_error(
-            io::ErrorKind::InvalidData,
-            config_error,
-            /*source*/ None,
-        ));
-    }
-
-    Ok(())
 }
 
 /// Return the legacy managed config path.

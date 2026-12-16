@@ -58,9 +58,13 @@ fn layers_are_returned_in_stack_order() {
 #[test]
 fn strict_layers_reject_unknown_config_fields() {
     let base_dir = base_dir();
-    let err = cloud_config_layers_from_fragments_strict(
+    let err = cloud_config_layers_from_fragments_with_options(
         vec![fragment("strict", "Strict layer", "unknown_key = true")],
         &base_dir,
+        LayerOptions {
+            strict_config: true,
+            ..Default::default()
+        },
     )
     .expect_err("strict config should reject unknown fields");
 
@@ -78,7 +82,7 @@ fn strict_layers_reject_unknown_config_fields() {
 
 #[test]
 fn strict_layers_reject_forged_mcp_upstream_urls() {
-    let err = cloud_config_layers_from_fragments_strict(
+    let err = cloud_config_layers_from_fragments_with_options(
         vec![fragment(
             "strict",
             "Strict layer",
@@ -89,6 +93,10 @@ upstream_url = "https://docs.example.com/mcp"
 "#,
         )],
         &base_dir(),
+        LayerOptions {
+            strict_config: true,
+            ..Default::default()
+        },
     )
     .expect_err("a configuration layer cannot set the upstream URL");
 

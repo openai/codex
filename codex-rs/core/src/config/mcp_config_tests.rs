@@ -757,6 +757,10 @@ async fn rebuild_with_session_layers_refreshes_requirements() -> std::io::Result
         config.config_layer_stack.applied_config_server(),
         refreshed_layer_stack.applied_config_server()
     );
+    assert_eq!(
+        config.config_layer_stack.startup_warnings(),
+        refreshed_layer_stack.startup_warnings()
+    );
 
     // User-only refreshes keep this policy; managed refreshes must supply it.
     let mut missing_policy = config.clone();

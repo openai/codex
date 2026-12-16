@@ -449,6 +449,7 @@ pub(crate) fn resolve_runtime_auth_mode(
 pub(crate) fn validate_explicit_feature_settings_in_config_toml(
     cfg: &ConfigToml,
     feature_requirements: Option<&Sourced<FeatureRequirementsToml>>,
+    policy: FeaturePolicy,
 ) -> std::io::Result<()> {
     let Some(Sourced {
         value: feature_requirements,
@@ -461,7 +462,7 @@ pub(crate) fn validate_explicit_feature_settings_in_config_toml(
     let pinned_features = parse_feature_requirements(
         feature_requirements.clone(),
         source,
-        FeaturePolicy::default(),
+        policy,
         /*startup_warnings*/ None,
     );
     if pinned_features.is_empty() {
@@ -492,6 +493,7 @@ pub(crate) fn validate_explicit_feature_settings_in_config_toml(
 pub(crate) fn validate_feature_requirements_in_config_toml(
     cfg: &ConfigToml,
     feature_requirements: Option<&Sourced<FeatureRequirementsToml>>,
+    policy: FeaturePolicy,
 ) -> std::io::Result<()> {
     let configured_features = Features::from_sources(
         FeatureConfigSource {
@@ -501,5 +503,11 @@ pub(crate) fn validate_feature_requirements_in_config_toml(
         FeatureConfigSource::default(),
         FeatureOverrides::default(),
     );
-    ManagedFeatures::from_configured(configured_features, feature_requirements.cloned()).map(|_| ())
+    ManagedFeatures::from_configured_with_policy(
+        configured_features,
+        feature_requirements.cloned(),
+        &mut Vec::new(),
+        policy,
+    )
+    .map(|_| ())
 }

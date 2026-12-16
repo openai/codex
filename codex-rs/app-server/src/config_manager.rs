@@ -228,6 +228,10 @@ impl ConfigManager {
         &self.loader_overrides
     }
 
+    pub(crate) fn strict_config(&self) -> bool {
+        self.strict_config
+    }
+
     pub(crate) fn current_cli_overrides(&self) -> Vec<(String, TomlValue)> {
         self.cli_overrides
             .read()
@@ -1000,6 +1004,15 @@ impl ConfigManager {
         &self,
         cwd: Option<AbsolutePathBuf>,
     ) -> std::io::Result<ConfigLayerStack> {
+        self.load_config_layers_with_overrides(cwd, self.loader_overrides().clone())
+            .await
+    }
+
+    pub(crate) async fn load_config_layers_with_overrides(
+        &self,
+        cwd: Option<AbsolutePathBuf>,
+        loader_overrides: LoaderOverrides,
+    ) -> std::io::Result<ConfigLayerStack> {
         let policy_load = self.refresh_application_network_policy().await?;
         let result = load_config_layers_state(
             LOCAL_FS.as_ref(),
@@ -1007,7 +1020,7 @@ impl ConfigManager {
             cwd,
             &self.current_cli_overrides(),
             codex_config::ConfigLoadOptions {
-                loader_overrides: self.loader_overrides().clone(),
+                loader_overrides,
                 strict_config: self.strict_config,
                 cloud_config_bundle: policy_load.cloud_config.clone(),
             },

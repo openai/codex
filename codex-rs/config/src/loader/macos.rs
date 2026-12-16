@@ -3,16 +3,14 @@
 //! Ordinary user defaults must never become trusted managed configuration layers.
 //! Forced values must be strings containing base64-encoded TOML.
 
+use super::LayerOptions;
 use crate::RequirementsLayerEntry;
 use crate::config_requirements::RequirementSource;
-use crate::config_toml::ConfigToml;
 use crate::diagnostics::ConfigDiagnosticSource;
 use crate::diagnostics::config_error_from_toml_for_source;
 use crate::diagnostics::io_error_from_config_error;
-use crate::strict_config::config_error_from_ignored_toml_value_fields_for_source_name;
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
-use codex_utils_absolute_path::AbsolutePathBufGuard;
 use core_foundation::base::Boolean;
 use core_foundation::base::CFType;
 use core_foundation::base::TCFType;
@@ -56,7 +54,7 @@ pub(super) fn has_managed_preferences() -> io::Result<bool> {
 
 pub(crate) async fn load_managed_admin_config_layer(
     override_base64: Option<&str>,
-    strict_config: bool,
+    options: LayerOptions,
     base_dir: &Path,
 ) -> io::Result<Option<ManagedAdminConfigLayer>> {
     if let Some(encoded) = override_base64 {
@@ -64,12 +62,12 @@ pub(crate) async fn load_managed_admin_config_layer(
         return if trimmed.is_empty() {
             Ok(None)
         } else {
-            parse_managed_config_base64(trimmed, strict_config, base_dir).map(Some)
+            parse_managed_config_base64(trimmed, options, base_dir).map(Some)
         };
     }
 
     let base_dir = base_dir.to_path_buf();
-    match task::spawn_blocking(move || load_managed_admin_config(strict_config, &base_dir)).await {
+    match task::spawn_blocking(move || load_managed_admin_config(options, &base_dir)).await {
         Ok(result) => result,
         Err(join_err) => {
             if join_err.is_cancelled() {
@@ -83,13 +81,13 @@ pub(crate) async fn load_managed_admin_config_layer(
 }
 
 fn load_managed_admin_config(
-    strict_config: bool,
+    options: LayerOptions,
     base_dir: &Path,
 ) -> io::Result<Option<ManagedAdminConfigLayer>> {
     load_managed_preference(MANAGED_PREFERENCES_CONFIG_KEY)?
         .as_deref()
         .map(str::trim)
-        .map(|encoded| parse_managed_config_base64(encoded, strict_config, base_dir))
+        .map(|encoded| parse_managed_config_base64(encoded, options, base_dir))
         .transpose()
 }
 
@@ -219,7 +217,7 @@ fn load_managed_preference_with(
 
 fn parse_managed_config_base64(
     encoded: &str,
-    strict_config: bool,
+    options: LayerOptions,
     base_dir: &Path,
 ) -> io::Result<ManagedAdminConfigLayer> {
     let raw_toml = decode_managed_preferences_base64(encoded)?;
@@ -227,7 +225,7 @@ fn parse_managed_config_base64(
         format!("{MANAGED_PREFERENCES_APPLICATION_ID}:{MANAGED_PREFERENCES_CONFIG_KEY}");
     let parsed = toml::from_str::<TomlValue>(&raw_toml).map_err(|err| {
         tracing::error!("Failed to parse managed config TOML: {err}");
-        if strict_config {
+        if options.strict_config {
             let config_error = config_error_from_toml_for_source(
                 ConfigDiagnosticSource::DisplayName(&source_name),
                 &raw_toml,
@@ -239,13 +237,13 @@ fn parse_managed_config_base64(
         }
     })?;
 
-    validate_managed_config_toml_strictly_if_requested(
-        strict_config,
-        &source_name,
-        &raw_toml,
-        &parsed,
-        base_dir,
-    )?;
+    if let Some(error) = options.named_source_error(&source_name, &raw_toml, &parsed, base_dir) {
+        return Err(io_error_from_config_error(
+            io::ErrorKind::InvalidData,
+            error,
+            /*source*/ None,
+        ));
+    }
     match parsed {
         TomlValue::Table(parsed) => Ok(ManagedAdminConfigLayer {
             config: TomlValue::Table(parsed),
@@ -258,32 +256,6 @@ fn parse_managed_config_base64(
                 "managed config root must be a table",
             ))
         }
-    }
-}
-
-fn validate_managed_config_toml_strictly_if_requested(
-    strict_config: bool,
-    source_name: &str,
-    raw_toml: &str,
-    parsed: &TomlValue,
-    base_dir: &Path,
-) -> io::Result<()> {
-    if !strict_config {
-        return Ok(());
-    }
-
-    let _guard = AbsolutePathBufGuard::new(base_dir);
-    if let Some(config_error) = config_error_from_ignored_toml_value_fields_for_source_name::<
-        ConfigToml,
-    >(source_name, raw_toml, parsed.clone())
-    {
-        Err(io_error_from_config_error(
-            io::ErrorKind::InvalidData,
-            config_error,
-            /*source*/ None,
-        ))
-    } else {
-        Ok(())
     }
 }
 

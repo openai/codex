@@ -9,8 +9,8 @@ use crate::ConfigLayerEntry;
 use crate::RequirementSource;
 use crate::RequirementsLayerEntry;
 use crate::cloud_config_layers::CloudConfigLayerError;
-use crate::cloud_config_layers::cloud_config_layers_from_fragments_strict;
-use crate::cloud_config_layers_from_fragments;
+use crate::cloud_config_layers::cloud_config_layers_from_fragments_with_options;
+use crate::loader::LayerOptions;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use futures::future::BoxFuture;
 use futures::future::FutureExt;
@@ -116,20 +116,27 @@ impl CloudConfigBundleLayers {
         bundle: CloudConfigBundle,
         base_dir: &AbsolutePathBuf,
     ) -> Result<Self, CloudConfigLayerError> {
-        Self::from_bundle_impl(bundle, base_dir, /*strict_config*/ false)
+        Self::from_bundle_with_options(bundle, base_dir, LayerOptions::default())
     }
 
     pub fn from_bundle_strict_config(
         bundle: CloudConfigBundle,
         base_dir: &AbsolutePathBuf,
     ) -> Result<Self, CloudConfigLayerError> {
-        Self::from_bundle_impl(bundle, base_dir, /*strict_config*/ true)
+        Self::from_bundle_with_options(
+            bundle,
+            base_dir,
+            LayerOptions {
+                strict_config: true,
+                ..Default::default()
+            },
+        )
     }
 
-    fn from_bundle_impl(
+    pub(crate) fn from_bundle_with_options(
         bundle: CloudConfigBundle,
         base_dir: &AbsolutePathBuf,
-        strict_config: bool,
+        options: LayerOptions,
     ) -> Result<Self, CloudConfigLayerError> {
         // Keep this destructuring exhaustive so adding a new bundle bucket forces
         // an explicit choice about how it becomes layer data.
@@ -141,11 +148,11 @@ impl CloudConfigBundleLayers {
             requirements_toml,
         } = bundle;
 
-        let enterprise_managed_config = if strict_config {
-            cloud_config_layers_from_fragments_strict(config_enterprise_managed, base_dir)?
-        } else {
-            cloud_config_layers_from_fragments(config_enterprise_managed, base_dir)?
-        };
+        let enterprise_managed_config = cloud_config_layers_from_fragments_with_options(
+            config_enterprise_managed,
+            base_dir,
+            options,
+        )?;
 
         let enterprise_managed_requirements = requirements_toml
             .into_layers()
