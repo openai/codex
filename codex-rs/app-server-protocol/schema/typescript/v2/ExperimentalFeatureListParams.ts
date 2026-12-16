@@ -16,4 +16,12 @@ limit?: number | null,
  * existing thread so enablement is computed from that thread's refreshed
  * config, including project-local config for the thread's cwd.
  */
-threadId?: string | null, };
+threadId?: string | null,
+/**
+ * Restrict the catalog to these names before pagination. Unknown names are ignored.
+ */
+names?: Array<string> | null,
+/**
+ * Return this page in `states` instead of `data`, keeping any display text.
+ */
+compact?: boolean | null, };

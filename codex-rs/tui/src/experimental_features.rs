@@ -40,6 +40,8 @@ pub(crate) fn fetch(
                                 cursor,
                                 limit: Some(100),
                                 thread_id: thread_id.map(|id| id.to_string()),
+                                names: None,
+                                compact: None,
                             },
                         },
                     )

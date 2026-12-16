@@ -1504,12 +1504,24 @@ class ExperimentalFeatureListParams(BaseModel):
     model_config = ConfigDict(
         populate_by_name=True,
     )
+    compact: Annotated[
+        bool | None,
+        Field(
+            description="Return this page in `states` instead of `data`, keeping any display text."
+        ),
+    ] = None
     cursor: Annotated[
         str | None, Field(description="Opaque pagination cursor returned by a previous call.")
     ] = None
     limit: Annotated[
         int | None,
         Field(description="Optional page size; defaults to a reasonable server-side value.", ge=0),
+    ] = None
+    names: Annotated[
+        list[str] | None,
+        Field(
+            description="Restrict the catalog to these names before pagination. Unknown names are ignored."
+        ),
     ] = None
     thread_id: Annotated[
         str | None,
@@ -1526,6 +1538,17 @@ class ExperimentalFeatureStage(Enum):
     stable = "stable"
     deprecated = "deprecated"
     removed = "removed"
+
+
+class ExperimentalFeatureState1(RootModel[tuple[str, ExperimentalFeatureStage, bool, bool]]):
+    root: Annotated[
+        tuple[str, ExperimentalFeatureStage, bool, bool],
+        Field(
+            description="`[name, stage, enabled, defaultEnabled]` when all display fields are null, otherwise the complete feature record.",
+            max_length=4,
+            min_length=4,
+        ),
+    ]
 
 
 class ExternalAgentConfigDetectParams(BaseModel):
@@ -9373,18 +9396,13 @@ class ExperimentalFeature(BaseModel):
     ]
 
 
-class ExperimentalFeatureListResponse(BaseModel):
-    model_config = ConfigDict(
-        populate_by_name=True,
-    )
-    data: list[ExperimentalFeature]
-    next_cursor: Annotated[
-        str | None,
+class ExperimentalFeatureState(RootModel[ExperimentalFeatureState1 | ExperimentalFeature]):
+    root: Annotated[
+        ExperimentalFeatureState1 | ExperimentalFeature,
         Field(
-            alias="nextCursor",
-            description="Opaque cursor to pass to the next call to continue after the last item. If None, there are no more items to return.",
+            description="`[name, stage, enabled, defaultEnabled]` when all display fields are null, otherwise the complete feature record."
         ),
-    ] = None
+    ]
 
 
 class ExternalAgentConfigImportHistoryRecordSuccessParams(BaseModel):
@@ -12866,6 +12884,26 @@ class ErrorNotification(BaseModel):
     thread_id: Annotated[str, Field(alias="threadId")]
     turn_id: Annotated[str, Field(alias="turnId")]
     will_retry: Annotated[bool, Field(alias="willRetry")]
+
+
+class ExperimentalFeatureListResponse(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    data: Annotated[
+        list[ExperimentalFeature], Field(description="Full feature records, empty in compact mode.")
+    ]
+    next_cursor: Annotated[
+        str | None,
+        Field(
+            alias="nextCursor",
+            description="Opaque cursor to pass to the next call to continue after the last item. If None, there are no more items to return.",
+        ),
+    ] = None
+    states: Annotated[
+        list[ExperimentalFeatureState] | None,
+        Field(description="Compact rows in catalog order. Omitted for a regular or empty page."),
+    ] = None
 
 
 class ExternalAgentConfigImportCompletedNotification(BaseModel):

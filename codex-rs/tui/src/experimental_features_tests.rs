@@ -31,7 +31,10 @@ async fn experimental_features_rpc_paginates_thread_config_and_bounds_bad_server
                         request.params,
                         Some(json!({
                             "cursor": if page == 0 { None } else { Some(page.to_string()) },
-                            "limit": 100, "threadId": thread_id.to_string()
+                            "limit": 100,
+                            "threadId": thread_id.to_string(),
+                            "names": null,
+                            "compact": null
                         }))
                     );
                     page += 1;

@@ -592,6 +592,7 @@ def generate_v2_all(schema_dir: Path, *, format_output: bool = True) -> None:
                 "--target-python-version",
                 "3.10",
                 "--use-standard-collections",
+                "--use-tuple-for-fixed-items",
                 "--enum-field-as-literal",
                 "one",
                 "--field-constraints",

@@ -7895,6 +7895,13 @@
     "ExperimentalFeatureListParams": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "properties": {
+        "compact": {
+          "description": "Return this page in `states` instead of `data`, keeping any display text.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "cursor": {
           "description": "Opaque pagination cursor returned by a previous call.",
           "type": [
@@ -7911,6 +7918,17 @@
             "null"
           ]
         },
+        "names": {
+          "description": "Restrict the catalog to these names before pagination. Unknown names are ignored.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ],
+          "uniqueItems": true
+        },
         "threadId": {
           "description": "Optional loaded thread id. Pass this when showing feature state for an existing thread so enablement is computed from that thread's refreshed config, including project-local config for the thread's cwd.",
           "type": [
@@ -7926,6 +7944,7 @@
       "$schema": "http://json-schema.org/draft-07/schema#",
       "properties": {
         "data": {
+          "description": "Full feature records, empty in compact mode.",
           "items": {
             "$ref": "#/definitions/ExperimentalFeature"
           },
@@ -7937,6 +7956,13 @@
             "string",
             "null"
           ]
+        },
+        "states": {
+          "description": "Compact rows in catalog order. Omitted for a regular or empty page.",
+          "items": {
+            "$ref": "#/definitions/ExperimentalFeatureState"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -7983,6 +8009,33 @@
           "type": "string"
         }
       ]
+    },
+    "ExperimentalFeatureState": {
+      "anyOf": [
+        {
+          "items": [
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "#/definitions/ExperimentalFeatureStage"
+            },
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "boolean"
+            }
+          ],
+          "maxItems": 4,
+          "minItems": 4,
+          "type": "array"
+        },
+        {
+          "$ref": "#/definitions/ExperimentalFeature"
+        }
+      ],
+      "description": "`[name, stage, enabled, defaultEnabled]` when all display fields are null, otherwise the complete feature record."
     },
     "ExternalAgentConfigDetectParams": {
       "$schema": "http://json-schema.org/draft-07/schema#",

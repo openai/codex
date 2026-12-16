@@ -91,10 +91,38 @@
           "type": "string"
         }
       ]
+    },
+    "ExperimentalFeatureState": {
+      "anyOf": [
+        {
+          "items": [
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "#/definitions/ExperimentalFeatureStage"
+            },
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "boolean"
+            }
+          ],
+          "maxItems": 4,
+          "minItems": 4,
+          "type": "array"
+        },
+        {
+          "$ref": "#/definitions/ExperimentalFeature"
+        }
+      ],
+      "description": "`[name, stage, enabled, defaultEnabled]` when all display fields are null, otherwise the complete feature record."
     }
   },
   "properties": {
     "data": {
+      "description": "Full feature records, empty in compact mode.",
       "items": {
         "$ref": "#/definitions/ExperimentalFeature"
       },
@@ -106,6 +134,13 @@
         "string",
         "null"
       ]
+    },
+    "states": {
+      "description": "Compact rows in catalog order. Omitted for a regular or empty page.",
+      "items": {
+        "$ref": "#/definitions/ExperimentalFeatureState"
+      },
+      "type": "array"
     }
   },
   "required": [

@@ -106,10 +106,37 @@ async fn experimental_feature_list_returns_feature_metadata_with_stage() -> Resu
         .collect::<Vec<_>>();
     let expected = ExperimentalFeatureListResponse {
         data: expected_data,
+        states: Vec::new(),
         next_cursor: None,
     };
 
     assert_eq!(actual, expected);
+
+    let request_id = mcp
+        .send_experimental_feature_list_request(ExperimentalFeatureListParams {
+            cursor: None,
+            limit: None,
+            thread_id: None,
+            names: None,
+            compact: Some(true),
+        })
+        .await?;
+    let compact: serde_json::Value = read_response(&mut mcp, request_id).await?;
+    let states = expected
+        .data
+        .iter()
+        .map(|flag| {
+            if flag.stage == ExperimentalFeatureStage::Beta {
+                json!(flag)
+            } else {
+                json!([flag.name, flag.stage, flag.enabled, flag.default_enabled])
+            }
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        compact,
+        json!({"data": [], "states": states, "nextCursor": null})
+    );
     Ok(())
 }
 
@@ -129,7 +156,13 @@ async fn experimental_feature_list_reports_managed_in_app_voice() -> Result<()> 
     let requirements =
         read_response::<ConfigRequirementsReadResponse>(&mut mcp, request_id).await?;
     let request_id = mcp
-        .send_experimental_feature_list_request(ExperimentalFeatureListParams::default())
+        .send_experimental_feature_list_request(ExperimentalFeatureListParams {
+            cursor: None,
+            limit: Some(1),
+            thread_id: None,
+            names: Some(["in_app_voice".to_string(), "unknown".to_string()].into()),
+            compact: None,
+        })
         .await?;
     let features = read_response::<ExperimentalFeatureListResponse>(&mut mcp, request_id).await?;
 
@@ -138,14 +171,12 @@ async fn experimental_feature_list_reports_managed_in_app_voice() -> Result<()> 
             requirements
                 .requirements
                 .and_then(|requirements| requirements.feature_requirements),
-            features
-                .data
-                .into_iter()
-                .find(|feature| feature.name == "in_app_voice"),
+            features.data,
+            features.next_cursor,
         ),
         (
             Some(BTreeMap::from([("in_app_voice".to_string(), false)])),
-            Some(ExperimentalFeature {
+            vec![ExperimentalFeature {
                 name: "in_app_voice".to_string(),
                 stage: ExperimentalFeatureStage::Stable,
                 display_name: None,
@@ -153,7 +184,8 @@ async fn experimental_feature_list_reports_managed_in_app_voice() -> Result<()> 
                 announcement: None,
                 enabled: false,
                 default_enabled: true,
-            }),
+            }],
+            None,
         ),
     );
     Ok(())
@@ -233,6 +265,8 @@ memories = true
             cursor: None,
             limit: None,
             thread_id: Some(thread.id),
+            names: None,
+            compact: None,
         })
         .await?;
 
@@ -261,6 +295,8 @@ async fn experimental_feature_list_rejects_unknown_thread_id() -> Result<()> {
             cursor: None,
             limit: None,
             thread_id: Some("00000000-0000-4000-8000-000000000001".to_string()),
+            names: None,
+            compact: None,
         })
         .await?;
     let JSONRPCError { error, .. } = timeout(
