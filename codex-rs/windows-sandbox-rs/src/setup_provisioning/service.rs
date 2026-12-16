@@ -35,6 +35,7 @@ pub fn provision_sandbox_in_process(
         otel: codex_otel::global_statsig_metrics_settings(),
         real_user: real_user.to_string(),
         user_profile: None,
+        allow_profile_listing: false,
         mode: SetupMode::ProvisionOnly,
         runtime,
         refresh_only: false,

@@ -194,7 +194,7 @@ fn noninheriting_read_attributes_preserve_unprotected_child_dacl() {
         ensure_allow_mask_aces_with_inheritance(
             parent.path(),
             &[target.as_ptr()],
-            FILE_READ_ATTRIBUTES,
+            FILE_READ_ATTRIBUTES | windows_sys::Win32::Storage::FileSystem::FILE_READ_EA,
             /*inheritance*/ 0,
         )
         .unwrap()
@@ -221,6 +221,17 @@ fn noninheriting_read_attributes_preserve_unprotected_child_dacl() {
     assert!(allows(FILE_READ_ATTRIBUTES).unwrap());
     assert!(!allows(FILE_LIST_DIRECTORY).unwrap());
     assert!(!unsafe { profile.grant_attributes(sid) }.unwrap());
+    let original = acl_snapshot(path);
+    let list = |who, enabled| unsafe { profile.set_listing(who, enabled) }.unwrap();
+    list(sid, true);
+    assert!(allows(FILE_LIST_DIRECTORY | super::SYNCHRONIZE).unwrap());
+    assert_eq!(acl_snapshot(&child), before);
+    list(sid, false);
+    assert_eq!(acl_snapshot(path), original);
+    assert_eq!(acl_snapshot(&child), before);
+    // The existing entry with an unrelated right must stay untouched.
+    list(target.as_ptr(), true);
+    assert_eq!(acl_snapshot(path), original);
 
     unsafe { super::add_deny_read_ace(&child, sid) }.unwrap();
     let before = acl_snapshot(&child);

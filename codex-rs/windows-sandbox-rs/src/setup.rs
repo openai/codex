@@ -364,6 +364,8 @@ pub(crate) fn run_setup_refresh_inner(
         command_cwd: request.command_cwd.to_path_buf(),
         read_roots,
         write_roots,
+        allow_profile_listing: request.permissions.has_full_disk_read_access()
+            && overrides.read_roots.is_none(),
         deny_read_paths,
         deny_write_paths,
         proxy_ports: offline_proxy_settings.proxy_ports,
@@ -742,6 +744,7 @@ struct ElevationPayload {
     real_user: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     user_profile: Option<PathBuf>,
+    allow_profile_listing: bool,
     mode: SetupMode,
     #[serde(default, skip_serializing_if = "SetupRuntime::is_legacy")]
     runtime: SetupRuntime,
@@ -1191,6 +1194,7 @@ fn elevated_provisioning_payload(
         real_user,
         otel: codex_otel::global_statsig_metrics_settings(),
         user_profile: None,
+        allow_profile_listing: false,
         mode: SetupMode::InteractiveProvision,
         runtime: SetupRuntime::Legacy,
         refresh_only: false,
@@ -1274,6 +1278,7 @@ pub fn run_elevated_provisioning_setup_with_retained_handles(
         user_profile: std::env::var_os("USERPROFILE")
             .filter(|value| !value.is_empty())
             .map(PathBuf::from),
+        allow_profile_listing: false,
         mode: SetupMode::ProvisionOnly,
         runtime,
         refresh_only: false,

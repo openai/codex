@@ -11,6 +11,8 @@ use std::fs::OpenOptions;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
 use std::path::Path;
+use windows::Win32::Foundation::HLOCAL as LocalAllocHandle;
+use windows::core::Owned;
 use windows_sys::Win32::Foundation::CloseHandle;
 use windows_sys::Win32::Foundation::ERROR_SUCCESS;
 use windows_sys::Win32::Foundation::HANDLE;
@@ -56,6 +58,7 @@ use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
 use windows_sys::Win32::Storage::FileSystem::FILE_GENERIC_EXECUTE;
 use windows_sys::Win32::Storage::FileSystem::FILE_GENERIC_READ;
 use windows_sys::Win32::Storage::FileSystem::FILE_GENERIC_WRITE;
+use windows_sys::Win32::Storage::FileSystem::FILE_LIST_DIRECTORY;
 use windows_sys::Win32::Storage::FileSystem::FILE_READ_ATTRIBUTES;
 use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_DELETE;
 use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
@@ -66,6 +69,7 @@ use windows_sys::Win32::Storage::FileSystem::FILE_WRITE_EA;
 use windows_sys::Win32::Storage::FileSystem::GetFinalPathNameByHandleW;
 use windows_sys::Win32::Storage::FileSystem::OPEN_EXISTING;
 use windows_sys::Win32::Storage::FileSystem::READ_CONTROL;
+use windows_sys::Win32::Storage::FileSystem::SYNCHRONIZE;
 use windows_sys::Win32::Storage::FileSystem::VOLUME_NAME_NONE;
 use windows_sys::Win32::Storage::FileSystem::WRITE_DAC;
 use windows_sys::Win32::Storage::FileSystem::WRITE_OWNER;
@@ -580,7 +584,44 @@ impl<'a> UserProfile<'a> {
             Some(&self.dir),
         )
     }
+
+    /// Edit the exact entry in place. GRANT_ACCESS can merge unrelated rights.
+    ///
+    /// # Safety
+    /// The caller must supply a valid sandbox group SID.
+    pub(crate) unsafe fn set_listing(&self, sid: *mut c_void, list: bool) -> Result<()> {
+        let (acl, sd) = fetch_dacl_from_handle(&self.dir, self.path)?;
+        let _descriptor = Owned::new(LocalAllocHandle(sd));
+        let list = list
+            && ensure_handle_is_not_filesystem_root(&self.dir, self.path).is_ok()
+            && !dacl_has_deny_mask(acl, DenyAceScope::Any, u32::MAX);
+        let (from, to) = if list {
+            (FILE_READ_ATTRIBUTES, PROFILE_LOOKUP)
+        } else {
+            (PROFILE_LOOKUP, FILE_READ_ATTRIBUTES)
+        };
+        let mut changed = false;
+        for i in 0..acl.as_ref().map_or(0, |acl| acl.AceCount) {
+            let mut entry = std::ptr::null_mut();
+            ensure!(GetAce(acl, i.into(), &mut entry) != 0, "read profile ACE");
+            let header = &*entry.cast::<ACE_HEADER>();
+            if header.AceType != ACCESS_ALLOWED_ACE_TYPE || header.AceFlags != 0 {
+                continue;
+            }
+            let ace = &mut *entry.cast::<ACCESS_ALLOWED_ACE>();
+            if ace.Mask == from && EqualSid((&raw mut ace.SidStart).cast(), sid) != 0 {
+                ace.Mask = to;
+                changed = true;
+            }
+        }
+        if changed {
+            set_handle_dacl(&self.dir, SE_KERNEL_OBJECT, acl)?;
+        }
+        Ok(())
+    }
 }
+
+pub(crate) const PROFILE_LOOKUP: u32 = FILE_READ_ATTRIBUTES | FILE_LIST_DIRECTORY | SYNCHRONIZE;
 
 unsafe fn set_handle_dacl(handle: &File, kind: SE_OBJECT_TYPE, acl: *mut ACL) -> Result<()> {
     let code = SetSecurityInfo(

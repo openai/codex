@@ -13,6 +13,7 @@ use crate::SetupErrorCode;
 use crate::SetupErrorReport;
 use crate::SetupFailure;
 use crate::SetupRuntime;
+use crate::acl::PROFILE_LOOKUP;
 use crate::acl::UserProfile;
 use crate::acquire_sandbox_setup_lock;
 use crate::add_deny_write_ace;
@@ -132,6 +133,8 @@ struct Payload {
     real_user: String,
     #[serde(default)]
     user_profile: Option<PathBuf>,
+    #[serde(default)]
+    allow_profile_listing: bool,
     #[serde(default)]
     mode: SetupMode,
     #[serde(default, skip_serializing_if = "SetupRuntime::is_legacy")]
@@ -968,6 +971,27 @@ fn run_provision_only(payload: &Payload, log: &mut dyn Write, sbx_dir: &Path) ->
     Ok(())
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum ProfileAccess {
+    RevokeListing,
+    AttributesOnly,
+    Lookup,
+}
+
+impl Payload {
+    fn profile_access(&self, profile: &Path) -> ProfileAccess {
+        let cwd = self.command_cwd.as_os_str().to_ascii_lowercase();
+        if !Path::new(&cwd).starts_with(profile.as_os_str().to_ascii_lowercase()) {
+            ProfileAccess::RevokeListing
+        } else if self.allow_profile_listing && self.deny_read_paths.is_empty() {
+            ProfileAccess::Lookup
+        } else {
+            // Listing would disclose the names of denied children.
+            ProfileAccess::AttributesOnly
+        }
+    }
+}
+
 fn run_setup_full(payload: &Payload, log: &mut dyn Write, sbx_dir: &Path) -> Result<()> {
     let refresh_only = payload.refresh_only;
     if !refresh_only {
@@ -1013,11 +1037,13 @@ fn run_setup_full(payload: &Payload, log: &mut dyn Write, sbx_dir: &Path) -> Res
     if let Some(user_profile) = payload.user_profile.as_deref()
         && user_profile.is_absolute()
     {
-        let cwd = payload.command_cwd.as_os_str().to_ascii_lowercase();
-        if Path::new(&cwd).starts_with(user_profile.as_os_str().to_ascii_lowercase()) {
-            let grant = UserProfile::open(user_profile)
-                .and_then(|profile| unsafe { profile.grant_attributes(sandbox_group_psid) });
-            match grant {
+        let access = payload.profile_access(user_profile);
+        let list = access == ProfileAccess::Lookup;
+        let profile = UserProfile::open(user_profile);
+        if let Ok(profile) = &profile
+            && access != ProfileAccess::RevokeListing
+        {
+            match unsafe { profile.grant_attributes(sandbox_group_psid) } {
                 Ok(true) => {
                     log_line(
                         log,
@@ -1037,6 +1063,24 @@ fn run_setup_full(payload: &Payload, log: &mut dyn Write, sbx_dir: &Path) -> Res
                         ),
                     )?;
                 }
+            }
+        }
+        match profile {
+            Ok(profile) => unsafe { profile.set_listing(sandbox_group_psid, list) }?,
+            Err(err) => {
+                // A new grant is optional, but an existing grant must be revoked.
+                if !list
+                    && path_mask_allows(
+                        user_profile,
+                        &[sandbox_group_psid],
+                        PROFILE_LOOKUP,
+                        /*require_all_bits*/ true,
+                    )?
+                {
+                    return Err(err);
+                }
+                let name = user_profile.display();
+                log_line(log, &format!("failed to open profile {name}: {err:#}"))?;
             }
         }
     }
@@ -1277,6 +1321,7 @@ mod registered_tests;
 #[cfg(test)]
 mod tests {
     use super::Payload;
+    use super::ProfileAccess;
     use super::SETUP_VERSION;
     use super::WRITE_ROOT_ALLOW_MASK;
     use super::convert_string_sid_to_sid;
@@ -1314,6 +1359,21 @@ mod tests {
         let payload: Payload = serde_json::from_value(payload_json()).expect("payload");
 
         assert_eq!(payload.otel, None);
+    }
+
+    #[test]
+    fn profile_access_tracks_policy_and_working_directory() {
+        let mut payload: Payload = serde_json::from_value(payload_json()).unwrap();
+        let home = std::path::Path::new(r"C:\Users\Alice");
+        payload.command_cwd = r"C:\Users\alice\project".into();
+        assert_eq!(payload.profile_access(home), ProfileAccess::AttributesOnly);
+        payload.allow_profile_listing = true;
+        assert_eq!(payload.profile_access(home), ProfileAccess::Lookup);
+        payload.deny_read_paths.push(home.join("private"));
+        assert_eq!(payload.profile_access(home), ProfileAccess::AttributesOnly);
+        payload.deny_read_paths.clear();
+        payload.command_cwd = r"C:\Users\Alice2".into();
+        assert_eq!(payload.profile_access(home), ProfileAccess::RevokeListing);
     }
 
     #[test]
