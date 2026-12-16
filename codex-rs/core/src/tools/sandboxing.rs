@@ -1,8 +1,4 @@
-//! Shared approvals and sandboxing traits used by tool runtimes.
-//!
-//! Consolidates the approval flow primitives (`ApprovalDecision`, `ApprovalStore`,
-//! `Approvable`) together with the sandbox orchestration traits
-//! and helpers (`Sandboxable`, `ToolRuntime`, `SandboxAttempt`, etc.).
+//! Shared approval policy and sandbox attempts for tool runtimes.
 
 use crate::sandboxing::ExecOptions;
 use crate::sandboxing::SandboxPermissions;
@@ -372,13 +368,6 @@ pub(crate) trait Approvable<Req> {
     fn approval_action(&self, req: &Req, call_id: &str) -> std::io::Result<ApprovalAction>;
 }
 
-pub(crate) trait Sandboxable {
-    fn sandbox_preference(&self) -> SandboxablePreference;
-    fn escalate_on_failure(&self) -> bool {
-        true
-    }
-}
-
 pub(crate) struct ToolCtx {
     pub session: Arc<Session>,
     pub step_context: Arc<StepContext>,
@@ -393,7 +382,7 @@ pub(crate) enum ToolError {
     Codex(CodexErr),
 }
 
-pub(crate) trait ToolRuntime<Req, Out>: Approvable<Req> + Sandboxable {
+pub(crate) trait ToolRuntime<Req, Out>: Approvable<Req> {
     fn command_approval(&mut self) -> Option<&mut CommandApproval> {
         None
     }

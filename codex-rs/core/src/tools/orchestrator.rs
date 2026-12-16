@@ -36,6 +36,7 @@ use codex_protocol::protocol::ReviewDecision;
 use codex_sandboxing::SandboxManager;
 use codex_sandboxing::SandboxSelection;
 use codex_sandboxing::SandboxType;
+use codex_sandboxing::SandboxablePreference;
 use codex_sandboxing::policy_transforms::effective_network_sandbox_policy;
 use codex_utils_path_uri::PathConvention;
 use std::sync::Arc;
@@ -290,7 +291,7 @@ impl ToolOrchestrator {
         } else {
             turn_ctx.network_for(permission_profile).is_some()
         };
-        let sandbox_preference = tool.sandbox_preference();
+        let sandbox_preference = SandboxablePreference::Auto;
         let policy_requires_sandbox = sandbox_manager.should_sandbox(
             initial_permissions,
             sandbox_preference,
@@ -388,16 +389,6 @@ impl ToolOrchestrator {
                     None
                 };
                 if network_policy_decision.is_some() && network_approval_context.is_none() {
-                    otel.sandbox_outcome(
-                        &otel_tn,
-                        otel_ci,
-                        "denied",
-                        initial_duration,
-                        /*escalated_duration*/ None,
-                    );
-                    return Err(ToolError::Codex(err));
-                }
-                if !tool.escalate_on_failure() {
                     otel.sandbox_outcome(
                         &otel_tn,
                         otel_ci,

@@ -17,7 +17,6 @@ use crate::tools::sandboxing::Approvable;
 use crate::tools::sandboxing::ApprovalAction;
 use crate::tools::sandboxing::ExecApprovalRequirement;
 use crate::tools::sandboxing::SandboxAttempt;
-use crate::tools::sandboxing::Sandboxable;
 use crate::tools::sandboxing::ToolCtx;
 use crate::tools::sandboxing::ToolError;
 use crate::tools::sandboxing::ToolRuntime;
@@ -1014,12 +1013,6 @@ async fn sandbox_denied_retry_uses_the_action_policy_and_reviewer() {
                 tty: false,
                 proposed_execpolicy_amendment: None,
             })
-        }
-    }
-
-    impl Sandboxable for DeniedOnceRuntime {
-        fn sandbox_preference(&self) -> codex_sandboxing::SandboxablePreference {
-            codex_sandboxing::SandboxablePreference::Auto
         }
     }
 

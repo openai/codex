@@ -8,7 +8,6 @@ use crate::tools::sandboxing::Approvable;
 use crate::tools::sandboxing::ApprovalAction;
 use crate::tools::sandboxing::ExecApprovalRequirement;
 use crate::tools::sandboxing::SandboxAttempt;
-use crate::tools::sandboxing::Sandboxable;
 use crate::tools::sandboxing::ToolCtx;
 use crate::tools::sandboxing::ToolError;
 use crate::tools::sandboxing::ToolRuntime;
@@ -117,15 +116,6 @@ impl ApplyPatchRuntime {
     }
 }
 
-impl Sandboxable for ApplyPatchRuntime {
-    fn sandbox_preference(&self) -> SandboxablePreference {
-        SandboxablePreference::Auto
-    }
-    fn escalate_on_failure(&self) -> bool {
-        true
-    }
-}
-
 impl Approvable<ApplyPatchRequest> for ApplyPatchRuntime {
     fn approval_action(
         &self,
@@ -180,7 +170,7 @@ impl ToolRuntime<ApplyPatchRequest, ApplyPatchRuntimeOutput> for ApplyPatchRunti
         let local_backend = if attempt.sandbox_requested && !remote {
             attempt.manager.select_initial(
                 attempt.permissions,
-                self.sandbox_preference(),
+                SandboxablePreference::Auto,
                 attempt.windows_sandbox_type,
                 attempt.enforce_managed_network,
             )
@@ -198,13 +188,7 @@ impl ToolRuntime<ApplyPatchRequest, ApplyPatchRuntimeOutput> for ApplyPatchRunti
             &req.action.patch,
             ApplyPatchOptions {
                 // Only reject links when an otherwise-required sandbox was bypassed.
-                // Executor-managed sandboxes can have SandboxType::None.
-                follow_symlinks: attempt.sandbox_requested
-                    || !attempt.manager.should_sandbox(
-                        attempt.permissions,
-                        self.sandbox_preference(),
-                        attempt.enforce_managed_network,
-                    ),
+                follow_symlinks: !attempt.is_escalated(),
             },
             &req.action.cwd,
             &mut stdout,
