@@ -34,6 +34,7 @@ use codex_models_manager::manager::ModelsEndpointClient;
 use codex_models_manager::manager::ModelsEndpointFuture;
 use codex_models_manager::manager::ModelsEndpointResponse;
 use codex_otel::TelemetryAuthMode;
+use codex_protocol::auth::AuthMode;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::Result as CoreResult;
 use codex_response_debug_context::extract_response_debug_context;
@@ -171,6 +172,15 @@ impl OpenAiModelsEndpoint {
                 None
             }
         }
+    }
+
+    fn is_default_openai_route(&self) -> bool {
+        let info = &self.provider_info;
+        info.is_openai()
+            && info.base_url.as_deref().is_none_or(|base_url| {
+                url::Url::parse(base_url)
+                    .is_ok_and(|url| url.as_str().trim_end_matches('/') == CHATGPT_CODEX_BASE_URL)
+            })
     }
 
     async fn uses_codex_backend(&self) -> bool {
@@ -358,6 +368,19 @@ impl ModelsEndpointClient for OpenAiModelsEndpoint {
         }))
     }
 
+    fn bundled_model_auth(&self) -> Option<AuthMode> {
+        if !self.is_default_openai_route() {
+            return None;
+        }
+        if self.has_provider_api_key() {
+            return Some(AuthMode::ApiKey);
+        }
+        if !crate::provider_uses_first_party_auth_path(&self.provider_info) {
+            return None;
+        }
+        self.auth_manager.as_deref()?.get_api_auth_mode()
+    }
+
     fn supports_tool_search_fallback(&self) -> bool {
         let info = &self.provider_info;
         if !crate::provider_uses_first_party_auth_path(info)
@@ -375,11 +398,7 @@ impl ModelsEndpointClient for OpenAiModelsEndpoint {
             return true;
         }
 
-        info.is_openai()
-            && info.base_url.as_deref().is_none_or(|base_url| {
-                url::Url::parse(base_url)
-                    .is_ok_and(|url| url.as_str().trim_end_matches('/') == CHATGPT_CODEX_BASE_URL)
-            })
+        self.is_default_openai_route()
     }
 
     fn supports_api_key_models(&self) -> bool {
@@ -396,9 +415,9 @@ impl ModelsEndpointClient for OpenAiModelsEndpoint {
         supports_gateway_catalog(&self.provider_info)
     }
 
-    fn uses_api_key_auth(&self, login: Option<codex_protocol::auth::AuthMode>) -> bool {
+    fn uses_api_key_auth(&self, login: Option<AuthMode>) -> bool {
         self.has_provider_api_key()
-            || (login == Some(codex_protocol::auth::AuthMode::ApiKey)
+            || (login == Some(AuthMode::ApiKey)
                 && (!self.supports_gateway_catalog() || self.provider_info.requires_openai_auth))
     }
 

@@ -83,6 +83,11 @@ pub trait ModelsEndpointClient: fmt::Debug + Send + Sync {
     /// Returns whether the currently resolved auth can use Codex backend-only models.
     fn uses_codex_backend(&self) -> ModelsEndpointFuture<'_, bool>;
 
+    /// Current auth for a direct OpenAI route where bundled metadata applies.
+    fn bundled_model_auth(&self) -> Option<AuthMode> {
+        None
+    }
+
     /// Whether the inference route supports tool search without model metadata.
     fn supports_tool_search_fallback(&self) -> bool {
         false
@@ -761,6 +766,19 @@ impl ModelsManager for OpenAiModelsManager {
                     model: model.into(),
                 })
             };
+            // Recover settings for a requested model without adding it to the provider's picker.
+            let remote = remote.or_else(|| {
+                if config.model_catalog.is_some() || self.settings.skip_bundled_seed {
+                    return None;
+                }
+                let bundled = self.catalog_source.fallback_models()?;
+                let auth = self.endpoint_client.bundled_model_auth()?;
+                let entry = bundled.iter().find(|entry| entry.slug == model)?;
+                (auth.uses_codex_backend() || entry.supported_in_api).then(|| CatalogModel {
+                    model: entry.clone().into(),
+                    origin: ModelOrigin::Bundled,
+                })
+            });
             let mut resolved = construct_model_info(model, remote, config);
             // Sending every tool schema can exhaust the context even after compaction.
             if resolved.origin == ModelOrigin::Synthetic

@@ -6,6 +6,9 @@ use codex_features::Feature;
 use codex_login::CodexAuth;
 use codex_model_provider_info::ModelProviderInfo;
 use codex_model_provider_info::built_in_model_providers;
+use codex_models_manager::CatalogModel;
+use codex_models_manager::ModelOrigin;
+use codex_models_manager::ModelsManagerConfig;
 use codex_models_manager::bundled_models_response;
 use codex_models_manager::cache::ModelsCache;
 use codex_models_manager::cache::ModelsCacheEntry;
@@ -343,6 +346,58 @@ async fn disabled_update_plan_preserves_custom_catalog_instructions() -> Result<
     let request = response.single_request().body_json();
     assert_eq!(response.single_request().instructions_text(), INSTRUCTIONS);
     assert!(!request["tools"].to_string().contains("update_plan"));
+    Ok(())
+}
+
+#[test_case(CodexAuth::create_dummy_chatgpt_auth_for_testing(); "chatgpt")]
+#[test_case(CodexAuth::from_api_key("test-key"); "api_key")]
+#[tokio::test]
+async fn omitted_model_uses_bundled_settings_without_rejoining_the_picker(
+    auth: CodexAuth,
+) -> Result<()> {
+    let home = TempDir::new()?;
+    let provider = ModelProviderInfo::create_openai_provider(/*base_url*/ None);
+    let offered = ModelInfo {
+        visibility: ModelVisibility::List,
+        ..codex_models_manager::model_info::model_info_from_slug("offered")
+    };
+    let cache = codex_model_provider::test_support::models_cache_entry(
+        &provider,
+        Some(&auth),
+        vec![offered.clone()],
+    );
+    std::fs::write(
+        home.path().join("models_cache.json"),
+        serde_json::to_vec(&cache)?,
+    )?;
+    let manager = codex_core::test_support::models_manager_with_provider(
+        home.path().to_path_buf(),
+        codex_core::test_support::auth_manager_from_auth(auth),
+        provider,
+    );
+    manager.set_api_key_model_discovery_enabled(/*enabled*/ true);
+    manager
+        .list_models(
+            RefreshStrategy::Offline,
+            codex_core::test_support::default_http_client_factory(),
+        )
+        .await;
+
+    let config = ModelsManagerConfig::default();
+    for bundled in bundled_models_response()?
+        .models
+        .into_iter()
+        .filter(|model| model.supported_in_api)
+    {
+        assert_eq!(
+            manager.get_model_info(&bundled.slug, &config).await,
+            CatalogModel {
+                model: bundled.into(),
+                origin: ModelOrigin::Bundled,
+            }
+        );
+    }
+    assert_eq!(manager.get_remote_models().await, vec![offered]);
     Ok(())
 }
 
