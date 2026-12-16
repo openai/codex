@@ -1,0 +1,35 @@
+---
+source: core/tests/suite/rmcp_client.rs
+expression: "context_snapshot::format_labeled_requests_snapshot(\"Direct MCP page comparison with JSON, before and after images, text, and audio.\",\n&[(\"Initial request\", &requests[0]), (\"Tool result\", &requests[1]),\n(\"Follow-up turn\", &requests[2]),],\n&ContextSnapshotOptions::default().rewrite_known_segments(),)"
+---
+Scenario: Direct MCP page comparison with JSON, before and after images, text, and audio.
+
+## Window 1
+-- request 1 (turn; Initial request) --
+00:message/developer:
+    <MODEL_INSTRUCTIONS>
+01:message/developer[2]:
+    [01] <PERMISSIONS_INSTRUCTIONS>
+    [02] <tools>
+        Deferred tool namespaces:
+        - mcp__pages
+        - message_user: Ask the user questions.
+        </tools>
+02:message/developer:
+    <MULTI_AGENT_ROLE>
+03:message/developer:
+    <MULTI_AGENT_MODE>
+04:message/user:
+    <ENVIRONMENT_CONTEXT>
+05:message/user:
+    Compare the two versions of the page.
+06:configuration_update:reasoning={"effort":"low"}
+-- request 2 (turn; Tool result) --
+07:function_call/mcp__pages.compare_pages:{}
+08:function_call_output:Wall time: <DURATION> seconds
+    Output: | {"changed":true} | <input_image> | The page changed | <input_image> | <input_audio>
+-- request 3 (turn; Follow-up turn) --
+09:message/assistant:
+    The page changed.
+10:message/user:
+    What changed?

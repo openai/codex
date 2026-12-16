@@ -4922,6 +4922,7 @@ dependencies = [
  "codex-utils-absolute-path",
  "codex-utils-cached-str",
  "codex-utils-image",
+ "codex-utils-json-equality",
  "codex-utils-model-facing-id",
  "codex-utils-path-uri",
  "codex-utils-redacted-string",

@@ -325,6 +325,8 @@ pub enum Feature {
     Mcp20260728,
     /// Honor ordinary MCP server tool-list notifications within a turn.
     McpToolListChanged,
+    /// Preserve content blocks alongside structured JSON in direct MCP tool outputs.
+    McpDirectCallMixedOutput,
     /// Discover and share eligible local stdio connections across chats.
     McpConnectionSharing,
     /// Use the app server's fixed launch directories for shared REPL servers.
@@ -1988,6 +1990,12 @@ pub const FEATURES: &[FeatureSpec] = &[
     FeatureSpec {
         id: Feature::McpToolListChanged,
         key: "mcp_tool_list_changed",
+        stage: Stage::UnderDevelopment,
+        default_enabled: false,
+    },
+    FeatureSpec {
+        id: Feature::McpDirectCallMixedOutput,
+        key: "mcp_direct_call_mixed_output",
         stage: Stage::UnderDevelopment,
         default_enabled: false,
     },

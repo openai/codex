@@ -8,11 +8,14 @@ use crate::unified_exec::output::CapturedStream;
 use crate::unified_exec::resolve_max_tokens;
 use codex_code_mode::CodeModeToolResult;
 use codex_extension_api::ToolCallOutcome;
+use codex_features::Feature;
+use codex_features::Features;
 use codex_protocol::ResponseItemId;
 use codex_protocol::mcp::CallToolResult;
 use codex_protocol::models::FunctionCallOutputBody;
 use codex_protocol::models::FunctionCallOutputContentItem;
 use codex_protocol::models::FunctionCallOutputPayload;
+use codex_protocol::models::McpOutputMode;
 use codex_protocol::models::ResponseInputItem;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::models::ToolResultMetadata;
@@ -179,9 +182,18 @@ impl ToolInvocation {
     }
 }
 
+pub(crate) fn mcp_output_mode(features: &Features) -> McpOutputMode {
+    if features.enabled(Feature::McpDirectCallMixedOutput) {
+        McpOutputMode::PreserveBoth
+    } else {
+        McpOutputMode::PreferStructured
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct McpToolOutput {
     pub result: CallToolResult,
+    pub(crate) output_mode: McpOutputMode,
     pub tool_input: JsonValue,
     // Keep the original metadata for hooks; this flag only controls analytics capture.
     pub(crate) result_metadata_capture_allowed: bool,
@@ -198,7 +210,12 @@ impl ToolOutput for McpToolOutput {
 
     fn log_output(&self) -> String {
         // Logging has its own budget; do not first apply the model-context budget.
-        let output = self.result.log_output();
+        let output = self
+            .result
+            .as_function_call_output_payload(self.output_mode)
+            .body
+            .to_text()
+            .unwrap_or_default();
         let wall_time_seconds = self.wall_time.as_secs_f64();
         let header = format!("Wall time: {wall_time_seconds:.4} seconds\nOutput:");
         if output.is_empty() {
@@ -260,7 +277,9 @@ impl ToolOutput for McpToolOutput {
 
 impl McpToolOutput {
     fn response_payload(&self) -> FunctionCallOutputPayload {
-        let mut payload = self.result.as_function_call_output_payload();
+        let mut payload = self
+            .result
+            .as_function_call_output_payload(self.output_mode);
         if let Some(items) = payload.content_items_mut() {
             sanitize_original_image_detail(self.original_image_detail_supported, items);
         }

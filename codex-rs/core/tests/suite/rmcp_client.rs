@@ -105,6 +105,8 @@ use codex_utils_path_uri::PathUri;
 use core_test_support::AnswerPrompt;
 use core_test_support::apps_test_server::AppsTestServer;
 use core_test_support::assert_regex_match;
+use core_test_support::context_snapshot;
+use core_test_support::context_snapshot::ContextSnapshotOptions;
 use core_test_support::is_remote_test_environment;
 use core_test_support::responses;
 use core_test_support::responses::mount_models_once;
@@ -708,6 +710,133 @@ async fn mcp_namespace_instructions_are_preserved_without_hiding_tools() -> anyh
     assert!(
         responses::namespace_child_tool(&body, "mcp__bounded", "echo").is_some(),
         "preserving the namespace must not hide a valid MCP tool"
+    );
+    Ok(())
+}
+
+#[test_case(false, "mixed_mcp_output_structured_only"; "structured_only_by_default")]
+#[test_case(true, "mixed_mcp_output_with_media"; "structured_then_media")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mixed_mcp_output(mixed_output_enabled: bool, snapshot_name: &str) -> anyhow::Result<()> {
+    use wiremock::Mock;
+    use wiremock::Request;
+    use wiremock::ResponseTemplate;
+    use wiremock::matchers::body_partial_json;
+    use wiremock::matchers::method;
+
+    skip_if_no_network!(Ok(()));
+    let server = responses::start_mock_server().await;
+    let mcp = MockServer::start().await;
+    let tool = json!({
+        "name": "compare_pages",
+        "description": "Compare two versions of a page.",
+        "inputSchema": {"type": "object", "properties": {}},
+    });
+    AppsTestServer::mount_with_tools(&mcp, Arc::new(Mutex::new(vec![tool]))).await?;
+    let mut png = Cursor::new(Vec::new());
+    DynamicImage::new_rgb8(2, 2).write_to(&mut png, image::ImageFormat::Png)?;
+    let after = BASE64_STANDARD.encode(png.into_inner());
+    let result = json!({
+        "structuredContent": {"changed": true},
+        "content": [
+            {"type": "text", "text": r#"{ "changed": true }"#},
+            {"type": "image", "mimeType": "image/png", "data": OPENAI_PNG.trim_start_matches("data:image/png;base64,")},
+            {"type": "text", "text": "The page changed"},
+            {"type": "image", "mimeType": "image/png", "data": after},
+            {"type": "audio", "mimeType": "audio/wav", "data": BASE64_STANDARD.encode(core_test_support::pcm16_wav(/*sample_count*/ 2400))},
+        ],
+    });
+    Mock::given(method("POST"))
+        .and(body_partial_json(
+            json!({"method": "tools/call", "params": {"name": "compare_pages"}}),
+        ))
+        .respond_with(move |request: &Request| {
+            let body: Value = serde_json::from_slice(&request.body).expect("valid MCP request");
+            ResponseTemplate::new(200).set_body_json(json!({
+                "jsonrpc": "2.0", "id": body["id"], "result": result,
+            }))
+        })
+        .with_priority(/*priority*/ 1)
+        .mount(&mcp)
+        .await;
+    let servers = serde_json::from_value(json!({
+        "pages": {
+            "url": format!("{}/api/codex/ps/mcp", mcp.uri()),
+            "environment_id": remote_aware_environment_id(),
+        }
+    }))?;
+    let fixture = test_codex()
+        .with_model_info_override("gpt-6-astra", |model| {
+            model.tool_mode = Some(ToolMode::Direct);
+            model.use_responses_lite = false;
+            model.input_modalities = vec![
+                InputModality::Text,
+                InputModality::Image,
+                InputModality::Audio,
+            ];
+        })
+        .with_config(move |config| {
+            config
+                .mcp_servers
+                .set(servers)
+                .expect("page comparison server");
+            if mixed_output_enabled {
+                config
+                    .features
+                    .enable(Feature::McpDirectCallMixedOutput)
+                    .expect("enable mixed MCP output");
+            }
+        })
+        .build_with_auto_env(&server)
+        .await?;
+    wait_for_mcp_server(&fixture.codex, "pages").await?;
+    let mock = responses::mount_sse_sequence(
+        &server,
+        vec![
+            responses::sse(vec![
+                responses::ev_function_call_with_namespace(
+                    "compare",
+                    "mcp__pages",
+                    "compare_pages",
+                    "{}",
+                ),
+                responses::ev_completed("call"),
+            ]),
+            responses::sse(vec![
+                responses::ev_assistant_message("summary", "The page changed."),
+                responses::ev_completed("done"),
+            ]),
+            responses::sse_completed("follow-up"),
+        ],
+    )
+    .await;
+    fixture
+        .submit_turn("Compare the two versions of the page.")
+        .await?;
+    fixture.submit_turn("What changed?").await?;
+    let requests = mock.requests();
+    assert_eq!(requests.len(), 3);
+    let output = requests[1].function_call_output("compare");
+    assert_eq!(requests[2].function_call_output("compare"), output);
+    // The snapshot labels both images the same, so also check their order.
+    if mixed_output_enabled {
+        assert_eq!(output["output"][2]["image_url"], OPENAI_PNG);
+        assert_eq!(
+            output["output"][4]["image_url"],
+            format!("data:image/png;base64,{after}")
+        );
+    }
+    insta::assert_snapshot!(
+        snapshot_name,
+        context_snapshot::format_labeled_requests_snapshot(
+            "Direct MCP page comparison with JSON, before and after images, text, and audio.",
+            &[
+                ("Initial request", &requests[0]),
+                ("Tool result", &requests[1]),
+                ("Follow-up turn", &requests[2]),
+            ],
+            &ContextSnapshotOptions::default().rewrite_known_segments(),
+        )
     );
     Ok(())
 }

@@ -5,6 +5,7 @@ use codex_protocol::models::FunctionCallOutputBody;
 use codex_protocol::models::FunctionCallOutputContentItem;
 use codex_protocol::models::FunctionCallOutputPayload;
 use codex_protocol::models::ImageReference;
+use codex_protocol::models::McpOutputMode;
 use codex_protocol::models::ResponseInputItem;
 use codex_protocol::models::ToolResultMetadata;
 use codex_utils_path_uri::PathUri;
@@ -254,7 +255,7 @@ impl ToolOutput for JsonToolOutput {
 
 impl ToolOutput for codex_protocol::mcp::CallToolResult {
     fn log_output(&self) -> String {
-        let output = self.as_function_call_output_payload();
+        let output = self.as_function_call_output_payload(McpOutputMode::PreferStructured);
         // Do not fall back to serializing media or encrypted content into logs.
         output.body.to_text().unwrap_or_default()
     }

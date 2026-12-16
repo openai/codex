@@ -6,8 +6,10 @@ use super::ImageDetail;
 use super::ImageReference;
 use crate::mcp::Resource;
 use crate::mcp::ResourceContent;
+use codex_utils_json_equality::equivalent;
 use serde::Deserialize;
 use serde_json::Value;
+use serde_json::value::RawValue;
 
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -84,6 +86,21 @@ impl FunctionCallOutputContentItem {
             },
         })
     }
+}
+
+/// Only bare text blocks can be compatibility copies. Projection loses annotations
+/// and also turns resources into text, so inspect the original block.
+pub(super) fn is_json_fallback(block: &Value, structured: &RawValue) -> bool {
+    let Some(fields) = block.as_object() else {
+        return false;
+    };
+    if fields.len() != 2 || block["type"] != "text" {
+        return false;
+    }
+    let Some(text) = block["text"].as_str() else {
+        return false;
+    };
+    serde_json::from_str(text).is_ok_and(|fallback| equivalent(structured, fallback))
 }
 
 pub(super) fn convert_mcp_content_to_items(

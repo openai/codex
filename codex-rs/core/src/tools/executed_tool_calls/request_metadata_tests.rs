@@ -1501,6 +1501,7 @@ fn captured_mcp_output(
             .and_then(|call| call.record(&result, |_| true)),
         result,
         tool_input: JsonValue::Null,
+        output_mode: Default::default(),
         result_metadata_capture_allowed: true,
         wall_time: std::time::Duration::ZERO,
         original_image_detail_supported: false,

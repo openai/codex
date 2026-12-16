@@ -1,4 +1,5 @@
 use super::*;
+use codex_protocol::models::McpOutputMode;
 use pretty_assertions::assert_eq;
 
 fn metric_call_tool_result(
@@ -125,12 +126,15 @@ fn mcp_call_metric_outcome_reads_telemetry_without_changing_model_output() {
         is_error: Some(true),
         meta: None,
     };
-    let original_output = result.as_function_call_output_payload();
+    let original_output = result.as_function_call_output_payload(McpOutputMode::PreferStructured);
     result.meta = Some(serde_json::json!({
         "codex/telemetry": {"error_code": "locator_timeout"},
     }));
 
-    assert_eq!(result.as_function_call_output_payload(), original_output);
+    assert_eq!(
+        result.as_function_call_output_payload(McpOutputMode::PreferStructured),
+        original_output
+    );
     assert_eq!(
         mcp_call_metric_outcome(&Ok(result)),
         McpCallMetricOutcome {
