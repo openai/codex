@@ -539,7 +539,10 @@ async fn start_uninitialized(mut args: InProcessStartArgs) -> IoResult<InProcess
     let config_manager = ConfigManager::new(
         args.config.codex_home.to_path_buf(),
         args.cli_overrides,
-        args.loader_overrides,
+        LoaderOverrides {
+            feature_policy: args.config.features.feature_policy(),
+            ..args.loader_overrides
+        },
         args.strict_config,
         args.cloud_config_bundle,
         args.arg0_paths.clone(),
