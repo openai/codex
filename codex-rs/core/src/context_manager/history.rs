@@ -1382,7 +1382,7 @@ impl ContextManager {
     }
 
     // Keep failed or usage-less output in the estimate until a usable count covers it.
-    fn items_since_last_usage(
+    pub(crate) fn items_since_last_usage(
         &self,
     ) -> impl Clone + ExactSizeIterator<Item = &ResponseItem> + DoubleEndedIterator {
         self.items[self.last_server_reported_usage_item_count..]

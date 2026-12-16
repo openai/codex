@@ -2979,11 +2979,15 @@ async fn allowed_user_prompt_submit_feedback_stays_out_of_model_history() -> Res
     skip_if_no_network!(Ok(()));
 
     let server = start_mock_server().await;
-    let responses = mount_sse_sequence(
+    mount_sse_sequence(
         &server,
         vec![
-            sse(vec![ev_completed("resp-1")]),
-            sse(vec![ev_completed("resp-2")]),
+            sse(vec![ev_completed_with_tokens(
+                "resp-1", /*total_tokens*/ 50,
+            )]),
+            sse(vec![ev_completed_with_tokens(
+                "resp-2", /*total_tokens*/ 96,
+            )]),
         ],
     )
     .await;
@@ -2992,7 +2996,10 @@ async fn allowed_user_prompt_submit_feedback_stays_out_of_model_history() -> Res
             write_user_prompt_submit_hook(home, "blocked prompt", "lighthouse context")
                 .expect("write user prompt submit hook");
         })
-        .with_config(trust_discovered_hooks)
+        .with_config(|config| {
+            trust_discovered_hooks(config);
+            config.model_auto_compact_token_limit = Some(100);
+        })
         .build(&server)
         .await?;
 
@@ -3031,8 +3038,10 @@ async fn allowed_user_prompt_submit_feedback_stays_out_of_model_history() -> Res
     })
     .await;
     test.submit_turn("follow-up").await?;
+    // The hook rejects the four-token prompt before it can use the remaining budget.
+    test.submit_text_turn("blocked prompt").await?;
 
-    let requests = responses.requests();
+    let requests = responses::received_responses_requests(&server).await;
     assert_eq!(requests.len(), 2);
     for request in requests {
         assert!(

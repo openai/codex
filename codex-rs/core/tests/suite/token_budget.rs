@@ -959,7 +959,8 @@ async fn token_budget_reminder_emits_after_crossing_compaction_threshold() -> Re
         .await?;
 
     test.submit_turn("cross threshold").await?;
-    test.submit_turn("observe reminder").await?;
+    // The pending 1,000 tokens must not reset the window before the model sees the reminder.
+    test.submit_turn(&"x".repeat(4_000)).await?;
 
     let requests = responses.requests();
     assert_eq!(requests.len(), 2);
