@@ -1,3 +1,7 @@
+mod grant;
+pub use grant::WorkloadGrant;
+pub use grant::WorkloadGrantRoute;
+
 use std::fmt;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
@@ -159,13 +163,14 @@ impl WorkloadIdentityExchange {
     }
 
     async fn exchange_uncached(&self) -> Result<WorkloadIdentityToken, WorkloadIdentityError> {
-        self.request_wif::<TokenExchangeResponse>()
+        self.request_wif::<TokenExchangeResponse>(/*broker_issuer*/ None)
             .await?
             .into_token()
     }
 
     async fn request_wif<T: serde::de::DeserializeOwned>(
         &self,
+        broker_issuer: Option<&str>,
     ) -> Result<T, WorkloadIdentityError> {
         let permit = self.network_policy.acquire(&self.token_url)?;
         permit
@@ -179,6 +184,11 @@ impl WorkloadIdentityExchange {
                         .append_pair("federation_rule_id", &self.config.federation_rule_id);
                     if let Some(context) = &self.config.workload_identity_context {
                         serializer.append_pair("workload_identity_context", context);
+                    }
+                    if let Some(issuer) = broker_issuer {
+                        serializer
+                            .append_pair("requested_token_type", grant::WAG)
+                            .append_pair("broker_issuer", issuer);
                     }
                     serializer.finish()
                 };

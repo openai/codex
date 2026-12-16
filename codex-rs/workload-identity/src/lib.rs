@@ -8,6 +8,8 @@ use std::sync::Arc;
 
 pub use exchange::ApiTokenMetadata;
 pub use exchange::ChatgptTokenMetadata;
+pub use exchange::WorkloadGrant;
+pub use exchange::WorkloadGrantRoute;
 pub use exchange::WorkloadIdentityExchange;
 pub use exchange::WorkloadIdentityMetadata;
 pub use exchange::WorkloadIdentityToken;

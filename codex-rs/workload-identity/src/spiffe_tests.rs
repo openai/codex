@@ -322,3 +322,49 @@ async fn bounds_a_stalled_workload_api_connection() {
         Err(WorkloadIdentityError::SpiffeUnavailable)
     ));
 }
+
+#[tokio::test]
+async fn broker_revocation_cancels_pending_spiffe_before_wif() {
+    use codex_http_client::DestinationPolicy;
+    use codex_http_client::NetworkPolicyController;
+    use codex_http_client::NetworkPolicyDenied;
+
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("agent.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let tokens = MockServer::start().await;
+    let mut exchange = super::make_exchange(source(&socket, /*spiffe_id*/ None), &tokens);
+    let wif = NetworkPolicyController::default();
+    let broker = NetworkPolicyController::default();
+    for controller in [&wif, &broker] {
+        assert!(controller.publish(
+            controller.policy().revision(),
+            DestinationPolicy::Unrestricted
+        ));
+    }
+    exchange.network_policy = wif.policy();
+    let client = super::HttpClientFactory::new(super::OutboundProxyPolicy::ReqwestDefault)
+        .with_network_policy(broker.policy());
+    let route = crate::WorkloadGrantRoute {
+        federation_rule_id: "idpm_rule_one".into(),
+        workspace_id: "ws".into(),
+        wif_token_endpoint: exchange.token_url.as_str().replacen("http:", "HTTP:", 1),
+        platform_issuer: "https://platform.example".into(),
+        broker_issuer: "https://broker.example".into(),
+        broker_token_endpoint: "https://broker.example:443/token".into(),
+        partner_issuer: "https://partner.example".into(),
+    };
+    let request = exchange.workload_grant(&route, &client);
+    tokio::pin!(request);
+    let _pending = tokio::select! {
+        result = &mut request => panic!("expected assertion acquisition, got {result:?}"),
+        accepted = listener.accept() => accepted.unwrap(),
+    };
+    broker.unavailable(broker.policy().revision());
+    let error = request.await.unwrap_err();
+    assert!(matches!(
+        error,
+        WorkloadIdentityError::Policy(NetworkPolicyDenied::Revoked)
+    ));
+    assert!(tokens.received_requests().await.unwrap().is_empty());
+}
