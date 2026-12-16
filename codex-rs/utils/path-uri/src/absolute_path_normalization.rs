@@ -11,30 +11,12 @@ pub(super) fn path_uri_from_segments<'a>(
     if let Some(host) = host {
         url.set_host(Some(host)).ok()?;
     }
-    let anchor_depth = usize::from(convention == PathConvention::Windows);
-    let mut depth = 0;
-    let mut normalized_segments = Vec::new();
-    let mut has_trailing_separator = false;
-    for segment in segments {
-        match segment {
-            "" => has_trailing_separator = true,
-            "." => has_trailing_separator = false,
-            ".." => {
-                has_trailing_separator = false;
-                if depth > anchor_depth {
-                    normalized_segments.pop();
-                    depth -= 1;
-                }
-            }
-            segment => {
-                normalized_segments.push(segment);
-                depth += 1;
-                has_trailing_separator = false;
-            }
-        }
-    }
-    if has_trailing_separator
-        || (convention == PathConvention::Windows && host.is_none() && depth == anchor_depth)
+    let (mut normalized_segments, _, trailing) =
+        normalize_segments(convention, std::iter::empty(), segments);
+    if trailing
+        || (convention == PathConvention::Windows
+            && host.is_none()
+            && normalized_segments.len() == 1)
     {
         normalized_segments.push("");
     }
@@ -45,6 +27,36 @@ pub(super) fn path_uri_from_segments<'a>(
     }
     url.set_path(&path);
     PathUri::try_from(url).ok()
+}
+
+/// Apply native parent components without crossing the drive or first UNC share.
+/// Return the components, the retained prefix length and whether the input ended in a separator.
+pub(super) fn normalize_segments<'a>(
+    convention: PathConvention,
+    base: impl Iterator<Item = &'a str>,
+    segments: impl Iterator<Item = &'a str>,
+) -> (Vec<&'a str>, usize, bool) {
+    let mut parts: Vec<_> = base.collect();
+    let anchor = usize::from(convention == PathConvention::Windows);
+    let mut retained = parts.len();
+    let mut trailing = false;
+    for part in segments {
+        trailing = part.is_empty();
+        match part {
+            "" | "." => {}
+            ".." => {
+                if parts.len() > anchor {
+                    parts.pop();
+                    while parts.last() == Some(&"") {
+                        parts.pop();
+                    }
+                    retained = retained.min(parts.len());
+                }
+            }
+            name => parts.push(name),
+        }
+    }
+    (parts, retained, trailing)
 }
 
 pub(super) fn append_segment(path: &mut String, segment: impl AsRef<[u8]>, first: bool) {

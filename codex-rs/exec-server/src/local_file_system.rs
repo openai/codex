@@ -956,7 +956,7 @@ impl WalkDirectoryEntry {
         path: &PathUri,
         follow_directory_symlinks: bool,
     ) -> io::Result<Option<WalkEntryKind>> {
-        // URI joining can change a filename, for example by dropping a tab.
+        // Reuse the listed type only when the joined path preserves the exact filename.
         if self.listed_regular_file
             && path.to_abs_path()?.file_name() == Some(OsStr::new(&self.file_name))
         {
@@ -1283,15 +1283,16 @@ mod walk_tests {
         Ok(())
     }
 
-    /// A filename changed by URI joining must not make a neighboring file symlink discoverable.
+    /// A tab in a regular filename must keep it distinct from the neighboring symlink.
     #[cfg(unix)]
     #[test]
-    fn sync_walk_skips_file_symlinks_when_a_tab_changes_the_joined_name() -> io::Result<()> {
+    fn sync_walk_preserves_tabs_and_skips_the_neighboring_file_symlink() -> io::Result<()> {
         let temp = tempfile::tempdir()?;
         let external = tempfile::tempdir()?;
         let target = external.path().join("SKILL.md");
         std::fs::write(&target, "external skill")?;
-        std::fs::write(temp.path().join("SKI\tLL.md"), "regular file")?;
+        let regular = temp.path().join("SKI\tLL.md");
+        std::fs::write(&regular, "regular file")?;
         std::os::unix::fs::symlink(&target, temp.path().join("SKILL.md"))?;
 
         let root = PathUri::from_host_native_path(temp.path())?;
@@ -1306,7 +1307,16 @@ mod walk_tests {
             },
             &CancellationToken::new(),
         )?;
-        assert_eq!(outcome, WalkOutcome::default());
+        assert_eq!(
+            outcome,
+            WalkOutcome {
+                entries: vec![WalkEntry {
+                    path: PathUri::from_host_native_path(regular)?,
+                    kind: WalkEntryKind::File,
+                }],
+                ..Default::default()
+            }
+        );
         Ok(())
     }
 

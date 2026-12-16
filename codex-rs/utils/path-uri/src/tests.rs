@@ -1179,6 +1179,8 @@ fn join_absolute_parent_segments_stop_at_native_path_roots() {
 #[test]
 fn join_collapses_redundant_absolute_separators() {
     for (base, path, expected) in [
+        ("file:///repo/a//b", "../../out", "file:///repo/out"),
+        ("file:///tmp", "../C|/a", "file:///C%7C/a"),
         ("file:///workspace", "/tmp///", "file:///tmp/"),
         ("file:///workspace", "///", "file:///"),
         (
@@ -1280,6 +1282,12 @@ fn join_rejects_windows_other_drive_relative_path() {
 
 #[test]
 fn join_parent_segments_preserve_windows_drive_or_share_anchor() {
+    let server = PathUri::parse("file://server/").unwrap();
+    assert_eq!(
+        server.join(r"share\..\Windows").unwrap().to_string(),
+        "file://server/share/Windows"
+    );
+
     for (base, expected) in [
         ("file:///C:/base/dir", "file:///C:/Windows"),
         (
@@ -1466,5 +1474,27 @@ fn to_url_returns_the_validated_url() {
     assert_eq!(
         uri.to_url(),
         Url::parse("file:///workspace/a%20file.rs").expect("valid URL")
+    );
+}
+
+#[test]
+fn relative_and_absolute_paths_preserve_the_same_filename() {
+    let base = PathUri::parse("file:///tmp/%FE").unwrap();
+    for name in ["report ", ".. ", "a\u{1f}"] {
+        let joined = base.join(name).unwrap();
+        assert_eq!(joined.basename().as_deref(), Some(name));
+    }
+    let name = "a\tb\rc\nd%20\\e?#";
+    let expected = "a%09b%0Dc%0Ad%2520%5Ce%3F%23";
+    assert_eq!(
+        base.join(name).unwrap().to_string(),
+        format!("file:///tmp/%FE/{expected}")
+    );
+    let absolute =
+        PathUri::from_absolute_native_path(&format!("/C|/{name}"), PathConvention::Posix).unwrap();
+    assert_eq!(base.join(&format!("../../C|/{name}")).unwrap(), absolute);
+    assert_eq!(
+        base.join("../../c:/a").unwrap(),
+        base.join("/c:/a").unwrap()
     );
 }

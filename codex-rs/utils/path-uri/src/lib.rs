@@ -31,6 +31,8 @@ mod native_path_bytes;
 mod platform;
 mod registered_path;
 
+use absolute_path_normalization::append_segment;
+use absolute_path_normalization::normalize_segments;
 use absolute_path_normalization::path_uri_from_segments;
 
 pub use api_path_string::LegacyAppPathString;
@@ -566,44 +568,39 @@ impl PathUri {
             });
         }
 
-        let mut url = self.0.clone();
-        let anchor_depth = usize::from(convention == PathConvention::Windows);
-        let mut depth = url
-            .path_segments()
-            .map(|segments| segments.filter(|segment| !segment.is_empty()).count())
-            .unwrap_or_default();
         let windows_root_relative = convention == PathConvention::Windows
             && matches!(path_bytes, [b'\\' | b'/', rest @ ..] if !matches!(rest, [b'\\' | b'/', ..]));
+        // Keep the URL prefix verbatim (it can contain non-UTF-8 bytes).
+        // Only newly appended names need escaping.
+        let base = self.encoded_path().trim_end_matches('/').split('/').skip(1);
+        let limit = if windows_root_relative { 1 } else { usize::MAX };
+        let (parts, retained, _) =
+            normalize_segments(convention, base.take(limit), convention.path_segments(path));
+        if retained == 0 && convention == PathConvention::Posix {
+            // The absolute parser preserves a drive-shaped POSIX name like /C:/work.
+            return Self::from_absolute_native_path(&format!("/{}", parts.join("/")), convention)
+                .ok_or_else(|| PathUriParseError::InvalidFileUriPath {
+                    path: path.to_string(),
+                });
+        }
+        let mut suffix = String::new();
+        for (index, name) in parts.iter().enumerate().skip(retained) {
+            append_segment(&mut suffix, name, index == 0);
+        }
+        let mut url = self.0.clone();
         {
             let Ok(mut segments) = url.path_segments_mut() else {
                 unreachable!("validated file URLs support hierarchical path segments");
             };
-            segments.pop_if_empty();
-            if windows_root_relative {
-                while depth > anchor_depth {
-                    segments.pop();
-                    depth -= 1;
-                }
+            for _ in self.encoded_path().split('/').skip(1 + retained) {
+                segments.pop();
             }
-            let path = match convention {
-                PathConvention::Posix => path.to_string(),
-                PathConvention::Windows => path.replace('\\', "/"),
-            };
-            for component in path.split('/') {
-                match component {
-                    "" | "." => {}
-                    ".." => {
-                        if depth > anchor_depth {
-                            segments.pop();
-                            depth -= 1;
-                        }
-                    }
-                    component => {
-                        segments.push(component);
-                        depth += 1;
-                    }
-                }
+            if !suffix.is_empty() {
+                segments.push("");
             }
+        }
+        if !suffix.is_empty() {
+            url = url.join(&format!(".{suffix}"))?;
         }
         Self::try_from(url)
     }
@@ -680,7 +677,15 @@ impl PathUri {
             ));
         }
 
-        let path = self.0.to_file_path().map_err(|()| {
+        // parent() may return file:///C:. Windows requires the root separator.
+        let mut url = Cow::Borrowed(&self.0);
+        if self.0.host_str().is_none()
+            && let Some(drive) = self.encoded_path().strip_prefix('/')
+            && is_windows_drive_uri_segment(drive)
+        {
+            url.to_mut().set_path(&format!("/{drive}/"));
+        }
+        let path = url.to_file_path().map_err(|()| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
                 PathUriParseError::InvalidFileUriPath {
@@ -715,8 +720,18 @@ impl TryFrom<Url> for PathUri {
         }
         validate_file_url(&url)?;
         let url = without_localhost_authority(url);
-        let url = with_normalized_windows_drive_letter(url);
-        Ok(Self(url))
+        // Native path constructors can keep a literal pipe. Re-parsing
+        // file:///C|/a would silently select the Windows drive instead.
+        let mut path = Self(with_normalized_windows_drive_letter(url));
+        if path
+            .encoded_path()
+            .strip_prefix('/')
+            .is_some_and(starts_with_drive_pipe)
+        {
+            let escaped = path.encoded_path().replacen('|', "%7C", 1);
+            path.0.set_path(&escaped);
+        }
+        Ok(path)
     }
 }
 
