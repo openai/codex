@@ -1,3 +1,4 @@
+use super::UserProfile;
 use super::acl_api_result;
 use super::deny_ace_already_present;
 use super::ensure_allow_mask_aces_with_inheritance;
@@ -24,7 +25,9 @@ use windows_sys::Win32::Security::SE_DACL_PROTECTED;
 use windows_sys::Win32::Security::SetFileSecurityW;
 use windows_sys::Win32::Security::UNPROTECTED_DACL_SECURITY_INFORMATION;
 use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
+use windows_sys::Win32::Storage::FileSystem::FILE_LIST_DIRECTORY;
 use windows_sys::Win32::Storage::FileSystem::FILE_READ_ATTRIBUTES;
+use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
 use windows_sys::Win32::Storage::FileSystem::READ_CONTROL;
 
 #[test]
@@ -65,6 +68,9 @@ fn existing_deny_ace_is_visible_without_write_dac() {
     let sid = LocalSid::from_string("S-1-5-21-10-20-30-40").expect("test SID");
     let path = target.path();
     let psid = sid.as_ptr();
+    let before = acl_snapshot(path);
+    assert!(UserProfile::open(path).is_err());
+    assert_eq!(acl_snapshot(path), before);
     assert!(unsafe { super::add_deny_read_ace(path, psid) }.expect("add deny ACE"));
     let already_present =
         unsafe { deny_ace_already_present(target.as_file(), path, psid, super::DenyAceKind::Read) }
@@ -193,5 +199,32 @@ fn noninheriting_read_attributes_preserve_unprotected_child_dacl() {
         )
         .unwrap()
     });
+    assert_eq!(acl_snapshot(&child), before);
+
+    // Repeat through a profile junction while a reader holds the target open.
+    let links = tempfile::tempdir().unwrap();
+    let alias = links.path().join("profile");
+    let path = parent.path();
+    crate::no_reparse_dir::tests::create_directory_junction(path, &alias).unwrap();
+    let _reader = OpenOptions::new()
+        .access_mode(FILE_LIST_DIRECTORY)
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)
+        .unwrap();
+    let other = LocalSid::from_string("S-1-5-21-10-20-30-40").unwrap();
+    let sid = other.as_ptr();
+    let profile = UserProfile::open(&alias).unwrap();
+    assert!(unsafe { profile.grant_attributes(sid) }.unwrap());
+    assert_eq!(acl_snapshot(&child), before);
+    let allows = |mask| super::path_mask_allows(path, &[sid], mask, /*require_all_bits*/ true);
+    assert!(allows(FILE_READ_ATTRIBUTES).unwrap());
+    assert!(!allows(FILE_LIST_DIRECTORY).unwrap());
+    assert!(!unsafe { profile.grant_attributes(sid) }.unwrap());
+
+    unsafe { super::add_deny_read_ace(&child, sid) }.unwrap();
+    let before = acl_snapshot(&child);
+    let denied = UserProfile::open(&child).unwrap();
+    assert!(!unsafe { denied.grant_attributes(sid) }.unwrap());
     assert_eq!(acl_snapshot(&child), before);
 }

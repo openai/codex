@@ -281,4 +281,4 @@ pub(crate) fn open_no_reparse(
 
 #[cfg(test)]
 #[path = "no_reparse_dir_tests.rs"]
-mod tests;
+pub(crate) mod tests;

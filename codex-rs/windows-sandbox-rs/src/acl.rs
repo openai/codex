@@ -6,6 +6,7 @@ use anyhow::Result;
 use anyhow::anyhow;
 use anyhow::ensure;
 use std::ffi::c_void;
+use std::fs::File;
 use std::fs::OpenOptions;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
@@ -27,6 +28,9 @@ use windows_sys::Win32::Security::Authorization::EXPLICIT_ACCESS_W;
 use windows_sys::Win32::Security::Authorization::GRANT_ACCESS;
 use windows_sys::Win32::Security::Authorization::GetNamedSecurityInfoW;
 use windows_sys::Win32::Security::Authorization::GetSecurityInfo;
+use windows_sys::Win32::Security::Authorization::SE_FILE_OBJECT;
+use windows_sys::Win32::Security::Authorization::SE_KERNEL_OBJECT;
+use windows_sys::Win32::Security::Authorization::SE_OBJECT_TYPE;
 use windows_sys::Win32::Security::Authorization::SET_ACCESS;
 use windows_sys::Win32::Security::Authorization::SetEntriesInAclW;
 use windows_sys::Win32::Security::Authorization::SetNamedSecurityInfoW;
@@ -52,6 +56,7 @@ use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
 use windows_sys::Win32::Storage::FileSystem::FILE_GENERIC_EXECUTE;
 use windows_sys::Win32::Storage::FileSystem::FILE_GENERIC_READ;
 use windows_sys::Win32::Storage::FileSystem::FILE_GENERIC_WRITE;
+use windows_sys::Win32::Storage::FileSystem::FILE_READ_ATTRIBUTES;
 use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_DELETE;
 use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
 use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_WRITE;
@@ -65,7 +70,6 @@ use windows_sys::Win32::Storage::FileSystem::VOLUME_NAME_NONE;
 use windows_sys::Win32::Storage::FileSystem::WRITE_DAC;
 use windows_sys::Win32::Storage::FileSystem::WRITE_OWNER;
 use windows_sys::Win32::System::SystemServices::MAXIMUM_ALLOWED;
-const SE_KERNEL_OBJECT: u32 = 6;
 const OBJECT_INHERIT_ACE_FLAG: u8 = 0x01;
 const INHERIT_ONLY_ACE: u8 = 0x08;
 const INHERITED_ACE: u8 = 0x10;
@@ -546,6 +550,52 @@ pub fn path_write_aces_need_refresh(path: &Path, psids: &[*mut c_void]) -> Resul
     }
 }
 
+pub(crate) struct UserProfile<'a> {
+    dir: File,
+    path: &'a Path,
+}
+
+impl<'a> UserProfile<'a> {
+    pub(crate) fn open(path: &'a Path) -> Result<Self> {
+        // Follow profile redirects without requesting MAXIMUM_ALLOWED from busy directories.
+        let dir = OpenOptions::new()
+            .access_mode(READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)
+            .context("open user profile for ACL update")?;
+        ensure!(dir.metadata()?.is_dir(), "expected a profile directory");
+        Ok(Self { dir, path })
+    }
+
+    /// # Safety
+    /// The caller must supply a valid sandbox group SID.
+    pub(crate) unsafe fn grant_attributes(&self, sid: *mut c_void) -> Result<bool> {
+        ensure_allow_mask_aces_with_inheritance_impl(
+            self.path,
+            &[sid],
+            FILE_READ_ATTRIBUTES,
+            /*disallow_mask*/ 0,
+            GRANT_ACCESS,
+            /*inheritance*/ 0,
+            Some(&self.dir),
+        )
+    }
+}
+
+unsafe fn set_handle_dacl(handle: &File, kind: SE_OBJECT_TYPE, acl: *mut ACL) -> Result<()> {
+    let code = SetSecurityInfo(
+        handle.as_raw_handle() as _,
+        kind,
+        DACL_SECURITY_INFORMATION,
+        std::ptr::null_mut(),
+        std::ptr::null_mut(),
+        acl,
+        std::ptr::null_mut(),
+    );
+    ensure!(code == ERROR_SUCCESS, "SetSecurityInfo failed: {code}");
+    Ok(())
+}
+
 unsafe fn ensure_allow_mask_aces_with_inheritance_impl(
     path: &Path,
     sids: &[*mut c_void],
@@ -553,10 +603,12 @@ unsafe fn ensure_allow_mask_aces_with_inheritance_impl(
     disallow_mask: u32,
     access_mode: ACCESS_MODE,
     inheritance: u32,
+    profile: Option<&File>,
 ) -> Result<bool> {
-    // Only directories need MAXIMUM_ALLOWED to suppress child ACL propagation.
+    // Use MAXIMUM_ALLOWED to suppress child propagation for other directories.
     // On active EXE/DLL files, it can request access that causes sharing violations.
     let directory = if inheritance == 0
+        && profile.is_none()
         && path
             .metadata()
             .with_context(|| format!("inspect ACL target {}", path.display()))?
@@ -573,6 +625,7 @@ unsafe fn ensure_allow_mask_aces_with_inheritance_impl(
     } else {
         None
     };
+    let directory = profile.or(directory.as_ref());
     // A root-only grant must preserve existing permissions and deny ACEs.
     let access_mode = if inheritance == 0 {
         GRANT_ACCESS
@@ -580,7 +633,7 @@ unsafe fn ensure_allow_mask_aces_with_inheritance_impl(
         access_mode
     };
 
-    let (p_dacl, p_sd) = match directory.as_ref() {
+    let (p_dacl, p_sd) = match directory {
         Some(directory) => {
             let mut security_descriptor: *mut c_void = std::ptr::null_mut();
             let mut acl: *mut ACL = std::ptr::null_mut();
@@ -661,27 +714,17 @@ unsafe fn ensure_allow_mask_aces_with_inheritance_impl(
         // For files and inheriting directory grants, request ACL-write access only
         // when an update is needed. Use the same long-path support as the read handle.
         let handle = match directory {
-            // MAXIMUM_ALLOWED suppresses propagation of existing inheritable ACEs too.
             Some(directory) => directory,
-            None => OpenOptions::new()
+            None => &OpenOptions::new()
                 .access_mode(READ_CONTROL | WRITE_DAC)
                 .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
                 .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
                 .open(path)
                 .context("open ACL target for update (READ_CONTROL | WRITE_DAC)")?,
         };
-        let code3 = SetSecurityInfo(
-            handle.as_raw_handle() as _,
-            1,
-            DACL_SECURITY_INFORMATION,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            p_new_dacl,
-            std::ptr::null_mut(),
-        );
-        if code3 != ERROR_SUCCESS {
-            return Err(anyhow!("SetSecurityInfo failed: {code3}"));
-        }
+        // Avoid reapplying inherited permissions to children of the profile.
+        let kind = profile.map_or(SE_FILE_OBJECT, |_| SE_KERNEL_OBJECT);
+        set_handle_dacl(handle, kind, p_new_dacl)?;
         Ok(true)
     })();
     if !p_new_dacl.is_null() {
@@ -712,6 +755,7 @@ pub unsafe fn ensure_allow_mask_aces_with_inheritance(
         /*disallow_mask*/ 0,
         SET_ACCESS,
         inheritance,
+        /*profile*/ None,
     )
 }
 
@@ -732,6 +776,7 @@ pub(crate) unsafe fn grant_read_execute_aces(
         /*disallow_mask*/ 0,
         GRANT_ACCESS,
         inheritance,
+        /*profile*/ None,
     )
 }
 
@@ -766,6 +811,7 @@ pub unsafe fn ensure_allow_write_aces(path: &Path, sids: &[*mut c_void]) -> Resu
         FILE_DELETE_CHILD,
         SET_ACCESS,
         CONTAINER_INHERIT_ACE | OBJECT_INHERIT_ACE,
+        /*profile*/ None,
     )
 }
 
@@ -1122,7 +1168,7 @@ pub unsafe fn allow_null_device(psid: *mut c_void) {
     let mut p_dacl: *mut ACL = std::ptr::null_mut();
     let code = GetSecurityInfo(
         h,
-        SE_KERNEL_OBJECT as i32,
+        SE_KERNEL_OBJECT,
         DACL_SECURITY_INFORMATION,
         std::ptr::null_mut(),
         std::ptr::null_mut(),
@@ -1149,7 +1195,7 @@ pub unsafe fn allow_null_device(psid: *mut c_void) {
         if code2 == ERROR_SUCCESS {
             let _ = SetSecurityInfo(
                 h,
-                SE_KERNEL_OBJECT as i32,
+                SE_KERNEL_OBJECT,
                 DACL_SECURITY_INFORMATION,
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),

@@ -29,7 +29,7 @@ fn open_for_acl(path: &Path, disposition: DirectoryOpenDisposition) -> Result<Ow
     )
 }
 
-fn create_directory_junction(target: &Path, alias: &Path) -> Result<()> {
+pub(crate) fn create_directory_junction(target: &Path, alias: &Path) -> Result<()> {
     let output = Command::new("cmd")
         .args(["/C", "mklink", "/J"])
         .arg(alias)

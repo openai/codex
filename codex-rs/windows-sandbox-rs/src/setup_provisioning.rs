@@ -13,6 +13,7 @@ use crate::SetupErrorCode;
 use crate::SetupErrorReport;
 use crate::SetupFailure;
 use crate::SetupRuntime;
+use crate::acl::UserProfile;
 use crate::acquire_sandbox_setup_lock;
 use crate::add_deny_write_ace;
 use crate::convert_string_sid_to_sid;
@@ -87,7 +88,6 @@ use windows_sys::Win32::Storage::FileSystem::DELETE;
 use windows_sys::Win32::Storage::FileSystem::FILE_GENERIC_EXECUTE;
 use windows_sys::Win32::Storage::FileSystem::FILE_GENERIC_READ;
 use windows_sys::Win32::Storage::FileSystem::FILE_GENERIC_WRITE;
-use windows_sys::Win32::Storage::FileSystem::FILE_READ_ATTRIBUTES;
 use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_DELETE;
 use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
 use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_WRITE;
@@ -1013,24 +1013,11 @@ fn run_setup_full(payload: &Payload, log: &mut dyn Write, sbx_dir: &Path) -> Res
     if let Some(user_profile) = payload.user_profile.as_deref()
         && user_profile.is_absolute()
     {
-        let mut cwd_components = payload.command_cwd.components();
-        let cwd_is_under_profile = user_profile.components().all(|profile_component| {
-            cwd_components.next().is_some_and(|cwd_component| {
-                cwd_component
-                    .as_os_str()
-                    .to_string_lossy()
-                    .eq_ignore_ascii_case(&profile_component.as_os_str().to_string_lossy())
-            })
-        });
-        if cwd_is_under_profile {
-            match unsafe {
-                ensure_allow_mask_aces_with_inheritance(
-                    user_profile,
-                    &[sandbox_group_psid],
-                    FILE_READ_ATTRIBUTES,
-                    /*inheritance*/ 0,
-                )
-            } {
+        let cwd = payload.command_cwd.as_os_str().to_ascii_lowercase();
+        if Path::new(&cwd).starts_with(user_profile.as_os_str().to_ascii_lowercase()) {
+            let grant = UserProfile::open(user_profile)
+                .and_then(|profile| unsafe { profile.grant_attributes(sandbox_group_psid) });
+            match grant {
                 Ok(true) => {
                     log_line(
                         log,
