@@ -38,22 +38,27 @@ pub(super) fn path_uri_from_segments<'a>(
     {
         normalized_segments.push("");
     }
-    // URL parsing drops literal tabs and line breaks. Escape them before setting
-    // the path, along with literal percent signs and backslashes in filenames.
     let mut path = String::new();
     for segment in normalized_segments {
-        path.push('/');
-        for ch in segment.chars() {
-            match ch {
-                '\t' => path.push_str("%09"),
-                '\n' => path.push_str("%0A"),
-                '\r' => path.push_str("%0D"),
-                '%' => path.push_str("%25"),
-                '\\' => path.push_str("%5C"),
-                _ => path.push(ch),
-            }
-        }
+        let first = path.is_empty();
+        append_segment(&mut path, segment, first);
     }
     url.set_path(&path);
     PathUri::try_from(url).ok()
+}
+
+pub(super) fn append_segment(path: &mut String, segment: impl AsRef<[u8]>, first: bool) {
+    let segment = segment.as_ref();
+    let drive_pipe = first && super::starts_with_drive_pipe(segment);
+    path.push('/');
+    // A file URL can strip controls or turn a leading C| into a drive.
+    for &byte in segment {
+        match byte {
+            0..=b' ' | b'%' | b'?' | b'#' | b'\\' | 0x7f..=0xff => {
+                urlencoding::Encoded::new([byte]).append_to(path);
+            }
+            b'|' if drive_pipe => path.push_str("%7C"),
+            _ => path.push(char::from(byte)),
+        }
+    }
 }

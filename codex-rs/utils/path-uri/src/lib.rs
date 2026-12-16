@@ -2,6 +2,7 @@
 //!
 //! See [`PathUri`] for scheme, normalization, and serialization behavior.
 
+use crate::PathUriParseError::InvalidReference;
 use base64::Engine;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_absolute_path::normalize_windows_device_path;
@@ -25,14 +26,18 @@ use url::Url;
 mod absolute_path_normalization;
 mod api_path_string;
 mod config_path;
+mod environment_path_uri;
 mod native_path_bytes;
 mod platform;
+mod registered_path;
 
 use absolute_path_normalization::path_uri_from_segments;
 
 pub use api_path_string::LegacyAppPathString;
 pub use api_path_string::LegacyAppPathStringError;
+pub use environment_path_uri::EnvironmentPathUri;
 pub use platform::Platform;
+pub use registered_path::RegisteredPath;
 
 pub const FILE_SCHEME: &str = "file";
 const BAD_PATH_URI_PREFIX: &str = "file:///%00/bad/path/";
@@ -103,6 +108,77 @@ impl PathUri {
     /// Parses and validates a `file:` URI.
     pub fn parse(uri: &str) -> Result<Self, PathUriParseError> {
         Url::parse(uri)?.try_into()
+    }
+
+    /// Parse the part after the owner slash. Reject URL rewrites such as
+    /// a parent segment disappearing, C| becoming C: or server 1 becoming 0.0.0.1.
+    fn parse_link_path(text: &str) -> Result<Self, PathUriParseError> {
+        let (server, path) = if let Some(unc) = text.strip_prefix('/') {
+            let (server, path) = unc
+                .split_once('/')
+                .ok_or(InvalidReference("missing UNC share"))?;
+            (Some(server), path)
+        } else {
+            (None, text)
+        };
+        // Only wire input promises percent escapes. A typed PathUri can
+        // already contain a literal '%', which we quote when writing the link.
+        if text.split('%').skip(1).any(|part| {
+            !matches!(part.as_bytes(), [a, b, ..] if a.is_ascii_hexdigit() && b.is_ascii_hexdigit())
+        }) {
+            return Err(InvalidReference("malformed percent escape"));
+        }
+        let url = Url::parse(&format!("file:/{text}"))?;
+        let raw = urlencoding::decode_binary(path.as_bytes());
+        if text.bytes().any(|b| matches!(b, 0..=b' ' | b'\\' | 0x7f))
+            || raw != urlencoding::decode_binary(&url.path().as_bytes()[1..])
+        {
+            return Err(InvalidReference("file URL would change the path"));
+        }
+        let uri = Self::try_from(url)?;
+        if server.is_some_and(|host| !uri.has_unc_server(host)) {
+            return Err(InvalidReference("file URL would change the UNC server"));
+        }
+        Ok(uri)
+    }
+
+    /// Give equivalent file references one key without changing the file they name.
+    fn into_file_link(mut self) -> Result<Self, PathUriParseError> {
+        let depth = self
+            .lexical_depth()
+            .ok_or(InvalidReference("ambiguous file path"))?;
+        let convention = self.infer_path_convention();
+        // A drive or UNC share contributes the first path component.
+        let drive_or_share = convention == Some(PathConvention::Windows);
+        let root = depth == usize::from(drive_or_share);
+        let encoded = self.encoded_path();
+        if encoded.starts_with("//") || (drive_or_share && depth == 0) {
+            return Err(InvalidReference("ambiguous UNC server"));
+        }
+        if encoded.ends_with('/') && (!root || encoded.ends_with("//")) {
+            return Err(InvalidReference("unexpected trailing separator"));
+        }
+        // Collapse /work//%61 and /work/a to one key without losing Unix bytes.
+        let bytes = self.decoded_path_bytes();
+        let parts = bytes.split(|&b| b == b'/').filter(|s| !s.is_empty());
+        let mut canonical = String::with_capacity(encoded.len());
+        for (index, part) in parts.enumerate() {
+            absolute_path_normalization::append_segment(&mut canonical, part, index == 0);
+        }
+        if root {
+            canonical.push('/');
+        }
+        self.0.set_path(&canonical);
+        if self.infer_path_convention() != convention {
+            return Err(InvalidReference("ambiguous drive letter"));
+        }
+        Ok(self)
+    }
+
+    fn has_unc_server(&self, server: &str) -> bool {
+        self.0
+            .host_str()
+            .is_some_and(|host| host.eq_ignore_ascii_case(server))
     }
 
     /// Converts an absolute path on the current host to a `file:` URI.
@@ -762,6 +838,11 @@ fn decode_bad_path_uri(url: &Url) -> Option<Vec<u8>> {
         .then_some(path_bytes)
 }
 
+// URL parsers treat a leading `C|` as a drive even in a POSIX filename.
+fn starts_with_drive_pipe(path: impl AsRef<[u8]>) -> bool {
+    matches!(path.as_ref(), [letter, b'|'] | [letter, b'|', b'/', ..] if letter.is_ascii_alphabetic())
+}
+
 fn is_windows_drive_uri_segment(segment: &str) -> bool {
     matches!(
         segment.as_bytes(),
@@ -907,11 +988,7 @@ fn parse_unnormalized_windows_path(path: &str) -> Option<PathUri> {
             Some(host),
             std::iter::once(share).chain(components),
         )
-        .filter(|uri| {
-            uri.0
-                .host_str()
-                .is_some_and(|parsed| parsed.eq_ignore_ascii_case(host))
-        })
+        .filter(|uri| uri.has_unc_server(host))
         .or_else(|| Some(windows_opaque_path_uri(path)));
     }
 
@@ -954,10 +1031,11 @@ fn validate_common_known_uri(url: &Url) -> Result<(), PathUriParseError> {
 /// Applies the common URI checks plus `file:` path-byte restrictions.
 fn validate_file_url(url: &Url) -> Result<(), PathUriParseError> {
     validate_common_known_uri(url)?;
-    // `Url` accepts `%00`, but native path APIs use null as a terminator and
-    // `Url::to_file_path` cannot represent a decoded null byte.
-    if urlencoding::decode_binary(url.path().as_bytes()).contains(&0)
-        && decode_bad_path_uri(url).is_none()
+    // Native parents can disappear on readback, and NUL is reserved for
+    // the opaque encoding of paths that have no ordinary URI spelling.
+    if url.path().split('/').any(|part| matches!(part, "." | ".."))
+        || (urlencoding::decode_binary(url.path().as_bytes()).contains(&0)
+            && decode_bad_path_uri(url).is_none())
     {
         return Err(PathUriParseError::InvalidFileUriPath {
             path: url.to_string(),
@@ -968,6 +1046,8 @@ fn validate_file_url(url: &Url) -> Result<(), PathUriParseError> {
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum PathUriParseError {
+    #[error("{0}")]
+    InvalidReference(&'static str),
     #[error("invalid URI: {0}")]
     InvalidUri(#[from] url::ParseError),
     #[error("unsupported path URI scheme `{0}`")]

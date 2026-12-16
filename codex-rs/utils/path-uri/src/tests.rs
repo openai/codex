@@ -8,6 +8,14 @@ use std::os::unix::ffi::OsStringExt;
 use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
 
+#[cfg(unix)]
+#[test]
+fn native_parent_segments_are_not_stable_file_urls() {
+    for path in ["/C|/link/../x", "/../C|/x"] {
+        assert!(PathUri::try_from(Url::from_file_path(path).unwrap()).is_err());
+    }
+}
+
 #[test]
 fn native_byte_joins_preserve_foreign_posix_filenames() {
     let base = PathUri::parse("file:///root/%FE/admin").unwrap();
