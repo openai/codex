@@ -231,6 +231,7 @@ fn player_prompts() -> std::io::Result<()> {
     let mut screens = Vec::new();
     for (cols, rows, completed, time, hint) in [
         (72, 12, 10_666, 3.9, player::Hint::Mute),
+        (28, 10, 10_666, 3.9, player::Hint::Cancel),
         (72, 12, 10_666, 4., player::Hint::Mute),
         (72, 12, 15_000, 12., player::Hint::Unmute),
         (28, 4, 22_674, 18., player::Hint::Cancel),

@@ -55,15 +55,28 @@ impl Loading {
         time: f64,
     ) -> io::Result<()> {
         let gap = usize::from(view.height >= 7);
-        let x = view.left + 1 + (view.width / 16).max(2);
+        let margin = (view.width / 16).max(2);
+        let x = view.left + 1 + margin;
         let top = view.top + 1 + view.height.saturating_sub(3 + gap * 2) / 2;
         if time < TITLE_SECONDS {
-            return write!(
+            write!(
                 out,
                 "\x1b[{top};{x}H\x1b[0;1;38;2;234;176;109;48;2;3;10;24m{}\x1b[{};{x}H\x1b[38;2;250;239;211mCodex Recap",
                 super::YEAR,
                 top + 1 + gap,
-            );
+            )?;
+            let subtitle = "Based on sessions saved on this device.";
+            let lines = textwrap::wrap(subtitle, view.width.saturating_sub(2 * margin).max(1));
+            let row = top + 2 + 2 * gap;
+            if row + lines.len() <= view.top + view.height + 1 {
+                for (y, line) in (row..).zip(lines) {
+                    write!(
+                        out,
+                        "\x1b[{y};{x}H\x1b[0;38;2;155;187;187;48;2;3;10;24m{line}"
+                    )?;
+                }
+            }
+            return Ok(());
         }
         let title = match self {
             Self::Finding | Self::Reading { .. } => format!("Collecting stats for {}", super::YEAR),
