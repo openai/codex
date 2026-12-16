@@ -875,11 +875,18 @@ impl App {
         let app_event_tx = self.app_event_tx.clone();
         let codex_home = app_server.codex_home_path(&self.config.codex_home);
         let feedback = self.feedback.clone();
+        let tui_log_dir = self.tui_log_dir.clone();
         tokio::spawn(async move {
-            let result =
-                deliver_feedback(request_handle, codex_home, params, feedback, destination)
-                    .await
-                    .map_err(|err| format!("{err:#}"));
+            let result = deliver_feedback(
+                request_handle,
+                codex_home,
+                params,
+                feedback,
+                tui_log_dir,
+                destination,
+            )
+            .await
+            .map_err(|err| format!("{err:#}"));
             app_event_tx.send(AppEvent::FeedbackSubmitted {
                 origin_thread_id,
                 category,

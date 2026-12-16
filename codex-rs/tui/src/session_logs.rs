@@ -16,7 +16,9 @@ use tracing_subscriber::fmt::format::Writer;
 use tracing_subscriber::registry::LookupSpan;
 
 mod files;
+pub(crate) use files::LogSource;
 pub(crate) use files::create_log_root;
+pub(crate) use files::recent_logs;
 
 pub(crate) fn start<S>(root: PathBuf) -> (impl Layer<S> + use<S>, LogGuard)
 where

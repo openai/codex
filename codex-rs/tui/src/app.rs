@@ -652,6 +652,7 @@ pub(crate) struct App {
     terminal_title_invalid_items_warned: Arc<AtomicBool>,
 
     pub(crate) feedback: codex_feedback::CodexFeedback,
+    tui_log_dir: crate::session_logs::LogSource,
     feedback_audience: FeedbackAudience,
     environment_manager: Arc<EnvironmentManager>,
     app_server_target: AppServerTarget,

@@ -2,6 +2,8 @@
 //! the newest one's mtime, so a long-idle run keeps its pre-rotation history.
 
 use cap_fs_ext::DirExt;
+use cap_fs_ext::FollowSymlinks;
+use cap_fs_ext::OpenOptionsFollowExt;
 use cap_std::ambient_authority;
 use cap_std::fs::Dir;
 use cap_std::fs::DirBuilder;
@@ -9,11 +11,17 @@ use cap_std::fs::OpenOptions;
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io;
+use std::io::Read;
+use std::io::Seek;
+use std::io::SeekFrom;
 use std::io::Write;
 use std::path::Path;
+use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::mpsc;
 use std::time::Duration;
 use std::time::SystemTime;
+use tokio::sync::Mutex;
 use uuid::Uuid;
 
 const SEGMENT_BYTES: usize = 1024 * 1024;
@@ -52,6 +60,7 @@ fn segments(dir: &Dir) -> io::Result<BTreeMap<Uuid, Vec<u64>>> {
             && let Some((run, number)) = name.strip_suffix(".log").and_then(|s| s.split_once('.'))
             && let Ok(id) = Uuid::parse_str(run)
             && let Ok(index) = number.parse::<u64>()
+            && index > 0
             && name == format!("{id}.{index}.log")
         {
             runs.entry(id).or_default().push(index);
@@ -63,13 +72,12 @@ fn segments(dir: &Dir) -> io::Result<BTreeMap<Uuid, Vec<u64>>> {
     Ok(runs)
 }
 
-fn expired(dir: &Dir, name: &str, now: SystemTime) -> bool {
-    dir.symlink_metadata(name)
-        .and_then(|m| m.modified())
-        .is_ok_and(|mtime| {
-            now.duration_since(mtime.into_std())
-                .is_ok_and(|age| age >= RETENTION)
-        })
+fn modified(dir: &Dir, name: &str) -> Option<SystemTime> {
+    let meta = dir.symlink_metadata(name).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    Some(meta.modified().ok()?.into_std())
 }
 
 fn cleanup(dir: &Dir, now: SystemTime) -> io::Result<()> {
@@ -79,7 +87,9 @@ fn cleanup(dir: &Dir, now: SystemTime) -> io::Result<()> {
         // Only the writer knows when rotation succeeds. An extra segment
         // can be a partial write, so other processes only expire whole runs.
         for index in indices {
-            if !expired(dir, &latest, now) {
+            if modified(dir, &latest)
+                .is_none_or(|time| now.duration_since(time).unwrap_or_default() < RETENTION)
+            {
                 break;
             }
             let _ = dir.remove_file(format!("{id}.{index}.log"));
@@ -183,6 +193,116 @@ pub(super) fn run(root: &Path, receiver: mpsc::Receiver<Vec<u8>>) -> io::Result<
             Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
         }
     }
+}
+
+// Leave room for base64 and the JSON envelope in a single 16 MiB fs/writeFile.
+const FEEDBACK_BYTES: usize = 8 * 1024 * 1024;
+
+// At most one collector per TUI, even if a shared mount outlives the deadline.
+pub(crate) type LogSource = Arc<Mutex<PathBuf>>;
+
+pub(crate) async fn recent_logs(root: LogSource) -> Vec<u8> {
+    let Ok(root) = root.try_lock_owned() else {
+        return Vec::new();
+    };
+    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+    // A stalled network mount must not hold up Tokio runtime shutdown.
+    let _ = std::thread::Builder::new()
+        .name("tui-feedback".into())
+        .spawn(move || {
+            if let Err(err) = collect(&root, &tx) {
+                tracing::warn!("Failed to collect TUI diagnostics: {err}");
+            }
+        });
+    let mut logs = Vec::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    while let Ok(Some(chunk)) = tokio::time::timeout_at(deadline, rx.recv()).await {
+        logs.extend_from_slice(chunk.as_bytes());
+    }
+    logs
+}
+
+fn collect(root: &Path, tx: &tokio::sync::mpsc::Sender<String>) -> io::Result<()> {
+    let dir = Dir::open_ambient_dir(root, ambient_authority())?.open_dir_nofollow("tui")?;
+    let now = SystemTime::now();
+    let mut runs = Vec::new();
+    for (id, mut indices) in segments(&dir)? {
+        if tx.is_closed() {
+            return Ok(());
+        }
+        // A failed rotation can leave an unusable entry after the last good segment.
+        indices.retain(|index| {
+            dir.symlink_metadata(format!("{id}.{index}.log"))
+                .is_ok_and(|meta| eligible(&meta))
+        });
+        if let Some(last) = indices.last()
+            && let Some(time) = modified(&dir, &format!("{id}.{last}.log"))
+            && now.duration_since(time).unwrap_or_default() < RETENTION
+        {
+            runs.push((time, id, indices));
+        }
+    }
+    runs.sort_unstable_by_key(|(time, ..)| std::cmp::Reverse(*time));
+    // Share the budget across runs so a busy terminal cannot crowd out a crash.
+    let per_run = FEEDBACK_BYTES / runs.len().max(1);
+    for (_, id, indices) in runs {
+        if tx.is_closed() {
+            break;
+        }
+        let mut remaining = per_run;
+        let mut included = 0;
+        for index in indices.iter().rev() {
+            let name = format!("{id}.{index}.log");
+            let header = format!("\n--- {name} ---\n");
+            if remaining <= header.len() || included == 2 {
+                break;
+            }
+            let limit = remaining - header.len();
+            let Ok(text) = read_segment(&dir, &name, limit) else {
+                continue;
+            };
+            let start = text.ceil_char_boundary(text.len().saturating_sub(limit));
+            if start < text.len() {
+                let chunk = header + &text[start..];
+                remaining -= chunk.len();
+                included += 1;
+                if tx.blocking_send(chunk).is_err() {
+                    return Ok(());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn eligible(meta: &cap_std::fs::Metadata) -> bool {
+    meta.is_file()
+        && (1..=SEGMENT_BYTES as u64).contains(&meta.len())
+        && cap_fs_ext::MetadataExt::nlink(meta) == 1
+}
+
+fn read_segment(dir: &Dir, name: &str, limit: usize) -> io::Result<String> {
+    if !dir.symlink_metadata(name)?.is_file() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let mut options = OpenOptions::new();
+    options.read(true).follow(FollowSymlinks::No);
+    #[cfg(unix)]
+    cap_std::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK | libc::O_NOCTTY);
+    let mut file = dir.open_with(name, &options)?;
+    let metadata = file.metadata()?;
+    if !eligible(&metadata) {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let size = metadata.len() as usize;
+    let start = size.saturating_sub(limit);
+    if start != 0 {
+        file.seek(SeekFrom::Start(start as u64))?;
+    }
+    let mut data = vec![0; size - start];
+    file.read_exact(&mut data)?;
+    // A crash may tear the final UTF-8 character. Preserve earlier records.
+    Ok(String::from_utf8_lossy(&data).into_owned())
 }
 
 #[cfg(test)]

@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use super::*;
+use futures::FutureExt;
 use pretty_assertions::assert_eq;
 
 #[test]
@@ -45,6 +46,8 @@ fn failed_rotation_keeps_both_files() -> io::Result<()> {
     let next = format!("{}.3.log", run.id);
     dir.create_dir(&next)?;
     assert!(run.write(&dir, b"retry", now).is_err());
+    // An unusable newest entry must not make the previous pair expire.
+    cleanup(&dir, now + RETENTION * 2)?;
     dir.remove_dir(&next)?;
     assert_eq!(segments(&dir)?, BTreeMap::from([(run.id, vec![1, 2])]));
 
@@ -74,5 +77,52 @@ fn new_log_root_is_private_and_existing_permissions_are_preserved() -> io::Resul
     std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o750))?;
     open_dir(&root)?;
     assert_eq!(root.metadata()?.permissions().mode() & 0o777, 0o750);
+    Ok(())
+}
+
+#[tokio::test]
+async fn feedback_shares_space_across_recent_runs_without_following_links() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let dir = open_dir(root.path())?;
+    let mut runs = Vec::new();
+    for _ in 0..5 {
+        let mut run = Run::new();
+        let line = "x".repeat(SEGMENT_BYTES - 4) + "tail";
+        run.write(&dir, line.as_bytes(), SystemTime::now())?;
+        run.write(&dir, line.as_bytes(), SystemTime::now())?;
+        runs.push(run);
+    }
+    dir.write(format!("{}.1.log", Uuid::new_v4()), b"intact\n\xe2\x82")?;
+    for _ in 0..5 {
+        dir.write(format!("{}.1.log", Uuid::new_v4()), b"")?;
+    }
+    dir.create_dir(format!("{}.3.log", runs[0].id))?;
+    dir.write("unrelated.log", "private")?;
+    dir.hard_link("unrelated.log", &dir, format!("{}.1.log", Uuid::new_v4()))?;
+    #[cfg(unix)]
+    dir.symlink("unrelated.log", format!("{}.1.log", Uuid::new_v4()))?;
+    let stale = dir.create(format!("{}.1.log", Uuid::new_v4()))?.into_std();
+    (&stale).write_all(b"expired")?;
+    stale.set_modified(SystemTime::now() - RETENTION - HEARTBEAT)?;
+    drop(stale);
+    let source = Arc::new(Mutex::new(root.path().to_path_buf()));
+    {
+        let _lock = source.try_lock().unwrap();
+        assert_eq!(
+            recent_logs(Arc::clone(&source)).now_or_never(),
+            Some(Vec::new())
+        );
+    }
+    let logs = String::from_utf8(recent_logs(source).await).unwrap();
+    assert!(logs.len() <= FEEDBACK_BYTES);
+    for run in runs {
+        for index in 1..=2 {
+            assert!(logs.contains(&format!("{}.{index}.log", run.id)));
+        }
+    }
+    assert_eq!(logs.matches("tail").count(), 10);
+    assert!(logs.contains("intact\n\u{fffd}"));
+    assert!(!logs.contains("private"));
+    assert!(!logs.contains("expired"));
     Ok(())
 }

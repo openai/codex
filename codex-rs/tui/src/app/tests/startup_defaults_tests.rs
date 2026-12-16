@@ -53,6 +53,7 @@ pub(super) async fn run_startup_for_test(
         selection,
         /*initial_permission_config*/ None,
         codex_feedback::CodexFeedback::new(),
+        config.log_dir.clone(),
         /*is_first_run*/ false,
         /*should_prompt_windows_sandbox_nux_at_startup*/ false,
         app_server_target,

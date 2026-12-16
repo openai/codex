@@ -9200,6 +9200,7 @@ async fn make_test_app() -> Box<App> {
         status_line_invalid_items_warned: Arc::new(AtomicBool::new(false)),
         terminal_title_invalid_items_warned: Arc::new(AtomicBool::new(false)),
         feedback: codex_feedback::CodexFeedback::new(),
+        tui_log_dir: Default::default(),
         feedback_audience: FeedbackAudience::External,
         environment_manager: Arc::new(EnvironmentManager::default_for_tests()),
         app_server_target: crate::AppServerTarget::Embedded,
@@ -9313,6 +9314,7 @@ pub(super) async fn make_test_app_with_channels() -> (
             status_line_invalid_items_warned: Arc::new(AtomicBool::new(false)),
             terminal_title_invalid_items_warned: Arc::new(AtomicBool::new(false)),
             feedback: codex_feedback::CodexFeedback::new(),
+            tui_log_dir: Default::default(),
             feedback_audience: FeedbackAudience::External,
             environment_manager: Arc::new(EnvironmentManager::default_for_tests()),
             app_server_target: crate::AppServerTarget::Embedded,
@@ -10524,6 +10526,9 @@ async fn feedback_submission_stages_logs_cleans_up_and_emits_error_history_cell(
     for (include_logs, staging_fails) in [(true, false), (false, false), (true, true)] {
         let home = tempdir()?;
         let tmp = home.path().join("tmp");
+        let dir = home.path().join("tui");
+        std::fs::create_dir(&dir)?;
+        std::fs::write(dir.join(format!("{}.1.log", Uuid::new_v4())), "prior run")?;
         if staging_fails {
             std::fs::write(&tmp, "not a directory")?;
         }
@@ -10545,11 +10550,13 @@ async fn feedback_submission_stages_logs_cleans_up_and_emits_error_history_cell(
             )),
             params,
             app.feedback.clone(),
+            Arc::new(home.path().to_owned().into()),
             crate::app_event::FeedbackDestination::OpenAi,
         )
         .await
         .unwrap_err();
         assert!(format!("{error:#}").contains("invalid thread id"));
+        let writes = session_lifecycle_requests::recorded_params(&requests, "fs/writeFile");
         let recorded = std::mem::take(&mut *requests.lock().unwrap());
         let upload = recorded
             .iter()
@@ -10557,20 +10564,16 @@ async fn feedback_submission_stages_logs_cleans_up_and_emits_error_history_cell(
             .unwrap();
         let upload: FeedbackUploadParams = serde_json::from_value(upload.params.clone().unwrap())?;
         if include_logs && !staging_fails {
-            let write = recorded
-                .iter()
-                .find(|r| r.method == "fs/writeFile")
-                .unwrap();
-            let write = write.params.as_ref().unwrap();
-            assert_eq!(
-                STANDARD.decode(write["dataBase64"].as_str().unwrap())?,
-                expected_logs.as_bytes()
-            );
+            let data = |i: usize| STANDARD.decode(writes[i]["dataBase64"].as_str().unwrap());
+            assert_eq!(data(0)?, expected_logs.as_bytes());
+            assert!(data(1)?.ends_with(b"prior run"));
+            let path = writes[0]["path"].as_str().unwrap();
             assert_eq!(
                 upload.extra_log_files,
                 Some(vec![
                     PathBuf::from("existing-rollout.jsonl"),
-                    PathBuf::from(write["path"].as_str().unwrap())
+                    path.into(),
+                    PathBuf::from(path).with_file_name("tui-logs.txt"),
                 ])
             );
             assert_eq!(std::fs::read_dir(&tmp)?.count(), 0);
@@ -10602,12 +10605,8 @@ async fn feedback_submission_stages_logs_cleans_up_and_emits_error_history_cell(
     )
     .await;
 
-    let cell = match app_event_rx.try_recv() {
-        Ok(AppEvent::InsertHistoryCell(cell)) => cell,
-        other => panic!("expected feedback error history cell, saw {other:?}"),
-    };
     assert_eq!(
-        lines_to_single_string(&cell.display_lines(/*width*/ 120)),
+        next_history_message(&mut app_event_rx),
         "■ Failed to upload feedback: boom"
     );
     Ok(())
@@ -10652,6 +10651,7 @@ async fn local_feedback_saves_a_zip_with_only_consented_logs_and_never_uploads()
             )),
             params,
             app.feedback.clone(),
+            Arc::new(directory.to_owned().into()),
             FeedbackDestination::LocalZip,
         )
     };

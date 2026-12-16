@@ -44,6 +44,7 @@ pub(super) async fn deliver_feedback(
     codex_home: Option<AppServerPath>,
     mut params: FeedbackUploadParams,
     feedback: CodexFeedback,
+    tui_log_dir: crate::session_logs::LogSource,
     destination: FeedbackDestination,
 ) -> Result<FeedbackReceipt> {
     let fs = AppServerFileSystem { request_handle };
@@ -59,30 +60,41 @@ pub(super) async fn deliver_feedback(
             let directory = staging_dir.as_ref().ok_or_else(|| {
                 eyre!("App server did not report $CODEX_HOME; cannot stage feedback logs")
             })?;
-            // These RPCs use the app-server's local filesystem, where both feedback methods
-            // read extraLogFiles, independently of the thread's executor environment.
-            fs.fs_create_directory_all_path(directory).await?;
-            let path = directory.join("client-logs.txt");
+            // Capture the report before a slow shared mount can displace the relevant logs.
             let mut logs = feedback
                 .snapshot(/*session_id*/ None)
                 .log_attachment(/*logs_override*/ None)
                 .buffer;
             logs.drain(..logs.len().saturating_sub(MAX_CLIENT_LOG_SIZE));
+            let recent = crate::session_logs::recent_logs(tui_log_dir).await;
+            // These RPCs use the app-server's local filesystem, where both feedback methods
+            // read extraLogFiles, independently of the thread's executor environment.
+            fs.fs_create_directory_all_path(directory).await?;
+            let path = directory.join("client-logs.txt");
             fs.fs_write_file_path(&path, logs).await?;
-            Ok::<_, color_eyre::Report>(path)
+            let paths = params.extra_log_files.get_or_insert_with(Vec::new);
+            paths.push(PathBuf::from(path.as_str()));
+            if !recent.is_empty() {
+                let path = directory.join("tui-logs.txt");
+                match fs.fs_write_file_path(&path, recent).await {
+                    Ok(()) => paths.push(PathBuf::from(path.as_str())),
+                    Err(err) => {
+                        tracing::warn!("failed to stage recent TUI logs: {err}");
+                        // A partial write can leave too little space to save the ZIP.
+                        if destination == FeedbackDestination::LocalZip {
+                            let _ = fs.fs_remove_path(&path).await;
+                        }
+                    }
+                }
+            }
+            Ok::<_, color_eyre::Report>(())
         }
         .await;
-        match staged {
-            Ok(path) => params
-                .extra_log_files
-                .get_or_insert_with(Vec::new)
-                .push(PathBuf::from(path.as_str())),
-            Err(err) => {
-                tracing::warn!("failed to stage TUI feedback logs: {err}");
-                params.reason.get_or_insert_with(String::new).push_str(
-                    "\n\nTUI client logs were omitted because they could not be staged on the app-server.",
-                );
-            }
+        if let Err(err) = staged {
+            tracing::warn!("failed to stage TUI feedback logs: {err}");
+            params.reason.get_or_insert_with(String::new).push_str(
+                "\n\nTUI client logs were omitted because they could not be staged on the app-server.",
+            );
         }
     }
     let result = match destination {

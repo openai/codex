@@ -1291,6 +1291,7 @@ async fn run_ratatui_app(
     >,
     startup_draft: startup_draft::StartupDraft,
 ) -> color_eyre::Result<AppExitInfo> {
+    let tui_log_dir = initial_config.log_dir.clone();
     // Capture host credentials and project inputs before resume/fork reloads executor config.
     let mut backend_preference_context = app::backend_selection::BackendPreferenceContext::new(
         &initial_config,
@@ -2511,6 +2512,7 @@ async fn run_ratatui_app(
         session_selection,
         initial_permission_config,
         feedback,
+        tui_log_dir,
         is_first_run,
         should_prompt_windows_sandbox_nux_at_startup,
         app_server_target,
