@@ -5,13 +5,12 @@ use super::MACOS_SEATBELT_BASE_POLICY;
 use super::MacosSeatbeltProfile;
 use super::ProxyPolicyInputs;
 use super::UnixDomainSocketPolicy;
+use super::build_seatbelt_network_policy;
 use super::create_seatbelt_command_args;
 use super::create_seatbelt_command_args_with_profile;
-use super::dynamic_network_policy_for_network;
 use super::normalize_path_for_sandbox;
 use super::seatbelt_regex_for_glob;
 use super::seatbelt_regex_for_unreadable_glob;
-use super::unix_socket_dir_params;
 use super::unix_socket_policy;
 use codex_network_proxy::ConfigReloader;
 use codex_network_proxy::ConfigReloaderFuture;
@@ -394,16 +393,17 @@ fn process_platform_defaults_allow_scratch_without_granting_it_to_filesystem_hel
 
 #[test]
 fn create_seatbelt_args_routes_network_through_proxy_ports() {
-    let policy = dynamic_network_policy_for_network(
+    let policy = build_seatbelt_network_policy(
         NetworkSandboxPolicy::Restricted,
         /*enforce_managed_network*/ false,
-        &ProxyPolicyInputs {
+        ProxyPolicyInputs {
             ports: vec![43128, 48081],
             has_proxy_config: true,
             allow_local_binding: false,
             ..ProxyPolicyInputs::default()
         },
-    );
+    )
+    .rules;
 
     assert!(
         policy.contains("(allow network-outbound (remote ip \"localhost:43128\"))"),
@@ -433,11 +433,12 @@ fn create_seatbelt_args_routes_network_through_proxy_ports() {
 
 #[test]
 fn dynamic_network_policy_allows_tls_without_darwin_user_cache_write() {
-    let policy = dynamic_network_policy_for_network(
+    let policy = build_seatbelt_network_policy(
         NetworkSandboxPolicy::Enabled,
         /*enforce_managed_network*/ false,
-        &ProxyPolicyInputs::default(),
-    );
+        ProxyPolicyInputs::default(),
+    )
+    .rules;
 
     assert!(
         policy.contains("(global-name \"com.apple.trustd.agent\")"),
@@ -1409,16 +1410,17 @@ fn restricted_reads_cannot_read_preferences_outside_allowed_roots() {
 
 #[test]
 fn create_seatbelt_args_allows_local_binding_when_explicitly_enabled() {
-    let policy = dynamic_network_policy_for_network(
+    let policy = build_seatbelt_network_policy(
         NetworkSandboxPolicy::Restricted,
         /*enforce_managed_network*/ false,
-        &ProxyPolicyInputs {
+        ProxyPolicyInputs {
             ports: vec![43128],
             has_proxy_config: true,
             allow_local_binding: true,
             ..ProxyPolicyInputs::default()
         },
-    );
+    )
+    .rules;
 
     assert!(
         policy.contains("(allow network-bind (local ip \"*:*\"))"),
@@ -1440,16 +1442,17 @@ fn create_seatbelt_args_allows_local_binding_when_explicitly_enabled() {
 
 #[test]
 fn dynamic_network_policy_preserves_restricted_policy_when_proxy_config_without_ports() {
-    let policy = dynamic_network_policy_for_network(
+    let policy = build_seatbelt_network_policy(
         NetworkSandboxPolicy::Enabled,
         /*enforce_managed_network*/ false,
-        &ProxyPolicyInputs {
+        ProxyPolicyInputs {
             ports: vec![],
             has_proxy_config: true,
             allow_local_binding: false,
             ..ProxyPolicyInputs::default()
         },
-    );
+    )
+    .rules;
 
     assert!(
         policy.contains("(socket-domain AF_SYSTEM)"),
@@ -1471,16 +1474,17 @@ fn dynamic_network_policy_preserves_restricted_policy_when_proxy_config_without_
 
 #[test]
 fn dynamic_network_policy_blocks_dns_when_local_binding_has_no_proxy_ports() {
-    let policy = dynamic_network_policy_for_network(
+    let policy = build_seatbelt_network_policy(
         NetworkSandboxPolicy::Enabled,
         /*enforce_managed_network*/ false,
-        &ProxyPolicyInputs {
+        ProxyPolicyInputs {
             ports: vec![],
             has_proxy_config: true,
             allow_local_binding: true,
             ..ProxyPolicyInputs::default()
         },
-    );
+    )
+    .rules;
 
     assert!(
         policy.contains("(allow network-bind (local ip \"*:*\"))"),
@@ -1494,16 +1498,17 @@ fn dynamic_network_policy_blocks_dns_when_local_binding_has_no_proxy_ports() {
 
 #[test]
 fn dynamic_network_policy_preserves_restricted_policy_for_managed_network_without_proxy_config() {
-    let policy = dynamic_network_policy_for_network(
+    let policy = build_seatbelt_network_policy(
         NetworkSandboxPolicy::Enabled,
         /*enforce_managed_network*/ true,
-        &ProxyPolicyInputs {
+        ProxyPolicyInputs {
             ports: vec![],
             has_proxy_config: false,
             allow_local_binding: false,
             ..ProxyPolicyInputs::default()
         },
-    );
+    )
+    .rules;
 
     assert!(
         policy.contains("(socket-domain AF_SYSTEM)"),
@@ -1521,10 +1526,10 @@ fn dynamic_network_policy_preserves_restricted_policy_for_managed_network_withou
 
 #[test]
 fn create_seatbelt_args_allowlists_unix_socket_paths() {
-    let policy = dynamic_network_policy_for_network(
+    let policy = build_seatbelt_network_policy(
         NetworkSandboxPolicy::Restricted,
         /*enforce_managed_network*/ false,
-        &ProxyPolicyInputs {
+        ProxyPolicyInputs {
             ports: vec![43128],
             has_proxy_config: true,
             allow_local_binding: false,
@@ -1532,7 +1537,8 @@ fn create_seatbelt_args_allowlists_unix_socket_paths() {
                 allowed: vec![absolute_path("/tmp/example.sock")],
             },
         },
-    );
+    )
+    .rules;
 
     assert!(
         policy.contains("(allow system-socket (socket-domain AF_UNIX))"),
@@ -1621,7 +1627,7 @@ async fn create_seatbelt_args_merges_proxy_and_explicit_unix_socket_paths() -> a
         .await?;
     let prepared = network_proxy
         .prepare_for_optional_environment(Default::default(), /*environment_id*/ None)?;
-    let extra_allow_unix_sockets = vec![absolute_path(explicit_socket)];
+    let extra_allow_unix_sockets = [explicit_socket, explicit_socket].map(absolute_path);
 
     let args = create_seatbelt_command_args(CreateSeatbeltCommandArgsParams {
         command: vec!["/usr/bin/true".to_string()],
@@ -1639,10 +1645,23 @@ async fn create_seatbelt_args_merges_proxy_and_explicit_unix_socket_paths() -> a
         .expect("explicit socket root should normalize");
     let expected_network_socket = normalize_path_for_sandbox(Path::new(network_socket))
         .expect("network socket root should normalize");
+    let socket_rules: Vec<_> = seatbelt_policy_arg(&args)
+        .lines()
+        .filter(|line| line.contains("UNIX_SOCKET_PATH_"))
+        .collect();
+    assert_eq!(
+        socket_rules,
+        [
+            r#"(allow network-bind (local unix-socket (subpath (param "UNIX_SOCKET_PATH_0"))))"#,
+            r#"(allow network-outbound (remote unix-socket (subpath (param "UNIX_SOCKET_PATH_0"))))"#,
+            r#"(allow network-bind (local unix-socket (subpath (param "UNIX_SOCKET_PATH_1"))))"#,
+            r#"(allow network-outbound (remote unix-socket (subpath (param "UNIX_SOCKET_PATH_1"))))"#,
+        ]
+    );
     let unix_socket_definitions = args
         .iter()
         .filter(|arg| arg.starts_with("-DUNIX_SOCKET_PATH_"))
-        .cloned()
+        .map(String::as_str)
         .collect::<Vec<_>>();
     assert_eq!(
         unix_socket_definitions,
@@ -1694,52 +1713,19 @@ fn create_seatbelt_args_preserves_full_network_with_explicit_unix_socket_paths()
 
 #[test]
 fn unix_socket_policy_non_empty_output_is_newline_terminated() {
-    let allowlist_policy = unix_socket_policy(&ProxyPolicyInputs {
-        unix_domain_socket_policy: UnixDomainSocketPolicy::Restricted {
-            allowed: vec![absolute_path("/tmp/example.sock")],
-        },
-        ..ProxyPolicyInputs::default()
-    });
+    let allowlist_policy = unix_socket_policy(UnixDomainSocketPolicy::Restricted {
+        allowed: vec![absolute_path("/tmp/example.sock")],
+    })
+    .rules;
     assert!(
         allowlist_policy.ends_with('\n'),
         "allowlist unix socket policy should end with a newline:\n{allowlist_policy}"
     );
 
-    let allow_all_policy = unix_socket_policy(&ProxyPolicyInputs {
-        unix_domain_socket_policy: UnixDomainSocketPolicy::AllowAll,
-        ..ProxyPolicyInputs::default()
-    });
+    let allow_all_policy = unix_socket_policy(UnixDomainSocketPolicy::AllowAll).rules;
     assert!(
         allow_all_policy.ends_with('\n'),
         "allow-all unix socket policy should end with a newline:\n{allow_all_policy}"
-    );
-}
-
-#[test]
-fn unix_socket_dir_params_use_stable_param_names() {
-    let params = unix_socket_dir_params(&ProxyPolicyInputs {
-        unix_domain_socket_policy: UnixDomainSocketPolicy::Restricted {
-            allowed: vec![
-                absolute_path("/tmp/b.sock"),
-                absolute_path("/tmp/a.sock"),
-                absolute_path("/tmp/a.sock"),
-            ],
-        },
-        ..ProxyPolicyInputs::default()
-    });
-
-    assert_eq!(
-        params,
-        vec![
-            (
-                "UNIX_SOCKET_PATH_0".to_string(),
-                PathBuf::from("/tmp/a.sock")
-            ),
-            (
-                "UNIX_SOCKET_PATH_1".to_string(),
-                PathBuf::from("/tmp/b.sock")
-            ),
-        ]
     );
 }
 
@@ -1750,10 +1736,10 @@ fn normalize_path_for_sandbox_rejects_relative_paths() {
 
 #[test]
 fn create_seatbelt_args_allows_all_unix_sockets_when_enabled() {
-    let policy = dynamic_network_policy_for_network(
+    let network_policy = build_seatbelt_network_policy(
         NetworkSandboxPolicy::Restricted,
         /*enforce_managed_network*/ false,
-        &ProxyPolicyInputs {
+        ProxyPolicyInputs {
             ports: vec![43128],
             has_proxy_config: true,
             allow_local_binding: false,
@@ -1761,6 +1747,8 @@ fn create_seatbelt_args_allows_all_unix_sockets_when_enabled() {
         },
     );
 
+    assert!(network_policy.path_parameters.is_empty());
+    let policy = network_policy.rules;
     assert!(
         policy.contains("(allow system-socket (socket-domain AF_UNIX))"),
         "policy should allow AF_UNIX socket creation when unix sockets are enabled:\n{policy}"
@@ -1781,16 +1769,17 @@ fn create_seatbelt_args_allows_all_unix_sockets_when_enabled() {
 
 #[test]
 fn create_seatbelt_args_full_network_with_proxy_is_still_proxy_only() {
-    let policy = dynamic_network_policy_for_network(
+    let policy = build_seatbelt_network_policy(
         NetworkSandboxPolicy::Enabled,
         /*enforce_managed_network*/ false,
-        &ProxyPolicyInputs {
+        ProxyPolicyInputs {
             ports: vec![43128],
             has_proxy_config: true,
             allow_local_binding: false,
             ..ProxyPolicyInputs::default()
         },
-    );
+    )
+    .rules;
 
     assert!(
         policy.contains("(allow network-outbound (remote ip \"localhost:43128\"))"),

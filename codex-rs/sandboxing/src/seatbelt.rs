@@ -10,7 +10,6 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::VecDeque;
 use std::path::Path;
-use std::path::PathBuf;
 use tracing::warn;
 
 pub(super) struct Seatbelt<'a> {
@@ -107,6 +106,18 @@ impl std::fmt::Display for SeatbeltPreparationError {
 /// already has root access.
 pub const MACOS_PATH_TO_SEATBELT_EXECUTABLE: &str = "/usr/bin/sandbox-exec";
 
+/// Rules for `sandbox-exec -p` and the matching `-D` path parameters.
+#[derive(Default)]
+struct SeatbeltPolicy {
+    rules: String,
+    path_parameters: Vec<SeatbeltPathParameter>,
+}
+
+struct SeatbeltPathParameter {
+    name: String,
+    path: AbsolutePathBuf,
+}
+
 #[derive(Debug, Default)]
 struct ProxyPolicyInputs {
     ports: Vec<u16>,
@@ -147,12 +158,6 @@ impl UnixDomainSocketPolicy {
         allowed.extend(extra_allowed);
         Self::Restricted { allowed }
     }
-}
-
-#[derive(Debug, Clone)]
-struct UnixSocketPathParam {
-    index: usize,
-    path: AbsolutePathBuf,
 }
 
 fn proxy_policy_inputs(
@@ -200,127 +205,93 @@ fn normalize_path_for_sandbox(path: &Path) -> Option<AbsolutePathBuf> {
     normalized_path.or(Some(absolute_path))
 }
 
-fn unix_socket_path_params(proxy: &ProxyPolicyInputs) -> Vec<UnixSocketPathParam> {
-    let mut deduped_paths: BTreeMap<String, AbsolutePathBuf> = BTreeMap::new();
-    let UnixDomainSocketPolicy::Restricted { allowed } = &proxy.unix_domain_socket_policy else {
-        return vec![];
+/// Emit each socket rule and its sandbox-exec binding under the same parameter name.
+fn unix_socket_policy(sockets: UnixDomainSocketPolicy) -> SeatbeltPolicy {
+    if matches!(&sockets, UnixDomainSocketPolicy::Restricted { allowed } if allowed.is_empty()) {
+        return SeatbeltPolicy::default();
+    }
+
+    let mut rules = String::from("; allow unix domain sockets for local IPC\n");
+    rules.push_str("(allow system-socket (socket-domain AF_UNIX))\n");
+    let allowed = match sockets {
+        UnixDomainSocketPolicy::AllowAll => {
+            rules.push_str("(allow network-bind (local unix-socket))\n");
+            rules.push_str("(allow network-outbound (remote unix-socket))\n");
+            return SeatbeltPolicy {
+                rules,
+                path_parameters: Vec::new(),
+            };
+        }
+        UnixDomainSocketPolicy::Restricted { allowed } => allowed,
     };
+
+    // Sort and deduplicate by the path text passed to sandbox-exec.
+    let mut paths = BTreeMap::new();
     for path in allowed {
-        deduped_paths
-            .entry(path.to_string_lossy().to_string())
-            .or_insert_with(|| path.clone());
+        paths
+            .entry(path.to_string_lossy().into_owned())
+            .or_insert(path);
     }
 
-    deduped_paths
-        .into_values()
-        .enumerate()
-        .map(|(index, path)| UnixSocketPathParam { index, path })
-        .collect()
-}
-
-fn unix_socket_path_param_key(index: usize) -> String {
-    format!("UNIX_SOCKET_PATH_{index}")
-}
-
-fn unix_socket_dir_params(proxy: &ProxyPolicyInputs) -> Vec<(String, PathBuf)> {
-    unix_socket_path_params(proxy)
-        .into_iter()
-        .map(|param| {
-            (
-                unix_socket_path_param_key(param.index),
-                param.path.into_path_buf(),
-            )
-        })
-        .collect()
-}
-
-/// Returns zero or more complete Seatbelt policy lines for unix socket rules.
-/// When non-empty, the returned string is newline-terminated so callers can
-/// append it directly to larger policy blocks.
-fn unix_socket_policy(proxy: &ProxyPolicyInputs) -> String {
-    let socket_params = unix_socket_path_params(proxy);
-    let has_unix_socket_access = matches!(
-        proxy.unix_domain_socket_policy,
-        UnixDomainSocketPolicy::AllowAll
-    ) || !socket_params.is_empty();
-    if !has_unix_socket_access {
-        return String::new();
-    }
-
-    let mut policy = String::new();
-    policy.push_str("(allow system-socket (socket-domain AF_UNIX))\n");
-    if matches!(
-        proxy.unix_domain_socket_policy,
-        UnixDomainSocketPolicy::AllowAll
-    ) {
-        // Keep AllowAll genuinely broad here; path qualifiers look narrower
-        // without a clear macOS behavioral benefit.
-        policy.push_str("(allow network-bind (local unix-socket))\n");
-        policy.push_str("(allow network-outbound (remote unix-socket))\n");
-        return policy;
-    }
-
-    for param in socket_params {
-        let key = unix_socket_path_param_key(param.index);
+    let mut path_parameters = Vec::with_capacity(paths.len());
+    for (index, path) in paths.into_values().enumerate() {
+        let name = format!("UNIX_SOCKET_PATH_{index}");
         // Use subpath so allowlists cover sockets created beneath approved directories.
-        policy.push_str(&format!(
-            "(allow network-bind (local unix-socket (subpath (param \"{key}\"))))\n"
+        rules.push_str(&format!(
+            "(allow network-bind (local unix-socket (subpath (param \"{name}\"))))\n"
         ));
-        policy.push_str(&format!(
-            "(allow network-outbound (remote unix-socket (subpath (param \"{key}\"))))\n"
+        rules.push_str(&format!(
+            "(allow network-outbound (remote unix-socket (subpath (param \"{name}\"))))\n"
         ));
+        path_parameters.push(SeatbeltPathParameter { name, path });
     }
-    policy
+    SeatbeltPolicy {
+        rules,
+        path_parameters,
+    }
 }
 
-fn dynamic_network_policy_for_network(
+fn build_seatbelt_network_policy(
     network_policy: NetworkSandboxPolicy,
     enforce_managed_network: bool,
-    proxy: &ProxyPolicyInputs,
-) -> String {
-    let has_some_unix_socket_access = match &proxy.unix_domain_socket_policy {
-        UnixDomainSocketPolicy::AllowAll => true,
-        UnixDomainSocketPolicy::Restricted { allowed } => !allowed.is_empty(),
-    };
+    proxy: ProxyPolicyInputs,
+) -> SeatbeltPolicy {
+    let socket_policy = unix_socket_policy(proxy.unix_domain_socket_policy);
     let should_use_restricted_network_policy = !proxy.ports.is_empty()
         || proxy.has_proxy_config
         || enforce_managed_network
-        || (!network_policy.is_enabled() && has_some_unix_socket_access);
+        || (!network_policy.is_enabled() && !socket_policy.rules.is_empty());
+    let mut rules = String::new();
     if should_use_restricted_network_policy {
-        let mut policy = String::new();
         if proxy.allow_local_binding {
-            policy.push_str("; allow local binding and loopback traffic\n");
-            policy.push_str("(allow network-bind (local ip \"*:*\"))\n");
-            policy.push_str("(allow network-inbound (local ip \"localhost:*\"))\n");
-            policy.push_str("(allow network-outbound (remote ip \"localhost:*\"))\n");
+            rules.push_str("; allow local binding and loopback traffic\n");
+            rules.push_str("(allow network-bind (local ip \"*:*\"))\n");
+            rules.push_str("(allow network-inbound (local ip \"localhost:*\"))\n");
+            rules.push_str("(allow network-outbound (remote ip \"localhost:*\"))\n");
         }
         for port in &proxy.ports {
-            policy.push_str(&format!(
+            rules.push_str(&format!(
                 "(allow network-outbound (remote ip \"localhost:{port}\"))\n"
             ));
         }
         if proxy.allow_local_binding || !proxy.ports.is_empty() {
-            policy.push_str(MACOS_SEATBELT_TLS_TRUST_POLICY);
+            rules.push_str(MACOS_SEATBELT_TLS_TRUST_POLICY);
         }
-        let unix_socket_policy = unix_socket_policy(proxy);
-        if !unix_socket_policy.is_empty() {
-            policy.push_str("; allow unix domain sockets for local IPC\n");
-            policy.push_str(&unix_socket_policy);
-        }
-        return format!("{policy}{MACOS_SEATBELT_NETWORK_POLICY}");
+    } else if network_policy.is_enabled() {
+        // No proxy env is configured: retain the existing full-network behavior.
+        rules.push_str("(allow network-outbound)\n(allow network-inbound)\n");
+    } else {
+        return SeatbeltPolicy::default();
     }
 
-    if network_policy.is_enabled() {
-        // No proxy env is configured: retain the existing full-network behavior.
-        let mut policy = String::from("(allow network-outbound)\n(allow network-inbound)\n");
-        let unix_socket_policy = unix_socket_policy(proxy);
-        if !unix_socket_policy.is_empty() {
-            policy.push_str("; allow unix domain sockets for local IPC\n");
-            policy.push_str(&unix_socket_policy);
-        }
-        format!("{policy}{MACOS_SEATBELT_NETWORK_POLICY}{MACOS_SEATBELT_TLS_TRUST_POLICY}")
-    } else {
-        String::new()
+    rules.push_str(&socket_policy.rules);
+    rules.push_str(MACOS_SEATBELT_NETWORK_POLICY);
+    if !should_use_restricted_network_policy {
+        rules.push_str(MACOS_SEATBELT_TLS_TRUST_POLICY);
+    }
+    SeatbeltPolicy {
+        rules,
+        path_parameters: socket_policy.path_parameters,
     }
 }
 
@@ -438,10 +409,10 @@ fn normalize_writable_root_for_sandbox(
 fn build_seatbelt_access_policy(
     access_kind: SeatbeltAccessKind,
     roots: Vec<SeatbeltAccessRoot>,
-) -> (String, Vec<(String, PathBuf)>) {
+) -> SeatbeltPolicy {
     let mut policy_components = Vec::new();
     let mut root_anchor_denies = Vec::new();
-    let mut params = Vec::new();
+    let mut path_parameters = Vec::new();
     let (action, param_prefix) = match access_kind {
         SeatbeltAccessKind::Read => ("file-read*", "READABLE_ROOT"),
         SeatbeltAccessKind::Write => ("file-write*", "WRITABLE_ROOT"),
@@ -450,7 +421,6 @@ fn build_seatbelt_access_policy(
     for (index, access_root) in roots.into_iter().enumerate() {
         let root = access_root.root;
         let root_param = format!("{param_prefix}_{index}");
-        params.push((root_param.clone(), root.clone().into_path_buf()));
         if access_kind == SeatbeltAccessKind::Write {
             // A sandboxed process must not be able to replace an authority
             // boundary that will be reused to build the next sandbox policy.
@@ -462,6 +432,11 @@ fn build_seatbelt_access_policy(
             SeatbeltPathMatch::Literal => format!("(literal (param \"{root_param}\"))"),
             SeatbeltPathMatch::Subpath => format!("(subpath (param \"{root_param}\"))"),
         };
+
+        path_parameters.push(SeatbeltPathParameter {
+            name: root_param,
+            path: root.clone(),
+        });
 
         if access_root.excluded_subpaths.is_empty()
             && access_root.protected_metadata_names.is_empty()
@@ -475,7 +450,6 @@ fn build_seatbelt_access_policy(
             access_root.excluded_subpaths.into_iter().enumerate()
         {
             let excluded_param = format!("{param_prefix}_{index}_EXCLUDED_{excluded_index}");
-            params.push((excluded_param.clone(), excluded_subpath.into_path_buf()));
             // Exclude both the exact protected path and anything beneath it.
             // `subpath` alone leaves a gap for first-time creation of the
             // protected directory itself, such as `mkdir .codex`.
@@ -485,6 +459,10 @@ fn build_seatbelt_access_policy(
             require_parts.push(format!(
                 "(require-not (subpath (param \"{excluded_param}\")))"
             ));
+            path_parameters.push(SeatbeltPathParameter {
+                name: excluded_param,
+                path: excluded_subpath,
+            });
         }
         for metadata_name in access_root.protected_metadata_names {
             let regex =
@@ -495,14 +473,17 @@ fn build_seatbelt_access_policy(
     }
 
     if policy_components.is_empty() {
-        (String::new(), Vec::new())
+        SeatbeltPolicy::default()
     } else {
         let mut policies = vec![format!(
             "(allow {action}\n{}\n)",
             policy_components.join(" ")
         )];
         policies.extend(root_anchor_denies);
-        (policies.join("\n"), params)
+        SeatbeltPolicy {
+            rules: policies.join("\n"),
+            path_parameters,
+        }
     }
 }
 
@@ -828,14 +809,14 @@ pub(crate) fn create_seatbelt_command_args_with_profile(
         }
         write_roots.push((writable_root, root, validated));
     }
-    let (file_write_policy, file_write_dir_params) =
+    let file_write_policy: SeatbeltPolicy =
         if resolved_filesystem_permissions.has_full_disk_write_access {
             if resolved_filesystem_permissions.unreadable_roots.is_empty() {
                 // Allegedly, this is more permissive than `(allow file-write*)`.
-                (
-                    r#"(allow file-write* (regex #"^/"))"#.to_string(),
-                    Vec::new(),
-                )
+                SeatbeltPolicy {
+                    rules: r#"(allow file-write* (regex #"^/"))"#.to_string(),
+                    path_parameters: Vec::new(),
+                }
             } else {
                 build_seatbelt_access_policy(
                     SeatbeltAccessKind::Write,
@@ -897,15 +878,15 @@ pub(crate) fn create_seatbelt_command_args_with_profile(
             build_seatbelt_access_policy(SeatbeltAccessKind::Write, roots)
         };
 
-    let (file_read_policy, file_read_dir_params) =
+    let mut file_read_policy: SeatbeltPolicy =
         if resolved_filesystem_permissions.has_full_disk_read_access {
             if resolved_filesystem_permissions.unreadable_roots.is_empty() {
-                (
-                    "; allow read-only file operations\n(allow file-read*)".to_string(),
-                    Vec::new(),
-                )
+                SeatbeltPolicy {
+                    rules: "(allow file-read*)".to_string(),
+                    path_parameters: Vec::new(),
+                }
             } else {
-                let (policy, params) = build_seatbelt_access_policy(
+                build_seatbelt_access_policy(
                     SeatbeltAccessKind::Read,
                     vec![SeatbeltAccessRoot {
                         path_match: SeatbeltPathMatch::Subpath,
@@ -913,14 +894,10 @@ pub(crate) fn create_seatbelt_command_args_with_profile(
                         excluded_subpaths: resolved_filesystem_permissions.unreadable_roots,
                         protected_metadata_names: Vec::new(),
                     }],
-                );
-                (
-                    format!("; allow read-only file operations\n{policy}"),
-                    params,
                 )
             }
         } else {
-            let (policy, params) = build_seatbelt_access_policy(
+            build_seatbelt_access_policy(
                 SeatbeltAccessKind::Read,
                 resolved_filesystem_permissions
                     .readable_roots
@@ -938,34 +915,34 @@ pub(crate) fn create_seatbelt_command_args_with_profile(
                     })
                     .chain(scratch_reads)
                     .collect(),
-            );
-            if policy.is_empty() {
-                (String::new(), params)
-            } else {
-                (
-                    format!("; allow read-only file operations\n{policy}"),
-                    params,
-                )
-            }
+            )
         };
+    if !file_read_policy.rules.is_empty() {
+        file_read_policy
+            .rules
+            .insert_str(0, "; allow read-only file operations\n");
+    }
 
-    let mut protected_ancestor_params: Vec<(String, PathBuf)> = protected_ancestors
+    let mut protected_ancestor_params: Vec<_> = protected_ancestors
         .into_iter()
         .enumerate()
-        .map(|(index, path)| (format!("PROTECTED_ANCESTOR_{index}"), path.into_path_buf()))
+        .map(|(index, path)| SeatbeltPathParameter {
+            name: format!("PROTECTED_ANCESTOR_{index}"),
+            path,
+        })
         .collect();
 
     let proxy = proxy_policy_inputs(managed_network, extra_allow_unix_sockets);
     let network_policy =
-        dynamic_network_policy_for_network(network_sandbox_policy, enforce_managed_network, &proxy);
+        build_seatbelt_network_policy(network_sandbox_policy, enforce_managed_network, proxy);
 
     let deny_read_policy =
         build_seatbelt_unreadable_glob_policy(&resolved_filesystem_permissions.unreadable_globs);
     let mut policy_sections = vec![
         MACOS_SEATBELT_BASE_POLICY.to_string(),
-        file_read_policy,
-        file_write_policy,
-        network_policy,
+        file_read_policy.rules,
+        file_write_policy.rules,
+        network_policy.rules,
     ];
     if resolved_filesystem_permissions.has_full_disk_read_access {
         policy_sections.push(MACOS_SEATBELT_PREFERENCES_POLICY.to_string());
@@ -989,19 +966,19 @@ pub(crate) fn create_seatbelt_command_args_with_profile(
     // their pathname carveouts. Keep these denies last so no broader allowance
     // can reopen the unlink operation used by rename.
     policy_sections.extend(
-        protected_ancestor_params.iter().map(|(key, _)| {
+        protected_ancestor_params.iter().map(|SeatbeltPathParameter { name, .. }| {
             format!(
-                "(deny file-write-unlink (require-all (vnode-type DIRECTORY) (literal (param \"{key}\"))))"
+                "(deny file-write-unlink (require-all (vnode-type DIRECTORY) (literal (param \"{name}\"))))"
             )
         }),
     );
 
     for (index, path) in protected_entries.into_iter().enumerate() {
-        let key = format!("PROTECTED_ENTRY_{index}");
+        let name = format!("PROTECTED_ENTRY_{index}");
         policy_sections.push(format!(
-            r#"(deny file-write-unlink (literal (param "{key}")))"#
+            r#"(deny file-write-unlink (literal (param "{name}")))"#
         ));
-        protected_ancestor_params.push((key, path.into_path_buf()));
+        protected_ancestor_params.push(SeatbeltPathParameter { name, path });
     }
 
     // These fcntls mutate files through read-only descriptors, bypassing
@@ -1020,21 +997,17 @@ pub(crate) fn create_seatbelt_command_args_with_profile(
     }
     let full_policy = policy_sections.join("\n");
 
-    let dir_params = [
-        file_read_dir_params,
-        file_write_dir_params,
+    let path_parameters = [
+        file_read_policy.path_parameters,
+        file_write_policy.path_parameters,
         protected_ancestor_params,
-        unix_socket_dir_params(&proxy),
-    ]
-    .concat();
+        network_policy.path_parameters,
+    ];
 
     let mut seatbelt_args: Vec<String> = vec!["-p".to_string(), full_policy];
-    let definition_args = dir_params
-        .into_iter()
-        .map(|(key, value): (String, PathBuf)| {
-            format!("-D{key}={value}", value = value.to_string_lossy())
-        });
-    seatbelt_args.extend(definition_args);
+    seatbelt_args.extend(path_parameters.into_iter().flatten().map(
+        |SeatbeltPathParameter { name, path }| format!("-D{name}={}", path.to_string_lossy()),
+    ));
     seatbelt_args.push("--".to_string());
     seatbelt_args.extend(command);
     Ok(seatbelt_args)
