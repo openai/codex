@@ -147,6 +147,35 @@ fn persisted_mcp_call(call: McpToolCallItem) -> McpToolCallItem {
 }
 
 #[test]
+fn mcp_history_omits_auth_challenges() {
+    // If serialized before redaction, the challenge would end up in the truncated text preview.
+    let challenge = "Bearer secret".repeat(6_000);
+    let mut call: McpToolCallItem = serde_json::from_value(json!({
+        "id": "call", "server": "test", "tool": "update", "status": "failed", "arguments": {},
+        "result": {"content": [], "isError": true, "_meta": {
+            "mcp/www_authenticate": [challenge], "other": "keep"
+        }}
+    }))
+    .unwrap();
+    call.duration = Some(std::time::Duration::ZERO);
+    let legacy = call.as_legacy_end_event("turn-1".to_string()).unwrap();
+    let mut expected = call.clone();
+    expected.result.as_mut().unwrap().meta = Some(json!({"other": "keep"}));
+    assert_eq!(persisted_mcp_call(call.clone()), expected);
+    let EventMsg::McpToolCallEnd(stored) = persisted_event_msg(&legacy, ThreadHistoryMode::Legacy)
+        .unwrap()
+        .into_owned()
+    else {
+        panic!("expected legacy MCP completion");
+    };
+    assert_eq!(stored.result.ok(), expected.result);
+    let EventMsg::McpToolCallEnd(live) = legacy else {
+        panic!("expected live MCP completion");
+    };
+    assert_eq!(live.result.ok(), call.result);
+}
+
+#[test]
 fn paginated_mcp_arguments_use_encoded_bytes_and_preserve_widget_account_checks() {
     let mut call: McpToolCallItem = serde_json::from_value(json!({
         "id": "call", "server": "codex_apps", "tool": "show", "status": "completed",

@@ -1106,6 +1106,8 @@ fn post_tool_use_feedback_output_preserves_mcp_result_metadata(tool_error: bool)
         "openai/resource_access": { "resources": [] },
         "provider/custom": { "items": [1, null, { "value": true }] },
     });
+    let mut live_metadata = metadata.clone();
+    live_metadata["mcp/www_authenticate"] = serde_json::json!(["Bearer challenge"]);
     let result = PostToolUseFeedbackOutput {
         original: Box::new(crate::tools::context::McpToolOutput {
             result: codex_protocol::mcp::CallToolResult {
@@ -1115,7 +1117,7 @@ fn post_tool_use_feedback_output_preserves_mcp_result_metadata(tool_error: bool)
                 })],
                 structured_content: None,
                 is_error: Some(tool_error),
-                meta: Some(metadata.clone()),
+                meta: Some(live_metadata.clone()),
             },
             tool_input: serde_json::json!({ "query": "rewritten query" }),
             result_metadata_capture_allowed: true,
@@ -1135,6 +1137,10 @@ fn post_tool_use_feedback_output_preserves_mcp_result_metadata(tool_error: bool)
     assert_eq!(
         result.tool_result_metadata(),
         ToolResultMetadata::new(&metadata)
+    );
+    assert_eq!(
+        result.original.mcp_result().unwrap().meta,
+        Some(live_metadata)
     );
     assert_eq!(
         result.code_mode_result(&payload),

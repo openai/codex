@@ -241,6 +241,7 @@ impl ToolOutput for McpToolOutput {
             .filter(|_| self.result.success())
             .and_then(|capture| capture.accept());
         self.result
+            .without_auth_challenge()
             .meta
             .as_ref()
             .map(ToolResultMetadata::new)

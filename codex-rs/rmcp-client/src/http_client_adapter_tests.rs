@@ -627,6 +627,61 @@ async fn automatic_event_stream_reconnect_refreshes_request_auth() -> anyhow::Re
 }
 
 #[tokio::test]
+async fn interrupted_task_poll_error_keeps_the_http_retry_decision() -> anyhow::Result<()> {
+    use rmcp::transport::streamable_http_client::StreamableHttpClient;
+    use rmcp::transport::streamable_http_client::StreamableHttpError;
+    use tokio::io::AsyncReadExt as _;
+    use tokio::io::AsyncWriteExt as _;
+    use tokio::net::TcpListener;
+
+    let adapter = super::StreamableHttpClientAdapter::new(
+        codex_exec_server::Environment::default_for_tests().get_http_client(),
+        HeaderMap::new(),
+        /*auth_provider*/ None,
+        /*has_configured_headers*/ false,
+        StreamableHttpRedirectMode::Legacy,
+        Default::default(),
+    );
+    for status in [400, 405, 503] {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let poll = adapter.post_message(
+            format!("http://{}/mcp", listener.local_addr()?).into(),
+            serde_json::from_value(json!({
+                "jsonrpc": "2.0", "id": 7, "method": "tasks/get", "params": {"taskId": "t"}
+            }))?,
+            /*session_id*/ None,
+            /*auth_token*/ None,
+            Default::default(),
+        );
+        let peer = async {
+            let (mut socket, _) = listener.accept().await?;
+            socket.read_exact(&mut [0]).await?;
+            socket.write_all(format!(
+                "HTTP/1.1 {status} Error\r\nContent-Length: 100\r\nRetry-After: 7\r\nConnection: close\r\n\r\npartial"
+            ).as_bytes()).await?;
+            socket.shutdown().await?;
+            tokio::io::copy(&mut socket, &mut tokio::io::sink()).await
+        };
+        let (result, served) = tokio::join!(poll, timeout(Duration::from_secs(/*secs*/ 5), peer));
+        served??;
+        let Err(StreamableHttpError::Client(super::StreamableHttpClientAdapterError::HttpStatus {
+            status: actual,
+            retryable,
+            retry_after,
+            ..
+        })) = result
+        else {
+            panic!("expected HTTP {status} despite the truncated response");
+        };
+        assert_eq!(
+            (actual, retryable, retry_after.is_some()),
+            (status, status == 503, status == 503)
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn final_discovery_attempt_classifies_http_rejections_without_retrying() -> anyhow::Result<()>
 {
     use rmcp::model::JsonRpcMessage;

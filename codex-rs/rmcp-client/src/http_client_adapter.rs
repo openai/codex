@@ -23,6 +23,7 @@ use codex_exec_server::HttpHeader;
 use codex_exec_server::HttpRedirectPolicy;
 use codex_exec_server::HttpRequestParams;
 use codex_exec_server::HttpResponseBodyStream;
+use codex_http_client::RetryAfter;
 use codex_protocol::protocol::W3cTraceContext;
 use futures::StreamExt;
 use futures::stream;
@@ -34,6 +35,7 @@ use http::StatusCode;
 use http::header::ACCEPT;
 use http::header::AUTHORIZATION;
 use http::header::CONTENT_TYPE;
+use http::header::RETRY_AFTER;
 use http::header::WWW_AUTHENTICATE;
 use rmcp::model::ClientJsonRpcMessage;
 use rmcp::model::ClientNotification;
@@ -150,6 +152,7 @@ pub(crate) enum StreamableHttpClientAdapterError {
         status: u16,
         body: String,
         retryable: bool,
+        retry_after: Option<RetryAfter>,
     },
     #[error("invalid HTTP header: {0}")]
     Header(String),
@@ -507,6 +510,8 @@ impl StreamableHttpClientAdapter {
             }
         };
 
+        let is_task_poll = mcp_method.as_deref() == Some("tasks/get");
+        let task_request = is_task_poll || mcp_method.as_deref() == Some("tasks/update");
         if is_handshake_request && !status_is_success(response.status) {
             self.handshake
                 .lock()
@@ -615,17 +620,52 @@ impl StreamableHttpClientAdapter {
             Ok(reply)
         };
         if !status_is_success(response.status) {
-            let body = collect_body(&mut body_stream, maximum_response_bytes).await?;
+            let status = response.status;
             let is_json = content_type
                 .as_deref()
                 .is_some_and(|value| value.starts_with(JSON_MIME_TYPE));
+            // An interrupted poll body must not erase a permanent HTTP
+            // rejection or the Retry-After hint on a transient response.
+            let transient = matches!(status, 408 | 429 | 500 | 502 | 503 | 504);
+            let retry_after = response_header(&response.headers, RETRY_AFTER)
+                .as_deref()
+                .and_then(RetryAfter::from_header);
+            let body = match collect_body(&mut body_stream, maximum_response_bytes).await {
+                Ok(body) => body,
+                Err(StreamableHttpError::Client(
+                    StreamableHttpClientAdapterError::HttpRequest(_),
+                )) if is_task_poll => Vec::new(),
+                Err(error) => return Err(error),
+            };
+            // A correlated MCP error answers this poll even when the HTTP
+            // status alone would have indicated a retryable gateway failure.
+            if is_task_poll
+                && transient
+                && is_json
+                && let JsonRpcMessage::Request(request) = &message
+                && let HttpRejection::RpcError(error) = classify_http_rejection(status, &body)
+                && error
+                    .id
+                    .as_ref()
+                    .is_some_and(|id| matches_response_id(&request.id, id))
+            {
+                return Ok(StreamableHttpPostResponse::Json(
+                    JsonRpcMessage::Error(error),
+                    session_id,
+                ));
+            }
             let sessionless_discovery =
                 is_discovery_request && !headers.contains_key(HEADER_SESSION_ID);
             let initial_discovery = sessionless_discovery && !is_reoffer;
-            let status = response.status;
             let discovery_bad_request = sessionless_discovery && status == 400;
             let challenge = response_header(&response.headers, WWW_AUTHENTICATE.as_str());
-            let preview = || body_preview(String::from_utf8_lossy(&body).into_owned());
+            let preview = || {
+                if task_request {
+                    "MCP task request failed".to_string()
+                } else {
+                    body_preview(String::from_utf8_lossy(&body).into_owned())
+                }
+            };
             let http_error = || {
                 let auth = challenge
                     .as_deref()
@@ -636,6 +676,7 @@ impl StreamableHttpClientAdapter {
                     status,
                     body: format!("{}{auth}", preview()),
                     retryable: false,
+                    retry_after: None,
                 })
             };
             let retry = || {
@@ -655,21 +696,21 @@ impl StreamableHttpClientAdapter {
                     status,
                     body: preview(),
                     retryable: true,
+                    retry_after,
                 })
             };
 
             // Only a sessionless probe can be rejected before JSON-RPC dispatch.
             // Retry transient errors first. On the last attempt a 5xx can mean
             // the server consistently fails to dispatch an unknown method.
-            let can_retry = is_handshake_request || mcp_method.as_deref() == Some("tools/list");
+            let can_retry =
+                is_handshake_request || is_task_poll || mcp_method.as_deref() == Some("tools/list");
+            let final_server_error = initial_discovery && handshake.final_attempt && status >= 500;
+            if can_retry && transient && !final_server_error {
+                return Err(retry());
+            }
             let discovery_rejection = match status {
-                408 | 429 if can_retry => return Err(retry()),
-                500 | 502 | 503 | 504 if can_retry => {
-                    if !initial_discovery || !handshake.final_attempt {
-                        return Err(retry());
-                    }
-                    true
-                }
+                500..=599 => final_server_error && transient,
                 300..=399 | 401 | 403 | 407 if is_discovery_request => return Err(http_error()),
                 400..=499 => sessionless_discovery,
                 _ => false,
@@ -805,6 +846,7 @@ impl StreamableHttpClientAdapter {
                     session_id,
                 ))
             }
+            _ if task_request => Err(StreamableHttpError::UnexpectedContentType(None)),
             _ => {
                 let body = collect_body(&mut body_stream, maximum_response_bytes).await?;
                 let content_type = content_type.unwrap_or_else(|| "missing-content-type".into());

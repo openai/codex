@@ -71,6 +71,7 @@ fn streamable_http_retry_classifies_transport_and_auth_errors() {
         StreamableHttpError::Client(StreamableHttpClientAdapterError::HttpStatus {
             status: 502,
             retryable: true,
+            retry_after: None,
             body: "upstream failure".to_string(),
         }),
         StreamableHttpError::UnexpectedServerResponse("HTTP 400: bad request".into()),

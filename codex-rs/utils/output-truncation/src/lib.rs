@@ -108,6 +108,11 @@ pub fn truncate_mcp_tool_result(
     if serialized.len() <= max_bytes {
         return Cow::Borrowed(result);
     }
+    // Once metadata becomes preview text, history writers can no longer
+    // identify the authentication challenge by its key.
+    if let Cow::Owned(redacted) = result.without_auth_challenge() {
+        serialized = serde_json::to_string(&redacted).unwrap_or_default();
+    }
 
     let meta = None;
 

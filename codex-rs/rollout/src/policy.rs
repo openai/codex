@@ -157,6 +157,19 @@ fn persisted_event_msg(
 
         // Only persist these legacy events when the thread's history mode is Legacy.
         // New, paginated rollouts persist ItemCompleted events with TurnItems.
+        EventMsg::McpToolCallEnd(event) => {
+            if !matches!(history_mode, ThreadHistoryMode::Legacy) {
+                return None;
+            }
+            if let Ok(result) = &event.result
+                && let Cow::Owned(result) = result.without_auth_challenge()
+            {
+                let mut event = event.clone();
+                event.result = Ok(result);
+                return Some(Cow::Owned(EventMsg::McpToolCallEnd(event)));
+            }
+            Some(Cow::Borrowed(ev))
+        }
         EventMsg::UserMessage(_)
         | EventMsg::AgentMessage(_)
         | EventMsg::AgentReasoning(_)
@@ -165,7 +178,6 @@ fn persisted_event_msg(
         | EventMsg::ExitedReviewMode(_)
         | EventMsg::PatchApplyEnd(_)
         | EventMsg::ContextCompacted(_)
-        | EventMsg::McpToolCallEnd(_)
         | EventMsg::WebSearchEnd(_)
         | EventMsg::ImageGenerationEnd(_) => {
             matches!(history_mode, ThreadHistoryMode::Legacy).then_some(Cow::Borrowed(ev))
@@ -314,7 +326,13 @@ fn truncate_mcp_tool_call(call: &McpToolCallItem) -> Cow<'_, McpToolCallItem> {
         projected.arguments = Value::Null;
     }
 
+    // Truncation can include serialized metadata in the text preview.
     if let Some(result) = &call.result
+        && let Cow::Owned(result) = result.without_auth_challenge()
+    {
+        projected.to_mut().result = Some(result);
+    }
+    if let Some(result) = &projected.result
         && let Cow::Owned(result) = truncate_mcp_tool_result(result, PERSISTED_MCP_RESULT_MAX_BYTES)
     {
         projected.to_mut().result = Some(result);

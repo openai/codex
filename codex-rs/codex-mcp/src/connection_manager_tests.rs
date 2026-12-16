@@ -6222,13 +6222,14 @@ async fn apps_catalog_broadcast_preserves_running_calls_and_rejects_stale_calls(
         "an unchanged startup broadcast must not invalidate prepared calls"
     );
 
-    let running = catalog.run_with_snapshot(&snapshot, || async {
+    let running = catalog.run_with_snapshot(&snapshot, async |_permit| {
         store_current_tools(&context, updated.clone());
         let latest = catalog.read(Arc::new).await;
-        let stale = catalog.run_with_snapshot(&snapshot, || async { panic!("stale preparation") });
+        let stale =
+            catalog.run_with_snapshot(&snapshot, async |_permit| panic!("stale preparation"));
         assert_eq!(stale.await, None::<()>);
         catalog
-            .run_with_snapshot(&latest, || async {})
+            .run_with_snapshot(&latest, async |_permit| {})
             .await
             .expect("current tools must be usable");
     });
@@ -6268,7 +6269,7 @@ async fn apps_catalog_broadcast_restores_equivalent_calls() -> anyhow::Result<()
     store_current_tools(&context, changed);
     assert_eq!(
         catalog
-            .run_with_snapshot(&snapshot, || async { panic!("changed preparation") })
+            .run_with_snapshot(&snapshot, async |_permit| { panic!("changed preparation") })
             .await,
         None::<()>
     );
@@ -6278,7 +6279,7 @@ async fn apps_catalog_broadcast_restores_equivalent_calls() -> anyhow::Result<()
     store_current_tools(&context, restored);
     assert_eq!(
         catalog
-            .run_with_snapshot(&snapshot, || async { "prepared" })
+            .run_with_snapshot(&snapshot, async |_permit| { "prepared" })
             .await,
         Some("prepared")
     );
@@ -6291,7 +6292,9 @@ async fn apps_catalog_broadcast_restores_equivalent_calls() -> anyhow::Result<()
         .await?;
     assert_eq!(
         catalog
-            .run_with_snapshot(&snapshot, || async { panic!("refreshed preparation") })
+            .run_with_snapshot(&snapshot, async |_permit| {
+                panic!("refreshed preparation")
+            })
             .await,
         None::<()>
     );

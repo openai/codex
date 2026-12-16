@@ -17,6 +17,7 @@ use codex_connectors::ConnectorRuntimeContext;
 use codex_protocol::mcp::McpServerInfo;
 use codex_rmcp_client::RmcpClient;
 use codex_rmcp_client::SendElicitation;
+use codex_rmcp_client::ToolCallTimeout;
 use rmcp::model::ListResourceTemplatesResult;
 use rmcp::model::ListResourcesResult;
 use rmcp::model::PaginatedRequestParams;
@@ -76,7 +77,7 @@ impl ManagedClient {
         name: String,
         arguments: Option<Value>,
         meta_for_session: impl Fn(&ServerCapabilities) -> Result<Option<Value>> + Send + Sync,
-        timeout: Option<Duration>,
+        timeout: ToolCallTimeout,
         admit: impl Fn() -> Result<()> + Send + Sync,
     ) -> Result<rmcp::model::CallToolResult> {
         let meta_for_session = |caps: &ServerCapabilities| {

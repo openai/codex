@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io;
 use std::num::NonZeroUsize;
@@ -2502,6 +2503,20 @@ impl CallToolResult {
 
     pub fn success(&self) -> bool {
         self.is_error != Some(true)
+    }
+
+    /// Keep the server's WWW-Authenticate header available for interactive sign-in
+    /// without recording it in history or diagnostic traces.
+    pub fn without_auth_challenge(&self) -> Cow<'_, Self> {
+        const CHALLENGE: &str = "mcp/www_authenticate";
+        let mut recorded = Cow::Borrowed(self);
+        if let Some(meta) = &self.meta
+            && meta.get(CHALLENGE).is_some()
+            && let Some(serde_json::Value::Object(meta)) = &mut recorded.to_mut().meta
+        {
+            meta.remove(CHALLENGE);
+        }
+        recorded
     }
 
     pub fn as_function_call_output_payload(&self) -> FunctionCallOutputPayload {

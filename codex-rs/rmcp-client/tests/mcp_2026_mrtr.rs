@@ -10,6 +10,7 @@ use codex_rmcp_client::Elicitation;
 use codex_rmcp_client::ElicitationAction;
 use codex_rmcp_client::ElicitationResponse;
 use codex_rmcp_client::McpProtocolMode;
+use codex_rmcp_client::McpRequestHookProvider;
 use codex_rmcp_client::RmcpClient;
 use codex_rmcp_client::SendElicitation;
 use futures::FutureExt;
@@ -38,6 +39,8 @@ const OPAQUE_STATE: &str = " opaque/\u{2603}/=?base64?literal?=\n";
 
 #[path = "mcp_2026_mrtr/native_verification_tests.rs"]
 mod native_verification;
+#[path = "mcp_2026_mrtr/tasks.rs"]
+mod tasks;
 
 fn discover_response(body: &Value) -> ResponseTemplate {
     ResponseTemplate::new(200).set_body_json(json!({
@@ -107,17 +110,29 @@ async fn create_client(
     server: &MockServer,
     elicitation_modes: Arc<Mutex<Vec<String>>>,
 ) -> anyhow::Result<RmcpClient> {
-    let client = RmcpClient::new_streamable_http_client_with_protocol_mode(
+    create_client_with_hook(server, elicitation_modes, /*hook*/ None).await
+}
+
+async fn create_client_with_hook(
+    server: &MockServer,
+    elicitation_modes: Arc<Mutex<Vec<String>>>,
+    hook: Option<McpRequestHookProvider>,
+) -> anyhow::Result<RmcpClient> {
+    let client = RmcpClient::new_streamable_http_client_with_protocol_mode_and_redirect_mode(
         "mrtr-test",
         &format!("{}/mcp", server.uri()),
         /*bearer_token*/ None,
         /*http_headers*/ None,
         /*env_http_headers*/ None,
+        /*oauth_config*/ None,
         OAuthCredentialsStoreMode::File,
         AuthKeyringBackendKind::default(),
         Environment::default_for_tests().get_http_client(),
         /*auth_provider*/ None,
         McpProtocolMode::V20260728,
+        codex_rmcp_client::StreamableHttpRedirectMode::Legacy,
+        codex_rmcp_client::McpOAuthRefreshMode::Legacy,
+        hook,
     )
     .await?;
 

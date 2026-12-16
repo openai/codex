@@ -9,8 +9,10 @@ use std::time::UNIX_EPOCH;
 use codex_config::types::AuthKeyringBackendKind;
 use codex_config::types::OAuthCredentialsStoreMode;
 use codex_exec_server::Environment;
+use codex_rmcp_client::McpProtocolMode;
 use codex_rmcp_client::RmcpClient;
 use codex_rmcp_client::StoredOAuthTokens;
+use codex_rmcp_client::ToolCallTimeout;
 use codex_rmcp_client::WrappedOAuthTokenResponse;
 use codex_rmcp_client::is_authentication_required_error;
 use codex_rmcp_client::save_oauth_tokens;
@@ -21,6 +23,7 @@ use oauth2::basic::BasicTokenType;
 use pretty_assertions::assert_eq;
 use rmcp::model::CallToolResult;
 use rmcp::model::ContentBlock;
+use rmcp::model::TASKS_EXTENSION_ID;
 use rmcp::transport::auth::OAuthTokenResponse;
 use rmcp::transport::auth::VendorExtraTokenFields;
 use serde_json::Value;
@@ -55,6 +58,11 @@ async fn runtime_oauth_recovery() -> anyhow::Result<()> {
         "revoked",
     ])
     .await
+}
+
+#[tokio::test]
+async fn task_poll_prepares_oauth_before_its_rpc_timeout() -> anyhow::Result<()> {
+    run_scenarios(&["task"]).await
 }
 
 #[tokio::test]
@@ -95,6 +103,7 @@ async fn runtime_oauth_child() -> anyhow::Result<()> {
     let server_url = format!("{}/mcp", mcp.uri());
     let startup = scenario.starts_with("startup-");
     let revoked = scenario == "revoked";
+    let task = scenario == "task";
     Mock::given(method("GET"))
         .and(path("/.well-known/oauth-authorization-server/mcp"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
@@ -109,6 +118,33 @@ async fn runtime_oauth_child() -> anyhow::Result<()> {
         .respond_with(move |request: &Request| {
             let body: Value = request.body_json().expect("JSON-RPC request");
             match body["method"].as_str() {
+                Some("server/discover") if task => ResponseTemplate::new(200).set_body_json(json!({
+                    "jsonrpc": "2.0", "id": body["id"],
+                    "result": {
+                        "resultType": "complete", "supportedVersions": ["2026-07-28"],
+                        "capabilities": {"tools": {}, "extensions": {(TASKS_EXTENSION_ID): {}}},
+                        "_meta": {"io.modelcontextprotocol/serverInfo": {"name": SERVER_NAME, "version": "1"}},
+                        "ttlMs": 0, "cacheScope": "private",
+                    },
+                })),
+                Some("tools/call" | "tasks/get") if task => {
+                    let poll = body["method"] == "tasks/get";
+                    let expected = if poll { "Bearer poll-token" } else { "Bearer tool-token" };
+                    assert_eq!(request.headers["authorization"], expected);
+                    let mut result = json!({
+                        "resultType": "task", "taskId": "echo", "status": "working",
+                        "createdAt": "2026-07-29T01:02:03Z", "lastUpdatedAt": "2026-07-29T01:02:04Z",
+                        "ttlMs": null, "pollIntervalMs": 1,
+                    });
+                    if poll {
+                        result["resultType"] = json!("complete");
+                        result["status"] = json!("completed");
+                        result["result"] = json!({"content": [{"type": "text", "text": "tool ran"}]});
+                    }
+                    ResponseTemplate::new(200).set_body_json(json!({
+                        "jsonrpc": "2.0", "id": body["id"], "result": result,
+                    }))
+                }
                 Some("initialize") => ResponseTemplate::new(200).set_body_json(json!({
                     "jsonrpc": "2.0", "id": body["id"],
                     "result": {
@@ -182,7 +218,7 @@ async fn runtime_oauth_child() -> anyhow::Result<()> {
         AuthKeyringBackendKind::default(),
     )
     .await?;
-    let client = RmcpClient::new_streamable_http_client(
+    let client = RmcpClient::new_streamable_http_client_with_protocol_mode(
         SERVER_NAME,
         &server_url,
         /*bearer_token*/ None,
@@ -192,6 +228,11 @@ async fn runtime_oauth_child() -> anyhow::Result<()> {
         AuthKeyringBackendKind::default(),
         Environment::default_for_tests().get_http_client(),
         /*auth_provider*/ None,
+        if task {
+            McpProtocolMode::V20260728
+        } else {
+            McpProtocolMode::Legacy
+        },
     )
     .await?;
     let initialization = initialize_client(&client).await;
@@ -260,6 +301,50 @@ async fn runtime_oauth_child() -> anyhow::Result<()> {
     }
     initialization?;
     drop(bootstrap);
+    if task {
+        // The first token is already in Codex's early refresh window. The
+        // refresh before tasks/get takes longer than its RPC budget.
+        for (refresh, token, expires, delay) in [
+            ("refresh-token", "tool-token", 30, Duration::ZERO),
+            (
+                "poll-refresh",
+                "poll-token",
+                3600,
+                Duration::from_millis(/*millis*/ 1500),
+            ),
+        ] {
+            Mock::given(method("POST"))
+                .and(path("/token"))
+                .and(body_string_contains(format!("refresh_token={refresh}")))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(json!({
+                            "access_token": token, "refresh_token": "poll-refresh",
+                            "token_type": "Bearer", "expires_in": expires,
+                        }))
+                        .set_delay(delay),
+                )
+                .expect(1)
+                .mount(&authorization)
+                .await;
+        }
+        let result = client
+            .call_tool_with_admission(
+                "echo".to_string(),
+                /*arguments*/ None,
+                |_| Ok(None),
+                ToolCallTimeout::PerRequest {
+                    initial: Duration::from_secs(/*secs*/ 1),
+                    follow_up: Duration::from_secs(/*secs*/ 1),
+                },
+                /*send_elicitation*/ None,
+                || Ok(()),
+            )
+            .await?;
+        assert_eq!(result.content, vec![ContentBlock::text("tool ran")]);
+        authorization.verify().await;
+        return Ok(());
+    }
     let mut before = stored_oauth_credentials(
         SERVER_NAME,
         &server_url,

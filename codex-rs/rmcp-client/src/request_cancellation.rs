@@ -1,6 +1,7 @@
 //! Cancel remote MCP work when its local response future is dropped.
 
 use std::future::Future;
+use std::time::Duration;
 
 use rmcp::Peer;
 use rmcp::RoleClient;
@@ -11,6 +12,7 @@ use rmcp::model::ServerResult;
 use rmcp::service::PeerRequestOptions;
 use rmcp::service::ServiceError;
 use tokio::runtime::Handle;
+use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
@@ -35,12 +37,19 @@ impl RequestScope {
         }
     }
 
-    async fn send(
+    pub(crate) fn for_task() -> Self {
+        REQUEST_SCOPE
+            .try_with(Clone::clone)
+            .unwrap_or_else(|_| Self::new(Handle::current(), CancellationToken::new()))
+    }
+
+    async fn send<T: Send + 'static>(
         &self,
         peer: Peer<RoleClient>,
         request: ClientRequest,
         options: PeerRequestOptions,
-    ) -> Result<ServerResult, ServiceError> {
+        on_response: impl FnOnce(ServerResult) -> T + Send + 'static,
+    ) -> Result<T, ServiceError> {
         let cancellation = self.cancellation.child_token();
         let _cancel_on_drop = cancellation.clone().drop_guard();
         // The transport must make progress even if the caller stops polling its future.
@@ -54,7 +63,9 @@ impl RequestScope {
             let id = handle.id.clone();
             tokio::select! {
                 biased;
-                result = handle.await_response() => result,
+                // Arm task cancellation before the worker finishes. The caller may
+                // never poll the join handle again after the server accepts the job.
+                result = handle.await_response() => result.map(on_response),
                 () = cancellation.cancelled() => {
                     notify_cancelled(peer, id).await;
                     Err(ServiceError::Cancelled { reason: None })
@@ -62,7 +73,7 @@ impl RequestScope {
             }
         };
         self.pending
-            .spawn_on(send, &self.runtime)
+            .spawn_on(REQUEST_SCOPE.scope(self.clone(), send), &self.runtime)
             .await
             .map_err(|_| ServiceError::TransportClosed)?
     }
@@ -77,6 +88,44 @@ impl RequestScope {
         self.cancellation.cancel();
         self.pending.close();
         self.pending.wait().await;
+    }
+}
+
+/// A task can outlive the request that created it and be dropped outside REQUEST_SCOPE.
+pub(crate) struct TaskCancellation(Option<oneshot::Sender<()>>);
+
+impl TaskCancellation {
+    pub(crate) fn register<F: Future<Output = ()> + Send + 'static>(
+        send: impl FnOnce() -> F + Send + 'static,
+    ) -> Self {
+        let scope = RequestScope::for_task();
+        // Register at acceptance so release waits for tasks/cancel even when the
+        // caller stops polling. Send outside the now-cancelled request scope.
+        let (dropped, on_drop) = oneshot::channel();
+        scope.pending.spawn_on(
+            async move {
+                tokio::select! {
+                    biased;
+                    result = on_drop => if result.is_err() { return; },
+                    () = scope.cancellation.cancelled() => {}
+                }
+                let _ = tokio::time::timeout(Duration::from_secs(/*secs*/ 5), send()).await;
+            },
+            &scope.runtime,
+        );
+        Self(Some(dropped))
+    }
+
+    pub(crate) fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for TaskCancellation {
+    fn drop(&mut self) {
+        if let Some(dropped) = self.0.take() {
+            let _ = dropped.send(());
+        }
     }
 }
 
@@ -95,8 +144,21 @@ impl RequestCancellation {
         request: ClientRequest,
         options: PeerRequestOptions,
     ) -> Result<ServerResult, ServiceError> {
+        self.send_with(peer, request, options, std::convert::identity)
+            .await
+    }
+
+    pub(crate) async fn send_with<T: Send + 'static>(
+        self,
+        peer: &Peer<RoleClient>,
+        request: ClientRequest,
+        options: PeerRequestOptions,
+        on_response: impl FnOnce(ServerResult) -> T + Send + 'static,
+    ) -> Result<T, ServiceError> {
         if let Ok(scope) = REQUEST_SCOPE.try_with(Clone::clone) {
-            return scope.send(peer.clone(), request, options).await;
+            return scope
+                .send(peer.clone(), request, options, on_response)
+                .await;
         }
         let handle = peer.send_request_with_option(request, options).await?;
         let mut cancellation = CancelOnDrop(match self {
@@ -105,7 +167,7 @@ impl RequestCancellation {
         });
         let result = handle.await_response().await;
         cancellation.0 = None;
-        result
+        result.map(on_response)
     }
 }
 

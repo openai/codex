@@ -11,6 +11,7 @@ use codex_protocol::protocol::AgentStatus;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::SessionSource;
 use serde::Serialize;
+use std::borrow::Cow;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -307,7 +308,7 @@ impl ThreadTraceContext {
         }
     }
 
-    /// Records the full MCP backend result before callbacks, sanitization, or UI truncation.
+    /// Records the MCP backend result before callbacks or UI truncation, omitting auth challenges.
     /// The dispatch trace separately records the result returned to the caller.
     pub fn record_mcp_tool_result(
         &self,
@@ -320,8 +321,9 @@ impl ThreadTraceContext {
         };
         #[derive(Serialize)]
         struct Payload<'a> {
-            result: &'a Result<CallToolResult, String>,
+            result: Result<Cow<'a, CallToolResult>, &'a String>,
         }
+        let result = result.as_ref().map(CallToolResult::without_auth_challenge);
         let tool_call_id = tool_call_id.clone();
         let status = if result.is_ok() {
             ExecutionStatus::Completed

@@ -2,7 +2,7 @@
 //!
 //! Apps clients read the provider's current catalog without retaining old arrays.
 //! Only active readers, calls, and frozen model bindings pin earlier snapshots.
-//! Explicit refreshes publish after calls using this client's current revision finish.
+//! Explicit refreshes wait for tool calls to finish or hand off to a server task.
 //! Shared Apps updates can be adopted while calls run, including by nested calls.
 //! Equivalent shared publications preserve calls, but explicit refreshes invalidate them.
 //! Ordinary servers coalesce list-change notifications and publish only a stable listing.
@@ -26,6 +26,7 @@ use tokio::sync::Mutex;
 use tokio::sync::RwLock;
 use tokio::sync::RwLockReadGuard;
 use tokio::sync::Semaphore;
+use tokio::sync::SemaphorePermit;
 use tokio::sync::watch;
 use tokio::time::Instant;
 use tracing::Instrument;
@@ -311,19 +312,19 @@ impl ClientToolCatalog {
         Ok(Some(result))
     }
 
-    /// Reject stale calls before preparation. Explicit refreshes wait for execution;
+    /// Reject stale calls before preparation. Explicit refreshes wait for the permit;
     /// ordinary list-change notifications may publish while an admitted call runs.
     /// The callback may make nested calls after a broadcast, but must not await its own hard refresh.
-    pub(crate) async fn run_with_snapshot<R, F, Fut>(
-        &self,
+    pub(crate) async fn run_with_snapshot<'a, R, F, Fut>(
+        &'a self,
         expected: &ToolCatalogSnapshot,
         run: F,
     ) -> Option<R>
     where
-        F: FnOnce() -> Fut,
+        F: FnOnce(SemaphorePermit<'a>) -> Fut,
         Fut: Future<Output = R>,
     {
-        let _admission = self.calls.acquire().await.ok()?;
+        let admission = self.calls.acquire().await.ok()?;
         {
             let (current, snapshot) = self.read_current().await;
             if current.last_refresh_revision > expected.revision
@@ -333,7 +334,7 @@ impl ClientToolCatalog {
                 return None;
             }
         }
-        Some(run().await)
+        Some(run(admission).await)
     }
 }
 
