@@ -2267,8 +2267,8 @@ pub const FEATURES: &[FeatureSpec] = &[
         id: Feature::IncrementalExecTools,
         audience: Audience::General,
         key: "incremental_exec_tools",
-        stage: Stage::UnderDevelopment,
-        default_enabled: false,
+        stage: Stage::Stable,
+        default_enabled: true,
     },
     FeatureSpec {
         id: Feature::NonPrefixedMcpToolNames,

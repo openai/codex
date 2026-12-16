@@ -50,11 +50,7 @@ async fn changed_sections_and_entries_append_without_repeating_the_catalog(
     let initial_server = server_config(&["echo"], original_instructions, &["deferred"])?;
     let mut builder = test_codex().with_config(move |config| {
         super::configure_scenario_catalog(config);
-        for feature in [
-            Feature::IncrementalTools,
-            Feature::IncrementalExecTools,
-            Feature::DeferredToolWorldState,
-        ] {
+        for feature in [Feature::IncrementalTools, Feature::DeferredToolWorldState] {
             config
                 .features
                 .enable(feature)

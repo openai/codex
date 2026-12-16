@@ -239,11 +239,18 @@ async fn vertex_requests_use_responses_lite_and_code_mode_only(
     }));
 
     let updated_declarations = updated_request.inputs_of_type("additional_tools");
-    assert_eq!(
-        updated_declarations.contains(initial_declaration),
-        incremental_tools,
-        "only incremental tools retain the original declaration after replacement"
-    );
+    if incremental_tools {
+        assert_eq!(updated_declarations, initial_declarations);
+        let updates = updated_request.message_input_texts("developer").join("\n");
+        assert!(updates.contains("records__updated_status("));
+        assert!(
+            updates
+                .lines()
+                .any(|line| line == "- Tool: tools.records__status")
+        );
+        return Ok(());
+    }
+    assert!(!updated_declarations.contains(initial_declaration));
     let updated_exec = updated_declarations
         .iter()
         .rev()

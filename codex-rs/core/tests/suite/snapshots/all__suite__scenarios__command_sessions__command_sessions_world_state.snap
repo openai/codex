@@ -100,19 +100,18 @@ Scenario: A Code Mode script drops its command handle. WorldState retains it whi
 12:message/developer:
     <command_sessions>running 1000 | write_stdin unavailable</command_sessions>
 13:message/developer:
-    This is an incremental tools update. Previously declared tools remain available for direct calls unless ...here, its latest definition replaces the earlier one. [hash=bceb65fad1afdf9c]
-14:additional_tools/developer (1; hash=2a7a524a5c95d741):
-        - namespace/functions; hash=429e5891e0f9c86b
-          - custom/exec
-15:message/developer:
+    Listed `Tool:` entries are unavailable until redefined or rediscovered. `Namespace instructions:` removes guidance only. Unlisted entries are unchanged.
+    - Tool: tools.exec_command
+    - Tool: tools.write_stdin
+14:message/developer:
     <model_instructions>
     The current model is no-command-polling.
     </model_instructions>
-16:message/user:
+15:message/user:
     Check the command while polling is unavailable.
-17:configuration_update:reasoning={"effort":"low"}
+16:configuration_update:reasoning={"effort":"low"}
 -- request 5 (compaction) --
-18:compaction_trigger
+17:compaction_trigger
 
 ## Window 3 (after request 5: input diverged at item 00, settings changed (model))
 -- request 6 (turn) --
@@ -156,50 +155,63 @@ Scenario: A Code Mode script drops its command handle. WorldState retains it whi
 10:message/developer:
     <command_sessions>running 1000</command_sessions>
 11:message/developer:
-    This is an incremental tools update. Previously declared tools remain available for direct calls unless ...here, its latest definition replaces the earlier one. [hash=bceb65fad1afdf9c]
-12:additional_tools/developer (1; hash=f645c90135909668):
-        - namespace/functions; hash=f5e8d7377a65fbd4
-          - custom/exec
-13:message/developer:
+    Use these definitions and namespace instructions with `functions.exec`. Each replaces its earlier versio...ls keep their latest definitions and `tools` methods. [hash=4d13008df632810d]
+
+    ## Namespace: functions
+    ### `exec_command`
+    Runs a command in a PTY, returning output or a session ID for ongoing interaction.
+
+    exec tool declaration:
+    ```ts
+    <OMITTED 58 LINES; ~631 TOKENS; hash=4bcd0b4fff624dc6>
+      // Command output text, possibly truncated.
+      output: string;
+      // Session identifier to pass to write_stdin when the process is still running.
+      session_id?: number;
+      // Elapsed wall time spent waiting for output in seconds.
+      wall_time_seconds: number;
+    }>; };
+    ```
+12:message/developer:
     <model_instructions>
     The current model is gpt-6-astra.
     </model_instructions>
-14:message/user:
+13:message/user:
     Check the command after compaction with polling restored.
 -- request 7 (turn) --
-15:message/developer:
+14:message/developer:
     <command_sessions>exited; poll to collect 1000</command_sessions>
-16:message/user:
+15:message/user:
     Check the command after it exits.
 -- request 8 (turn) --
-17:message/user:
+16:message/user:
     Collect the final command result.
 -- request 9 (turn) --
-18:custom_tool_call/exec:const result = await tools.write_stdin({session_id: 1000, chars: ""}); text({output: result.output, exit_code: result.exit_code});
-19:custom_tool_call_output:Script completed
+17:custom_tool_call/exec:const result = await tools.write_stdin({session_id: 1000, chars: ""}); text({output: result.output, exit_code: result.exit_code});
+18:custom_tool_call_output:Script completed
     Wall time <DURATION> seconds
     Output:
      | {"output":"finished","exit_code":7}
-20:message/developer:
+19:message/developer:
     <command_sessions>none</command_sessions>
 -- request 10 (turn) --
-21:message/user:
+20:message/user:
     Start another command before restarting.
 -- request 11 (turn) --
-22:custom_tool_call/exec:// @exec: {"yield_time_ms": 30000}
+21:custom_tool_call/exec:// @exec: {"yield_time_ms": 30000}
     const result = await tools.exec_command({cmd: "while [ ! -f release-second-command ]; do sleep 0.02; don...inished; exit 7", login: false, yield_time_ms: 250}); [hash=f914f064e7e2bfce]
     text(result.output);
-23:custom_tool_call_output:Script completed
+22:custom_tool_call_output:Script completed
     Wall time <DURATION> seconds
     Output:
 
-24:message/developer:
+23:message/developer:
     <command_sessions>running 1001</command_sessions>
 -- request 12 (turn) --
-25:message/developer:
+24:message/developer:
     <command_sessions>none</command_sessions>
-26:message/user:
+25:message/user:
     <ENVIRONMENT_CONTEXT>
-27:message/user:
+26:message/user:
     Check command sessions after restarting.
-28:configuration_update:reasoning={"effort":"low"}
+27:configuration_update:reasoning={"effort":"low"}
