@@ -1105,6 +1105,13 @@ class ConfigReadParams(BaseModel):
             description="Optional working directory to resolve project config layers. If specified, return the effective config as seen from that directory (i.e., including any project layers between `cwd` and the project/repo root)."
         ),
     ] = None
+    exclude_origins: Annotated[
+        bool | None,
+        Field(
+            alias="excludeOrigins",
+            description="Return an empty `origins` map when only the configuration values are needed.",
+        ),
+    ] = None
     include_layers: Annotated[bool | None, Field(alias="includeLayers")] = None
 
 

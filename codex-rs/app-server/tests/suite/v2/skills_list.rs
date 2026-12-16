@@ -685,6 +685,7 @@ async fn config_reads_complete_alongside_skills_list_request() -> Result<()> {
     let config_request_id = mcp
         .send_config_read_request(ConfigReadParams {
             include_layers: false,
+            exclude_origins: None,
             cwd: None,
         })
         .await?;

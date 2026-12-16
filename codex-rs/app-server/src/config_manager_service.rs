@@ -42,6 +42,7 @@ use codex_utils_absolute_path::AbsolutePathBuf;
 use serde_json::Value as JsonValue;
 use std::borrow::Cow;
 use std::collections::BTreeSet;
+use std::collections::HashMap;
 use std::path::Path;
 use std::path::PathBuf;
 use thiserror::Error;
@@ -141,6 +142,7 @@ impl ConfigManager {
     ) -> Result<ConfigReadResponse, ConfigManagerError> {
         let cwd = params
             .cwd
+            .as_deref()
             .map(|cwd| {
                 AbsolutePathBuf::try_from(PathBuf::from(cwd)).map_err(|err| {
                     ConfigManagerError::io("failed to resolve config cwd to an absolute path", err)
@@ -151,12 +153,12 @@ impl ConfigManager {
             .load_config_layers(cwd)
             .await
             .map_err(|err| ConfigManagerError::io("failed to read configuration layers", err))?;
-        Self::config_read_response(&layers, params.include_layers)
+        Self::config_read_response(&layers, &params)
     }
 
     pub(super) fn config_read_response(
         layers: &ConfigLayerStack,
-        include_layers: bool,
+        params: &ConfigReadParams,
     ) -> Result<ConfigReadResponse, ConfigManagerError> {
         let mut effective_config_toml = ConfigToml::try_from(layers.effective_config())
             .map_err(|err| ConfigManagerError::toml("invalid configuration", err))?;
@@ -171,25 +173,30 @@ impl ConfigManager {
         let config: ApiConfig = serde_json::from_value(json_value)
             .map_err(|err| ConfigManagerError::json("failed to deserialize configuration", err))?;
 
-        let mut origins = layers.origins_with_path_filter(|segments| {
-            layers
-                .requirements_toml()
-                .exact_requirement_for_config_path(segments)
-                .is_none()
-        });
-        origins.retain(|path, _| !path.starts_with("apps."));
-        origins.extend(apps_config_origins_from_layer_stack(layers));
-        origins.retain(|_, metadata| {
-            !matches!(&metadata.name, ConfigLayerSource::PackagedDefaults { .. })
-        });
+        let origins = if params.exclude_origins == Some(true) {
+            HashMap::new()
+        } else {
+            let mut origins = layers.origins_with_path_filter(|segments| {
+                layers
+                    .requirements_toml()
+                    .exact_requirement_for_config_path(segments)
+                    .is_none()
+            });
+            origins.retain(|path, _| !path.starts_with("apps."));
+            origins.extend(apps_config_origins_from_layer_stack(layers));
+            origins.retain(|_, metadata| {
+                !matches!(&metadata.name, ConfigLayerSource::PackagedDefaults { .. })
+            });
+            origins
+                .into_iter()
+                .map(|(path, metadata)| (path, config_layer_metadata_to_api(metadata)))
+                .collect()
+        };
 
         let mut response = ConfigReadResponse {
             config,
-            origins: origins
-                .into_iter()
-                .map(|(path, metadata)| (path, config_layer_metadata_to_api(metadata)))
-                .collect(),
-            layers: include_layers.then(|| {
+            origins,
+            layers: params.include_layers.then(|| {
                 layers
                     .all_layers_high_to_low()
                     .filter(|layer| {

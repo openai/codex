@@ -8,6 +8,13 @@
         "null"
       ]
     },
+    "excludeOrigins": {
+      "description": "Return an empty `origins` map when only the configuration values are needed.",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
     "includeLayers": {
       "type": "boolean"
     }

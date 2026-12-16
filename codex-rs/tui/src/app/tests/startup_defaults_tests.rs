@@ -772,7 +772,7 @@ requires_openai_auth = false
                 .filter(|params| !params["cwd"].is_null())
                 .collect::<Vec<_>>(),
             vec![
-                serde_json::json!({"cwd": server_config.cwd.display().to_string(), "includeLayers": true})
+                serde_json::json!({"cwd": server_config.cwd.display().to_string(), "includeLayers": true, "excludeOrigins": null})
             ],
         );
         if matches!(choice, "saved" | "embedded_saved" | "embedded_picker") {

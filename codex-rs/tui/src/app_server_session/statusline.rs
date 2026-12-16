@@ -75,6 +75,7 @@ impl AppServerSession {
                     request_id: self.next_request_id(),
                     params: ConfigReadParams {
                         include_layers: false,
+                        exclude_origins: None,
                         cwd: None,
                     },
                 })

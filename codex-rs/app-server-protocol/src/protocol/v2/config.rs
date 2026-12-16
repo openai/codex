@@ -392,6 +392,9 @@ pub enum ConfigWriteErrorCode {
 pub struct ConfigReadParams {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub include_layers: bool,
+    /// Return an empty `origins` map when only the configuration values are needed.
+    #[ts(optional = nullable)]
+    pub exclude_origins: Option<bool>,
     /// Optional working directory to resolve project config layers. If specified,
     /// return the effective config as seen from that directory (i.e., including any
     /// project layers between `cwd` and the project/repo root).

@@ -2738,6 +2738,7 @@ mod tests {
             request_id: request_id(),
             params: v2::ConfigReadParams {
                 include_layers: false,
+                exclude_origins: None,
                 cwd: None,
             },
         };

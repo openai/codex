@@ -268,6 +268,7 @@ async fn external_agent_config_detect_does_not_block_configuration_reads() -> Re
     let config_request_id = mcp
         .send_config_read_request(ConfigReadParams {
             include_layers: false,
+            exclude_origins: None,
             cwd: None,
         })
         .await?;

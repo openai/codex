@@ -63,6 +63,7 @@ impl AppServerSession {
                         request_id: RequestId::String(ID.into()),
                         params: ConfigReadParams {
                             include_layers: false,
+                            exclude_origins: None,
                             cwd,
                         },
                     }),

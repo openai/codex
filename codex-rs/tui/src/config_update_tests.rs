@@ -146,6 +146,7 @@ async fn remote_project_trust_guards_thread_start_and_preserves_repository_decis
             request_id: RequestId::String("untrusted-project-warning".to_string()),
             params: ConfigReadParams {
                 include_layers: true,
+                exclude_origins: None,
                 cwd: Some(project_cwd.to_string_lossy().into_owned()),
             },
         })

@@ -66,6 +66,7 @@ X-Local = "no"
     let id = server
         .send_config_read_request(ConfigReadParams {
             include_layers: false,
+            exclude_origins: None,
             cwd: None,
         })
         .await?;
@@ -170,6 +171,7 @@ async fn dotted_managed_provider_id_hides_exact_origins() -> Result<()> {
     let id = server
         .send_config_read_request(ConfigReadParams {
             include_layers: false,
+            exclude_origins: None,
             cwd: None,
         })
         .await?;
@@ -229,6 +231,7 @@ name = "Local"
     let id = server
         .send_config_read_request(ConfigReadParams {
             include_layers: false,
+            exclude_origins: None,
             cwd: None,
         })
         .await?;

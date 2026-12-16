@@ -673,6 +673,7 @@ async fn read_config(mcp: &mut TestAppServer, cwd: Option<String>) -> Result<Con
     let request_id = mcp
         .send_config_read_request(ConfigReadParams {
             include_layers: false,
+            exclude_origins: None,
             cwd,
         })
         .await?;

@@ -1,7 +1,19 @@
 use super::BrowserUseRequirements;
+use super::ConfigReadParams;
 use super::RequestHeader;
 use pretty_assertions::assert_eq;
 use serde_json::json;
+
+#[test]
+fn config_read_accepts_null_origins_option_from_python() {
+    let params: ConfigReadParams = serde_json::from_value(json!({
+        "cwd": null, "includeLayers": true, "excludeOrigins": null
+    }))
+    .unwrap();
+    let omitted: ConfigReadParams =
+        serde_json::from_value(json!({ "includeLayers": true })).unwrap();
+    assert_eq!(params, omitted);
+}
 
 #[test]
 fn request_header_debug_redacts_values_without_changing_serialization() {

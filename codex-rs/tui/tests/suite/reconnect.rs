@@ -122,7 +122,9 @@ async fn automatic_reconnect_restores_draft_and_routes_new_notifications() -> Re
                     "config/read" => {
                         let params = request.params.as_ref().unwrap();
                         // Only the status line policy check after a successful resume is unscoped.
-                        if !may_read_statusline_policy || params != &json!({"cwd": null}) {
+                        if !may_read_statusline_policy
+                            || params != &json!({"cwd": null, "excludeOrigins": null})
+                        {
                             assert_eq!(params["cwd"], server_cwd.to_string_lossy().as_ref());
                         }
                         may_read_statusline_policy = false;

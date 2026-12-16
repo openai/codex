@@ -64,7 +64,7 @@ async fn scoped_config(commands: &mut Requests, cwd: &str, layers: &[Value]) {
     reply(
         commands,
         "config/read",
-        json!({"includeLayers":true,"cwd":cwd}),
+        json!({"includeLayers":true,"excludeOrigins":null,"cwd":cwd}),
         json!({"config":{},"layers":layers}),
     )
     .await;

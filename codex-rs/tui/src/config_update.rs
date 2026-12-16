@@ -176,6 +176,7 @@ pub(crate) async fn read_effective_config(
             request_id,
             params: ConfigReadParams {
                 include_layers: false,
+                exclude_origins: None,
                 cwd: Some(cwd),
             },
         })
@@ -255,6 +256,7 @@ pub(crate) async fn read_remote_project_trust(
             request_id,
             params: ConfigReadParams {
                 include_layers: true,
+                exclude_origins: None,
                 cwd: Some(cwd.clone()),
             },
         })
@@ -501,6 +503,7 @@ pub(crate) async fn read_effective_config_with_optional_layers(
             request_id: RequestId::String(format!("tui-config-read-{}", Uuid::new_v4())),
             params: ConfigReadParams {
                 include_layers,
+                exclude_origins: None,
                 cwd: Some(cwd),
             },
         })
