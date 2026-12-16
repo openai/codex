@@ -1,3 +1,5 @@
+//! Preserve failed database details for interactive hosts after server recovery.
+
 use std::path::Path;
 use std::path::PathBuf;
 
