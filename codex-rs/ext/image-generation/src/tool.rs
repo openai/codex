@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::io;
+use std::sync::Arc;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
@@ -14,6 +15,7 @@ use codex_attachment_store::UploadRequest;
 use codex_attachment_store::UploadResult;
 use codex_exec_server::CreateDirectoryOptions;
 use codex_exec_server::LOCAL_FS;
+use codex_extension_api::ExtensionMetrics;
 use codex_extension_api::ExtensionTurnItem;
 use codex_extension_api::FunctionCallError;
 use codex_extension_api::ToolCall;
@@ -84,6 +86,7 @@ pub(crate) struct ImageGenerationTool {
     gif_enabled: bool,
     exposure: ToolExposure,
     per_environment_context: bool,
+    metrics: Option<Arc<dyn ExtensionMetrics>>,
 }
 
 impl ImageGenerationTool {
@@ -95,6 +98,7 @@ impl ImageGenerationTool {
         gif_enabled: bool,
         exposure: ToolExposure,
         per_environment_context: bool,
+        metrics: Option<Arc<dyn ExtensionMetrics>>,
     ) -> Self {
         Self {
             backend,
@@ -103,6 +107,7 @@ impl ImageGenerationTool {
             gif_enabled,
             exposure,
             per_environment_context,
+            metrics,
         }
     }
 }
@@ -136,6 +141,15 @@ impl<P: serde::de::DeserializeOwned> ImagegenArgs<P> {
             )));
         }
         Ok(args)
+    }
+
+    fn edit_reference_source(&self) -> Option<&'static str> {
+        let paths = self.referenced_image_paths.as_deref().unwrap_or_default();
+        match (paths.is_empty(), self.num_last_images_to_include) {
+            (false, None) => Some("referenced_image_paths"),
+            (true, Some(_)) => Some("num_last_images_to_include"),
+            (true, None) | (false, Some(_)) => None,
+        }
     }
 }
 
@@ -237,6 +251,16 @@ impl ImageGenerationTool {
         } else {
             ImagegenArgs::parse(call.function_arguments()?)?
         };
+        // Count the model's choice even when the requested images can't be resolved.
+        if let Some(metrics) = &self.metrics
+            && let Some(source) = args.edit_reference_source()
+        {
+            metrics.counter(
+                "codex.image_gen.edit.call",
+                /*inc*/ 1,
+                &[("reference_source", source)],
+            );
+        }
         if args.gif.is_some() && !self.gif_enabled {
             return Err(FunctionCallError::RespondToModel(
                 "GIF output is unavailable in this session.".to_string(),
