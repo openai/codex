@@ -7,13 +7,48 @@ use codex_utils_cli::ConversationFlag;
 
 #[derive(clap::Args, Debug, Default)]
 pub struct ConversationOptions {
+    /// Set response detail for supported models in local exec and review.
+    #[arg(long, global = true, value_parser = ["low", "medium", "high"])]
+    verbosity: Option<String>,
+
     /// Reasoning effort for the conversation (for example, high). Cloud saves it on the thread.
     #[arg(long, value_name = "LEVEL", global = true)]
     pub(crate) effort: Option<ReasoningEffort>,
 }
 
 impl Cli {
+    fn apply_local_value(
+        &mut self,
+        option: ConversationFlag,
+        value: Option<String>,
+    ) -> anyhow::Result<()> {
+        let flag = option.usage;
+        if self.cloud.enabled || self.remote.is_some() {
+            anyhow::ensure!(value.is_none(), "{flag} requires local exec or review");
+            return Ok(());
+        }
+        // A promptless fork saves conversation settings but never starts a turn.
+        if option == ConversationFlag::VERBOSITY
+            && let Some(crate::Command::Fork(args)) = &self.command
+            && args.prompt.is_none()
+            && self.prompt.is_none()
+        {
+            anyhow::ensure!(value.is_none(), "{flag} requires a prompt when forking");
+            return Ok(());
+        }
+        option.apply(
+            &self.shared.override_usage,
+            &mut self.config_overrides,
+            value.map(TomlValue::String),
+        );
+        Ok(())
+    }
+
     pub(crate) fn apply_conversation_options(&mut self) -> anyhow::Result<()> {
+        self.apply_local_value(
+            ConversationFlag::VERBOSITY,
+            self.conversation.verbosity.clone(),
+        )?;
         if self.cloud.enabled {
             // Cloud drops unknown levels. `disabled` is the only custom level it recognizes.
             anyhow::ensure!(

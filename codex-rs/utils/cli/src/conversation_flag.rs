@@ -5,9 +5,11 @@ use crate::OverrideUsage;
 use std::io::Write;
 use toml::Value;
 
+#[derive(PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ConversationFlag {
     pub key: &'static str,
-    usage: &'static str,
+    pub usage: &'static str,
 }
 
 // Bare keys get TUI guidance even before a headless flag exists.
@@ -26,7 +28,7 @@ impl ConversationFlag {
         "model",
         "model_reasoning_effort" => EFFORT("--effort <LEVEL>"),
         "model_reasoning_summary",
-        "model_verbosity",
+        "model_verbosity" => VERBOSITY("--verbosity <VALUE>"),
         "service_tier",
         "web_search",
     }

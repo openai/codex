@@ -591,6 +591,7 @@ async fn exec_resume_accepts_global_flags_after_subcommand() -> anyhow::Result<(
     // Seed a session.
     test.cmd_with_server(&server)
         .arg("--skip-git-repo-check")
+        .args(["--model", "gpt-5.5"])
         .arg("echo seed-resume-session")
         .assert()
         .success();
@@ -605,8 +606,9 @@ async fn exec_resume_accepts_global_flags_after_subcommand() -> anyhow::Result<(
         .arg(base_config)
         .arg("--json")
         .arg("--model")
-        .arg("gpt-5.2-codex")
+        .arg("gpt-5.5")
         .args(["--effort", "high"])
+        .args(["--verbosity", "high"])
         .arg("--dangerously-bypass-approvals-and-sandbox")
         .arg("--skip-git-repo-check")
         .arg("echo resume-with-global-flags-after-subcommand")
@@ -615,6 +617,7 @@ async fn exec_resume_accepts_global_flags_after_subcommand() -> anyhow::Result<(
 
     let resumed = response_mock.requests()[1].body_json();
     assert_eq!(resumed["reasoning"]["effort"], "high");
+    assert_eq!(resumed["text"]["verbosity"], "high");
     Ok(())
 }
 
@@ -1311,6 +1314,10 @@ async fn exec_fork_rejects_turn_options_without_a_prompt() -> anyhow::Result<()>
         (
             vec!["--image", "unused.png"],
             "Forking with images requires a prompt",
+        ),
+        (
+            vec!["--verbosity", "low"],
+            "--verbosity <VALUE> requires a prompt when forking",
         ),
         (
             vec!["--output-schema", "unused.json"],
