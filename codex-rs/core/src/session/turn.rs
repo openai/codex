@@ -1854,7 +1854,6 @@ async fn track_turn_resolved_config_analytics(
     input: &[TurnInput],
 ) {
     let turn_context = &first_step.turn;
-    let thread_config = sess.thread_config_snapshot().await;
     let is_first_turn = {
         let mut state = sess.state.lock().await;
         state.take_next_turn_is_first()
@@ -1883,8 +1882,8 @@ async fn track_turn_resolved_config_analytics(
                 .filter(|item| item.is_image())
                 .count(),
             submission_type: None,
-            ephemeral: thread_config.ephemeral,
-            session_source: thread_config.session_source,
+            ephemeral: turn_context.config.ephemeral,
+            session_source: turn_context.session_source.clone(),
             model: turn_context.model_info().slug.clone(),
             model_provider: turn_context.config.model_provider_id.clone(),
             permission_profile: turn_context.permission_profile(),
