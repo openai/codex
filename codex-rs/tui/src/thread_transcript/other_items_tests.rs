@@ -19,6 +19,7 @@ use codex_utils_path_uri::LegacyAppPathString;
 use pretty_assertions::assert_eq;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 #[test]
 fn completed_patch_restores_rich_diff_and_styles() {
@@ -126,7 +127,7 @@ fn tool_and_notice_projection_uses_normal_transcript_presentation() {
         status: "completed".to_string(),
         revised_prompt: Some("A diagram of the history pages".to_string()),
         image: GeneratedImageRef::Inline {
-            result: String::new(),
+            result: Arc::default(),
         },
         transparent_background: None,
         failure: None,

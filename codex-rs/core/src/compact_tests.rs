@@ -352,7 +352,7 @@ fn content_items_to_text_joins_non_empty_segments() {
 fn content_items_to_text_ignores_image_only_content() {
     let items = vec![ContentItem::InputImage {
         image: ImageReference::Inline {
-            image_url: "file://image.png".to_string(),
+            image_url: Arc::from("file://image.png"),
         },
         detail: Some(DEFAULT_IMAGE_DETAIL),
     }];

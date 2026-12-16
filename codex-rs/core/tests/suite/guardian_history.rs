@@ -794,7 +794,9 @@ async fn guardian_answers_survive_compaction_and_eviction() -> Result<()> {
                 text_elements: Vec::new(),
             },
             UserInput::Image {
-                image: ImageReference::Inline { image_url },
+                image: ImageReference::Inline {
+                    image_url: Arc::from(image_url),
+                },
                 detail: None,
             },
         ]))

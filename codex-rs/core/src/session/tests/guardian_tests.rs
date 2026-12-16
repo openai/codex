@@ -294,7 +294,7 @@ async fn request_permissions_routes_to_guardian_when_reviewer_is_enabled() {
         .get_or_init(crate::context::NodeReplReviewEvidence::default);
     let image = UserInput::Image {
         image: ImageReference::Inline {
-            image_url: image_url.to_string(),
+            image_url: Arc::from(image_url),
         },
         detail: None,
     };

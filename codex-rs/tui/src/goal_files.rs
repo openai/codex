@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::path::Path;
+use std::sync::Arc;
 
 use crate::app_server_session::AppServerSession;
 use crate::attachment_files::ATTACHMENT_DIR;
@@ -27,7 +28,7 @@ pub(crate) struct GoalDraft {
     pub(crate) text_elements: Vec<TextElement>,
     pub(crate) pending_pastes: Vec<(String, String)>,
     pub(crate) local_images: Vec<LocalImageAttachment>,
-    pub(crate) remote_image_urls: Vec<String>,
+    pub(crate) remote_image_urls: Vec<Arc<str>>,
 }
 
 pub(crate) type GoalFilePath = AppServerPath;

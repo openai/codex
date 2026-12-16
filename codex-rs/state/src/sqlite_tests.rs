@@ -184,7 +184,7 @@ async fn configured_log_directory_lock_is_shared_by_reader_and_writer_config_clo
     Ok(())
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[tokio::test]
 async fn sqlite_home_filesystem_probe_is_shared_by_clones_until_config_replacement()
 -> anyhow::Result<()> {
@@ -215,7 +215,7 @@ async fn sqlite_home_filesystem_probe_is_shared_by_clones_until_config_replaceme
     Ok(())
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[tokio::test]
 async fn failed_sqlite_home_filesystem_probe_recovers_after_home_creation() -> anyhow::Result<()> {
     let sqlite_home = crate::runtime::test_support::unique_temp_dir();

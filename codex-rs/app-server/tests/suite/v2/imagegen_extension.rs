@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
@@ -208,7 +209,7 @@ async fn standalone_image_generation_returns_saved_path_hint_to_model(
     assert_eq!(
         image,
         GeneratedImageRef::Inline {
-            result: result.to_string(),
+            result: Arc::from(result),
         }
     );
     assert_eq!(transparent_background, Some(false));
@@ -418,7 +419,7 @@ async fn transparent_image_preserves_output_metadata_and_persisted_history(
     assert_eq!(
         image,
         GeneratedImageRef::Inline {
-            result: RESULT.to_string(),
+            result: Arc::from(RESULT),
         }
     );
     assert_eq!(transparent_background, Some(true));
@@ -701,7 +702,7 @@ async fn standalone_image_generation_failure_emits_terminal_item(
             status: "failed".to_string(),
             revised_prompt: Some("paint a blue whale".to_string()),
             image: GeneratedImageRef::Inline {
-                result: String::new(),
+                result: Arc::default(),
             },
             transparent_background: None,
             failure: None,
@@ -953,7 +954,7 @@ async fn transparent_image_edit_preserves_metadata_and_recent_pathless_image(
                 },
                 V2UserInput::Image {
                     image: V2ImageReference::Inline {
-                        url: image_url.to_string(),
+                        url: Arc::from(image_url),
                     },
                     detail: None,
                 },
@@ -1210,7 +1211,7 @@ text(imagegen.description);
                 },
                 V2UserInput::Image {
                     image: V2ImageReference::Inline {
-                        url: TINY_PNG_DATA_URL.to_string(),
+                        url: Arc::from(TINY_PNG_DATA_URL),
                     },
                     detail: None,
                 },
@@ -1234,7 +1235,7 @@ text(imagegen.description);
             status: "completed".to_string(),
             revised_prompt: Some("animate the attached image".to_string()),
             image: GeneratedImageRef::Inline {
-                result: ANIMATED_RESULT.to_string(),
+                result: Arc::from(ANIMATED_RESULT),
             },
             transparent_background: Some(false),
             failure: None,

@@ -127,7 +127,7 @@ fn mixed_image_labels_preserve_existing_placeholders_without_duplicates() {
             Some(placeholder.to_string()),
         )],
         vec![PathBuf::from("one.png"), PathBuf::from("two.png")],
-        vec!["https://example.test/remote.png".to_string()],
+        vec![Arc::from("https://example.test/remote.png")],
     );
 
     insta::assert_snapshot!(ratatui::text::Text::from(cell.display_lines(/*width*/ 40)));

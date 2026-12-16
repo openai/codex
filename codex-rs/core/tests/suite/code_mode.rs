@@ -7740,7 +7740,7 @@ async fn code_mode_node_repl_screenshots_can_be_captured_without_guardian_transc
         evidence.images(),
         vec![ContentItem::InputImage {
             image: ImageReference::Inline {
-                image_url: SCREENSHOT.to_owned()
+                image_url: Arc::from(SCREENSHOT)
             },
             detail: Some(ImageDetail::Low),
         }]

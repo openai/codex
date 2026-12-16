@@ -5,6 +5,7 @@ use serde::Serialize;
 use serde::de::Error as _;
 use serde_json::Value as JsonValue;
 use std::collections::HashMap;
+use std::sync::Arc;
 use ts_rs::TS;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, JsonSchema, TS)]
@@ -99,7 +100,7 @@ pub enum DynamicToolCallOutputContentItem {
     #[serde(rename_all = "camelCase")]
     InputText { text: String },
     #[serde(rename_all = "camelCase")]
-    InputImage { image_url: String },
+    InputImage { image_url: Arc<str> },
     #[serde(rename_all = "camelCase")]
     InputAudio { audio_url: String },
 }

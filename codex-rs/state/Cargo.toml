@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 anyhow = { workspace = true }
+blake3 = { workspace = true }
 chrono = { workspace = true }
 codex-file-system = { workspace = true }
 codex-history = { workspace = true }
@@ -27,6 +28,9 @@ tokio = { workspace = true, features = ["fs", "io-util", "macros", "rt-multi-thr
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 uuid = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+codex-utils-path = { workspace = true }
 
 [dev-dependencies]
 codex-git-utils = { workspace = true }

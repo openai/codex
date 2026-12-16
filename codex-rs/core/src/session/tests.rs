@@ -2968,13 +2968,13 @@ async fn prepares_image_failures_before_history_insertion() {
                 },
                 FunctionCallOutputContentItem::InputImage {
                     image: ImageReference::Inline {
-                        image_url: "data:image/png;base64,%%%".to_string(),
+                        image_url: Arc::from("data:image/png;base64,%%%"),
                     },
                     detail: Some(ImageDetail::High),
                 },
                 FunctionCallOutputContentItem::InputImage {
                     image: ImageReference::Inline {
-                        image_url: "https://example.com/image.png".to_string(),
+                        image_url: Arc::from("https://example.com/image.png"),
                     },
                     detail: Some(ImageDetail::High),
                 },
@@ -3043,13 +3043,13 @@ async fn prepares_resumed_history_before_installing_it() {
         content: vec![
             ContentItem::InputImage {
                 image: ImageReference::Inline {
-                    image_url: "data:image/png;base64,%%%".to_string(),
+                    image_url: Arc::from("data:image/png;base64,%%%"),
                 },
                 detail: Some(ImageDetail::High),
             },
             ContentItem::InputImage {
                 image: ImageReference::Inline {
-                    image_url: "https://example.com/image.png".to_string(),
+                    image_url: Arc::from("https://example.com/image.png"),
                 },
                 detail: Some(ImageDetail::High),
             },
@@ -12661,7 +12661,7 @@ async fn task_finish_emits_turn_item_lifecycle_for_leftover_pending_user_input()
         },
         UserInput::Image {
             image: ImageReference::Inline {
-                image_url: image_url.clone(),
+                image_url: Arc::from(image_url.as_str()),
             },
             detail: Some(ImageDetail::High),
         },
@@ -12697,7 +12697,7 @@ async fn task_finish_emits_turn_item_lifecycle_for_leftover_pending_user_input()
             },
             ContentItem::InputImage {
                 image: ImageReference::Inline {
-                    image_url: image_url.clone(),
+                    image_url: Arc::from(image_url.as_str()),
                 },
                 detail: Some(ImageDetail::Original),
             },
@@ -12755,7 +12755,7 @@ async fn task_finish_emits_turn_item_lifecycle_for_leftover_pending_user_input()
             local_images,
             ..
         }) if message == "late pending input"
-            && images == Some(vec![image_url])
+            && images == Some(vec![Arc::from(image_url)])
             && text_elements == vec![text_element]
             && local_images.is_empty()
     ));

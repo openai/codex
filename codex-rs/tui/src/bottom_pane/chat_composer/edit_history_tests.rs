@@ -1,6 +1,7 @@
 //! Composer undo/redo transactions preserve rich draft data and active Vim commands.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use codex_config::types::KeybindingSpec;
 use codex_config::types::KeybindingsSpec;
@@ -300,8 +301,8 @@ fn normal_mode_direct_insert_and_image_attachment_are_undoable() {
 fn deleting_a_selected_remote_image_is_one_undoable_vim_edit() {
     for key in [KeyCode::Delete, KeyCode::Backspace] {
         let mut composer = vim_composer("abc");
-        let url = "https://example.com/remote.png".to_owned();
-        composer.set_remote_image_urls(vec![url.clone()]);
+        let url = Arc::from("https://example.com/remote.png");
+        composer.set_remote_image_urls(vec![Arc::clone(&url)]);
         keys(&mut composer, "xu");
         assert_eq!(composer.edit_history.redo.len(), 1);
         let _ = composer.handle_key_event(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));

@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use codex_extension_items::ExtensionItem;
 use codex_extension_items::image_generation::GeneratedImageRef;
 use codex_extension_items::image_generation::ImageGenerationItem;
@@ -101,7 +103,7 @@ fn inline_image_generation_result_is_preserved() {
         turn_id: "turn-1".to_string(),
         item: TurnItem::Extension(ExtensionItem::ImageGeneration(image_item(
             GeneratedImageRef::Inline {
-                result: "base64-image".to_string(),
+                result: Arc::from("base64-image"),
             },
         ))),
         started_at_ms: Some(1),
@@ -120,7 +122,7 @@ fn inline_image_generation_result_is_preserved() {
     assert_eq!(
         image,
         &image_item(GeneratedImageRef::Inline {
-            result: "base64-image".to_string(),
+            result: Arc::from("base64-image"),
         })
     );
 }

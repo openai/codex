@@ -50,6 +50,7 @@ use serde::Serialize;
 use serde_json::Value as JsonValue;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 use ts_rs::TS;
 
@@ -444,7 +445,7 @@ pub struct ImageGenerationItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub revised_prompt: Option<String>,
-    pub result: String,
+    pub result: Arc<str>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub saved_path: Option<AbsolutePathBuf>,
@@ -623,7 +624,7 @@ impl UserMessageItem {
         out
     }
 
-    pub fn image_urls(&self) -> Vec<String> {
+    pub fn image_urls(&self) -> Vec<Arc<str>> {
         self.content
             .iter()
             .filter_map(|c| match c {

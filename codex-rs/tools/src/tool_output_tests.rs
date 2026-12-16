@@ -3,6 +3,7 @@ use codex_protocol::models::ContentItem;
 use codex_protocol::models::ImageReference;
 use codex_protocol::models::ResponseInputItem;
 use pretty_assertions::assert_eq;
+use std::sync::Arc;
 
 use super::response_input_to_code_mode_result;
 
@@ -27,7 +28,7 @@ fn code_mode_text_preserves_message_content() {
             },
             ContentItem::InputImage {
                 image: ImageReference::Inline {
-                    image_url: "data:image/png;base64,abc".to_string(),
+                    image_url: Arc::from("data:image/png;base64,abc"),
                 },
                 detail: None,
             },

@@ -280,7 +280,7 @@ fn mcp_tool_output_response_item_preserves_content_items() {
                         },
                         FunctionCallOutputContentItem::InputImage {
                             image: ImageReference::Inline {
-                                image_url: image_url.to_string()
+                                image_url: Arc::from(image_url)
                             },
                             detail: Some(DEFAULT_IMAGE_DETAIL),
                         },
@@ -362,7 +362,7 @@ fn custom_tool_calls_can_derive_text_from_content_items() {
             },
             FunctionCallOutputContentItem::InputImage {
                 image: ImageReference::Inline {
-                    image_url: "data:image/png;base64,AAA".to_string(),
+                    image_url: Arc::from("data:image/png;base64,AAA"),
                 },
                 detail: Some(DEFAULT_IMAGE_DETAIL),
             },
@@ -384,7 +384,7 @@ fn custom_tool_calls_can_derive_text_from_content_items() {
                 },
                 FunctionCallOutputContentItem::InputImage {
                     image: ImageReference::Inline {
-                        image_url: "data:image/png;base64,AAA".to_string(),
+                        image_url: Arc::from("data:image/png;base64,AAA"),
                     },
                     detail: Some(DEFAULT_IMAGE_DETAIL),
                 },

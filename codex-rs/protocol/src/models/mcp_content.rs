@@ -51,9 +51,21 @@ impl McpMedia<'_> {
     }
 }
 
-impl FunctionCallOutputContentItem {
+/// An MCP block ready for a tool result. Image URLs stay owned until the caller
+/// chooses between a transport string and a shared model-history item.
+pub enum McpToolOutput {
+    Text(String),
+    EncryptedText(String),
+    Image {
+        image_url: String,
+        detail: ImageDetail,
+    },
+    Audio(String),
+}
+
+impl McpToolOutput {
     /// Projects one MCP ContentBlock using its wire discriminator and Codex metadata.
-    pub fn from_mcp_content_block(block: &Value) -> serde_json::Result<Self> {
+    pub fn from_content_block(block: &Value) -> serde_json::Result<Self> {
         let meta = block.get("_meta");
         Ok(match McpContent::deserialize(block)? {
             McpContent::Text { text } => {
@@ -62,28 +74,42 @@ impl FunctionCallOutputContentItem {
                     .and_then(Value::as_bool)
                     == Some(true)
                 {
-                    Self::EncryptedContent {
-                        encrypted_content: text,
-                    }
+                    Self::EncryptedText(text)
                 } else {
-                    Self::InputText { text }
+                    Self::Text(text)
                 }
             }
-            McpContent::Image(media) => Self::InputImage {
+            McpContent::Image(media) => Self::Image {
+                image_url: media.data_url(),
+                detail: meta
+                    .and_then(|meta| meta.get("codex/imageDetail"))
+                    .filter(|detail| detail.is_string())
+                    .and_then(|detail| ImageDetail::deserialize(detail).ok())
+                    .unwrap_or(DEFAULT_IMAGE_DETAIL),
+            },
+            McpContent::Audio(media) => Self::Audio(media.data_url()),
+            McpContent::ResourceLink { .. } | McpContent::Resource { .. } => {
+                Self::Text(serde_json::to_string(block)?)
+            }
+        })
+    }
+}
+
+impl FunctionCallOutputContentItem {
+    /// Projects one MCP ContentBlock into a model-visible tool result.
+    pub fn from_mcp_content_block(block: &Value) -> serde_json::Result<Self> {
+        Ok(match McpToolOutput::from_content_block(block)? {
+            McpToolOutput::Text(text) => Self::InputText { text },
+            McpToolOutput::EncryptedText(encrypted_content) => {
+                Self::EncryptedContent { encrypted_content }
+            }
+            McpToolOutput::Image { image_url, detail } => Self::InputImage {
                 image: ImageReference::Inline {
-                    image_url: media.data_url(),
+                    image_url: image_url.into(),
                 },
-                detail: Some(
-                    meta.and_then(|meta| meta.get("codex/imageDetail"))
-                        .filter(|detail| detail.is_string())
-                        .and_then(|detail| ImageDetail::deserialize(detail).ok())
-                        .unwrap_or(DEFAULT_IMAGE_DETAIL),
-                ),
+                detail: Some(detail),
             },
-            McpContent::Audio(media) => Self::inline_audio(media.data_url()),
-            McpContent::ResourceLink { .. } | McpContent::Resource { .. } => Self::InputText {
-                text: serde_json::to_string(block)?,
-            },
+            McpToolOutput::Audio(audio_url) => Self::inline_audio(audio_url),
         })
     }
 }

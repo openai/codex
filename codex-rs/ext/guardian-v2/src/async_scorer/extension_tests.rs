@@ -2399,7 +2399,7 @@ async fn contributor_includes_transcript_images_by_default() -> Result<()> {
                 },
                 ContentItem::InputImage {
                     image: ImageReference::Inline {
-                        image_url: user_image.to_owned(),
+                        image_url: Arc::from(user_image),
                     },
                     detail: Some(ImageDetail::High),
                 },
@@ -2435,7 +2435,7 @@ async fn contributor_includes_transcript_images_by_default() -> Result<()> {
                 },
                 FunctionCallOutputContentItem::InputImage {
                     image: ImageReference::Inline {
-                        image_url: tool_image.to_owned(),
+                        image_url: Arc::from(tool_image),
                     },
                     detail: Some(ImageDetail::High),
                 },

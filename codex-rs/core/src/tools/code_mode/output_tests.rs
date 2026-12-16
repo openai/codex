@@ -3,6 +3,7 @@
 use super::*;
 use codex_protocol::models::ImageReference;
 use pretty_assertions::assert_eq;
+use std::sync::Arc;
 
 #[test]
 fn completed_timing_preserves_content_and_distinguishes_zero_from_unavailable() {
@@ -12,7 +13,7 @@ fn completed_timing_preserves_content_and_distinguishes_zero_from_unavailable() 
         },
         FunctionCallOutputContentItem::InputImage {
             image: ImageReference::Inline {
-                image_url: "data:image/png;base64,image".to_string(),
+                image_url: Arc::from("data:image/png;base64,image"),
             },
             detail: None,
         },

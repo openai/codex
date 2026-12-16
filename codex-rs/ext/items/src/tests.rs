@@ -1,5 +1,6 @@
 use pretty_assertions::assert_eq;
 use serde_json::json;
+use std::sync::Arc;
 use ts_rs::TS;
 
 use super::ExtensionItem;
@@ -17,7 +18,7 @@ fn completed_image_generation_item() -> ExtensionItem {
         status: "completed".to_string(),
         revised_prompt: Some("A blue square".to_string()),
         image: GeneratedImageRef::Inline {
-            result: "cG5n".to_string(),
+            result: Arc::from("cG5n"),
         },
         transparent_background: None,
         failure: None,

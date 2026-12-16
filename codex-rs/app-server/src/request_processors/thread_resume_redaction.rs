@@ -70,6 +70,7 @@ mod tests {
     use codex_utils_absolute_path::test_support::PathBufExt;
     use codex_utils_absolute_path::test_support::test_path_buf;
     use pretty_assertions::assert_eq;
+    use std::sync::Arc;
 
     #[test]
     fn redacts_mcp_success_result_and_removes_image_generation() {
@@ -117,7 +118,7 @@ mod tests {
                 status: "completed".to_string(),
                 revised_prompt: Some("revised".to_string()),
                 image: GeneratedImageRef::Inline {
-                    result: "base64-result".to_string(),
+                    result: Arc::from("base64-result"),
                 },
                 transparent_background: None,
                 failure: None,

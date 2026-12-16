@@ -2,20 +2,20 @@
 //! The socket's kernel-reported PID, rather than a PID file, identifies the token.
 
 use std::io;
+use std::os::windows::io::AsHandle;
 use std::os::windows::io::FromRawHandle;
 use std::os::windows::io::OwnedHandle;
 use std::os::windows::io::RawSocket;
 use std::ptr;
 
+use codex_utils_path::windows_private::tokens_have_same_user;
 use windows_sys::Win32::Networking::WinSock::SIO_AF_UNIX_GETPEERPID;
 use windows_sys::Win32::Networking::WinSock::SOCKET_ERROR;
 use windows_sys::Win32::Networking::WinSock::WSAGetLastError;
 use windows_sys::Win32::Networking::WinSock::WSAIoctl;
-use windows_sys::Win32::Security::EqualSid;
 use windows_sys::Win32::Security::GetTokenInformation;
 use windows_sys::Win32::Security::TOKEN_ELEVATION;
 use windows_sys::Win32::Security::TOKEN_QUERY;
-use windows_sys::Win32::Security::TOKEN_USER;
 use windows_sys::Win32::Security::TokenElevation;
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 use windows_sys::Win32::System::Threading::OpenProcess;
@@ -63,20 +63,14 @@ pub(super) fn ensure_non_elevated_peer(socket: RawSocket) -> io::Result<()> {
     if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } == 0 {
         return Err(io::Error::last_os_error());
     }
-    let _token = unsafe { OwnedHandle::from_raw_handle(token) };
+    let token_handle = unsafe { OwnedHandle::from_raw_handle(token) };
     let mut current_token = ptr::null_mut();
     if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut current_token) } == 0 {
         return Err(io::Error::last_os_error());
     }
-    let _current_token = unsafe { OwnedHandle::from_raw_handle(current_token) };
-    let current_user = crate::windows_security::token_user(current_token)?;
-    let peer_user = crate::windows_security::token_user(token)?;
-    let same_user = unsafe {
-        EqualSid(
-            (*(current_user.as_ptr().cast::<TOKEN_USER>())).User.Sid,
-            (*(peer_user.as_ptr().cast::<TOKEN_USER>())).User.Sid,
-        ) != 0
-    };
+    let current_token_handle = unsafe { OwnedHandle::from_raw_handle(current_token) };
+    let same_user =
+        tokens_have_same_user(current_token_handle.as_handle(), token_handle.as_handle())?;
     // Implicit reuse must not change either side's elevation context.
     for token in [current_token, token] {
         let mut elevation: TOKEN_ELEVATION = unsafe { std::mem::zeroed() };

@@ -50,6 +50,7 @@ use core_test_support::responses;
 use pretty_assertions::assert_eq;
 use serde_json::Value;
 use serde_json::json;
+use std::sync::Arc;
 use std::time::Duration;
 use tempfile::TempDir;
 use tokio::time::timeout;
@@ -1214,7 +1215,7 @@ async fn dynamic_tool_call_round_trip_handles_content_items() -> Result<()> {
             text: "dynamic-ok".to_string(),
         },
         DynamicToolCallOutputContentItem::InputImage {
-            image_url: TINY_PNG_DATA_URL.to_string(),
+            image_url: Arc::from(TINY_PNG_DATA_URL),
         },
         DynamicToolCallOutputContentItem::InputAudio {
             audio_url: INLINE_AUDIO_DATA_URL.to_string(),
@@ -1226,7 +1227,7 @@ async fn dynamic_tool_call_round_trip_handles_content_items() -> Result<()> {
         },
         FunctionCallOutputContentItem::InputImage {
             image: ImageReference::Inline {
-                image_url: TINY_PNG_DATA_URL.to_string(),
+                image_url: Arc::from(TINY_PNG_DATA_URL),
             },
             detail: Some(DEFAULT_IMAGE_DETAIL),
         },
@@ -1259,7 +1260,7 @@ async fn dynamic_tool_call_round_trip_handles_content_items() -> Result<()> {
                 text: "dynamic-ok".to_string(),
             },
             DynamicToolCallOutputContentItem::InputImage {
-                image_url: TINY_PNG_DATA_URL.to_string(),
+                image_url: Arc::from(TINY_PNG_DATA_URL),
             },
             DynamicToolCallOutputContentItem::InputAudio {
                 audio_url: INLINE_AUDIO_DATA_URL.to_string(),
@@ -1327,7 +1328,7 @@ async fn dynamic_tool_remote_image_response_becomes_model_visible_error() -> Res
 
     let response = DynamicToolCallResponse {
         content_items: vec![DynamicToolCallOutputContentItem::InputImage {
-            image_url: "https://example.com/tool.png".to_string(),
+            image_url: Arc::from("https://example.com/tool.png"),
         }],
         success: true,
     };

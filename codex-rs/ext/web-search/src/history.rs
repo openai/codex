@@ -94,6 +94,7 @@ mod tests {
     use codex_protocol::models::ImageReference;
     use codex_protocol::models::ResponseItem;
     use pretty_assertions::assert_eq;
+    use std::sync::Arc;
 
     use super::ASSISTANT_ROLE;
     use super::USER_ROLE;
@@ -175,7 +176,7 @@ mod tests {
                 },
                 ContentItem::InputImage {
                     image: ImageReference::Inline {
-                        image_url: "data:image/png;base64,image".to_string(),
+                        image_url: Arc::from("data:image/png;base64,image"),
                     },
                     detail: None,
                 },

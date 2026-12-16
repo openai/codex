@@ -46,6 +46,7 @@ use serde_json::Value as JsonValue;
 use std::collections::HashMap;
 use std::fmt;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]
@@ -2271,9 +2272,9 @@ pub struct ThreadImageReadParams {
 #[ts(export_to = "v2/")]
 pub enum ThreadImageReadResponse {
     /// The inline data URL from a user image.
-    Input { url: String },
+    Input { url: Arc<str> },
     /// The inline result from an image generation.
-    Generated { result: String },
+    Generated { result: Arc<str> },
 }
 
 /// EXPERIMENTAL - list ordinary and realtime thread history in rollout order.

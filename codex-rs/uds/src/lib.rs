@@ -198,6 +198,7 @@ mod platform {
     use std::task::ready;
 
     use async_io::Async;
+    use codex_utils_path::windows_private::prepare_private_directory;
     use tokio::io::AsyncRead;
     use tokio::io::AsyncWrite;
     use tokio::io::ReadBuf;
@@ -217,8 +218,7 @@ mod platform {
 
     pub(super) async fn prepare_private_socket_directory(socket_dir: &Path) -> IoResult<()> {
         let socket_dir = socket_dir.to_path_buf();
-        spawn_blocking_io(move || crate::windows_security::prepare_private_directory(&socket_dir))
-            .await
+        spawn_blocking_io(move || prepare_private_directory(&socket_dir).map(drop)).await
     }
 
     pub(super) struct Listener(Async<WindowsUnixListener>);
@@ -362,9 +362,6 @@ mod platform {
 
 #[cfg(test)]
 mod lib_tests;
-
-#[cfg(windows)]
-mod windows_security;
 
 #[cfg(windows)]
 mod windows_socket_validation;

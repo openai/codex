@@ -169,7 +169,7 @@ mod tests {
                             },
                             ContentItem::InputImage {
                                 image: ImageReference::Inline {
-                                    image_url: "https://example.com/image.png".to_string(),
+                                    image_url: Arc::from("https://example.com/image.png"),
                                 },
                                 detail: None,
                             },

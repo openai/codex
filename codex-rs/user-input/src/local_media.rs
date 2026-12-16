@@ -3,6 +3,7 @@
 use std::io;
 use std::io::Read;
 use std::path::Path;
+use std::sync::Arc;
 
 use codex_utils_image::MAX_PROMPT_IMAGE_INPUT_BYTES;
 use codex_utils_image::PromptImageMode;
@@ -30,7 +31,7 @@ pub fn snapshot_local_user_input(input: &mut UserInput) -> io::Result<()> {
             let image = load_for_prompt_bytes(path, file_bytes, mode).map_err(io::Error::other)?;
             *input = UserInput::Image {
                 image: ImageReference::Inline {
-                    image_url: image.into_data_url(),
+                    image_url: Arc::from(image.into_data_url()),
                 },
                 detail: image_detail,
             };

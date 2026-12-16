@@ -2282,7 +2282,7 @@ async fn interrupt_during_mcp_startup_preserves_user_input_in_history(
     };
     content.push(UserInput::Image {
         image: ImageReference::Inline {
-            image_url: OPENAI_PNG.to_string(),
+            image_url: Arc::from(OPENAI_PNG),
         },
         detail: Some(ImageDetail::High),
     });
@@ -2355,7 +2355,7 @@ async fn interrupt_during_mcp_startup_preserves_user_input_in_history(
     assert!(
         content.contains(&ContentItem::InputImage {
             image: ImageReference::Inline {
-                image_url: OPENAI_PNG.to_string()
+                image_url: Arc::from(OPENAI_PNG)
             },
             detail: Some(ImageDetail::Original),
         }),

@@ -30,7 +30,7 @@ fn resolved_media_renders_after_source_files_are_removed() -> Result<()> {
         file_id: "file_audio".into(),
     };
     let inline = ImageReference::Inline {
-        image_url: data_url_from_bytes("image/png", TINY_PNG_BYTES),
+        image_url: Arc::from(data_url_from_bytes("image/png", TINY_PNG_BYTES)),
     };
     let inputs = vec![
         UserInput::Text {
@@ -193,7 +193,9 @@ fn resolved_media_renders_after_source_files_are_removed() -> Result<()> {
                     text: local_image_open_tag_text_with_path(/*label_number*/ 3, &path)
                 },
                 ContentItem::InputImage {
-                    image: ImageReference::Inline { image_url },
+                    image: ImageReference::Inline {
+                        image_url: Arc::from(image_url),
+                    },
                     detail: Some(ImageDetail::Original)
                 },
                 ContentItem::InputText {

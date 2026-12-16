@@ -4330,6 +4330,7 @@ mod tests {
     use codex_protocol::permissions::FileSystemSandboxPolicy;
     use codex_protocol::permissions::NetworkSandboxPolicy;
     use pretty_assertions::assert_eq;
+    use std::sync::Arc;
 
     #[tokio::test]
     async fn pending_classifications_evict_oldest_and_clean_up() {
@@ -4508,7 +4509,7 @@ mod tests {
                 text: "ok".to_string(),
             },
             DynamicToolCallOutputContentItem::InputImage {
-                image_url: "data:image/png;base64,AAA".to_string(),
+                image_url: Arc::from("data:image/png;base64,AAA"),
             },
             DynamicToolCallOutputContentItem::InputAudio {
                 audio_url: "data:audio/wav;base64,YXVkaW8=".to_string(),

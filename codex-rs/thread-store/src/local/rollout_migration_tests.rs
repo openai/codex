@@ -341,7 +341,7 @@ async fn migration_publishes_canonical_projected_history_and_is_idempotent() {
     let thread_id = ThreadId::new();
     let user_event = UserMessageEvent {
         message: "first question".to_string(),
-        images: Some(vec!["https://example.com/image.png".to_string()]),
+        images: Some(vec![Arc::from("https://example.com/image.png")]),
         image_details: vec![Some(ImageDetail::Original)],
         file_ids: Some(vec!["file_123".to_string()]),
         file_id_details: vec![Some(ImageDetail::High)],
@@ -420,7 +420,7 @@ async fn migration_publishes_canonical_projected_history_and_is_idempotent() {
         },
         UserInput::Image {
             image: ImageReference::Inline {
-                image_url: "https://example.com/image.png".to_string(),
+                image_url: Arc::from("https://example.com/image.png"),
             },
             detail: Some(ImageDetail::Original),
         },
@@ -568,7 +568,7 @@ async fn migration_preserves_image_generation_failure_metadata() {
         status: "failed".to_string(),
         revised_prompt: Some("paint a blue whale".to_string()),
         image: GeneratedImageRef::Inline {
-            result: String::new(),
+            result: Arc::default(),
         },
         transparent_background: None,
         failure: Some(ImageGenerationFailure::UsageLimitExceeded {
@@ -636,7 +636,7 @@ async fn migration_preserves_image_generation_input_observations() {
         status: "completed".to_string(),
         revised_prompt: Some("paint a blue whale".to_string()),
         image: GeneratedImageRef::Inline {
-            result: "cG5n".to_string(),
+            result: Arc::from("cG5n"),
         },
         transparent_background: None,
         failure: None,

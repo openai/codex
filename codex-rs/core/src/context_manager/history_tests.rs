@@ -1449,7 +1449,7 @@ async fn for_prompt_annotated_preserves_metadata_while_normalizing_item() {
                 },
                 ContentItem::InputImage {
                     image: ImageReference::Inline {
-                        image_url: "data:image/png;base64,abc".to_string(),
+                        image_url: Arc::from("data:image/png;base64,abc"),
                     },
                     detail: None,
                 },
@@ -1686,7 +1686,7 @@ async fn for_prompt_strips_media_when_model_does_not_support_it() {
                 },
                 ContentItem::InputImage {
                     image: ImageReference::Inline {
-                        image_url: "https://example.com/img.png".to_string(),
+                        image_url: Arc::from("https://example.com/img.png"),
                     },
                     detail: Some(DEFAULT_IMAGE_DETAIL),
                 },
@@ -1734,7 +1734,7 @@ async fn for_prompt_strips_media_when_model_does_not_support_it() {
                 },
                 FunctionCallOutputContentItem::InputImage {
                     image: ImageReference::Inline {
-                        image_url: "https://example.com/result.png".to_string(),
+                        image_url: Arc::from("https://example.com/result.png"),
                     },
                     detail: Some(DEFAULT_IMAGE_DETAIL),
                 },
@@ -1764,7 +1764,7 @@ async fn for_prompt_strips_media_when_model_does_not_support_it() {
                 },
                 FunctionCallOutputContentItem::InputImage {
                     image: ImageReference::Inline {
-                        image_url: "https://example.com/js-repl-result.png".to_string(),
+                        image_url: Arc::from("https://example.com/js-repl-result.png"),
                     },
                     detail: Some(DEFAULT_IMAGE_DETAIL),
                 },
@@ -1910,7 +1910,7 @@ async fn for_prompt_strips_media_when_model_does_not_support_it() {
             },
             ContentItem::InputImage {
                 image: ImageReference::Inline {
-                    image_url: "https://example.com/img.png".to_string(),
+                    image_url: Arc::from("https://example.com/img.png"),
                 },
                 detail: Some(DEFAULT_IMAGE_DETAIL),
             },
@@ -1962,7 +1962,7 @@ async fn for_prompt_preserves_image_generation_calls_when_images_are_supported()
             id: Some(ResponseItemId::with_suffix("ig", "123")),
             status: "generating".to_string(),
             revised_prompt: Some("lobster".to_string()),
-            result: "Zm9v".to_string(),
+            result: Arc::from("Zm9v"),
             internal_chat_message_metadata_passthrough: None,
         },
         ResponseItem::Message {
@@ -1988,7 +1988,7 @@ async fn for_prompt_preserves_image_generation_calls_when_images_are_supported()
                 id: Some(ResponseItemId::with_suffix("ig", "123")),
                 status: "generating".to_string(),
                 revised_prompt: Some("lobster".to_string()),
-                result: "Zm9v".to_string(),
+                result: Arc::from("Zm9v"),
                 internal_chat_message_metadata_passthrough: None,
             },
             ResponseItem::Message {
@@ -2025,7 +2025,7 @@ async fn for_prompt_clears_image_generation_result_when_images_are_unsupported()
             id: Some(ResponseItemId::with_suffix("ig", "123")),
             status: "completed".to_string(),
             revised_prompt: Some("lobster".to_string()),
-            result: "Zm9v".to_string(),
+            result: Arc::from("Zm9v"),
             internal_chat_message_metadata_passthrough: None,
         },
     ]);
@@ -2051,7 +2051,7 @@ async fn for_prompt_clears_image_generation_result_when_images_are_unsupported()
                 id: Some(ResponseItemId::with_suffix("ig", "123")),
                 status: "completed".to_string(),
                 revised_prompt: Some("lobster".to_string()),
-                result: String::new(),
+                result: Arc::default(),
                 internal_chat_message_metadata_passthrough: None,
             },
         ]
@@ -3667,7 +3667,9 @@ fn image_data_url_payload_does_not_dominate_message_estimate() {
                 text: "Here is the screenshot".to_string(),
             },
             ContentItem::InputImage {
-                image: ImageReference::Inline { image_url },
+                image: ImageReference::Inline {
+                    image_url: Arc::from(image_url),
+                },
                 detail: Some(DEFAULT_IMAGE_DETAIL),
             },
         ],
@@ -3743,7 +3745,9 @@ fn function_call_output_estimates_inline_and_file_images() {
                 text: "Screenshot captured".to_string(),
             },
             FunctionCallOutputContentItem::InputImage {
-                image: ImageReference::Inline { image_url },
+                image: ImageReference::Inline {
+                    image_url: Arc::from(image_url),
+                },
                 detail: Some(DEFAULT_IMAGE_DETAIL),
             },
             FunctionCallOutputContentItem::InputImage {
@@ -3780,7 +3784,9 @@ fn image_data_url_payload_does_not_dominate_custom_tool_call_output_estimate() {
                 text: "Screenshot captured".to_string(),
             },
             FunctionCallOutputContentItem::InputImage {
-                image: ImageReference::Inline { image_url },
+                image: ImageReference::Inline {
+                    image_url: Arc::from(image_url),
+                },
                 detail: Some(DEFAULT_IMAGE_DETAIL),
             },
         ]),
@@ -4007,7 +4013,7 @@ fn non_base64_image_urls_use_image_estimates() {
         role: "user".to_string(),
         content: vec![ContentItem::InputImage {
             image: ImageReference::Inline {
-                image_url: "https://example.com/foo.png".to_string(),
+                image_url: Arc::from("https://example.com/foo.png"),
             },
             detail: Some(DEFAULT_IMAGE_DETAIL),
         }],
@@ -4022,7 +4028,7 @@ fn non_base64_image_urls_use_image_estimates() {
         output: FunctionCallOutputPayload::from_content_items(vec![
             FunctionCallOutputContentItem::InputImage {
                 image: ImageReference::Inline {
-                    image_url: "file:///tmp/foo.png".to_string(),
+                    image_url: Arc::from("file:///tmp/foo.png"),
                 },
                 detail: Some(DEFAULT_IMAGE_DETAIL),
             },
@@ -4152,8 +4158,9 @@ fn data_url_without_base64_marker_uses_image_estimate() {
         role: "user".to_string(),
         content: vec![ContentItem::InputImage {
             image: ImageReference::Inline {
-                image_url: "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg'/>"
-                    .to_string(),
+                image_url: Arc::from(
+                    "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg'/>",
+                ),
             },
             detail: Some(DEFAULT_IMAGE_DETAIL),
         }],
@@ -4179,7 +4186,9 @@ fn non_image_base64_data_url_uses_image_estimate() {
         namespace: None,
         output: FunctionCallOutputPayload::from_content_items(vec![
             FunctionCallOutputContentItem::InputImage {
-                image: ImageReference::Inline { image_url },
+                image: ImageReference::Inline {
+                    image_url: Arc::from(image_url),
+                },
                 detail: Some(DEFAULT_IMAGE_DETAIL),
             },
         ]),
@@ -4201,7 +4210,9 @@ fn mixed_case_data_url_markers_are_adjusted() {
         id: None,
         role: "user".to_string(),
         content: vec![ContentItem::InputImage {
-            image: ImageReference::Inline { image_url },
+            image: ImageReference::Inline {
+                image_url: Arc::from(image_url),
+            },
             detail: Some(DEFAULT_IMAGE_DETAIL),
         }],
         phase: None,
@@ -4231,13 +4242,13 @@ fn multiple_inline_images_apply_multiple_fixed_costs() {
             },
             ContentItem::InputImage {
                 image: ImageReference::Inline {
-                    image_url: image_url_one,
+                    image_url: Arc::from(image_url_one),
                 },
                 detail: Some(DEFAULT_IMAGE_DETAIL),
             },
             ContentItem::InputImage {
                 image: ImageReference::Inline {
-                    image_url: image_url_two,
+                    image_url: Arc::from(image_url_two),
                 },
                 detail: Some(DEFAULT_IMAGE_DETAIL),
             },
@@ -4274,7 +4285,9 @@ fn original_detail_images_scale_with_dimensions() {
         namespace: None,
         output: FunctionCallOutputPayload::from_content_items(vec![
             FunctionCallOutputContentItem::InputImage {
-                image: ImageReference::Inline { image_url },
+                image: ImageReference::Inline {
+                    image_url: Arc::from(image_url),
+                },
                 detail: Some(ImageDetail::Original),
             },
         ]),
@@ -4307,7 +4320,9 @@ fn original_detail_images_are_capped_at_max_patch_count() {
         namespace: None,
         output: FunctionCallOutputPayload::from_content_items(vec![
             FunctionCallOutputContentItem::InputImage {
-                image: ImageReference::Inline { image_url },
+                image: ImageReference::Inline {
+                    image_url: Arc::from(image_url),
+                },
                 detail: Some(ImageDetail::Original),
             },
         ]),
@@ -4343,7 +4358,9 @@ fn original_detail_webp_images_scale_with_dimensions() {
         namespace: None,
         output: FunctionCallOutputPayload::from_content_items(vec![
             FunctionCallOutputContentItem::InputImage {
-                image: ImageReference::Inline { image_url },
+                image: ImageReference::Inline {
+                    image_url: Arc::from(image_url),
+                },
                 detail: Some(ImageDetail::Original),
             },
         ]),

@@ -1,6 +1,7 @@
 use codex_protocol::models::DEFAULT_IMAGE_DETAIL;
 use codex_protocol::models::FunctionCallOutputContentItem;
 use codex_protocol::models::ImageReference;
+use std::sync::Arc;
 
 trait IntoProtocol<T> {
     fn into_protocol(self) -> T;
@@ -23,7 +24,9 @@ impl IntoProtocol<FunctionCallOutputContentItem>
             }
             codex_code_mode::FunctionCallOutputContentItem::InputImage { image_url, detail } => {
                 FunctionCallOutputContentItem::InputImage {
-                    image: ImageReference::Inline { image_url },
+                    image: ImageReference::Inline {
+                        image_url: Arc::from(image_url),
+                    },
                     detail: detail.or(Some(DEFAULT_IMAGE_DETAIL)),
                 }
             }

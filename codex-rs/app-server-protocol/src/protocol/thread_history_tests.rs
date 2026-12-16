@@ -617,7 +617,7 @@ fn rebuilds_extension_image_generation_item_from_persisted_completion() {
                     status: "completed".to_string(),
                     revised_prompt: Some("A blue square".to_string()),
                     image: GeneratedImageRef::Inline {
-                        result: "cG5n".to_string(),
+                        result: Arc::from("cG5n"),
                     },
                     transparent_background: Some(true),
                     failure: None,
@@ -651,7 +651,7 @@ fn rebuilds_extension_image_generation_item_from_persisted_completion() {
             status: "completed".to_string(),
             revised_prompt: Some("A blue square".to_string()),
             image: GeneratedImageRef::Inline {
-                result: "cG5n".to_string(),
+                result: Arc::from("cG5n"),
             },
             transparent_background: Some(true),
             failure: None,

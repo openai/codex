@@ -29,6 +29,7 @@ use pretty_assertions::assert_eq;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 use tracing_subscriber::Layer;
 use tracing_subscriber::filter::filter_fn;
@@ -443,7 +444,7 @@ fn otel_export_routing_policy_routes_prompt_and_guardian_payloads() {
             },
             UserInput::Image {
                 image: ImageReference::Inline {
-                    image_url: "https://example.com/image.png".to_string(),
+                    image_url: Arc::from("https://example.com/image.png"),
                 },
                 detail: None,
             },

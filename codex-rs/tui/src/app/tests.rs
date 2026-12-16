@@ -9639,8 +9639,8 @@ async fn set_thread_goal_draft_materializes_long_objective_and_confirms_before_p
                 path: image_path,
             }],
             remote_image_urls: vec![
-                "https://example.com/first.png".to_string(),
-                "https://example.com/second.png".to_string(),
+                "https://example.com/first.png".into(),
+                "https://example.com/second.png".into(),
             ],
         },
         crate::app_event::ThreadGoalSetMode::ReplaceExisting,
@@ -10928,7 +10928,7 @@ async fn backtrack_selection_preserves_selected_prompt_and_requests_branch() {
     let user_cell = |text: &str,
                      text_elements: Vec<TextElement>,
                      local_image_paths: Vec<PathBuf>,
-                     remote_image_urls: Vec<String>|
+                     remote_image_urls: Vec<Arc<str>>|
      -> Arc<dyn HistoryCell> {
         Arc::new(UserHistoryCell {
             presentation: Default::default(),
@@ -11009,7 +11009,7 @@ async fn backtrack_selection_preserves_selected_prompt_and_requests_branch() {
             &edited_text,
             edited_text_elements.clone(),
             edited_local_image_paths.clone(),
-            vec!["https://example.com/backtrack.png".to_string()],
+            vec![Arc::from("https://example.com/backtrack.png")],
         ),
         agent_cell("answer edited"),
     ];
@@ -11066,7 +11066,7 @@ async fn backtrack_selection_preserves_selected_prompt_and_requests_branch() {
                 placeholder: placeholder.to_string(),
                 path: edited_local_image_paths[0].clone(),
             }],
-            remote_image_urls: vec!["https://example.com/backtrack.png".to_string()],
+            remote_image_urls: vec![Arc::from("https://example.com/backtrack.png")],
             text_elements: edited_text_elements,
             mention_bindings: Vec::new(),
         },
@@ -11749,13 +11749,13 @@ async fn prompt_edit_reverts_earlier_and_first_visible_prompts_in_place_scenario
         (
             "turn-2",
             "selected prompt [Image #1]",
-            Some(vec!["https://example.com/backtrack.png".to_string()]),
+            Some(vec![Arc::from("https://example.com/backtrack.png")]),
             vec![PathBuf::from("/tmp/fake-image.png")],
         ),
         (
             "turn-3",
             "selected prompt [Image #1]",
-            Some(vec!["https://example.com/backtrack.png".to_string()]),
+            Some(vec![Arc::from("https://example.com/backtrack.png")]),
             vec![PathBuf::from("/tmp/fake-image.png")],
         ),
     ] {
@@ -11953,7 +11953,7 @@ async fn prompt_edit_reverts_earlier_and_first_visible_prompts_in_place_scenario
             placeholder: "[Image #1]".to_string(),
             path: PathBuf::from("/tmp/fake-image.png"),
         }],
-        remote_image_urls: vec!["https://example.com/backtrack.png".to_string()],
+        remote_image_urls: vec![Arc::from("https://example.com/backtrack.png")],
         text_elements: Vec::new(),
         mention_bindings: Vec::new(),
     };

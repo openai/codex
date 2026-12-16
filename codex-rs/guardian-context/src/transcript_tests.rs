@@ -12,6 +12,7 @@ use codex_protocol::models::LocalShellStatus;
 use codex_protocol::models::MessagePhase;
 use codex_protocol::models::ResponseItem;
 use pretty_assertions::assert_eq;
+use std::sync::Arc;
 
 use super::ConversationTranscriptConfig;
 use super::ConversationTranscriptEntry;
@@ -620,7 +621,7 @@ fn outputs_with_call_ids_or_explicit_names_are_retained() {
             output: FunctionCallOutputPayload::from_content_items(vec![
                 FunctionCallOutputContentItem::InputImage {
                     image: ImageReference::Inline {
-                        image_url: "data:image/png;base64,image".to_string(),
+                        image_url: Arc::from("data:image/png;base64,image"),
                     },
                     detail: None,
                 },

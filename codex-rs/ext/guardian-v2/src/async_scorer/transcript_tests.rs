@@ -28,6 +28,7 @@ use codex_protocol::protocol::InterAgentCommunication;
 use codex_protocol::protocol::TruncationPolicy;
 use core_test_support::responses::user_message_item;
 use pretty_assertions::assert_eq;
+use std::sync::Arc;
 
 use super::MANUAL_APPROVAL_DEVELOPER_PREFIX;
 use super::MAX_MESSAGE_ENTRY_TOKENS;
@@ -1376,7 +1377,7 @@ fn transcript_omits_media_payloads_and_keeps_readable_content() {
                 },
                 ContentItem::InputImage {
                     image: ImageReference::Inline {
-                        image_url: format!("data:image/png;base64,{oversized_image}"),
+                        image_url: Arc::from(format!("data:image/png;base64,{oversized_image}")),
                     },
                     detail: None,
                 },
@@ -1400,7 +1401,7 @@ fn transcript_omits_media_payloads_and_keeps_readable_content() {
                 },
                 FunctionCallOutputContentItem::InputImage {
                     image: ImageReference::Inline {
-                        image_url: "data:image/png;base64,tool-image".to_string(),
+                        image_url: Arc::from("data:image/png;base64,tool-image"),
                     },
                     detail: None,
                 },
@@ -1415,7 +1416,7 @@ fn transcript_omits_media_payloads_and_keeps_readable_content() {
             id: None,
             status: "completed".to_string(),
             revised_prompt: Some("A screenshot.".to_string()),
-            result: oversized_image,
+            result: Arc::from(oversized_image),
             internal_chat_message_metadata_passthrough: None,
         },
         ResponseItem::ToolSearchCall {

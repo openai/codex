@@ -257,7 +257,7 @@ pub(super) fn sample_turn_start_request(thread_id: &str, request_id: i64) -> Cli
                 },
                 UserInput::Image {
                     image: ImageReference::Inline {
-                        url: "https://example.com/a.png".to_string(),
+                        url: Arc::from("https://example.com/a.png"),
                     },
                     detail: None,
                 },

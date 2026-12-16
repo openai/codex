@@ -3,6 +3,7 @@
 use super::*;
 use anyhow::Result;
 use pretty_assertions::assert_eq;
+use std::sync::Arc;
 use tempfile::tempdir;
 
 const TINY_PNG_BYTES: &[u8] = &[
@@ -34,8 +35,9 @@ fn snapshots_local_image_user_input_with_requested_detail() -> Result<()> {
         assert_eq!(
             UserInput::Image {
                 image: codex_protocol::models::ImageReference::Inline {
-                    image_url: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII="
-                        .to_string(),
+                    image_url: Arc::from(
+                        "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII="
+                    ),
                 },
                 detail,
             },

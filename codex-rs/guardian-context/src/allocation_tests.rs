@@ -203,7 +203,7 @@ fn whole_images_use_defaults_and_charge_shared_framing_once() {
     for index in 0..IMAGE_COUNT {
         let image = ContentItem::InputImage {
             image: ImageReference::Inline {
-                image_url: format!("data:image/png;base64,original-{index}"),
+                image_url: format!("data:image/png;base64,original-{index}").into(),
             },
             detail: None,
         };

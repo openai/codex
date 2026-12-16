@@ -17,6 +17,7 @@ use crate::bottom_pane::slash_commands::SlashCommandItem;
 use crate::bottom_pane::slash_commands::find_slash_command;
 use crate::goal_display::GOAL_USAGE;
 use crate::goal_files::GoalDraft;
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SlashCommandDispatchSource {
@@ -30,7 +31,7 @@ struct PreparedSlashCommandArgs {
     text_elements: Vec<TextElement>,
     pending_pastes: Vec<(String, String)>,
     local_images: Vec<LocalImageAttachment>,
-    remote_image_urls: Vec<String>,
+    remote_image_urls: Vec<Arc<str>>,
     mention_bindings: Vec<MentionBinding>,
     source: SlashCommandDispatchSource,
 }
@@ -843,7 +844,7 @@ impl ChatWidget {
         args: String,
         text_elements: Vec<TextElement>,
         mut local_images: Vec<LocalImageAttachment>,
-        mut remote_image_urls: Vec<String>,
+        mut remote_image_urls: Vec<Arc<str>>,
         mut mention_bindings: Vec<MentionBinding>,
         source: SlashCommandDispatchSource,
     ) -> UserMessage {

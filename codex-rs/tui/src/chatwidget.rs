@@ -1959,16 +1959,16 @@ impl ChatWidget {
         self.bottom_pane.insert_str(text);
     }
 
-    pub(crate) fn set_remote_image_urls(&mut self, remote_image_urls: Vec<String>) {
+    pub(crate) fn set_remote_image_urls(&mut self, remote_image_urls: Vec<Arc<str>>) {
         self.bottom_pane.set_remote_image_urls(remote_image_urls);
     }
 
-    fn take_remote_image_urls(&mut self) -> Vec<String> {
+    fn take_remote_image_urls(&mut self) -> Vec<Arc<str>> {
         self.bottom_pane.take_remote_image_urls()
     }
 
     #[cfg(test)]
-    pub(crate) fn remote_image_urls(&self) -> Vec<String> {
+    pub(crate) fn remote_image_urls(&self) -> Vec<Arc<str>> {
         self.bottom_pane.remote_image_urls()
     }
 

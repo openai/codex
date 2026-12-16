@@ -26,7 +26,7 @@ fn message(content: Vec<ContentItem>) -> ResponseItem {
 fn image() -> ContentItem {
     ContentItem::InputImage {
         image: ImageReference::Inline {
-            image_url: "data:image/png;base64,abc".to_string(),
+            image_url: Arc::from("data:image/png;base64,abc"),
         },
         detail: None,
     }

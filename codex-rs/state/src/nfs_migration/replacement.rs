@@ -136,7 +136,10 @@ impl Replacement {
         clippy::disallowed_methods,
         reason = "Inspect the prepared copy without runtime initialization"
     )]
-    pub(super) async fn resume(&self) -> anyhow::Result<Recovery> {
+    pub(super) async fn resume(
+        &self,
+        check_access: fn(&Path, Option<&fs::Metadata>) -> anyhow::Result<()>,
+    ) -> anyhow::Result<Recovery> {
         match fs::symlink_metadata(&self.backup_directory) {
             Err(error) if error.kind() == ErrorKind::NotFound => {
                 return Ok(Recovery::InspectSource);
@@ -178,6 +181,13 @@ impl Replacement {
             );
             return Ok(Recovery::InspectSource);
         }
+        // A previous process may have staged or linked the replacement under a different policy.
+        check_access(&self.backup_database, None)?;
+        check_access(
+            &self.replacement_path(),
+            Some(&fs::metadata(&self.backup_database)?),
+        )?;
+
         // An existing source must be the link installed before the interruption.
         if source_exists {
             let same_file = {
@@ -201,7 +211,6 @@ impl Replacement {
             return Ok(Recovery::Installed);
         }
 
-        // The original is in the backup. Check the replacement before installing it.
         let mut copy = SqliteConnection::connect_with(
             &SqliteConnectOptions::new()
                 .filename(self.replacement_path())

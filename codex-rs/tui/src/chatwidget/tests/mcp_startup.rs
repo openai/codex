@@ -229,7 +229,7 @@ async fn review_opens_during_mcp_startup() {
         chat.bottom_pane
             .set_composer_text("/review".to_string(), Vec::new(), Vec::new());
         chat.bottom_pane
-            .set_remote_image_urls(vec!["https://example.com/image.png".to_string()]);
+            .set_remote_image_urls(vec![Arc::from("https://example.com/image.png")]);
         if dismiss_completion {
             chat.handle_key_event(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         }
@@ -299,14 +299,14 @@ async fn review_and_fork_during_mcp_startup_preserve_drafts_when_foreground_work
             chat.bottom_pane
                 .set_composer_text(draft.to_string(), Vec::new(), Vec::new());
             chat.bottom_pane
-                .set_remote_image_urls(vec!["https://example.com/image.png".to_string()]);
+                .set_remote_image_urls(vec![Arc::from("https://example.com/image.png")]);
 
             chat.handle_key_event(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
 
             assert_eq!(chat.bottom_pane.composer_text(), draft);
             assert_eq!(
                 chat.bottom_pane.remote_image_urls(),
-                vec!["https://example.com/image.png".to_string()]
+                vec![Arc::<str>::from("https://example.com/image.png")]
             );
             let errors = drain_insert_history(&mut rx)
                 .iter()

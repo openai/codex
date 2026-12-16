@@ -18,6 +18,7 @@ use codex_protocol::models::ImageReference;
 use codex_protocol::models::ResponseItem;
 use pretty_assertions::assert_eq;
 use serde_json::json;
+use std::sync::Arc;
 use std::time::Duration;
 use tempfile::TempDir;
 use tokio::time::timeout;
@@ -175,7 +176,7 @@ async fn request_handlers_reject_remote_image_urls() -> Result<()> {
         output: FunctionCallOutputPayload::from_content_items(vec![
             FunctionCallOutputContentItem::InputImage {
                 image: ImageReference::Inline {
-                    image_url: "https://example.com/tool.png".to_string(),
+                    image_url: Arc::from("https://example.com/tool.png"),
                 },
                 detail: Some(ImageDetail::High),
             },

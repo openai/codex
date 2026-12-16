@@ -83,25 +83,25 @@ fn preserves_images_as_separate_output_items_without_logging_bytes() {
                 },
                 FunctionCallOutputContentItem::InputImage {
                     image: ImageReference::Inline {
-                        image_url: "data:image/png;base64,cG5n".to_string()
+                        image_url: Arc::from("data:image/png;base64,cG5n")
                     },
                     detail: Some(ImageDetail::Original)
                 },
                 FunctionCallOutputContentItem::InputImage {
                     image: ImageReference::Inline {
-                        image_url: "data:image/jpeg;base64,anBlZw==".to_string()
+                        image_url: Arc::from("data:image/jpeg;base64,anBlZw==")
                     },
                     detail: Some(ImageDetail::Low)
                 },
                 FunctionCallOutputContentItem::InputImage {
                     image: ImageReference::Inline {
-                        image_url: "data:image/gif;base64,Z2lm".to_string()
+                        image_url: Arc::from("data:image/gif;base64,Z2lm")
                     },
                     detail: None
                 },
                 FunctionCallOutputContentItem::InputImage {
                     image: ImageReference::Inline {
-                        image_url: "data:image/webp;base64,d2VicA==".to_string()
+                        image_url: Arc::from("data:image/webp;base64,d2VicA==")
                     },
                     detail: None
                 },

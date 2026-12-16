@@ -5313,6 +5313,7 @@ name = "codex-state"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "blake3",
  "chrono",
  "codex-file-system",
  "codex-git-utils",
@@ -5320,6 +5321,7 @@ dependencies = [
  "codex-protocol",
  "codex-utils-absolute-path",
  "codex-utils-model-facing-id",
+ "codex-utils-path",
  "file-id",
  "libsqlite3-sys",
  "log",
@@ -5662,6 +5664,7 @@ name = "codex-uds"
 version = "0.0.0"
 dependencies = [
  "async-io",
+ "codex-utils-path",
  "libc",
  "pretty_assertions",
  "tempfile",

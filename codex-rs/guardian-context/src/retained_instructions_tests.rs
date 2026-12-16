@@ -6,6 +6,7 @@ use codex_history::VerifiedAnswer;
 use codex_history::VerifiedQuestionAnswer;
 use codex_thread_context_ids_test_support::thread_context_ids;
 use pretty_assertions::assert_eq;
+use std::sync::Arc;
 
 #[test]
 fn instructions_preserve_source_order_and_whole_records() {
@@ -896,7 +897,7 @@ fn coalesced_repl_text_cannot_attest_to_host_omission_delivery() {
             }),
             Budgeted::required(ContentItem::InputImage {
                 image: codex_protocol::models::ImageReference::Inline {
-                    image_url: "data:image/png;base64,AA==".to_owned(),
+                    image_url: Arc::from("data:image/png;base64,AA=="),
                 },
                 detail: None,
             }),

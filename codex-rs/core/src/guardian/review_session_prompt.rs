@@ -12,6 +12,7 @@ use codex_protocol::openai_models::ModelInfo;
 use codex_protocol::openai_models::ModelOrigin;
 use codex_tools::normalize_output_image_detail;
 use std::borrow::Cow;
+use std::sync::Arc;
 use tracing::warn;
 
 use super::super::prompt::GuardianPromptMode;
@@ -120,7 +121,7 @@ impl codex_guardian_context::SyncImagePreparer for ReviewImagePreparer<'_> {
             ImageReference::Inline { image_url } => {
                 match resize_image(image_url, detail, self.mode) {
                     Ok(Some(prepared)) => Some(Cow::Owned(ImageReference::Inline {
-                        image_url: prepared.into_data_url(),
+                        image_url: Arc::from(prepared.into_data_url()),
                     })),
                     Ok(None) => Some(Cow::Borrowed(image)),
                     Err(error) => {

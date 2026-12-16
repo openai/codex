@@ -7,6 +7,7 @@ use codex_protocol::models::ContentItem;
 use codex_protocol::models::FunctionCallOutputBody;
 use codex_protocol::models::FunctionCallOutputContentItem;
 use codex_protocol::models::ResponseItem;
+use std::sync::Arc;
 
 pub(crate) fn without_notification_media(notification: ServerNotification) -> ServerNotification {
     match notification {
@@ -37,7 +38,7 @@ pub(crate) fn without_notification_media(notification: ServerNotification) -> Se
                         });
                     }
                 }
-                ResponseItem::ImageGenerationCall { result, .. } => result.clear(),
+                ResponseItem::ImageGenerationCall { result, .. } => *result = Arc::default(),
                 ResponseItem::AdditionalTools { .. }
                 | ResponseItem::AgentMessage { .. }
                 | ResponseItem::Reasoning { .. }
@@ -196,7 +197,7 @@ fn without_thread_item_media(mut item: ThreadItemPayload) -> ThreadItemPayload {
         }
         ThreadItemPayload::ImageGeneration(item) => {
             item.image = GeneratedImageRef::Inline {
-                result: String::new(),
+                result: Arc::default(),
             };
         }
         ThreadItemPayload::HookPrompt { .. }

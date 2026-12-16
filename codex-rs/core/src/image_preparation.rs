@@ -475,13 +475,13 @@ async fn prepare_image(
         .await
     {
         Ok(UploadResult::Inline { bytes }) => ImageReference::Inline {
-            image_url: data_url_from_bytes(&prepared.encoded.mime, &bytes),
+            image_url: Arc::from(data_url_from_bytes(&prepared.encoded.mime, &bytes)),
         },
         Ok(UploadResult::File { file_id }) => ImageReference::File { file_id },
         Err(error) => {
             warn!(kind = ?error.kind(), "failed to upload prepared image");
             ImageReference::Inline {
-                image_url: prepared.into_data_url(),
+                image_url: Arc::from(prepared.into_data_url()),
             }
         }
     };

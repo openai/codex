@@ -49,18 +49,52 @@ pub(super) async fn prepare_database(
     } else {
         vec![path.to_path_buf()]
     };
+    let check_access = |_path: &Path, _original: Option<&std::fs::Metadata>| {
+        #[cfg(target_os = "macos")]
+        {
+            use std::os::unix::fs::MetadataExt;
+            super::private::check_acl(_path, super::private::AclPolicy::NoEntries)?;
+            if let Some(source) = _original {
+                // Copying mode bits onto a new inode can grant access to a different group.
+                let replacement = std::fs::metadata(_path)?;
+                anyhow::ensure!(
+                    group_access_preserved(source.mode(), source.gid(), replacement.gid()),
+                    "automatic migration cannot preserve the database group permissions"
+                );
+            }
+        }
+        Ok(())
+    };
     for path in paths {
-        let outcome = migration.migrate(&path, &std::env::temp_dir()).await.map_err(|error| {
-            // Do not expose a SQLite corruption error to automatic backup-and-rebuild recovery:
-            // an interrupted cutover must be resumed by the migration implementation itself.
-            anyhow::anyhow!(
-                "required NFS database migration failed for {}: {error:#}. Stop Codex instances on all hosts and rerun codex migrate-nfs-db",
-                path.display()
-            )
-        })?;
+        let outcome = migration
+            .migrate_with_access_check(&path, &std::env::temp_dir(), check_access)
+            .await
+            .map_err(|error| {
+                // Do not expose a SQLite corruption error to automatic backup-and-rebuild recovery:
+                // an interrupted cutover must be resumed by the migration implementation itself.
+                let action = if sqlite.local_logs_dir.is_some() && path == sqlite.logs_db_path() {
+                    "migrate the configured log directory separately. codex migrate-nfs-db skips log_dir overrides"
+                } else {
+                    "rerun codex migrate-nfs-db"
+                };
+                anyhow::anyhow!(
+                    "required NFS database migration failed for {}: {error:#}. Stop Codex instances on all hosts and {action}",
+                    path.display()
+                )
+            })?;
         if let NfsDbMigrationOutcome::Migrated { backup_directory } = outcome {
             tracing::info!(database = %path.display(), backup = %backup_directory.display(), "Migrated NFS database to DELETE journaling");
         }
     }
     Ok(migration)
 }
+
+// When group and other have identical permissions, group membership does not affect access.
+#[cfg(any(test, target_os = "macos"))]
+fn group_access_preserved(mode: u32, source_gid: u32, replacement_gid: u32) -> bool {
+    source_gid == replacement_gid || (mode >> 3) & 0o7 == mode & 0o7
+}
+
+#[cfg(test)]
+#[path = "nfs_tests.rs"]
+mod tests;

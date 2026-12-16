@@ -61,6 +61,7 @@ use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 fn absolute_path_string(path: &str) -> String {
@@ -3357,7 +3358,7 @@ fn core_turn_item_into_thread_item_converts_supported_variants() {
             },
             CoreUserInput::Image {
                 image: CoreImageReference::Inline {
-                    image_url: "https://example.com/image.png".to_string(),
+                    image_url: Arc::from("https://example.com/image.png"),
                 },
                 detail: Some(ImageDetail::Original),
             },
@@ -3401,7 +3402,7 @@ fn core_turn_item_into_thread_item_converts_supported_variants() {
                 },
                 UserInput::Image {
                     image: ImageReference::Inline {
-                        url: "https://example.com/image.png".to_string(),
+                        url: Arc::from("https://example.com/image.png"),
                     },
                     detail: Some(ImageDetail::Original),
                 },
@@ -3640,7 +3641,7 @@ fn core_turn_item_into_thread_item_converts_supported_variants() {
                 text: "ok".to_string(),
             },
             codex_protocol::dynamic_tools::DynamicToolCallOutputContentItem::InputImage {
-                image_url: "data:image/png;base64,AAA".to_string(),
+                image_url: Arc::from("data:image/png;base64,AAA"),
             },
             codex_protocol::dynamic_tools::DynamicToolCallOutputContentItem::InputAudio {
                 audio_url: "data:audio/wav;base64,YXVkaW8=".to_string(),
@@ -3664,7 +3665,7 @@ fn core_turn_item_into_thread_item_converts_supported_variants() {
                     text: "ok".to_string(),
                 },
                 DynamicToolCallOutputContentItem::InputImage {
-                    image_url: "data:image/png;base64,AAA".to_string(),
+                    image_url: Arc::from("data:image/png;base64,AAA"),
                 },
                 DynamicToolCallOutputContentItem::InputAudio {
                     audio_url: "data:audio/wav;base64,YXVkaW8=".to_string(),
@@ -4029,7 +4030,7 @@ fn user_input_image_references_round_trip_with_stable_wire_shapes() {
         (
             UserInput::Image {
                 image: ImageReference::Inline {
-                    url: "data:image/png;base64,AAA".to_string(),
+                    url: Arc::from("data:image/png;base64,AAA"),
                 },
                 detail: Some(ImageDetail::High),
             },
@@ -4091,14 +4092,14 @@ fn user_input_into_core_preserves_media_fields() {
     assert_eq!(
         UserInput::Image {
             image: ImageReference::Inline {
-                url: "https://example.com/image.png".to_string(),
+                url: Arc::from("https://example.com/image.png"),
             },
             detail: Some(ImageDetail::Original),
         }
         .into_core(),
         CoreUserInput::Image {
             image: CoreImageReference::Inline {
-                image_url: "https://example.com/image.png".to_string(),
+                image_url: Arc::from("https://example.com/image.png"),
             },
             detail: Some(ImageDetail::Original),
         }
@@ -5299,7 +5300,7 @@ fn dynamic_tool_response_serializes_text_image_and_audio_content_items() {
                 text: "dynamic-ok".to_string(),
             },
             DynamicToolCallOutputContentItem::InputImage {
-                image_url: "data:image/png;base64,AAA".to_string(),
+                image_url: Arc::from("data:image/png;base64,AAA"),
             },
             DynamicToolCallOutputContentItem::InputAudio {
                 audio_url: "data:audio/wav;base64,YXVkaW8=".to_string(),

@@ -8,6 +8,7 @@ use codex_protocol::models::FunctionCallOutputPayload;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::openai_models::InputModality;
 use std::collections::HashSet;
+use std::sync::Arc;
 use uuid::Uuid;
 
 use crate::context::ContextualUserFragment;
@@ -306,7 +307,7 @@ pub(crate) fn strip_unsupported_media(
                 }
             }
             ResponseItem::ImageGenerationCall { result, .. } if !supports_images => {
-                result.clear();
+                *result = Arc::default();
             }
             _ => {}
         }

@@ -826,10 +826,10 @@ async fn remote_compact_v2_charges_retained_images_to_token_budget(
             image.write_to(&mut bytes, image::ImageFormat::Png)?;
             Ok(UserInput::Image {
                 image: ImageReference::Inline {
-                    image_url: format!(
+                    image_url: Arc::from(format!(
                         "data:image/png;base64,{}",
                         BASE64_STANDARD.encode(bytes.get_ref())
-                    ),
+                    )),
                 },
                 detail: Some(codex_protocol::models::ImageDetail::Original),
             })
@@ -925,7 +925,7 @@ async fn remote_compact_v2_charges_retained_images_to_token_budget(
                 unreachable!()
             };
             expected_images.push(match image {
-                ImageReference::Inline { image_url } => image_url.clone(),
+                ImageReference::Inline { image_url } => image_url.to_string(),
                 ImageReference::File { file_id } => file_id.clone(),
             });
         }
@@ -1024,7 +1024,7 @@ async fn remote_compact_v2_budgets_persisted_file_audio_atomically(
                     input_text(image_open_tag_text()),
                     ContentItem::InputImage {
                         image: ImageReference::Inline {
-                            image_url: image_url.to_string(),
+                            image_url: Arc::from(image_url),
                         },
                         detail: None,
                     },

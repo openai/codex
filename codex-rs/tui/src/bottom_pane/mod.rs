@@ -33,6 +33,7 @@ pub(crate) use status_line::StatusLine;
 pub(crate) use status_line::StatusLineFocus;
 use std::collections::VecDeque;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use crate::activation_key_guard::ActivationKeyGuard;
 use crate::activation_key_guard::ActivationKeySuppression;
@@ -1460,17 +1461,17 @@ impl BottomPane {
         self.request_redraw();
     }
 
-    pub(crate) fn set_remote_image_urls(&mut self, urls: Vec<String>) {
+    pub(crate) fn set_remote_image_urls(&mut self, urls: Vec<Arc<str>>) {
         self.composer
             .edit_stored_draft(|composer| composer.set_remote_image_urls(urls));
         self.request_redraw();
     }
 
-    pub(crate) fn remote_image_urls(&self) -> Vec<String> {
+    pub(crate) fn remote_image_urls(&self) -> Vec<Arc<str>> {
         self.composer.remote_image_urls()
     }
 
-    pub(crate) fn take_remote_image_urls(&mut self) -> Vec<String> {
+    pub(crate) fn take_remote_image_urls(&mut self) -> Vec<Arc<str>> {
         let urls = self.composer.take_remote_image_urls();
         self.request_redraw();
         urls
@@ -4230,8 +4231,8 @@ mod tests {
         });
 
         pane.set_remote_image_urls(vec![
-            "https://example.com/one.png".to_string(),
-            "data:image/png;base64,aGVsbG8=".to_string(),
+            Arc::from("https://example.com/one.png"),
+            Arc::from("data:image/png;base64,aGVsbG8="),
         ]);
 
         assert_eq!(pane.composer_text(), "");
@@ -4259,7 +4260,7 @@ mod tests {
             skills: Some(Vec::new()),
         });
 
-        pane.set_remote_image_urls(vec!["https://example.com/one.png".to_string()]);
+        pane.set_remote_image_urls(vec![Arc::from("https://example.com/one.png")]);
         assert_eq!(pane.remote_image_urls().len(), 1);
 
         pane.drain_pending_submission_state();

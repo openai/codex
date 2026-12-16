@@ -1235,6 +1235,17 @@ ON CONFLICT(id) DO UPDATE SET
         self.upsert_thread(&metadata).await
     }
 
+    /// A saved row or incoming spawn edge lets a failed deletion be retried by ID or parent.
+    pub async fn has_thread_deletion_state(&self, id: ThreadId) -> anyhow::Result<bool> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM threads WHERE id = ?1)
+                 OR EXISTS(SELECT 1 FROM thread_spawn_edges WHERE child_thread_id = ?1)",
+        )
+        .bind(id.to_string())
+        .fetch_one(self.pool.as_ref())
+        .await?)
+    }
+
     /// Delete a thread and all associated state by id.
     pub async fn delete_thread(&self, thread_id: ThreadId) -> anyhow::Result<u64> {
         self.delete_threads_strict(&[thread_id]).await

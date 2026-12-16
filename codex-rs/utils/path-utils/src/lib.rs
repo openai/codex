@@ -1,5 +1,8 @@
 //! Path normalization, replacement, metadata inspection, symlink resolution, and atomic writes.
 
+#[cfg(windows)]
+pub mod windows_private;
+
 pub(crate) mod env;
 pub use env::is_wsl;
 mod regular_file;

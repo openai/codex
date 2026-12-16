@@ -1572,7 +1572,7 @@ async fn plan_slash_command_with_hidden_shell_paste_rejected_image_remains_liter
         .retain(|modality| *modality != InputModality::Image);
     Arc::make_mut(&mut chat.model_catalog).set_models(models);
     let payload = paste_hidden_plan_shell_payload(&mut chat);
-    chat.set_remote_image_urls(vec!["https://example.com/image.png".to_string()]);
+    chat.set_remote_image_urls(vec![Arc::from("https://example.com/image.png")]);
 
     chat.handle_key_event(KeyEvent::from(KeyCode::Enter));
     chat.set_remote_image_urls(Vec::new());
@@ -1647,7 +1647,7 @@ async fn rejected_initial_image_does_not_submit_later_queued_prompt() {
         .retain(|modality| *modality != InputModality::Image);
     Arc::make_mut(&mut chat.model_catalog).set_models(models);
     let mut initial_message = UserMessage::from("initial prompt");
-    initial_message.remote_image_urls = vec!["https://example.com/image.png".to_string()];
+    initial_message.remote_image_urls = vec![Arc::from("https://example.com/image.png")];
     chat.initial_user_message = Some(initial_message);
     chat.queue_user_message(UserMessage::from("queued follow-up"));
     chat.finish_mcp_startup();

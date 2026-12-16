@@ -121,6 +121,9 @@ pub async fn materialize_rollout_for_reference(
 ) -> std::io::Result<std::path::PathBuf> {
     compression::materialize_rollout_for_append(path, /*writer_lock*/ None).await
 }
+pub use codex_state::rollout_images::RolloutImageDb;
+pub use codex_state::rollout_images::has_thread_images;
+pub use codex_state::rollout_images::image_db_path;
 pub use config::Config;
 pub use config::RolloutConfig;
 pub use config::RolloutConfigView;

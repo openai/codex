@@ -1,6 +1,7 @@
 //! Shared SQLite connection configuration.
 //! New databases use DELETE on NFS and WAL elsewhere.
 //! Writable pools preserve existing settings unless managed policy requires DELETE on NFS.
+//! Private databases require DELETE on NFS and never make automatic backups.
 //! Startup retries SQLITE_BUSY and reports other errors to callers.
 //! Schema version checks and migrations share one transaction and retry contention together.
 //! The configured logs directory is created and locked only when opening its database.
@@ -36,11 +37,14 @@ use tokio::sync::OnceCell;
 mod busy_retry;
 mod connection;
 mod nfs;
+mod private;
+pub mod rollout_images;
 mod validation;
 
 pub use busy_retry::SqlitePoolWriteExt;
 pub(crate) use busy_retry::SqliteWriteQueryExt;
 pub use busy_retry::retry_on_busy;
+use connection::DatabaseKind;
 use connection::JournalModePolicy;
 use connection::connect_once;
 use validation::SqliteQuickCheckManager;
@@ -167,6 +171,21 @@ pub struct RuntimeDbPath {
     pub label: &'static str,
     pub path: PathBuf,
     pub(crate) background_reclamation: bool,
+}
+
+async fn migrate(pool: &SqlitePool, migrator: &Migrator, kind: DbKind) -> anyhow::Result<()> {
+    // SQLx's SQLite migration lock is a no-op. Keep version checks and changes in
+    // one transaction, retrying from a fresh snapshot after a concurrent migration.
+    // A current schema needs only a read lock, including when opened on NFS.
+    retry_on_busy(|| async {
+        let mut transaction = pool.begin().await?;
+        if let Err(error) = run_migrations(&mut transaction, migrator, kind).await {
+            transaction.rollback().await?;
+            return Err(error.into());
+        }
+        transaction.commit().await.map_err(anyhow::Error::from)
+    })
+    .await
 }
 
 /// Resolved configuration shared by all Codex SQLite connections.
@@ -482,18 +501,7 @@ impl SqliteConfig {
             RuntimeDbInitError::new(spec.label, "open", path.as_path(), source)
         })?;
         let started = Instant::now();
-        // SQLx's SQLite migration lock is a no-op. Keep version checks and changes in
-        // one transaction, retrying from a fresh snapshot after a concurrent migration.
-        // A current schema needs only a read lock, including when opened on NFS.
-        let migrate_result = retry_on_busy(|| async {
-            let mut transaction = pool.begin().await?;
-            if let Err(error) = run_migrations(&mut transaction, migrator, spec.kind).await {
-                transaction.rollback().await?;
-                return Err(error.into());
-            }
-            transaction.commit().await.map_err(anyhow::Error::from)
-        })
-        .await;
+        let migrate_result = migrate(&pool, migrator, spec.kind).await;
         telemetry::record_init_result(
             telemetry_override,
             spec.kind,
@@ -537,6 +545,20 @@ impl SqliteConfig {
         .await
     }
 
+    async fn database_is_on_nfs(&self, path: &Path) -> anyhow::Result<bool> {
+        let directory = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        if self.local_logs_dir.is_some() && directory == self.logs_home() {
+            self.logs_are_on_nfs().await
+        } else if directory == self.home() {
+            self.is_nfs().await
+        } else {
+            probe_nfs(directory, &OnceCell::new()).await
+        }
+    }
+
     // Share SQLite setup and recovery between the runtime and standalone database owners.
     fn open_read_write_pool_with_spec<'a>(
         &'a self,
@@ -554,17 +576,7 @@ impl SqliteConfig {
         telemetry_override: Option<&dyn DbTelemetry>,
     ) -> anyhow::Result<SqlitePool> {
         self.prepare_logs_directory(path).await?;
-        let directory = path
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        let is_nfs = if self.local_logs_dir.is_some() && directory == self.logs_home() {
-            self.logs_are_on_nfs().await?
-        } else if directory == self.home() {
-            self.is_nfs().await?
-        } else {
-            probe_nfs(directory, &OnceCell::new()).await?
-        };
+        let is_nfs = self.database_is_on_nfs(path).await?;
         // Keep the migration lock through pool initialization so another managed startup
         // cannot open the old inode or initialize a database during cutover.
         let journal_mode_policy = self.journal_mode_policy(is_nfs);
@@ -573,15 +585,33 @@ impl SqliteConfig {
         } else {
             None
         };
+        self.connect_read_write_pool(
+            path,
+            journal_mode_policy,
+            DatabaseKind::Runtime,
+            recover_spec,
+            telemetry_override,
+        )
+        .await
+    }
+
+    async fn connect_read_write_pool(
+        &self,
+        path: &Path,
+        journal_mode_policy: JournalModePolicy,
+        kind: DatabaseKind,
+        recover_spec: Option<RuntimeDbSpec>,
+        telemetry_override: Option<&dyn DbTelemetry>,
+    ) -> anyhow::Result<SqlitePool> {
         let recovery = recover_spec.map_or(RecoveryMode::Unavailable, |spec| spec.recovery);
         let options = SqliteConnectOptions::new()
             .filename(path)
-            .create_if_missing(true)
+            .create_if_missing(matches!(kind, DatabaseKind::Runtime))
             .synchronous(SqliteSynchronous::Normal)
             .log_statements(LevelFilter::Off);
         // Each failed attempt closes its pool before initialization is retried.
         let connect = || async {
-            connect_once(&options, journal_mode_policy)
+            connect_once(&options, journal_mode_policy, kind)
                 .await
                 .map_err(anyhow::Error::from)
         };

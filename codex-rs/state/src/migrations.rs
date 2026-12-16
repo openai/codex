@@ -54,6 +54,10 @@ pub(crate) fn runtime_queue_migrator() -> Migrator {
     runtime_migrator(&QUEUE_MIGRATOR)
 }
 
+pub(crate) fn runtime_rollout_images_migrator() -> Migrator {
+    runtime_migrator(&sqlx_macros::migrate!("./rollout_images_migrations"))
+}
+
 // The paginated history projector will call this when it takes ownership of opening the database.
 #[allow(dead_code)]
 pub(crate) fn runtime_thread_history_migrator() -> Migrator {

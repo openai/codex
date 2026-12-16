@@ -3,9 +3,7 @@ use serde_json::Value as JsonValue;
 use crate::session_runtime::OutputItem;
 use codex_code_mode_protocol::DEFAULT_IMAGE_DETAIL;
 use codex_code_mode_protocol::ImageDetail;
-use codex_protocol::models::AudioReference;
-use codex_protocol::models::FunctionCallOutputContentItem;
-use codex_protocol::models::ImageReference;
+use codex_protocol::models::McpToolOutput;
 
 use super::RuntimeState;
 use super::audio::wav_duration_seconds;
@@ -51,27 +49,18 @@ pub(super) fn normalize_output_content(
 }
 
 fn mcp_output_item(block: &JsonValue) -> Result<OutputItem, String> {
-    let item = FunctionCallOutputContentItem::from_mcp_content_block(block)
+    let item = McpToolOutput::from_content_block(block)
         .map_err(|_| CONTENT_HELPER_EXPECTS_MESSAGE.to_string())?;
     match item {
-        FunctionCallOutputContentItem::InputText { text } => Ok(OutputItem::InputText { text }),
-        FunctionCallOutputContentItem::InputImage {
-            image: ImageReference::Inline { image_url },
-            detail,
-        } => Ok(OutputItem::InputImage { image_url, detail }),
-        FunctionCallOutputContentItem::InputAudio {
-            audio: AudioReference::Inline { audio_url },
-        } => Ok(output_audio_item(audio_url)),
-        FunctionCallOutputContentItem::InputAudio {
-            audio: AudioReference::File { .. },
-        } => Err("content expects inline MCP audio data".to_string()),
-        FunctionCallOutputContentItem::EncryptedContent { .. } => {
+        McpToolOutput::Text(text) => Ok(OutputItem::InputText { text }),
+        McpToolOutput::Image { image_url, detail } => Ok(OutputItem::InputImage {
+            image_url,
+            detail: Some(detail),
+        }),
+        McpToolOutput::Audio(audio_url) => Ok(output_audio_item(audio_url)),
+        McpToolOutput::EncryptedText(_) => {
             Err("content cannot emit encrypted MCP text".to_string())
         }
-        FunctionCallOutputContentItem::InputImage {
-            image: ImageReference::File { .. },
-            ..
-        } => Err("content expects inline MCP image data".to_string()),
     }
 }
 

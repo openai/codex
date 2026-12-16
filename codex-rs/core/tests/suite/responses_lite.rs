@@ -309,13 +309,13 @@ async fn responses_lite_prepares_images() -> Result<()> {
         .start_or_steer_turn(TurnInputRequest::user_input(vec![
             UserInput::Image {
                 image: ImageReference::Inline {
-                    image_url: image_url.to_string(),
+                    image_url: Arc::from(image_url),
                 },
                 detail: Some(ImageDetail::Original),
             },
             UserInput::Image {
                 image: ImageReference::Inline {
-                    image_url: remote_image_url.to_string(),
+                    image_url: Arc::from(remote_image_url),
                 },
                 detail: Some(ImageDetail::High),
             },

@@ -18,6 +18,7 @@ use codex_utils_image::data_url_from_bytes;
 use pretty_assertions::assert_eq;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 use tempfile::tempdir;
 
 // A tiny valid PNG (1x1) so image conversion tests don't depend on cross-crate
@@ -38,11 +39,11 @@ fn user_message(items: Vec<UserInput>) -> ResponseInputItem {
 
 #[test]
 fn serializes_image_user_input_without_tags() -> Result<()> {
-    let image_url = "data:image/png;base64,abc".to_string();
+    let image_url: Arc<str> = Arc::from("data:image/png;base64,abc");
 
     let item = user_message(vec![UserInput::Image {
         image: ImageReference::Inline {
-            image_url: image_url.clone(),
+            image_url: Arc::clone(&image_url),
         },
         detail: None,
     }]);
@@ -236,11 +237,11 @@ fn replaces_unreadable_local_audio_with_placeholder() {
 
 #[test]
 fn image_user_input_preserves_requested_detail() -> Result<()> {
-    let image_url = "data:image/png;base64,abc".to_string();
+    let image_url: Arc<str> = Arc::from("data:image/png;base64,abc");
 
     let item = user_message(vec![UserInput::Image {
         image: ImageReference::Inline {
-            image_url: image_url.clone(),
+            image_url: Arc::clone(&image_url),
         },
         detail: Some(ImageDetail::Original),
     }]);
@@ -270,7 +271,7 @@ fn user_input_image_indices_survive_content_expansion() -> Result<()> {
     std::fs::write(&local_path, TINY_PNG_BYTES)?;
     let inline_image = UserInput::Image {
         image: ImageReference::Inline {
-            image_url: data_url_from_bytes("image/png", TINY_PNG_BYTES),
+            image_url: Arc::from(data_url_from_bytes("image/png", TINY_PNG_BYTES)),
         },
         detail: None,
     };
@@ -321,7 +322,7 @@ fn user_input_image_indices_survive_content_expansion() -> Result<()> {
 
 #[test]
 fn mixed_remote_and_local_images_share_label_sequence() -> Result<()> {
-    let image_url = "data:image/png;base64,abc".to_string();
+    let image_url: Arc<str> = Arc::from("data:image/png;base64,abc");
     let dir = tempdir()?;
     let local_path = dir.path().join("local.png");
     std::fs::write(&local_path, TINY_PNG_BYTES)?;
@@ -329,7 +330,7 @@ fn mixed_remote_and_local_images_share_label_sequence() -> Result<()> {
     let item = user_message(vec![
         UserInput::Image {
             image: ImageReference::Inline {
-                image_url: image_url.clone(),
+                image_url: Arc::clone(&image_url),
             },
             detail: None,
         },

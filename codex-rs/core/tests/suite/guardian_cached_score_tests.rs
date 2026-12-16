@@ -712,7 +712,7 @@ async fn setup_explicit_guardian_turn(
             &call_id,
             vec![UserInput::Image {
                 image: ImageReference::Inline {
-                    image_url: GUARDIAN_SCREENSHOT.to_owned(),
+                    image_url: Arc::from(GUARDIAN_SCREENSHOT),
                 },
                 detail: None,
             }],

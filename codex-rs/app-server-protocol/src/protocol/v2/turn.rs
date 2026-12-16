@@ -27,6 +27,7 @@ use serde::Serialize;
 use serde_json::Value as JsonValue;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]
@@ -458,7 +459,7 @@ impl From<TextElement> for CoreTextElement {
 #[ts(export_to = "v2/")]
 pub enum ImageReference {
     Inline {
-        url: String,
+        url: Arc<str>,
     },
     File {
         #[serde(rename = "fileId")]

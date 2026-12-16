@@ -23,6 +23,7 @@ use codex_rollout::CompactedItem;
 use codex_rollout::RolloutLine;
 use core_test_support::responses;
 use pretty_assertions::assert_eq;
+use std::sync::Arc;
 use tempfile::tempdir;
 
 fn preview_line(speaker: TranscriptPreviewSpeaker, text: &str) -> TranscriptPreviewLine {
@@ -373,7 +374,7 @@ async fn transcript_preview_for_history_mode(
         } else {
             UserInput::Image {
                 image: ImageReference::Inline {
-                    url: String::from(
+                    url: Arc::from(
                         "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==",
                     ),
                 },

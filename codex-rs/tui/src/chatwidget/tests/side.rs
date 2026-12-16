@@ -95,7 +95,7 @@ async fn slash_commands_without_side_flag_are_rejected_for_side_threads() {
 
     chat.bottom_pane
         .set_composer_text("/fork".into(), Vec::new(), Vec::new());
-    let images = vec!["https://example.com/image.png".to_string()];
+    let images = vec![Arc::from("https://example.com/image.png")];
     chat.bottom_pane.set_remote_image_urls(images.clone());
     chat.handle_key_event(KeyEvent::from(KeyCode::Esc));
     chat.handle_key_event(KeyEvent::from(KeyCode::Enter));

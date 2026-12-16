@@ -615,7 +615,7 @@ fn user_response_matches_event(content: &[ContentItem], event: &UserMessageEvent
             ContentItem::InputImage { image, .. } => match image {
                 ImageReference::Inline { image_url } => {
                     image_order.push(UserMessageImageKind::Inline);
-                    images.push(image_url.as_str());
+                    images.push(image_url.as_ref());
                 }
                 ImageReference::File { file_id } => {
                     image_order.push(UserMessageImageKind::File);
@@ -634,7 +634,7 @@ fn user_response_matches_event(content: &[ContentItem], event: &UserMessageEvent
                 .as_deref()
                 .unwrap_or_default()
                 .iter()
-                .map(String::as_str)
+                .map(AsRef::as_ref)
                 .collect::<Vec<_>>()
         && file_ids
             == event

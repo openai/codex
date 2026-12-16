@@ -12,6 +12,7 @@ use crate::TranscriptRecord;
 use crate::composition::SectionOutput;
 use codex_protocol::models::ResponseItem;
 use pretty_assertions::assert_eq;
+use std::sync::Arc;
 
 #[test]
 fn entry_caps_bound_required_and_optional_text_preserving_metadata_and_opaque_payloads() {
@@ -44,7 +45,7 @@ fn entry_caps_bound_required_and_optional_text_preserving_metadata_and_opaque_pa
     let image = Budgeted::optional(
         SectionContent::Other(ContentItem::InputImage {
             image: codex_protocol::models::ImageReference::Inline {
-                image_url: "data:image/png;base64,original".to_owned(),
+                image_url: Arc::from("data:image/png;base64,original"),
             },
             detail: None,
         }),

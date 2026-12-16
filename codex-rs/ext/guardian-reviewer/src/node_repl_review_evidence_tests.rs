@@ -5,6 +5,7 @@ use codex_protocol::user_input::UserInput;
 use codex_protocol_test_support::ContentItemTestExt;
 use codex_utils_output_truncation::approx_bytes_for_tokens;
 use pretty_assertions::assert_eq;
+use std::sync::Arc;
 
 use super::GUARDIAN_MAX_NODE_REPL_TOOL_RESULT_TOKENS;
 use super::NodeReplReviewEvidence;
@@ -20,7 +21,7 @@ fn text_input(text: &str) -> UserInput {
 fn image_input(image_url: &str) -> UserInput {
     UserInput::Image {
         image: ImageReference::Inline {
-            image_url: image_url.to_string(),
+            image_url: Arc::from(image_url),
         },
         detail: None,
     }

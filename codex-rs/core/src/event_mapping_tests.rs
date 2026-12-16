@@ -25,6 +25,7 @@ use codex_protocol::protocol::SKILLS_INSTRUCTIONS_OPEN_TAG;
 use codex_protocol::user_input::UserInput;
 use codex_protocol_test_support::ContentItemTestExt;
 use pretty_assertions::assert_eq;
+use std::sync::Arc;
 
 #[test]
 fn recognizes_skills_instructions_as_contextual_developer_content() {
@@ -84,8 +85,8 @@ fn recognizes_context_window_guidance_as_contextual_developer_content() {
 
 #[test]
 fn parses_user_message_with_text_and_two_images() {
-    let img1 = "https://example.com/one.png".to_string();
-    let img2 = "https://example.com/two.jpg".to_string();
+    let img1: Arc<str> = Arc::from("https://example.com/one.png");
+    let img2: Arc<str> = Arc::from("https://example.com/two.jpg");
 
     let item = ResponseItem::Message {
         status: None,
@@ -184,7 +185,7 @@ fn parses_user_message_with_file_image() {
 
 #[test]
 fn skips_local_image_label_text() {
-    let image_url = "data:image/png;base64,abc".to_string();
+    let image_url: Arc<str> = Arc::from("data:image/png;base64,abc");
     let label = r#"<image name=[Image #1] path="/tmp/local.png">"#.to_string();
     let user_text = "Please review this image.".to_string();
 
@@ -323,7 +324,7 @@ fn parses_assistant_message_input_text_for_backward_compatibility() {
 
 #[test]
 fn skips_unnamed_image_label_text() {
-    let image_url = "data:image/png;base64,abc".to_string();
+    let image_url: Arc<str> = Arc::from("data:image/png;base64,abc");
     let label = codex_protocol::models::image_open_tag_text();
     let user_text = "Please review this image.".to_string();
 

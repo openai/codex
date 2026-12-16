@@ -368,7 +368,7 @@ impl ServerHandler for DynamicToolMcpHandler {
             .map(|item| match item {
                 DynamicToolCallOutputContentItem::InputText { text } => ContentBlock::text(text),
                 DynamicToolCallOutputContentItem::InputImage { image_url } => {
-                    ContentBlock::text(image_url)
+                    ContentBlock::text(String::from(image_url.as_ref()))
                 }
                 DynamicToolCallOutputContentItem::InputAudio { audio_url } => {
                     ContentBlock::text(audio_url)

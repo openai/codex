@@ -383,7 +383,7 @@ mod tests {
                     output: None,
                     images: vec![
                         ImageReference::Inline {
-                            image_url: "data:image/png;base64,Zm9v".to_string(),
+                            image_url: Arc::from("data:image/png;base64,Zm9v"),
                         },
                         ImageReference::File {
                             file_id: "file-image".to_string(),

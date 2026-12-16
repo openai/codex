@@ -74,7 +74,7 @@ fn elastic_repl_rendering_keeps_stored_text_images_and_omissions() {
     let text = "x".repeat(TEXT_BYTES);
     let image = UserInput::Image {
         image: ImageReference::Inline {
-            image_url: "data:image/png;base64,original".to_owned(),
+            image_url: Arc::from("data:image/png;base64,original"),
         },
         detail: None,
     };

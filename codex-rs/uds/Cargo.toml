@@ -20,9 +20,10 @@ libc = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 async-io = { workspace = true }
+codex-utils-path = { workspace = true }
 tokio-util = { workspace = true, features = ["compat"] }
 uds_windows = { workspace = true }
-windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Threading", "Win32_System_SystemServices", "Win32_Networking_WinSock", "Win32_System_IO"] }
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_System_Threading", "Win32_Networking_WinSock", "Win32_System_IO"] }
 
 [dev-dependencies]
 pretty_assertions = { workspace = true }

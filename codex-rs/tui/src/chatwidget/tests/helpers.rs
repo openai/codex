@@ -895,7 +895,7 @@ pub(super) fn handle_image_generation_end(
                 status: status.into(),
                 revised_prompt,
                 image: GeneratedImageRef::Inline {
-                    result: String::new(),
+                    result: Arc::default(),
                 },
                 transparent_background: None,
                 failure: None,

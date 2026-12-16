@@ -586,7 +586,7 @@ async fn replayed_user_message_preserves_remote_image_urls() {
     let (mut chat, mut rx, _ops) = make_chatwidget_manual(/*model_override*/ None).await;
 
     let message = "replayed with remote image".to_string();
-    let remote_image_urls = vec!["https://example.com/image.png".to_string()];
+    let remote_image_urls: Vec<Arc<str>> = vec![Arc::from("https://example.com/image.png")];
 
     let thread_id = ThreadId::new();
     let rollout_file = NamedTempFile::new().unwrap();
@@ -872,7 +872,7 @@ async fn session_configured_external_sandbox_keeps_external_runtime_policy() {
 async fn replayed_user_message_with_only_remote_images_renders_history_cell() {
     let (mut chat, mut rx, _ops) = make_chatwidget_manual(/*model_override*/ None).await;
 
-    let remote_image_urls = vec!["https://example.com/remote-only.png".to_string()];
+    let remote_image_urls: Vec<Arc<str>> = vec![Arc::from("https://example.com/remote-only.png")];
 
     let thread_id = ThreadId::new();
     let rollout_file = NamedTempFile::new().unwrap();

@@ -6649,7 +6649,7 @@ async fn snapshot_request_shape_pre_turn_compaction_including_incoming_user_mess
         .start_or_steer_turn(TurnInputRequest::user_input(vec![
             UserInput::Image {
                 image: ImageReference::Inline {
-                    image_url: image_url.clone(),
+                    image_url: Arc::from(image_url.as_str()),
                 },
                 detail: None,
             },

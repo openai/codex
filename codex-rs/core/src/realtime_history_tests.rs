@@ -21,6 +21,7 @@ use codex_protocol::protocol::SubAgentActivityKind;
 use codex_protocol::protocol::TurnAbortReason;
 use codex_protocol::protocol::TurnAbortedEvent;
 use pretty_assertions::assert_eq;
+use std::sync::Arc;
 use test_case::test_case;
 use uuid::Uuid;
 
@@ -259,7 +260,7 @@ fn promotes_backing_agent_artifacts_once_without_a_client_request() {
             id: "image-1".to_string(),
             status: "in_progress".to_string(),
             revised_prompt: None,
-            result: String::new(),
+            result: Arc::default(),
             saved_path: None,
         }),
         started_at_ms: 0,

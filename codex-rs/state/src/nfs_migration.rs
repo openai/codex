@@ -152,20 +152,32 @@ impl NfsDbMigration {
 
     /// Convert an existing WAL database or resume an interrupted replacement.
     /// All other clients must remain stopped until this returns successfully.
-    /// Callers must obtain consent or require unsafe migration through managed policy.
+    /// Callers must obtain consent. Managed startup uses the additional access check below.
     /// The replacement preserves mode bits, but belongs to the current user and does not
     /// copy the original owner, group, or extended ACLs.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "Migration needs a dedicated exclusive connection, not a runtime pool"
-    )]
     pub async fn migrate(
         &mut self,
         source: &Path,
         staging_dir: &Path,
     ) -> anyhow::Result<NfsDbMigrationOutcome> {
+        self.migrate_with_access_check(source, staging_dir, |_, _| Ok(()))
+            .await
+    }
+
+    /// Managed startup must check access before copying a WAL database or publishing
+    /// a previously staged replacement. Explicit migration already obtained consent.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "Migration needs a dedicated exclusive connection, not a runtime pool"
+    )]
+    pub(crate) async fn migrate_with_access_check(
+        &mut self,
+        source: &Path,
+        staging_dir: &Path,
+        check_access: fn(&Path, Option<&std::fs::Metadata>) -> anyhow::Result<()>,
+    ) -> anyhow::Result<NfsDbMigrationOutcome> {
         let replacement = Replacement::new(source)?;
-        if let Recovery::Installed = replacement.resume().await? {
+        if let Recovery::Installed = replacement.resume(check_access).await? {
             return Ok(NfsDbMigrationOutcome::Migrated {
                 backup_directory: replacement.backup_directory,
             });
@@ -245,8 +257,10 @@ impl NfsDbMigration {
 
             // A DELETE no-op must not open raw descriptors: closing them could release
             // POSIX locks held by another pool in this process.
+            check_access(source, None)?;
             source_files.push(File::open(source)?);
-            let source_permissions = source_files[0].metadata()?.permissions();
+            let source_metadata = source_files[0].metadata()?;
+            let source_permissions = source_metadata.permissions();
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
@@ -295,6 +309,8 @@ impl NfsDbMigration {
 
             replacement.prepare_backup_directory()?;
             let mut temporary = tempfile::NamedTempFile::new_in(&replacement.backup_directory)?;
+            // A newly created file may inherit access from the backup directory.
+            check_access(temporary.path(), Some(&source_metadata))?;
             copy_buffered(&mut File::open(&staged_database)?, temporary.as_file_mut())
                 .context("cannot write replacement copy")?;
             // Use the open handle. Closing another source descriptor can release SQLite's locks.

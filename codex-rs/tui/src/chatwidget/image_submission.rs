@@ -28,7 +28,7 @@ impl ChatWidget {
     ) {
         let id = uuid::Uuid::new_v4();
         let images = message.local_images.clone();
-        let remote_bytes = message.remote_image_urls.iter().map(String::len).sum();
+        let remote_bytes = message.remote_image_urls.iter().map(|url| url.len()).sum();
         let (mut tx, result) = oneshot::channel();
         let events = self.app_event_tx.clone();
         tokio::spawn(async move {

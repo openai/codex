@@ -1817,7 +1817,7 @@ async fn astra_kickoff_with_skills_plugins_and_remote_compaction() -> Result<()>
             text("Check the final kickoff brief and attached sketch with $final-check and $calendar:agenda."),
             UserInput::Image {
                 image: ImageReference::Inline {
-                    image_url: format!("data:image/png;base64,{ONE_PIXEL_PNG_BASE64}"),
+                    image_url: Arc::from(format!("data:image/png;base64,{ONE_PIXEL_PNG_BASE64}")),
                 },
                 detail: None,
             },

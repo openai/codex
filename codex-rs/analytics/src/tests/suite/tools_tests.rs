@@ -55,6 +55,7 @@ use codex_utils_absolute_path::test_support::PathBufExt;
 use codex_utils_absolute_path::test_support::test_path_buf;
 use pretty_assertions::assert_eq;
 use serde_json::json;
+use std::sync::Arc;
 
 fn sample_command_execution_item_with_actions(
     status: CommandExecutionStatus,
@@ -996,7 +997,7 @@ async fn image_generation_events_preserve_transparent_background_metadata() {
             status: status.to_string(),
             revised_prompt: None,
             image: GeneratedImageRef::Inline {
-                result: "ok".to_string(),
+                result: Arc::from("ok"),
             },
             transparent_background,
             failure: None,

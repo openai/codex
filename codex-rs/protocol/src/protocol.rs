@@ -11,6 +11,7 @@ use std::ops::Mul;
 use std::path::Path;
 use std::path::PathBuf;
 use std::str::FromStr;
+use std::sync::Arc;
 use std::time::Duration;
 use std::time::SystemTime;
 
@@ -2983,7 +2984,7 @@ pub struct UserMessageEvent {
     /// to replay in legacy UI history events and correspond to images sent to
     /// the model.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub images: Option<Vec<String>>,
+    pub images: Option<Vec<Arc<str>>>,
     /// Detail hints for `images`, indexed in parallel. Missing entries imply
     /// default image detail behavior.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -5918,7 +5919,7 @@ mod tests {
                 id: "ig-1".into(),
                 status: "in_progress".into(),
                 revised_prompt: None,
-                result: String::new(),
+                result: Arc::default(),
                 saved_path: None,
             }),
             started_at_ms: 0,
@@ -6045,7 +6046,7 @@ mod tests {
                 assert_eq!(
                     event.image,
                     GeneratedImageRef::Inline {
-                        result: "Zm9v".to_string(),
+                        result: Arc::from("Zm9v"),
                     }
                 );
                 assert_eq!(
@@ -6594,7 +6595,7 @@ mod tests {
         assert_eq!(event.message, "hello");
         assert_eq!(
             event.images,
-            Some(vec!["https://example.com/image.png".to_string()])
+            Some(vec![Arc::from("https://example.com/image.png")])
         );
         assert_eq!(event.image_details, Vec::<Option<ImageDetail>>::new());
         assert_eq!(event.file_ids, None);
@@ -6616,7 +6617,7 @@ mod tests {
         let mut item = UserMessageItem::new(&[
             crate::user_input::UserInput::Image {
                 image: crate::models::ImageReference::Inline {
-                    image_url: "https://example.com/first.png".to_string(),
+                    image_url: Arc::from("https://example.com/first.png"),
                 },
                 detail: Some(ImageDetail::Original),
             },
@@ -6628,7 +6629,7 @@ mod tests {
             },
             crate::user_input::UserInput::Image {
                 image: crate::models::ImageReference::Inline {
-                    image_url: "https://example.com/second.png".to_string(),
+                    image_url: Arc::from("https://example.com/second.png"),
                 },
                 detail: None,
             },
@@ -6660,8 +6661,8 @@ mod tests {
         assert_eq!(
             event.images,
             Some(vec![
-                "https://example.com/first.png".to_string(),
-                "https://example.com/second.png".to_string(),
+                Arc::from("https://example.com/first.png"),
+                Arc::from("https://example.com/second.png"),
             ])
         );
         assert_eq!(event.client_id, Some("client-message-1".to_string()));

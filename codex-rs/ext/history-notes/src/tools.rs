@@ -266,7 +266,7 @@ impl HistoryNotesToolOutput {
                         .map_err(|_| invalid_image())?;
                 content.push(FunctionCallOutputContentItem::InputImage {
                     image: ImageReference::Inline {
-                        image_url: format!("data:{mime_type};base64,{data}"),
+                        image_url: Arc::from(format!("data:{mime_type};base64,{data}")),
                     },
                     detail,
                 });

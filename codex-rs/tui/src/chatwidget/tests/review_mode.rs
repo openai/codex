@@ -700,7 +700,7 @@ async fn item_completed_pops_pending_steer_with_local_image_and_text_elements() 
         vec![
             UserInput::Image {
                 image: ImageReference::Inline {
-                    url: "data:image/png;base64,placeholder".to_string(),
+                    url: Arc::from("data:image/png;base64,placeholder"),
                 },
                 detail: None,
             },

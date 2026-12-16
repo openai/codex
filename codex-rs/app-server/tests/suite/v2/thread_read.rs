@@ -1999,7 +1999,7 @@ async fn thread_items_list_and_read_defer_requested_outputs_and_images() -> Resu
             client_id: Some("message".to_string()),
             content: vec![codex_protocol::user_input::UserInput::Image {
                 image: codex_protocol::models::ImageReference::Inline {
-                    image_url: url.to_string(),
+                    image_url: url.into(),
                 },
                 detail: None,
             }],

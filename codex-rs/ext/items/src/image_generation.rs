@@ -6,6 +6,7 @@ use serde::Serialize;
 use serde_json::Map;
 use serde_json::Value;
 use serde_with::serde_as;
+use std::sync::Arc;
 use ts_rs::TS;
 
 #[derive(Debug, Clone, Deserialize, Serialize, TS, JsonSchema, PartialEq)]
@@ -90,6 +91,6 @@ pub enum GeneratedImageRef {
         file_id: String,
     },
     Inline {
-        result: String,
+        result: Arc<str>,
     },
 }

@@ -2636,7 +2636,7 @@ async fn fullscreen_composer_remote_images_leave_an_editable_prompt_row() -> Res
         .apply_external_edit("Edit this prompt".to_string());
     app.chat_widget.set_remote_image_urls(
         (1..=12)
-            .map(|n| format!("https://example.com/image-{n}.png"))
+            .map(|n| Arc::<str>::from(format!("https://example.com/image-{n}.png")))
             .collect(),
     );
     let bottom = app.render_owned_transcript(&mut tui, size)?;
@@ -2664,7 +2664,7 @@ async fn fullscreen_composer_remote_images_leave_an_editable_prompt_row() -> Res
         app.chat_widget.remote_image_urls(),
         (1..=12)
             .filter(|n| *n != 11)
-            .map(|n| format!("https://example.com/image-{n}.png"))
+            .map(|n| Arc::<str>::from(format!("https://example.com/image-{n}.png")))
             .collect::<Vec<_>>()
     );
     insta::assert_snapshot!(

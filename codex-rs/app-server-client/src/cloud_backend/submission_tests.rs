@@ -167,7 +167,7 @@ async fn native_submission_uses_one_admission_and_keeps_preflight_guards() -> Re
             request_id: protocol::RequestId::Integer(4),
             params: protocol::TurnStartParams {
                 input: vec![protocol::UserInput::Image {
-                    image: protocol::ImageReference::Inline { url: String::new() },
+                    image: protocol::ImageReference::Inline { url: "".into() },
                     detail: None,
                 }],
                 ..submission("invalid-image")

@@ -316,8 +316,8 @@ async fn queued_persistent_command_keeps_draft_images() {
         set_test_model_catalog(&mut chat, vec![model]);
         chat.sync_model_commands();
         handle_turn_started(&mut chat, "turn-1");
-        let image = "https://example.com/draft.png".to_string();
-        chat.set_remote_image_urls(vec![image.clone()]);
+        let image = Arc::from("https://example.com/draft.png");
+        chat.set_remote_image_urls(vec![Arc::clone(&image)]);
         queue_composer_text_with_tab(&mut chat, command);
         assert_eq!(chat.input_queue.queued_user_messages.len(), 1);
         complete_turn_with_message(&mut chat, "turn-1", Some("done"));
@@ -930,13 +930,13 @@ async fn goal_slash_command_emits_attached_images() {
     enable_traditional_goals(&mut chat);
     let thread_id = ThreadId::new();
     chat.thread_id = Some(thread_id);
-    let remote_url = "https://example.com/goal.png".to_string();
+    let remote_url = Arc::from("https://example.com/goal.png");
     let local_image = chat.config.codex_home.join("goal-local.png");
     std::fs::write(&local_image, b"png bytes").expect("write local image");
     let placeholder = "[Image #2]";
     let command = format!("/goal literal {placeholder} describe {placeholder}");
     let placeholder_start = command.rfind(placeholder).expect("placeholder in command");
-    chat.set_remote_image_urls(vec![remote_url.clone()]);
+    chat.set_remote_image_urls(vec![Arc::clone(&remote_url)]);
     chat.bottom_pane.set_composer_text(
         command,
         vec![TextElement::new(
@@ -1057,8 +1057,8 @@ async fn persistent_toggle_restores_supported_effort_and_goal_only_enables() {
             let menu = normalize_snapshot_paths(render_bottom_popup(&chat, /*width*/ 80));
             assert_chatwidget_snapshot!("disable_persistent_command", menu);
         }
-        let image = "https://example.com/draft.png".to_string();
-        chat.set_remote_image_urls(vec![image.clone()]);
+        let image = Arc::from("https://example.com/draft.png");
+        chat.set_remote_image_urls(vec![Arc::clone(&image)]);
         chat.handle_key_event(KeyCode::Enter.into());
         assert_eq!(chat.remote_image_urls(), vec![image]);
         let selections: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
@@ -1209,7 +1209,7 @@ async fn bare_goal_slash_command_drains_pending_submission_state() {
         ),
         None
     );
-    let remote_url = "https://example.com/goal-menu.png".to_string();
+    let remote_url = Arc::from("https://example.com/goal-menu.png");
     let local_image = PathBuf::from("/tmp/goal-menu-local.png");
     chat.set_remote_image_urls(vec![remote_url]);
     chat.bottom_pane
@@ -1452,12 +1452,12 @@ async fn queued_goal_slash_command_preserves_current_draft_metadata() {
     submit_composer_text(&mut chat, command);
     assert_matches!(op_rx.try_recv(), Err(TryRecvError::Empty));
 
-    let remote_url = "https://example.com/current-draft.png".to_string();
+    let remote_url = Arc::from("https://example.com/current-draft.png");
     let local_image = PathBuf::from("/tmp/current-draft-local.png");
     let placeholder = "[Image #3]";
     let draft = format!("draft with {placeholder}");
     let placeholder_start = draft.find(placeholder).expect("placeholder in draft");
-    chat.set_remote_image_urls(vec![remote_url.clone()]);
+    chat.set_remote_image_urls(vec![Arc::clone(&remote_url)]);
     chat.bottom_pane.set_composer_text(
         draft.clone(),
         vec![TextElement::new(

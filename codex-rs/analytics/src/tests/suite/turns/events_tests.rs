@@ -44,6 +44,7 @@ use codex_protocol::protocol::RealtimeConversationVersion;
 use codex_protocol::protocol::ThreadSource;
 use pretty_assertions::assert_eq;
 use serde_json::json;
+use std::sync::Arc;
 
 #[tokio::test]
 async fn image_preparation_fact_is_included_in_turn_event() {
@@ -570,7 +571,7 @@ async fn turn_event_counts_completed_tool_items() {
             status: "completed".to_string(),
             revised_prompt: None,
             image: GeneratedImageRef::Inline {
-                result: "ok".to_string(),
+                result: Arc::from("ok"),
             },
             transparent_background: None,
             failure: None,
