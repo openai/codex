@@ -322,7 +322,9 @@ async fn native_spawn_captures_the_saved_choice(
         .map(|enabled| SavedDaybreakChoice::from(Some(enabled)));
     assert_eq!(saved(child.thread_extension_data()), expected);
     assert_eq!(saved(&child_turn.extension_data), expected);
-    assert_eq!(child_turn.cyber_access_program, explicit);
+    let expected_program = explicit
+        .or((expected == Some(SavedDaybreakChoice::Off)).then_some(CyberAccessProgram::Standard));
+    assert_eq!(child_turn.cyber_access_program, expected_program);
 
     if stored == Some(true) {
         let constructed = child
@@ -449,7 +451,10 @@ async fn native_spawn_captures_the_saved_choice(
             .await
             .expect("admit next helper turn");
         let next = admitted_turn(&mut turns, &child).await;
-        assert_eq!(next.cyber_access_program, None);
+        assert_eq!(
+            next.cyber_access_program,
+            Some(CyberAccessProgram::Standard)
+        );
         assert_eq!(saved(&next.extension_data), Some(SavedDaybreakChoice::Off));
         assert_eq!(
             saved(child.thread_extension_data()),
@@ -757,7 +762,10 @@ async fn nested_helper_uses_resolved_program_when_catalog_metadata_is_missing(
         .start_or_steer_turn(TurnInputRequest::user_input(text()))
         .await?;
     let local = admitted_turn(&mut turns, &nested).await;
-    assert_eq!(local.cyber_access_program, None);
+    assert_eq!(
+        local.cyber_access_program,
+        enabled.then_some(CyberAccessProgram::Standard)
+    );
     nested.shutdown_and_wait().await?;
     child.shutdown_and_wait().await?;
     root.thread.shutdown_and_wait().await?;

@@ -154,57 +154,25 @@ impl DaybreakTurnAdmission {
     }
 }
 
-pub(crate) fn select_program(
+fn select_program(
     model: &ModelInfo,
     choice: SavedDaybreakChoice,
 ) -> Result<Option<CyberAccessProgram>, String> {
-    let Some(programs) = model.available_access_programs.as_ref() else {
-        return Ok(None);
+    let Some(programs) = model
+        .available_access_programs
+        .as_ref()
+        .filter(|p| !p.cyber.is_empty())
+    else {
+        // Omitting the program can enable Daybreak on the server even when the user chose Off.
+        return Ok((choice == SavedDaybreakChoice::Off).then_some(CyberAccessProgram::Standard));
     };
-    let selected = programs.select_saved(choice);
-    if selected.is_none() {
-        match choice {
-            SavedDaybreakChoice::On if !programs.cyber.is_empty() => {
-                return Err(format!(
-                    "Model {} does not advertise Daybreak support. Turn Daybreak off or choose a compatible model.",
-                    model.slug
-                ));
-            }
-            SavedDaybreakChoice::Off => {
-                return Err(format!(
-                    "Model {} does not advertise Standard. Choose a model that supports turning Daybreak off.",
-                    model.slug
-                ));
-            }
-            SavedDaybreakChoice::On | SavedDaybreakChoice::Unset => {}
-        }
-    }
-    Ok(selected)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn missing_metadata_and_unset_choice_preserve_implicit_selection() {
-        let mut model = codex_models_manager::bundled_models_response()
-            .unwrap()
-            .models
-            .remove(0);
-        model.available_access_programs = None;
-        assert_eq!(select_program(&model, SavedDaybreakChoice::Off), Ok(None));
-        for cyber in [vec![], vec![CyberAccessProgram::DaybreakRed]] {
-            model.available_access_programs = Some(ModelAccessPrograms {
-                cyber,
-                daybreak_availability: Default::default(),
-            });
-            assert_eq!(select_program(&model, SavedDaybreakChoice::Unset), Ok(None));
-            assert!(
-                select_program(&model, SavedDaybreakChoice::Off)
-                    .unwrap_err()
-                    .contains("does not advertise Standard")
-            );
-        }
+    match (choice, programs.select_saved(choice)) {
+        (_, Some(program)) => Ok(Some(program)),
+        (SavedDaybreakChoice::On, None) => Ok(programs.standard()),
+        (SavedDaybreakChoice::Off, None) => Err(format!(
+            "Model {} does not advertise Standard. Choose a model that supports turning Daybreak off.",
+            model.slug
+        )),
+        (SavedDaybreakChoice::Unset, None) => Ok(None),
     }
 }

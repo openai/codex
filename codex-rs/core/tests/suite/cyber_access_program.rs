@@ -640,12 +640,15 @@ async fn cyber_access_program_changes_on_one_websocket_with_response_reuse(
     Ok(())
 }
 
-#[test_case(None; "account changed")]
-#[test_case(Some(CyberAccessProgram::DaybreakRed); "saved off without Standard")]
-#[test_case(Some(CyberAccessProgram::Standard); "saved on without Daybreak")]
+#[test_case(vec![CyberAccessProgram::DaybreakBlue, CyberAccessProgram::Standard], true, CyberAccessProgram::DaybreakBlue; "account changed")]
+#[test_case(vec![CyberAccessProgram::DaybreakRed], true, CyberAccessProgram::DaybreakRed; "saved off without Standard")]
+#[test_case(vec![CyberAccessProgram::Standard], true, CyberAccessProgram::Standard; "saved on with Standard only")]
+#[test_case(vec![], false, CyberAccessProgram::Standard; "saved off with empty metadata")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn saved_daybreak_rejection_records_child_input(
-    only_program: Option<CyberAccessProgram>,
+    programs: Vec<CyberAccessProgram>,
+    enabled: bool,
+    expected: CyberAccessProgram,
 ) -> Result<()> {
     core_test_support::skip_if_no_network!(Ok(()));
     let server = responses::start_mock_server().await;
@@ -673,15 +676,7 @@ async fn saved_daybreak_rejection_records_child_input(
         .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
         .with_model_info_override("gpt-5.4", move |model| {
             model.available_access_programs = Some(ModelAccessPrograms {
-                cyber: only_program.map_or_else(
-                    || {
-                        vec![
-                            CyberAccessProgram::DaybreakBlue,
-                            CyberAccessProgram::Standard,
-                        ]
-                    },
-                    |program| vec![program],
-                ),
+                cyber: programs,
                 daybreak_availability: Default::default(),
             });
             model.use_responses_lite = false;
@@ -704,7 +699,7 @@ async fn saved_daybreak_rejection_records_child_input(
     test.codex
         .update_thread_metadata(
             ThreadMetadataPatch {
-                daybreak_enabled: Some(only_program != Some(CyberAccessProgram::Standard)),
+                daybreak_enabled: Some(enabled),
                 ..Default::default()
             },
             /*include_archived*/ false,
@@ -724,7 +719,7 @@ async fn saved_daybreak_rejection_records_child_input(
             .filter(|request| request.header("x-openai-subagent").is_some())
             .map(|request| request.body_json()["access_programs"].clone())
             .collect::<Vec<_>>(),
-        vec![json!({"cyber": only_program.unwrap_or(CyberAccessProgram::DaybreakBlue)})]
+        vec![json!({"cyber": expected})]
     );
 
     let accepted_text = "First accepted follow-up.";
@@ -737,21 +732,17 @@ async fn saved_daybreak_rejection_records_child_input(
     wait_for_successful_turn(&child).await;
     let requests_before_rejection = requests.requests().len();
 
-    let expected_error = if let Some(program) = only_program {
+    let expected_error = if expected == CyberAccessProgram::DaybreakRed {
         child
             .update_thread_metadata(
                 ThreadMetadataPatch {
-                    daybreak_enabled: Some(program == CyberAccessProgram::Standard),
+                    daybreak_enabled: Some(false),
                     ..Default::default()
                 },
                 /*include_archived*/ false,
             )
             .await?;
-        if program == CyberAccessProgram::Standard {
-            "does not advertise Daybreak"
-        } else {
-            "does not advertise Standard"
-        }
+        "does not advertise Standard"
     } else {
         let auth = test.thread_manager.auth_manager();
         let previous_owner = auth.auth_owner();

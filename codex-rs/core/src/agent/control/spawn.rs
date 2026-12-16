@@ -1001,19 +1001,17 @@ impl LocalAgentControl {
                 .thread
                 .thread_extension_data()
                 .get::<codex_protocol::openai_models::ModelInfo>()
-            && model
-                .available_access_programs
-                .as_ref()
-                .is_some_and(|programs| !programs.cyber.contains(&inherited))
+            && let Some(programs) = &model.available_access_programs
+            && !programs.cyber.is_empty()
+            && !programs.cyber.contains(&inherited)
         {
-            // Preserve the parent's turn override, adapting Blue/Red to the child model.
-            // The separately captured saved choice remains the default for later turns.
-            cyber_access_program = helper_daybreak::turn::select_program(
-                &model,
-                codex_protocol::openai_models::SavedDaybreakChoice::On,
-            )
-            .map_err(CodexErr::InvalidRequest)?
-            .or(Some(inherited));
+            // An explicit Daybreak override can adapt between Blue and Red, never to Standard.
+            cyber_access_program = Some(programs.daybreak().ok_or_else(|| {
+                CodexErr::InvalidRequest(format!(
+                    "Model {} does not advertise Daybreak support. Turn Daybreak off or choose a compatible model.",
+                    model.slug
+                ))
+            })?);
         }
         let start_options = TurnStartOptions {
             parent_turn_id: options.parent_turn_id,

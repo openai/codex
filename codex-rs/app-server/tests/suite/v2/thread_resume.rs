@@ -56,7 +56,6 @@ use codex_app_server_protocol::ThreadGoalGetParams;
 use codex_app_server_protocol::ThreadGoalGetResponse;
 use codex_app_server_protocol::ThreadGoalSetResponse;
 use codex_app_server_protocol::ThreadGoalStatus;
-use codex_app_server_protocol::ThreadGoalUpdatedNotification;
 use codex_app_server_protocol::ThreadHistoryMode;
 use codex_app_server_protocol::ThreadItemPayload;
 use codex_app_server_protocol::ThreadListResponse;
@@ -132,6 +131,7 @@ use codex_protocol::protocol::TurnAbortReason;
 use codex_protocol::protocol::TurnAbortedEvent;
 use codex_protocol::protocol::TurnStartedEvent;
 use codex_protocol::turn_input::CyberAccessProgram as ProtocolCyberAccessProgram;
+use codex_protocol::turn_input::CyberAccessProgram::DaybreakBlue;
 use codex_protocol::turn_input::CyberAccessProgram::DaybreakRed;
 use codex_protocol::turn_input::CyberAccessProgram::Standard;
 use codex_protocol::user_input::ByteRange;
@@ -190,19 +190,31 @@ const DEFAULT_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs
 #[cfg(not(windows))]
 const DEFAULT_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
-#[test_case(true, false, None, Standard, Some(true); "live thread excluded from propagation")]
-#[test_case(true, true, None, Standard, Some(true); "resumed thread")]
-#[test_case(true, true, Some("test-key"), Standard, Some(true); "resumed API key thread")]
-#[test_case(false, false, None, Standard, Some(true); "propagation disabled")]
-#[test_case(true, false, None, DaybreakRed, Some(false); "required Daybreak with saved off")]
-#[test_case(true, false, None, DaybreakRed, None; "required Daybreak with no saved choice")]
+enum GoalThread {
+    Live,
+    Updated,
+    Resumed,
+    ResumedApiKey,
+}
+
+#[test_case(true, GoalThread::Updated, Some(&[Standard, DaybreakBlue]), Some(true), Some(Standard); "live thread excluded from propagation")]
+#[test_case(true, GoalThread::Resumed, Some(&[Standard, DaybreakBlue]), Some(false), Some(Standard); "resumed thread")]
+#[test_case(true, GoalThread::ResumedApiKey, Some(&[Standard, DaybreakBlue]), Some(false), Some(Standard); "resumed API key thread")]
+#[test_case(false, GoalThread::Live, Some(&[Standard]), Some(true), None; "propagation disabled")]
+#[test_case(true, GoalThread::Live, Some(&[DaybreakRed]), Some(false), Some(DaybreakRed); "required Daybreak with saved off")]
+#[test_case(true, GoalThread::Live, Some(&[DaybreakRed]), None, Some(DaybreakRed); "required Daybreak with no saved choice")]
+#[test_case(true, GoalThread::Live, Some(&[Standard]), Some(true), Some(Standard); "saved on with a Standard-only model")]
+#[test_case(true, GoalThread::Live, Some(&[]), Some(false), Some(Standard); "saved off with empty metadata")]
+#[test_case(true, GoalThread::Live, Some(&[]), Some(true), None; "saved on with empty metadata")]
+#[test_case(true, GoalThread::Live, Some(&[]), None, None; "unset with empty metadata")]
+#[test_case(true, GoalThread::Live, None, Some(false), Some(Standard); "saved off with missing metadata")]
 #[tokio::test]
 async fn external_goal_uses_current_daybreak_setting(
     propagation: bool,
-    restart: bool,
-    api_key: Option<&str>,
-    only_program: ProtocolCyberAccessProgram,
+    scenario: GoalThread,
+    programs: Option<&[ProtocolCyberAccessProgram]>,
     initial_choice: Option<bool>,
+    expected: Option<ProtocolCyberAccessProgram>,
 ) -> Result<()> {
     let server = responses::start_sse_server().await;
     let response = responses::mount_sse_once(
@@ -221,8 +233,8 @@ async fn external_goal_uses_current_daybreak_setting(
         .iter_mut()
         .find(|model| model.slug == "gpt-5.5")
         .expect("bundled test model");
-    model.available_access_programs = Some(ModelAccessPrograms {
-        cyber: vec![only_program],
+    model.available_access_programs = programs.map(|programs| ModelAccessPrograms {
+        cyber: programs.to_vec(),
         daybreak_availability: Default::default(),
     });
     std::fs::write(&catalog_path, serde_json::to_vec(&catalog)?)?;
@@ -245,10 +257,10 @@ enable_request_compression = false
             serde_json::to_string(&catalog_path)?,
         ),
     )?;
-    if let Some(api_key) = api_key {
+    if matches!(scenario, GoalThread::ResumedApiKey) {
         login_with_api_key(
             home.path(),
-            api_key,
+            "test-key",
             AuthCredentialsStoreMode::File,
             AuthKeyringBackendKind::default(),
         )?;
@@ -276,8 +288,34 @@ enable_request_compression = false
         .thread;
     assert_eq!(thread.daybreak_program_propagation_enrolled, Some(false));
 
-    for resume in [false, true] {
-        let goal_params = if resume {
+    let mut goal_params =
+        json!({"threadId": thread.id, "objective": "Original goal", "tokenBudget": 100});
+    if !matches!(scenario, GoalThread::Live) {
+        // A paused goal materializes the thread before a preference change or restart.
+        goal_params["status"] = json!("paused");
+        let request = app
+            .send_raw_request("thread/goal/set", Some(goal_params))
+            .await?;
+        let _: ThreadGoalSetResponse =
+            timeout(DEFAULT_READ_TIMEOUT, app.read_response(request)).await??;
+        if !matches!(scenario, GoalThread::Updated) {
+            assert!(app.shutdown_gracefully().await?.success());
+            app = start().await?;
+            let request = app
+                .send_thread_resume_request(ThreadResumeParams {
+                    thread_id: thread.id.clone(),
+                    ..Default::default()
+                })
+                .await?;
+            let resumed: ThreadResumeResponse =
+                timeout(DEFAULT_READ_TIMEOUT, app.read_response(request)).await??;
+            assert_eq!(
+                resumed.thread.daybreak_program_propagation_enrolled,
+                Some(false)
+            );
+            assert_eq!(resumed.thread.daybreak_enabled, initial_choice);
+        }
+        if matches!(scenario, GoalThread::Updated) {
             let request = app
                 .send_thread_metadata_update_request(ThreadMetadataUpdateParams {
                     thread_id: thread.id.clone(),
@@ -289,68 +327,25 @@ enable_request_compression = false
             let update: ThreadMetadataUpdateResponse =
                 timeout(DEFAULT_READ_TIMEOUT, app.read_response(request)).await??;
             assert_eq!(update.thread.daybreak_enabled, Some(false));
-            if restart {
-                assert!(app.shutdown_gracefully().await?.success());
-                app = start().await?;
-                let resumed: ThreadResumeResponse = app
-                    .request(|request_id| ClientRequest::ThreadResume {
-                        request_id,
-                        params: ThreadResumeParams {
-                            thread_id: thread.id.clone(),
-                            ..Default::default()
-                        },
-                    })
-                    .await?;
-                assert_eq!(
-                    resumed.thread.daybreak_program_propagation_enrolled,
-                    Some(false)
-                );
-                assert_eq!(resumed.thread.daybreak_enabled, Some(false));
-            }
-            json!({"threadId": thread.id, "status": "active"})
-        } else {
-            json!({"threadId": thread.id, "objective": "Original goal", "tokenBudget": 100})
-        };
-        let request = app
-            .send_raw_request("thread/goal/set", Some(goal_params))
-            .await?;
-        let goal: ThreadGoalSetResponse =
-            timeout(DEFAULT_READ_TIMEOUT, app.read_response(request)).await??;
-        assert_eq!(goal.goal.objective, "Original goal");
-        let completed: TurnCompletedNotification = timeout(
-            DEFAULT_READ_TIMEOUT,
-            app.read_notification("turn/completed"),
-        )
-        .await??;
-        if !propagation || resume || only_program == DaybreakRed {
-            assert_eq!(completed.turn.status, TurnStatus::Completed);
-            assert_eq!(
-                response.single_request().body_json().get("access_programs"),
-                propagation.then(|| json!({"cyber": only_program})).as_ref()
-            );
-            break;
         }
-        assert_eq!(completed.turn.status, TurnStatus::Failed);
-        assert_eq!(
-            completed
-                .turn
-                .error
-                .expect("unsupported Daybreak model")
-                .message,
-            "Model gpt-5.5 does not advertise Daybreak support. Turn Daybreak off or choose a compatible model."
-        );
-        timeout(DEFAULT_READ_TIMEOUT, async {
-            loop {
-                let update: ThreadGoalUpdatedNotification =
-                    app.read_notification("thread/goal/updated").await?;
-                if update.goal.status == ThreadGoalStatus::Blocked {
-                    return Ok::<_, anyhow::Error>(());
-                }
-            }
-        })
-        .await??;
-        assert!(response.requests().is_empty());
+        goal_params = json!({"threadId": thread.id, "status": "active"});
     }
+    let request = app
+        .send_raw_request("thread/goal/set", Some(goal_params))
+        .await?;
+    let goal: ThreadGoalSetResponse =
+        timeout(DEFAULT_READ_TIMEOUT, app.read_response(request)).await??;
+    assert_eq!(goal.goal.objective, "Original goal");
+    let completed: TurnCompletedNotification = timeout(
+        DEFAULT_READ_TIMEOUT,
+        app.read_notification("turn/completed"),
+    )
+    .await??;
+    assert_eq!(completed.turn.status, TurnStatus::Completed);
+    assert_eq!(
+        response.single_request().body_json().get("access_programs"),
+        expected.map(|program| json!({"cyber": program})).as_ref()
+    );
 
     app.shutdown_gracefully().await?;
     Ok(())
