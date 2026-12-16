@@ -140,7 +140,7 @@ pub(crate) async fn review_tool_call(
             .await?;
         let parsed_call = step
             .tool_router
-            .build_tool_call(tool_call.clone())
+            .build_tool_call(tool_call)
             .map_err(tool_error)?
             .ok_or_else(|| {
                 CodexErr::InvalidRequest(

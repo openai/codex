@@ -363,7 +363,7 @@ pub(crate) async fn handle_output_item_done(
     let mut output = OutputItemResult::default();
     let plan_mode = ctx.step_context.turn.mode() == ModeKind::Plan;
 
-    match ctx.step_context.tool_router.build_tool_call(item.clone()) {
+    match ctx.step_context.tool_router.build_tool_call(&item) {
         // The model emitted a tool call; log it, persist the item immediately, and queue the tool execution.
         Ok(Some(call)) => {
             call_trace::received(
