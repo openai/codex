@@ -5,6 +5,42 @@ use crate::terminal_palette::rgb_color;
 use pretty_assertions::assert_eq;
 
 #[test]
+fn message_text_survives_a_double_width_bullet() {
+    let size = Size::new(/*width*/ 8, /*height*/ 3);
+    let mut terminal =
+        Terminal::with_options(CaptureBackend::new(size.width, size.height)).unwrap();
+    terminal.set_viewport_area(size.into());
+    // On the last row only the prefix will change. The text won't be repainted.
+    terminal
+        .draw(|frame| Paragraph::new("\n\n  兩份").render(size.into(), frame.buffer_mut()))
+        .unwrap();
+    terminal
+        .draw(|frame| {
+            let lines =
+                ["我會", "3月", "兩份"].map(|text| Line::from(vec!["• ".dim(), text.into()]));
+            Paragraph::new(Vec::from(lines)).render(size.into(), frame.buffer_mut());
+        })
+        .unwrap();
+
+    // VT100 treats • as narrow. Substitute a two-cell glyph after layout to simulate
+    // a terminal that advances one column farther than Codex expects.
+    let output = terminal.backend().output();
+    let screens = [&output, &output.replace('•', "🔵")].map(|text| {
+        let mut parser = vt100::Parser::new(size.height, size.width, /*scrollback_len*/ 0);
+        parser.process(text.as_bytes());
+        parser.screen().contents()
+    });
+    assert_snapshot!(screens.join("\n"), @r"
+    • 我會
+    • 3月
+    • 兩份
+    🔵我會
+    🔵3月
+    🔵兩份
+    ");
+}
+
+#[test]
 fn emoji_redraw_keeps_sidebar_titles_and_resize_guides_in_their_columns() {
     let size = Size::new(/*width*/ 16, /*height*/ 1);
     let mut terminal = Terminal::with_options(VT100Backend::new(size.width, size.height)).unwrap();

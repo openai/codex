@@ -873,7 +873,12 @@ fn diff_buffers(a: &Buffer, b: &Buffer) -> Vec<DrawCommand> {
     for i in 1..cell_updates.len() {
         let (x, y, cell) = cell_updates[i - 1];
         let (next_x, next_y, next) = cell_updates[i];
-        if y == next_y && next.symbol() == " " && next_x - x < cell.cell_width() {
+        // Some terminals draw • across two columns. Paint its padding first so it
+        // cannot overwrite the message, even when only the prefix is redrawn.
+        if y == next_y
+            && next.symbol() == " "
+            && (next_x - x < cell.cell_width() || (cell.symbol() == "•" && next_x == x + 1))
+        {
             cell_updates.swap(i - 1, i);
         }
     }
