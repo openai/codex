@@ -195,11 +195,13 @@ enum GoalThread {
     Updated,
     Resumed,
     ResumedApiKey,
+    SwitchedAccount,
 }
 
 #[test_case(true, GoalThread::Updated, Some(&[Standard, DaybreakBlue]), Some(true), Some(Standard); "live thread excluded from propagation")]
 #[test_case(true, GoalThread::Resumed, Some(&[Standard, DaybreakBlue]), Some(false), Some(Standard); "resumed thread")]
 #[test_case(true, GoalThread::ResumedApiKey, Some(&[Standard, DaybreakBlue]), Some(false), Some(Standard); "resumed API key thread")]
+#[test_case(true, GoalThread::SwitchedAccount, Some(&[Standard, DaybreakBlue]), Some(true), Some(Standard); "saved off after an account switch")]
 #[test_case(false, GoalThread::Live, Some(&[Standard]), Some(true), None; "propagation disabled")]
 #[test_case(true, GoalThread::Live, Some(&[DaybreakRed]), Some(false), Some(DaybreakRed); "required Daybreak with saved off")]
 #[test_case(true, GoalThread::Live, Some(&[DaybreakRed]), None, Some(DaybreakRed); "required Daybreak with no saved choice")]
@@ -257,6 +259,16 @@ enable_request_compression = false
             serde_json::to_string(&catalog_path)?,
         ),
     )?;
+    let login = |account: &str| {
+        write_chatgpt_auth(
+            home.path(),
+            ChatGptAuthFixture::new("chatgpt-test-token")
+                .plan_type("pro")
+                .chatgpt_account_id(account)
+                .account_id(account),
+            AuthCredentialsStoreMode::File,
+        )
+    };
     if matches!(scenario, GoalThread::ResumedApiKey) {
         login_with_api_key(
             home.path(),
@@ -265,11 +277,7 @@ enable_request_compression = false
             AuthKeyringBackendKind::default(),
         )?;
     } else {
-        write_chatgpt_auth(
-            home.path(),
-            ChatGptAuthFixture::new("chatgpt-test-token").plan_type("pro"),
-            AuthCredentialsStoreMode::File,
-        )?;
+        login("account-a")?;
     }
     let start = || {
         TestAppServer::builder()
@@ -300,6 +308,9 @@ enable_request_compression = false
             timeout(DEFAULT_READ_TIMEOUT, app.read_response(request)).await??;
         if !matches!(scenario, GoalThread::Updated) {
             assert!(app.shutdown_gracefully().await?.success());
+            if matches!(scenario, GoalThread::SwitchedAccount) {
+                login("account-b")?;
+            }
             app = start().await?;
             let request = app
                 .send_thread_resume_request(ThreadResumeParams {
@@ -315,7 +326,7 @@ enable_request_compression = false
             );
             assert_eq!(resumed.thread.daybreak_enabled, initial_choice);
         }
-        if matches!(scenario, GoalThread::Updated) {
+        if matches!(scenario, GoalThread::Updated | GoalThread::SwitchedAccount) {
             let request = app
                 .send_thread_metadata_update_request(ThreadMetadataUpdateParams {
                     thread_id: thread.id.clone(),
@@ -342,8 +353,15 @@ enable_request_compression = false
     )
     .await??;
     assert_eq!(completed.turn.status, TurnStatus::Completed);
+    let emitted = response.single_request();
+    if matches!(scenario, GoalThread::SwitchedAccount) {
+        assert_eq!(
+            emitted.header("chatgpt-account-id").as_deref(),
+            Some("account-b")
+        );
+    }
     assert_eq!(
-        response.single_request().body_json().get("access_programs"),
+        emitted.body_json().get("access_programs"),
         expected.map(|program| json!({"cyber": program})).as_ref()
     );
 

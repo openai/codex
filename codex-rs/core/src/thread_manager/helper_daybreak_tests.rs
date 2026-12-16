@@ -3,7 +3,6 @@
 use crate::CodexThread;
 use crate::StartThreadOptions;
 use crate::ThreadManager;
-use crate::agent::helper_daybreak::SavedChoiceSource;
 use crate::agent::helper_daybreak::SavedIntent;
 use crate::agent::helper_daybreak::saved_choice;
 use crate::agent::helper_daybreak::turn::DaybreakTurnAdmission;
@@ -265,10 +264,7 @@ async fn native_spawn_captures_the_saved_choice(
             !path.exists(),
             "parent rollout should still be unmaterialized"
         );
-        assert_eq!(
-            saved_choice(&root.thread.session, SavedChoiceSource::Helper).await,
-            Ok(pending)
-        );
+        assert_eq!(saved_choice(&root.thread.session).await, Ok(pending));
     }
     root.thread
         .start_or_steer_turn(
@@ -657,6 +653,27 @@ async fn goal_daybreak_follows_saved_choice_without_leaking_to_foreground() {
     assert!(!thread.daybreak_program_propagation_enrolled());
     assert_eq!(continuation.cyber_access_program, Some(standard));
 
+    let auth = manager.auth_manager();
+    codex_login::auth::login_with_chatgpt_auth_tokens(
+        home.path(),
+        "header.e30.changed",
+        "other-account",
+        /*chatgpt_plan_type*/ None,
+    )
+    .expect("switch account");
+    auth.reload().await;
+    let error = continuation
+        .extension_data
+        .get::<crate::agent::helper_daybreak::turn::SavedProgramResolution>()
+        .unwrap()
+        .validate()
+        .expect_err("account switch invalidates the prepared turn");
+    assert!(
+        error
+            .to_string()
+            .contains("saved Daybreak choice has changed")
+    );
+
     thread
         .session
         .abort_all_tasks(TurnAbortReason::Interrupted)
@@ -667,37 +684,6 @@ async fn goal_daybreak_follows_saved_choice_without_leaking_to_foreground() {
         .unwrap();
     let next_foreground = admitted_turn(&mut turns, thread).await;
     assert_eq!(next_foreground.cyber_access_program, None);
-
-    let auth = manager.auth_manager();
-    codex_login::auth::login_with_chatgpt_auth_tokens(
-        home.path(),
-        "header.e30.changed",
-        "other-account",
-        /*chatgpt_plan_type*/ None,
-    )
-    .expect("switch account");
-    auth.reload().await;
-    thread
-        .session
-        .abort_all_tasks(TurnAbortReason::Interrupted)
-        .await;
-    thread
-        .start_goal_turn_if_idle(goal_request())
-        .await
-        .expect("admit and reject old owner's program before sampling");
-    let switched = admitted_turn(&mut turns, thread).await;
-    assert_eq!(switched.cyber_access_program, None);
-    let error = switched
-        .extension_data
-        .get::<crate::agent::helper_daybreak::turn::SavedProgramResolution>()
-        .expect("guard old owner's choice")
-        .validate()
-        .expect_err("account switch invalidates old preference");
-    assert!(
-        error
-            .to_string()
-            .contains("saved Daybreak choice has changed")
-    );
     thread.shutdown_and_wait().await.expect("shut down root");
 }
 

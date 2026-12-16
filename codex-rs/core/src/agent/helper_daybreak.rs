@@ -36,12 +36,6 @@ pub(crate) fn eligible_owner(session: &Session) -> Option<AuthOwner> {
     manager.auth_owner_for(&credential)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SavedChoiceSource {
-    Goal,
-    Helper,
-}
-
 pub(crate) async fn spawning_intent(
     parent: &Session,
     turn: &TurnContext,
@@ -66,7 +60,7 @@ pub(crate) async fn spawning_intent(
     {
         return None;
     }
-    let choice = match saved_choice(parent, SavedChoiceSource::Helper).await {
+    let choice = match saved_choice(parent).await {
         Ok(Some(enabled)) => Ok(SavedDaybreakChoice::from(Some(enabled))),
         Ok(None) => return None,
         Err(error) => Err(error),
@@ -77,10 +71,7 @@ pub(crate) async fn spawning_intent(
     })
 }
 
-pub(crate) async fn saved_choice(
-    session: &Session,
-    source: SavedChoiceSource,
-) -> Result<Option<bool>, String> {
+pub(crate) async fn saved_choice(session: &Session) -> Result<Option<bool>, String> {
     let thread_id = session.thread_id();
     let read_error =
         |error| format!("Could not read the Daybreak preference for thread {thread_id}: {error}");
@@ -97,21 +88,7 @@ pub(crate) async fn saved_choice(
         )
         .await
     {
-        Ok(thread) => {
-            if source == SavedChoiceSource::Goal
-                && pending.resolve(thread.daybreak_enabled).is_some()
-                && let Some(auth) = session.services.auth_manager.auth_cached()
-                && (thread
-                    .creator_account_id
-                    .is_some_and(|id| auth.get_account_id().as_ref() != Some(&id))
-                    || thread
-                        .creator_user_id
-                        .is_some_and(|id| auth.get_chatgpt_user_id().as_ref() != Some(&id)))
-            {
-                return Err(turn::ACCOUNT_CHANGED.to_owned());
-            }
-            thread.daybreak_enabled
-        }
+        Ok(thread) => thread.daybreak_enabled,
         // The live handle already selects the thread for a typed not-found response.
         Err(error)
             if matches!(error, ThreadStoreError::ThreadNotFound { .. })
