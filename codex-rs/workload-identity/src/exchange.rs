@@ -10,6 +10,8 @@ use codex_http_client::HttpClientBuilder;
 use codex_http_client::HttpClientFactory;
 use codex_http_client::HttpError;
 use codex_http_client::RouteFailureClass;
+use codex_http_client::TransportError;
+use codex_http_client::bounded_response_bytes;
 use serde::Deserialize;
 use tokio::sync::Mutex;
 use url::Host;
@@ -45,23 +47,7 @@ impl WorkloadIdentityExchange {
         token_url: Url,
         http_client_factory: HttpClientFactory,
     ) -> Result<Self, WorkloadIdentityError> {
-        let is_loopback = validate_token_url(&token_url)?;
-        let builder = HttpClientBuilder::new()
-            .without_redirects()
-            .without_request_logging();
-        let client = if is_loopback {
-            builder
-                .build_direct()
-                .map_err(|_| WorkloadIdentityError::HttpClientConfiguration)
-        } else {
-            builder
-                .build_respecting_outbound_proxy_policy(
-                    &http_client_factory,
-                    token_url.as_str(),
-                    ClientRouteClass::Auth,
-                )
-                .map_err(|_| WorkloadIdentityError::HttpClientConfiguration)
-        }?;
+        let client = token_client(&token_url, &http_client_factory)?;
         Ok(Self {
             network_policy: http_client_factory.network_policy().clone(),
             client,
@@ -173,6 +159,14 @@ impl WorkloadIdentityExchange {
     }
 
     async fn exchange_uncached(&self) -> Result<WorkloadIdentityToken, WorkloadIdentityError> {
+        self.request_wif::<TokenExchangeResponse>()
+            .await?
+            .into_token()
+    }
+
+    async fn request_wif<T: serde::de::DeserializeOwned>(
+        &self,
+    ) -> Result<T, WorkloadIdentityError> {
         let permit = self.network_policy.acquire(&self.token_url)?;
         permit
             .run(async {
@@ -188,45 +182,85 @@ impl WorkloadIdentityExchange {
                     }
                     serializer.finish()
                 };
-                let response = self
-                    .client
-                    .post(self.token_url.as_str())
-                    .header("content-type", "application/x-www-form-urlencoded")
-                    .body(body)
-                    .timeout(REQUEST_TIMEOUT)
-                    .send()
-                    .await
-                    .map_err(classify_exchange_request_error)?;
-                if !response.status().is_success() {
-                    return Err(WorkloadIdentityError::ExchangeRejected(
-                        response.status().as_u16(),
-                    ));
-                }
-                if response
-                    .content_length()
-                    .is_some_and(|length| length > MAX_RESPONSE_BYTES as u64)
-                {
-                    return Err(WorkloadIdentityError::InvalidExchangeResponse);
-                }
-
-                let mut response = response;
-                let mut bytes = Vec::new();
-                while let Some(chunk) = response
-                    .chunk()
-                    .await
-                    .map_err(|_| WorkloadIdentityError::ExchangeUnavailable)?
-                {
-                    if chunk.len() > MAX_RESPONSE_BYTES.saturating_sub(bytes.len()) {
-                        return Err(WorkloadIdentityError::InvalidExchangeResponse);
-                    }
-                    bytes.extend_from_slice(&chunk);
-                }
-                serde_json::from_slice::<TokenExchangeResponse>(&bytes)
-                    .map_err(|_| WorkloadIdentityError::InvalidExchangeResponse)?
-                    .into_token()
+                post_form(&self.client, &self.token_url, body).await
             })
             .await?
     }
+}
+
+fn token_client(
+    token_url: &Url,
+    http_client_factory: &HttpClientFactory,
+) -> Result<HttpClient, WorkloadIdentityError> {
+    let is_loopback = validate_token_url(token_url)?;
+    let builder = HttpClientBuilder::new()
+        .without_redirects()
+        .without_request_logging();
+    let client = if is_loopback {
+        builder
+            .build_direct()
+            .map_err(|_| WorkloadIdentityError::HttpClientConfiguration)
+    } else {
+        builder
+            .build_respecting_outbound_proxy_policy(
+                http_client_factory,
+                token_url.as_str(),
+                ClientRouteClass::Auth,
+            )
+            .map_err(|_| WorkloadIdentityError::HttpClientConfiguration)
+    }?;
+    Ok(client)
+}
+
+async fn post_form<T: serde::de::DeserializeOwned>(
+    client: &HttpClient,
+    token_url: &Url,
+    body: String,
+) -> Result<T, WorkloadIdentityError> {
+    let response = client
+        .post(token_url.as_str())
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(body)
+        .timeout(REQUEST_TIMEOUT)
+        .send()
+        .await
+        .map_err(classify_exchange_request_error)?;
+    if !response.status().is_success() {
+        return Err(WorkloadIdentityError::ExchangeRejected(
+            response.status().as_u16(),
+        ));
+    }
+    let bytes = bounded_response_bytes(response, MAX_RESPONSE_BYTES)
+        .await
+        .map_err(|error| match error {
+            TransportError::ResponseTooLarge { .. } => {
+                WorkloadIdentityError::InvalidExchangeResponse
+            }
+            _ => WorkloadIdentityError::ExchangeUnavailable,
+        })?;
+    decode_object(&bytes)
+}
+
+// Serde also accepts positional arrays for structs. OAuth and JWT fields must be named.
+fn decode_object<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, WorkloadIdentityError> {
+    if !bytes.trim_ascii_start().starts_with(b"{") {
+        return Err(WorkloadIdentityError::InvalidExchangeResponse);
+    }
+    serde_json::from_slice(bytes).map_err(|_| WorkloadIdentityError::InvalidExchangeResponse)
+}
+
+#[test]
+fn token_objects_require_named_fields() {
+    #[derive(Deserialize)]
+    struct Pair {
+        typ: String,
+        alg: String,
+    }
+    let pair: Pair = decode_object(br#" {"typ":"oauth-wag+jwt","alg":"ES256"}"#).unwrap();
+    pretty_assertions::assert_eq!(pair.typ, "oauth-wag+jwt");
+    pretty_assertions::assert_eq!(pair.alg, "ES256");
+    assert!(decode_object::<Pair>(br#"["oauth-wag+jwt","ES256"]"#).is_err());
+    assert!(decode_object::<Pair>(br#"{"typ":"x","typ":"y","alg":"a"}"#).is_err());
 }
 
 fn classify_exchange_request_error(error: HttpError) -> WorkloadIdentityError {
