@@ -267,6 +267,12 @@ impl App {
         thread_id: ThreadId,
     ) -> bool {
         let docked_resume = self.docked_task_opening(tui);
+        if let Some((parent, agent)) = self.docked_agent()
+            && matches!(self.current_displayed_thread_id(), Some(id) if id != thread_id)
+            && (thread_id == parent || thread_id == agent)
+        {
+            self.sidebar_mut().focus_document_request = None;
+        }
         let preserve_screen = self.side_retention_enabled(tui)
             && (docked_resume
                 || self.selection_side_parent(thread_id).is_some_and(|parent| {

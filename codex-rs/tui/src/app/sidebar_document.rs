@@ -758,6 +758,40 @@ impl App {
         );
     }
 
+    pub(super) fn queue_document_open(
+        &self,
+        server: &AppServerSession,
+        source: ThreadId,
+        link: FileLink,
+    ) {
+        if let Some(focused_thread) = self.current_displayed_thread_id() {
+            self.app_event_tx.send(AppEvent::OpenSidebarDocument {
+                backend_id: server.backend_id(),
+                focused_thread,
+                source,
+                link,
+            });
+        }
+    }
+
+    /// Keep a delayed file request tied to the chat with focus and the chat containing the link.
+    pub(super) fn document_request_is_current(
+        &self,
+        tui: &tui::Tui,
+        server: &AppServerSession,
+        focused_thread: ThreadId,
+        source: ThreadId,
+    ) -> bool {
+        self.document_preview_available(tui, server)
+            && self
+                .view_for_thread(source)
+                .is_some_and(|view| view.chat_widget.has_preview_workspace())
+            && self.current_displayed_thread_id() == Some(focused_thread)
+            && (focused_thread == source
+                || super::side_pane::layout(self, tui, tui.terminal.last_known_screen_size.into())
+                    .is_some_and(|panes| panes.passive_thread == source))
+    }
+
     pub(super) async fn open_document(
         &mut self,
         tui: &mut tui::Tui,
@@ -767,6 +801,9 @@ impl App {
     ) -> Result<()> {
         let location = link.location;
         let path = AppServerPath::from_app_server(link.path);
+        let Some(focused_thread) = self.current_displayed_thread_id() else {
+            return Ok(());
+        };
         let Some(parent) = self.sidebar_parent() else {
             return Ok(());
         };
@@ -784,6 +821,7 @@ impl App {
                 .map_err(|error| format!("{error:#}"));
             tx.send(AppEvent::SidebarDocumentResolved {
                 backend_id,
+                focused_thread,
                 parent,
                 source,
                 request,

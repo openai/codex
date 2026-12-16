@@ -1325,7 +1325,15 @@ impl App {
                         } else if !self.conversation_frame.side_pane().is_some_and(|panes| panes.focused == area) {
                             return Ok(AppRunControl::Continue);
                         }
-                        self.handle_owned_transcript_event(tui, app_server, &TuiEvent::Mouse(press))?;
+                        // Document clicks finish in the original pane. If restoring the composer
+                        // moved a file under a plain press, the press can still start a selection.
+                        if self.transcript_view.has_document_link_at((press.column, press.row).into()) {
+                            let current = self.thread_views.current_mut();
+                            current.transcript_view.handle_selection_mouse(press, &current.transcript_cells, /*patch_approval*/ None);
+                            tui.frame_requester().schedule_frame();
+                        } else {
+                            self.handle_owned_transcript_event(tui, app_server, &TuiEvent::Mouse(press))?;
+                        }
                     }
                 }
             }
@@ -4059,10 +4067,9 @@ impl App {
                     }
                 }
             }
-            AppEvent::OpenSidebarDocument { backend_id, source, link } => {
+            AppEvent::OpenSidebarDocument { backend_id, source, focused_thread, link } => {
                 if app_server.backend_id() == backend_id
-                    && self.current_displayed_thread_id() == Some(source)
-                    && self.document_preview_available(tui, app_server)
+                    && self.document_request_is_current(tui, app_server, focused_thread, source)
                 {
                     Box::pin(self.open_document(tui, app_server, source, link)).await?;
                 }
@@ -4078,7 +4085,7 @@ impl App {
                 pending.push_back(document);
                 tui.frame_requester().schedule_frame();
             }
-            AppEvent::SidebarDocumentResolved { backend_id, parent, source, request, original_path, path, location, } => {
+            AppEvent::SidebarDocumentResolved { backend_id, parent, source, focused_thread, request, original_path, path, location, } => {
                 let requested = self.threads.sidebars.get_mut(&Some(parent))
                     .and_then(|pane| pane.focus_document_request.take_if(|id| *id == request))
                     .is_some();
@@ -4091,11 +4098,14 @@ impl App {
                 {
                     // Late opens can add their tabs without taking back the user's focus.
                     let focus = requested
-                        && self.current_displayed_thread_id() == Some(source)
-                        && self.document_preview_available(tui, app_server);
+                        && self.document_request_is_current(tui, app_server, focused_thread, source);
                     match path {
                         Ok(path) => Box::pin(self.open_resolved_document(tui, app_server, source, original_path, path, location, focus)).await?,
-                        Err(error) if focus => self.chat_widget.add_error_message(format!("Could not open {original_path}: {error}")),
+                        Err(error) if focus => {
+                            if let Some(view) = self.view_for_thread_mut(source) {
+                                view.chat_widget.add_error_message(format!("Could not open {original_path}: {error}"));
+                            }
+                        }
                         Err(_) => {}
                     }
                 }

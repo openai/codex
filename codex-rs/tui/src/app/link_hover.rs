@@ -21,6 +21,7 @@ use ratatui::style::Modifier;
 use super::App;
 use super::thread_views::ThreadView;
 use crate::app_event::AppEvent;
+use crate::app_server_session::AppServerSession;
 use crate::custom_terminal::osc8_hyperlink_parts;
 use crate::terminal_hyperlinks::ReaderLink;
 use crate::transcript_view::ViewAction;
@@ -41,10 +42,12 @@ impl App {
         let buffer = tui.terminal.previous_buffer();
         if self.hovered_sidebar_target(previous_position)
             != self.hovered_sidebar_target(current_position)
-            || [previous_position, current_position]
-                .into_iter()
-                .flatten()
-                .any(|point| self.transcript_view.has_document_link_at(point))
+            || [previous, current].into_iter().flatten().any(|mouse| {
+                matches!(
+                    self.transcript_link_at(mouse),
+                    Some(ReaderLink::Document(_))
+                )
+            })
             || self.hover_target_area(self.hover_pointer(tui, previous), buffer)
                 != self.hover_target_area(self.hover_pointer(tui, current), buffer)
         {
@@ -135,6 +138,7 @@ impl App {
     pub(super) fn handle_passive_transcript_event(
         &mut self,
         tui: &mut Tui,
+        server: &AppServerSession,
         id: ThreadId,
         event: &TuiEvent,
     ) -> bool {
@@ -163,15 +167,27 @@ impl App {
         let Some(action) = action else {
             return false;
         };
-        if let Some((count, result)) = view.copy_action(
+        let selected = matches!(event, TuiEvent::Mouse(mouse) if matches!(mouse.kind, Drag(Left) | Up(Left)))
+            && view.has_selection_range();
+        let copied = view.copy_action(
             tui,
             cells,
             &action,
             crate::clipboard_copy::CopyFormat::Markdown,
-        ) {
+        );
+        // A drag in the other chat takes ownership of the next copy shortcut.
+        if selected {
+            let current = self.thread_views.current_mut();
+            current.transcript_view.end_select_mode();
+            current.end_transcript_selection();
+            current.chat_widget.clear_composer_selection();
+        }
+        if let Some((count, result)) = copied {
             self.transcript_view.show_copy_feedback(&result, count);
         } else if let ViewAction::OpenLink(url) = action {
             self.open_url_in_browser(url);
+        } else if let ViewAction::OpenDocument(link) = action {
+            self.queue_document_open(server, id, link);
         } else if let ViewAction::OpenAgent(agent) = action
             && let Some(backend) = agent_links
         {
@@ -188,6 +204,7 @@ impl App {
     pub(super) fn continue_passive_link_drag(
         &mut self,
         tui: &mut Tui,
+        server: &AppServerSession,
         event: &TuiEvent,
     ) -> color_eyre::eyre::Result<bool> {
         let Some((id, area)) = self.passive_link_drag else {
@@ -205,6 +222,7 @@ impl App {
                     }
                     return Ok(false);
                 }
+                TuiEvent::FocusGained => return Ok(false),
                 TuiEvent::Mouse(mouse) if mouse.kind == Moved => return Ok(false),
                 TuiEvent::Mouse(mouse)
                     if matches!(mouse.kind, Drag(Left) | Up(Left) | ScrollUp | ScrollDown) =>
@@ -221,7 +239,7 @@ impl App {
                         .side_pane()
                         .is_some_and(|panes| panes.passive_thread == id && panes.passive == area)
                     {
-                        self.handle_passive_transcript_event(tui, id, event);
+                        self.handle_passive_transcript_event(tui, server, id, event);
                         if mouse.kind == Up(Left) {
                             self.passive_link_drag = None;
                         }

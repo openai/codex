@@ -575,6 +575,7 @@ pub(crate) enum AppEvent {
     OpenSidebarDocument {
         backend_id: crate::backend_id::BackendId,
         source: ThreadId,
+        focused_thread: ThreadId,
         link: crate::markdown_render::FileLink,
     },
     OpenModelSidebarDocument {
@@ -586,6 +587,7 @@ pub(crate) enum AppEvent {
         backend_id: crate::backend_id::BackendId,
         parent: ThreadId,
         source: ThreadId,
+        focused_thread: ThreadId,
         request: uuid::Uuid,
         original_path: codex_app_server_client::AppServerPath,
         path: std::result::Result<codex_utils_path_uri::PathUri, String>,

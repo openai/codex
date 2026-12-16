@@ -662,6 +662,8 @@ impl TranscriptView {
         buffer: &mut Buffer,
         cells: &[Arc<dyn HistoryCell>],
     ) {
+        // A retained chat paints no composer gap. Its old button may now overlap a link.
+        self.render_follow_control(/*area*/ None, buffer);
         self.sync_history_tail(cells);
         let unseen_activity = self.unseen_activity;
         let position = self.position;

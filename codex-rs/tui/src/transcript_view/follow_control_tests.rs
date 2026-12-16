@@ -318,7 +318,10 @@ fn hidden_control_does_not_consume_clicks_and_drag_out_cancels() {
     let mut buf = Buffer::empty(Rect::new(
         /*x*/ 0, /*y*/ 0, /*width*/ 40, /*height*/ 4,
     ));
-    view.render_follow_control(/*area*/ None, &mut buf);
+    // A multiline draft shrinks when this chat loses focus. The former control
+    // row now belongs to the retained transcript.
+    view.render_passive(buf.area, &mut buf, &cells);
+    assert!(view.follow_control.area.is_none());
     assert!(
         view.handle_follow_control_mouse(MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),

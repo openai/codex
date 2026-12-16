@@ -845,6 +845,14 @@ async fn opens_agent_transcript_beside_parent_and_returns_to_chooser() -> color_
     while let Ok(event) = rx.try_recv() {
         Box::pin(app.handle_event(&mut tui, &mut server, event)).await?;
     }
+    // Switching away and back must retire even a still-visible parent's request.
+    app.sidebar_mut().focus_document_request = Some(uuid::Uuid::new_v4());
+    for target in [root, child] {
+        Box::pin(app.select_agent_thread(&mut tui, &mut server, target)).await?;
+        drain_app_events(&mut app, &mut tui, &mut server, &mut rx).await?;
+        assert_eq!(app.current_displayed_thread_id(), Some(target));
+    }
+    assert!(app.sidebar().unwrap().focus_document_request.is_none());
     let cell = crate::multi_agents::sub_agent_activity_history_cell(
         &ThreadItemPayload::SubAgentActivity {
             id: "nested-started".into(),

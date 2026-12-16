@@ -56,23 +56,22 @@ pub(crate) fn set_document_links(enabled: bool) {
     DOCUMENT_LINKS.set(enabled);
 }
 
-thread_local! {
-    static SHOW_LOCAL_PATHS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-pub(crate) fn with_visible_local_paths<T>(render: impl FnOnce() -> T) -> T {
-    struct Restore<'a>(&'a std::cell::Cell<bool>, bool);
-
-    impl Drop for Restore<'_> {
+/// Use the source transcript's policy for the synchronous paint and its layout cache.
+pub(crate) fn with_document_links<T>(enabled: bool, render: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
         fn drop(&mut self) {
-            self.0.set(self.1);
+            set_document_links(self.0);
         }
     }
 
-    SHOW_LOCAL_PATHS.with(|show| {
-        let _restore = Restore(show, show.replace(true));
-        render()
-    })
+    let previous = document_links_enabled();
+    if previous == enabled {
+        return render();
+    }
+    let _restore = Restore(previous);
+    set_document_links(enabled);
+    render()
 }
 
 pub(crate) fn hide_transcript_destination(destination: &str) -> bool {
@@ -85,8 +84,11 @@ pub(crate) fn hide_transcript_destination(destination: &str) -> bool {
 
 pub(crate) fn document_links_enabled() -> bool {
     #[cfg(not(test))]
-    let documents = DOCUMENT_LINKS.load(std::sync::atomic::Ordering::Relaxed);
+    {
+        DOCUMENT_LINKS.load(std::sync::atomic::Ordering::Relaxed)
+    }
     #[cfg(test)]
-    let documents = DOCUMENT_LINKS.get();
-    documents && !SHOW_LOCAL_PATHS.get()
+    {
+        DOCUMENT_LINKS.get()
+    }
 }
