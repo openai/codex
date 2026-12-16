@@ -32,6 +32,28 @@ use crate::policy::build_request;
 use crate::policy::materialize_volume_roots;
 
 #[test]
+fn launch_failures_preserve_only_known_sdk_diagnostics() {
+    use mxc_sdk::v1::Error;
+    use mxc_sdk::v1::ErrorCode;
+
+    let mut error = Error::new(ErrorCode::BackendError, "untrusted path 0x80070005");
+    assert_eq!(crate::spawn_exit_code(&error), 1_000_005);
+    error.operation = Some("CreateProcessSecurityEnvironment".into());
+    for (native, expected) in [
+        ("0x80070005", 1_100_005),
+        ("0x800704EC", 1_101_260),
+        ("0x80004005", 1_000_006),
+        ("0x80070005 extra", 1_000_006),
+    ] {
+        error.native_code = Some(native.into());
+        assert_eq!(crate::spawn_exit_code(&error), expected);
+    }
+    error.code = ErrorCode::PolicyValidation;
+    error.operation = None;
+    assert_eq!(crate::spawn_exit_code(&error), 1_000_003);
+}
+
+#[test]
 fn reports_only_lexical_matches_for_absolute_programs() -> Result<()> {
     let root = std::env::temp_dir();
     let path = root.join("runtime");

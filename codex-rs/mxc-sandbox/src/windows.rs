@@ -44,7 +44,7 @@ pub(super) fn log_launch(event: impl std::fmt::Display) {
     codex_windows_sandbox::log_runtime_note(&format!("MXC pid={pid} {event}"));
 }
 
-pub(super) fn run() -> Result<i32> {
+pub(super) fn prepare() -> Result<mxc_sdk::v1::ContainerRequest> {
     if let Some(codex_home) = std::env::args_os().nth(2) {
         codex_windows_sandbox::init_runtime_log(Path::new(&codex_home));
     }
@@ -95,7 +95,7 @@ pub(super) fn run() -> Result<i32> {
     )?;
     let prep_ms = preparing.elapsed().as_millis();
     log_launch(format_args!("phase=spawn prep_ms={prep_ms}"));
-    crate::native::launch(request)
+    Ok(request)
 }
 
 pub(super) fn volume_roots(

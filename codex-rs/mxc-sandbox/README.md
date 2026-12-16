@@ -70,6 +70,21 @@ rollback may require legacy setup. `config/read` retains the configured sandbox;
 
 ## Launch contract
 
+The helper passes through child exit codes. When preparation or SDK launch fails,
+the existing command event records the following diagnostic in `exit_code` for
+`sandbox_backend = 'windows_mxc'`. A child can return the same code, so use
+these values for diagnostics only. Wait errors and timeouts still return 1.
+
+| Exit code       | Launcher failure                                                                                                                      |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| 1000001         | Preparing the MXC request                                                                                                             |
+| 1000002         | SDK backend unavailable                                                                                                               |
+| 1000003         | SDK policy validation                                                                                                                 |
+| 1000004         | Malformed SDK request                                                                                                                 |
+| 1000005         | Other SDK spawn error                                                                                                                 |
+| 1000006         | `CreateProcessSecurityEnvironment` without a Win32 HRESULT                                                                            |
+| 1100000–1165535 | `CreateProcessSecurityEnvironment` with HRESULT `0x8007xxxx`. Subtract 1100000 for the Win32 code (e.g. 1100005 means access denied). |
+
 `create_command_args()` wraps the command like the Seatbelt backend, using the
 executor's Codex executable as the native SDK helper. It carries one typed
 request: the canonical `PermissionProfile`, policy cwd, proxy context, and exact

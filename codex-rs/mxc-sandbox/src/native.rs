@@ -16,7 +16,8 @@ pub(super) fn launch(request: v1::ContainerRequest) -> Result<i32> {
     let mut options = v1::SpawnExtendedOptions::default();
     options.stdio = v1::SpawnStdio::Inherit;
     let spawning = Instant::now();
-    let mut child = v1::spawn_with_extended_options(request, options)?;
+    let mut child = v1::spawn_with_extended_options(request, options)
+        .unwrap_or_else(|error| crate::exit_with_error(crate::spawn_exit_code(&error), error));
     let spawn_ms = spawning.elapsed().as_millis();
     log_launch(format_args!("phase=wait spawn_ms={spawn_ms}"));
     let waiting = Instant::now();

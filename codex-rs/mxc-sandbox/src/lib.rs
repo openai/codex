@@ -159,18 +159,50 @@ pub fn prepare_file_system_policy(
     )?)
 }
 
+// The parent already records the Windows process exit code with the command's
+// workspace. Keep launcher diagnostics outside common command exit codes. A
+// child can return any i32, so these values are diagnostic only (see README).
+#[cfg(any(windows, test))]
+fn spawn_exit_code(error: &mxc_sdk::v1::Error) -> i32 {
+    use mxc_sdk::v1::ErrorCode;
+
+    if error.operation.as_deref() == Some("CreateProcessSecurityEnvironment") {
+        // Preserve the Win32 error number only for HRESULT_FROM_WIN32 failures.
+        if let Some(code) = error.native_code.as_deref()
+            && let Some(hex) = code.strip_prefix("0x8007")
+            && hex.len() == 4
+            && let Ok(win32) = u16::from_str_radix(hex, 16)
+        {
+            return 1_100_000 + i32::from(win32);
+        }
+        return 1_000_006;
+    }
+
+    match error.code {
+        ErrorCode::BackendUnavailable => 1_000_002,
+        ErrorCode::PolicyValidation => 1_000_003,
+        ErrorCode::MalformedRequest => 1_000_004,
+        _ => 1_000_005,
+    }
+}
+
+#[cfg(windows)]
+fn exit_with_error(code: i32, error: impl std::fmt::Display) -> ! {
+    windows::log_launch(format_args!("launch failed: {error:#}"));
+    eprintln!("MXC launcher: {error:#}");
+    std::process::exit(code);
+}
+
 /// Entry point dispatched before ordinary Codex CLI parsing.
 pub fn run_main() -> ! {
     #[cfg(windows)]
     {
-        match windows::run() {
-            Ok(exit_code) => std::process::exit(exit_code),
-            Err(error) => {
-                windows::log_launch(format_args!("launch failed: {error:#}"));
-                eprintln!("MXC launcher: {error:#}");
-                std::process::exit(1);
-            }
-        }
+        let request = windows::prepare()
+            .unwrap_or_else(|error| exit_with_error(/*code*/ 1_000_001, error));
+        // Waiting can fail after the child started. Keep that separate from launch failures.
+        let code =
+            native::launch(request).unwrap_or_else(|error| exit_with_error(/*code*/ 1, error));
+        std::process::exit(code);
     }
     #[cfg(not(windows))]
     {
