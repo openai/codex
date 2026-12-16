@@ -235,7 +235,6 @@ async fn http_connect_accept(
         .await);
     }
 
-    let disconnect = NetworkRequestDisconnect::default();
     let mut request = NetworkPolicyRequest::new(NetworkPolicyRequestArgs {
         protocol: NetworkProtocol::HttpsConnect,
         host: host.clone(),
@@ -247,57 +246,34 @@ async fn http_connect_accept(
         exec_policy_hint: None,
     });
 
-    request.disconnect = Some(disconnect.clone());
-    match disconnect
-        .track_http_request(
-            started_at,
-            evaluate_host_policy_for_dial(
-                &app_state,
-                policy_decider.as_ref(),
-                &request,
-                Some((&authority, req.extensions_mut())),
-            ),
-        )
-        .await
+    if let Some(decider) = policy_decider.as_ref()
+        && crate::transaction::requires_review(&app_state, decider, &request)
+            .await
+            .map_err(|err| internal_error("failed to evaluate CONNECT policy", err))?
     {
-        Ok(NetworkDecision::Deny {
-            reason,
-            source,
-            decision,
-        }) => {
-            let details = PolicyDecisionDetails {
-                decision,
-                reason: &reason,
-                source,
-                protocol: NetworkProtocol::HttpsConnect,
-                host: &host,
-                port: authority.port,
-            };
-            let _ = app_state
-                .record_blocked(BlockedRequest::new(BlockedRequestArgs {
-                    host: host.clone(),
-                    reason: reason.clone(),
-                    client: client.clone(),
-                    method: Some("CONNECT".to_string()),
-                    mode: None,
-                    protocol: "http-connect".to_string(),
-                    decision: Some(details.decision.as_str().to_string()),
-                    source: Some(details.source.as_str().to_string()),
-                    port: Some(authority.port),
-                }))
-                .await;
-            let client = client.as_deref().unwrap_or_default();
-            warn!("CONNECT blocked (client={client}, host={host}, reason={reason})");
-            return Err(blocked_text_with_details(&reason, &details));
-        }
-        Ok(NetworkDecision::Allow) => {
-            let client = client.as_deref().unwrap_or_default();
-            info!("CONNECT allowed (client={client}, host={host})");
-        }
-        Err(err) => {
-            error!("failed to evaluate host for CONNECT {host}: {err}");
-            return Err(text_response(StatusCode::INTERNAL_SERVER_ERROR, "error"));
-        }
+        // Only accept the local TLS handshake. Each inner request needs separate approval.
+        req.extensions_mut().insert(Arc::new(mitm::RequestReview {
+            decider: Arc::clone(decider),
+            request,
+            authority: authority.clone(),
+        }));
+    } else {
+        let disconnect = NetworkRequestDisconnect::default();
+        request.disconnect = Some(disconnect.clone());
+        let decision = disconnect
+            .track_http_request(
+                started_at,
+                evaluate_host_policy_for_dial(
+                    &app_state,
+                    policy_decider.as_ref(),
+                    &request,
+                    Some((&authority, req.extensions_mut())),
+                ),
+            )
+            .await;
+        enforce_https_decision(&app_state, &request, decision).await?;
+        let client = client.as_deref().unwrap_or_default();
+        info!("CONNECT allowed (client={client}, host={host})");
     }
 
     let mode = app_state
@@ -320,7 +296,8 @@ async fn http_connect_accept(
         }
     };
     let brokered_http = matches!(host_mitm_requirement, HostMitmRequirement::Credential(protocols) if protocols.http);
-    let connect_mitm_mode = if mode == NetworkMode::Limited && !brokered_http {
+    let requires_review = req.extensions().contains::<Arc<mitm::RequestReview>>();
+    let connect_mitm_mode = if requires_review || (mode == NetworkMode::Limited && !brokered_http) {
         ConnectMitmMode::Enabled
     } else {
         match host_mitm_requirement {
@@ -333,7 +310,7 @@ async fn http_connect_accept(
     };
 
     if connect_mitm_mode == ConnectMitmMode::Enabled && mitm_state.is_none() {
-        // Limited-mode enforcement and host-specific hooks require interception. Credential-only
+        // Request review, limited mode, and host-specific hooks require interception. Credential-only
         // interception is deferred until the upgraded stream presents a supported protocol.
         emit_http_block_decision_audit_event(
             &app_state,
@@ -393,17 +370,58 @@ async fn http_connect_accept(
     ))
 }
 
+pub(crate) async fn enforce_https_decision(
+    state: &NetworkProxyState,
+    request: &NetworkPolicyRequest,
+    result: Result<NetworkDecision>,
+) -> Result<(), Response> {
+    let NetworkDecision::Deny {
+        reason,
+        source,
+        decision,
+    } = result.map_err(|err| internal_error("failed to evaluate HTTPS policy", err))?
+    else {
+        return Ok(());
+    };
+    let details = PolicyDecisionDetails {
+        decision,
+        reason: &reason,
+        source,
+        protocol: request.protocol,
+        host: &request.host,
+        port: request.port,
+    };
+    let _ = state
+        .record_blocked(BlockedRequest::new(BlockedRequestArgs {
+            host: request.host.clone(),
+            reason: reason.clone(),
+            client: request.client_addr.clone(),
+            method: request.method.clone(),
+            mode: None,
+            protocol: "http-connect".to_string(),
+            decision: Some(decision.as_str().to_string()),
+            source: Some(source.as_str().to_string()),
+            port: Some(request.port),
+        }))
+        .await;
+    let client = request.client_addr.as_deref().unwrap_or_default();
+    warn!(
+        "HTTPS blocked (client={client}, host={}, reason={reason})",
+        request.host
+    );
+    Err(blocked_text_with_details(&reason, &details))
+}
+
 async fn http_connect_proxy(upgraded: Upgraded) -> Result<(), Infallible> {
     let mode = upgraded
         .extensions()
         .get::<NetworkMode>()
         .copied()
         .unwrap_or(NetworkMode::Full);
-    let connect_mitm_mode = upgraded
-        .extensions()
-        .get::<ConnectMitmMode>()
-        .copied()
-        .unwrap_or(ConnectMitmMode::Disabled);
+    let Some(connect_mitm_mode) = upgraded.extensions().get::<ConnectMitmMode>().copied() else {
+        warn!("CONNECT missing interception policy");
+        return Ok(());
+    };
     let result: Result<(), OpaqueError> = match connect_mitm_mode {
         ConnectMitmMode::Disabled => forward_connect_tunnel(upgraded).await,
         ConnectMitmMode::Enabled => mitm_connect_tunnel(upgraded).await,

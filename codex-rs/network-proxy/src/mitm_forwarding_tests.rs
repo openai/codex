@@ -117,6 +117,7 @@ async fn tls_origin_with_hook(
         UpstreamClient::direct_with_tls_root_store(Arc::clone(&app_state), Arc::clone(&roots));
     let mitm = Arc::new(MitmState {
         ca: ManagedMitmCa::for_test(dir).expect("create test MITM CA"),
+        review_handshakes: Semaphore::new(1),
         allow_upstream_proxy: false,
         upstream_tls_root_store: roots,
         inspect: false,
@@ -205,6 +206,150 @@ fn request(
         .header("x-amz-content-sha256", "guest-hash")
         .body(Body::from(body.to_vec()))
         .expect("inner MITM request")
+}
+
+#[tokio::test]
+async fn reviews_each_request_on_the_same_tls_tunnel() {
+    use crate::NetworkDecision;
+    use crate::NetworkPolicyDeciderFuture;
+    use rama_tls_rustls::dep::pki_types::CertificateDer;
+    use rama_tls_rustls::dep::pki_types::ServerName;
+    use rama_tls_rustls::dep::tokio_rustls::TlsConnector;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::Ordering;
+
+    struct Reviewer(AtomicUsize);
+
+    impl NetworkPolicyDecider for Reviewer {
+        fn reviews_requests(&self) -> bool {
+            true
+        }
+
+        fn decide(&self, _: NetworkPolicyRequest) -> NetworkPolicyDeciderFuture<'_> {
+            panic!("CONNECT must not request host approval")
+        }
+
+        fn decide_transaction(
+            &self,
+            request: NetworkPolicyRequest,
+            transaction: crate::HttpTransaction,
+        ) -> NetworkPolicyDeciderFuture<'_> {
+            assert_eq!(request.method.as_deref(), Some("POST"));
+            assert_eq!(
+                transaction.body_sha256,
+                format!("{:x}", sha2::Sha256::digest(b"abc"))
+            );
+            Box::pin(async move {
+                if self.0.fetch_add(1, Ordering::Relaxed) == 0 {
+                    NetworkDecision::Allow
+                } else {
+                    NetworkDecision::deny("denied")
+                }
+            })
+        }
+    }
+
+    let dir = tempdir().unwrap();
+    let (context, listener, acceptor) = tls_origin(dir.path(), "s3", b"http/1.1").await;
+    // Keep the fixture CA and origin roots, without any allowlist or hook forcing MITM.
+    let config = NetworkProxyConfig {
+        enabled: true,
+        mode: NetworkMode::Full,
+        mitm: true,
+        allow_local_binding: Some(true),
+        allow_upstream_proxy: false,
+        // Require the individual approval to survive until the resolved IP check.
+        review_domains: vec!["localhost".into(), "127.0.0.1".into()],
+        ..Default::default()
+    };
+    let mut policy =
+        crate::state::build_policy_state(config, Default::default(), crate::Platform::native())
+            .unwrap();
+    policy.mitm = Some(context.mitm.clone());
+    let state = context.policy.app_state;
+    state.replace_config_state(policy).await.unwrap();
+    let reviewer = Arc::new(Reviewer(AtomicUsize::new(0)));
+    let service = crate::http_proxy::http_proxy_service(
+        state,
+        Some(reviewer.clone()),
+        /*environment_id*/ None,
+    );
+    let ingress = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let authority = format!("localhost:{}", context.policy.target_port);
+    let connect = || async {
+        let mut guest = tokio::net::TcpStream::connect(ingress.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (socket, _) = ingress.accept().await.unwrap();
+        let service = service.clone();
+        let proxy = tokio::spawn(async move { service.serve(socket.into()).await.unwrap() });
+        let head = format!("CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n\r\n");
+        guest.write_all(head.as_bytes()).await.unwrap();
+        assert!(
+            read_http_head(&mut guest)
+                .await
+                .starts_with("HTTP/1.1 200 ")
+        );
+        proxy.await.unwrap();
+        guest
+    };
+    let mut roots = rustls::RootCertStore::empty();
+    roots
+        .add(CertificateDer::from_pem_file(context.mitm.ca.certificate_path()).unwrap())
+        .unwrap();
+    let client = TlsConnector::from(Arc::new(
+        rustls::ClientConfig::builder()
+            .with_root_certificates(roots)
+            .with_no_client_auth(),
+    ));
+
+    let origin = async {
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut tls = acceptor.accept(socket).await.unwrap();
+        let received = read_request(&mut tls).await;
+        assert_eq!(received.path, "/submit");
+        assert_eq!(received.body.as_slice(), b"abc");
+        tls.write_all(RESPONSE).await.unwrap();
+    };
+    let requests = async {
+        // A missing ClientHello occupies the fixture's only slot. Excess
+        // handshakes must close rather than queue, and the slot must expire.
+        let mut stalled = connect().await;
+        while context.mitm.review_handshakes.available_permits() != 0 {
+            tokio::task::yield_now().await;
+        }
+        let mut excess = connect().await;
+        assert_eq!(excess.read(&mut [0]).await.unwrap(), 0);
+        tokio::time::pause();
+        tokio::time::advance(REVIEW_HANDSHAKE_TIMEOUT).await;
+        tokio::time::resume();
+        assert_eq!(stalled.read(&mut [0]).await.unwrap(), 0);
+        let mut tls = client
+            .connect(ServerName::try_from("localhost").unwrap(), connect().await)
+            .await
+            .unwrap();
+        tls.write_all(b"HEAD / HTTP/1.1\r\nHost: other.test\r\n\r\n")
+            .await
+            .unwrap();
+        assert!(read_http_head(&mut tls).await.starts_with("HTTP/1.1 403 "));
+        assert_eq!(context.mitm.review_handshakes.available_permits(), 1);
+        assert_eq!(reviewer.0.load(Ordering::Relaxed), 0);
+        let post =
+            format!("POST /submit HTTP/1.1\r\nHost: {authority}\r\nContent-Length: 3\r\n\r\nabc");
+        for status in ["HTTP/1.1 200 ", "HTTP/1.1 403 "] {
+            tls.write_all(post.as_bytes()).await.unwrap();
+            let response = read_http_head(&mut tls).await;
+            assert!(response.starts_with(status), "{response}");
+        }
+        assert_eq!(reviewer.0.load(Ordering::Relaxed), 2);
+    };
+    timeout(FORWARD_TIMEOUT, async { tokio::join!(origin, requests) })
+        .await
+        .unwrap();
+    assert_eq!(
+        listener.into_std().unwrap().accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
 }
 
 #[tokio::test]

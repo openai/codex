@@ -173,6 +173,14 @@ can recognize known inputs but cannot inspect their contents. Treat hashes as
 sensitive. Return the JSON string `"allow_once"` and close this stream to approve
 only that request. A boolean, malformed answer, timeout or disconnect denies it.
 
+For HTTPS misses, enable `network.mitm` and supply `--mitm-ca-certificate`
+and `--mitm-ca-key`. Only the public certificate belongs in the client's trust
+store. CONNECT starts a local TLS handshake. The proxy allows up to 32 pending
+review handshakes, each with a 10-second deadline. This deadline does not
+apply to established tunnels. Every inner request gets a fresh
+decision with `protocol: "https_connect"`, including repeats on the same tunnel.
+Without interception only plain HTTP misses can be reviewed.
+
 ### Run under a supervisor
 
 For a host supervisor, `--http-addr 127.0.0.1:0` and `--socks-addr 127.0.0.1:0`
