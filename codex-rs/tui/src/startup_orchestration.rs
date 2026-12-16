@@ -1052,7 +1052,7 @@ pub(super) async fn run_main_inner(
 
     let (tui_file_layer, _tui_file_log_guard) = if config_toml_log_dir_configured {
         let log_dir = config.log_dir.clone();
-        std::fs::create_dir_all(&log_dir)?;
+        crate::session_logs::create_log_root(&log_dir)?;
         let mut log_file_opts = OpenOptions::new();
         log_file_opts.create(true).append(true);
 
@@ -1088,6 +1088,7 @@ pub(super) async fn run_main_inner(
 
     let feedback = codex_feedback::CodexFeedback::new();
     let feedback_layer = feedback.logger_layer();
+    let (session_logs, _log_guard) = crate::session_logs::start(config.log_dir.clone());
     let feedback_metadata_layer = feedback.metadata_layer();
 
     if cli.oss && model_provider_override.is_some() {
@@ -1134,6 +1135,7 @@ pub(super) async fn run_main_inner(
     let _ = tracing_subscriber::registry()
         .with(tui_file_layer)
         .with(feedback_layer)
+        .with(session_logs)
         .with(feedback_metadata_layer)
         .with(log_db_layer)
         .with(otel_logger_layer)

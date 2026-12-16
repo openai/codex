@@ -217,6 +217,7 @@ mod service_tier_resolution;
 mod session_archive_commands;
 mod session_lock;
 mod session_log;
+mod session_logs;
 mod session_queue_commands;
 mod session_resume;
 mod session_start;
