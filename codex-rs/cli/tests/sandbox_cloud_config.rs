@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::process::Command;
 use std::process::Output;
 
@@ -9,6 +10,7 @@ use codex_config::ConfigLoadOptions;
 use codex_config::types::AuthCredentialsStoreMode;
 use codex_core::config::load_config_toml_with_layer_stack;
 use codex_utils_absolute_path::AbsolutePathBuf;
+use codex_utils_cargo_bin::cargo_bin;
 use pretty_assertions::assert_eq;
 #[cfg(target_os = "linux")]
 use pretty_assertions::assert_ne;
@@ -101,6 +103,7 @@ credential_masking = true
     }]}});
     let read = r#"printf '%s\n' "$GH_TOKEN"; cat "$1""#;
     let Some((_, output)) = run_cloud_sandbox_command(
+        &cargo_bin("codex")?,
         &["-P", "managed-cloud", "--include-managed-config"],
         bundle,
         |cmd| {
@@ -126,10 +129,131 @@ credential_masking = true
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sandbox_masks_a_credential_file_read_by_path_and_redirected_stdin() -> Result<()> {
+    // Projection enumerates siblings along this path. Shared /tmp can exceed its limit.
+    let dir = match std::env::var_os("CODEX_TEST_REQUIRED_CREDENTIAL_PROJECTION_PARENT") {
+        Some(parent) => TempDir::new_in(parent)?,
+        None => TempDir::new_in("/var/tmp").or_else(|_| TempDir::new())?,
+    };
+    let file = dir.path().canonicalize()?.join("token");
+    let token = b"synthetic-credential-for-redirects\n";
+    std::fs::write(&file, token)?;
+    let stdin = std::fs::File::open(&file)?;
+    let log = dir.path().join("output.log");
+    let stdout = std::fs::File::create(&log)?;
+    let policy = format!(
+        r#"
+[features]
+credential_masking = true
+network_proxy = true
+
+[permissions.base]
+extends = ":read-only"
+
+[permissions.base.network]
+enabled = true
+
+[permissions.base.credentials]
+mask_files = true
+files = [{{ path = {file:?}, url_prefixes = ["https://api.example/"] }}]
+"#
+    );
+    let bundle = json!({
+        "config_toml": {"enterprise_managed": [{
+            "id": "build", "name": "Build profile",
+            "contents": "[permissions.build]\nextends = 'base'",
+        }]},
+        "requirements_toml": {"enterprise_managed": [{
+            "id": "file-policy", "name": "File policy", "contents": policy,
+        }]},
+    });
+    // The helper starts without Bazel's runfiles environment. Give it the
+    // same adjacent bwrap executable it can discover in a local build.
+    let codex = if std::env::var_os("CARGO_BIN_EXE_bwrap").is_some() {
+        for name in ["codex", "bwrap"] {
+            codex_utils_cargo_bin::copy_executable(&cargo_bin(name)?, &dir.path().join(name))?;
+        }
+        dir.path().join("codex")
+    } else {
+        cargo_bin("codex")?
+    };
+    let Some((_, output)) = run_cloud_sandbox_command(
+        &codex,
+        &["-P", "build", "--include-managed-config"],
+        bundle,
+        |cmd| {
+            let script =
+                r#"test -p /proc/self/fd/0 && test -p /proc/self/fd/1 && cmp - "$1" && cat "$1""#;
+            cmd.stdin(stdin)
+                .stdout(stdout)
+                .args(["/bin/sh", "-c", script, "sh"])
+                .arg(&file);
+        },
+    )
+    .await?
+    else {
+        return Ok(());
+    };
+    if !output.status.success() {
+        eprintln!("skipping credential file assertions: nested bubblewrap is unavailable");
+        return Ok(());
+    }
+    let masked = std::fs::read(log)?;
+    assert_eq!(masked.len(), token.len());
+    assert_eq!(masked.last(), Some(&b'\n'));
+    assert!(
+        masked[..masked.len() - 1]
+            .iter()
+            .all(u8::is_ascii_alphanumeric)
+    );
+    assert_eq!(std::fs::read(file)?.as_slice(), token);
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn conflicting_file_rules_do_not_append_a_diagnostic_to_the_credential() -> Result<()> {
+    let home = TempDir::new()?;
+    let file = home.path().join("token");
+    let token = b"synthetic-credential\n";
+    std::fs::write(&file, token)?;
+    std::fs::write(
+        home.path().join("config.toml"),
+        format!(
+            r#"
+[features]
+credential_masking = true
+[permissions.build]
+extends = ":read-only"
+[permissions.build.credentials]
+mask_files = true
+files = [
+    {{ path = {file:?}, url_prefixes = ["https://one.example/"] }},
+    {{ path = {file:?}, url_prefixes = ["https://two.example/"] }},
+]
+"#
+        ),
+    )?;
+    let mut cli = Command::new(cargo_bin("codex")?);
+    cli.current_dir(home.path())
+        .env("CODEX_HOME", home.path())
+        .args(["sandbox", "-P", "build", "--", "true"]);
+    let output = cli.output()?;
+    assert!(!output.status.success());
+    assert!(String::from_utf8(output.stderr)?.contains("conflicting credential rules"));
+
+    let stderr = std::fs::OpenOptions::new().append(true).open(&file)?;
+    assert!(!cli.stderr(stderr).output()?.status.success());
+    assert_eq!(std::fs::read(file)?.as_slice(), token);
+    Ok(())
+}
+
 async fn run_cloud_sandbox(args: &[&str], bundle: Value) -> Result<Option<TempDir>> {
-    let codex = codex_utils_cargo_bin::cargo_bin("codex")?;
-    let Some((home, output)) = run_cloud_sandbox_command(args, bundle, |cmd| {
-        cmd.arg(codex).arg("--version");
+    let codex = cargo_bin("codex")?;
+    let Some((home, output)) = run_cloud_sandbox_command(&codex, args, bundle, |cmd| {
+        cmd.arg(&codex).arg("--version");
     })
     .await?
     else {
@@ -145,6 +269,7 @@ async fn run_cloud_sandbox(args: &[&str], bundle: Value) -> Result<Option<TempDi
 }
 
 async fn run_cloud_sandbox_command(
+    codex: &Path,
     args: &[&str],
     bundle: Value,
     child: impl FnOnce(&mut Command),
@@ -203,9 +328,8 @@ async fn run_cloud_sandbox_command(
         .mount(&server)
         .await;
 
-    let codex = codex_utils_cargo_bin::cargo_bin("codex")?;
     let chatgpt_base_url_override = format!("chatgpt_base_url=\"{chatgpt_base_url}\"");
-    let mut cli = Command::new(&codex);
+    let mut cli = Command::new(codex);
     cli.current_dir(codex_home.path())
         .env("CODEX_HOME", codex_home.path())
         .env("NO_PROXY", "127.0.0.1,localhost")

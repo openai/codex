@@ -430,6 +430,8 @@ action = ["token"]
     let managed = r#"
 [permissions.network]
 enabled = true
+[permissions.bridge.credentials]
+mask_files = false
 [permissions.documents]
 extends = "network"
 [permissions.documents.network.mitm]

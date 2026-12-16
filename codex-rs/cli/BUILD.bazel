@@ -13,6 +13,9 @@ codex_rust_crate(
     extra_binaries = [
         "//codex-rs/bwrap:bwrap",
     ],
+    # Bazel's outer sandbox can bind-mount the fixture twice. The CLI's own
+    # Linux sandbox must reject that layout to keep the original file private.
+    integration_test_tags = {"cli-sandbox_cloud_config-test": ["local"]},
     linux_python_tests = ["cli-exec_mcp_shutdown-test"],
     rustc_flags_extra = MACOS_WEBRTC_RUSTC_LINK_FLAGS,
     test_data_extra = glob(["src/**/snapshots/**"]),

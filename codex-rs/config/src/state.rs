@@ -16,6 +16,7 @@ use crate::ConfigLayerSource;
 use crate::ProfileV2Name;
 use crate::guardian_policy::GuardianFallbackLayer;
 use crate::guardian_policy::copy_guardian_requirements;
+use crate::permissions_toml::PermissionsToml;
 use crate::shell_environment_policy::validate_shell_environment_policy_filter_config;
 use crate::types::AppsConfigToml;
 use codex_features::FeaturePolicy;
@@ -440,6 +441,7 @@ impl ConfigLayerStack {
                 .permissions
                 .iter()
                 .flat_map(|permissions| permissions.profiles.iter())
+                .filter(|(_, profile)| !profile.is_credentials_only())
                 .map(|(name, profile)| {
                     (
                         name.clone(),
@@ -451,6 +453,25 @@ impl ConfigLayerStack {
                     )
                 }),
         )
+    }
+
+    /// Return the original permissions only when a project overrides them.
+    pub fn permissions_before_project(&self) -> std::io::Result<Option<PermissionsToml>> {
+        let Some((trusted, effective)) = crate::loader::project_permission_views(
+            self.layers_low_to_high()
+                .map(|layer| (&layer.name, &layer.config)),
+        ) else {
+            return Ok(None);
+        };
+        if trusted == effective {
+            return Ok(None);
+        }
+        trusted
+            .get("permissions")
+            .cloned()
+            .map(TomlValue::try_into)
+            .transpose()
+            .map_err(std::io::Error::other)
     }
 
     pub fn feature_policy(&self) -> FeaturePolicy {

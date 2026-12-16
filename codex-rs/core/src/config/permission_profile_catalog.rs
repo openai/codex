@@ -31,6 +31,13 @@ pub fn permission_profile_catalog(
     config_layer_stack: &ConfigLayerStack,
     context: &ConfigPathContext,
 ) -> std::io::Result<Vec<PermissionProfileCatalogEntry>> {
+    let permissions = effective_permission_profiles(config_layer_stack)?;
+    permission_profile_catalog_from_permissions(config_layer_stack, permissions.as_ref(), context)
+}
+
+pub(super) fn effective_permission_profiles(
+    config_layer_stack: &ConfigLayerStack,
+) -> std::io::Result<Option<PermissionsToml>> {
     let permissions = config_layer_stack
         .effective_config()
         .get("permissions")
@@ -38,10 +45,7 @@ pub fn permission_profile_catalog(
         .map(toml::Value::try_into::<PermissionsToml>)
         .transpose()
         .map_err(std::io::Error::other)?;
-    let requirements_toml = config_layer_stack.requirements_toml();
-    let permissions = merge_managed_permission_profiles(permissions.as_ref(), requirements_toml)?;
-
-    permission_profile_catalog_from_permissions(config_layer_stack, permissions.as_ref(), context)
+    merge_managed_permission_profiles(permissions.as_ref(), config_layer_stack.requirements_toml())
 }
 
 pub(super) fn permission_profile_catalog_from_permissions(

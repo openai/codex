@@ -45,67 +45,66 @@ impl PermissionsToml {
     where
         F: FnMut(&str) -> Option<PermissionProfileToml>,
     {
-        let mut profile_names = Vec::new();
         let mut profiles = Vec::new();
-        let mut next_profile_name = profile_name.to_string();
-        let mut referenced_by: Option<String> = None;
-
-        loop {
-            if let Some(cycle_start) = profile_names
-                .iter()
-                .position(|name| name == &next_profile_name)
-            {
-                let cycle = profile_names[cycle_start..]
-                    .iter()
-                    .cloned()
-                    .chain(std::iter::once(next_profile_name))
-                    .collect::<Vec<_>>();
-                return Err(PermissionProfileResolutionError::Cycle { cycle });
-            }
-
+        profile_ancestry(Some(profile_name), |name, child| {
             let profile = self
                 .entries
-                .get(&next_profile_name)
+                .get(name)
                 .cloned()
-                .or_else(|| parent_profile(&next_profile_name))
-                .ok_or_else(|| {
-                    referenced_by.as_deref().map_or_else(
-                        || PermissionProfileResolutionError::UndefinedProfile {
-                            profile_name: next_profile_name.clone(),
-                        },
-                        |referenced_by| {
-                            if next_profile_name.starts_with(':') {
-                                PermissionProfileResolutionError::UnsupportedBuiltInParent {
-                                    profile_name: referenced_by.to_string(),
-                                    parent_profile_name: next_profile_name.clone(),
-                                }
-                            } else {
-                                PermissionProfileResolutionError::UndefinedParent {
-                                    profile_name: referenced_by.to_string(),
-                                    parent_profile_name: next_profile_name.clone(),
-                                }
-                            }
-                        },
-                    )
+                .or_else(|| parent_profile(name))
+                .ok_or_else(|| match child {
+                    None => PermissionProfileResolutionError::UndefinedProfile {
+                        profile_name: name.to_string(),
+                    },
+                    Some(child) if name.starts_with(':') => {
+                        PermissionProfileResolutionError::UnsupportedBuiltInParent {
+                            profile_name: child.to_string(),
+                            parent_profile_name: name.to_string(),
+                        }
+                    }
+                    Some(child) => PermissionProfileResolutionError::UndefinedParent {
+                        profile_name: child.to_string(),
+                        parent_profile_name: name.to_string(),
+                    },
                 })?;
-            let parent_profile_name = profile.extends.clone();
-
-            profile_names.push(next_profile_name.clone());
-
-            if let Some(parent_profile_name) = parent_profile_name {
-                profiles.push(profile);
-                referenced_by = Some(next_profile_name);
-                next_profile_name = parent_profile_name;
-                continue;
-            }
-
-            let profile = profiles
-                .into_iter()
-                .rev()
-                .try_fold(profile, merge_permission_profiles)?;
-            return Ok(profile);
-        }
+            let parent = profile.extends.clone();
+            profiles.push(profile);
+            Ok(parent)
+        })?;
+        let root =
+            profiles
+                .pop()
+                .ok_or_else(|| PermissionProfileResolutionError::UndefinedProfile {
+                    profile_name: profile_name.to_string(),
+                })?;
+        profiles
+            .into_iter()
+            .rev()
+            .try_fold(root, merge_permission_profiles)
     }
+}
+
+/// Walk from the selected profile to its root. The caller chooses which layers
+/// can supply each parent and whether a missing declaration is an error.
+pub(crate) fn profile_ancestry(
+    profile_name: Option<&str>,
+    mut parent: impl FnMut(
+        &str,
+        Option<&str>,
+    ) -> Result<Option<String>, PermissionProfileResolutionError>,
+) -> Result<Vec<String>, PermissionProfileResolutionError> {
+    let mut names: Vec<String> = Vec::new();
+    let mut next = profile_name.map(str::to_owned);
+    while let Some(name) = next {
+        if let Some(start) = names.iter().position(|seen| seen == &name) {
+            let mut cycle = names.split_off(start);
+            cycle.push(name);
+            return Err(PermissionProfileResolutionError::Cycle { cycle });
+        }
+        next = parent(&name, names.last().map(String::as_str))?;
+        names.push(name);
+    }
+    Ok(names)
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq, JsonSchema)]
@@ -119,15 +118,38 @@ pub struct PermissionProfileToml {
     pub credentials: Option<CredentialPermissionsToml>,
 }
 
+impl PermissionProfileToml {
+    /// A credential-only table can constrain a sandbox profile defined by another source.
+    pub fn is_credentials_only(&self) -> bool {
+        matches!(
+            self,
+            Self {
+                credentials: Some(settings),
+                description: None,
+                extends: None,
+                workspace_roots: None,
+                filesystem: None,
+                network: None,
+            } if *settings != CredentialPermissionsToml::default()
+        )
+    }
+}
+
 /// In `requirements.toml`, `[permissions.credentials]` sets shared credential policy and
 /// `[permissions.<profile>.credentials]` sets policy for a named profile.
 /// Omit the shared table until it contains a supported policy setting.
 /// In `config.toml`, credentials use the named-profile form alongside filesystem and network.
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct CredentialPermissionsToml {}
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq, JsonSchema)]
+pub struct CredentialPermissionsToml {
+    /// Mask credential files for standalone Linux sandbox commands. Managed settings take precedence. Defaults to false.
+    pub mask_files: Option<bool>,
+    /// File rules applied when file masking is enabled.
+    // Config path resolution updates arrays by position. Deduplicate only after loading.
+    pub files: Option<Vec<CredentialFileRule>>,
+}
 
-/// A credential file and the HTTPS destinations that can receive its value.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, PartialOrd, Ord, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct CredentialFileRule {
     /// Absolute literal path to the credential file.
     pub path: String,
@@ -135,6 +157,19 @@ pub struct CredentialFileRule {
     pub extract: Option<String>,
     /// HTTPS destinations where the broker can restore the credential.
     pub url_prefixes: Vec<String>,
+}
+
+impl CredentialPermissionsToml {
+    pub(crate) fn constrain_with(&mut self, other: &Self) {
+        if self.mask_files != Some(false) {
+            self.mask_files = other.mask_files.or(self.mask_files);
+        }
+        if let Some(files) = &other.files {
+            self.files
+                .get_or_insert_default()
+                .extend(files.iter().cloned());
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]

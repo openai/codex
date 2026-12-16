@@ -44,8 +44,11 @@ use crate::browser_computer_use_requirements::ComputerUseRequirementsToml;
 use crate::config_toml::ConfigToml;
 use crate::mcp_requirements::validate_mcp_server_requirement;
 use crate::mcp_types::AppToolApproval;
+use crate::permissions_toml::CredentialFileRule;
 use crate::permissions_toml::CredentialPermissionsToml;
 use crate::permissions_toml::PermissionProfileToml;
+use crate::permissions_toml::PermissionsToml;
+use crate::permissions_toml::profile_ancestry;
 use crate::types::AuthCredentialsStoreMode;
 use crate::types::FeedbackConfigToml;
 use crate::types::OtelConfigToml;
@@ -753,6 +756,7 @@ struct RawFilesystemRequirementsToml {
     workspace_roots: Option<serde::de::IgnoredAny>,
     filesystem: Option<serde::de::IgnoredAny>,
     network: Option<serde::de::IgnoredAny>,
+    credentials: Option<serde::de::IgnoredAny>,
 }
 
 impl<'de> Deserialize<'de> for FilesystemRequirementsToml {
@@ -768,6 +772,7 @@ impl<'de> Deserialize<'de> for FilesystemRequirementsToml {
             workspace_roots,
             filesystem,
             network,
+            credentials,
         } = raw;
 
         if description.is_some()
@@ -775,6 +780,7 @@ impl<'de> Deserialize<'de> for FilesystemRequirementsToml {
             || workspace_roots.is_some()
             || filesystem.is_some()
             || network.is_some()
+            || credentials.is_some()
         {
             return Err(D::Error::custom(
                 "`permissions.filesystem` is reserved for requirements-level filesystem constraints and cannot define a profile",
@@ -801,6 +807,80 @@ pub struct PermissionsRequirementsToml {
 }
 
 impl PermissionsRequirementsToml {
+    /// Resolve managed policy first. A personal profile can opt in only if
+    /// managed policy makes no choice, and only with its own file rules.
+    pub fn credential_files_for_profile(
+        &self,
+        profile_id: Option<&str>,
+        profiles: &PermissionsToml,
+        user: Option<&toml::Table>,
+    ) -> std::io::Result<Vec<CredentialFileRule>> {
+        let mut managed = self.credentials.clone().unwrap_or_default();
+        let mut personal = CredentialPermissionsToml::default();
+        // Follow the sandbox's profile chain, but never take file grants from merged config.
+        let ancestry = profile_ancestry(profile_id, |id, _| {
+            Ok(profiles
+                .entries
+                .get(id)
+                .and_then(|profile| profile.extends.clone()))
+        })
+        .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidInput, err))?;
+        for id in ancestry {
+            if let Some(policy) = self.profiles.get(&id).and_then(|p| p.credentials.as_ref()) {
+                managed.constrain_with(policy);
+            }
+            // Other user fields can be partial until combined with system config.
+            if let Some(entry) = user.and_then(|u| u.get(&id)?.get("credentials")) {
+                let local: CredentialPermissionsToml =
+                    entry.clone().try_into().map_err(std::io::Error::other)?;
+                personal.mask_files = personal.mask_files.or(local.mask_files);
+                if let Some(files) = local.files {
+                    personal.files.get_or_insert_default().extend(files);
+                }
+            }
+        }
+        let settings = if managed.mask_files.is_some() {
+            managed
+        } else {
+            personal
+        };
+        if settings.mask_files != Some(true) {
+            return Ok(Vec::new());
+        }
+        let rules = settings.files.unwrap_or_default();
+        if rules.is_empty() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "file masking requires at least one credential file rule",
+            ));
+        }
+        let mut files = BTreeSet::new();
+        for mut file in rules {
+            file.url_prefixes.sort_unstable();
+            file.url_prefixes.dedup();
+            files.insert(file);
+        }
+        // The launcher needs every path to protect stderr before reporting conflicts.
+        Ok(files.into_iter().collect())
+    }
+
+    pub(crate) fn constrain_credentials(&mut self, other: &Self) {
+        if let Some(incoming) = &other.credentials {
+            self.credentials
+                .get_or_insert_default()
+                .constrain_with(incoming);
+        }
+        for (name, profile) in &other.profiles {
+            if let Some(incoming) = &profile.credentials {
+                let existing = self.profiles.entry(name.clone()).or_default();
+                existing
+                    .credentials
+                    .get_or_insert_default()
+                    .constrain_with(incoming);
+            }
+        }
+    }
+
     /// Split out the independent network policy without leaving an empty profile table behind.
     pub(crate) fn take_network(table: &mut Option<Self>) -> Option<Box<NetworkRequirementsToml>> {
         let permissions = table.as_mut()?;
@@ -855,6 +935,7 @@ where
             "workspace_roots",
             "filesystem",
             "network",
+            "credentials",
         ]
         .iter()
         .any(|key| table.contains_key(*key))

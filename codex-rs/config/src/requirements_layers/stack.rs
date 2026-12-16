@@ -14,6 +14,7 @@
 //!   merges span attributes and fields within each tracestate member by key.
 //! - `permissions.filesystem.deny_read` is a high-priority-first union across
 //!   layers.
+//! - Credential policy retains explicit denials and all file rules at shared and named scopes.
 //! - `auto_review.required_on_models` is a high-priority-first union across layers.
 
 use crate::ConfigRequirementsToml;
@@ -266,6 +267,11 @@ impl RequirementsLayerStack {
                 domain_fields.hooks.clone(),
                 &layer.source,
             )?;
+            if let (Some(existing), Some(incoming)) =
+                (&mut output.permissions, &domain_fields.permissions)
+            {
+                existing.value.constrain_credentials(incoming);
+            }
             deny_read.merge(domain_fields.permissions.clone(), &layer.source);
             auto_review_models.merge(domain_fields.auto_review.clone(), &layer.source);
         }

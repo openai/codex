@@ -1337,12 +1337,10 @@ fn self_contained_project_strip_policy(mitm: &TomlValue) -> bool {
     })
 }
 
-// A trusted repository can configure its sandbox, but cannot bind host credentials to a
-// new destination. Compare the actual layer merge with the same inputs minus project layers.
-pub(crate) fn validate_project_mitm_profiles<'a>(
+// Compare the same permission layers with and without the repository's overrides.
+pub(crate) fn project_permission_views<'a>(
     layers: impl Iterator<Item = (&'a ConfigLayerSource, &'a TomlValue)>,
-    managed: impl Iterator<Item = (String, Option<String>, bool)>,
-) -> io::Result<()> {
+) -> Option<(TomlValue, TomlValue)> {
     let layers: Vec<_> = layers
         .filter_map(|(source, config)| Some((source, config.get("permissions")?)))
         .collect();
@@ -1350,7 +1348,7 @@ pub(crate) fn validate_project_mitm_profiles<'a>(
         .iter()
         .any(|(source, _)| matches!(source, ConfigLayerSource::Project { .. }))
     {
-        return Ok(());
+        return None;
     }
 
     let mut trusted = TomlValue::Table(Default::default());
@@ -1365,7 +1363,18 @@ pub(crate) fn validate_project_mitm_profiles<'a>(
         }
         merge_toml_values(&mut effective, &overlay);
     }
+    Some((trusted, effective))
+}
 
+// A trusted repository can configure its sandbox, but cannot bind host credentials to a
+// new destination.
+pub(crate) fn validate_project_mitm_profiles<'a>(
+    layers: impl Iterator<Item = (&'a ConfigLayerSource, &'a TomlValue)>,
+    managed: impl Iterator<Item = (String, Option<String>, bool)>,
+) -> io::Result<()> {
+    let Some((trusted, effective)) = project_permission_views(layers) else {
+        return Ok(());
+    };
     let trusted = trusted.get("permissions").and_then(TomlValue::as_table);
     let effective = effective.get("permissions").and_then(TomlValue::as_table);
     let managed = managed.collect::<Vec<_>>();

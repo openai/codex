@@ -389,6 +389,11 @@ async fn start_command_under_sandbox(
                 // Returning an error would append a diagnostic to the credential.
                 std::process::exit(1);
             }
+            let mut paths = std::collections::BTreeSet::new();
+            anyhow::ensure!(
+                rules.iter().all(|rule| paths.insert(&rule.path)),
+                "conflicting credential rules for the same file"
+            );
             rules
         } else {
             Vec::new()

@@ -299,20 +299,19 @@ fn deserialize_allow_appshots() -> Result<()> {
 
 #[test]
 fn filesystem_requirements_table_cannot_define_a_permission_profile() {
-    let err = from_str::<ConfigRequirementsToml>(
-        r#"
-                [permissions.filesystem]
-                extends = ":workspace"
-            "#,
-    )
-    .expect_err("filesystem requirements cannot define a permission profile");
+    for profile_field in ["extends = ':workspace'", "credentials = {}"] {
+        let err = from_str::<ConfigRequirementsToml>(&format!(
+            "[permissions.filesystem]\n{profile_field}"
+        ))
+        .expect_err("filesystem requirements cannot define a permission profile");
 
-    assert!(
+        assert!(
             err.to_string().contains(
                 "`permissions.filesystem` is reserved for requirements-level filesystem constraints and cannot define a profile"
             ),
-            "unexpected error: {err:#}"
+            "{profile_field}: unexpected error: {err:#}"
         );
+    }
 }
 
 #[test]
@@ -324,6 +323,7 @@ fn network_requirements_table_cannot_define_a_permission_profile() {
         "workspace_roots = {}",
         "filesystem = {}",
         "network = {}",
+        "credentials = {}",
     ] {
         let err =
             from_str::<ConfigRequirementsToml>(&format!("[permissions.network]\n{profile_field}"))

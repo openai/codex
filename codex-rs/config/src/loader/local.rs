@@ -20,6 +20,7 @@ use crate::RequirementsLayerEntry;
 use crate::compose_requirements;
 use crate::default_project_root_markers;
 use crate::merge_toml_values;
+use crate::permissions_toml::PermissionProfileToml;
 use codex_file_system::ExecutorFileSystem;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use std::collections::BTreeMap;
@@ -224,6 +225,14 @@ pub(super) async fn load_local_config_layers_with_overrides(
             .as_table()
             .into_iter()
             .flatten()
+            .filter(|(_, profile)| {
+                // Credential-only overlays do not define the sandbox or its parent.
+                profile.get("credentials").is_none()
+                    || !(*profile)
+                        .clone()
+                        .try_into::<PermissionProfileToml>()
+                        .is_ok_and(|p| p.is_credentials_only())
+            })
             .map(|(name, profile)| {
                 (
                     name.clone(),

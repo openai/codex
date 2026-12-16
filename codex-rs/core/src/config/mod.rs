@@ -5304,9 +5304,50 @@ impl Config {
         };
     }
 
-    /// File masking stays off until permission profiles supply file rules.
+    /// File grants come from requirements or personal config, never from project or session layers.
     pub fn credential_file_rules(&self) -> std::io::Result<Vec<CredentialFileRule>> {
-        Ok(Vec::new())
+        if !self.features.enabled(Feature::CredentialMasking) {
+            return Ok(Vec::new());
+        }
+        let stack = &self.config_layer_stack;
+        let profiles =
+            permission_profile_catalog::effective_permission_profiles(stack)?.unwrap_or_default();
+        let user = stack.effective_user_config();
+        let user_profiles = user.as_ref().and_then(|c| c.get("permissions")?.as_table());
+        let empty = Default::default();
+        let policy = stack
+            .requirements_toml()
+            .permissions
+            .as_ref()
+            .unwrap_or(&empty);
+        let rules_for = |id| policy.credential_files_for_profile(id, &profiles, user_profiles);
+        let profile = self.permissions.active_permission_profile();
+        let rules = rules_for(profile.as_ref().map(|p| p.id.as_str()))?;
+        let Some(selected) = self.permissions.permission_profile_for_launch() else {
+            return Ok(rules);
+        };
+        if profile.is_none() && rules_for(Some(&selected.id))? != rules {
+            return Err(std::io::Error::new(
+                ErrorKind::InvalidInput,
+                "sandbox fallback would change required credential file masking",
+            ));
+        }
+        // A project may inherit masking, but changing an ancestor must not drop a protected file.
+        if let Some(original) = stack.permissions_before_project()?
+            && let Some(trusted) =
+                merge_managed_permission_profiles(Some(&original), stack.requirements_toml())?
+            && trusted.entries.contains_key(&selected.id)
+        {
+            let required =
+                policy.credential_files_for_profile(Some(&selected.id), &trusted, user_profiles)?;
+            if required.iter().any(|rule| !rules.contains(rule)) {
+                return Err(std::io::Error::new(
+                    ErrorKind::InvalidData,
+                    "project configuration cannot remove inherited credential file masking",
+                ));
+            }
+        }
+        Ok(rules)
     }
 
     pub fn managed_network_requirements_enabled(&self) -> bool {
@@ -5447,16 +5488,24 @@ fn merge_managed_permission_profiles(
     configured_permissions: Option<&PermissionsToml>,
     requirements_toml: &ConfigRequirementsToml,
 ) -> std::io::Result<Option<PermissionsToml>> {
+    // File masking settings alone do not define a sandbox profile.
+    let mut configured_permissions = configured_permissions.cloned();
+    if let Some(permissions) = &mut configured_permissions {
+        permissions
+            .entries
+            .retain(|_, profile| !profile.is_credentials_only());
+    }
+
     let managed_profiles = requirements_toml
         .permissions
         .as_ref()
         .map(|permissions| &permissions.profiles)
         .filter(|profiles| !profiles.is_empty());
     let Some(managed_profiles) = managed_profiles else {
-        return Ok(configured_permissions.cloned());
+        return Ok(configured_permissions);
     };
 
-    let mut merged_permissions = configured_permissions.cloned().unwrap_or_default();
+    let mut merged_permissions = configured_permissions.unwrap_or_default();
     for (profile_id, managed_profile) in managed_profiles {
         if merged_permissions.entries.contains_key(profile_id) {
             return Err(std::io::Error::new(
@@ -5465,6 +5514,9 @@ fn merge_managed_permission_profiles(
                     "requirements.toml permissions profile `{profile_id}` conflicts with a config-defined profile of the same name"
                 ),
             ));
+        }
+        if managed_profile.is_credentials_only() {
+            continue;
         }
         merged_permissions
             .entries

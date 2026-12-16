@@ -868,6 +868,67 @@ extends = ":workspace"
 }
 
 #[test]
+fn managed_file_rules_preserve_denials_and_normalize_destinations() -> anyhow::Result<()> {
+    let low = r#"
+[permissions.credentials]
+future_setting = true
+files = [{ path = "/token", url_prefixes = ["https://a.example/", "https://b.example/"] }]
+[permissions.build]
+extends = ":read-only"
+credentials.mask_files = true
+credentials.future_setting = true
+[permissions.team]
+extends = ":read-only"
+credentials.mask_files = false
+[permissions.conflict.credentials]
+mask_files = true
+files = [{ path = "/token", url_prefixes = ["https://a.example/private"] }]
+"#;
+    let high = r#"
+[permissions.credentials]
+files = [{ path = "/token", url_prefixes = ["https://b.example/", "https://a.example/", "https://a.example/"] }]
+[permissions.team.credentials]
+mask_files = true
+[permissions.conflict.credentials]
+files = [{ path = "/token", url_prefixes = ["https://a.example/", "https://b.example/"] }]
+"#;
+    let user: toml::Value = toml::from_str(
+        r#"
+[build.credentials]
+mask_files = false
+files = [{ path = "/other", url_prefixes = ["https://other.example/"] }]
+[child]
+extends = "team"
+credentials.mask_files = true
+"#,
+    )?;
+    let policy = compose(vec![layer("low", "Low", low), layer("high", "High", high)])?
+        .unwrap()
+        .permissions
+        .unwrap();
+    let profiles = user.clone().try_into()?;
+    let rules_for =
+        |profile_id| policy.credential_files_for_profile(profile_id, &profiles, user.as_table());
+
+    assert!(rules_for(/*profile_id*/ None)?.is_empty());
+    assert!(rules_for(Some("child"))?.is_empty());
+    // Distinct routes for the same path must reach the CLI's conflict check.
+    assert_eq!(rules_for(Some("conflict"))?.len(), 2);
+    assert_eq!(
+        rules_for(Some("build"))?,
+        vec![crate::permissions_toml::CredentialFileRule {
+            path: "/token".to_string(),
+            extract: None,
+            url_prefixes: vec![
+                "https://a.example/".to_string(),
+                "https://b.example/".to_string()
+            ],
+        }]
+    );
+    Ok(())
+}
+
+#[test]
 fn permissions_network_merges_with_higher_precedence_filesystem_requirements() {
     let denied_path = if cfg!(windows) {
         "C:\\secret"
