@@ -8,6 +8,7 @@ use serde_json::Value;
 
 pub(crate) mod compression;
 pub(crate) mod config;
+mod images;
 pub(crate) mod list;
 mod maintenance;
 pub(crate) mod metadata;
@@ -26,6 +27,7 @@ mod sqlite_metrics;
 pub mod state_db;
 mod writer_lock;
 
+pub use codex_context_fragments::UNAVAILABLE_IMAGE_TEXT;
 pub use codex_history::CompactedItem;
 pub use codex_history::CompactionResumeMetadata;
 pub use codex_history::InitialHistory;
@@ -58,7 +60,15 @@ pub fn parse_rollout_item(json: &str) -> serde_json::Result<RolloutItem> {
 /// Keep this JSON-specific workaround at the persistence boundary so history
 /// remains format-neutral and resume and projection use the same item decoder.
 /// Remove it once Serde supports format-specific buffering.
-pub fn decode_rollout_line(value: Value) -> serde_json::Result<RolloutLine> {
+pub fn decode_rollout_line(mut value: Value) -> serde_json::Result<RolloutLine> {
+    // Keep the inline fallback for readers until paginated history can resolve references.
+    if let Some(fields) = value.as_object_mut() {
+        fields.remove("images");
+    }
+    decode_stored_rollout_line(value)
+}
+
+fn decode_stored_rollout_line(value: Value) -> serde_json::Result<RolloutLine> {
     let Value::Object(mut fields) = value else {
         return Err(serde_json::Error::custom(
             "rollout line must be a JSON object",
@@ -73,7 +83,9 @@ pub fn decode_rollout_line(value: Value) -> serde_json::Result<RolloutLine> {
         .map(serde_json::from_value::<Option<u64>>)
         .transpose()?
         .flatten();
-    let item = serde_json::from_value(Value::Object(fields))?;
+    let images = fields.remove("images");
+    let mut item = serde_json::from_value(Value::Object(fields))?;
+    images::envelope::decode(&mut item, images)?;
 
     Ok(RolloutLine {
         timestamp,
@@ -107,6 +119,7 @@ pub use codex_protocol::protocol::SessionMeta;
 pub use compression::RolloutCompressionTrigger;
 pub use compression::RolloutLineReader;
 pub use compression::existing_rollout_path;
+pub use compression::open_bounded_rollout_line_reader;
 pub use compression::open_rollout_line_reader;
 pub use compression::plain_rollout_path;
 pub use compression::read_rollout_lines;
@@ -121,12 +134,30 @@ pub async fn materialize_rollout_for_reference(
 ) -> std::io::Result<std::path::PathBuf> {
     compression::materialize_rollout_for_append(path, /*writer_lock*/ None).await
 }
+/// Identifies a private projection token. It is never a client URL.
+pub fn is_rollout_image_reference(value: impl AsRef<[u8]>) -> bool {
+    value
+        .as_ref()
+        .starts_with(images::IMAGE_REFERENCE_PREFIX.as_bytes())
+}
+
+pub use codex_state::rollout_images::FILENAME as IMAGE_DB_FILENAME;
+pub use codex_state::rollout_images::FeedbackImages;
 pub use codex_state::rollout_images::RolloutImageDb;
+pub use codex_state::rollout_images::RolloutImageOwner;
 pub use codex_state::rollout_images::has_thread_images;
 pub use codex_state::rollout_images::image_db_path;
 pub use config::Config;
 pub use config::RolloutConfig;
 pub use config::RolloutConfigView;
+pub use images::RolloutImage;
+pub use images::RolloutImageFields;
+pub use images::UnavailableRolloutImages;
+pub use images::envelope::encode_rollout_line;
+pub use images::externalize_rollout_images;
+pub use images::hydrate_rollout_image_fields;
+pub use images::rollout_image_dimensions;
+pub use images::rollout_image_references;
 pub use list::Cursor;
 pub use list::SortDirection;
 pub use list::ThreadItem;
@@ -147,6 +178,8 @@ pub use list::matches_cwd_filters;
 pub use list::parse_cursor;
 pub use list::prefetch_sibling_rollout_paths;
 pub use list::read_head_for_summary;
+pub use list::read_session_meta_from_bytes;
+pub use list::read_session_meta_from_lines;
 pub use list::read_session_meta_line;
 pub use list::read_thread_item_from_rollout;
 pub use list::rollout_date_parts;
@@ -169,10 +202,13 @@ pub use policy::persisted_rollout_items;
 pub use policy::should_persist_response_item;
 pub use policy::should_persist_response_item_for_memories;
 pub use recorder::RolloutGitInfo;
+pub use recorder::RolloutImageMode;
 pub use recorder::RolloutRecorder;
 pub use recorder::RolloutRecorderParams;
 pub use recorder::append_rollout_item_to_path;
 pub use recorder::collect_session_git_info;
+pub use recorder::rollout_image_home;
+pub use recorder::rollout_image_owner;
 pub use recorder::thread_item_from_state_metadata;
 pub use reverse_jsonl_scanner::ReverseJsonlScanner;
 pub use reverse_jsonl_scanner::ScanOutcome;

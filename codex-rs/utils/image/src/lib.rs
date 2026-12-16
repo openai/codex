@@ -19,7 +19,9 @@ use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::PngEncoder;
 use image::codecs::webp::WebPEncoder;
 use image::imageops::FilterType;
+use image::metadata::Orientation;
 
+const IMAGE_HEADER_BYTES: usize = 96 * 1024;
 const DATA_URL_PREFIX: &str = "data:";
 pub const PROMPT_IMAGE_PATCH_SIZE: u32 = 32;
 /// Maximum width or height used when resizing images before uploading.
@@ -323,6 +325,33 @@ pub fn load_data_url_for_prompt_uncached(
         prepare_for_prompt(Path::new("<data-url-image>"), &bytes, mode, decoder)?
             .resolve(&mut bytes),
     )
+}
+
+/// Reads display dimensions from at most a header's worth of base64, without decoding pixels.
+pub fn encoded_dimensions(encoded: &str) -> Option<[u32; 2]> {
+    let prefix = &encoded.as_bytes()[..encoded.len().min(IMAGE_HEADER_BYTES / 3 * 4)];
+    image_dimensions(&BASE64_STANDARD.decode(prefix).ok()?)
+}
+
+/// Reads display dimensions from the same bounded header for already decoded image bytes.
+pub fn image_dimensions(bytes: &[u8]) -> Option<[u32; 2]> {
+    let header = &bytes[..bytes.len().min(IMAGE_HEADER_BYTES)];
+    let mut decoder = ImageReader::new(Cursor::new(header))
+        .with_guessed_format()
+        .ok()?
+        .into_decoder()
+        .ok()?;
+    let (width, height) = decoder.dimensions();
+    if width == 0 || height == 0 {
+        return None;
+    }
+    Some(match decoder.orientation().ok()? {
+        Orientation::Rotate90
+        | Orientation::Rotate270
+        | Orientation::Rotate90FlipH
+        | Orientation::Rotate270FlipH => [height, width],
+        _ => [width, height],
+    })
 }
 
 /// Borrows the payload of a base64 image data URL without validating or decoding it.

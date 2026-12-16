@@ -3,13 +3,10 @@
 use std::collections::HashSet;
 
 use codex_attachment_store::AttachmentStore;
-use codex_context_fragments::AnnotatedContent;
-use codex_context_fragments::set_annotated_content;
-use codex_context_fragments::to_annotated_content;
+use codex_context_fragments::UNAVAILABLE_IMAGE_TEXT;
+use codex_context_fragments::replace_unavailable_message_images;
 use codex_protocol::models::AudioReference;
 use codex_protocol::models::ContentItem;
-use codex_protocol::models::ContentItemKind;
-use codex_protocol::models::ContentItemMetadata;
 use codex_protocol::models::FunctionCallOutputContentItem;
 use codex_protocol::models::ImageReference;
 use codex_protocol::models::ResponseItem;
@@ -65,33 +62,10 @@ pub(crate) async fn replace_unresolvable_media_files<'a>(
 
     for item in items {
         match item {
-            ResponseItem::Message { content, .. } => {
-                let mut unavailable = Vec::new();
-                for (index, part) in content.iter().enumerate() {
-                    if let ContentItem::InputImage {
-                        image: ImageReference::File { file_id },
-                        ..
-                    } = part
-                        && unavailable_file_ids.contains(file_id)
-                    {
-                        unavailable.push(index);
-                    }
-                }
-                if unavailable.is_empty() {
-                    continue;
-                }
-                let Some(mut content) = to_annotated_content(item) else {
-                    continue;
-                };
-                for index in unavailable {
-                    content[index] = AnnotatedContent::text(
-                        "[image unavailable]",
-                        ContentItemKind("images.unavailable".to_string()),
-                        ContentItemMetadata::harness(),
-                    );
-                }
-                let _ = set_annotated_content(item, content);
-            }
+            ResponseItem::Message { .. } => replace_unavailable_message_images(
+                item,
+                |image| matches!(image, ImageReference::File { file_id } if unavailable_file_ids.contains(file_id)),
+            ),
             ResponseItem::FunctionCallOutput { output, .. }
             | ResponseItem::CustomToolCallOutput { output, .. } => {
                 if let Some(content) = output.content_items_mut() {
@@ -100,7 +74,7 @@ pub(crate) async fn replace_unresolvable_media_files<'a>(
                             FunctionCallOutputContentItem::InputImage {
                                 image: ImageReference::File { file_id },
                                 ..
-                            } => (file_id, "[image unavailable]"),
+                            } => (file_id, UNAVAILABLE_IMAGE_TEXT),
                             FunctionCallOutputContentItem::InputAudio {
                                 audio: AudioReference::File { file_id },
                             } => (

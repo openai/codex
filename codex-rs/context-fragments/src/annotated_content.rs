@@ -3,6 +3,7 @@
 use codex_protocol::models::ContentItem;
 use codex_protocol::models::ContentItemKind;
 use codex_protocol::models::ContentItemMetadata;
+use codex_protocol::models::ImageReference;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::models::input_text;
 use codex_utils_string::plan_token_truncation;
@@ -13,6 +14,32 @@ pub struct AnnotatedContent {
     content: ContentItem,
     kind: ContentItemKind,
     metadata: ContentItemMetadata,
+}
+
+/// Model-visible text for an image that can no longer be read.
+pub const UNAVAILABLE_IMAGE_TEXT: &str = "[image unavailable]";
+
+/// Replaces only unavailable image parts, keeping text, positions and attribution together.
+pub fn replace_unavailable_message_images(
+    item: &mut ResponseItem,
+    unavailable: impl Fn(&ImageReference) -> bool,
+) {
+    let missing = |part: &ContentItem| matches!(part, ContentItem::InputImage { image, .. } if unavailable(image));
+    if let ResponseItem::Message { content, .. } = item
+        && content.iter().any(missing)
+        && let Some(mut parts) = to_annotated_content(item)
+    {
+        for part in &mut parts {
+            if missing(part.content()) {
+                *part = AnnotatedContent::text(
+                    UNAVAILABLE_IMAGE_TEXT,
+                    ContentItemKind(String::from("images.unavailable")),
+                    ContentItemMetadata::harness(),
+                );
+            }
+        }
+        set_annotated_content(item, parts);
+    }
 }
 
 /// Applies the string truncator's head/tail selection to the combined text.

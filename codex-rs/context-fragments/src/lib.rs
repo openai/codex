@@ -6,7 +6,9 @@ mod recap_prompt;
 mod side_conversation;
 
 pub use annotated_content::AnnotatedContent;
+pub use annotated_content::UNAVAILABLE_IMAGE_TEXT;
 pub use annotated_content::message_from_parts;
+pub use annotated_content::replace_unavailable_message_images;
 pub use annotated_content::set_annotated_content;
 pub use annotated_content::to_annotated_content;
 pub use annotated_content::truncate_annotated_text;

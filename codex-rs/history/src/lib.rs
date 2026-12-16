@@ -247,7 +247,7 @@ pub struct RealtimeSessionInputMetadata {
 pub struct ImageReplaySource {
     pub prepared_url_digest: Vec<u8>,
     pub detail: Option<codex_protocol::models::ImageDetail>,
-    pub original_data_url: Arc<String>,
+    pub original_data_url: Arc<str>,
 }
 
 impl std::fmt::Debug for ImageReplaySource {

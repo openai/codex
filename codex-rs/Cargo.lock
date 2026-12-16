@@ -5098,7 +5098,10 @@ name = "codex-rollout"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
+ "blake3",
  "chrono",
+ "codex-context-fragments",
  "codex-extension-items",
  "codex-file-search",
  "codex-git-utils",
@@ -5108,6 +5111,7 @@ dependencies = [
  "codex-state",
  "codex-utils-absolute-path",
  "codex-utils-cargo-bin",
+ "codex-utils-image",
  "codex-utils-output-truncation",
  "codex-utils-path",
  "codex-utils-process",

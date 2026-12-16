@@ -45,11 +45,18 @@ impl RolloutReader {
 ///
 /// Returns `None` for nonregular files. This retains an open representation while reading, so
 /// compression or materialization cannot invalidate the read after resolution.
+/// Custom attachments are distinct files, even when their names differ only by `.zst`.
 pub fn read_rollout_prefix(path: &Path, max_bytes: usize) -> io::Result<Option<Vec<u8>>> {
     if std::fs::metadata(path).is_ok_and(|metadata| !metadata.is_file()) {
         return Ok(None);
     }
-    let source = RolloutReader::open(path)?;
+    let source = if crate::rollout_id_from_path(path).is_some() {
+        RolloutReader::open(path)?
+    } else if path.extension().is_some_and(|ext| ext == "zst") {
+        RolloutReader::Compressed(File::open(path)?)
+    } else {
+        RolloutReader::Plain(File::open(path)?)
+    };
     let file = match &source {
         RolloutReader::Plain(file) | RolloutReader::Compressed(file) => file,
     };

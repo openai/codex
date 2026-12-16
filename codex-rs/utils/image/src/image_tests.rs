@@ -80,6 +80,30 @@ fn image_bytes_with_metadata(
     encoded
 }
 
+#[test]
+fn display_dimensions_match_for_encoded_and_decoded_rotated_images() {
+    let image = ImageBuffer::from_pixel(8, 4, Rgba([10u8, 20, 30, 255]));
+    for format in [ImageFormat::Png, ImageFormat::Jpeg, ImageFormat::WebP] {
+        let bytes = image_bytes_with_metadata(&image, format, TEST_RGB_ICC_PROFILE);
+        assert_eq!(image_dimensions(&bytes), Some([4, 8]));
+        assert_eq!(
+            encoded_dimensions(&BASE64_STANDARD.encode(&bytes)),
+            Some([4, 8])
+        );
+    }
+}
+
+#[test]
+fn display_dimensions_ignore_bytes_beyond_the_header() {
+    let image = ImageBuffer::from_pixel(8, 4, Rgba([10u8, 20, 30, 255]));
+    let mut bytes = image_bytes(&image, ImageFormat::Png);
+    bytes.resize(IMAGE_HEADER_BYTES, 0);
+    let encoded = BASE64_STANDARD.encode(&bytes);
+    assert_eq!(encoded_dimensions(&format!("{encoded}!")), Some([8, 4]));
+    assert_eq!(image_dimensions(b"not an image"), None);
+    assert_eq!(encoded_dimensions("!"), None);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn returns_original_image_when_within_bounds() {
     for (format, mime) in [

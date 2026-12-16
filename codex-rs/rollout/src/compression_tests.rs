@@ -152,6 +152,13 @@ async fn read_session_meta_line_preserves_pre_header_and_error_semantics() -> an
     write_rollout(&rollout_path, thread_id, "after metadata")?;
     let contents = fs::read_to_string(&rollout_path)?;
     let (session_meta, tail) = contents.split_once('\n').expect("session metadata line");
+    let mut bounded =
+        open_bounded_rollout_line_reader(&rollout_path, session_meta.len() + 1).await?;
+    assert_eq!(bounded.next_line().await?.as_deref(), Some(session_meta));
+    assert_eq!(
+        bounded.next_line().await.unwrap_err().kind(),
+        io::ErrorKind::FileTooLarge
+    );
     let mut session_meta = serde_json::from_str::<serde_json::Value>(session_meta)?;
     session_meta["payload"]
         .as_object_mut()

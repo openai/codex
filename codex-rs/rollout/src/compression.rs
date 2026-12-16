@@ -64,11 +64,25 @@ pub(crate) async fn file_modified_time(path: &Path) -> io::Result<Option<time::O
 /// If the requested path disappears during a representation transition, this briefly retries
 /// resolution so callers do not need to know which representation is on disk.
 pub async fn open_rollout_line_reader(path: &Path) -> io::Result<RolloutLineReader> {
+    open_line_reader(path, /*max_bytes*/ None).await
+}
+
+/// Reads at most the given number of decoded bytes, including JSONL delimiters.
+/// An oversized rollout returns an error even if its last record has no newline.
+/// Only canonical rollouts can switch representations. A custom attachment names one file.
+pub async fn open_bounded_rollout_line_reader(
+    path: &Path,
+    max_bytes: usize,
+) -> io::Result<RolloutLineReader> {
+    open_line_reader(path, Some(max_bytes)).await
+}
+
+async fn open_line_reader(path: &Path, max_bytes: Option<usize>) -> io::Result<RolloutLineReader> {
     let started_at = Instant::now();
     let mut metrics = ReadMetrics::default();
     let result = async {
         for _ in 0..MAX_NOT_FOUND_RETRIES {
-            match reader::open_once(path, &mut metrics).await {
+            match reader::open_once(path, &mut metrics, max_bytes).await {
                 Ok(reader) => return Ok(reader),
                 Err(err) if err.kind() == io::ErrorKind::NotFound => {
                     tokio::time::sleep(OPEN_ROLLOUT_LINE_READER_RETRY_DELAY).await;
@@ -76,7 +90,7 @@ pub async fn open_rollout_line_reader(path: &Path) -> io::Result<RolloutLineRead
                 Err(err) => return Err(err),
             }
         }
-        reader::open_once(path, &mut metrics).await
+        reader::open_once(path, &mut metrics, max_bytes).await
     }
     .await;
     metrics.duration = started_at.elapsed();
@@ -1370,28 +1384,53 @@ mod reader {
     use super::path;
     use tokio::io::AsyncBufReadExt;
 
+    struct LimitedRead<R>(io::Take<R>);
+
+    impl<R: Read> Read for LimitedRead<R> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            // Return every byte in the budget before probing for excess on the next read.
+            if self.0.limit() == 0 && !buf.is_empty() && self.0.get_mut().read(&mut [0])? != 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::FileTooLarge,
+                    "decoded rollout exceeds the size limit",
+                ));
+            }
+            self.0.read(buf)
+        }
+    }
+
     pub(super) async fn open_once(
         path: &Path,
         metrics: &mut ReadMetrics,
+        max_bytes: Option<usize>,
     ) -> io::Result<RolloutLineReaderInner> {
-        let path = path::existing_rollout_path(path)
-            .await
-            .unwrap_or_else(|| path.to_path_buf());
-        if path::is_compressed_rollout_path(path.as_path()) {
-            metrics.format = "zstd";
+        let path = if max_bytes.is_some() && crate::rollout_id_from_path(path).is_none() {
+            path.to_path_buf()
+        } else {
+            path::existing_rollout_path(path)
+                .await
+                .unwrap_or_else(|| path.to_path_buf())
+        };
+        let compressed = path::is_compressed_rollout_path(path.as_path());
+        metrics.format = if compressed { "zstd" } else { "plain" };
+        if compressed || max_bytes.is_some() {
             let reader = tokio::task::spawn_blocking(move || {
                 let input = File::open(path.as_path())?;
-                let decoder = super::read_diagnostics::DiagnosticDecoder::new(input)?;
-                Ok::<_, io::Error>(
-                    io::BufReader::new(Box::new(decoder) as Box<dyn Read + Send>).lines(),
-                )
+                let mut source: Box<dyn Read + Send> = if compressed {
+                    Box::new(super::read_diagnostics::DiagnosticDecoder::new(input)?)
+                } else {
+                    Box::new(input)
+                };
+                if let Some(max_bytes) = max_bytes {
+                    source = Box::new(LimitedRead(source.take(max_bytes as u64)));
+                }
+                Ok::<_, io::Error>(io::BufReader::new(source).lines())
             })
             .await
             .map_err(io::Error::other)
             .inspect_err(|err| metrics.failed("open", ReadFailureSource::TaskJoin, err))??;
             return Ok(RolloutLineReaderInner::Blocking(Some(reader)));
         }
-        metrics.format = "plain";
         let file = tokio::fs::File::open(path).await?;
         Ok(RolloutLineReaderInner::Plain(
             tokio::io::BufReader::new(file).lines(),

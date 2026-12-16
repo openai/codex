@@ -148,7 +148,7 @@ pub async fn extract_metadata_from_rollout(
     default_provider: &str,
 ) -> anyhow::Result<ExtractionOutcome> {
     let (items, _thread_id, parse_errors) =
-        RolloutRecorder::load_rollout_items(rollout_path).await?;
+        RolloutRecorder::load_stored_items(rollout_path).await?;
     if items.is_empty() {
         return Err(anyhow::anyhow!(
             "empty session file: {}",
