@@ -1567,6 +1567,75 @@ async fn queued_inter_agent_mail_does_not_restart_after_final_answer(final_answe
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hosted_mail_during_final_answer_wakes_root_on_next_turn() -> anyhow::Result<()> {
+    let (finish, gate) = oneshot::channel();
+    let mut answer = responses::ev_assistant_message("answer", "Delegated.");
+    answer["item"]["phase"] = json!("final_answer");
+    let (server, _) = start_streaming_sse_server(vec![
+        vec![
+            chunk(ev_response_created("first")),
+            chunk(ev_message_item_added("answer", "")),
+            gated_chunk(gate, vec![answer, ev_completed("first")]),
+        ],
+        response_completed_chunks("wake"),
+    ])
+    .await;
+    let mut extensions = codex_extension_api::ExtensionRegistryBuilder::new();
+    extensions.thread_lifecycle_contributor(Arc::new(super::agent_control::HostRuntime));
+    let test = test_codex()
+        .with_extensions(Arc::new(extensions.build()))
+        .with_config(|config| {
+            config.multi_agent_v2.disable_native_tools = true;
+            for feature in [
+                Feature::MultiAgentV2,
+                Feature::WakeOnAgentMessages,
+                Feature::DeferMailboxPreemption,
+            ] {
+                config.features.enable(feature).expect("enable hosted wake");
+            }
+        })
+        .build_with_streaming_server(&server)
+        .await?;
+
+    let codex = &test.codex;
+    submit_user_input(codex, "Delegate the work.").await;
+    wait_for_event(
+        codex,
+        |event| matches!(event, EventMsg::ItemStarted(item) if item.item.id() == "answer"),
+    )
+    .await;
+    let reply = InterAgentCommunication::new(
+        AgentPath::root().join("worker").expect("worker path"),
+        AgentPath::root(),
+        Vec::new(),
+        "Worker finished".to_string(),
+        /*trigger_turn*/ false,
+    )
+    .to_model_input_item();
+    codex.inject_response_items(vec![reply.clone()]).await?;
+    finish.send(()).expect("finish the final answer");
+
+    wait_for_successful_turn(codex).await;
+    wait_for_successful_turn(codex).await;
+    let requests = server.requests().await;
+    assert_eq!(requests.len(), 2);
+    let wake: Value = from_slice(&requests[1])?;
+    let mail = wake["input"]
+        .as_array()
+        .expect("wake input")
+        .iter()
+        .filter(|item| item["type"] == "agent_message")
+        .collect::<Vec<_>>();
+    let mail = responses::strip_metadata_from_json(json!(mail));
+    assert_eq!(
+        responses::strip_response_item_ids_from_json(mail),
+        json!([reply])
+    );
+    server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn injected_response_item_reopens_turn_after_final_answer() {
     const INITIAL_PROMPT: &str = "first prompt";
     const INJECTED_CONTEXT: &str = "late injected context";

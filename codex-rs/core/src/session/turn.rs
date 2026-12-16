@@ -458,6 +458,7 @@ pub(crate) async fn run_turn(
         PersistContext::TurnStart,
     )
     .await?
+    .blocked
     {
         return Ok(None);
     }
@@ -600,6 +601,7 @@ pub(crate) async fn run_turn(
             PersistContext::SteeredUserInput,
         )
         .await?
+        .blocked
         {
             break;
         }
@@ -1273,6 +1275,12 @@ async fn turn_diff_display_roots(step_context: &StepContext) -> Vec<(String, Pat
     display_roots
 }
 
+#[derive(Debug)]
+pub(crate) struct RecordedInputs {
+    blocked: bool,
+    pub(crate) deferred_mail_sequence: Option<u64>,
+}
+
 #[instrument(name = "run_hooks_and_record_inputs", level = "trace", skip_all)]
 pub(crate) async fn run_hooks_and_record_input_entries(
     sess: &Arc<Session>,
@@ -1281,7 +1289,7 @@ pub(crate) async fn run_hooks_and_record_input_entries(
     initial_input: Option<&[TurnInput]>,
     pending_input: &[InputQueueEntry],
     persist_context: PersistContext,
-) -> CodexResult<bool> {
+) -> CodexResult<RecordedInputs> {
     if let Some(pending) = turn_context.extension_data.get::<PendingToolContext>()
         && can_record_input(sess)
     {
@@ -1332,6 +1340,7 @@ pub(crate) async fn run_hooks_and_record_input_entries(
             TurnInput::ResponseItem(item) if matches!(item.item, ResponseItem::AgentMessage { .. })
         ));
     let mut checkpoint_agent_mail = false;
+    let mut deferred_mail_sequence = None;
     let mut blocked_input = false;
     let mut accepted_user_input = false;
     let mut input_error = None;
@@ -1380,7 +1389,14 @@ pub(crate) async fn run_hooks_and_record_input_entries(
                 persist_context
             };
             let is_user_input = matches!(input_item.as_ref(), TurnInput::UserInput { content, .. } if !content.is_empty());
-            if let Err(error) = record_pending_input(
+            let is_deferred_mail = persist_context == PersistContext::Standard
+                && turn_context.config.multi_agent_v2.disable_native_tools
+                && matches!(
+                    input_item.as_ref(),
+                    TurnInput::ResponseItem(item) if item.metadata.is_none()
+                        && super::inject::plaintext_agent_messages([&item.item]).is_some()
+                );
+            match record_pending_input(
                 sess,
                 turn_context,
                 model_info,
@@ -1390,10 +1406,12 @@ pub(crate) async fn run_hooks_and_record_input_entries(
             )
             .await
             {
-                // The batch has left the queue. Persist its unrelated siblings before failing.
-                input_error.get_or_insert(error);
-            } else if is_user_input {
-                accepted_user_input = true;
+                Ok(sequence) if is_deferred_mail => deferred_mail_sequence = sequence,
+                Ok(_) => accepted_user_input |= is_user_input,
+                Err(error) => {
+                    // The batch has left the queue. Persist its unrelated siblings before failing.
+                    input_error.get_or_insert(error);
+                }
             }
         }
     }
@@ -1409,7 +1427,10 @@ pub(crate) async fn run_hooks_and_record_input_entries(
         sess.conversation.stop_for_history_recovery().await;
         return Err(CodexErr::Io(error));
     }
-    Ok(blocked_input && !accepted_user_input)
+    Ok(RecordedInputs {
+        blocked: blocked_input && !accepted_user_input,
+        deferred_mail_sequence,
+    })
 }
 
 pub(crate) async fn record_delivered_additional_context(

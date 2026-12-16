@@ -823,6 +823,7 @@ pub(crate) async fn inspect_pending_input(
     }
 }
 
+/// Returns the history sequence for an injected response item.
 pub(crate) async fn record_pending_input(
     sess: &Arc<Session>,
     turn_context: &Arc<TurnContext>,
@@ -830,7 +831,8 @@ pub(crate) async fn record_pending_input(
     pending_input: TurnInput,
     additional_contexts: Vec<codex_hooks::HookContext>,
     persist_context: PersistContext,
-) -> std::io::Result<()> {
+) -> std::io::Result<Option<u64>> {
+    let mut response_item_sequence = None;
     match pending_input {
         TurnInput::UserInput {
             content,
@@ -849,8 +851,10 @@ pub(crate) async fn record_pending_input(
         }
         // Raw steers can imitate any context wrapper and have no verified source.
         TurnInput::ResponseItem(item) => {
-            sess.record_input_item(turn_context, model_info, item, InputOrigin::UNKNOWN)
-                .await?;
+            response_item_sequence = Some(
+                sess.record_input_item(turn_context, model_info, item, InputOrigin::UNKNOWN)
+                    .await?,
+            );
         }
         TurnInput::FunctionCallOutput(item) => {
             sess.record_input_item(turn_context, model_info, item.clone(), InputOrigin::UNKNOWN)
@@ -881,7 +885,7 @@ pub(crate) async fn record_pending_input(
         }
     }
     record_additional_contexts(sess, turn_context, additional_contexts).await;
-    Ok(())
+    Ok(response_item_sequence)
 }
 
 /// Processes finished async hook results at a safe turn boundary.

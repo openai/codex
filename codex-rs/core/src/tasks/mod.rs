@@ -951,6 +951,17 @@ impl Session {
             PersistContext::Standard,
         )
         .await;
+        let recheck_deferred_mail = if !pending_input.is_empty()
+            && can_continue
+            && !sampling_interrupted
+            && let Ok(recorded) = &record_result
+            && let Some(sequence) = recorded.deferred_mail_sequence
+        {
+            self.mark_deferred_mail_for_wake(&turn_context, sequence)
+                .await
+        } else {
+            false
+        };
         self.reject_realtime_handoffs_for_turn(&turn_context.sub_id)
             .await;
         if let Some(task) = unadmitted_task {
@@ -1190,7 +1201,7 @@ impl Session {
         if !private_guardian_completion && let Err(err) = self.flush_rollout().await {
             warn!("failed to flush rollout after emitting terminal turn event: {err}");
         }
-        if cleared_active_turn {
+        if cleared_active_turn || recheck_deferred_mail {
             self.maybe_start_turn_for_pending_work().await;
         }
         None

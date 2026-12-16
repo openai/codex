@@ -17,6 +17,7 @@ use codex_protocol::error::Result as CodexResult;
 use codex_protocol::models::AgentMessageInputContent;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::openai_models::ModelInfo;
+use codex_protocol::protocol::AgentStatus;
 use codex_protocol::protocol::InterAgentCommunication;
 use codex_protocol::protocol::MultiAgentVersion;
 use codex_thread_store::PersistContext;
@@ -79,6 +80,36 @@ impl Session {
         Ok(())
     }
 
+    fn hosted_mail_can_wake_root(&self) -> bool {
+        // Hosted children share the root's session ID without native lineage.
+        matches!(&self.agent_runtime, AgentRuntimeServices::Host(_))
+            && self.session_id() == SessionId::from(self.thread_id())
+            && (self.enabled(Feature::WakeOnAgentMessages) || self.has_outstanding_durable_sleep())
+    }
+
+    /// Record the reply's own sequence and return whether a completed replacement
+    /// may have checked for pending work before this reply was recorded.
+    pub(crate) async fn mark_deferred_mail_for_wake(
+        &self,
+        turn: &TurnContext,
+        recorded_through: u64,
+    ) -> bool {
+        if !turn.session_source.is_non_root_agent() && self.hosted_mail_can_wake_root() {
+            let mut state = self.state.lock().await;
+            state.pending_recorded_mail_sequence =
+                state.pending_recorded_mail_sequence.max(recorded_through);
+            // Check before this turn publishes its own completion. An interrupt
+            // also releases the slot, but must not restart the parent.
+            matches!(*self.agent_status.borrow(), AgentStatus::Completed(_))
+                && state
+                    .turn_attribution
+                    .as_ref()
+                    .is_some_and(|latest| latest.turn_id != turn.sub_id)
+        } else {
+            false
+        }
+    }
+
     /// Seal idle input before exposing its wake to the ordinary mailbox scheduler.
     pub(crate) async fn checkpoint_client_injection(
         self: &Arc<Self>,
@@ -88,11 +119,7 @@ impl Session {
             .await?;
         if let Some(recorded_through) = recorded_mail.filter(|sequence| *sequence > 0) {
             let eligible = if self.get_config().await.multi_agent_v2.disable_native_tools {
-                // Hosted children share the root's session ID without native lineage.
-                matches!(&self.agent_runtime, AgentRuntimeServices::Host(_))
-                    && self.session_id() == SessionId::from(self.thread_id())
-                    && (self.enabled(Feature::WakeOnAgentMessages)
-                        || self.has_outstanding_durable_sleep())
+                self.hosted_mail_can_wake_root()
             } else {
                 self.multi_agent_version()
                     .is_some_and(MultiAgentVersion::uses_v2_runtime)
@@ -384,7 +411,7 @@ impl Session {
         model_info: &ModelInfo,
         item: ResponseItemEnvelope,
         origin: InputOrigin,
-    ) -> std::io::Result<()> {
+    ) -> std::io::Result<u64> {
         let sealed_chunk = matches!(origin, InputOrigin::Transcript(_))
             && item
                 .metadata
@@ -406,7 +433,6 @@ impl Session {
             Some(origin),
         )
         .await
-        .map(|_| ())
     }
 
     /// Injects items into active work, or records them without starting a turn.
