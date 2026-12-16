@@ -22,7 +22,7 @@ Run `codex mcp add openaiDeveloperDocs --url https://developers.openai.com/mcp` 
 Visit the [OpenAI Developer Community](https://community.openai.com/c/codex/37) to share ideas with other Codex users.
 In a local conversation, you can run shell commands by starting your turn with `!` (e.g. `!ls`).
 Start a message with `/` to autocomplete slash commands.
-In the main chat, type `Esc Esc` from an empty, idle composer to browse and edit your past turns.
+In the main chat, press `Esc Esc` from an empty, idle composer to browse and edit your past turns.
 Codex supports key chords. When you see a keybind with a space like `a b`, it means press and release `a`, then press and release `b`.
 The leader key is {key:global.leader}. Press it to begin common key chords.
 You can submit a turn while Codex is working to steer its behavior.
