@@ -43,12 +43,27 @@ impl App {
     ) -> Result<AppRunControl> {
         let displayed_owner = self.selected_backend_id();
         let displayed_session = backends.registered_slot(displayed_owner);
+        let sessions = backends.picker_views();
+        let Some(first) = sessions.first() else {
+            self.add_session_picker_error("No session backends are available.".into());
+            self.chat_widget.maybe_send_next_queued_input();
+            return Ok(AppRunControl::Continue);
+        };
+        let (picker_owner, current_thread_id) = if backends.is_listening(displayed_owner) {
+            (
+                displayed_owner,
+                self.root_thread_id().or(self.current_displayed_thread_id()),
+            )
+        } else {
+            // The disconnected thread does not belong to the fallback backend.
+            (first.backend_id(), None)
+        };
         // Remove queued refreshes before aborting the active one, so cancellation
         // cannot start another Cloud page ahead of the picker's list requests.
         let active_owner = self.agents_overview.active_refresh.map(|(_, owner)| owner);
-        for session in backends.picker_views(displayed_owner) {
+        for session in &sessions {
             if Some(session.backend_id()) != active_owner {
-                self.cancel_cloud_inventory_refresh(&session).await;
+                self.cancel_cloud_inventory_refresh(session).await;
             }
         }
         if let Some(session) = active_owner.and_then(|owner| backends.session(owner)) {
@@ -56,20 +71,15 @@ impl App {
         }
         let selection =
             crate::resume_picker::run_resume_picker_from_existing_session_with_app_servers(
-                crate::uses_remote_workspace_or_environment(
-                    &self.app_server_target,
-                    &self.environment_manager,
-                ),
+                self.environment_manager
+                    .default_environment()
+                    .is_some_and(|environment| environment.is_remote()),
                 tui,
                 &self.config,
                 &self.local_settings,
-                /*show_all*/ false,
-                /*include_non_interactive*/ false,
-                crate::resume_picker::ResumePickerAppServers::new(
-                    backends.picker_views(displayed_owner),
-                    displayed_owner,
-                ),
-                self.root_thread_id().or(self.current_displayed_thread_id()),
+                self.backend_preference_context.local_cwd.as_deref(),
+                crate::resume_picker::ResumePickerAppServers::new(sessions, picker_owner),
+                current_thread_id,
             )
             .await;
         match selection {

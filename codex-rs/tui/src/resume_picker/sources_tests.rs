@@ -4,6 +4,7 @@
 use super::*;
 use crate::resume_picker::tests::make_row;
 use crate::resume_picker::tests::page;
+use crate::resume_picker::tests::render_picker_list;
 use pretty_assertions::assert_eq;
 fn source() -> (
     Source,
@@ -28,6 +29,7 @@ fn source() -> (
 }
 fn request(token: usize, cursor: Option<PageCursor>) -> PickerLoadRequest {
     PickerLoadRequest::Page(PageLoadRequest {
+        filter_owner: BackendId::new(),
         request_token: token,
         listing_token: token,
         cursor,
@@ -73,6 +75,101 @@ fn reply(token: usize, thread: ThreadId, cursor: Option<&str>) -> BackgroundEven
             /*reached_scan_cap*/ false,
         )),
     }
+}
+
+#[tokio::test]
+async fn directory_filters_only_query_the_backend_that_owns_the_directory() {
+    let (local, mut local_requests, local_events) = source();
+    let (cloud, mut cloud_requests, _cloud_events) = source();
+    let local_id = local.backend_id;
+    let cloud_id = cloud.backend_id;
+    let (output, mut events) = mpsc::unbounded_channel();
+    let PickerBackground { loader, task } = spawn(vec![cloud, local], output);
+    let cwd = PathBuf::from("/tmp/project");
+    let mut picker = PickerState::new(
+        local_id,
+        FrameRequester::test_dummy(),
+        loader,
+        ProviderFilter::All,
+        /*show_all*/ false,
+        Some(cwd.clone()),
+        SessionPickerAction::Resume,
+    );
+    picker.cloud_backends.insert(cloud_id);
+    picker.set_repo_filter_available(/*available*/ true);
+    picker.start_initial_load();
+    let toolbar = toolbar_for_width(&picker, /*width*/ 20).to_string();
+    insta::assert_snapshot!(toolbar.trim_end(), @"Filter: Cwd");
+    for mode in [SessionFilterMode::Cwd, SessionFilterMode::Repo] {
+        let mut request = next_page_request(&mut local_requests, "local listing").await;
+        assert_eq!(
+            (request.filter_mode, request.cwd_filter.as_ref()),
+            (mode, Some(&cwd))
+        );
+        // Fail Cwd immediately and Repo after a successful first page.
+        if mode == SessionFilterMode::Repo {
+            let mut row = make_row("/tmp/local.jsonl", "2025-01-01T00:00:00Z", "local session");
+            row.cwd = Some(cwd.clone());
+            row.thread_id = Some(ThreadId::new());
+            local_events
+                .send(BackgroundEvent::Page {
+                    request_token: request.request_token,
+                    search_token: None,
+                    mode: request.mode,
+                    page: Ok(page(
+                        vec![row],
+                        Some("next"),
+                        /*num_scanned_files*/ 1,
+                        /*reached_scan_cap*/ false,
+                    )),
+                })
+                .unwrap();
+            while picker.pagination.is_loading() {
+                picker
+                    .handle_background_event(next(&mut events).await)
+                    .await
+                    .unwrap();
+            }
+            picker.load_more_if_needed(LoadTrigger::Scroll);
+            request = next_page_request(&mut local_requests, "older sessions").await;
+        }
+        local_events
+            .send(BackgroundEvent::Page {
+                request_token: request.request_token,
+                search_token: None,
+                mode: request.mode,
+                page: Err(std::io::Error::other("local listing failed")),
+            })
+            .unwrap();
+        while picker.pagination.is_loading() {
+            picker
+                .handle_background_event(next(&mut events).await)
+                .await
+                .unwrap();
+        }
+        picker.handle_key(KeyCode::Tab.into()).await.unwrap();
+        if mode == SessionFilterMode::Cwd {
+            let list = render_picker_list(&picker, /*width*/ 72, /*height*/ 1);
+            insta::assert_snapshot!(list.trim_end(), @"Could not load sessions. Switch to All to see other backends.");
+        } else {
+            assert_eq!(picker.filtered_rows.len(), 1);
+            let label =
+                picker_footer_progress_label(&picker, /*list_height*/ 6, /*width*/ 72);
+            insta::assert_snapshot!(label.trim(), @"Could not load older sessions. Try All.");
+        }
+        picker.change_filter_mode(ToolbarValueDirection::Next);
+        assert_eq!(render_empty_state_line(&picker), loading_sessions_line());
+    }
+    // The first Cloud request must be the unfiltered listing.
+    for requests in [&mut local_requests, &mut cloud_requests] {
+        let page = next_page_request(requests, "all sessions").await;
+        assert_eq!(
+            (page.filter_mode, page.cwd_filter),
+            (SessionFilterMode::All, None)
+        );
+    }
+    drop(picker);
+    task.await.unwrap();
 }
 
 #[tokio::test]
