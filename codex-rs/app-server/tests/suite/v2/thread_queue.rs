@@ -3,12 +3,14 @@ use std::time::Duration;
 
 use anyhow::Context;
 use anyhow::Result;
+use app_test_support::ChatGptAuthFixture;
 use app_test_support::MockResponsesConfig;
 use app_test_support::TestAppServer;
 use app_test_support::create_escalated_command_execution_sse_response;
 use app_test_support::create_final_assistant_message_sse_response;
 use app_test_support::create_mock_responses_server_sequence;
 use app_test_support::create_mock_responses_server_sequence_unchecked;
+use app_test_support::write_chatgpt_auth;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use codex_app_server_protocol::ClientInfo;
@@ -25,6 +27,8 @@ use codex_app_server_protocol::ThreadItemPayload;
 use codex_app_server_protocol::ThreadListResponse;
 use codex_app_server_protocol::ThreadLoadedListParams;
 use codex_app_server_protocol::ThreadLoadedListResponse;
+use codex_app_server_protocol::ThreadMetadataUpdateParams;
+use codex_app_server_protocol::ThreadMetadataUpdateResponse;
 use codex_app_server_protocol::ThreadQueueAddParams;
 use codex_app_server_protocol::ThreadQueueAddResponse;
 use codex_app_server_protocol::ThreadQueueChangedNotification;
@@ -55,14 +59,22 @@ use codex_app_server_protocol::TurnStartParams;
 use codex_app_server_protocol::TurnStartResponse;
 use codex_app_server_protocol::TurnStatus;
 use codex_app_server_protocol::UserInput;
+use codex_app_server_protocol::WarningNotification;
+use codex_login::AuthCredentialsStoreMode;
 use codex_protocol::openai_models::ReasoningEffort;
+use core_test_support::responses::received_responses_requests;
 use core_test_support::skip_if_remote;
 use pretty_assertions::assert_eq;
 use serde_json::Value;
 use serde_json::json;
 use tempfile::TempDir;
+use test_case::test_case;
 use tokio::time::timeout;
+use wiremock::Mock;
 use wiremock::MockServer;
+use wiremock::ResponseTemplate;
+use wiremock::matchers::method;
+use wiremock::matchers::path;
 
 const READ_TIMEOUT: Duration = Duration::from_secs(/*secs*/ 10);
 
@@ -494,6 +506,7 @@ async fn idle_queue_dispatch_preserves_client_id() -> Result<()> {
         .find(|request| request.url.path().ends_with("/responses"))
         .context("queued turn did not reach the model")?;
     let body = request.body_json::<Value>()?;
+    assert!(body.get("access_programs").is_none());
     assert!(body["input"].to_string().contains("durable queued message"));
     let metadata_header = request
         .headers
@@ -857,8 +870,15 @@ async fn queue_start_while_active_returns_busy_and_preserves_the_queue() -> Resu
     Ok(())
 }
 
+#[test_case(Some(true), false, [Some("daybreak_blue"), Some("standard")]; "manual blue")]
+#[test_case(Some(false), true, [Some("standard"), Some("daybreak_blue")]; "automatic blue")]
+#[test_case(None, true, [None, Some("daybreak_blue")]; "unset stays implicit")]
 #[tokio::test]
-async fn queue_start_without_id_starts_the_head_when_idle() -> Result<()> {
+async fn queue_start_without_id_starts_the_head_when_idle(
+    initial_choice: Option<bool>,
+    next_choice: bool,
+    expected_programs: [Option<&str>; 2],
+) -> Result<()> {
     skip_if_remote!(
         Ok(()),
         "uses a host-local command and cwd fixture unavailable to remote executors"
@@ -869,14 +889,41 @@ async fn queue_start_without_id_starts_the_head_when_idle() -> Result<()> {
         create_final_assistant_message_sse_response("first queued message done")?,
         create_final_assistant_message_sse_response("second queued message done")?,
     ];
-    let (mut app, _codex_home, server) = queue_app(responses).await?;
+    let (mut app, _home, server) = daybreak_queue_app(responses).await?;
     let thread_id = app
-        .start_thread(ThreadStartParams::default())
+        .start_thread(ThreadStartParams {
+            daybreak_enabled: initial_choice,
+            ..Default::default()
+        })
         .await?
         .thread
         .id;
     let (active_turn_id, _approval_id) = start_blocked_turn(&mut app, &thread_id).await?;
     let first = queue_item(&mut app, submission(&thread_id, "first queued message")).await?;
+    // The first message starts manually after the toggle changes. The second drains on idle.
+    let _: ThreadMetadataUpdateResponse = app
+        .request(|request_id| ClientRequest::ThreadMetadataUpdate {
+            request_id,
+            params: ThreadMetadataUpdateParams {
+                thread_id: thread_id.clone(),
+                daybreak_enabled: Some(next_choice),
+                project_id: None,
+                git_info: None,
+            },
+        })
+        .await?;
+    let first = app
+        .request::<ThreadQueueUpdateResponse>(|request_id| ClientRequest::ThreadQueueUpdate {
+            request_id,
+            params: ThreadQueueUpdateParams {
+                thread_id: thread_id.clone(),
+                queued_submission_id: first.id,
+                input: vec![text("first queued message edited")],
+                responsesapi_client_metadata: None,
+            },
+        })
+        .await?
+        .queued_submission;
     let second = queue_item(&mut app, submission(&thread_id, "second queued message")).await?;
 
     let _: TurnInterruptResponse = app
@@ -924,23 +971,17 @@ async fn queue_start_without_id_starts_the_head_when_idle() -> Result<()> {
     }
     assert!(list_queue(&mut app, &thread_id).await?.data.is_empty());
 
-    let requests = server
-        .received_requests()
-        .await
-        .context("mock request capture unavailable")?;
-    let response_requests = requests
-        .iter()
-        .filter(|request| request.url.path().ends_with("/responses"))
-        .collect::<Vec<_>>();
+    let response_requests = received_responses_requests(&server).await;
     assert_eq!(response_requests.len(), 3);
-    for request in &response_requests[1..] {
+    for (request, program) in response_requests[1..].iter().zip(expected_programs) {
+        assert_eq!(
+            request.body_json().get("access_programs").cloned(),
+            program.map(|program| json!({"cyber": program}))
+        );
         let metadata_header = request
-            .headers
-            .get("x-codex-turn-metadata")
-            .context("queued model request is missing its x-codex-turn-metadata header")?
-            .to_str()
-            .context("queued turn metadata header is not valid ASCII")?;
-        let metadata: Value = serde_json::from_str(metadata_header)?;
+            .header("x-codex-turn-metadata")
+            .context("queued model request is missing its x-codex-turn-metadata header")?;
+        let metadata: Value = serde_json::from_str(&metadata_header)?;
         assert_eq!(metadata["turn_trigger"].as_str(), Some("queue"));
     }
     Ok(())
@@ -1031,6 +1072,135 @@ async fn a_new_turn_preserves_queued_messages_until_it_completes() -> Result<()>
     assert!(list_queue(&mut app, &thread_id).await?.data.is_empty());
 
     Ok(())
+}
+
+#[tokio::test]
+async fn idle_queue_warns_once_and_retains_messages_until_the_model_supports_daybreak() -> Result<()>
+{
+    let responses = vec![
+        create_final_assistant_message_sse_response("first done")?,
+        create_final_assistant_message_sse_response("second done")?,
+    ];
+    let (mut app, _home, server) = daybreak_queue_app(responses).await?;
+    let thread_id = app
+        .start_thread(ThreadStartParams {
+            model: Some("gpt-5.2".to_string()),
+            daybreak_enabled: Some(true),
+            ..Default::default()
+        })
+        .await?
+        .thread
+        .id;
+    let first = queue_item(&mut app, submission(&thread_id, "first")).await?;
+    let warning: WarningNotification =
+        timeout(READ_TIMEOUT, app.read_notification("warning")).await??;
+    assert_eq!(warning.thread_id.as_deref(), Some(thread_id.as_str()));
+    assert!(warning.message.contains("Queue paused"), "{warning:?}");
+    assert!(
+        warning.message.contains("does not advertise Daybreak"),
+        "{warning:?}"
+    );
+    // Adding another message wakes the same blocked head again.
+    let second = queue_item(&mut app, submission(&thread_id, "second")).await?;
+    assert_eq!(
+        list_queue(&mut app, &thread_id).await?.data,
+        vec![first, second]
+    );
+    assert!(received_responses_requests(&server).await.is_empty());
+
+    let update_id = app
+        .send_thread_settings_update_request(ThreadSettingsUpdateParams {
+            thread_id: thread_id.clone(),
+            model: Some("gpt-5.4".to_owned()),
+            ..Default::default()
+        })
+        .await?;
+    let _: ThreadSettingsUpdateResponse =
+        timeout(READ_TIMEOUT, app.read_response(update_id)).await??;
+    let _: ThreadQueueStartResponse = app
+        .request(|request_id| ClientRequest::ThreadQueueStart {
+            request_id,
+            params: ThreadQueueStartParams {
+                thread_id: thread_id.clone(),
+                queued_submission_id: None,
+            },
+        })
+        .await?;
+    for _ in 0..2 {
+        let completed: TurnCompletedNotification =
+            timeout(READ_TIMEOUT, app.read_notification("turn/completed")).await??;
+        assert_eq!(completed.turn.status, TurnStatus::Completed);
+    }
+    assert!(list_queue(&mut app, &thread_id).await?.data.is_empty());
+    assert!(
+        !app.pending_notification_methods()
+            .iter()
+            .any(|method| method == "warning")
+    );
+    let requests = received_responses_requests(&server).await;
+    assert_eq!(requests.len(), 2);
+    for request in requests {
+        assert_eq!(
+            request.body_json()["access_programs"],
+            json!({"cyber": "daybreak_blue"})
+        );
+    }
+    Ok(())
+}
+
+async fn daybreak_queue_app(
+    responses: Vec<String>,
+) -> Result<(TestAppServer, TempDir, MockServer)> {
+    let server = create_mock_responses_server_sequence(responses).await;
+    Mock::given(method("GET"))
+        .and(path("/v1/responses"))
+        .respond_with(ResponseTemplate::new(/*s*/ 426))
+        .mount(&server)
+        .await;
+    let home = TempDir::new()?;
+    let catalog = home.path().join("models.json");
+    let mut model = json!(codex_models_manager::model_info::model_info_from_slug(
+        "gpt-5.4"
+    ));
+    model["available_access_programs"] = json!({"cyber": ["standard", "daybreak_blue"]});
+    let mut standard = json!(codex_models_manager::model_info::model_info_from_slug(
+        "gpt-5.2"
+    ));
+    standard["available_access_programs"] = json!({"cyber": ["standard"]});
+    std::fs::write(&catalog, json!({"models": [model, standard]}).to_string())?;
+    std::fs::write(
+        home.path().join("config.toml"),
+        format!(
+            r#"model = "gpt-5.4"
+model_catalog_json = {}
+openai_base_url = "{}/v1"
+approval_policy = "on-request"
+approvals_reviewer = "user"
+cli_auth_credentials_store = "file"
+suppress_unstable_features_warning = true
+[features]
+daybreak_program_propagation = true
+"#,
+            serde_json::to_string(&catalog)?,
+            server.uri()
+        ),
+    )?;
+    write_chatgpt_auth(
+        home.path(),
+        ChatGptAuthFixture::new("queue-test-token")
+            .chatgpt_user_id("user")
+            .account_id("workspace")
+            .chatgpt_account_id("workspace")
+            .plan_type("pro"),
+        AuthCredentialsStoreMode::File,
+    )?;
+    let app = TestAppServer::builder()
+        .with_codex_home(home.path())
+        .with_mock_chatgpt_backend()
+        .without_managed_config()
+        .build_initialized()
+        .await?;
+    Ok((app, home, server))
 }
 
 async fn queue_app(responses: Vec<String>) -> Result<(TestAppServer, TempDir, MockServer)> {

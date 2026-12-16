@@ -25,6 +25,7 @@ use super::turn_context::NewTurnContextOptions;
 use super::turn_context::TurnContext;
 use crate::WithTurnExtensionData;
 use crate::agent::helper_daybreak::turn::DaybreakTurnAdmission;
+use crate::agent::helper_daybreak::turn::SavedProgramResolution;
 use crate::context::ContextualUserFragment;
 use crate::context::GuardianSenderMessages;
 use crate::context::world_state::AdditionalContextState;
@@ -109,7 +110,7 @@ impl TurnStartKind {
 struct PreparedTurnInputSettings {
     thread_settings_update: Option<SessionSettingsUpdate>,
     start_options: TurnStartOptions,
-    goal_admission: Option<DaybreakTurnAdmission>,
+    idle_admission: Option<DaybreakTurnAdmission>,
 }
 
 impl PreparedTurnInputSettings {
@@ -140,7 +141,7 @@ impl PreparedTurnInputSettings {
         Ok(Self {
             thread_settings_update,
             start_options,
-            goal_admission: None,
+            idle_admission: None,
         })
     }
 
@@ -171,12 +172,14 @@ impl PreparedTurnInputSettings {
             cyber_access_program,
             inherited_client_metadata,
         } = self.start_options;
-        let daybreak_admission =
-            if kind == TurnStartKind::User && turn_trigger.as_deref() != Some("queue") {
-                DaybreakTurnAdmission::for_helper(session)
-            } else {
-                self.goal_admission
-            };
+        // Children inherit the queue trigger for attribution. Only the original
+        // queued message carries a one-shot admission, including an unset choice.
+        let queued_input = matches!(self.idle_admission, Some(DaybreakTurnAdmission::Queue(_)));
+        let daybreak_admission = if kind == TurnStartKind::User && !queued_input {
+            DaybreakTurnAdmission::for_helper(session)
+        } else {
+            self.idle_admission
+        };
         let emit_thread_settings_applied = self.thread_settings_update.is_some();
         let _settings_guard = if emit_thread_settings_applied {
             Some(thread_settings::acquire_persistence_lock(session).await)
@@ -214,6 +217,13 @@ impl PreparedTurnInputSettings {
         let Some((turn_context, settings_snapshot)) = turn_context else {
             return Ok(None);
         };
+        // Both queue dispatchers remove the item on Started. Reject it before
+        // recording any input so the user can retry it with a compatible model.
+        if queued_input
+            && let Some(saved) = turn_context.extension_data.get::<SavedProgramResolution>()
+        {
+            saved.validate()?;
+        }
         if kind == TurnStartKind::Recovery {
             // Recovered prompts are already in model history, but their live provenance
             // cannot be renewed. A later steer must not reinterpret the recovered input.
@@ -641,12 +651,12 @@ async fn start_if_idle(
         mut request,
         mut turn_extension_init,
     } = request;
-    // The private attachment is only supplied by start_goal_turn_if_idle. Consume it
+    // Goals and queued messages supply a private one-shot attachment. Consume it
     // without replacing the host's persistent turn defaults.
-    let goal_admission = turn_extension_init
+    let idle_admission = turn_extension_init
         .as_ref()
         .and_then(codex_extension_api::ExtensionDataInit::get::<DaybreakTurnAdmission>);
-    if goal_admission.is_some() {
+    if idle_admission.is_some() {
         turn_extension_init = None;
     }
     let input_metadata = user_input_metadata(&mut request, realtime_admission);
@@ -749,9 +759,15 @@ async fn start_if_idle(
             return Err(error);
         }
     };
-    if kind == TurnStartKind::Automatic {
-        settings.goal_admission = goal_admission.map(Arc::unwrap_or_clone);
-    }
+    settings.idle_admission = idle_admission
+        .map(Arc::unwrap_or_clone)
+        .filter(|admission| {
+            matches!(
+                (kind, admission),
+                (TurnStartKind::Automatic, DaybreakTurnAdmission::Goal(_))
+                    | (TurnStartKind::User, DaybreakTurnAdmission::Queue(_))
+            )
+        });
     let turn_context = match settings
         .apply_started(session, submission_id.clone(), kind)
         .await

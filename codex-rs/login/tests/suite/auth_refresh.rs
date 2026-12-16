@@ -432,11 +432,16 @@ async fn account_grant_tracks_refresh_replacement_and_logout() -> Result<()> {
     let endpoint = server.uri().parse()?;
     assert!(policy.acquire(&endpoint).is_ok());
     // Older clients drop unknown login metadata when saving a same-account refresh.
+    let owner = ctx.auth_manager.auth_owner();
+    let key = owner
+        .chatgpt_preference_key()
+        .context("account preference key")?;
     let mut legacy = replacement.clone();
     let tokens = legacy.tokens.as_mut().context("legacy tokens")?;
     tokens.login_owner_id = None;
     tokens.oauth_provenance = None;
     ctx.write_auth(&legacy).await?;
+    assert_eq!(owner.chatgpt_preference_key(), Some(key));
     let after = *changes.borrow();
     assert_eq!(after.owner_generation, before.owner_generation);
     assert!(policy.acquire(&endpoint).is_ok());

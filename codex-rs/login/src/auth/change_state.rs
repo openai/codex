@@ -2,6 +2,8 @@
 
 use super::AuthManager;
 use super::CodexAuth;
+use sha2::Digest;
+use sha2::Sha256;
 use std::sync::Arc;
 
 /// An account owner within a particular credential source, retained by in-flight work.
@@ -17,6 +19,29 @@ impl AuthOwner {
             manager,
             generation,
         }
+    }
+
+    /// Match local preferences across restarts without storing credentials or account IDs.
+    /// This is only an identity check. It confers no access to a service.
+    pub fn chatgpt_preference_key(&self) -> Option<String> {
+        let auth = self
+            .manager
+            .auth_cached()
+            .filter(CodexAuth::is_chatgpt_auth)?;
+        let user = auth.get_chatgpt_user_id()?;
+        let workspace = auth.get_account_id()?;
+        if user.trim().is_empty()
+            || workspace.trim().is_empty()
+            || &self.manager.auth_owner_for(&auth)? != self
+        {
+            return None;
+        }
+        // Older clients can drop login metadata on a same-account refresh.
+        let identity = (auth.api_auth_mode(), user, workspace);
+        Some(format!(
+            "{:x}",
+            Sha256::digest(serde_json::to_vec(&identity).ok()?)
+        ))
     }
 
     /// Watch credential changes from the source that owns this work.

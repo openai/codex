@@ -22,6 +22,24 @@ fn chatgpt_auth(user: &str, workspace: &str, token: &str) -> CodexAuth {
 }
 
 #[test]
+fn chatgpt_preference_key_survives_refresh_but_is_bound_to_user_and_workspace() {
+    let key = |user, workspace, token| {
+        let auth = chatgpt_auth(user, workspace, token);
+        let manager = AuthManager::from_auth_for_testing(auth.clone());
+        manager
+            .auth_owner_for(&auth)
+            .unwrap()
+            .chatgpt_preference_key()
+    };
+    let original = key("alice", "team-a", "token-1");
+    assert!(original.is_some());
+    assert_eq!(original, key("alice", "team-a", "token-2"));
+    assert_ne!(original, key("bob", "team-a", "token-1"));
+    assert_ne!(original, key("alice", "team-b", "token-1"));
+    assert_eq!(key("", "team-a", "token-1"), None);
+}
+
+#[test]
 fn auth_owner_generation_distinguishes_refreshes_from_identity_changes() {
     let mut manager = AuthManager::from_optional_auth_for_testing(/*auth*/ None);
     let controller = NetworkPolicyController::default();

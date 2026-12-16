@@ -1,7 +1,9 @@
-//! Account-bound Daybreak intent for native helpers and automatic goal turns.
+//! Account-bound Daybreak intent for native helpers, queued messages and automatic goal turns.
 
+pub(crate) mod queue;
 pub(crate) mod turn;
 
+use crate::config::Config;
 use crate::session::session::Session;
 use crate::session::turn_context::TurnContext;
 use codex_features::Feature;
@@ -37,11 +39,16 @@ pub(crate) async fn spawning_intent(
     {
         return None;
     }
-    // Goals and nested helpers already resolved the choice for this turn.
+    // Goals, queued turns and nested helpers already resolved the choice for this turn.
     if let Some(intent) = turn.extension_data.get::<SavedIntent>() {
         return Some(intent.as_ref().clone());
     }
-    if turn.session_source.is_non_root_agent() {
+    if turn.session_source.is_non_root_agent()
+        || turn
+            .extension_data
+            .get::<queue::QueuedWithoutChoice>()
+            .is_some()
+    {
         return None;
     }
     let choice = match saved_choice(parent).await {
@@ -83,4 +90,12 @@ pub(crate) async fn saved_choice(session: &Session) -> Result<Option<bool>, Stri
         Err(error) => return Err(read_error(error)),
     };
     Ok(pending.resolve(stored))
+}
+
+fn supported_config(config: &Config) -> bool {
+    config.features.enabled(Feature::DaybreakProgramPropagation)
+        && config.model_provider_id == codex_model_provider_info::OPENAI_PROVIDER_ID
+        && config
+            .model_provider
+            .supports_cyber_access_programs(&config.model_provider_id)
 }

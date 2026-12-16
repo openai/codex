@@ -1,3 +1,4 @@
+use crate::agent::helper_daybreak::turn::SavedProgramResolution;
 pub use codex_api::ResponseEvent;
 use codex_model_provider_info::ModelProviderInfo;
 use codex_protocol::error::CodexErr;
@@ -45,6 +46,10 @@ pub struct Prompt {
     pub(crate) prompt_cache_ttl: Option<crate::PromptCacheTtl>,
 
     pub(crate) cyber_access_program: Option<codex_protocol::turn_input::CyberAccessProgram>,
+
+    /// Bind each request, including retries and compaction, to the saved choice's owner.
+    #[serde(skip)]
+    pub(crate) saved_program: Option<Arc<SavedProgramResolution>>,
 }
 
 impl Default for Prompt {
@@ -58,6 +63,7 @@ impl Default for Prompt {
             output_schema_strict: true,
             prompt_cache_ttl: None,
             cyber_access_program: None,
+            saved_program: None,
         }
     }
 }
