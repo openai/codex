@@ -303,7 +303,8 @@ fn user_input_image_indices_survive_content_expansion() -> Result<()> {
         .map(ResolvedUserInput::from_client)
         .collect();
     for preparation in [LocalImagePreparation::Defer, LocalImagePreparation::Process] {
-        let (item, indices) = ResolvedUserInput::into_message(&inputs, preparation);
+        let (item, mapping) = ResolvedUserInput::into_message(&inputs, preparation);
+        let indices = mapping.image_positions;
         assert_eq!(indices, HashMap::from([(4, 3), (5, 5), (6, 6)]));
         let ResponseInputItem::Message { content, .. } = item else {
             panic!("expected a user message");

@@ -8,6 +8,8 @@ use codex_file_system::EnvironmentAccess;
 use codex_file_system::GetMetadataOptions;
 use codex_protocol::models::AudioReference;
 use codex_protocol::models::ContentItem;
+use codex_protocol::models::ContentItemKind;
+use codex_protocol::models::ContentItemMetadata;
 use codex_protocol::models::DEFAULT_IMAGE_DETAIL;
 use codex_protocol::models::ImageDetail;
 use codex_protocol::models::ImageReference;
@@ -34,6 +36,14 @@ use std::sync::Arc;
 pub enum LocalImagePreparation {
     Process,
     Defer,
+}
+
+/// Per-part attribution and the positions of client images in the rendered message.
+#[derive(Default)]
+pub struct UserInputMapping {
+    pub image_positions: HashMap<usize, usize>,
+    pub kinds: Vec<ContentItemKind>,
+    pub sources: Vec<ContentItemMetadata>,
 }
 
 /// One input admitted to the harness. Clones share captured attachment payloads.
@@ -233,12 +243,12 @@ impl ResolvedUserInput {
         matches!(self, Self::Image { .. } | Self::LocalImage { .. })
     }
 
-    /// Renders the captured inputs and maps the supplied slice's image indices to message slots.
+    /// Attribute each part while its input is known. Literal user text may look like a media tag.
     pub fn into_message(
         items: &[Self],
         images: LocalImagePreparation,
-    ) -> (ResponseInputItem, HashMap<usize, usize>) {
-        let mut image_positions = HashMap::new();
+    ) -> (ResponseInputItem, UserInputMapping) {
+        let mut mapping = UserInputMapping::default();
         let mut content = Vec::new();
         let mut image_number = 0;
         let mut audio_number = 0;
@@ -313,11 +323,26 @@ impl ResolvedUserInput {
                 }
                 Self::Skill { .. } | Self::Mention { .. } => continue,
             }
-            if let Some(offset) = content[start..]
-                .iter()
-                .position(|item| matches!(item, ContentItem::InputImage { .. }))
-            {
-                image_positions.insert(index, start + offset);
+            let parts = &content[start..];
+            for (offset, part) in parts.iter().enumerate() {
+                let (kind, source) = match part {
+                    ContentItem::InputImage { .. } => {
+                        mapping.image_positions.insert(index, start + offset);
+                        ("user.image", ContentItemMetadata::user())
+                    }
+                    ContentItem::InputAudio { .. } => ("user.audio", ContentItemMetadata::user()),
+                    ContentItem::InputText { .. } | ContentItem::OutputText { .. } => match item {
+                        Self::LocalImage { .. } if parts.len() > 1 => {
+                            ("images.wrapper", ContentItemMetadata::harness())
+                        }
+                        Self::LocalAudio { .. } if parts.len() > 1 => {
+                            ("audio.wrapper", ContentItemMetadata::harness())
+                        }
+                        _ => ("user.text", ContentItemMetadata::user()),
+                    },
+                };
+                mapping.kinds.push(ContentItemKind(kind.to_string()));
+                mapping.sources.push(source);
             }
         }
         (
@@ -326,7 +351,7 @@ impl ResolvedUserInput {
                 content,
                 phase: None,
             },
-            image_positions,
+            mapping,
         )
     }
 }

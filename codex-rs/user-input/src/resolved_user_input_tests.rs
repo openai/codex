@@ -98,12 +98,23 @@ fn resolved_media_renders_after_source_files_are_removed() -> Result<()> {
     );
 
     // Filtering a turn changes both label numbers and which UI positions own images.
-    let (subset, positions) =
+    let (subset, mapping) =
         ResolvedUserInput::into_message(&restored[6..8], LocalImagePreparation::Defer);
     let ResponseInputItem::Message { content, .. } = subset else {
         panic!("expected a user message");
     };
-    assert_eq!(positions, HashMap::from([(1, 4)]));
+    assert_eq!(mapping.image_positions, HashMap::from([(1, 4)]));
+    assert_eq!(
+        mapping.sources,
+        [
+            ContentItemMetadata::harness(),
+            ContentItemMetadata::user(),
+            ContentItemMetadata::harness(),
+            ContentItemMetadata::harness(),
+            ContentItemMetadata::user(),
+            ContentItemMetadata::harness(),
+        ]
+    );
     assert_eq!(
         content[0],
         ContentItem::InputText {
@@ -118,11 +129,14 @@ fn resolved_media_renders_after_source_files_are_removed() -> Result<()> {
     );
 
     for mode in [LocalImagePreparation::Defer, LocalImagePreparation::Process] {
-        let (message, positions) = ResolvedUserInput::into_message(&restored, mode);
+        let (message, mapping) = ResolvedUserInput::into_message(&restored, mode);
         let ResponseInputItem::Message { content, .. } = message else {
             panic!("expected a user message");
         };
-        assert_eq!(positions, HashMap::from([(4, 2), (7, 8), (8, 10)]));
+        assert_eq!(
+            mapping.image_positions,
+            HashMap::from([(4, 2), (7, 8), (8, 10)])
+        );
         assert_eq!(
             content[0],
             ContentItem::InputText {

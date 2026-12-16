@@ -282,7 +282,7 @@ async fn assert_user_turn_local_image_resizes_to(
     .await;
 
     let request = mock.single_request();
-    assert!(request.has_content_kinds(&["user.text", "user.image", "user.text"]));
+    assert!(request.has_content_kinds(&["images.wrapper", "user.image", "images.wrapper"]));
     let body = request.body_json();
     let input = body
         .get("input")
