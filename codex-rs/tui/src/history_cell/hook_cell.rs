@@ -12,6 +12,7 @@
 //! 4. Completed runs only persist when they have user-facing output or a non-success status.
 use super::HistoryCell;
 use super::plain_lines;
+use crate::status_indicator_widget::fmt_elapsed_compact;
 use codex_ansi_escape::ansi_escape;
 use codex_app_server_protocol::HookOutputEntry;
 use codex_app_server_protocol::HookOutputEntryKind;
@@ -61,6 +62,7 @@ enum HookRunState {
     },
     /// A run that survived the reveal delay and is currently shown as running.
     VisibleRunning {
+        started_at: Instant,
         /// First instant the run was actually rendered, used by quiet-success linger.
         visible_since: Instant,
     },
@@ -133,30 +135,35 @@ impl HookCell {
     /// Describes revealed hooks without implying per-handler completion progress.
     /// Synchronous completions can arrive together after the whole batch finishes.
     pub(crate) fn running_status_summary(&self) -> Option<String> {
-        let mut messages = self
-            .runs
-            .iter()
-            .filter(|run| matches!(run.state, HookRunState::VisibleRunning { .. }))
-            .map(|run| {
-                run.status_message
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|message| !message.is_empty())
-            })
-            .peekable();
-        let message = messages.next()?;
-        let multiple = messages.peek().is_some();
-        Some(
-            if let Some(message) = message
-                && messages.all(|other| other == Some(message))
-            {
-                message.to_string()
-            } else if multiple {
-                "Running hooks".to_string()
-            } else {
-                "Running hook".to_string()
-            },
-        )
+        self.running_status_summary_at(Instant::now())
+    }
+
+    fn running_status_summary_at(&self, now: Instant) -> Option<String> {
+        let mut running = self.runs.iter().filter_map(|run| {
+            let HookRunState::VisibleRunning { started_at, .. } = run.state else {
+                return None;
+            };
+            let message = run
+                .status_message
+                .as_deref()
+                .map(str::trim)
+                .filter(|message| !message.is_empty());
+            Some((started_at, message))
+        });
+        let (mut earliest, message) = running.next()?;
+        let mut label = message.unwrap_or("Running hook");
+        for (started_at, other) in running {
+            earliest = earliest.min(started_at);
+            if message.is_none() || message != other {
+                label = "Running hooks";
+            }
+        }
+        let seconds = now.duration_since(earliest).as_secs();
+        Some(if seconds >= 5 {
+            format!("{label} ({})", fmt_elapsed_compact(seconds))
+        } else {
+            label.to_string()
+        })
     }
 
     /// Advances reveal/removal timers and reports whether rendering should be refreshed.
@@ -458,7 +465,10 @@ impl HookRunState {
         if now < *reveal_deadline {
             return false;
         }
-        *self = HookRunState::VisibleRunning { visible_since: now };
+        *self = HookRunState::VisibleRunning {
+            started_at: *reveal_deadline - HOOK_RUN_REVEAL_DELAY,
+            visible_since: now,
+        };
         true
     }
 
@@ -655,6 +665,16 @@ mod tests {
             }
             assert_eq!(cell.running_status_summary(), None);
         }
+
+        let mut run = hook_run_summary("slow");
+        run.status_message = None;
+        let mut cell = HookCell::new_active(run);
+        let start = cell.next_timer_deadline().unwrap() - HOOK_RUN_REVEAL_DELAY;
+        let threshold = start + Duration::from_secs(5);
+        cell.advance_time(threshold - Duration::from_millis(1));
+        let summary = |now| cell.running_status_summary_at(now).unwrap();
+        insta::assert_snapshot!(summary(threshold - Duration::from_millis(1)), @"Running hook");
+        insta::assert_snapshot!(summary(threshold), @"Running hook (5s)");
     }
 
     #[test]
