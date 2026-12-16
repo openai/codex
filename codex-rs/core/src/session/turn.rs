@@ -486,6 +486,7 @@ pub(crate) async fn run_turn(
         cancellation_token
             .run_until_cancelled(turn_diff_display_roots(first_step_context.as_ref())),
     );
+    drop(user_input);
     let (Some((injection_items, explicitly_enabled_connectors)), Some(display_roots)) =
         (extensions, display_roots)
     else {
@@ -537,6 +538,8 @@ pub(crate) async fn run_turn(
         .await;
     }
     track_turn_resolved_config_analytics(&sess, &first_step_context, &input).await;
+    // Sampling reads history, so the original input need not stay alive across model calls.
+    drop(input);
 
     let mut last_agent_message: Option<String> = None;
     let mut work = TurnWork::new(
@@ -569,7 +572,7 @@ pub(crate) async fn run_turn(
     // one instance across retries within this turn.
     // Pending input is drained into history before building the next model request.
     // However, we defer that drain until after sampling in two cases:
-    // 1. At the start of a turn, so the fresh turn input in `input` gets sampled first.
+    // 1. At the start of a turn, so the recorded initial input gets sampled first.
     // 2. After auto-compact, unless the continuation was preempted or a steer is waiting.
 
     let mut next_step_context = Some(first_step_context);
