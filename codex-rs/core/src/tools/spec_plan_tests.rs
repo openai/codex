@@ -1529,14 +1529,12 @@ async fn catalog_miss_discovers_deferred_client_tools_without_mcp() {
         )],
         &mut registry,
     );
-    let plan = ToolPlanProbe::from_router(ToolRouter::from_registry(
-        &turn,
-        &model,
-        registry,
-        vec![],
-        &Default::default(),
-    ));
-    plan.assert_visible_contains(&["tool_search"]);
+    let router = ToolRouter::from_registry(&turn, &model, registry, vec![], &Default::default());
+    let lookup = ToolName::namespaced("client", "lookup");
+    assert!(router.exposes_tool(&lookup));
+    let plan = ToolPlanProbe::from_router(router);
+    assert_eq!(plan.exposure(&lookup.to_string()), ToolExposure::Deferred);
+    plan.assert_registered_contains(&["tool_search"]);
     plan.assert_visible_lacks(&["client"]);
 }
 

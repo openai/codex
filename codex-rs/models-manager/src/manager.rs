@@ -773,7 +773,25 @@ impl ModelsManager for OpenAiModelsManager {
                 }
                 let bundled = self.catalog_source.fallback_models()?;
                 let auth = self.endpoint_client.bundled_model_auth()?;
-                let entry = bundled.iter().find(|entry| entry.slug == model)?;
+                let Some(entry) = bundled.iter().find(|entry| entry.slug == model) else {
+                    if !auth.has_chatgpt_account() {
+                        return None;
+                    }
+                    // Keep the bundled default's instructions, tools and request format together.
+                    let default = bundled
+                        .iter()
+                        .filter(|entry| entry.visibility == ModelVisibility::List)
+                        .min_by_key(|entry| entry.priority)?;
+                    tracing::warn!("Unknown ChatGPT model. Using the bundled default's metadata.");
+                    return Some(CatalogModel {
+                        model: ModelInfo {
+                            display_name: model.to_owned(),
+                            ..default.clone()
+                        }
+                        .into(),
+                        origin: ModelOrigin::Synthetic,
+                    });
+                };
                 (auth.uses_codex_backend() || entry.supported_in_api).then(|| CatalogModel {
                     model: entry.clone().into(),
                     origin: ModelOrigin::Bundled,

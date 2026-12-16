@@ -18,6 +18,7 @@ use codex_models_manager::manager::ModelCatalogSettings;
 use codex_models_manager::manager::RefreshStrategy;
 use codex_models_manager::manager::SharedModelsManager;
 use codex_models_manager::model_info::BASE_INSTRUCTIONS;
+use codex_models_manager::model_info::model_info_from_slug;
 use codex_prompts::render_model_instructions;
 use codex_protocol::config_types::ReasoningSummary;
 use codex_protocol::models::PermissionProfile;
@@ -349,17 +350,14 @@ async fn disabled_update_plan_preserves_custom_catalog_instructions() -> Result<
     Ok(())
 }
 
-#[test_case(CodexAuth::create_dummy_chatgpt_auth_for_testing(); "chatgpt")]
-#[test_case(CodexAuth::from_api_key("test-key"); "api_key")]
-#[tokio::test]
-async fn omitted_model_uses_bundled_settings_without_rejoining_the_picker(
+async fn manager_with_omitted_model(
     auth: CodexAuth,
-) -> Result<()> {
+) -> Result<(TempDir, SharedModelsManager, ModelInfo)> {
     let home = TempDir::new()?;
     let provider = ModelProviderInfo::create_openai_provider(/*base_url*/ None);
     let offered = ModelInfo {
         visibility: ModelVisibility::List,
-        ..codex_models_manager::model_info::model_info_from_slug("offered")
+        ..model_info_from_slug("offered")
     };
     let cache = codex_model_provider::test_support::models_cache_entry(
         &provider,
@@ -383,6 +381,16 @@ async fn omitted_model_uses_bundled_settings_without_rejoining_the_picker(
         )
         .await;
 
+    Ok((home, manager, offered))
+}
+
+#[test_case(CodexAuth::create_dummy_chatgpt_auth_for_testing(); "chatgpt")]
+#[test_case(CodexAuth::from_api_key("test-key"); "api_key")]
+#[tokio::test]
+async fn omitted_model_uses_bundled_settings_without_rejoining_the_picker(
+    auth: CodexAuth,
+) -> Result<()> {
+    let (_home, manager, offered) = manager_with_omitted_model(auth).await?;
     let config = ModelsManagerConfig::default();
     for bundled in bundled_models_response()?
         .models
@@ -398,6 +406,76 @@ async fn omitted_model_uses_bundled_settings_without_rejoining_the_picker(
         );
     }
     assert_eq!(manager.get_remote_models().await, vec![offered]);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unknown_chatgpt_model_uses_bundled_defaults_and_keeps_its_name() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let auth = CodexAuth::create_dummy_chatgpt_auth_for_testing();
+    let (_home, manager, _) = manager_with_omitted_model(auth.clone()).await?;
+    let slug = "future-chat-model";
+    let config = ModelsManagerConfig::default();
+    let default = manager
+        .get_model_info(&bundled_default_model_slug(), &config)
+        .await;
+    assert_eq!(
+        manager.get_model_info(slug, &config).await,
+        CatalogModel {
+            model: ModelInfo {
+                slug: slug.to_owned(),
+                display_name: slug.to_owned(),
+                ..default.model.as_ref().clone()
+            }
+            .into(),
+            origin: ModelOrigin::Synthetic,
+        }
+    );
+
+    let server = start_mock_server().await;
+    let response = mount_sse_once(
+        &server,
+        sse(vec![ev_response_created("resp-1"), ev_completed("resp-1")]),
+    )
+    .await;
+    let test = test_codex()
+        .with_auth(auth)
+        .with_models_manager(manager)
+        .with_model(slug)
+        .with_config(|config| config.update_plan_enabled = true)
+        .build_with_auto_env(&server)
+        .await?;
+    test.submit_turn("hello").await?;
+    let request = response.single_request();
+    let body = request.body_json();
+    assert_eq!(body["model"], slug);
+    assert_eq!(
+        request.instructions_text(),
+        render_model_instructions(&default)
+    );
+    assert_eq!(
+        request
+            .header("x-openai-internal-codex-responses-lite")
+            .as_deref(),
+        default.use_responses_lite.then_some("true")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn unknown_api_key_model_keeps_generic_settings() -> Result<()> {
+    let slug = "future-chat-model";
+    let (_home, manager, _) =
+        manager_with_omitted_model(CodexAuth::from_api_key("test-key")).await?;
+    assert_eq!(
+        manager
+            .get_model_info(slug, &ModelsManagerConfig::default())
+            .await,
+        CatalogModel {
+            model: model_info_from_slug(slug).into(),
+            origin: ModelOrigin::Synthetic,
+        }
+    );
     Ok(())
 }
 
