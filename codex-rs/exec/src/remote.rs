@@ -123,6 +123,7 @@ pub(super) async fn run_cloud(
     turn: PreparedTurn,
     config: &Config,
     model: Option<String>,
+    effort: Option<codex_protocol::openai_models::ReasoningEffort>,
     saved_environment: Option<String>,
     loader_overrides: LoaderOverrides,
     strict_config: bool,
@@ -144,7 +145,7 @@ pub(super) async fn run_cloud(
         }
         None => None,
     };
-    run_turn(client, turn, model, /*effort*/ None, environment).await
+    run_turn(client, turn, model, effort, environment).await
 }
 
 pub(super) struct PreparedTurn {

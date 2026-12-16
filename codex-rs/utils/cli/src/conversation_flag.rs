@@ -6,7 +6,7 @@ use std::io::Write;
 use toml::Value;
 
 pub struct ConversationFlag {
-    key: &'static str,
+    pub key: &'static str,
     usage: &'static str,
 }
 
@@ -24,7 +24,7 @@ impl ConversationFlag {
         "approvals_reviewer",
         "memories.use_memories",
         "model",
-        "model_reasoning_effort",
+        "model_reasoning_effort" => EFFORT("--effort <LEVEL>"),
         "model_reasoning_summary",
         "model_verbosity",
         "service_tier",

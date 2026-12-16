@@ -123,6 +123,19 @@ fn user_input_uses_stable_id_and_the_existing_cloud_configuration() {
 }
 
 #[test]
+fn cloud_exec_can_override_only_effort_on_turn_start() {
+    let mut params = message();
+    params.turn_trigger = Some("exec".into());
+    assert_eq!(cloud_message(params.clone()).unwrap().effort, None);
+    params.effort = Some(codex_protocol::openai_models::ReasoningEffort::High);
+    let request = cloud_message(params.clone()).unwrap();
+    assert_eq!(request.turn_trigger.as_deref(), Some("exec"));
+    assert_eq!(request.effort.as_deref(), Some("high"));
+    params.model = Some("another-model".into());
+    assert!(cloud_message(params).is_err());
+}
+
+#[test]
 fn image_submission_keeps_attachment_markers_and_input_order() {
     let label = "[Image #1]";
     let request = cloud_message(protocol::TurnStartParams {

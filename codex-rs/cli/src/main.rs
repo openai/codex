@@ -309,6 +309,9 @@ struct DebugModelsCommand {
 
 #[derive(Debug, Parser)]
 struct ReviewCommand {
+    #[clap(flatten)]
+    conversation: codex_exec::ConversationOptions,
+
     /// Error out when config.toml contains fields that are not recognized by this version of Codex.
     #[arg(long = "strict-config", default_value_t = false)]
     strict_config: bool,
@@ -1316,6 +1319,7 @@ async fn dispatch_cli(
             }
         }
         Some(Subcommand::Review(ReviewCommand {
+            conversation,
             strict_config,
             trust,
             args: review_args,
@@ -1330,6 +1334,7 @@ async fn dispatch_cli(
                 .shared
                 .inherit_exec_root_options(&interactive.shared);
             exec_cli.command = Some(ExecCommand::Review(review_args));
+            exec_cli.conversation = conversation;
             exec_cli.trust = trust;
             exec_cli.strict_config = strict_config || root_strict_config;
             prepend_config_flags(

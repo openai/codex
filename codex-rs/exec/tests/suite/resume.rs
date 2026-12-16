@@ -586,7 +586,7 @@ async fn exec_resume_accepts_global_flags_after_subcommand() -> anyhow::Result<(
 
     let test = test_codex_exec();
     let server = responses::start_sse_server().await;
-    let _response_mock = mount_exec_responses(&server, /*count*/ 2).await;
+    let response_mock = mount_exec_responses(&server, /*count*/ 2).await;
 
     // Seed a session.
     test.cmd_with_server(&server)
@@ -606,14 +606,15 @@ async fn exec_resume_accepts_global_flags_after_subcommand() -> anyhow::Result<(
         .arg("--json")
         .arg("--model")
         .arg("gpt-5.2-codex")
-        .arg("--config")
-        .arg("model_reasoning_effort=xhigh")
+        .args(["--effort", "high"])
         .arg("--dangerously-bypass-approvals-and-sandbox")
         .arg("--skip-git-repo-check")
         .arg("echo resume-with-global-flags-after-subcommand")
         .assert()
         .success();
 
+    let resumed = response_mock.requests()[1].body_json();
+    assert_eq!(resumed["reasoning"]["effort"], "high");
     Ok(())
 }
 

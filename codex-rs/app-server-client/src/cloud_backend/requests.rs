@@ -471,6 +471,8 @@ fn cloud_message(
             tier => tier,
         };
         (params.model.take(), params.effort.take(), tier)
+    } else if turn_trigger.as_deref() == Some("exec") {
+        (None, params.effort.take(), None)
     } else {
         (None, None, None)
     };

@@ -17,6 +17,24 @@ fn cloud_exec_rejects_unsupported_options_before_starting_a_thread() {
 }
 
 #[test]
+fn cloud_exec_keeps_explicit_effort_out_of_config_overrides() {
+    let thread = uuid::Uuid::nil().to_string();
+    for (cmd, level) in [(vec![], "high"), (vec!["resume", &thread], "disabled")] {
+        let args = ["codex-exec", "--cloud", "--effort", level];
+        let mut cli = Cli::parse_from(args.into_iter().chain(cmd).chain(["hello"]));
+        cli.apply_conversation_options().unwrap();
+        crate::remote::validate_cloud(&cli).unwrap();
+        assert_eq!(cli.conversation.effort.as_ref().unwrap().as_str(), level);
+
+        cli.config_overrides.raw_overrides = vec!["model_reasoning_effort=low".into()];
+        cli.apply_conversation_options().unwrap();
+        assert!(crate::remote::validate_cloud(&cli).is_err());
+    }
+    let mut typo = Cli::parse_from(["codex-exec", "--cloud", "--effort", "hgh"]);
+    assert!(typo.apply_conversation_options().is_err());
+}
+
+#[test]
 fn resume_parses_prompt_after_global_flags() {
     const PROMPT: &str = "echo resume-with-global-flags-after-subcommand";
     let cli = Cli::parse_from([

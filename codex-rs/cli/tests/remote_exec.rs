@@ -108,7 +108,7 @@ async fn remote_exec_forwards_model_and_effort_and_preserves_omitted_settings() 
         ),
         (&[], "gpt-5.2", "high"),
         (
-            &["-c", "model_reasoning_effort=medium"],
+            &["--effort", "medium", "-c", "model_reasoning_effort=42"],
             "gpt-5.2",
             "medium",
         ),
