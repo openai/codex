@@ -5743,6 +5743,73 @@ async fn cloud_resume_with_current_directory_needs_no_cwd_override() -> Result<(
 }
 
 #[tokio::test]
+async fn in_app_resume_picker_uses_the_host_directory_from_local_and_cloud() -> Result<()> {
+    use crate::app::agents_overview::tests::overview_session_stub;
+    use crate::app::backend_sessions::BackendSessions;
+    use crate::backend_id::BackendId;
+    use codex_app_server_client::CloudOperation;
+    use codex_app_server_protocol::ThreadListCwdFilter;
+
+    for (target, local_connected) in [
+        (AppServerTarget::Embedded, true),
+        (AppServerTarget::Cloud, true),
+        (AppServerTarget::Embedded, false),
+    ] {
+        let (mut app, _events, _) = make_test_app_with_channels().await;
+        let host = app.config.cwd.to_path_buf();
+        let local_id = BackendId::new();
+        let cloud_id = BackendId::new();
+        let (local, mut local_requests, local_events) =
+            overview_session_stub(local_id, crate::ThreadParamsMode::Embedded);
+        let (cloud, mut cloud_requests, _cloud_events) =
+            overview_session_stub(cloud_id, crate::ThreadParamsMode::Cloud);
+        let mut backends = BackendSessions::from_initial(cloud, vec![local]);
+        if target == AppServerTarget::Cloud {
+            app.config.cwd = host.join("cloud-executor").abs();
+            app.bind_test_backend(cloud_id);
+        } else {
+            app.bind_test_backend(local_id);
+        }
+        app.app_server_target = target;
+        if !local_connected {
+            drop(local_events);
+            let (owner, event) = backends.next_event(local_id, /*paused_backend*/ None).await;
+            assert_eq!(owner, local_id);
+            assert!(event.is_none());
+        }
+        let mut tui = crate::tui::test_support::make_test_tui()?;
+        tui.set_alt_screen_enabled(/*enabled*/ false);
+        tui.pause_events();
+        let request = tokio::time::timeout(std::time::Duration::from_secs(/*secs*/ 5), async {
+            tokio::select! {
+                result = app.open_resume_picker_for_backends(&mut tui, &mut backends) =>
+                    panic!("picker exited before listing sessions: {result:?}"),
+                command = cloud_requests.recv() => {
+                    assert!(!local_connected, "Cwd should only query Local");
+                    command.expect("Cloud listing")
+                }
+                command = local_requests.recv() => {
+                    assert!(local_connected, "Local is disconnected");
+                    command.expect("Local listing")
+                }
+            }
+        })
+        .await?;
+        let CloudOperation::Request(request) = request.operation else {
+            panic!("expected a request");
+        };
+        let ClientRequest::ThreadList { params, .. } = request.as_ref() else {
+            panic!("expected thread/list");
+        };
+        assert_eq!(
+            params.cwd,
+            local_connected.then(|| ThreadListCwdFilter::One(host.display().to_string()))
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn in_app_remote_resume_picker_lists_all_providers_after_provider_switch() -> Result<()> {
     let (mut app, _codex_home) = make_history_test_app().await?;
     let remote_root = tempdir()?;

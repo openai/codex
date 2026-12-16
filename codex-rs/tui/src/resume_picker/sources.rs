@@ -80,6 +80,12 @@ pub(super) fn spawn(
                             let request_token = request.request_token;
                             let mut started = false;
                             for (id, (worker, source_initial_mode)) in &workers {
+                                // Only the backend that owns the directory can filter by it.
+                                if request.filter_mode != SessionFilterMode::All
+                                    && *id != request.filter_owner
+                                {
+                                    continue;
+                                }
                                 if failed.contains(id) { continue; }
                                 // A listing starts with listing_token == request_token; recovery
                                 // keeps that listing token but allocates a new request token.
@@ -110,6 +116,14 @@ pub(super) fn spawn(
                                 let page = if workers.is_empty() {
                                     Err(std::io::Error::other("No session backends are available."))
                                 } else {
+                                    if request.filter_mode != SessionFilterMode::All
+                                        && !workers.contains_key(&request.filter_owner)
+                                    {
+                                        let _ = output.send(BackgroundEvent::SourceError {
+                                            listing_token: request.listing_token,
+                                            next_cursor: None,
+                                        });
+                                    }
                                     Ok(completion_page(&catalog, &failed))
                                 };
                                 let _ = output.send(BackgroundEvent::Page {
@@ -210,7 +224,10 @@ pub(super) fn spawn(
                                         listing_token: pending_page.request.listing_token,
                                         next_cursor: catalog.next_cursor(&failed),
                                     });
-                                    if is_initial_page {
+                                    // A failed directory listing must still allow switching to All.
+                                    let can_switch_to_all = pending_page.request.filter_mode != SessionFilterMode::All
+                                        && workers.keys().any(|other| *other != id);
+                                    if is_initial_page && !can_switch_to_all {
                                         wait_for_other_source = pending.values().any(|pending| {
                                             pending.request.request_token == request_token
                                         });

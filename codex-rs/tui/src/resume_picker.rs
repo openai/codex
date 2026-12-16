@@ -190,6 +190,7 @@ impl SessionPickerAction {
 
 #[derive(Clone)]
 struct PageLoadRequest {
+    filter_owner: BackendId,
     cursor: Option<PageCursor>,
     request_token: usize,
     listing_token: usize,
@@ -442,20 +443,13 @@ fn resume_picker_backends(
     let backends = app_servers
         .ordered
         .into_iter()
-        .map(|session| {
-            let is_displayed_owner = session.backend_id() == displayed_owner;
-            AppServerPickerBackend {
-                uses_remote_filesystem: if is_displayed_owner {
-                    uses_remote_filesystem
-                } else {
-                    session.uses_remote_workspace()
-                },
-                archive_request_handle: session.request_handle(),
-                config: (!session.uses_remote_workspace()).then(|| config.clone()),
-                session,
-                include_non_interactive,
-                raw_reasoning_visibility: raw_reasoning_visibility(config),
-            }
+        .map(|session| AppServerPickerBackend {
+            uses_remote_filesystem: uses_remote_filesystem || session.uses_remote_workspace(),
+            archive_request_handle: session.request_handle(),
+            config: (!session.uses_remote_workspace()).then(|| config.clone()),
+            session,
+            include_non_interactive,
+            raw_reasoning_visibility: raw_reasoning_visibility(config),
         })
         .collect();
     (backends, displayed_owner)
@@ -547,9 +541,8 @@ pub(crate) async fn run_resume_picker_with_app_servers(
         app_servers,
     );
     run_resume_picker_with_launch_context(
-        uses_remote_filesystem,
         tui,
-        config,
+        config.cwd.as_path(),
         local_settings,
         show_all,
         backends,
@@ -559,34 +552,39 @@ pub(crate) async fn run_resume_picker_with_app_servers(
     .await
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "picker configuration follows the existing session entry point"
-)]
 pub(crate) async fn run_resume_picker_from_existing_session_with_app_servers(
-    uses_remote_filesystem: bool,
+    uses_remote_environment: bool,
     tui: &mut Tui,
     config: &Config,
     local_settings: &crate::local_settings::LocalSettings,
-    show_all: bool,
-    include_non_interactive: bool,
+    host_cwd: Option<&Path>,
     app_servers: ResumePickerAppServers,
     current_thread_id: Option<ThreadId>,
 ) -> Result<SessionSelection> {
     let (backends, displayed_owner) = resume_picker_backends(
-        uses_remote_filesystem,
+        uses_remote_environment,
         config,
-        include_non_interactive,
+        /*include_non_interactive*/ false,
         app_servers,
     );
+    // Directory filters use the host project even when the displayed thread
+    // belongs to Cloud. Keep the actual thread owner for the archive guard.
+    let (filter_owner, cwd) = if let Some(cwd) = host_cwd
+        && let Some(local) = backends
+            .iter()
+            .find(|backend| !backend.uses_remote_filesystem)
+    {
+        (local.session.backend_id(), cwd)
+    } else {
+        (displayed_owner, config.cwd.as_path())
+    };
     run_resume_picker_with_launch_context(
-        uses_remote_filesystem,
         tui,
-        config,
+        cwd,
         local_settings,
-        show_all,
+        /*show_all*/ false,
         backends,
-        displayed_owner,
+        filter_owner,
         SessionPickerLaunchContext::ExistingSession {
             current_thread_id: current_thread_id.map(|id| (displayed_owner, id)),
         },
@@ -594,42 +592,31 @@ pub(crate) async fn run_resume_picker_from_existing_session_with_app_servers(
     .await
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "keep local preferences separate while the legacy Config parameter is still required"
-)]
 async fn run_resume_picker_with_launch_context(
-    uses_remote_filesystem: bool,
     tui: &mut Tui,
-    config: &Config,
+    cwd: &Path,
     local_settings: &crate::local_settings::LocalSettings,
     show_all: bool,
     app_servers: Vec<AppServerPickerBackend>,
-    displayed_owner: crate::backend_id::BackendId,
+    filter_owner: BackendId,
     launch_context: SessionPickerLaunchContext,
 ) -> Result<SessionSelection> {
     let has_multiple_backends = app_servers.len() > 1;
     let Some(app_server) = app_servers
         .iter()
-        .find(|backend| backend.session.backend_id() == displayed_owner)
+        .find(|backend| backend.session.backend_id() == filter_owner)
     else {
-        unreachable!("displayed owner must belong to the resume picker's nonempty backend set");
+        unreachable!("filter owner must belong to the resume picker's nonempty backend set");
     };
     let (bg_tx, bg_rx) = mpsc::unbounded_channel();
     let uses_remote_workspace = app_server.session.uses_remote_workspace();
-    // A single path cannot describe both local and remote workspaces. Until the
-    // picker owns per-backend filters, a mixed listing starts unfiltered.
-    let cwd_filter = (!has_multiple_backends)
-        .then(|| {
-            picker_cwd_filter(
-                config.cwd.as_path(),
-                /*show_all*/ false,
-                uses_remote_workspace,
-                app_server.session.remote_cwd_override(),
-            )
-        })
-        .flatten();
-    let local_filter_cwd = local_picker_cwd_filter(&cwd_filter, uses_remote_filesystem);
+    let cwd_filter = picker_cwd_filter(
+        cwd,
+        /*show_all*/ false,
+        uses_remote_workspace,
+        app_server.session.remote_cwd_override(),
+    );
+    let local_filter_cwd = local_picker_cwd_filter(&cwd_filter, app_server.uses_remote_filesystem);
     let provider_filter = ProviderFilter::All;
     let runtime_keymap = picker_runtime_keymap(local_settings)?;
     let options = SessionPickerRunOptions {
@@ -1188,6 +1175,7 @@ struct PickerState {
     action: SessionPickerAction,
     sort_key: ThreadSortKey,
     inline_error: Option<String>,
+    directory_load_failed: bool,
     archive_state: archive::ArchiveState,
     expanded_thread_id: Option<(BackendId, ThreadId)>,
     transcript_previews: HashMap<(BackendId, ThreadId), TranscriptPreviewState>,
@@ -1412,6 +1400,7 @@ impl PickerState {
             action,
             sort_key: ThreadSortKey::UpdatedAt,
             inline_error: None,
+            directory_load_failed: false,
             archive_state: archive::ArchiveState::default(),
             expanded_thread_id: None,
             transcript_previews: HashMap::new(),
@@ -1881,6 +1870,7 @@ impl PickerState {
     }
 
     fn start_initial_load(&mut self) {
+        self.directory_load_failed = false;
         self.relative_time_reference = Some(Utc::now());
         self.reset_pagination();
         self.unread.clear();
@@ -1909,6 +1899,7 @@ impl PickerState {
         self.request_frame();
 
         (self.picker_loader)(PickerLoadRequest::Page(PageLoadRequest {
+            filter_owner: self.backend_id,
             cursor: None,
             request_token,
             listing_token: self.listing_token,
@@ -1946,8 +1937,12 @@ impl PickerState {
                 }
                 self.pagination.next_cursor = next_cursor;
                 self.continue_search_if_needed();
-                self.inline_error =
-                    Some("Could not load one backend. Reopen the picker to retry.".into());
+                if self.filter_mode != SessionFilterMode::All {
+                    self.directory_load_failed = true;
+                } else {
+                    self.inline_error =
+                        Some("Could not load one backend. Reopen the picker to retry.".into());
+                }
                 self.request_frame();
             }
             BackgroundEvent::Page {
@@ -1975,6 +1970,7 @@ impl PickerState {
                         PageLoadMode::StoreDefault,
                     );
                     (self.picker_loader)(PickerLoadRequest::Page(PageLoadRequest {
+                        filter_owner: self.backend_id,
                         cursor: None,
                         request_token,
                         listing_token: self.listing_token,
@@ -2113,7 +2109,8 @@ impl PickerState {
                     unread_revision(read_states.remove(&thread_id.to_string())),
                 );
             }
-            if let Some(cwd) = row.cwd.as_ref()
+            if self.filter_mode != SessionFilterMode::All
+                && let Some(cwd) = row.cwd.as_ref()
                 && !self.local_cwd_matches.contains_key(cwd)
             {
                 let matches = self.row_matches_local_cwd(&row);
@@ -2375,6 +2372,7 @@ impl PickerState {
         self.request_frame();
 
         (self.picker_loader)(PickerLoadRequest::Page(PageLoadRequest {
+            filter_owner: self.backend_id,
             cursor: Some(cursor),
             request_token,
             listing_token: self.listing_token,
@@ -2943,6 +2941,12 @@ fn render_picker_footer_separator(
 }
 
 fn picker_footer_progress_label(state: &PickerState, list_height: u16, width: u16) -> String {
+    if state.directory_load_failed && !state.filtered_rows.is_empty() {
+        return truncate_text(
+            " Could not load older sessions. Try All. ",
+            usize::from(width.saturating_sub(1)),
+        );
+    }
     let position = if state.filtered_rows.is_empty() {
         0
     } else {
@@ -4198,6 +4202,9 @@ pub(crate) fn loading_sessions_line() -> Line<'static> {
 }
 
 fn render_empty_state_line(state: &PickerState) -> Line<'static> {
+    if state.directory_load_failed {
+        return Line::from("Could not load sessions. Switch to All to see other backends.".red());
+    }
     if !state.query.is_empty() {
         if state.search_state.is_active()
             || (state.pagination.is_loading() && state.pagination.next_cursor.is_some())
@@ -4556,6 +4563,7 @@ mod tests {
         let app_server = crate::start_embedded_app_server_for_picker(&config)
             .await
             .expect("start local app-server");
+        let backend_id = app_server.backend_id();
         let request_handle = app_server.request_handle();
         let (bg_tx, mut bg_rx) = mpsc::unbounded_channel();
         let loader = spawn_app_server_page_loader(
@@ -4568,7 +4576,7 @@ mod tests {
             bg_tx,
         );
         let mut live_picker = PickerState::new(
-            crate::backend_id::BackendId::new(),
+            backend_id,
             FrameRequester::test_dummy(),
             loader.loader.clone(),
             ProviderFilter::MatchDefault(config.model_provider_id.clone()),
