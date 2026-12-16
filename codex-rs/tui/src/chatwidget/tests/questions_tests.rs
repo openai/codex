@@ -113,6 +113,87 @@ async fn async_question_answers_preserve_ambiguous_skill_selection_and_dismiss_r
 }
 
 #[tokio::test]
+async fn recalled_question_with_an_empty_title_cannot_queue_a_command() {
+    use codex_context_fragments::AnsweredQuestion;
+    use codex_context_fragments::ContextualUserFragment;
+
+    let (mut chat, _rx, mut ops) = make_chatwidget_manual(/*model_override*/ None).await;
+    chat.thread_id = Some(ThreadId::new());
+    handle_turn_started(&mut chat, "turn");
+    let reply = AnsweredQuestion::new("id", "", "/compact")
+        .render()
+        .expect_text();
+    assert!(chat.queue_user_message(reply.into()));
+    let saved = chat.pop_latest_queued_composer_state().unwrap();
+    chat.restore_composer_state(saved);
+    chat.handle_key_event(KeyCode::Tab.into());
+    let queued = chat.input_queue.queued_user_messages.front().unwrap();
+    assert_eq!(queued.text, "> \n\n/compact");
+    assert_eq!(queued.action, QueuedInputAction::Plain);
+    assert_no_submit_op(&mut ops);
+}
+
+#[tokio::test]
+async fn question_titles_never_attach_skills_on_send_recovery_or_recall() {
+    #[derive(Debug)]
+    enum Path {
+        Send,
+        Recover,
+        Recall,
+    }
+    for path in [Path::Send, Path::Recover, Path::Recall] {
+        let (mut chat, _rx, mut ops) = make_chatwidget_manual(/*model_override*/ None).await;
+        chat.thread_id = Some(ThreadId::new());
+        let skill = |name: &str| SkillMetadata {
+            name: name.into(),
+            description: name.into(),
+            short_description: None,
+            interface: None,
+            dependencies: None,
+            path: test_path_buf(&format!("/tmp/{name}/SKILL.md")).abs().into(),
+            scope: crate::test_support::skill_scope_repo(),
+            enabled: true,
+            plugin_id: None,
+        };
+        chat.set_skills(Some(vec![skill("prompt")]));
+        handle_turn_started(&mut chat, "turn");
+        chat.add_async_questions(
+            "m",
+            &[question("Use $prompt or @plugin?", /*options*/ None)],
+        );
+        chat.handle_key_event(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT));
+        chat.bottom_pane.handle_paste("No".into());
+        match path {
+            Path::Send => {}
+            Path::Recover => handle_turn_interrupted(&mut chat, "turn"),
+            Path::Recall => {
+                chat.handle_key_event(KeyCode::Tab.into());
+                let saved = chat.pop_latest_queued_composer_state().unwrap();
+                chat.restore_composer_state(saved);
+            }
+        }
+        if !matches!(path, Path::Send) {
+            assert_eq!(
+                chat.bottom_pane.composer_text(),
+                "> Re: Use $prompt or @plugin?\n\nNo"
+            );
+        }
+        assert_no_submit_op(&mut ops);
+        chat.handle_key_event(KeyCode::Enter.into());
+        let op = ops
+            .try_recv()
+            .unwrap_or_else(|_| panic!("expected {path:?} to submit"));
+        let Op::UserTurn { items, .. } = op else {
+            panic!("expected answer")
+        };
+        assert!(
+            matches!(items.as_slice(), [UserInput::Text { .. }]),
+            "{path:?}: {items:?}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn ordinary_follow_up_clears_unanswered_questions_after_accepted_input() {
     for queued in [false, true] {
         let (mut chat, _rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;

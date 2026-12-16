@@ -276,13 +276,7 @@ impl PendingQuestion {
         let title = &self.question.title;
         let prefix = take_bytes_at_char_boundary(title, MAX_RECOVERED_QUESTION_TITLE_BYTES);
         let sanitized = sanitize_user_text(prefix.into());
-        let mut quoted = textwrap::indent(&sanitized, "> ");
-        if quoted.ends_with('\n') {
-            quoted.pop();
-        }
-        if quoted.is_empty() {
-            quoted.push_str("> ");
-        }
+        let mut quoted = codex_context_fragments::AnsweredQuestion::quoted_question(&sanitized);
         if prefix.len() < title.len() {
             quoted.push('…');
         }

@@ -38,6 +38,21 @@ pub(crate) fn parse(text: &str) -> Option<Vec<AsyncQuestionReply>> {
     (!replies.is_empty()).then_some(replies)
 }
 
+/// Restored text can be submitted again. Only the user's answer may mention a tool.
+pub(crate) fn editable_text(text: &str) -> Option<String> {
+    Some(editable_replies(&parse(text)?))
+}
+
+pub(crate) fn editable_replies(replies: &[AsyncQuestionReply]) -> String {
+    replies
+        .iter()
+        .map(|reply| {
+            let quoted = AnsweredQuestion::quoted_question(&reply.question);
+            format!("{quoted}\n\n{}", reply.answer)
+        })
+        .join("\n\n")
+}
+
 pub(crate) fn display_text(text: &str) -> Option<String> {
     Some(display_replies(&parse(text)?))
 }

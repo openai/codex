@@ -214,7 +214,23 @@ pub(crate) fn collect_tool_mentions(
     text: &str,
     mention_paths: &HashMap<String, String>,
 ) -> ToolMentions {
-    let mut mentions = extract_tool_mentions_from_text(text);
+    let mut mentions = ToolMentions::default();
+    let mut scan = |section: &str| {
+        let found = extract_tool_mentions_from_text(section);
+        mentions.names.extend(found.names);
+        for (name, path) in found.linked_paths {
+            mentions.linked_paths.entry(name).or_insert(path);
+        }
+    };
+    if let Some(replies) = crate::async_question_reply::parse(text) {
+        for reply in replies {
+            scan(&reply.answer);
+        }
+    } else {
+        for section in codex_skills::mention_sections(text) {
+            scan(&text[section]);
+        }
+    }
     for (name, path) in mention_paths {
         if mentions.names.contains(name) {
             mentions.linked_paths.insert(name.clone(), path.clone());
@@ -328,6 +344,7 @@ pub(crate) fn is_app_mentionable(app: &AppInfo) -> bool {
     app.is_accessible && app.is_enabled
 }
 
+#[derive(Default)]
 pub(crate) struct ToolMentions {
     names: HashSet<String>,
     linked_paths: HashMap<String, String>,
@@ -431,6 +448,32 @@ mod tests {
             is_enabled: true,
             plugin_display_names: Vec::new(),
         }
+    }
+
+    #[test]
+    fn question_quotes_are_inert_but_answers_can_still_mention_skills() {
+        let text =
+            "> Re: Use $prompt?\n\nNo, use $other\n\n> Re: Use [$hidden](app://app)?\n\n$yes";
+        let mentions = collect_tool_mentions(text, &HashMap::new());
+        assert_eq!(
+            mentions.names,
+            HashSet::from(["other".to_string(), "yes".to_string()])
+        );
+        assert!(mentions.linked_paths.is_empty());
+    }
+
+    #[test]
+    fn question_mentions_cannot_cross_answers_or_come_from_a_title() {
+        let text = r#"<send_user_message_question_reply>
+[{"questionItemId":"$id","question":"Use $prompt?","answer":"[$ref]"},
+ {"questionItemId":"b","question":"Next?","answer":"(app://connector-id) [$ok](app://chosen)"}]
+</send_user_message_question_reply>"#;
+        let mentions = collect_tool_mentions(text, &HashMap::new());
+        assert_eq!(mentions.names, HashSet::from(["ref".to_string()]));
+        assert_eq!(
+            mentions.linked_paths,
+            HashMap::from([("ok".to_string(), "app://chosen".to_string())])
+        );
     }
 
     #[test]

@@ -22,6 +22,27 @@ fn desktop_question_reply_accepts_single_and_batched_envelopes() {
 }
 
 #[test]
+fn editable_question_keeps_literal_commands_and_user_mentions() {
+    let question = "Run `npm install @scope/pkg` in `$HOME`?\nUse $prompt?";
+    let text = format!(
+        r#"<send_user_message_question_reply>{}</send_user_message_question_reply>"#,
+        json!({"questionItemId":"a","question":question,"answer":"Use $other"})
+    );
+    let draft = editable_text(&text).unwrap();
+    assert_eq!(
+        draft,
+        "> Re: Run `npm install @scope/pkg` in `$HOME`?\n> Use $prompt?\n\nUse $other"
+    );
+    assert_eq!(
+        codex_skills::extract_tool_mentions(&draft)
+            .plain_names()
+            .collect::<Vec<_>>(),
+        ["other"]
+    );
+    assert!(codex_skills::extract_tool_mentions_with_sigil(&draft, '@').is_empty());
+}
+
+#[test]
 fn malformed_or_embedded_question_envelopes_remain_ordinary_text() {
     for text in [
         "> Which environment?\n\nStaging",

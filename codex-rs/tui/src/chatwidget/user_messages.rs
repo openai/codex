@@ -560,7 +560,7 @@ pub(super) fn user_message_for_restore(
             ..message
         },
         UserMessageHistoryRecord::Override(_) | UserMessageHistoryRecord::UserMessageText => {
-            if let Some(text) = crate::async_question_reply::display_text(&message.text) {
+            if let Some(text) = crate::async_question_reply::editable_text(&message.text) {
                 message.text = text;
                 message.text_elements.clear();
             }
@@ -661,6 +661,13 @@ pub(crate) struct UserMessageDisplay {
     pub(crate) remote_image_urls: Vec<String>,
     pub(crate) local_images: Vec<PathBuf>,
     pub(crate) text_elements: Vec<TextElement>,
+}
+
+impl UserMessageDisplay {
+    pub(crate) fn editable_reply_text(&self) -> Option<String> {
+        (!self.replies.is_empty())
+            .then(|| crate::async_question_reply::editable_replies(&self.replies))
+    }
 }
 
 #[derive(Clone, Copy)]

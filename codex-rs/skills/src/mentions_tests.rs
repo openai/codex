@@ -24,6 +24,18 @@ fn handles_plain_and_linked_mentions() {
 }
 
 #[test]
+fn question_quotes_are_literal_and_do_not_join_mentions_across_answers() {
+    let text = "$before\n\n> Re: Try $tool or [@app](plugin://id)?\n>\n> Next $hidden?\n\n[$first]\n\n> Re: $second?\n\n(app://not-a-link) $after";
+    assert_mentions(text, &["before", "first", "after"], &[]);
+    assert!(extract_tool_mentions_with_sigil(text, '@').is_empty());
+    assert_mentions(
+        "> normal $quote\n\nUse [$other] (skill://path)",
+        &["quote", "other"],
+        &["skill://path"],
+    );
+}
+
+#[test]
 fn skips_common_env_vars() {
     assert_mentions("use $PATH and $alpha", &["alpha"], &[]);
     assert_mentions("use [$HOME](/tmp/skill)", &[], &[]);

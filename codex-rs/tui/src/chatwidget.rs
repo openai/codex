@@ -1479,7 +1479,9 @@ impl ChatWidget {
             let (mention_bindings, text_elements) = recalled_mentions(items);
             self.bottom_pane
                 .record_replayed_user_message_history(HistoryEntry {
-                    text: display.message.clone(),
+                    text: display
+                        .editable_reply_text()
+                        .unwrap_or_else(|| display.message.clone()),
                     text_elements,
                     local_image_paths: display.local_images.clone(),
                     remote_image_urls: display.remote_image_urls.clone(),

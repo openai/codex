@@ -733,6 +733,10 @@ pub(crate) fn backtrack_revert_before_turn_id(
                 bail!("the selected transcript prompt no longer matches the persisted thread");
             }
             (prompt.mention_bindings, prompt.text_elements) = recalled_mentions(content);
+            // Match the original transcript first. Only the editable copy gets quote framing.
+            if let Some(text) = display.editable_reply_text() {
+                prompt.text = text;
+            }
 
             let before_turn_id = turn.id.clone();
             turns.truncate(turn_index);
@@ -1221,6 +1225,30 @@ mod tests {
             .expect("the visible prompt after a nested review should resolve"),
             "turn-2".to_string()
         );
+    }
+
+    #[test]
+    fn backtrack_matches_the_display_before_restoring_a_question_for_editing() {
+        let mut selected = turn("t", TurnStatus::Completed, /*user_messages*/ 1);
+        let ThreadItemPayload::UserMessage { content, .. } = &mut selected.items[0].payload else {
+            unreachable!()
+        };
+        *content = vec![UserInput::Text {
+            text: r#"<send_user_message_question_reply>{"questionItemId":"a","question":"Use $prompt?","answer":"No, use $other"}</send_user_message_question_reply>"#.into(),
+            text_elements: Vec::new(),
+        }];
+        let mut visible = prompt("> Use $prompt?\n\nNo, use $other");
+        backtrack_revert_before_turn_id(
+            MentionProjection::Unchanged,
+            &mut vec![selected],
+            &[],
+            /*nth_user_message*/ 0,
+            &mut visible,
+        )
+        .unwrap();
+        assert_eq!(visible.text, "> Re: Use $prompt?\n\nNo, use $other");
+        let mentions = codex_skills::extract_tool_mentions(&visible.text);
+        assert_eq!(mentions.plain_names().collect::<Vec<_>>(), ["other"]);
     }
 
     #[test]

@@ -1,5 +1,8 @@
+use codex_protocol::user_input::QUESTION_QUOTE_PREFIX;
 use std::collections::HashSet;
+use std::ops::Range;
 
+#[derive(Default)]
 pub struct ToolMentions<'a> {
     names: HashSet<&'a str>,
     paths: HashSet<&'a str>,
@@ -85,11 +88,38 @@ pub fn extract_tool_mentions(text: &str) -> ToolMentions<'_> {
     extract_tool_mentions_with_sigil(text, TOOL_MENTION_SIGIL)
 }
 
+/// Scan each stretch of editable input separately so a linked mention cannot
+/// span a generated question. Preserve ordinary quotes and multiline links.
+pub fn mention_sections(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
+    let mut start = 0;
+    text.match_indices(QUESTION_QUOTE_PREFIX)
+        .map(|(at, _)| at)
+        .chain(std::iter::once(text.len()))
+        .filter_map(move |at| {
+            if at < start || (at != text.len() && at > 0 && text.as_bytes()[at - 1] != b'\n') {
+                return None;
+            }
+            let section = start..at;
+            start = at
+                + text[at..]
+                    .split_inclusive('\n')
+                    .take_while(|line| line.starts_with("> ") || line.trim_end() == ">")
+                    .map(str::len)
+                    .sum::<usize>();
+            (!section.is_empty()).then_some(section)
+        })
+}
+
 pub fn extract_tool_mentions_with_sigil(text: &str, sigil: char) -> ToolMentions<'_> {
+    let mut mentions = ToolMentions::default();
+    for section in mention_sections(text) {
+        collect_section(&text[section], sigil, &mut mentions);
+    }
+    mentions
+}
+
+fn collect_section<'a>(text: &'a str, sigil: char, mentions: &mut ToolMentions<'a>) {
     let text_bytes = text.as_bytes();
-    let mut mentioned_names: HashSet<&str> = HashSet::new();
-    let mut mentioned_paths: HashSet<&str> = HashSet::new();
-    let mut plain_names: HashSet<&str> = HashSet::new();
 
     let mut index = 0;
     while index < text_bytes.len() {
@@ -103,9 +133,9 @@ pub fn extract_tool_mentions_with_sigil(text: &str, sigil: char) -> ToolMentions
                     tool_kind_for_path(path),
                     ToolMentionKind::App | ToolMentionKind::Mcp | ToolMentionKind::Plugin
                 ) {
-                    mentioned_names.insert(name);
+                    mentions.names.insert(name);
                 }
-                mentioned_paths.insert(path);
+                mentions.paths.insert(path);
             }
             index = end_index;
             continue;
@@ -135,16 +165,10 @@ pub fn extract_tool_mentions_with_sigil(text: &str, sigil: char) -> ToolMentions
 
         let name = &text[name_start..name_end];
         if !is_common_env_var(name) {
-            mentioned_names.insert(name);
-            plain_names.insert(name);
+            mentions.names.insert(name);
+            mentions.plain_names.insert(name);
         }
         index = name_end;
-    }
-
-    ToolMentions {
-        names: mentioned_names,
-        paths: mentioned_paths,
-        plain_names,
     }
 }
 

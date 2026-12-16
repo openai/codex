@@ -193,11 +193,22 @@ fn parse_cloud_skill_link(text: &str, start: usize) -> Option<(String, &str, usi
         })
 }
 
+/// History and Cloud replay visit links in byte order. A link from the
+/// question must never acquire a binding when a reply is recalled.
+fn mention_position(text: &str) -> impl FnMut(usize) -> bool + '_ {
+    let mut sections = codex_skills::mention_sections(text).peekable();
+    move |at| {
+        while sections.next_if(|section| section.end <= at).is_some() {}
+        sections.peek().is_some_and(|section| section.contains(&at))
+    }
+}
+
 /// Desktop sends Cloud mentions as Markdown without TUI text-element spans.
 pub(crate) fn inline_cloud_mentions(
     text: &str,
     plugins_enabled: bool,
 ) -> impl Iterator<Item = (Range<usize>, String)> + '_ {
+    let mut may_bind = mention_position(text);
     Parser::new(text)
         .into_offset_iter()
         .filter_map(move |(event, range)| {
@@ -209,6 +220,9 @@ pub(crate) fn inline_cloud_mentions(
             else {
                 return None;
             };
+            if !may_bind(range.start) {
+                return None;
+            }
             let (label, path, end) = if is_cloud_skill_uri(&dest_url) {
                 let (name, path, end) = parse_cloud_skill_link(text, range.start)?;
                 let display_name = name
@@ -330,6 +344,7 @@ pub(crate) fn encode_history_mentions_at_elements(
         }
         HistoryMentionMode::Cloud => is_cloud_mention_path(path),
     };
+    let mut may_bind = mention_position(text);
     let plugin_tokens = plugin_tokens(mentions);
     let mut mentions_by_token: HashMap<(char, &str), VecDeque<&str>> = HashMap::new();
     for mention in mentions {
@@ -353,7 +368,8 @@ pub(crate) fn encode_history_mentions_at_elements(
         if matches!(
             bytes[index],
             byte if byte == TOOL_MENTION_SIGIL as u8 || byte == PLUGIN_TEXT_MENTION_SIGIL as u8
-        ) {
+        ) && may_bind(index)
+        {
             let sigil = bytes[index] as char;
             if let Some(element) = elements
                 .iter()
@@ -451,6 +467,7 @@ pub(crate) fn decode_history_mentions_with_at_mentions(
     let mut index = 0usize;
 
     // Saved history has no selection metadata to distinguish account mentions from code examples.
+    let mut may_bind = mention_position(text);
     let mut code_ranges = None;
     let mut in_code = |at: usize| {
         let ranges = code_ranges.get_or_insert_with(|| {
@@ -467,6 +484,11 @@ pub(crate) fn decode_history_mentions_with_at_mentions(
     };
 
     while index < bytes.len() {
+        if bytes[index] == b'[' && !may_bind(index) {
+            out.push('[');
+            index += 1;
+            continue;
+        }
         if at_mentions_enabled
             && let Some((name, path, end_index)) = parse_at_mention_link(text, index)
             && (crate::task_mentions::valid_thread_path(path).is_some()
@@ -844,6 +866,27 @@ mod tests {
                 mentions: vec![mention],
                 linked_mention_ranges: vec![range],
             }
+        );
+    }
+
+    #[test]
+    fn recalled_question_links_stay_literal_and_do_not_take_the_answers_binding() {
+        let quote = "> Re: Try [@Site](plugin://sites@custom) or $route?\n\n";
+        let text = format!("{quote}$route");
+        let mention = LinkedMention {
+            sigil: '$',
+            mention: "route".into(),
+            path: "/tmp/route/SKILL.md".into(),
+        };
+        let saved = encode_history_mentions(&text, std::slice::from_ref(&mention));
+        assert_eq!(saved, format!("{quote}[$route](/tmp/route/SKILL.md)"));
+        let decoded =
+            decode_history_mentions_with_at_mentions(&saved, /*at_mentions_enabled*/ true);
+        assert_eq!(decoded.text, text);
+        assert_eq!(decoded.mentions, [mention]);
+        assert_eq!(
+            inline_cloud_mentions(quote, /*plugins_enabled*/ true).count(),
+            0
         );
     }
 
