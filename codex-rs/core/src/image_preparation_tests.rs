@@ -250,43 +250,45 @@ async fn preparation_preserves_small_image_bytes_and_replaces_remote_urls() {
     );
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn detail_policies_apply_the_expected_budgets() {
-    for (detail, effective_detail, input_dimensions, expected_dimensions) in [
-        (
-            Some(ImageDetail::High),
-            ImageDetailSetting::High,
-            (2048, 2048),
-            (1600, 1600),
-        ),
-        (
-            Some(ImageDetail::Original),
-            ImageDetailSetting::Original,
-            (6401, 100),
-            (6000, 94),
-        ),
-        (
-            Some(ImageDetail::Original),
-            ImageDetailSetting::Original,
-            (3201, 3201),
-            (3200, 3200),
-        ),
-        (
-            Some(ImageDetail::Auto),
-            ImageDetailSetting::High,
-            (2048, 2048),
-            (1600, 1600),
-        ),
-        (None, ImageDetailSetting::High, (2048, 2048), (1600, 1600)),
-    ] {
-        let (image_url, _) = png_data_url(input_dimensions.0, input_dimensions.1);
+#[test_case::test_case(
+    &[Some(ImageDetail::High), Some(ImageDetail::Auto), None],
+    ImageDetailSetting::High,
+    (2048, 2048),
+    (1600, 1600);
+    "high"
+)]
+#[test_case::test_case(
+    &[Some(ImageDetail::Original)],
+    ImageDetailSetting::Original,
+    (6401, 100),
+    (6000, 94);
+    "original_edge_limit"
+)]
+#[test_case::test_case(
+    &[Some(ImageDetail::Original)],
+    ImageDetailSetting::Original,
+    (3201, 3201),
+    (3200, 3200);
+    "original_patch_limit"
+)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn detail_policies_apply_the_expected_budgets(
+    details: &[Option<ImageDetail>],
+    effective_detail: ImageDetailSetting,
+    input_dimensions: (u32, u32),
+    expected_dimensions: (u32, u32),
+) {
+    let (image_url, _) = png_data_url(input_dimensions.0, input_dimensions.1);
+    for &detail in details {
         let mut items = vec![ResponseItem::Message {
             status: None,
             encrypted_content: None,
             id: None,
             role: "user".to_string(),
             content: vec![ContentItem::InputImage {
-                image: ImageReference::Inline { image_url },
+                image: ImageReference::Inline {
+                    image_url: image_url.clone(),
+                },
                 detail,
             }],
             phase: None,

@@ -333,16 +333,23 @@ fn business_chats_display_only_supplied_dollars() {
 
 #[tokio::test]
 async fn unsupported_workspace_plans_hide_top_chats_and_skip_loading() {
-    for plan in [
+    assert_top_chats_unavailable(&[
         "team",
         "self_serve_business_prolite",
         "self_serve_business_usage_based",
         "enterprise",
         "ent26",
-        "edu",
-        "edu_plus",
-        "edu_pro",
-    ] {
+    ])
+    .await;
+}
+
+#[tokio::test]
+async fn education_plans_hide_top_chats_and_skip_loading() {
+    assert_top_chats_unavailable(&["edu", "edu_plus", "edu_pro"]).await;
+}
+
+async fn assert_top_chats_unavailable(plans: &[&str]) {
+    for &plan in plans {
         let server = test_support::server().await;
         let (_home, _app_server, mut view) = client::tests::connected_view(&server, plan).await;
         test_support::settle(&mut view).await;
@@ -362,6 +369,10 @@ async fn unsupported_workspace_plans_hide_top_chats_and_skip_loading() {
         press(&mut view, KeyCode::Char('6'));
         assert_eq!(view.section, selected);
     }
+}
+
+#[tokio::test]
+async fn supported_workspace_plans_enable_top_chats() {
     for plan in [
         "business",
         "enterprise_cbp_usage_based",
