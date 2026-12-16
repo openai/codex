@@ -67,7 +67,26 @@ struct Observation {
     duration: Duration,
     phase: StoragePhase,
     secure_error: &'static str,
+    save_failure: Option<SaveFailure>,
     originator: AuthStorageOriginator,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct SaveFailure {
+    stage: &'static str,
+    reason: Option<&'static str>,
+}
+
+/// Stable secure-store categories shared by the aggregate and detailed save metrics.
+pub fn secure_error_kind(kind: std::io::ErrorKind) -> Option<&'static str> {
+    match kind {
+        std::io::ErrorKind::PermissionDenied => Some("access_denied"),
+        std::io::ErrorKind::NotConnected => Some("unavailable"),
+        std::io::ErrorKind::WouldBlock => Some("locked"),
+        std::io::ErrorKind::Unsupported => Some("unsupported"),
+        std::io::ErrorKind::TimedOut => Some("timeout"),
+        _ => None,
+    }
 }
 
 impl Observation {
@@ -123,6 +142,25 @@ impl Observation {
                 "codex.auth_storage.duration",
             ),
         };
+        // Only failed secure account saves need the extra dimensions. Keep the
+        // same observation even when a subsequent file fallback succeeds.
+        let mut detailed;
+        let tags = if let (CredentialKind::Codex, Operation::Save, Outcome::Error, Some(failure)) = (
+            self.credential_kind,
+            self.operation,
+            self.secure_outcome,
+            self.save_failure,
+        ) {
+            let reason = failure.reason.unwrap_or(match self.secure_error {
+                "other" => "unknown",
+                category => category,
+            });
+            detailed = tags.to_vec();
+            detailed.extend([("failure_stage", failure.stage), ("failure_reason", reason)]);
+            detailed.as_slice()
+        } else {
+            tags.as_slice()
+        };
         let _ = crate::record_global_operation(count, duration, self.duration, tags);
     }
 }
@@ -164,6 +202,7 @@ impl StorageTelemetry {
                 duration: Duration::ZERO,
                 phase: StoragePhase::Policy,
                 secure_error: "none",
+                save_failure: None,
                 originator,
             },
             started: Instant::now(),
@@ -182,15 +221,7 @@ impl StorageTelemetry {
         let mut cause = Some(error);
         while let Some(error) = cause {
             if let Some(error) = error.downcast_ref::<std::io::Error>() {
-                let category = match error.kind() {
-                    std::io::ErrorKind::PermissionDenied => "access_denied",
-                    std::io::ErrorKind::NotConnected => "unavailable",
-                    std::io::ErrorKind::WouldBlock => "locked",
-                    std::io::ErrorKind::Unsupported => "unsupported",
-                    std::io::ErrorKind::TimedOut => "timeout",
-                    _ => "other",
-                };
-                if category != "other" {
+                if let Some(category) = secure_error_kind(error.kind()) {
                     self.observation.secure_error = category;
                     return;
                 }
@@ -200,6 +231,11 @@ impl StorageTelemetry {
             }
         }
         self.observation.secure_error = "other";
+    }
+
+    /// Supply only fixed classifications from the account store, never diagnostic messages.
+    pub fn record_save_failure(&mut self, stage: &'static str, reason: Option<&'static str>) {
+        self.observation.save_failure = Some(SaveFailure { stage, reason });
     }
 
     pub fn record_load_attempt<T, E>(&mut self, store: Store, result: &Result<Option<T>, E>) {
@@ -235,6 +271,7 @@ impl StorageTelemetry {
             self.observation.secure_outcome = outcome;
             if outcome != Outcome::Error {
                 self.observation.secure_error = "none";
+                self.observation.save_failure = None;
             } else if self.observation.secure_error == "none" {
                 self.observation.secure_error = "other";
             }

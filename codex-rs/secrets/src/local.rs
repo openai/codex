@@ -36,6 +36,7 @@ use super::SecretScope;
 use super::SecretsBackend;
 use super::compute_keyring_account;
 use super::keyring_service;
+use super::local_error::at;
 
 const SECRETS_VERSION: u8 = 1;
 const LOCAL_SECRETS_FILENAME: &str = "local.age";
@@ -93,10 +94,10 @@ impl LocalSecretsSnapshot<'_> {
     }
 
     fn open(self) -> Result<(SecretsFile, SecretString)> {
-        let passphrase = self
-            .backend
-            .load_passphrase()?
-            .context("missing keyring passphrase for the existing encrypted secrets file")?;
+        let passphrase = self.backend.load_passphrase()?.context(at(
+            "key_missing",
+            "missing keyring passphrase for the existing encrypted secrets file",
+        ))?;
         let file = self.backend.decrypt_file(&self.ciphertext, &passphrase)?;
         Ok((file, passphrase))
     }
@@ -238,8 +239,12 @@ impl LocalSecretsBackend {
                 ciphertext,
             })),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error)
-                .with_context(|| format!("failed to read secrets file at {}", path.display())),
+            Err(error) => Err(error).with_context(|| {
+                at(
+                    "file_read",
+                    format!("failed to read secrets file at {}", path.display()),
+                )
+            }),
         }
     }
 
@@ -263,9 +268,12 @@ impl LocalSecretsBackend {
         }
         let plaintext = decrypt_with_passphrase(ciphertext, passphrase)?;
         let mut parsed: SecretsFile = serde_json::from_slice(&plaintext).with_context(|| {
-            format!(
-                "failed to deserialize decrypted secrets file at {}",
-                path.display()
+            at(
+                "deserialize",
+                format!(
+                    "failed to deserialize decrypted secrets file at {}",
+                    path.display()
+                ),
             )
         })?;
         if parsed.version == 0 {
@@ -273,9 +281,13 @@ impl LocalSecretsBackend {
         }
         anyhow::ensure!(
             parsed.version <= SECRETS_VERSION,
-            "secrets file version {} is newer than supported version {}",
-            parsed.version,
-            SECRETS_VERSION
+            at(
+                "version_check",
+                format!(
+                    "secrets file version {} is newer than supported version {}",
+                    parsed.version, SECRETS_VERSION
+                )
+            )
         );
         *cache = Some(CachedSecrets {
             path,
@@ -288,10 +300,15 @@ impl LocalSecretsBackend {
 
     fn save_file(&self, file: &SecretsFile, passphrase: &SecretString) -> Result<()> {
         let dir = self.secrets_dir();
-        fs::create_dir_all(&dir)
-            .with_context(|| format!("failed to create secrets dir {}", dir.display()))?;
+        fs::create_dir_all(&dir).with_context(|| {
+            at(
+                "directory_create",
+                format!("failed to create secrets dir {}", dir.display()),
+            )
+        })?;
 
-        let plaintext = serde_json::to_vec(file).context("failed to serialize secrets file")?;
+        let plaintext = serde_json::to_vec(file)
+            .context(at("serialize", "failed to serialize secrets file"))?;
         let ciphertext = encrypt_with_passphrase(&plaintext, passphrase)?;
         let path = self.secrets_path();
         write_file_atomically(&path, &ciphertext)?;
@@ -321,7 +338,12 @@ impl LocalSecretsBackend {
             .load(keyring_service(), &account)
             .map(|loaded| loaded.map(SecretString::from))
             .map_err(std::io::Error::from)
-            .with_context(|| format!("failed to load secrets key from keyring for {account}"))
+            .with_context(|| {
+                at(
+                    "keyring_load",
+                    format!("failed to load secrets key from keyring for {account}"),
+                )
+            })
     }
 
     fn load_or_create_passphrase(&self) -> Result<SecretString> {
@@ -336,7 +358,10 @@ impl LocalSecretsBackend {
                 self.keyring_store
                     .save(keyring_service(), &account, generated.expose_secret())
                     .map_err(std::io::Error::from)
-                    .context("failed to persist secrets key in keyring")?;
+                    .context(at(
+                        "keyring_create",
+                        "failed to persist secrets key in keyring",
+                    ))?;
                 Ok(generated)
             }
         }
@@ -389,19 +414,28 @@ fn write_file_atomically(path: &Path, contents: &[u8]) -> Result<()> {
             .write(true)
             .open(&tmp_path)
             .with_context(|| {
-                format!(
-                    "failed to create temp secrets file at {}",
-                    tmp_path.display()
+                at(
+                    "file_write",
+                    format!(
+                        "failed to create temp secrets file at {}",
+                        tmp_path.display()
+                    ),
                 )
             })?;
         tmp_file.write_all(contents).with_context(|| {
-            format!(
-                "failed to write temp secrets file at {}",
-                tmp_path.display()
+            at(
+                "file_write",
+                format!(
+                    "failed to write temp secrets file at {}",
+                    tmp_path.display()
+                ),
             )
         })?;
         tmp_file.sync_all().with_context(|| {
-            format!("failed to sync temp secrets file at {}", tmp_path.display())
+            at(
+                "file_sync",
+                format!("failed to sync temp secrets file at {}", tmp_path.display()),
+            )
         })?;
     }
 
@@ -412,16 +446,22 @@ fn write_file_atomically(path: &Path, contents: &[u8]) -> Result<()> {
             {
                 if path.exists() {
                     fs::remove_file(path).with_context(|| {
-                        format!(
-                            "failed to remove existing secrets file at {} before replace",
-                            path.display()
+                        at(
+                            "file_replace",
+                            format!(
+                                "failed to remove existing secrets file at {} before replace",
+                                path.display()
+                            ),
                         )
                     })?;
                     fs::rename(&tmp_path, path).with_context(|| {
-                        format!(
-                            "failed to replace secrets file at {} with {}",
-                            path.display(),
-                            tmp_path.display()
+                        at(
+                            "file_replace",
+                            format!(
+                                "failed to replace secrets file at {} with {}",
+                                path.display(),
+                                tmp_path.display()
+                            ),
                         )
                     })?;
                     return Ok(());
@@ -430,10 +470,13 @@ fn write_file_atomically(path: &Path, contents: &[u8]) -> Result<()> {
 
             let _ = fs::remove_file(&tmp_path);
             Err(initial_error).with_context(|| {
-                format!(
-                    "failed to atomically replace secrets file at {} with {}",
-                    path.display(),
-                    tmp_path.display()
+                at(
+                    "file_replace",
+                    format!(
+                        "failed to atomically replace secrets file at {} with {}",
+                        path.display(),
+                        tmp_path.display()
+                    ),
                 )
             })
         }
@@ -444,7 +487,7 @@ fn generate_passphrase() -> Result<SecretString> {
     let mut bytes = [0_u8; 32];
     let mut rng = OsRng;
     rng.try_fill_bytes(&mut bytes)
-        .context("failed to generate random secrets key")?;
+        .context(at("key_generate", "failed to generate random secrets key"))?;
     // Base64 keeps the keyring payload ASCII-safe without reducing entropy.
     let encoded = BASE64_STANDARD.encode(bytes);
     wipe_bytes(&mut bytes);
@@ -462,12 +505,12 @@ fn wipe_bytes(bytes: &mut [u8]) {
 
 fn encrypt_with_passphrase(plaintext: &[u8], passphrase: &SecretString) -> Result<Vec<u8>> {
     let recipient = ScryptRecipient::new(passphrase.clone());
-    encrypt(&recipient, plaintext).context("failed to encrypt secrets file")
+    encrypt(&recipient, plaintext).context(at("encrypt", "failed to encrypt secrets file"))
 }
 
 fn decrypt_with_passphrase(ciphertext: &[u8], passphrase: &SecretString) -> Result<Vec<u8>> {
     let identity = ScryptIdentity::new(passphrase.clone());
-    decrypt(&identity, ciphertext).context("failed to decrypt secrets file")
+    decrypt(&identity, ciphertext).context(at("decrypt", "failed to decrypt secrets file"))
 }
 
 fn parse_canonical_key(canonical_key: &str) -> Option<SecretListEntry> {
@@ -526,6 +569,7 @@ mod tests {
             .expect("file was saved")
             .open()
             .expect_err("must reject newer schema version");
+        assert_eq!(crate::local_failure(&error), Some(("version_check", None)));
         assert!(
             error.to_string().contains("newer than supported version"),
             "unexpected error: {error:#}"

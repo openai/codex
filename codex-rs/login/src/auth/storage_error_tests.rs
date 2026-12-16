@@ -119,6 +119,10 @@ fn json_data_errors_redact_credential_values() {
             .context("decrypted auth JSON"),
         };
         let error = storage_error::with_context("failed to load auth", source);
+        assert_eq!(
+            storage_error::save_failure(&error, "deserialize"),
+            ("deserialize", Some("invalid_json"))
+        );
         let inner = error.get_ref().unwrap();
         assert_eq!(
             (error.to_string(), format!("{inner:?}")),

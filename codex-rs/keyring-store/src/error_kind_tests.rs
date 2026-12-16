@@ -32,7 +32,9 @@ fn preserves_typed_causes_without_guessing_from_messages() {
         ),
     ];
     for (error, expected) in cases {
-        let error = std::io::Error::from(CredentialStoreError::new(error));
+        let error = CredentialStoreError::new(error);
+        assert_eq!(error.failure_reason(), None);
+        let error = std::io::Error::from(error);
         assert_eq!(error.kind(), expected);
         assert!(
             error
@@ -40,6 +42,31 @@ fn preserves_typed_causes_without_guessing_from_messages() {
                 .unwrap()
                 .downcast_ref::<CredentialStoreError>()
                 .is_some()
+        );
+    }
+}
+
+#[test]
+fn length_error_omits_attribute_and_limit() {
+    let limit = 32;
+    let error = CredentialStoreError::new(keyring::Error::TooLong("private account".into(), limit));
+    assert_eq!(error.failure_reason(), Some("too_long"));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn keychain_details_preserve_the_original_io_kind() {
+    for (code, reason) in [
+        (-25299, Some("duplicate_entry")),
+        (-25308, Some("interaction_not_allowed")),
+        (-128, Some("user_canceled")),
+        (-25295, None),
+    ] {
+        let native = security_framework::base::Error::from_code(code);
+        let error = CredentialStoreError::new(keyring::macos::decode_error(native));
+        assert_eq!(
+            (error.failure_reason(), classify(&error)),
+            (reason, ErrorKind::Other)
         );
     }
 }

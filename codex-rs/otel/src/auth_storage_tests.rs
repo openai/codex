@@ -54,6 +54,7 @@ fn startup_fallback_exports_one_logical_operation_without_error_contents() -> cr
         .finish();
     let failure: Result<(), &str> = Err("sensitive error contents");
     telemetry.record_save_attempt(Store::Secrets, &failure);
+    telemetry.record_save_failure("keyring_load", /*reason*/ None);
     let success: Result<(), &str> = Ok(());
     telemetry.record_save_attempt(Store::File, &success);
     telemetry.record_secure_error(&std::io::Error::new(
@@ -96,11 +97,17 @@ fn startup_fallback_exports_one_logical_operation_without_error_contents() -> cr
             }
             AggregatedMetrics::F64(MetricData::Histogram(histogram)) => {
                 assert_eq!(metric.name(), "codex.auth_storage.duration");
-                durations.extend(
-                    histogram
-                        .data_points()
-                        .map(opentelemetry_sdk::metrics::data::HistogramDataPoint::count),
-                );
+                for point in histogram.data_points() {
+                    durations.push((
+                        point.count(),
+                        point
+                            .attributes()
+                            .map(|attribute| {
+                                (attribute.key.to_string(), attribute.value.to_string())
+                            })
+                            .collect::<BTreeMap<_, _>>(),
+                    ));
+                }
             }
             _ => panic!("unexpected metric"),
         }
@@ -119,12 +126,14 @@ fn startup_fallback_exports_one_logical_operation_without_error_contents() -> cr
                 ("outcome".into(), "success".into()),
                 ("fallback_reason".into(), "secure_error".into()),
                 ("secure_error".into(), "access_denied".into()),
+                ("failure_stage".into(), "keyring_load".into()),
+                ("failure_reason".into(), "access_denied".into()),
                 ("storage_phase".into(), "policy".into()),
                 ("originator".into(), "codex_desktop".into()),
             ])
         )]
     );
-    assert_eq!(durations, vec![1]);
+    assert_eq!(durations, counts);
     drop(StorageTelemetry::new(
         CredentialKind::Codex,
         StoreMode::Auto,

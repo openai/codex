@@ -1,6 +1,7 @@
 use chrono::DateTime;
 use chrono::Utc;
 use codex_otel::auth_storage::Operation;
+use codex_otel::auth_storage::StorageTelemetry;
 use codex_otel::auth_storage::Store;
 use serde::Deserialize;
 use serde::Serialize;
@@ -237,6 +238,10 @@ pub(super) trait AuthStorageBackend: Debug + Send + Sync {
     fn save(&self, auth: &AuthDotJson) -> std::io::Result<()>;
     fn load_document(&self) -> std::io::Result<Option<AuthDocument>> {
         Ok(self.load()?.map(AuthDocument::single))
+    }
+    /// An explicit sign-in can replace malformed credentials. Other read failures abort the save.
+    fn load_document_for_sign_in(&self) -> std::io::Result<Option<AuthDocument>> {
+        self.load_document()
     }
     fn save_linked(&self, _document: &AuthDocument) -> std::io::Result<()> {
         Err(std::io::Error::other(
@@ -718,6 +723,57 @@ impl AutoAuthStorage {
             keyring_backend_kind,
         }
     }
+
+    fn save_telemetry(&self) -> StorageTelemetry {
+        storage_telemetry::telemetry(
+            AuthCredentialsStoreMode::Auto,
+            self.keyring_backend_kind,
+            Operation::Save,
+        )
+    }
+
+    fn load_for_update(
+        &self,
+        telemetry: &mut StorageTelemetry,
+    ) -> std::io::Result<Option<AuthDocument>> {
+        self.keyring_storage.load_document().inspect_err(|error| {
+            storage_telemetry::record_save_read_error(telemetry, self.keyring_backend_kind, error);
+        })
+    }
+
+    fn record_edit_error(
+        &self,
+        telemetry: &mut StorageTelemetry,
+        from_keyring: bool,
+        error: &std::io::Error,
+    ) {
+        if from_keyring {
+            let store = storage_telemetry::keyring_store(self.keyring_backend_kind);
+            telemetry.record_save_attempt(store, &Err(error));
+            let (stage, reason) = storage_error::save_failure(error, "document_edit");
+            telemetry.record_save_failure(stage, reason);
+        }
+    }
+
+    // Write back to the owner. A stale secure document would mask a file fallback.
+    fn write_to_owner(
+        &self,
+        telemetry: &mut StorageTelemetry,
+        from_keyring: bool,
+        document: &AuthDocument,
+    ) -> std::io::Result<()> {
+        let secure_store = storage_telemetry::keyring_store(self.keyring_backend_kind);
+        let (store, result) = if from_keyring {
+            (secure_store, self.keyring_storage.write_back(document))
+        } else {
+            // Only a missing secure entry selects the file as the document owner.
+            let missing: std::io::Result<Option<()>> = Ok(None);
+            telemetry.record_load_attempt(secure_store, &missing);
+            (Store::File, self.file_storage.write_back(document))
+        };
+        storage_telemetry::record_save_attempt(telemetry, store, &result);
+        result
+    }
 }
 
 impl AuthStorageBackend for AutoAuthStorage {
@@ -739,14 +795,22 @@ impl AuthStorageBackend for AutoAuthStorage {
         }
     }
 
-    fn save(&self, auth: &AuthDotJson) -> std::io::Result<()> {
-        let mut telemetry = storage_telemetry::telemetry(
+    fn load_document_for_sign_in(&self) -> std::io::Result<Option<AuthDocument>> {
+        match storage_telemetry::load_for_sign_in(
+            self.keyring_storage.as_ref(),
             AuthCredentialsStoreMode::Auto,
             self.keyring_backend_kind,
-            Operation::Save,
-        );
+        )? {
+            Some(doc) => Ok(Some(doc)),
+            None => self.file_storage.load_document(),
+        }
+    }
+
+    fn save(&self, auth: &AuthDotJson) -> std::io::Result<()> {
+        let mut telemetry = self.save_telemetry();
         let result = self.keyring_storage.save(auth);
-        telemetry.record_save_attempt(
+        storage_telemetry::record_save_attempt(
+            &mut telemetry,
             storage_telemetry::keyring_store(self.keyring_backend_kind),
             &result,
         );
@@ -754,7 +818,6 @@ impl AuthStorageBackend for AutoAuthStorage {
             Ok(()) => Ok(()),
             Err(err) => {
                 warn!("failed to save auth to keyring, falling back to file storage: {err}");
-                telemetry.record_secure_error(&err);
                 let result = self.file_storage.save(auth);
                 telemetry.record_save_attempt(Store::File, &result);
                 result
@@ -768,6 +831,7 @@ impl AuthStorageBackend for AutoAuthStorage {
         auth: &AuthDotJson,
         preserve_sessions: bool,
     ) -> std::io::Result<()> {
+        let mut telemetry = self.save_telemetry();
         let keyring_auth = self.keyring_storage.load_sessions(preserve_sessions);
         let from_keyring = matches!(&keyring_auth, Ok(Some(_)));
         let current = match keyring_auth {
@@ -776,16 +840,11 @@ impl AuthStorageBackend for AutoAuthStorage {
             Err(ref error) => {
                 // Preserve refreshed fallback tokens without writing to a keyring
                 // whose current generation we could not read, even if it recovers.
-                let mut telemetry = storage_telemetry::telemetry(
-                    AuthCredentialsStoreMode::Auto,
+                storage_telemetry::record_save_read_error(
+                    &mut telemetry,
                     self.keyring_backend_kind,
-                    Operation::Save,
+                    error,
                 );
-                telemetry.record_load_attempt(
-                    storage_telemetry::keyring_store(self.keyring_backend_kind),
-                    &keyring_auth,
-                );
-                telemetry.record_secure_error(error);
                 let result = self
                     .file_storage
                     .compare_and_save(expected, auth, preserve_sessions);
@@ -794,31 +853,29 @@ impl AuthStorageBackend for AutoAuthStorage {
             }
         };
         let mut current = current;
-        replace_grant(&mut current, expected, auth)?;
+        replace_grant(&mut current, expected, auth).inspect_err(|error| {
+            self.record_edit_error(&mut telemetry, from_keyring, error);
+        })?;
         let document = current.as_ref().ok_or_else(missing_login)?;
         if document.other_sessions.is_empty() {
             self.save(auth)
-        } else if from_keyring {
-            self.keyring_storage.save_linked(document)
         } else {
-            self.file_storage.save_linked(document)
+            self.write_to_owner(&mut telemetry, from_keyring, document)
         }
     }
 
     fn edit_document(&self, edit: &mut DocumentEdit<'_>) -> std::io::Result<()> {
-        // If the secure store owns the record, a failed write there cannot be
-        // reported as success: its old document would still mask a file fallback.
-        let (owner, mut document): (&dyn AuthStorageBackend, _) =
-            match self.keyring_storage.load_document()? {
-                Some(doc) => (self.keyring_storage.as_ref(), Some(doc)),
-                None => (
-                    self.file_storage.as_ref(),
-                    self.file_storage.load_document()?,
-                ),
-            };
-        edit(&mut document)?;
+        let mut telemetry = self.save_telemetry();
+        let mut document = self.load_for_update(&mut telemetry)?;
+        let from_keyring = document.is_some();
+        if !from_keyring {
+            document = self.file_storage.load_document()?;
+        }
+        edit(&mut document).inspect_err(|error| {
+            self.record_edit_error(&mut telemetry, from_keyring, error);
+        })?;
         match document {
-            Some(document) => owner.write_back(&document),
+            Some(document) => self.write_to_owner(&mut telemetry, from_keyring, &document),
             None => self.delete().map(|_| ()),
         }
     }
@@ -856,12 +913,9 @@ impl AuthStorageBackend for AutoAuthStorage {
     }
 
     fn save_linked(&self, document: &AuthDocument) -> std::io::Result<()> {
-        // Never move a second credential to a different store on a keyring error.
-        if self.keyring_storage.load_document()?.is_some() {
-            self.keyring_storage.save_linked(document)
-        } else {
-            self.file_storage.save_linked(document)
-        }
+        let mut telemetry = self.save_telemetry();
+        let from_keyring = self.load_for_update(&mut telemetry)?.is_some();
+        self.write_to_owner(&mut telemetry, from_keyring, document)
     }
 
     fn delete_for_logout(&self, grants: Option<&mut Vec<AuthDotJson>>) -> std::io::Result<bool> {

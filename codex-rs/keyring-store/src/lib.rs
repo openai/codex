@@ -18,6 +18,27 @@ impl CredentialStoreError {
         self.to_string()
     }
 
+    /// Additional telemetry detail from typed errors only. Never inspect credential payloads.
+    pub fn failure_reason(&self) -> Option<&'static str> {
+        let Self::Other(error) = self;
+        match error {
+            KeyringError::BadEncoding(_) => Some("bad_encoding"),
+            KeyringError::Ambiguous(_) => Some("ambiguous"),
+            KeyringError::TooLong(..) => Some("too_long"),
+            #[cfg(target_os = "macos")]
+            KeyringError::PlatformFailure(source) | KeyringError::NoStorageAccess(source) => {
+                let native = source.downcast_ref::<security_framework::base::Error>()?;
+                match native.code() {
+                    -25299 => Some("duplicate_entry"),         // errSecDuplicateItem
+                    -25308 => Some("interaction_not_allowed"), // errSecInteractionNotAllowed
+                    -128 => Some("user_canceled"),             // errSecUserCanceled
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
     pub fn into_error(self) -> KeyringError {
         match self {
             Self::Other(error) => error,

@@ -1,9 +1,34 @@
 //! Exercises configured storage policy and its emitted metadata.
 
 use super::*;
+use codex_keyring_store::CredentialStoreError;
 use opentelemetry_sdk::metrics::data::AggregatedMetrics;
 use opentelemetry_sdk::metrics::data::MetricData;
 use pretty_assertions::assert_eq;
+
+#[derive(Debug)]
+struct ReadOnlyKeyring(MockKeyringStore);
+
+impl KeyringStore for ReadOnlyKeyring {
+    fn load(&self, service: &str, account: &str) -> Result<Option<String>, CredentialStoreError> {
+        self.0.load(service, account)
+    }
+
+    fn save(&self, _: &str, _: &str, _: &str) -> Result<(), CredentialStoreError> {
+        Err(CredentialStoreError::new(access_denied()))
+    }
+
+    fn delete(&self, _: &str, _: &str) -> Result<bool, CredentialStoreError> {
+        panic!("unexpected delete")
+    }
+}
+
+fn access_denied() -> KeyringError {
+    KeyringError::PlatformFailure(Box::new(std::io::Error::new(
+        std::io::ErrorKind::PermissionDenied,
+        "private account path error",
+    )))
+}
 
 #[test]
 fn storage_metrics_distinguish_explicit_file_from_secure_failure_fallback() -> anyhow::Result<()> {
@@ -29,11 +54,34 @@ fn storage_metrics_distinguish_explicit_file_from_secure_failure_fallback() -> a
         codex_otel::MetricsConfig::in_memory("test", "test", "1", Default::default())
             .with_runtime_reader(),
     )?);
+    let login = |user: &str| {
+        let id = jwt_with_payload(json!({"https://api.openai.com/auth": {
+            "chatgpt_user_id": user
+        }}));
+        serde_json::from_value::<AuthDotJson>(json!({"tokens": {
+            "id_token": id, "access_token": user, "refresh_token": user
+        }}))
+    };
+    let first = login("first")?;
+    let other = login("other")?;
     let mut expected = BTreeMap::new();
     for kind in [
         AuthKeyringBackendKind::Direct,
         AuthKeyringBackendKind::Secrets,
     ] {
+        let selected = storage_telemetry::keyring_store(kind);
+        let failed_save = |scenario, mode, error| {
+            (
+                scenario,
+                mode,
+                "save",
+                selected.as_ref(),
+                "error",
+                "error",
+                "none",
+                error,
+            )
+        };
         for (scenario, mode, operation, actual, secure, outcome, reason, error) in [
             (
                 "success",
@@ -85,6 +133,55 @@ fn storage_metrics_distinguish_explicit_file_from_secure_failure_fallback() -> a
                 "secure_error",
                 "access_denied",
             ),
+            failed_save(
+                "linked_denied",
+                AuthCredentialsStoreMode::Auto,
+                "access_denied",
+            ),
+            failed_save("bad_encoding", AuthCredentialsStoreMode::Keyring, "other"),
+            failed_save(
+                "sign_in_load_denied",
+                AuthCredentialsStoreMode::Keyring,
+                "access_denied",
+            ),
+            failed_save(
+                "sign_in_load_denied",
+                AuthCredentialsStoreMode::Auto,
+                "access_denied",
+            ),
+            failed_save(
+                "edit_load_denied",
+                AuthCredentialsStoreMode::Keyring,
+                "other",
+            ),
+            failed_save(
+                "edit_interrupted",
+                AuthCredentialsStoreMode::Keyring,
+                "other",
+            ),
+            failed_save("edit_rejected", AuthCredentialsStoreMode::Keyring, "other"),
+            failed_save("edit_rejected", AuthCredentialsStoreMode::Auto, "other"),
+            failed_save("stale_grant", AuthCredentialsStoreMode::Auto, "other"),
+            (
+                "linked_file",
+                AuthCredentialsStoreMode::Auto,
+                "save",
+                "file",
+                "not_found",
+                "success",
+                "secure_entry_missing",
+                "none",
+            ),
+            (
+                "single_refresh",
+                AuthCredentialsStoreMode::Auto,
+                "save",
+                selected.as_ref(),
+                "success",
+                "success",
+                "none",
+                "none",
+            ),
             (
                 "explicit",
                 AuthCredentialsStoreMode::File,
@@ -134,16 +231,17 @@ fn storage_metrics_distinguish_explicit_file_from_secure_failure_fallback() -> a
             if scenario == "failed_file" {
                 std::fs::write(get_auth_file(home.path()), "invalid private file contents")?;
             }
-            if error == "access_denied" {
+            if scenario == "bad_encoding" {
                 keyring.set_error(
                     &key,
-                    KeyringError::PlatformFailure(Box::new(std::io::Error::new(
-                        std::io::ErrorKind::PermissionDenied,
-                        "private account path error",
-                    ))),
+                    KeyringError::BadEncoding(b"private credential value".to_vec()),
                 );
+            }
+            let read_denied = matches!(scenario, "edit_load_denied" | "sign_in_load_denied");
+            if read_denied || matches!(scenario, "denied" | "failed_file") {
+                keyring.set_error(&key, access_denied());
                 // Secrets loads consult the keyring only when an encrypted file exists.
-                if operation == "load" && kind == AuthKeyringBackendKind::Secrets {
+                if (operation == "load" || read_denied) && kind == AuthKeyringBackendKind::Secrets {
                     let manager = SecretsManager::new_with_keyring_store_and_namespace(
                         home.path().to_path_buf(),
                         SecretsBackendKind::Local,
@@ -156,16 +254,96 @@ fn storage_metrics_distinguish_explicit_file_from_secure_failure_fallback() -> a
             let storage = create_auth_storage_with_store(
                 home.path().to_path_buf(),
                 mode,
-                Arc::new(keyring),
+                Arc::new(keyring.clone()),
                 kind,
             );
-            if operation == "load" {
+            let mut count = 1;
+            if matches!(scenario, "linked_denied" | "edit_rejected" | "stale_grant") {
+                match kind {
+                    AuthKeyringBackendKind::Direct => {
+                        keyring.save(KEYRING_SERVICE, &key, &serde_json::to_string(&first)?)?;
+                    }
+                    AuthKeyringBackendKind::Secrets => {
+                        seed_secrets_backend_with_auth(&keyring, home.path(), &first)?;
+                    }
+                }
+                storage.saved_accounts.set_enabled(/*enabled*/ true);
+            } else if matches!(scenario, "linked_file" | "single_refresh") {
+                FileAuthStorage::new(home.path().to_path_buf()).save(&first)?;
+                storage.saved_accounts.set_enabled(/*enabled*/ true);
+            }
+            if scenario == "linked_denied" {
+                let result = storage.edit_sessions(&mut |doc| {
+                    doc.as_mut().unwrap().add(other.clone(), vec![])?;
+                    keyring.set_error(&key, access_denied());
+                    Ok(())
+                });
+                assert!(result.is_err());
+                if kind == AuthKeyringBackendKind::Direct {
+                    let mut linked = AuthDocument::single(first.clone());
+                    linked.add(other.clone(), vec![])?;
+                    keyring.save(KEYRING_SERVICE, &key, &serde_json::to_string(&linked)?)?;
+                    let storage = create_auth_storage_with_store(
+                        home.path().into(),
+                        mode,
+                        Arc::new(ReadOnlyKeyring(keyring)),
+                        kind,
+                    );
+                    storage.saved_accounts.set_enabled(/*enabled*/ true);
+                    assert!(storage.compare_and_save(&first, &first).is_err());
+                    assert!(storage.save(&other).is_err());
+                    count += 2;
+                }
+                assert!(!get_auth_file(home.path()).exists());
+            } else if scenario == "edit_rejected" {
+                let error = storage
+                    .edit_sessions(&mut |doc| doc.as_mut().unwrap().add(first.clone(), vec![]))
+                    .unwrap_err();
+                assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+            } else if scenario == "stale_grant" {
+                assert!(storage.compare_and_save(&other, &first).is_err());
+            } else if scenario == "linked_file" {
+                storage
+                    .edit_sessions(&mut |doc| doc.as_mut().unwrap().add(other.clone(), vec![]))?;
+                storage.compare_and_save(&first, &first)?;
+                storage.save(&other)?;
+                count = 3;
+            } else if scenario == "single_refresh" {
+                // For a file-owned grant, only the successful retry should count as a secure save.
+                assert!(storage.compare_and_save(&other, &first).is_err());
+                storage.compare_and_save(&first, &first)?;
+                assert!(!get_auth_file(home.path()).exists());
+            } else if operation == "load" {
                 let result = storage.load();
                 if outcome == "error" {
                     assert!(result.is_err());
                 } else {
                     assert_eq!(result?, Some(auth.clone()));
                 }
+            } else if matches!(scenario, "sign_in_load_denied" | "success") {
+                storage.saved_accounts.set_enabled(/*enabled*/ true);
+                let chatgpt = AuthDotJson {
+                    auth_mode: Some(AuthMode::Chatgpt),
+                    openai_api_key: None,
+                    ..auth
+                };
+                if read_denied {
+                    assert!(storage.save(&chatgpt).is_err());
+                } else {
+                    // Explicit sign-in can recover bad JSON without emitting a failed save.
+                    if kind == AuthKeyringBackendKind::Direct {
+                        keyring.save(KEYRING_SERVICE, &key, "invalid credential JSON")?;
+                    }
+                    storage.save(&chatgpt)?;
+                }
+                assert!(!get_auth_file(home.path()).exists());
+            } else if matches!(scenario, "edit_interrupted" | "edit_load_denied") {
+                storage.saved_accounts.set_enabled(/*enabled*/ true);
+                let result =
+                    storage.edit_sessions(&mut |_| Err(std::io::ErrorKind::Interrupted.into()));
+                assert!(result.is_err());
+            } else if outcome == "error" {
+                assert!(storage.save(&auth).is_err());
             } else {
                 storage.save(&auth)?;
             }
@@ -175,7 +353,7 @@ fn storage_metrics_distinguish_explicit_file_from_secure_failure_fallback() -> a
                 AuthCredentialsStoreMode::File => "file",
                 AuthCredentialsStoreMode::Ephemeral => "ephemeral",
             };
-            let tags: BTreeMap<String, String> = BTreeMap::from([
+            let mut tags: BTreeMap<String, String> = BTreeMap::from([
                 ("credential_kind".into(), "codex".into()),
                 ("store_mode".into(), store_mode.into()),
                 (
@@ -191,6 +369,33 @@ fn storage_metrics_distinguish_explicit_file_from_secure_failure_fallback() -> a
                 ("storage_phase".into(), "policy".into()),
                 ("originator".into(), "none".into()),
             ]);
+            if operation == "save" && secure == "error" {
+                let (stage, detail) = if scenario == "edit_interrupted" {
+                    ("document_edit", "interrupted")
+                } else if scenario == "edit_rejected" {
+                    ("document_edit", "already_exists")
+                } else if scenario == "stale_grant" {
+                    ("document_edit", "unknown")
+                } else {
+                    let stage = match kind {
+                        AuthKeyringBackendKind::Direct if read_denied => "document_load",
+                        AuthKeyringBackendKind::Direct => "keyring_write",
+                        AuthKeyringBackendKind::Secrets => "keyring_load",
+                    };
+                    (
+                        stage,
+                        if scenario == "bad_encoding" {
+                            "bad_encoding"
+                        } else {
+                            "access_denied"
+                        },
+                    )
+                };
+                tags.extend([
+                    ("failure_stage".into(), stage.into()),
+                    ("failure_reason".into(), detail.into()),
+                ]);
+            }
             if secure == "success" {
                 let mut cleanup_tags = tags.clone();
                 cleanup_tags.extend([
@@ -209,11 +414,12 @@ fn storage_metrics_distinguish_explicit_file_from_secure_failure_fallback() -> a
                 ]);
                 *expected.entry(cleanup_tags).or_insert(0) += 1;
             }
-            *expected.entry(tags).or_insert(0) += 1;
+            *expected.entry(tags).or_insert(0) += count;
         }
     }
     let snapshot = metrics.snapshot()?;
     let mut actual = Vec::new();
+    let mut durations = Vec::new();
     for metric in snapshot
         .scope_metrics()
         .flat_map(opentelemetry_sdk::metrics::data::ScopeMetrics::metrics)
@@ -229,14 +435,27 @@ fn storage_metrics_distinguish_explicit_file_from_secure_failure_fallback() -> a
                 actual.push((point.value(), tags));
             }
         }
+        if metric.name() == "codex.auth_storage.duration"
+            && let AggregatedMetrics::F64(MetricData::Histogram(histogram)) = metric.data()
+        {
+            for point in histogram.data_points() {
+                let tags = point
+                    .attributes()
+                    .map(|a| (a.key.to_string(), a.value.to_string()))
+                    .collect::<BTreeMap<_, _>>();
+                durations.push((point.count(), tags));
+            }
+        }
     }
     let mut expected: Vec<_> = expected
         .into_iter()
         .map(|(tags, count)| (count, tags))
         .collect();
     actual.sort();
+    durations.sort();
     expected.sort();
     assert_eq!(actual, expected);
+    assert_eq!(durations, expected);
     metrics.shutdown()?;
     Ok(())
 }

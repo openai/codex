@@ -14,11 +14,13 @@ use sha2::Digest;
 use sha2::Sha256;
 
 mod local;
+mod local_error;
 mod sanitizer;
 
 pub use local::LocalSecretsBackend;
 pub use local::LocalSecretsNamespace;
 pub use local::LocalSecretsSnapshot;
+pub use local_error::local_failure;
 pub use sanitizer::redact_command_history;
 pub use sanitizer::redact_secrets;
 

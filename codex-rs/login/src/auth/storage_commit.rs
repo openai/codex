@@ -165,7 +165,7 @@ impl CommittedStorage {
         if auth.resolved_mode() != AuthMode::Chatgpt || !self.saved_accounts_enabled() {
             return self.inner.save(auth);
         }
-        match self.inner.load_document() {
+        match self.inner.load_document_for_sign_in() {
             Ok(Some(mut doc)) if !doc.other_sessions.is_empty() => {
                 doc.install(auth.clone())?;
                 self.inner.save_linked(&doc)

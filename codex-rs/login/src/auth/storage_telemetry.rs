@@ -3,6 +3,7 @@
 use super::AuthDocument;
 use super::AuthDotJson;
 use super::AuthStorageBackend;
+use super::storage_error;
 use codex_config::types::AuthCredentialsStoreMode;
 use codex_config::types::AuthKeyringBackendKind;
 use codex_otel::auth_storage::AuthStorageOriginator;
@@ -18,6 +19,55 @@ pub(super) fn keyring_store(kind: AuthKeyringBackendKind) -> Store {
         AuthKeyringBackendKind::Direct => Store::DirectKeyring,
         AuthKeyringBackendKind::Secrets => Store::Secrets,
     }
+}
+
+pub(super) fn record_save_attempt(
+    telemetry: &mut StorageTelemetry,
+    store: Store,
+    result: &std::io::Result<()>,
+) {
+    telemetry.record_save_attempt(store, result);
+    if let Err(error) = result {
+        let stage = match store {
+            Store::DirectKeyring => "keyring_write",
+            Store::Secrets => "secrets_write",
+            Store::File | Store::Ephemeral | Store::Multiple => return,
+        };
+        record_secure_failure(telemetry, error, stage);
+    }
+}
+
+fn record_secure_failure(
+    telemetry: &mut StorageTelemetry,
+    error: &std::io::Error,
+    stage: &'static str,
+) {
+    telemetry.record_secure_error(error);
+    let (stage, reason) = storage_error::save_failure(error, stage);
+    telemetry.record_save_failure(stage, reason);
+}
+
+pub(super) fn record_save_read_error(
+    telemetry: &mut StorageTelemetry,
+    kind: AuthKeyringBackendKind,
+    error: &std::io::Error,
+) {
+    telemetry.record_save_attempt(keyring_store(kind), &Err(error));
+    record_secure_failure(telemetry, error, "document_load");
+}
+
+pub(super) fn load_for_sign_in(
+    secure: &dyn AuthStorageBackend,
+    mode: AuthCredentialsStoreMode,
+    kind: AuthKeyringBackendKind,
+) -> std::io::Result<Option<AuthDocument>> {
+    // Leave the guard empty when the subsequent write will record this save.
+    let mut telemetry = telemetry(mode, kind, Operation::Save);
+    secure.load_document().inspect_err(|error| {
+        if !storage_error::is_invalid_json(error) {
+            record_save_read_error(&mut telemetry, kind, error);
+        }
+    })
 }
 
 pub(super) fn telemetry(
@@ -94,34 +144,49 @@ impl AuthStorageBackend for ObservedStorage {
     fn save(&self, auth: &AuthDotJson) -> std::io::Result<()> {
         let mut telemetry = telemetry(self.mode, self.kind, Operation::Save);
         let result = self.inner.save(auth);
-        telemetry.record_save_attempt(self.store(), &result);
-        if self.mode == AuthCredentialsStoreMode::Keyring
-            && let Err(error) = &result
-        {
-            telemetry.record_secure_error(error);
-        }
+        record_save_attempt(&mut telemetry, self.store(), &result);
         result
     }
     fn load_document(&self) -> std::io::Result<Option<AuthDocument>> {
         self.inner.load_document()
     }
 
+    fn load_document_for_sign_in(&self) -> std::io::Result<Option<AuthDocument>> {
+        if self.mode == AuthCredentialsStoreMode::Keyring {
+            load_for_sign_in(self.inner.as_ref(), self.mode, self.kind)
+        } else {
+            self.inner.load_document()
+        }
+    }
+
     fn save_linked(&self, auth: &AuthDocument) -> std::io::Result<()> {
         let mut telemetry = telemetry(self.mode, self.kind, Operation::Save);
         let result = self.inner.save_linked(auth);
-        telemetry.record_save_attempt(self.store(), &result);
-        if self.mode == AuthCredentialsStoreMode::Keyring
-            && let Err(error) = &result
-        {
-            telemetry.record_secure_error(error);
-        }
+        record_save_attempt(&mut telemetry, self.store(), &result);
         result
     }
 
     fn edit_document(&self, edit: &mut super::DocumentEdit<'_>) -> std::io::Result<()> {
         let mut telemetry = telemetry(self.mode, self.kind, Operation::Save);
-        let result = self.inner.edit_document(edit);
+        // An edit counts as one save even if the read or the edit itself fails.
+        let mut stage = "document_load";
+        let result = self.inner.edit_document(&mut |document| {
+            stage = "document_edit";
+            edit(document)?;
+            stage = if document.is_some() {
+                "document_write"
+            } else {
+                "document_delete"
+            };
+            Ok(())
+        });
         telemetry.record_save_attempt(self.store(), &result);
+        if self.mode == AuthCredentialsStoreMode::Keyring
+            && let Err(error) = &result
+        {
+            let (stage, reason) = storage_error::save_failure(error, stage);
+            telemetry.record_save_failure(stage, reason);
+        }
         result
     }
 
