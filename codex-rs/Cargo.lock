@@ -2933,6 +2933,7 @@ dependencies = [
  "codex-plugin-host",
  "codex-protocol",
  "codex-utils-audio",
+ "codex-utils-json-equality",
  "codex-utils-output-truncation",
  "codex-utils-string",
  "deno_core_icudata",
@@ -5845,6 +5846,15 @@ dependencies = [
  "png",
  "thiserror 2.0.18",
  "tokio",
+]
+
+[[package]]
+name = "codex-utils-json-equality"
+version = "0.0.0"
+dependencies = [
+ "pretty_assertions",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -11,7 +11,7 @@ const MAX_DEPTH: usize = 64;
 
 /// Ignore formatting and object key order. Keep the sign of zero and decline
 /// comparisons that require rounding or ambiguous matches of repeated keys.
-pub(super) fn equivalent(left: &RawValue, right: &RawValue) -> bool {
+pub fn equivalent(left: &RawValue, right: &RawValue) -> bool {
     let (left, right) = (left.get(), right.get());
     if left == right {
         return true;
@@ -245,5 +245,4 @@ fn decimal_parts(number: &str) -> Option<(bool, Cow<'_, str>, i64)> {
 }
 
 #[cfg(test)]
-#[path = "json_equality_tests.rs"]
 mod tests;

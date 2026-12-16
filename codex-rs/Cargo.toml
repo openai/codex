@@ -140,6 +140,7 @@ members = [
     "utils/git-discovery",
     "utils/head-tail-buffer",
     "utils/image",
+    "utils/json-equality",
     "utils/json-to-toml",
     "utils/home-dir",
     "utils/process",
@@ -338,6 +339,7 @@ codex-utils-git-discovery = { path = "utils/git-discovery" }
 codex-utils-head-tail-buffer = { path = "utils/head-tail-buffer" }
 codex-utils-home-dir = { path = "utils/home-dir" }
 codex-utils-image = { path = "utils/image" }
+codex-utils-json-equality = { path = "utils/json-equality" }
 codex-utils-json-to-toml = { path = "utils/json-to-toml" }
 codex-utils-model-facing-id = { path = "utils/model-facing-id" }
 codex-utils-oss = { path = "utils/oss" }

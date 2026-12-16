@@ -1,6 +1,7 @@
 //! MCP call results receive a private marker on the returned V8 object.
 //! Only `text()` consults it. Copies and JSON round trips produce ordinary unmarked objects.
 
+use codex_utils_json_equality::equivalent;
 use serde::Deserialize;
 use serde::Serialize;
 use serde_json::value::RawValue;
@@ -85,7 +86,7 @@ pub(super) fn without_fallback(serialized: &str) -> Option<String> {
     }
     let text: String = serde_json::from_str(block.field("text")?.get()).ok()?;
     let fallback: &RawValue = serde_json::from_str(&text).ok()?;
-    if !super::json_equality::equivalent(structured, fallback) {
+    if !equivalent(structured, fallback) {
         return None;
     }
     // Release the decoded copy before allocating the new output.
