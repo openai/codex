@@ -5254,7 +5254,7 @@ pub(super) async fn start_recording_app_server_with_realtime_speech(
                                 value["thread"]["historyMode"] = serde_json::json!("paginated");
                             }
                             if background {
-                                let terminal = r#"{"data":[{"itemId":"x","processId":"x","command":"x","cwd":"/"}],"nextCursor":null}"#;
+                                let terminal = r#"{"data":[{"itemId":"x","processId":"42","command":"sleep 60","cwd":"/"}],"nextCursor":null}"#;
                                 result = Ok(serde_json::from_str(terminal)?);
                             }
                             match result {
@@ -9579,6 +9579,7 @@ async fn change_directory_scenario() -> Result<()> {
     }
     app.config.cwd = current.clone().abs();
     app.configure_test_session_quiet(test_thread_session(ThreadId::new(), current.clone()));
+    let unloaded = create_history_rollout(&app.config, ThreadHistoryMode::Legacy, "Saved agent")?;
     let (no_list, nick, role, runtime, background) = (None, None, None, None, Some("background"));
     let (mut server, requests, proxy) =
         start_recording_app_server(&app.config, no_list, background).await?;
@@ -9654,8 +9655,8 @@ async fn change_directory_scenario() -> Result<()> {
         ("../trusted", "running", "another agent is running"),
         ("../trusted", "active", "another agent is running"),
         ("../trusted", "mcp", "inventory is still loading"),
-        ("../unknown", "main", "background terminals"),
-        ("../unknown", "child", "background terminals"),
+        ("../unknown", "main", "background terminal"),
+        ("../unknown", "child", "background terminal"),
         ("../trusted", "approval", "approval policy override"),
         ("../trusted", "profile", "permission profile override"),
         ("../trusted", "reviewer", "reviewer"),
@@ -9782,6 +9783,11 @@ async fn change_directory_scenario() -> Result<()> {
         let output = history().join("");
         if kind == "mcp" {
             assert_snapshot!(output, @"■ MCP inventory is still loading.");
+        } else if matches!(kind, "main" | "child") {
+            let blocker = if kind == "main" { original } else { child };
+            insta::allow_duplicates! {
+                assert_snapshot!(output.replace(&blocker.to_string(), "<thread>"), @"■ A background terminal (session 42) in thread <thread> prevents changing the working directory.");
+            }
         } else if kind == "restored" {
             assert_snapshot!(output, @"■ Permission profile cannot be preserved by /cd.");
         }
@@ -9851,6 +9857,10 @@ async fn change_directory_scenario() -> Result<()> {
     let archived = recorded_params(&requests, "thread/archive");
     assert_eq!(removed[0]["threadId"], original.to_string());
     assert_eq!(archived[0]["threadId"], removed[1]["threadId"]);
+    // An agent can still be in the picker after its runtime has unloaded.
+    app.agents_mut().upsert(
+        unloaded, /*agent_nickname*/ None, /*agent_role*/ None, /*is_closed*/ false,
+    );
     requests.lock().expect("request recorder lock").clear();
     app.handle_event(&mut tui, &mut server, change(original, "../trusted"))
         .await?;
@@ -9948,9 +9958,10 @@ async fn change_directory_scenario() -> Result<()> {
     }
     assert!(rec(req, "thread/metadata/update")[0]["threadId"] == params["threadId"]);
     let removed = recorded_params(&requests, "thread/unsubscribe");
-    assert_eq!(removed.len(), 2);
+    let expected = [original, child, unloaded];
+    assert_eq!(removed.len(), expected.len());
     let found = |id: ThreadId| removed.iter().any(|p| p["threadId"] == id.to_string());
-    assert!([original, child].into_iter().all(found));
+    assert!(expected.into_iter().all(found));
     let retained = server.thread_read(original, /*include_turns*/ false);
     assert_eq!(retained.await?.cwd, current.abs().canonicalize()?.into());
     assert_eq!(app.chat_widget.config_ref().cwd, trusted.clone().abs());

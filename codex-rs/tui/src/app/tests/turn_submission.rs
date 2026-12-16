@@ -124,7 +124,7 @@ async fn worktree_creation_rejects_untrusted_source_before_allocation() -> Resul
 }
 
 #[tokio::test]
-async fn worktree_creation_rejects_running_agent_before_allocation() -> Result<()> {
+async fn worktree_creation_rejects_running_agent_and_terminal_before_allocation() -> Result<()> {
     let (mut app, mut events, _op_rx) = make_test_app_with_channels().await;
     let home = tempfile::tempdir()?;
     app.config.codex_home = home.path().to_path_buf().abs();
@@ -141,28 +141,45 @@ async fn worktree_creation_rejects_running_agent_before_allocation() -> Result<(
     let mut server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
     while events.try_recv().is_ok() {}
 
-    app.handle_event(
-        &mut tui,
-        &mut server,
-        AppEvent::StartManagedWorktree {
-            mode: crate::app_event::ManagedWorktreeMode::New,
-            name: None,
-        },
-    )
-    .await?;
-    drain_managed_worktree_start(&mut app, &mut server).await;
+    let mut attempt = async |app: &mut App| -> Result<String> {
+        app.handle_event(
+            &mut tui,
+            &mut server,
+            AppEvent::StartManagedWorktree {
+                mode: crate::app_event::ManagedWorktreeMode::New,
+                name: None,
+            },
+        )
+        .await?;
+        drain_managed_worktree_start(app, &mut server).await;
+        assert!(!app.pending_managed_worktree_creation);
+        assert!(!home.path().join("worktrees").exists());
+        Ok(std::iter::from_fn(|| events.try_recv().ok())
+            .find_map(|event| match event {
+                AppEvent::InsertHistoryCell(cell) => {
+                    Some(lines_to_single_string(&cell.display_lines(/*width*/ 200)))
+                }
+                _ => None,
+            })
+            .expect("worktree creation error"))
+    };
+    insta::assert_snapshot!(attempt(&mut app).await?, @"■ Cannot change: another agent is running.");
 
-    assert!(!app.pending_managed_worktree_creation);
-    assert!(!home.path().join("worktrees").exists());
-    let message = std::iter::from_fn(|| events.try_recv().ok())
-        .find_map(|event| match event {
-            AppEvent::InsertHistoryCell(cell) => {
-                Some(lines_to_single_string(&cell.display_lines(/*width*/ 100)))
-            }
-            _ => None,
-        })
-        .expect("running agent message");
-    insta::assert_snapshot!(message, @"■ Cannot change: another agent is running.");
+    app.agents_mut().set_running(child, /*is_running*/ false);
+    let terminal = codex_app_server_protocol::ThreadBackgroundTerminal {
+        item_id: "call".into(),
+        process_id: "42".into(),
+        command: "sleep 60".into(),
+        cwd: app.config.cwd.clone().into(),
+        os_pid: None,
+        cpu_percent: None,
+        rss_kb: None,
+    };
+    let request = app.chat_widget.begin_background_terminal_restore();
+    app.chat_widget
+        .restore_background_terminals(request, vec![terminal]);
+    let message = attempt(&mut app).await?;
+    insta::assert_snapshot!(message.replace(&primary.to_string(), "<thread>"), @"■ A background terminal (session 42) in thread <thread> prevents changing the working directory.");
     server.shutdown().await?;
     Ok(())
 }

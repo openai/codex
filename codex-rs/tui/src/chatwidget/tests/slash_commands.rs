@@ -3941,9 +3941,12 @@ async fn rejected_queued_cd_drains_following_input() {
 #[tokio::test]
 async fn slash_cd_rejects_pending_input_and_unsupported_session_ownership() {
     let mut errors = Vec::new();
-    for state in "new active pending queued steer side owned ephemeral mcp exec".split(' ') {
+    for state in
+        "new active pending queued steer side owned ephemeral mcp exec exec-no-id".split(' ')
+    {
         let (mut chat, mut rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
-        chat.thread_id = (state != "new").then(ThreadId::new);
+        let thread_id = ThreadId::new();
+        chat.thread_id = (state != "new").then_some(thread_id);
         let (queued, steer) = (UserMessage::from("q").into(), pending_steer("s"));
         match state {
             "active" => chat.bottom_pane.set_task_running(/*running*/ true),
@@ -3953,7 +3956,10 @@ async fn slash_cd_rejects_pending_input_and_unsupported_session_ownership() {
             "side" => chat.set_side_conversation_active(/*active*/ true),
             "owned" => chat.set_parent_owned_thread(),
             "ephemeral" => chat.config.ephemeral = true,
-            "exec" => chat.track_unified_exec_process_begin("call", Some("process"), "sleep"),
+            "exec" => chat.track_unified_exec_process_begin("call", Some("42"), "sleep"),
+            "exec-no-id" => {
+                chat.track_unified_exec_process_begin("call", /*process_id*/ None, "sleep")
+            }
             "mcp" => {
                 let cell =
                     history_cell::new_mcp_inventory_loading(/*animations_enabled*/ false);
@@ -3969,12 +3975,17 @@ async fn slash_cd_rejects_pending_input_and_unsupported_session_ownership() {
         let Ok(AppEvent::InsertHistoryCell(cell)) = rx.try_recv() else {
             unreachable!("missing error for {state}");
         };
-        errors.push(lines_to_single_string(&cell.display_lines(/*width*/ 200)));
+        if matches!(state, "new" | "queued" | "exec" | "exec-no-id") {
+            let output = lines_to_single_string(&cell.display_lines(/*width*/ 200));
+            errors.push(output.replace(&thread_id.to_string(), "<thread>"));
+        }
         assert!(rx.try_recv().is_err(), "{state}");
     }
-    insta::assert_snapshot!(format!("{}{}", errors[0], errors[3]), @r"
+    insta::assert_snapshot!(errors.concat(), @r"
 ■ The session must start before you can change its working directory.
 ■ Changing directories requires an idle primary session without queued input.
+■ A background terminal (session 42) in thread <thread> prevents changing the working directory.
+■ A background terminal in thread <thread> prevents changing the working directory.
 ");
 }
 

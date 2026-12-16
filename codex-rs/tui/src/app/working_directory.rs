@@ -284,6 +284,7 @@ impl App {
                 app_server,
                 &self.app_server_target,
                 &self.config.features,
+                thread_id,
                 tracked_ids.iter().copied(),
             )
             .await
@@ -483,6 +484,7 @@ impl App {
             app_server,
             &self.app_server_target,
             &self.config.features,
+            thread_id,
             tracked_ids,
         )
         .await

@@ -6,17 +6,22 @@
 use super::*;
 use crate::app_event::ManagedWorktreeCreated;
 use crate::app_event::ManagedWorktreeTransition;
+use crate::chatwidget::background_terminal_message;
 use crate::history_cell::McpInventoryLoadingCell as LoadingCell;
 use codex_app_server_protocol::ThreadBackgroundTerminalsListParams;
 use codex_app_server_protocol::ThreadBackgroundTerminalsListResponse as ListResponse;
 
 pub(super) fn background_terminals_blocker(
+    thread_id: ThreadId,
     result: Result<ListResponse, TypedRequestError>,
     target: &AppServerTarget,
     features: &codex_features::Features,
-) -> Option<&'static str> {
+) -> Option<String> {
     match result {
-        Ok(response) if response.data.is_empty() => None,
+        Ok(response) => response
+            .data
+            .first()
+            .map(|terminal| background_terminal_message(thread_id, Some(&terminal.process_id))),
         Err(TypedRequestError::Server { source, .. })
             if matches!(target, AppServerTarget::LocalDaemon { .. })
                 && (source.code == -32601
@@ -26,12 +31,14 @@ pub(super) fn background_terminals_blocker(
                             || source.message.contains("unknown method"))) =>
         {
             Some(if features.enabled(Feature::DaemonUpdates) {
-                "The local Codex service cannot check background terminals. Run `codex app-server daemon update`, then restart Codex."
+                "The local Codex service cannot check background terminals. Run `codex app-server daemon update`, then restart Codex.".to_string()
             } else {
-                "The local Codex service cannot check background terminals. Contact your administrator to update it."
+                "The local Codex service cannot check background terminals. Contact your administrator to update it.".to_string()
             })
         }
-        _ => Some("Active background terminals block /cd."),
+        Err(_) => Some(format!(
+            "Could not check background terminals for thread {thread_id}."
+        )),
     }
 }
 
@@ -39,8 +46,9 @@ pub(super) async fn check_background_terminals(
     app_server: &mut AppServerSession,
     target: &AppServerTarget,
     features: &codex_features::Features,
+    root_thread_id: ThreadId,
     thread_ids: impl IntoIterator<Item = ThreadId>,
-) -> Option<&'static str> {
+) -> Option<String> {
     for thread_id in thread_ids {
         let request = ClientRequest::ThreadBackgroundTerminalsList {
             request_id: app_server.next_request_id(),
@@ -54,7 +62,22 @@ pub(super) async fn check_background_terminals(
             .request_handle()
             .request_typed::<ListResponse>(request)
             .await;
-        if let Some(message) = background_terminals_blocker(result, target, features) {
+        // A retained agent can outlive its runtime. Only skip it when the server
+        // confirms it is unloaded, never when the primary session is missing.
+        if thread_id != root_thread_id
+            && let Err(TypedRequestError::Server { source, .. }) = &result
+            && source.code == -32600
+            && source.message == format!("thread not found: {thread_id}")
+            && app_server
+                .thread_read(thread_id, /*include_turns*/ false)
+                .await
+                .is_ok_and(|thread| {
+                    thread.status == codex_app_server_protocol::ThreadStatus::NotLoaded
+                })
+        {
+            continue;
+        }
+        if let Some(message) = background_terminals_blocker(thread_id, result, target, features) {
             return Some(message);
         }
     }
@@ -84,6 +107,8 @@ impl App {
         mode: crate::app_event::ManagedWorktreeMode,
         name: Option<String>,
     ) {
+        const WORKTREE_REQUIRES_IDLE: &str =
+            "Creating a worktree requires an idle primary session without queued input.";
         if self.config.active_project.is_untrusted() {
             self.chat_widget.add_error_message(
                 "Cannot create a worktree from an explicitly untrusted source.".to_string(),
@@ -95,20 +120,21 @@ impl App {
             self.chat_widget.add_error_message(
                 "Managed worktrees are only supported for local sessions.".to_string(),
             );
-        } else if self
-            .root_thread_id()
-            .is_none_or(|thread_id| !self.chat_widget.can_change_working_directory(thread_id))
-        {
-            self.chat_widget.add_error_message(
-                "Creating a worktree requires an idle primary session without queued input."
-                    .to_string(),
-            );
-        } else if self.pending_managed_worktree_creation {
-            self.chat_widget
-                .add_error_message("A worktree is already being created.".to_string());
         } else {
             // These source-only checks must precede allocation. The transition repeats them
             // after the background task, since the session can change while Git is running.
+            let Some(thread_id) = self.root_thread_id() else {
+                return self.working_directory_error(WORKTREE_REQUIRES_IDLE);
+            };
+            if let Some(message) = self
+                .chat_widget
+                .working_directory_blocker(thread_id, WORKTREE_REQUIRES_IDLE)
+            {
+                return self.working_directory_error(message);
+            }
+            if self.pending_managed_worktree_creation {
+                return self.working_directory_error("A worktree is already being created.");
+            }
             if self
                 .transcript_cells
                 .iter()
@@ -116,11 +142,6 @@ impl App {
             {
                 return self.working_directory_error("MCP inventory is still loading.");
             }
-            let Some(thread_id) = self.root_thread_id() else {
-                return self.working_directory_error(
-                    "Creating a worktree requires an idle primary session without queued input.",
-                );
-            };
             let agents = self.agents().ordered_threads();
             let closed_agents: HashSet<_> = agents
                 .iter()
@@ -183,6 +204,7 @@ impl App {
                 app_server,
                 &self.app_server_target,
                 &self.config.features,
+                thread_id,
                 ids,
             )
             .await
