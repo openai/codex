@@ -24,7 +24,17 @@ pub(super) fn restored_input_mode(mode: u32, original: VirtualTerminalInput) -> 
 #[derive(Clone, Copy)]
 struct InputSession {
     original_vt: VirtualTerminalInput,
-    original_reporting: Option<Win32InputMode>,
+    reporting: Reporting,
+}
+
+#[cfg(windows)]
+#[derive(Clone, Copy)]
+enum Reporting {
+    Unchanged,
+    Framed(Win32InputMode),
+    // Keep the caller's setting across temporary handoffs, even when
+    // the next framed paste probe times out.
+    Suspended(Win32InputMode),
 }
 
 #[cfg(windows)]
@@ -67,13 +77,22 @@ pub(super) fn set_input_record_mode() -> std::io::Result<()> {
     } else {
         VirtualTerminalInput::Disabled
     };
-    INPUT_SESSIONS
+    let mut sessions = INPUT_SESSIONS
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .push(InputSession {
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if sessions
+        .last()
+        .is_some_and(|s| matches!(s.reporting, Reporting::Suspended(_)))
+    {
+        // Resume Codex's modifier reports even if the next probe times out.
+        // The saved mode belongs to the caller, not the resumed reader.
+        set_reporting(Win32InputMode::Enabled)?;
+    } else {
+        sessions.push(InputSession {
             original_vt: original,
-            original_reporting: None,
+            reporting: Reporting::Unchanged,
         });
+    }
     Ok(())
 }
 
@@ -120,7 +139,10 @@ fn enable_framed_paste(original: Win32InputMode) -> std::io::Result<()> {
         set_reporting(original)?;
         return Err(err);
     }
-    session.original_reporting.get_or_insert(original);
+    session.reporting = match session.reporting {
+        Reporting::Unchanged => Reporting::Framed(original),
+        Reporting::Framed(saved) | Reporting::Suspended(saved) => Reporting::Framed(saved),
+    };
     Ok(())
 }
 
@@ -130,7 +152,7 @@ pub(crate) fn framed_paste_enabled() -> bool {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .last()
-        .is_some_and(|session| session.original_reporting.is_some())
+        .is_some_and(|session| matches!(session.reporting, Reporting::Framed(_)))
 }
 
 #[cfg(windows)]
@@ -143,9 +165,13 @@ pub(super) fn ensure_input_mode() -> std::io::Result<()> {
     let sessions = INPUT_SESSIONS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let requested_mode = match sessions.last().and_then(|s| s.original_reporting) {
-        Some(_) => mode | ENABLE_VIRTUAL_TERMINAL_INPUT,
-        None => input_record_mode(mode),
+    let requested_mode = if sessions
+        .last()
+        .is_some_and(|s| matches!(s.reporting, Reporting::Framed(_)))
+    {
+        mode | ENABLE_VIRTUAL_TERMINAL_INPUT
+    } else {
+        input_record_mode(mode)
     };
     if requested_mode != mode && unsafe { SetConsoleMode(handle, requested_mode) } == 0 {
         return Err(std::io::Error::last_os_error());
@@ -154,14 +180,15 @@ pub(super) fn ensure_input_mode() -> std::io::Result<()> {
     Ok(())
 }
 
+/// Temporary handoffs retain only sessions with a saved reporting mode.
 #[cfg(windows)]
-pub(super) fn restore_input_mode() -> std::io::Result<()> {
+pub(super) fn restore_input_mode(handoff: Option<super::TerminalHandoff>) -> std::io::Result<()> {
     use windows_sys::Win32::System::Console::SetConsoleMode;
 
     let mut original_modes = INPUT_SESSIONS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let Some(original) = original_modes.last().copied() else {
+    let Some(original) = original_modes.last_mut() else {
         return Ok(());
     };
     if let Some((handle, mode)) = current_input_mode() {
@@ -170,8 +197,19 @@ pub(super) fn restore_input_mode() -> std::io::Result<()> {
             return Err(std::io::Error::last_os_error());
         }
     }
-    if let Some(reporting) = original.original_reporting {
-        set_reporting(reporting)?;
+    // ConPTY can report mode 9001 as set even when applications receive ordinary
+    // VT input. Explicitly enabling it breaks Enter and Backspace in VT editors.
+    // See https://github.com/microsoft/terminal/issues/17737.
+    if let Reporting::Framed(saved) | Reporting::Suspended(saved) = original.reporting {
+        if let Some(handoff) = handoff {
+            set_reporting(match handoff {
+                super::TerminalHandoff::KeepScreen => Win32InputMode::Disabled,
+                super::TerminalHandoff::Picker | super::TerminalHandoff::Restore => saved,
+            })?;
+            original.reporting = Reporting::Suspended(saved);
+            return Ok(());
+        }
+        set_reporting(saved)?;
     }
     original_modes.pop();
     Ok(())

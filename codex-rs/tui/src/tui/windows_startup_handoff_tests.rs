@@ -19,7 +19,7 @@ async fn read_keys(tui: &mut Tui, draft: &mut StartupDraftPump, millis: u64) {
     draft.flush_pending_events(tui).await.unwrap();
 }
 
-fn startup_pump(tui: &Tui) -> StartupDraftPump {
+pub(super) fn startup_pump(tui: &Tui) -> StartupDraftPump {
     StartupDraftPump::new(
         tui,
         StartupDraftInitialScreen::Composer,
