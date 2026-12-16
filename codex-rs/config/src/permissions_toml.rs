@@ -127,6 +127,16 @@ pub struct PermissionProfileToml {
 #[serde(deny_unknown_fields)]
 pub struct CredentialPermissionsToml {}
 
+/// A credential file and the HTTPS destinations that can receive its value.
+pub struct CredentialFileRule {
+    /// Absolute literal path to the credential file.
+    pub path: String,
+    /// Mask capture group 1 of this regular expression, or the whole file if omitted.
+    pub extract: Option<String>,
+    /// HTTPS destinations where the broker can restore the credential.
+    pub url_prefixes: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum PermissionProfileResolutionError {
     #[error("default_permissions refers to undefined profile `{profile_name}`")]

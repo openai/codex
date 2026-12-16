@@ -1,4 +1,5 @@
 use std::process::Command;
+use std::process::Output;
 
 use anyhow::Context;
 use anyhow::Result;
@@ -9,6 +10,8 @@ use codex_config::types::AuthCredentialsStoreMode;
 use codex_core::config::load_config_toml_with_layer_stack;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use pretty_assertions::assert_eq;
+#[cfg(target_os = "linux")]
+use pretty_assertions::assert_ne;
 use serde_json::Value;
 use serde_json::json;
 use tempfile::TempDir;
@@ -78,7 +81,74 @@ async fn sandbox_loads_cloud_provider_for_cua_style_invocation() -> Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn credential_masking_keeps_files_unchanged_without_file_opt_in() -> Result<()> {
+    let dir = TempDir::new()?;
+    let file = dir.path().join("token");
+    let token = concat!("ghp_", "abcdefghijklmnopqrstuvwxyz0123456789");
+    std::fs::write(&file, token)?;
+
+    let policy = format!(
+        r#"{CLOUD_MANAGED_PERMISSION_PROFILE_REQUIREMENTS}
+[features]
+network_proxy = true
+credential_masking = true
+"#
+    );
+    let bundle = json!({"requirements_toml": {"enterprise_managed": [{
+        "id": "file-policy", "name": "File policy", "contents": policy,
+    }]}});
+    let read = r#"printf '%s\n' "$GH_TOKEN"; cat "$1""#;
+    let Some((_, output)) = run_cloud_sandbox_command(
+        &["-P", "managed-cloud", "--include-managed-config"],
+        bundle,
+        |cmd| {
+            cmd.env("GH_TOKEN", token)
+                .env_remove("GH_HOST")
+                .args(["/bin/sh", "-c", read, "sh"])
+                .arg(&file);
+        },
+    )
+    .await?
+    else {
+        return Ok(());
+    };
+    if !output.status.success() {
+        eprintln!("skipping credential file assertions: nested bubblewrap is unavailable");
+        return Ok(());
+    }
+    let stdout = String::from_utf8(output.stdout)?;
+    let (env_token, file_token) = stdout.split_once('\n').context("missing child output")?;
+    assert!(env_token.starts_with("ghp_"));
+    assert_ne!(env_token, token);
+    assert_eq!(file_token, token);
+    Ok(())
+}
+
 async fn run_cloud_sandbox(args: &[&str], bundle: Value) -> Result<Option<TempDir>> {
+    let codex = codex_utils_cargo_bin::cargo_bin("codex")?;
+    let Some((home, output)) = run_cloud_sandbox_command(args, bundle, |cmd| {
+        cmd.arg(codex).arg("--version");
+    })
+    .await?
+    else {
+        return Ok(None);
+    };
+    if output.status.success() {
+        assert!(
+            String::from_utf8(output.stdout)?.starts_with("codex"),
+            "expected the sandboxed Codex version command to run",
+        );
+    }
+    Ok(Some(home))
+}
+
+async fn run_cloud_sandbox_command(
+    args: &[&str],
+    bundle: Value,
+    child: impl FnOnce(&mut Command),
+) -> Result<Option<(TempDir, Output)>> {
     let server = MockServer::start().await;
     let chatgpt_base_url = format!("{}/backend-api", server.uri());
     let codex_home = TempDir::new()?;
@@ -135,8 +205,8 @@ async fn run_cloud_sandbox(args: &[&str], bundle: Value) -> Result<Option<TempDi
 
     let codex = codex_utils_cargo_bin::cargo_bin("codex")?;
     let chatgpt_base_url_override = format!("chatgpt_base_url=\"{chatgpt_base_url}\"");
-    let output = Command::new(&codex)
-        .current_dir(codex_home.path())
+    let mut cli = Command::new(&codex);
+    cli.current_dir(codex_home.path())
         .env("CODEX_HOME", codex_home.path())
         .env("NO_PROXY", "127.0.0.1,localhost")
         .env("no_proxy", "127.0.0.1,localhost")
@@ -149,10 +219,9 @@ async fn run_cloud_sandbox(args: &[&str], bundle: Value) -> Result<Option<TempDi
         .args(["-c", chatgpt_base_url_override.as_str()])
         .arg("sandbox")
         .args(args)
-        .arg("--")
-        .arg(&codex)
-        .arg("--version")
-        .output()?;
+        .arg("--");
+    child(&mut cli);
+    let output = cli.output()?;
     let cloud_bundle_request_paths: Vec<_> = server
         .received_requests()
         .await
@@ -174,13 +243,6 @@ async fn run_cloud_sandbox(args: &[&str], bundle: Value) -> Result<Option<TempDi
         String::from_utf8_lossy(&output.stdout),
         stderr,
     );
-    if !nested_sandbox_unavailable {
-        assert!(
-            String::from_utf8(output.stdout)?.starts_with("codex"),
-            "expected the sandboxed Codex version command to run",
-        );
-    }
-
     server.verify().await;
-    Ok(Some(codex_home))
+    Ok(Some((codex_home, output)))
 }

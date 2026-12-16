@@ -21,6 +21,8 @@ use codex_core::exec_env::create_env;
 use codex_core::spawn::CODEX_SANDBOX_ENV_VAR;
 use codex_core::spawn::CODEX_SANDBOX_NETWORK_DISABLED_ENV_VAR;
 use codex_core::windows_sandbox::local_binding_policy_for_sandbox;
+#[cfg(target_os = "linux")]
+use codex_network_proxy::CredentialFileExtraction;
 use codex_protocol::config_types::SandboxMode;
 use codex_protocol::config_types::WindowsSandboxLevel;
 use codex_protocol::models::PermissionProfile;
@@ -34,6 +36,8 @@ use codex_sandboxing::SandboxSelection;
 use codex_sandboxing::SandboxTransformRequest;
 use codex_sandboxing::SandboxType as SandboxBackend;
 use codex_sandboxing::SandboxType::WindowsMxc;
+#[cfg(target_os = "linux")]
+use codex_sandboxing::linux::credential_files;
 use codex_sandboxing::managed_proxy_routing_for_windows_sandbox;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_cli::CliConfigOverrides;
@@ -271,6 +275,8 @@ async fn run_command_under_sandbox(
 /// A child and the resources that must be released when that child exits.
 pub struct StartedSandboxChild {
     child: Child,
+    #[cfg(target_os = "linux")]
+    credential_launch: Option<credential_files::Launch>,
     _network_proxy: Option<codex_core::config::StartedNetworkProxy>,
     statsig: Option<std::sync::Arc<codex_core::statsig::StatsigRuntime>>,
     #[cfg(target_os = "macos")]
@@ -285,6 +291,12 @@ impl StartedSandboxChild {
 
     /// Preserve the ordinary CLI's exit status and optional denial report.
     async fn wait_and_exit(&mut self) -> anyhow::Result<()> {
+        #[cfg(target_os = "linux")]
+        let status = match self.credential_launch.take() {
+            Some(launch) => launch.wait(&mut self.child).await?,
+            None => self.child.wait().await?,
+        };
+        #[cfg(not(target_os = "linux"))]
         let status = self.child_mut().wait().await?;
         #[cfg(target_os = "macos")]
         if let Some(denial_logger) = self.denial_logger.take() {
@@ -365,6 +377,22 @@ async fn start_command_under_sandbox(
         /*strict_config*/ false,
     )
     .await?;
+
+    // Session helpers and shared launches have independent policies and lifetimes.
+    #[cfg(target_os = "linux")]
+    let rules =
+        if matches!(sandbox_type, SandboxType::Linux { .. }) && sandbox_state.is_none() && !piped {
+            let rules = config.credential_file_rules()?;
+            if !rules.is_empty()
+                && credential_files::stderr_matches(rules.iter().map(|rule| rule.path.as_str()))?
+            {
+                // Returning an error would append a diagnostic to the credential.
+                std::process::exit(1);
+            }
+            rules
+        } else {
+            Vec::new()
+        };
 
     let statsig = if includes_managed_requirements
         && config.statsig_enabled()
@@ -519,6 +547,35 @@ async fn start_command_under_sandbox(
     let network = network_proxy
         .as_ref()
         .map(codex_core::config::StartedNetworkProxy::proxy);
+    #[cfg(target_os = "linux")]
+    let credential_proxy = if rules.is_empty() {
+        None
+    } else {
+        anyhow::ensure!(
+            includes_managed_requirements,
+            "use --include-managed-config with --permission-profile to check credential file policy"
+        );
+        anyhow::ensure!(
+            sandbox == SandboxBackend::LinuxSeccomp
+                && permission_profile.network_sandbox_policy().is_enabled()
+                && !use_legacy_landlock
+                && !transparent_tcp,
+            "credential files require bubblewrap with an explicit managed network proxy"
+        );
+        let proxy = network
+            .as_ref()
+            .context("credential files require a managed network proxy")?;
+        Some(proxy.for_execution(
+            codex_exec_server::LOCAL_ENVIRONMENT_ID,
+            "sandbox",
+            uuid::Uuid::new_v4().to_string(),
+            /*environment_policy*/ None,
+            /*fallback_policy_decider*/ None,
+        )?)
+    };
+    let network = network.as_ref();
+    #[cfg(target_os = "linux")]
+    let network = credential_proxy.as_ref().or(network);
     let sandbox_exe = match sandbox {
         SandboxBackend::LinuxSeccomp => config.codex_linux_sandbox_exe.clone(),
         WindowsMxc => Some(std::env::current_exe()?),
@@ -567,23 +624,35 @@ async fn start_command_under_sandbox(
         permissions: &permission_profile,
         workspace_roots: workspace_roots.as_deref(),
         selection: SandboxSelection::Explicit(sandbox),
-        network: SandboxNetwork::new(
-            network.is_some(),
-            network.as_ref(),
-            /*environment_id*/ None,
-        ),
+        network: SandboxNetwork::new(network.is_some(), network, /*environment_id*/ None),
         sandbox_policy_cwd: &cwd,
         executables: SandboxExecutables::Launcher(sandbox_exe.as_deref()),
         use_legacy_landlock,
         windows_sandbox_level: WindowsSandboxLevel::Disabled,
     })?;
 
-    let child = spawn_debug_sandbox_child(
-        wrapped.into_direct_command()?,
-        permission_profile.network_sandbox_policy(),
-        piped,
-    )
-    .await?;
+    #[cfg(target_os = "linux")]
+    let (command, credential_launch) = if rules.is_empty() {
+        (wrapped.into_direct_command()?, None)
+    } else {
+        let files = rules.iter().map(|rule| credential_files::CredentialFile {
+            path: &rule.path,
+            extraction: rule.extract.as_deref().map_or(
+                CredentialFileExtraction::WholeFile,
+                CredentialFileExtraction::CaptureGroup1,
+            ),
+            url_prefixes: &rule.url_prefixes,
+        });
+        let (command, launch) = credential_files::prepare(wrapped, files)
+            .await?
+            .unwrap_or_else(|| std::process::exit(1));
+        (command, Some(launch))
+    };
+    #[cfg(not(target_os = "linux"))]
+    let command = wrapped.into_direct_command()?;
+    let child =
+        spawn_debug_sandbox_child(command, permission_profile.network_sandbox_policy(), piped)
+            .await?;
 
     #[cfg(target_os = "macos")]
     if let Some(denial_logger) = &mut denial_logger {
@@ -592,6 +661,8 @@ async fn start_command_under_sandbox(
 
     Ok(StartedSandboxChild {
         child,
+        #[cfg(target_os = "linux")]
+        credential_launch,
         _network_proxy: network_proxy,
         statsig,
         #[cfg(target_os = "macos")]
@@ -672,23 +743,12 @@ async fn spawn_debug_sandbox_child(
         cmd.env(CODEX_SANDBOX_NETWORK_DISABLED_ENV_VAR, "1");
     }
 
-    cmd.stdin(if piped {
-        Stdio::piped()
-    } else {
-        Stdio::inherit()
-    })
-    .stdout(if piped {
-        Stdio::piped()
-    } else {
-        Stdio::inherit()
-    })
-    .stderr(if piped {
-        Stdio::piped()
-    } else {
-        Stdio::inherit()
-    })
-    .kill_on_drop(true)
-    .spawn()
+    if piped {
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+    }
+    cmd.kill_on_drop(true).spawn()
 }
 
 async fn load_debug_sandbox_config(

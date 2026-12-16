@@ -37,6 +37,10 @@ use codex_utils_path_uri::LegacyAppPathString;
 use codex_utils_path_uri::PathConvention;
 use codex_utils_path_uri::PathUri;
 
+#[cfg(target_os = "linux")]
+#[path = "linux_credential_files.rs"]
+pub mod credential_files;
+
 /// A command prepared for its selected sandbox. Native Windows token sessions
 /// must use the Windows session launcher.
 #[must_use]

@@ -39,6 +39,7 @@ use codex_config::config_toml::ThreadStoreToml;
 use codex_config::config_toml::validate_model_providers;
 use codex_config::loader::load_config_layers_state;
 use codex_config::loader::project_trust_key;
+use codex_config::permissions_toml::CredentialFileRule;
 use codex_config::permissions_toml::PermissionProfileToml;
 use codex_config::permissions_toml::PermissionsToml;
 use codex_config::resolve_permission_config;
@@ -5297,6 +5298,11 @@ impl Config {
         } else {
             self.permissions.windows_sandbox_mode
         };
+    }
+
+    /// File masking stays off until permission profiles supply file rules.
+    pub fn credential_file_rules(&self) -> std::io::Result<Vec<CredentialFileRule>> {
+        Ok(Vec::new())
     }
 
     pub fn managed_network_requirements_enabled(&self) -> bool {

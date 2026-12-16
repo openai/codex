@@ -16,6 +16,9 @@ use std::path::Path;
 mod route_reports;
 
 #[cfg(target_os = "linux")]
+pub use crate::manager::launch::credential_files;
+
+#[cfg(target_os = "linux")]
 pub(crate) mod pinned {
     use once_cell::sync::OnceCell;
     use std::fs::File;
