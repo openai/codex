@@ -499,7 +499,7 @@ impl App {
                 let source = outgoing_owner.thread(thread_id);
                 let center = &self.agents_overview;
                 if center.cloud_rows.contains(source) {
-                    center.view().rendered_threads.retain(|k| *k != source);
+                    center.view().revealed_threads.retain(|k| *k != source);
                     self.update_cloud_rows(tui, backends);
                 }
                 let outgoing = backends.session_at_mut(outgoing_slot);

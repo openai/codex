@@ -1792,7 +1792,6 @@ impl App {
         if tui.is_owned_screen() {
             return self.render_owned_frame(tui, screen_size, preserve_pet);
         }
-        self.agents_overview.view().rendered_threads.clear();
         self.prepare_frame_images(tui);
         self.chat_widget
             .empty_state_animation

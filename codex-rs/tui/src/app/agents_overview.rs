@@ -997,6 +997,8 @@ impl App {
         view.can_return_to_chat |= self.chat_widget.dot_room.is_some();
         view.pin_action_pending = self.agents_overview.pending_pin_change.is_some();
         view.select_first_ranked_match(selected_thread_id);
+        // A covered dock may not paint again after a refresh. Include the final pin order.
+        view.update_revealed_threads(&view.visible_indices());
         view
     }
 

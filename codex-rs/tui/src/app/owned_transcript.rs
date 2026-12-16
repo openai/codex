@@ -323,7 +323,6 @@ impl App {
         screen_size: Size,
         preserve_pet: bool,
     ) -> Result<Rect> {
-        self.agents_overview.view().rendered_threads.clear();
         self.transcript_view.image_protocol = self.prepare_frame_images(tui);
         if self.chat_widget.dot_room.is_some() {
             // Dot pixels come from the TUI even with a remote executor.

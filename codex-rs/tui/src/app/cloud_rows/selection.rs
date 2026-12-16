@@ -165,7 +165,7 @@ impl App {
             self.capture_root_for_navigation().await;
             self.capture_session_inputs().await;
             self.save_active_thread_state().await;
-            // The Cloud worker releases offscreen idle subscriptions on promotion.
+            // The Cloud worker releases idle subscriptions outside Command Center on promotion.
             self.retain_thread_subscriptions();
             server.task_search.cancel();
             self.reconnect.cloud_resume = None;

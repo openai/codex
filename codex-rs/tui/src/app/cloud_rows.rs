@@ -1,4 +1,4 @@
-//! Maintain read-only Cloud subscriptions for the rows visible in Command Center.
+//! Maintain read-only Cloud subscriptions for tasks revealed in Command Center.
 
 use super::app_server_event_targets::ServerNotificationThreadTarget::Thread;
 use super::app_server_event_targets::server_notification_thread_target;
@@ -19,8 +19,12 @@ use tokio::sync::OnceCell;
 
 mod selection;
 
-// Limit speculative handshakes. Explicit opens never wait for a slot.
-const CONCURRENT_PRELOADS: usize = 4;
+// Include the pending editor through retries. Leave HTTP/2 capacity for history.
+const MAX_SUBSCRIBED_THREADS: usize = 128;
+
+// Each preload can fetch turns and items in parallel alongside its live stream.
+// Leave room for foreground requests. Explicit opens bypass this limit.
+const CONCURRENT_PRELOADS: usize = 32;
 
 #[derive(Default)]
 pub(super) struct CloudRows {
@@ -32,6 +36,9 @@ pub(super) struct CloudRows {
     sign_in_required: bool,
     manual: HashSet<ThreadKey>,
     wanted: Vec<ThreadKey>,
+    // Selection and cancellation can both leave a stream parked until the worker releases it.
+    reserved: HashSet<ThreadKey>,
+    capacity_check: Option<ThreadKey>,
     handle: Option<CloudRequestHandle>,
     rows: HashMap<ThreadKey, Row>,
     bootstrap: Arc<OnceCell<AppServerBootstrap>>,
@@ -66,6 +73,7 @@ pub(super) struct Cached {
 
 pub(super) enum Progress {
     Prepared(Box<Cached>, CloudRequestHandle),
+    Loaded(Vec<String>),
     Committed,
     Selected,
 }
@@ -167,6 +175,7 @@ impl App {
                     return;
                 };
                 let key = owner.thread(id);
+                rows.capacity_check = None;
                 if let Some(row) = rows.rows.get_mut(&key) {
                     let focused = self.thread_views.current_key() == Some(key);
                     let chat = &self.thread_views.current().chat_widget;
@@ -191,9 +200,13 @@ impl App {
         };
         let key = owner.thread(id);
         if matches!(notification.as_ref(), ServerNotification::ThreadArchived(_)) {
+            rows.capacity_check = None;
             self.cancel_archived_cloud_send(key);
         }
         let rows = &mut self.agents_overview.cloud_rows;
+        if matches!(notification.as_ref(), ServerNotification::ThreadClosed(_)) {
+            rows.capacity_check = None;
+        }
         let Some(row) = rows.rows.get_mut(&key) else {
             return;
         };
@@ -270,12 +283,22 @@ impl App {
         let current = self.thread_views.current_key();
         let editing = current
             .filter(|k| k.backend_id == owner && self.chat_widget.cloud_connection_pending());
-        let mut wanted = self.agents_overview.view().rendered_threads.clone();
-        if let Some(key) = editing {
+        let mut wanted = Vec::new();
+        if self.overview_selected_index().is_some() {
+            let state = self.agents_overview.view();
+            if state.connection_notice.is_none() {
+                let manual = &self.agents_overview.cloud_rows.manual;
+                let tasks = state.revealed_threads.iter().copied().filter(|k| {
+                    k.backend_id == owner && !manual.contains(k) && self.eligible_cloud_row(*k)
+                });
+                wanted.extend(tasks.take(MAX_SUBSCRIBED_THREADS));
+            }
+        }
+        if let Some(key) = editing.filter(|k| self.eligible_cloud_row(*k)) {
             wanted.retain(|k| *k != key);
             wanted.insert(0, key);
+            wanted.truncate(MAX_SUBSCRIBED_THREADS);
         }
-        wanted.retain(|k| k.backend_id == owner && self.eligible_cloud_row(*k));
         let rows = &mut self.agents_overview.cloud_rows;
         if wanted != rows.wanted || (!wanted.is_empty() && !handle.model_catalog_is_current()) {
             let denied = rows.check_access(owner).is_err();
@@ -299,6 +322,7 @@ impl App {
                 }
             }
             rows.wanted.clone_from(&wanted);
+            rows.capacity_check = None;
             tui.frame_requester().schedule_frame();
         }
         let mut loading = rows.rows.values().filter(|row| row.work.is_some()).count();
@@ -357,6 +381,20 @@ impl App {
                 }
                 continue;
             }
+            let full = rows.reserved.len() >= MAX_SUBSCRIBED_THREADS;
+            if full && !focused && !rows.reserved.contains(&key) {
+                if rows.capacity_check.is_none() {
+                    rows.capacity_check = Some(key);
+                    let mut worker = server.request_view();
+                    row.work = Some(Box::pin(async move {
+                        let loaded = worker.thread_loaded_list(Default::default()).await?;
+                        Ok(Progress::Loaded(loaded.data))
+                    }));
+                    loading += 1;
+                }
+                continue;
+            }
+            rows.reserved.insert(key);
             let bootstrap = Arc::clone(&rows.bootstrap);
             let Some(settings) = self.cloud_settings(backends, owner) else {
                 continue;
@@ -462,6 +500,11 @@ impl App {
         };
         let selecting = std::mem::take(&mut row.selecting);
         match result {
+            Ok(Progress::Loaded(_)) if rows.capacity_check != Some(key) => {}
+            Ok(Progress::Loaded(ids)) => {
+                rows.reserved
+                    .retain(|k| rows.wanted.contains(k) || ids.contains(&k.thread_id.to_string()));
+            }
             Ok(Progress::Prepared(cache, scoped)) => {
                 // Live replies can arrive before the commit acknowledgment.
                 let overview = &mut self.threads.overview;
@@ -498,6 +541,7 @@ impl App {
                 self.repaint_agents_overview();
             }
             Err(err) => {
+                rows.capacity_check = None;
                 if selecting && let Some(channel) = self.threads.thread_event_channels.get_mut(&id)
                 {
                     channel.history_may_be_incomplete = true;

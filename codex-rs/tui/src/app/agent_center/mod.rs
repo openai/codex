@@ -42,5 +42,6 @@ impl AgentsOverviewView {
             self.selected = visible.first().copied().unwrap_or(usize::MAX);
             self.state().show_more_selected = false;
         }
+        self.update_revealed_threads(&visible);
     }
 }

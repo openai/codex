@@ -58,6 +58,7 @@ impl AgentsOverviewView {
             self.load_search_matches(/*additional*/ 0);
         }
         let indices = self.selectable_indices();
+        self.update_revealed_threads(&indices);
         let mut state = self.state();
         let padding = u16::from(area.height >= 3);
         state.list_width = area.width;
@@ -462,22 +463,6 @@ impl AgentsOverviewView {
                 };
                 line(format!("{group}  {count}").dim(), rect, buf);
                 continue;
-            }
-            // A task's title row needs room for at least its status icon. A heading
-            // or continuation line alone does not expose the task.
-            if state.connection_notice.is_none()
-                && !task.archived
-                && rect.width > 2
-                && !rect.is_empty()
-                && let Some(backend_id) = task.backend_id
-            {
-                let key = backend_id.thread(task.thread_id);
-                if index == self.selected {
-                    state.rendered_threads.retain(|&earlier| earlier != key);
-                    state.rendered_threads.insert(0, key);
-                } else if !state.rendered_threads.contains(&key) {
-                    state.rendered_threads.push(key);
-                }
             }
             state
                 .row_hits
