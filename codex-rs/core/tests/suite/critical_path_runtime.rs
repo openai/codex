@@ -29,6 +29,7 @@ use codex_tools::ToolExecutorFuture;
 use codex_tools::ToolName;
 use codex_tools::ToolOutput;
 use codex_tools::ToolSpec;
+use core_test_support::ThreadIdle;
 use core_test_support::responses;
 use core_test_support::test_codex::test_codex;
 use core_test_support::wait_for_event;
@@ -344,19 +345,33 @@ async fn standalone_user_shell_omits_uncaptured_path() -> anyhow::Result<()> {
 }
 
 #[derive(Clone, Copy)]
-enum AgentMessageTiming {
-    InitialOnly,
-    DuringTurn,
+enum AgentMessageScenario {
+    V2Result,
+    MidTurnMissingDispatchId,
+    UnsupportedResultId,
+    V2Report,
+    V3Report,
 }
 
-#[test_case::test_case(true, AgentMessageTiming::InitialOnly; "initial_spawn_input")]
-#[test_case::test_case(true, AgentMessageTiming::DuringTurn; "midturn_message")]
-#[test_case::test_case(false, AgentMessageTiming::InitialOnly; "gate_disabled")]
+const SPAWN_ID: &str = "resp_11111111111111111111111111111111111111111111111111";
+const CHILD_TOOL_ID: &str = "resp_22222222222222222222222222222222";
+const WAIT_ID: &str = "resp_33333333333333333333333333333333";
+const REPORT_ID: &str = "resp_444444444444444444444444444444444444444444444444";
+const DONE_ID: &str = "resp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+#[test_case::test_case(true, AgentMessageScenario::V2Result; "initial_spawn_input")]
+#[test_case::test_case(true, AgentMessageScenario::MidTurnMissingDispatchId; "midturn_message_missing_dispatch_id")]
+#[test_case::test_case(false, AgentMessageScenario::UnsupportedResultId; "gate_disabled_unsupported_result_id")]
+#[test_case::test_case(false, AgentMessageScenario::V2Report; "v2_report")]
+#[test_case::test_case(false, AgentMessageScenario::V3Report; "v3_report")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn spawned_child_has_independent_timing_and_parent_wait_is_tools(
     critical_path_timing: bool,
-    message_timing: AgentMessageTiming,
+    scenario: AgentMessageScenario,
 ) -> anyhow::Result<()> {
+    let midturn = matches!(scenario, AgentMessageScenario::MidTurnMissingDispatchId);
+    let v3 = matches!(scenario, AgentMessageScenario::V3Report);
+    let explicit_report = v3 || matches!(scenario, AgentMessageScenario::V2Report);
     let server = responses::start_mock_server().await;
     let (entered, mut entries) = mpsc::unbounded_channel();
     let gate = GatedTool {
@@ -366,12 +381,18 @@ async fn spawned_child_has_independent_timing_and_parent_wait_is_tools(
     };
     let mut extensions = ExtensionRegistryBuilder::new();
     extensions.tool_contributor(Arc::new(gate.clone()));
+    extensions.thread_lifecycle_contributor(Arc::new(ThreadIdle));
     let test = test_codex()
         .with_extensions(Arc::new(extensions.build()))
-        .with_model_info_override("test-gpt-5.1-codex", |model| {
-            model.multi_agent_version = Some(MultiAgentVersion::V2);
+        .with_model_info_override("test-gpt-5.1-codex", move |model| {
+            model.multi_agent_version = Some(if v3 {
+                MultiAgentVersion::V3
+            } else {
+                MultiAgentVersion::V2
+            });
         })
         .with_config(move |config| {
+            config.model_provider.include_internal_metadata = true;
             for feature in [Feature::Collab, Feature::MultiAgentV2] {
                 config.features.enable(feature).expect("enable multi-agent");
             }
@@ -408,13 +429,18 @@ async fn spawned_child_has_independent_timing_and_parent_wait_is_tools(
         &server,
         is_root,
         responses::sse(vec![
+            if midturn {
+                serde_json::json!({"type": "response.created", "response": {}})
+            } else {
+                responses::ev_response_created(SPAWN_ID)
+            },
             responses::ev_function_call_with_namespace(
                 "spawn-worker",
                 "collaboration",
                 "spawn_agent",
                 r#"{"task_name":"worker","fork_turns":"none","message":"Run the timing gate."}"#,
             ),
-            responses::ev_completed("root-spawn"),
+            responses::ev_completed(SPAWN_ID),
         ]),
     )
     .await;
@@ -428,16 +454,16 @@ async fn spawned_child_has_independent_timing_and_parent_wait_is_tools(
                 "wait_agent",
                 "{}",
             ),
-            responses::ev_completed("root-wait"),
+            responses::ev_completed(WAIT_ID),
         ]),
     )
     .await;
-    responses::mount_sse_once_match(
+    let root_after_wait = responses::mount_sse_once_match(
         &server,
         is_root,
         responses::sse(vec![
             responses::ev_assistant_message("root-answer", "Worker started."),
-            responses::ev_completed("root-done"),
+            responses::ev_completed("resp_root_done"),
         ]),
     )
     .await;
@@ -446,15 +472,37 @@ async fn spawned_child_has_independent_timing_and_parent_wait_is_tools(
         is_child,
         responses::sse(vec![
             responses::ev_function_call("child-gate", "timing_gate", "{}"),
-            responses::ev_completed("child-tools"),
+            responses::ev_completed(CHILD_TOOL_ID),
         ]),
     )
     .await;
     let (sampled, mut sampling_windows) = mpsc::unbounded_channel();
-    let child_reply = responses::sse(vec![
-        responses::ev_assistant_message("child-answer", "Done."),
-        responses::ev_completed("child-done"),
-    ]);
+    let done = |id: &str| {
+        responses::sse(vec![
+            responses::ev_assistant_message("child-answer", "Done."),
+            responses::ev_completed(id),
+        ])
+    };
+    let (child_reply, parent_ids): (_, Option<&[&str]>) = match scenario {
+        AgentMessageScenario::V2Result | AgentMessageScenario::MidTurnMissingDispatchId => {
+            (done(DONE_ID), Some(&[WAIT_ID, DONE_ID]))
+        }
+        AgentMessageScenario::UnsupportedResultId => (done("resp_sk-example"), None),
+        AgentMessageScenario::V2Report | AgentMessageScenario::V3Report => (
+            responses::sse(vec![
+                responses::ev_response_created(REPORT_ID),
+                responses::ev_function_call_with_namespace(
+                    "report",
+                    "collaboration",
+                    "send_message",
+                    r#"{"target":"/root","message":"Worker report."}"#,
+                ),
+                responses::ev_function_call("hold-result", "timing_gate", "{}"),
+                responses::ev_completed(REPORT_ID),
+            ]),
+            Some(&[WAIT_ID, REPORT_ID]),
+        ),
+    };
     wiremock::Mock::given(wiremock::matchers::method("POST"))
         .and(wiremock::matchers::path_regex(".*/responses$"))
         .and(is_child)
@@ -479,6 +527,10 @@ async fn spawned_child_has_independent_timing_and_parent_wait_is_tools(
         .up_to_n_times(/* n */ 1)
         .mount(&server)
         .await;
+    if explicit_report {
+        // The parent must link to the earlier send_message response.
+        responses::mount_sse_once_match(&server, is_child, done(DONE_ID)).await;
+    }
     let mut created = test.thread_manager.subscribe_thread_created();
     let start = Instant::now();
     test.codex
@@ -500,11 +552,16 @@ async fn spawned_child_has_independent_timing_and_parent_wait_is_tools(
         observe(start, Instant::now()).is_some(),
         critical_path_timing
     );
-    let initial_messages = child_input.single_request().inputs_of_type("agent_message");
+    let child_first_request = child_input.single_request();
+    responses::assert_predecessors(
+        &child_first_request.body_json(),
+        (!midturn).then_some(&[SPAWN_ID]),
+    )?;
+    let initial_messages = child_first_request.inputs_of_type("agent_message");
     assert_eq!(initial_messages.len(), 1);
     assert_eq!(initial_messages[0]["author"], "/root");
     assert_eq!(initial_messages[0]["recipient"], "/root/worker");
-    if matches!(message_timing, AgentMessageTiming::DuringTurn) {
+    if midturn {
         child
             .submit(Op::InterAgentCommunication {
                 communication: InterAgentCommunication::new(
@@ -531,16 +588,22 @@ async fn spawned_child_has_independent_timing_and_parent_wait_is_tools(
         .await
         .expect("waiting parent");
     gate.release.add_permits(/* n */ 1);
+    if explicit_report {
+        // Keep the automatic V2 result out of the prompt that reads the report.
+        tokio::time::timeout(
+            Duration::from_secs(20),
+            root_after_wait.wait_for_request(/*index*/ 0),
+        )
+        .await?;
+        gate.release.add_permits(/* n */ 1);
+    }
     wait_for_event(&child, |event| matches!(event, EventMsg::TurnComplete(_))).await;
     let end = Instant::now();
-    let expected_messages = match message_timing {
-        AgentMessageTiming::InitialOnly => 1,
-        AgentMessageTiming::DuringTurn => 2,
-    };
     let (sampling_start, sampling_end, child_request) = sampling_windows
         .recv()
         .await
         .expect("child sampling window");
+    responses::assert_predecessors(&child_request, Some(&[CHILD_TOOL_ID]))?;
     assert_eq!(
         child_request["input"]
             .as_array()
@@ -548,7 +611,7 @@ async fn spawned_child_has_independent_timing_and_parent_wait_is_tools(
             .iter()
             .filter(|item| item["type"] == "agent_message")
             .count(),
-        expected_messages
+        if midturn { 2 } else { 1 }
     );
     if critical_path_timing {
         let [inference, review, tools, overhead, unknown] =
@@ -568,6 +631,7 @@ async fn spawned_child_has_independent_timing_and_parent_wait_is_tools(
     })
     .await;
     let parent_end = Instant::now();
+    responses::assert_predecessors(&root_after_wait.single_request().body_json(), parent_ids)?;
     let parent_path = observe_parent(start, parent_end);
     assert_eq!(parent_path.is_some(), critical_path_timing);
     if let Some([inference, review, tools, overhead, unknown]) = parent_path {
@@ -598,6 +662,41 @@ async fn spawned_child_has_independent_timing_and_parent_wait_is_tools(
                 Duration::ZERO
             ])
         );
+    }
+    if matches!(
+        scenario,
+        AgentMessageScenario::V2Result | AgentMessageScenario::V3Report
+    ) {
+        // A new child turn depends on the response that woke it, even after
+        // the original spawn and the child's previous report were consumed.
+        ThreadIdle::wait(&child).await;
+        ThreadIdle::wait(&test.codex).await;
+        const FOLLOWUP_ID: &str = "resp_55555555555555555555555555555555";
+        let tool = if v3 { "send_message" } else { "followup_task" };
+        responses::mount_sse_once_match(
+            &server,
+            is_root,
+            responses::sse(vec![
+                responses::ev_response_created(FOLLOWUP_ID),
+                responses::ev_function_call_with_namespace(
+                    "wake-worker",
+                    "collaboration",
+                    tool,
+                    r#"{"target":"worker","message":"Continue the review."}"#,
+                ),
+                responses::ev_completed(FOLLOWUP_ID),
+            ]),
+        )
+        .await;
+        responses::mount_sse_once_match(&server, is_root, responses::sse_completed("root-done"))
+            .await;
+        let followup = responses::mount_sse_once_match(&server, is_child, done("child-done")).await;
+        test.submit_text_turn("Continue the review with the worker.")
+            .await?;
+        core_test_support::wait_for_successful_turn(&child).await;
+        let request = followup.single_request();
+        assert!(request.body_contains_text("Continue the review."));
+        responses::assert_predecessors(&request.body_json(), Some(&[FOLLOWUP_ID]))?;
     }
     child.shutdown_and_wait().await?;
     test.codex.shutdown_and_wait().await?;

@@ -123,6 +123,7 @@ pub(crate) async fn spawn(
         input: AgentInput::Message {
             message,
             mode: MessageDeliveryMode::TriggerTurn,
+            source_response_id: step_context.source_response_id.get().cloned(),
             source_tool_call_id: session
                 .services
                 .rollout_thread_trace

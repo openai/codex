@@ -46,11 +46,16 @@ impl AgentCommunicationKind {
     }
 }
 
+/// A delivery known to originate from a sample, even if its ID is unavailable.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SamplingPredecessor(pub(crate) Option<String>);
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct AgentCommunicationContext {
     pub(crate) kind: AgentCommunicationKind,
     pub(crate) sender_thread_id: ThreadId,
     pub(crate) source_tool_call_id: Option<ToolCallId>,
+    pub(crate) predecessor: Option<SamplingPredecessor>,
 }
 
 impl AgentCommunicationContext {
@@ -59,6 +64,7 @@ impl AgentCommunicationContext {
             kind,
             sender_thread_id,
             source_tool_call_id: None,
+            predecessor: None,
         }
     }
 }
@@ -118,6 +124,8 @@ pub struct PendingAgentMessage {
     communication: InterAgentCommunication,
     #[serde(skip)]
     pub(crate) delivery: Option<MessageDelivery>,
+    #[serde(skip)]
+    pub(crate) predecessor: Option<SamplingPredecessor>,
 }
 
 impl From<InterAgentCommunication> for PendingAgentMessage {
@@ -142,7 +150,7 @@ impl PartialEq for PendingAgentMessage {
 impl PendingAgentMessage {
     pub(crate) fn new(
         communication: InterAgentCommunication,
-        delivery: Option<MessageDelivery>,
+        mut delivery: Option<MessageDelivery>,
     ) -> Self {
         // A parent report becomes outstanding only when the recipient accepts it.
         // A rejected or cancelled submission must not block a later suspension.
@@ -159,6 +167,7 @@ impl PendingAgentMessage {
         }
         Self {
             communication,
+            predecessor: delivery.as_mut().and_then(|d| d.predecessor.take()),
             delivery,
         }
     }
@@ -230,6 +239,7 @@ struct MessagePublication {
 pub(crate) struct MessageDelivery {
     kind: AgentCommunicationKind,
     pub(crate) source_tool_call_id: Option<ToolCallId>,
+    predecessor: Option<SamplingPredecessor>,
     publication: Option<Arc<Mutex<Option<MessagePublication>>>>,
 }
 
@@ -242,6 +252,7 @@ impl MessageDelivery {
         let mut delivery = Self {
             kind: context.kind,
             source_tool_call_id: context.source_tool_call_id.clone(),
+            predecessor: context.predecessor.clone(),
             publication: None,
         };
         if observers.is_empty() && unconfirmed_results.is_none() {

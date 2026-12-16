@@ -97,6 +97,7 @@ async fn agent_followup_preserves_native_boundaries(
         .with_model("gpt-5.4")
         .with_config(move |config| {
             config.model_provider.base_url = Some(base_url);
+            config.model_provider.include_internal_metadata = true;
             config.update_plan_enabled = true;
             config
                 .features
@@ -252,6 +253,12 @@ async fn agent_followup_preserves_native_boundaries(
         .map(|body| serde_json::from_slice::<Value>(body))
         .collect::<serde_json::Result<Vec<_>>>()?;
     assert_eq!(requests.len(), 3);
+    // A remote parent dispatched the task but provided no issuing response ID.
+    for request in [&requests[0], &requests[2]] {
+        let metadata = responses::canonical_turn_metadata(request)?;
+        assert!(metadata["sampling_request_id"].is_string());
+        assert!(metadata.get("predecessor_response_ids").is_none());
+    }
     let first_mail = requests[0]["input"]
         .as_array()
         .expect("input array")

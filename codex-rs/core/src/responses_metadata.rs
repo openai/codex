@@ -48,6 +48,8 @@ pub(crate) const HISTORY_INITIALIZATION_KEY: &str = "history_initialization";
 // ResponsesAPI rejects a whole client_metadata value above this character limit.
 // Turn metadata is ASCII JSON, so its byte and character lengths are identical.
 const MAX_TURN_METADATA_BYTES: usize = 8096;
+const SAMPLING_REQUEST_ID_KEY: &str = "sampling_request_id";
+const PREDECESSOR_RESPONSE_IDS_KEY: &str = "predecessor_response_ids";
 
 pub(crate) const FORKED_FROM_THREAD_ID_KEY: &str = "forked_from_thread_id";
 pub(crate) const FORKED_FROM_ORDINAL_EXCLUSIVE_KEY: &str = "forked_from_ordinal_exclusive";
@@ -98,6 +100,8 @@ const RESERVED_METADATA_KEYS: &[&str] = &[
     PARENT_THREAD_ID_KEY,
     PARENT_TURN_ID_KEY,
     ROOT_TURN_ID_KEY,
+    SAMPLING_REQUEST_ID_KEY,
+    PREDECESSOR_RESPONSE_IDS_KEY,
     SUBAGENT_KIND_KEY,
     THREAD_SOURCE_KEY,
     TURN_TRIGGER_KEY,
@@ -112,6 +116,8 @@ const RESERVED_METADATA_KEYS: &[&str] = &[
 // These keys were previously valid user configuration. Accept existing configs while filtering
 // their values before constructing Core-owned request metadata.
 const BACKWARD_COMPATIBLE_RESERVED_METADATA_KEYS: &[&str] = &[
+    SAMPLING_REQUEST_ID_KEY,
+    PREDECESSOR_RESPONSE_IDS_KEY,
     CLIENT_SESSION_VIRTUAL_HEADER,
     "guardian_recorded_items",
     WINDOW_NUMBER_KEY,
@@ -246,6 +252,10 @@ pub struct CodexResponsesMetadata {
     pub(crate) parent_response_id: Option<String>,
     /// Deferred schema for encrypted evidence in a Guardian turn. Never sent as metadata.
     pub(crate) guardian_replay_tool: Option<std::sync::Arc<codex_tools::ResponsesApiNamespace>>,
+    /// Same logical sampling step across retries. Only sent in the internal create body.
+    pub(crate) sampling_request_id: Option<uuid::Uuid>,
+    /// Sources of this attempt's prompt, including pending agent messages.
+    pub(crate) predecessor_response_ids: Option<Vec<String>>,
     /// Transport-only parent pin; never projected into headers or body metadata.
     pub(crate) parent_routing_affinity: Option<codex_http_client::ChatGptRoutingAffinity>,
     pub(crate) installation_id: String,
@@ -324,6 +334,8 @@ impl CodexResponsesMetadata {
         Self {
             request_country: RequestCountry::default(),
             parent_response_id: None,
+            sampling_request_id: None,
+            predecessor_response_ids: None,
             parent_routing_affinity: None,
             guardian_replay_tool: None,
             guardian_recorded_items: false,
@@ -419,6 +431,19 @@ impl CodexResponsesMetadata {
             .ok()
     }
 
+    fn provider_turn_metadata_json(&self, include_internal: bool) -> Option<String> {
+        if include_internal {
+            return self
+                .frame_or_original_json(CodexTurnMetadataPayload {
+                    sampling_request_id: self.sampling_request_id,
+                    predecessor_response_ids: self.predecessor_response_ids.as_deref(),
+                    ..self.turn_metadata_payload()
+                })
+                .ok();
+        }
+        self.turn_metadata_json()
+    }
+
     pub(crate) fn turn_metadata_value(&self) -> Option<Value> {
         serde_json::to_value(self.turn_metadata_payload()).ok()
     }
@@ -460,7 +485,7 @@ impl CodexResponsesMetadata {
             client_metadata.insert(ROOT_TURN_ID_KEY.to_string(), root_turn_id.clone());
         }
         if self.has_turn_metadata()
-            && let Some(turn_metadata_json) = self.turn_metadata_json()
+            && let Some(turn_metadata_json) = self.provider_turn_metadata_json(include_internal)
         {
             client_metadata.insert(X_CODEX_TURN_METADATA_HEADER.to_string(), turn_metadata_json);
         }
@@ -531,6 +556,8 @@ impl CodexResponsesMetadata {
             parent_thread_id: self.parent_thread_id,
             parent_turn_id: self.parent_turn_id.as_deref(),
             root_turn_id: self.root_turn_id.as_deref(),
+            sampling_request_id: None,
+            predecessor_response_ids: None,
             subagent_kind: self.subagent_kind.as_deref(),
             thread_source: self.thread_source.as_ref(),
             turn_trigger: self.turn_trigger.as_deref(),
@@ -646,6 +673,14 @@ fn bounded_turn_metadata_json(
     if full.len() <= MAX_TURN_METADATA_BYTES {
         return Ok((full, None));
     }
+    // Drop the entire list first, then the step ID, before touching existing metadata.
+    if payload.predecessor_response_ids.is_some() || payload.sampling_request_id.is_some() {
+        let mut reduced = payload.clone();
+        if reduced.predecessor_response_ids.take().is_none() {
+            reduced.sampling_request_id = None;
+        }
+        return bounded_turn_metadata_json(&reduced);
+    }
     let Some(original_workspaces) = payload.workspaces else {
         return Ok((full, None));
     };
@@ -747,6 +782,10 @@ struct CodexTurnMetadataPayload<'a> {
     parent_turn_id: Option<&'a str>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     root_turn_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sampling_request_id: Option<uuid::Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    predecessor_response_ids: Option<&'a [String]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     subagent_kind: Option<&'a str>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

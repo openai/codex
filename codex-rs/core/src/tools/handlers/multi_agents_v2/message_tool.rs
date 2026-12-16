@@ -66,6 +66,7 @@ pub(super) async fn handle_message_string_tool(
             input: AgentInput::Message {
                 message: agent_message_from_tool(message, &source),
                 mode,
+                source_response_id: step_context.source_response_id.get().cloned(),
                 source_tool_call_id: session
                     .services
                     .rollout_thread_trace

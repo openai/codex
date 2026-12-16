@@ -285,6 +285,7 @@ impl AgentControl for TestAgentControl {
         &'a self,
         _outcome: AgentTurnOutcome,
         _version: MultiAgentVersion,
+        _completed_response_id: Option<String>,
         _trace: &'a ThreadTraceContext,
     ) -> BoxFuture<'a, ()> {
         Box::pin(async {})

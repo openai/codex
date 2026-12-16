@@ -88,6 +88,7 @@ pub(crate) struct SessionState {
     /// Persisted origin of the session base instructions, when known.
     pub(crate) base_instructions_provenance: Option<BaseInstructionsProvenance>,
     pub(crate) history: ContextManager,
+    pub(crate) pending_reports: Arc<crate::turn_metadata::PendingReports>,
     /// Durable injected mail awaiting an ordinary mailbox wake; never re-enqueued as input.
     pub(crate) pending_recorded_mail_sequence: u64,
     /// Newly recorded files awaiting best-effort lookup after the input batch is durable.
@@ -155,6 +156,7 @@ impl SessionState {
             history,
             pending_audio_duration_ids: BTreeSet::new(),
             pending_recorded_mail_sequence: 0,
+            pending_reports: Default::default(),
             history_reset: CancellationToken::new(),
             latest_rate_limits: None,
             latest_token_usage_record: None,
@@ -233,6 +235,7 @@ impl SessionState {
         replacement: HistoryReplacement,
     ) {
         self.last_sampling_cot_removed = None;
+        Arc::make_mut(&mut self.pending_reports).retain(&items);
         let invalidate_reviews = match replacement {
             HistoryReplacement::Compaction {
                 reviewer_compaction_hash,

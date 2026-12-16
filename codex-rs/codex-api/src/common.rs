@@ -219,6 +219,8 @@ pub enum ResponseEvent {
     /// client should not re-estimate them.
     ServerReasoningIncluded(bool),
     Completed {
+        /// The provider reported `response.incomplete` with reason `interrupted`.
+        interrupted: bool,
         response_id: String,
         /// Engine measurements matched to this response by the stream reader.
         engine_timing: Option<crate::ResponseEngineTiming>,

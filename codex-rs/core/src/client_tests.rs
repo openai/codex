@@ -2440,6 +2440,7 @@ async fn response_stream_records_last_model_feedback_ids() {
     let api_stream = futures::stream::iter([
         Ok(ResponseEvent::Created { response_id: None }),
         Ok(ResponseEvent::Completed {
+            interrupted: false,
             response_id: "resp-123".to_string(),
             token_usage: None,
             usage_metadata: None,
@@ -3491,6 +3492,7 @@ async fn intercepted_output_reaches_trace_and_websocket_bookkeeping() -> anyhow:
         .await?;
     tx_event
         .send(Ok(ResponseEvent::Completed {
+            interrupted: false,
             response_id: "response".into(),
             token_usage: None,
             usage_metadata: None,

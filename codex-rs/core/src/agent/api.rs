@@ -143,6 +143,7 @@ pub trait AgentControl: Send + Sync {
         &'a self,
         outcome: AgentTurnOutcome,
         version: MultiAgentVersion,
+        completed_response_id: Option<String>,
         trace: &'a ThreadTraceContext,
     ) -> BoxFuture<'a, ()>;
 
@@ -216,6 +217,8 @@ pub enum AgentInput {
         mode: MessageDeliveryMode,
         /// Native tool invocation to link when the recipient commits this message to history.
         source_tool_call_id: Option<ToolCallId>,
+        /// Response that dispatched work or sent a report to the direct parent.
+        source_response_id: Option<String>,
     },
 }
 

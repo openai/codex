@@ -48,6 +48,11 @@ use codex_utils_git_discovery::GitRootDiscovery;
 use futures::FutureExt;
 use futures::future::FusedFuture;
 
+mod sampling_lineage;
+pub(crate) use sampling_lineage::PendingReports;
+pub(crate) use sampling_lineage::SampleResult;
+pub(crate) use sampling_lineage::supported_response_id;
+
 // Memory requests await this optional metadata before sending their model request.
 const MEMORY_GIT_METADATA_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
 
@@ -171,10 +176,11 @@ impl TurnGitEnrichment {
 
 #[derive(Debug)]
 pub(crate) struct TurnMetadataState {
+    pub(crate) sampling: sampling_lineage::SamplingLineage,
     cwd: AbsolutePathBuf,
     session_id: String,
     thread_id: String,
-    agent_name: String,
+    pub(crate) agent_name: String,
     forked_from_thread_id: Option<ThreadId>,
     parent_thread_id: Option<ThreadId>,
     parent_turn_id: OnceLock<String>,
@@ -280,6 +286,7 @@ impl TurnMetadataState {
             auto_review_enabled,
             node_repl_auto_review_required: model_info.computer_use_review_required(),
             node_repl_disabled: model_info.node_repl_disabled,
+            sampling: Default::default(),
             git_enrichment: Mutex::default(),
             turn_started_at_unix_ms: RwLock::new(None),
             inferred_workspace_kind: OnceLock::new(),

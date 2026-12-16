@@ -78,6 +78,7 @@ use crate::tools::router::ToolSuggestPresentation;
 use crate::tools::router::record_registration_metrics;
 use crate::tools::spec_plan::build_tool_router;
 use crate::turn_diff_tracker::TurnDiffTracker;
+use crate::turn_metadata::SampleResult;
 use crate::util::error_or_panic;
 use codex_analytics::AppInvocation;
 use codex_analytics::CompactionPhase;
@@ -705,7 +706,7 @@ pub(crate) async fn run_turn(
                 .instrument(trace_span!("run_turn.prepare_sampling_request_input"))
                 .await;
 
-            let Some((output, notifications)) = run_sampling_request(
+            let Some((mut output, notifications)) = run_sampling_request(
                 Arc::clone(&sess),
                 Arc::clone(&step_context),
                 Arc::clone(&turn_context.extension_data),
@@ -722,6 +723,14 @@ pub(crate) async fn run_turn(
             let has_final_answer =
                 !output.mailbox_preempted && output.last_agent_message.final_answer.is_some();
             let next = work.accept_response(has_final_answer)?;
+            if let Some(result) = output.lineage.take() {
+                if let SampleResult::Completed(_, reports) = &result
+                    && !reports.is_empty()
+                {
+                    Arc::make_mut(&mut sess.state.lock().await.pending_reports).retire(reports);
+                }
+                turn_context.turn_metadata_state.sampling.accept(result);
+            }
             Ok(Some((output, notifications, next)))
         }
         .await;
@@ -735,6 +744,7 @@ pub(crate) async fn run_turn(
                     worker_self_stop,
                     mailbox_preempted,
                     last_agent_message: sampling_request_last_agent_message,
+                    ..
                 } = sampling_request_output;
                 let AssistantMessages {
                     final_answer,
@@ -2257,6 +2267,7 @@ pub(crate) fn build_prompt(
 
 /// Keep each attempt's tool attribution tied to the history that produced it.
 struct SamplingInput {
+    pending_reports: Arc<crate::turn_metadata::PendingReports>,
     history: crate::context_manager::ContextManager,
     native_realtime_origin: codex_extension_api::NativeRealtimeOrigin,
 }
@@ -2266,6 +2277,7 @@ impl SamplingInput {
         let state = session.state.lock().await;
         Self {
             history: state.clone_history(),
+            pending_reports: Arc::clone(&state.pending_reports),
             native_realtime_origin: super::InputOrigin::for_tools(turn),
         }
     }
@@ -2326,6 +2338,8 @@ async fn run_sampling_request(
     let mut notify_messages = Vec::new();
     let mut executed_tool_calls_by_output = HashMap::new();
     let mut sampling_request = SamplingRequest::new(SamplingKind::Sampling);
+    let lineage = &turn_context.turn_metadata_state.sampling;
+    let mut previous = None;
     loop {
         // Running code-mode cells can request review while this response is in flight.
         // Keep the latest received ID until response.created replaces it.
@@ -2375,6 +2389,19 @@ async fn run_sampling_request(
         if has_audio && !guardian {
             audio_recovery.prepare(&input.history, &projected);
         }
+        let mut responses_metadata = sess
+            .responses_metadata(step_context.as_ref(), CodexResponsesRequestKind::Turn)
+            .await;
+        let generating = true;
+        // The normalized projection still has history sequences. Only an outer retry
+        // rebuilds it. Guardian resampling reuses the same prompt.
+        let mut reports = Vec::new();
+        if generating && !sess.services.executed_tool_calls.captures_result_bodies() {
+            let source = previous.get_or_insert_with(|| lineage.begin_step());
+            responses_metadata.sampling_request_id = Some(sampling_request.id);
+            (responses_metadata.predecessor_response_ids, reports) =
+                input.pending_reports.prepare(source, &projected);
+        }
         let mut prompt_input = projected
             .into_iter()
             .map(ResponseItemEnvelope::into_item)
@@ -2382,6 +2409,7 @@ async fn run_sampling_request(
         let SamplingInput {
             history,
             native_realtime_origin,
+            ..
         } = input;
         let input_item_count = history.raw_items().len();
         // A yielded cell retains its issuing attempt, even when the stream retries
@@ -2403,9 +2431,6 @@ async fn run_sampling_request(
             base_instructions.clone(),
             incremental_tools,
         );
-        let responses_metadata = sess
-            .responses_metadata(step_context.as_ref(), CodexResponsesRequestKind::Turn)
-            .await;
         if guardian {
             crate::guardian::prepare_guardian_prompt(
                 &sess,
@@ -2443,6 +2468,7 @@ async fn run_sampling_request(
         };
         drop(history);
         let mut draining_for_mailbox = false;
+        let mut saw_output = false;
         let tool_cancellation = cancellation_token.child_token();
         let result = try_run_sampling_request(
             &mut sampling_request,
@@ -2452,6 +2478,7 @@ async fn run_sampling_request(
             Arc::clone(&turn_store),
             client_session,
             &responses_metadata,
+            reports,
             prompt,
             &mut audio_recovery,
             pending_audio,
@@ -2460,8 +2487,15 @@ async fn run_sampling_request(
             cancellation_token.child_token(),
             &mut draining_for_mailbox,
             &tool_cancellation,
+            &mut saw_output,
         )
         .await;
+        // Output can enter history before the stream completes. A retry or
+        // continuation must not claim the old predecessor list is complete.
+        if saw_output {
+            lineage.mark_unknown();
+            previous = None;
+        }
         if SamplingInterrupt::enabled(&turn_context) && tool_cancellation.is_cancelled() {
             return Err(CodexErr::TurnAborted);
         }
@@ -2549,6 +2583,7 @@ async fn run_sampling_request(
         if preempt.is_cancelled() || (draining_for_mailbox && matches!(retry, Ok(Ok(())))) {
             return Ok(Some((
                 SamplingRequestResult {
+                    lineage: None,
                     needs_follow_up: true,
                     worker_self_stop: false,
                     mailbox_preempted: draining_for_mailbox,
@@ -2691,6 +2726,7 @@ impl AssistantMessages {
 
 #[derive(Debug)]
 struct SamplingRequestResult {
+    lineage: Option<SampleResult>,
     needs_follow_up: bool,
     worker_self_stop: bool,
     /// Queued mail interrupted sampling and must be drained before the next request.
@@ -3384,6 +3420,7 @@ async fn try_run_sampling_request(
     turn_store: Arc<codex_extension_api::ExtensionData>,
     client_session: &mut ModelClientSession,
     responses_metadata: &CodexResponsesMetadata,
+    reports: Vec<u64>,
     prompt: Prompt,
     audio_recovery: &mut crate::compact_audio::Recovery,
     mut pending_audio: Option<codex_history::AcceptedFileAudio>,
@@ -3392,6 +3429,7 @@ async fn try_run_sampling_request(
     cancellation_token: CancellationToken,
     draining_for_mailbox: &mut bool,
     tool_cancellation: &CancellationToken,
+    saw_output: &mut bool,
 ) -> CodexResult<SamplingRequestResult> {
     let turn_context = Arc::clone(&step_context.turn);
     #[expect(deprecated, reason = "Classify feedback using the initial turn cwd.")]
@@ -3444,6 +3482,8 @@ async fn try_run_sampling_request(
     let mut answer_moderation: Option<codex_protocol::protocol::TargetedAnswerModeration> = None;
     let mut pending_assessment: Option<codex_api::GuardianAssessment> = None;
     let mut response_completed = false;
+    let mut terminal_response = None;
+    let mut requested_drain = false;
     let mut includes_reasoning = step_context.settings.model_info.use_responses_lite;
     let accept_actor_assessments = turn_context.config.guardian_model_provider.is_none();
     let prompt = Arc::new(prompt);
@@ -3555,8 +3595,17 @@ async fn try_run_sampling_request(
                     .input_queue
                     .should_preempt_sampling_for_mail(&sess.active_turn, &turn_context.sub_id)
                     .await;
+            let needs_follow_up = needs_follow_up || mailbox_preempted;
+            let lineage = match terminal_response {
+                Some((id, false)) => Some(SampleResult::Completed(id, reports)),
+                Some((id, true)) if requested_drain && needs_follow_up => {
+                    Some(SampleResult::InterruptedContinuation(id))
+                }
+                Some((_, true)) | None => None,
+            };
             break Ok(SamplingRequestResult {
-                needs_follow_up: needs_follow_up || mailbox_preempted,
+                lineage,
+                needs_follow_up,
                 worker_self_stop: false,
                 mailbox_preempted,
                 last_agent_message,
@@ -3622,7 +3671,7 @@ async fn try_run_sampling_request(
                     && let Some(interrupt) = stream.interrupt.take()
                     && step_context.settings.model_info.use_responses_lite
                 {
-                    let _ = interrupt.send(codex_api::ResponseInterrupt::Drain);
+                    requested_drain = interrupt.send(codex_api::ResponseInterrupt::Drain).is_ok();
                 }
                 // A steer cannot start another request before the accounting owner returns its decision.
                 preempt = CancellationToken::new();
@@ -3636,6 +3685,7 @@ async fn try_run_sampling_request(
         let Some(crate::client_common::SamplingEvent { event, hook_output }) = event else {
             if stream.consumer_dropped.is_cancelled() {
                 break Ok(SamplingRequestResult {
+                    lineage: None,
                     needs_follow_up: true,
                     worker_self_stop: false,
                     mailbox_preempted: *draining_for_mailbox,
@@ -3666,6 +3716,7 @@ async fn try_run_sampling_request(
                     // Mail already requires a follow-up, even if the producer exited before
                     // receiving the interrupt. Do not retry without that pending input.
                     break Ok(SamplingRequestResult {
+                        lineage: None,
                         needs_follow_up: true,
                         worker_self_stop: false,
                         mailbox_preempted: true,
@@ -3711,6 +3762,7 @@ async fn try_run_sampling_request(
                 }
             }
             ResponseEvent::OutputItemDone(item) => {
+                *saw_output |= responses_metadata.sampling_request_id.is_some();
                 between_items = true;
                 // Serving emits one final value immediately before this item's completion.
                 // After this handoff, the invocation/cell owns it independently of the stream.
@@ -3774,6 +3826,17 @@ async fn try_run_sampling_request(
                     continue;
                 }
 
+                if responses_metadata.sampling_request_id.is_some()
+                    && let Some(id) = &response_id_for_assessment
+                    && matches!(
+                        item,
+                        ResponseItem::FunctionCall { .. } | ResponseItem::CustomToolCall { .. }
+                    )
+                    && crate::turn_metadata::supported_response_id(id)
+                {
+                    let source = &tool_runtime.step_context.source_response_id;
+                    source.get_or_init(|| id.clone());
+                }
                 let mut tool_runtime = tool_runtime.clone();
                 if guardian_probe.is_some() {
                     let tool_step = Arc::make_mut(&mut tool_runtime.step_context);
@@ -3869,7 +3932,8 @@ async fn try_run_sampling_request(
                             && let Some(interrupt) = stream.interrupt.take()
                         {
                             // Completion can already be buffered when the interrupt receiver closes.
-                            let _ = interrupt.send(codex_api::ResponseInterrupt::Drain);
+                            requested_drain =
+                                interrupt.send(codex_api::ResponseInterrupt::Drain).is_ok();
                         }
                     } else {
                         wait_for_bill_only =
@@ -4033,6 +4097,7 @@ async fn try_run_sampling_request(
                     .await;
             }
             ResponseEvent::Completed {
+                interrupted,
                 response_id,
                 token_usage,
                 usage_metadata,
@@ -4113,6 +4178,7 @@ async fn try_run_sampling_request(
                 }
                 if wait_for_bill_only {
                     break Ok(SamplingRequestResult {
+                        lineage: None,
                         needs_follow_up: true,
                         worker_self_stop: false,
                         mailbox_preempted: *draining_for_mailbox,
@@ -4121,6 +4187,7 @@ async fn try_run_sampling_request(
                 }
                 if let Some(prompt) = retry_prompt {
                     sampling_timing_guard.mark_resampled();
+                    requested_drain = false;
                     response_completed = false;
                     response_id_for_assessment = None;
                     if let Some(sampled_text) = &sampled_text {
@@ -4137,6 +4204,9 @@ async fn try_run_sampling_request(
                 }
                 if let Some(false) = end_turn {
                     needs_follow_up = true;
+                }
+                if responses_metadata.sampling_request_id.is_some() {
+                    terminal_response = Some((response_id, interrupted));
                 }
             }
             ResponseEvent::OutputTextDelta(delta) => {

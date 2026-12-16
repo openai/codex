@@ -308,6 +308,7 @@ impl StepContext {
             sampled_through_sequence: None,
             native_realtime_origin: Default::default(),
             worker_self_stop: None,
+            source_response_id: Default::default(),
             turn_cancellation: tokio_util::sync::CancellationToken::new(),
             preempt: turn
                 .config

@@ -10,6 +10,7 @@ use codex_protocol::protocol::EventMsg;
 use codex_protocol::turn_input::TurnInputRequest;
 use codex_protocol::user_input::UserInput;
 use core_test_support::ThreadIdle;
+use core_test_support::responses::canonical_turn_metadata;
 use core_test_support::responses::ev_assistant_message;
 use core_test_support::responses::ev_completed;
 use core_test_support::responses::ev_custom_tool_call;
@@ -32,6 +33,7 @@ use wiremock::matchers::header;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn yielded_code_mode_spawn_preserves_metadata_and_plaintext() -> Result<()> {
+    const SPAWN_ID: &str = "resp_11111111111111111111111111111111";
     skip_if_no_network!(Ok(()));
 
     let server = start_mock_server().await;
@@ -48,6 +50,7 @@ async fn yielded_code_mode_spawn_preserves_metadata_and_plaintext() -> Result<()
                 .push("test_sync_tool".to_string());
         })
         .with_config(|config| {
+            config.model_provider.include_internal_metadata = true;
             for feature in [Feature::Collab, Feature::MultiAgentV2, Feature::CodeMode] {
                 config
                     .features
@@ -70,7 +73,7 @@ async fn yielded_code_mode_spawn_preserves_metadata_and_plaintext() -> Result<()
         &server,
         header("thread-id", root_header.as_str()),
         sse(vec![
-            ev_response_created("spawn"),
+            ev_response_created(SPAWN_ID),
             ev_custom_tool_call(
                 "spawn-worker",
                 "exec",
@@ -78,7 +81,7 @@ async fn yielded_code_mode_spawn_preserves_metadata_and_plaintext() -> Result<()
 {start_barrier}
 text(await tools.collaboration__spawn_agent({{task_name: "worker", message: "Summarize the three stories.", fork_turns: "all"}}));"#),
             ),
-            ev_completed("spawn"),
+            ev_completed(SPAWN_ID),
         ]),
     )
     .await;
@@ -192,12 +195,12 @@ text(await tools.collaboration__spawn_agent({{task_name: "worker", message: "Sum
         .into_iter()
         .find(|request| request.header("thread-id") == Some(child_id.to_string()))
         .expect("child receives its task");
-    let child_metadata: Value = serde_json::from_str(
-        child_request.body_json()["client_metadata"]["x-codex-turn-metadata"]
-            .as_str()
-            .expect("canonical child metadata"),
-    )?;
+    let child_metadata = canonical_turn_metadata(&child_request.body_json())?;
     assert_eq!(child_metadata["cost_center"], "origin");
+    assert_eq!(
+        child_metadata["predecessor_response_ids"],
+        json!([SPAWN_ID])
+    );
     assert_eq!(
         strip_response_item_ids_from_json(strip_metadata_from_json(Value::Array(
             child_request.inputs_of_type("agent_message"),

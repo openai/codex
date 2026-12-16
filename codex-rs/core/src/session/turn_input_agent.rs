@@ -49,7 +49,9 @@ pub(super) async fn submit(
     }
     // Calling start-or-steer requests work.
     communication.trigger_turn = true;
-    let pending = PendingAgentMessage::from(communication);
+    // A hosted dispatch has no native receipt with the issuing response ID.
+    let mut pending = PendingAgentMessage::from(communication);
+    pending.predecessor = Some(crate::agent_communication::SamplingPredecessor(None));
     // Bound the future layout depth of this additional native-delivery path.
     Box::pin(handlers::inter_agent_communication(
         session,

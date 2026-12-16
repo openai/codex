@@ -31,6 +31,7 @@ use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::Op;
 use codex_protocol::user_input::UserInput;
 use core_test_support::apps_test_server::configure_search_capable_model;
+use core_test_support::responses::assert_predecessors;
 use core_test_support::responses::ev_assistant_message;
 use core_test_support::responses::ev_completed;
 use core_test_support::responses::ev_function_call;
@@ -101,7 +102,10 @@ async fn local_direct_connector_result_is_sent_only_on_its_originating_turn() ->
     let responses = mount_sse_sequence(
         &server,
         vec![
-            sse(vec![call, ev_completed("first")]),
+            sse(vec![
+                call,
+                ev_completed("resp_11111111111111111111111111111111"),
+            ]),
             sse(vec![ev_completed("followup")]),
             sse(vec![ev_completed("next")]),
         ],
@@ -113,6 +117,15 @@ async fn local_direct_connector_result_is_sent_only_on_its_originating_turn() ->
     assert_eq!(requests.len(), 3);
     let rpcs = recorded_apps_tool_calls(&server).await;
     assert_eq!(rpcs.len(), 1);
+    for request in &requests {
+        let body = request.body_json();
+        assert_predecessors(&body, /*expected*/ None)?;
+        assert!(
+            core_test_support::responses::canonical_turn_metadata(&body)?
+                .get("sampling_request_id")
+                .is_none()
+        );
+    }
     let output = requests[1].function_call_output("list-events");
     let row = "/internal_chat_message_metadata_passthrough/executed_tool_calls/0/tool_result";
     assert_eq!(
@@ -135,6 +148,7 @@ async fn local_direct_connector_result_is_sent_only_on_its_originating_turn() ->
 async fn connector_capture_does_not_publish_shell_metadata(websocket: bool) -> Result<()> {
     skip_if_no_network!(Ok(()));
     let mut builder = test_codex().with_config(|config| {
+        config.model_provider.include_internal_metadata = true;
         config
             .features
             .disable(Feature::CodeMode)
@@ -218,6 +232,9 @@ async fn connector_capture_does_not_publish_shell_metadata(websocket: bool) -> R
         assert_eq!(requests.len(), 3);
         requests[2].body_json()
     };
+    let metadata = core_test_support::responses::canonical_turn_metadata(&request)?;
+    assert!(metadata.get("sampling_request_id").is_none());
+    assert!(metadata.get("predecessor_response_ids").is_none());
     let outputs = request["input"]
         .as_array()
         .expect("follow-up input")

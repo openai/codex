@@ -112,12 +112,27 @@ pub fn assert_root_turn(body: &Value, expected: Option<&str>) -> Result<()> {
     assert_turn_id(body, "root_turn_id", expected)
 }
 
-fn assert_turn_id(body: &Value, key: &str, expected: Option<&str>) -> Result<()> {
-    let metadata = &body["client_metadata"];
-    let payload = metadata["x-codex-turn-metadata"]
+pub fn canonical_turn_metadata(body: &Value) -> serde_json::Result<Value> {
+    let payload = body["client_metadata"]["x-codex-turn-metadata"]
         .as_str()
         .expect("canonical turn metadata");
-    let canonical: Value = serde_json::from_str(payload)?;
+    serde_json::from_str(payload)
+}
+
+/// A missing field means unknown. An empty list means there were no predecessors.
+#[track_caller]
+pub fn assert_predecessors(body: &Value, expected: Option<&[&str]>) -> Result<()> {
+    let metadata = canonical_turn_metadata(body)?;
+    assert_eq!(
+        metadata.get("predecessor_response_ids"),
+        expected.map(Value::from).as_ref()
+    );
+    Ok(())
+}
+
+fn assert_turn_id(body: &Value, key: &str, expected: Option<&str>) -> Result<()> {
+    let metadata = &body["client_metadata"];
+    let canonical = canonical_turn_metadata(body)?;
     let expected = expected.map(Value::from);
     let actual = (metadata.get(key), canonical.get(key));
     assert_eq!(actual, (expected.as_ref(), expected.as_ref()));

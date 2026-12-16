@@ -1651,6 +1651,7 @@ mod tests {
             )))
         } else {
             Ok(ResponseEvent::Completed {
+                interrupted: false,
                 response_id: "compact".into(),
                 token_usage: Some(usage.clone()),
                 usage_metadata: None,
@@ -1798,6 +1799,7 @@ mod tests {
         });
         let stream = response_stream(vec![SamplingEvent {
             event: Ok(ResponseEvent::Completed {
+                interrupted: false,
                 response_id: "resp-compact".into(),
                 token_usage: provider_usage.clone(),
                 usage_metadata: None,
@@ -1867,6 +1869,7 @@ mod tests {
             ))),
             Ok(ResponseEvent::OutputItemDone(compaction.clone())),
             Ok(ResponseEvent::Completed {
+                interrupted: false,
                 response_id: "resp-compact".to_string(),
                 token_usage: Some(TokenUsage {
                     input_tokens: 123_456,

@@ -58,6 +58,7 @@ use core_test_support::responses::ResponseMock;
 use core_test_support::responses::ResponsesRequest;
 use core_test_support::responses::assert_parent_turn;
 use core_test_support::responses::assert_root_turn;
+use core_test_support::responses::canonical_turn_metadata;
 use core_test_support::responses::ev_assistant_message;
 use core_test_support::responses::ev_completed;
 use core_test_support::responses::ev_completed_with_tokens;
@@ -2777,6 +2778,8 @@ async fn plaintext_multi_agent_v2_completion_sends_agent_message(
     );
     // If the child is still running when the parent turn starts, wait_agent blocks
     // until mailbox delivery. The follow-up request must then contain that delivery.
+    // Use a valid predecessor so the wait itself cannot make the list unknown.
+    const WAIT_ID: &str = "resp_33333333333333333333333333333333";
     mount_sse_once_match(
         &server,
         |req: &wiremock::Request| {
@@ -2784,14 +2787,14 @@ async fn plaintext_multi_agent_v2_completion_sends_agent_message(
                 && !body_contains(req, "Message Type: FINAL_ANSWER")
         },
         sse(vec![
-            ev_response_created("resp-parent-3"),
+            ev_response_created(WAIT_ID),
             ev_function_call_with_namespace(
                 "wait-agent-call",
                 MULTI_AGENT_V2_NAMESPACE,
                 "wait_agent",
                 "{}",
             ),
-            ev_completed("resp-parent-3"),
+            ev_completed(WAIT_ID),
         ]),
     )
     .await;
@@ -2823,6 +2826,7 @@ async fn plaintext_multi_agent_v2_completion_sends_agent_message(
             config.model_provider.request_max_retries = Some(0);
             config.model_provider.stream_max_retries = Some(0);
             config.model_provider.supports_websockets = false;
+            config.model_provider.include_internal_metadata = true;
         })
         .with_history_mode(history_mode)
         .build(&server)
@@ -2831,11 +2835,7 @@ async fn plaintext_multi_agent_v2_completion_sends_agent_message(
     test.submit_turn(TURN_1_PROMPT).await?;
     let child_body = wait_for_child_request(&child_request).await?.body_json();
     let expected_completed_activity = if matches!(scenario, CompletionScenario::Completed) {
-        let child_turn_metadata: Value = serde_json::from_str(
-            child_body["client_metadata"]["x-codex-turn-metadata"]
-                .as_str()
-                .expect("child turn metadata"),
-        )?;
+        let child_turn_metadata = canonical_turn_metadata(&child_body)?;
         let parent_turn_id = child_turn_metadata["parent_turn_id"]
             .as_str()
             .expect("child parent turn ID")
@@ -2910,6 +2910,11 @@ async fn plaintext_multi_agent_v2_completion_sends_agent_message(
         .expect("timed out waiting for parent turn completion");
 
     let request = agent_request.single_request();
+    if matches!(scenario, CompletionScenario::TerminalError) {
+        let metadata = canonical_turn_metadata(&request.body_json())?;
+        assert!(metadata["sampling_request_id"].is_string());
+        assert_eq!(metadata.get("predecessor_response_ids"), None);
+    }
     assert_eq!(
         strip_response_item_ids_from_json(strip_metadata_from_json(Value::Array(
             request.inputs_of_type("agent_message"),

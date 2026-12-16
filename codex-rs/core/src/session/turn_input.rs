@@ -589,6 +589,10 @@ async fn start_or_steer(
             else {
                 unreachable!("explicit user input can enter Plan mode");
             };
+            if is_delegated_input {
+                // V1 delegates via user input, without a source response ID.
+                turn_context.turn_metadata_state.sampling.mark_unknown();
+            }
             turn_context
                 .turn_metadata_state
                 .apply_start_responsesapi_client_metadata(responsesapi_client_metadata);
@@ -654,6 +658,7 @@ async fn start_if_idle(
         responsesapi_client_metadata,
         ..
     } = request;
+    let recovering = kind == TurnStartKind::Recovery && expected_previous_turn_id.is_none();
     if expected_previous_turn_id.is_none()
         && session.input_queue.has_trigger_turn_mailbox_items().await
     {
@@ -763,6 +768,10 @@ async fn start_if_idle(
             return Err(error);
         }
     };
+    // Only recovery reuses a turn ID. ContinueIfIdle starts a fresh chain.
+    if recovering {
+        turn_context.turn_metadata_state.sampling.mark_unknown();
+    }
     turn_context
         .turn_metadata_state
         .apply_start_responsesapi_client_metadata(responsesapi_client_metadata);

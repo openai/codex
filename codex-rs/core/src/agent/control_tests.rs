@@ -1257,6 +1257,7 @@ async fn cancelled_v2_send_finishes_reload_registration() {
             message: AgentMessage::Plaintext(message.to_string()),
             mode: MessageDeliveryMode::TriggerTurn,
             source_tool_call_id: None,
+            source_response_id: None,
         },
         start_options: Default::default(),
     };
@@ -2120,6 +2121,7 @@ async fn v2_reload_preserves_shared_instructions_after_root_unloads(
                 message: AgentMessage::Plaintext("wake the unloaded target".to_string()),
                 mode: MessageDeliveryMode::QueueOnly,
                 source_tool_call_id: None,
+                source_response_id: None,
             },
             start_options: TurnStartOptions {
                 root_turn_id: sender_turn.turn_metadata_state.root_turn_id(),
@@ -2293,6 +2295,7 @@ async fn v2_spawn_resolves_reported_effort_without_changing_child_selection(
                 message: AgentMessage::Plaintext("child task".to_string()),
                 mode: MessageDeliveryMode::TriggerTurn,
                 source_tool_call_id: None,
+                source_response_id: None,
             },
             source,
             options: SpawnAgentOptions {

@@ -28,7 +28,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 pub(crate) struct SamplingRequest {
-    id: Uuid,
+    pub(crate) id: Uuid,
     attempts: u32,
     kind: SamplingKind,
 }

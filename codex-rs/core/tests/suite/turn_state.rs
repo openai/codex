@@ -213,6 +213,7 @@ async fn responses_turn_state_persists_within_turn_and_resets_after() -> Result<
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn websocket_turn_state_persists_within_turn_and_resets_after() -> Result<()> {
+    const FIRST_RESPONSE: &str = "resp_11111111111111111111111111111111";
     skip_if_no_network!(Ok(()));
 
     let server = start_websocket_server_with_headers(vec![WebSocketConnectionConfig {
@@ -223,10 +224,10 @@ async fn websocket_turn_state_persists_within_turn_and_resets_after() -> Result<
                     "type": "response.metadata",
                     "headers": {(TURN_STATE_HEADER): "ts-1"},
                 }),
-                ev_response_created("resp-1"),
+                ev_response_created(FIRST_RESPONSE),
                 ev_reasoning_item("rsn-1", &["thinking"], &[]),
                 ev_exec_command_call("ws-shell-turn-state", "echo websocket"),
-                ev_completed("resp-1"),
+                ev_completed(FIRST_RESPONSE),
             ],
             vec![
                 ev_response_created("resp-2"),
@@ -245,7 +246,9 @@ async fn websocket_turn_state_persists_within_turn_and_resets_after() -> Result<
     }])
     .await;
 
-    let mut builder = test_codex();
+    let mut builder = test_codex().with_config(|config| {
+        config.model_provider.include_internal_metadata = true;
+    });
     let test = builder.build_with_websocket_server(&server).await?;
     // Phase 1: startup prewarm uses the connection without generating a response.
     // Wait before submitting a turn, which changes the session's sandbox policy.
@@ -308,6 +311,18 @@ async fn websocket_turn_state_persists_within_turn_and_resets_after() -> Result<
             json!("danger-full-access"),
             json!("danger-full-access"),
             json!("danger-full-access"),
+        ]
+    );
+    assert_eq!(
+        turn_metadata
+            .iter()
+            .map(|meta| meta.get("predecessor_response_ids"))
+            .collect::<Vec<_>>(),
+        [
+            None,
+            Some(&json!([])),
+            Some(&json!([FIRST_RESPONSE])),
+            Some(&json!([]))
         ]
     );
     let first_turn_id = turn_metadata[1]["turn_id"]
