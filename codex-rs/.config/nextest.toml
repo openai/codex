@@ -22,6 +22,12 @@ filter = 'package(codex-cli) & binary(=app_server_daemon_package)'
 slow-timeout = { period = "1m", terminate-after = 2 }
 threads-required = "num-test-threads"
 
+[[profile.default.overrides]]
+# These PTY tests must reach reverse search while the startup color reply is still pending.
+# Keep competing tests out of that window, as in tui/BUILD.bazel.
+filter = 'package(codex-tui) & binary(=all) & test(::startup_idle_escape::)'
+threads-required = "num-test-threads"
+
 [profile.default.junit]
 path = "junit.xml"
 
