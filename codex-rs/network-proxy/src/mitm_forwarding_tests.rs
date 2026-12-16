@@ -128,6 +128,7 @@ async fn tls_origin_with_hook(
         policy: MitmPolicyContext {
             target_host: "localhost".to_string(),
             target_port: port,
+            tunnel_authorization: HostAuthorization::RequireAllowlist,
             scheme: Scheme::HTTPS,
             mode: NetworkMode::Full,
             app_state,

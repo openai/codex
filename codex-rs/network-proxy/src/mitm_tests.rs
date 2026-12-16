@@ -52,6 +52,7 @@ fn policy_ctx(
     MitmPolicyContext {
         target_host: target_host.to_string(),
         target_port,
+        tunnel_authorization: HostAuthorization::RequireAllowlist,
         scheme: Scheme::HTTPS,
         mode,
         app_state,
@@ -169,12 +170,13 @@ async fn mitm_policy_rechecks_dns_for_approved_unallowlisted_host() {
     let app_state = Arc::new(network_proxy_state_for_policy(NetworkProxyConfig::default()));
     let host = "does-not-resolve.invalid";
     // The context represents an approved CONNECT, without a persisted allowlist entry.
-    let ctx = policy_ctx(
+    let mut ctx = policy_ctx(
         Arc::clone(&app_state),
         NetworkMode::Full,
         host,
         /*target_port*/ 443,
     );
+    ctx.tunnel_authorization = HostAuthorization::Approved;
     let req = Request::builder()
         .method(Method::GET)
         .uri("/")
@@ -240,6 +242,23 @@ async fn mitm_policy_allows_matching_hooked_write_in_full_mode() {
         "matching hook should bypass method clamp"
     );
     assert_eq!(app_state.blocked_snapshot().await.unwrap().len(), 0);
+
+    // The same tunnel must not keep using its old allowlist admission after a reload.
+    let mut network = app_state.current_cfg().await.unwrap();
+    network.review_domains = vec![ctx.target_host.clone()];
+    let updated =
+        crate::state::build_policy_state(network, Default::default(), crate::Platform::native())
+            .unwrap();
+    app_state.replace_config_state(updated).await.unwrap();
+    let response = mitm_blocking_response(&req, &ctx)
+        .await
+        .unwrap()
+        .expect("a newly reviewable host requires fresh admission");
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        app_state.drain_blocked().await.unwrap()[0].reason,
+        crate::reasons::REASON_NOT_ALLOWED
+    );
 }
 
 #[tokio::test]

@@ -16,7 +16,6 @@ use crate::responses::blocked_text_response;
 use crate::responses::text_response;
 use crate::runtime::HostAuthorization;
 use crate::runtime::HostBlockDecision;
-use crate::runtime::HostBlockReason;
 use crate::state::BlockedRequest;
 use crate::state::BlockedRequestArgs;
 use crate::state::NetworkProxyState;
@@ -87,6 +86,7 @@ pub(crate) struct MitmUpstreamConfig {
 struct MitmPolicyContext {
     target_host: String,
     target_port: u16,
+    tunnel_authorization: HostAuthorization,
     scheme: Scheme,
     mode: NetworkMode,
     app_state: Arc<NetworkProxyState>,
@@ -348,6 +348,7 @@ where
         policy: MitmPolicyContext {
             target_host,
             target_port,
+            tunnel_authorization: DialPolicy::authorization(stream.extensions(), &target),
             scheme,
             mode,
             app_state,
@@ -671,21 +672,25 @@ async fn evaluate_mitm_policy(
         }
     }
 
-    // CONNECT already handled allowlist/denylist + decider policy. Re-check local/private
-    // resolution here to defend against DNS rebinding between CONNECT and inner HTTPS requests.
-    if matches!(
-        policy
-            .app_state
-            .host_blocked_with_local_binding(
-                &policy.target_host,
-                policy.target_port,
-                /*allow_local_binding*/ None,
-                HostAuthorization::Approved,
-            )
-            .await?,
-        HostBlockDecision::Blocked(HostBlockReason::NotAllowedLocal)
-    ) {
-        let reason = HostBlockReason::NotAllowedLocal.as_str();
+    // An allowlist match at CONNECT isn't an approval. Recheck the current host
+    // policy before hooks or DNS, preserving only an actual decider grant.
+    let authorization = if req.extensions().contains::<DialPolicy>() {
+        let target = HostWithPort::new(policy.target_host.parse()?, policy.target_port);
+        DialPolicy::authorization(req.extensions(), &target)
+    } else {
+        policy.tunnel_authorization
+    };
+    if let HostBlockDecision::Blocked(reason) = policy
+        .app_state
+        .host_blocked_with_local_binding(
+            &policy.target_host,
+            policy.target_port,
+            /*allow_local_binding*/ None,
+            authorization,
+        )
+        .await?
+    {
+        let reason = reason.as_str();
         let _ = policy
             .app_state
             .record_blocked(BlockedRequest::new(BlockedRequestArgs {
@@ -701,7 +706,7 @@ async fn evaluate_mitm_policy(
             }))
             .await;
         warn!(
-            "MITM blocked local/private target after CONNECT (host={}, port={}, method={method}, path={log_path})",
+            "MITM blocked target after CONNECT (host={}, port={}, method={method}, reason={reason}, path={log_path})",
             policy.target_host, policy.target_port
         );
         return Ok(MitmPolicyDecision::Block(blocked_text_response(reason)));

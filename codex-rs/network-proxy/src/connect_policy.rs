@@ -86,6 +86,16 @@ impl DialPolicy {
                         .as_str()
                         .trim_end_matches('.')
                         .eq_ignore_ascii_case(b.as_str().trim_end_matches('.')),
+                    // SOCKS5 can encode a literal as a domain. MITM rebuilds the
+                    // authority as an IP. Match only the literal, never a DNS answer.
+                    (Host::Name(name), Host::Address(ip))
+                        if policy.protocol == crate::network_policy::NetworkProtocol::Socks5Tcp =>
+                    {
+                        name.as_str()
+                            .trim_end_matches('.')
+                            .parse::<std::net::Ipv4Addr>()
+                            .is_ok_and(|literal| literal == *ip)
+                    }
                     (a, b) => a == b,
                 }
         })
@@ -456,6 +466,26 @@ mod tests {
         let approved = admit(Some(Arc::new(|_| async { NetworkDecision::Allow }))).await;
         let other_port = HostWithPort::new(target.host.clone(), addr.port() ^ 1);
         assert!(DialPolicy::for_target(approved.extensions(), &other_port).is_none());
+        let literal = HostWithPort::from(addr);
+        assert!(DialPolicy::for_target(approved.extensions(), &literal).is_none());
+        let name = HostWithPort::new(
+            Host::Name(addr.ip().to_string().parse().unwrap()),
+            addr.port(),
+        );
+        let mut socks = rama_core::extensions::Extensions::new();
+        let request = NetworkPolicyRequest {
+            host: addr.ip().to_string(),
+            ..request
+        };
+        socks.insert(DialPolicy::new(
+            &name,
+            HostAuthorization::Approved,
+            &request,
+        ));
+        assert_eq!(
+            DialPolicy::authorization(&socks, &literal),
+            HostAuthorization::Approved
+        );
         let connector = TargetCheckedTcpConnector::new(state.clone());
         assert!(connector.serve(original).await.is_err());
         assert!(connector.serve(approved).await.is_ok());
