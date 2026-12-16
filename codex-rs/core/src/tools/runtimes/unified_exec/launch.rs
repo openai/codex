@@ -66,7 +66,7 @@ pub(super) async fn with_launch_failure_events(
             executor_environment_id,
             plugin_id: None,
             script_path: None,
-            process_id: Some(request.process_id.to_string()),
+            process_id: Some(request.reservation.id().to_string()),
             command: req
                 .resolved
                 .command
@@ -89,7 +89,13 @@ pub(super) async fn with_launch_failure_events(
             duration: Some(started.elapsed()),
         };
         command_approval
-            .record_denial(&ctx.session, &ctx.step_context.turn, item, started_at_ms)
+            .record_denial(
+                &ctx.session,
+                &ctx.step_context.turn,
+                item,
+                started_at_ms,
+                Arc::clone(request.reservation),
+            )
             .await;
         return Err(ToolError::Codex(CodexErr::Sandbox(SandboxErr::Denied {
             output: Box::new(output),

@@ -26,6 +26,7 @@
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::sync::Mutex as StdMutex;
 use std::sync::Weak;
 
 use codex_network_proxy::NetworkProxy;
@@ -107,10 +108,9 @@ impl UnifiedExecContext {
     }
 }
 
-#[derive(Debug)]
 pub(crate) struct ExecCommandRequest {
     pub prepared: PreparedExecCommand,
-    pub process_id: i32,
+    pub reservation: Arc<ProcessIdReservation>,
     pub network: Option<NetworkProxy>,
 }
 
@@ -145,17 +145,50 @@ impl std::fmt::Debug for WriteStdinInteractionEvent<'_> {
 }
 
 #[derive(Default)]
-pub(crate) struct ProcessStore {
+struct ProcessStore {
     processes: HashMap<i32, ProcessEntry>,
-    reserved_process_ids: HashSet<i32>,
+    launch_ids: Arc<StdMutex<HashSet<i32>>>,
+    last_deterministic_id: i32,
 }
 
 impl ProcessStore {
-    fn remove(&mut self, process_id: i32) -> Option<ProcessEntry> {
-        if !process_manager::should_use_deterministic_process_ids() {
-            self.reserved_process_ids.remove(&process_id);
+    // A terminal can stay pollable after its last event, or finish publishing
+    // after removal. Both the entry and the last publisher must be gone.
+    fn try_reserve(&self, id: i32) -> Option<Arc<ProcessIdReservation>> {
+        if self.processes.contains_key(&id) {
+            return None;
         }
-        self.processes.remove(&process_id)
+        let mut launch_ids = self
+            .launch_ids
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        launch_ids.insert(id).then(|| {
+            Arc::new(ProcessIdReservation {
+                id,
+                launch_ids: Arc::clone(&self.launch_ids),
+            })
+        })
+    }
+}
+
+/// Keeps the ID reserved until launch finishes, even if terminal cleanup runs first.
+pub(crate) struct ProcessIdReservation {
+    id: i32,
+    launch_ids: Arc<StdMutex<HashSet<i32>>>,
+}
+
+impl ProcessIdReservation {
+    pub(crate) fn id(&self) -> i32 {
+        self.id
+    }
+}
+
+impl Drop for ProcessIdReservation {
+    fn drop(&mut self) {
+        self.launch_ids
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.id);
     }
 }
 

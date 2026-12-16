@@ -38,6 +38,7 @@ use crate::tools::sandboxing::ToolRuntime;
 use crate::tools::sandboxing::executor_windows_sandbox_selection;
 use crate::tools::sandboxing::managed_network_for_sandbox_permissions;
 use crate::tools::sandboxing::sandbox_permissions_preserving_denied_reads;
+use crate::unified_exec::ProcessIdReservation;
 use crate::unified_exec::TerminalPermissions;
 use crate::unified_exec::TerminalSandboxSource;
 use crate::unified_exec::UnifiedExecProcess;
@@ -60,6 +61,7 @@ use codex_shell_command::powershell::prefix_powershell_script_with_utf8;
 use codex_utils_path_uri::PathUri;
 use std::collections::HashMap;
 use std::io;
+use std::sync::Arc;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
@@ -73,10 +75,9 @@ const REMOTE_NETWORK_POLICY_DECISION_MARGIN: Duration = Duration::from_secs(10);
 
 /// Request payload used by the unified-exec runtime after approvals and
 /// sandbox preferences have been resolved for the current turn.
-#[derive(Clone, Debug)]
 pub struct UnifiedExecRequest<'a> {
     pub(crate) prepared: &'a PreparedExecCommand,
-    pub process_id: i32,
+    pub(crate) reservation: &'a Arc<ProcessIdReservation>,
     pub env: HashMap<String, String>,
     pub exec_server_env_config: Option<ExecServerEnvConfig>,
     pub shell_snapshot: Option<codex_exec_server::ShellSnapshotRequest>,
@@ -653,7 +654,7 @@ impl<'a> ToolRuntime<UnifiedExecRequest<'_>, UnifiedExecAttempt> for UnifiedExec
             return Err(ToolError::Codex(CodexErr::TurnAborted));
         }
         let launch = self.manager.open_session_with_exec_env(
-            req.process_id,
+            req.reservation.id(),
             ctx,
             request,
             managed_network,
@@ -812,9 +813,10 @@ mod tests {
         let manager = UnifiedExecProcessManager::default();
         let runtime = UnifiedExecRuntime::new(&manager);
         let mut prepared = test_prepared_command();
+        let reservation = manager.reserve_process_id().await;
         let approval_key = |prepared: &PreparedExecCommand| {
             runtime
-                .approval_action(&test_request(prepared), "call-1")
+                .approval_action(&test_request(prepared, &reservation), "call-1")
                 .expect("build approval action")
                 .cache_keys()
         };
@@ -839,7 +841,8 @@ mod tests {
         let mut prepared = test_prepared_command();
         prepared.cwd = cwd.into();
         prepared.turn_environment = test_turn_environment(sandbox_cwd.clone().into());
-        let request = test_request(&prepared);
+        let reservation = manager.reserve_process_id().await;
+        let request = test_request(&prepared, &reservation);
 
         assert_eq!(
             runtime.sandbox_cwd(&request),
@@ -878,10 +881,13 @@ mod tests {
         }
     }
 
-    fn test_request(prepared: &PreparedExecCommand) -> UnifiedExecRequest<'_> {
+    fn test_request<'a>(
+        prepared: &'a PreparedExecCommand,
+        reservation: &'a Arc<ProcessIdReservation>,
+    ) -> UnifiedExecRequest<'a> {
         UnifiedExecRequest {
             prepared,
-            process_id: 1000,
+            reservation,
             env: HashMap::new(),
             exec_server_env_config: None,
             shell_snapshot: None,
