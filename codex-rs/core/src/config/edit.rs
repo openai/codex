@@ -977,11 +977,14 @@ impl ConfigEditsBuilder {
             });
             return self;
         }
-        let is_default_false_feature = FEATURES
+        // A build without a bundled key can share its config with one that enables Statsig.
+        let persist_disabled = FEATURES
             .iter()
             .find(|spec| spec.key == key)
-            .is_some_and(|spec| !spec.default_enabled);
-        if enabled || !is_default_false_feature {
+            .is_none_or(|spec| {
+                spec.default_enabled || spec.id == codex_features::Feature::StatsigGates
+            });
+        if enabled || persist_disabled {
             self.edits.push(ConfigEdit::SetPath {
                 segments,
                 value: value(enabled),

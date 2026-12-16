@@ -1284,8 +1284,12 @@ pub const FEATURES: &[FeatureSpec] = &[
         id: Feature::StatsigGates,
         audience: Audience::General,
         key: "statsig_gates",
-        stage: Stage::UnderDevelopment,
-        default_enabled: false,
+        stage: Stage::Stable,
+        // CI shares one binary across tests. Only statsig_startup opts into the fixture key.
+        default_enabled: match option_env!("CODEX_BUNDLED_STATSIG_CLIENT_KEY") {
+            Some(key) => !matches!(key.as_bytes(), b"" | b"client-launch-fixture"),
+            None => false,
+        },
     },
     FeatureSpec {
         id: Feature::DaemonAutoStart,
