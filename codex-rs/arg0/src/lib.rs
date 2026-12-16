@@ -20,6 +20,9 @@ use std::os::unix::fs::symlink;
 use std::os::windows::fs::OpenOptionsExt;
 use tempfile::TempDir;
 
+#[cfg(target_os = "linux")]
+mod linux_startup_env;
+
 /// Pane-scoped credential. Only the interactive CLI may retain a private copy.
 pub const TERMINAL_RESUME_TOKEN_ENV: &str = "OSC7577_TOKEN";
 // Older draft terminals also pass a credential. Strip it, but never report with it.
@@ -66,18 +69,16 @@ impl Arg0PathEntryGuard {
 }
 
 pub fn arg0_dispatch() -> Option<Arg0PathEntryGuard> {
-    // Linux procfs retains the initial environment even after remove_var.
     let keys = [TERMINAL_RESUME_TOKEN_ENV, LEGACY_RESUME_TOKEN_ENV];
-    #[cfg(target_os = "linux")]
-    if keys.iter().any(|key| std::env::var_os(key).is_some())
-        && let Err(err) = codex_process_hardening::disable_process_dumping()
-    {
-        eprintln!("Could not protect the terminal resume credential: {err}");
-        std::process::exit(1);
-    }
+    // The interactive CLI has already copied the current token. Scrub both
+    // original values before removing the entries or starting any helpers.
     for key in keys {
         // SAFETY: single-threaded startup, before even the Linux spawn helper.
-        unsafe { std::env::remove_var(key) };
+        unsafe {
+            #[cfg(target_os = "linux")]
+            linux_startup_env::scrub_value(key);
+            std::env::remove_var(key);
+        }
     }
 
     #[cfg(target_os = "linux")]
