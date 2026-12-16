@@ -5,6 +5,9 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde::Serialize;
 
+/// Local hook diagnostics belong only in the reported thread's feedback logs.
+pub const HOOK_TIMING_TARGET: &str = "codex_hook_timing";
+
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct HookEventsToml {
     #[serde(rename = "PreModelRequest", default)]

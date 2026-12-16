@@ -1,4 +1,5 @@
 use super::*;
+use codex_protocol::hooks::HOOK_TIMING_TARGET;
 
 impl StateRuntime {
     pub async fn insert_log(&self, entry: &LogEntry) -> anyhow::Result<()> {
@@ -306,6 +307,7 @@ WHERE id IN (
     }
 
     /// Query feedback logs for a set of threads, capped to the SQLite retention budget.
+    /// Pass the reported thread first. Only its hook timings are included.
     pub async fn query_feedback_logs_for_threads(
         &self,
         thread_ids: &[&str],
@@ -337,9 +339,9 @@ WHERE id IN (
         pool: &SqlitePool,
         thread_ids: &[&str],
     ) -> anyhow::Result<Vec<u8>> {
-        if thread_ids.is_empty() {
+        let Some(&reported_thread) = thread_ids.first() else {
             return Ok(Vec::new());
-        }
+        };
 
         let max_bytes = usize::try_from(LOG_PARTITION_SIZE_LIMIT_BYTES).unwrap_or(usize::MAX);
         // Bound the fetched rows in SQL first so over-retained partitions do not have to load
@@ -375,7 +377,15 @@ latest_processes AS (
 feedback_logs AS (
     SELECT ts, ts_nanos, level, feedback_log_body, estimated_bytes, id
     FROM logs
-    WHERE feedback_log_body IS NOT NULL AND (
+    WHERE feedback_log_body IS NOT NULL AND (target != "#,
+        );
+        builder
+            .push_bind(HOOK_TIMING_TARGET)
+            .push(" OR (thread_id = ")
+            .push_bind(reported_thread)
+            .push(" AND ts >= unixepoch('now', '-1 day')))");
+        builder.push(
+            r#" AND (
         thread_id IN (SELECT thread_id FROM requested_threads)
         OR (
             thread_id IS NULL

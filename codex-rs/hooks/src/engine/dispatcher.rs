@@ -5,10 +5,12 @@ use futures::stream::FuturesUnordered;
 use serde_json::Map;
 use serde_json::Value;
 
+use codex_protocol::hooks::HOOK_TIMING_TARGET;
 use codex_protocol::protocol::HookCompletedEvent;
 use codex_protocol::protocol::HookEventName;
 use codex_protocol::protocol::HookExecutionMode;
 use codex_protocol::protocol::HookHandlerType;
+use codex_protocol::protocol::HookOutputEntryKind;
 use codex_protocol::protocol::HookRunStatus;
 use codex_protocol::protocol::HookRunSummary;
 use codex_protocol::protocol::HookScope;
@@ -21,6 +23,8 @@ use super::HandlerSourcePath;
 use super::command_runner::run_command;
 use super::mcp_runner::run_mcp_tool;
 use crate::events::common::matches_matcher;
+
+const SLOW_HOOK_MS: i64 = 2_000;
 
 #[derive(Debug)]
 pub(crate) struct ParsedHandler<T> {
@@ -194,7 +198,14 @@ pub(crate) async fn execute_handlers_with_progress<T: 'static>(
         pending.push(async move {
             let result =
                 execute_handler(engine, &handler, &event_input, cwd, /*metadata*/ None).await;
+            let exit_code = result.exit_code;
             let parsed = parse(&handler, result, turn_id);
+            record_timing(
+                engine,
+                &parsed.completed.run,
+                handler.timeout_sec,
+                exit_code,
+            );
             (configured_order, parsed)
         });
     }
@@ -245,6 +256,41 @@ pub(crate) async fn execute_handlers_with_progress<T: 'static>(
     }
 
     completed.into_iter().map(|(_, parsed)| parsed).collect()
+}
+
+fn record_timing(
+    engine: &ClaudeHooksEngine,
+    run: &HookRunSummary,
+    timeout_sec: u64,
+    exit_code: Option<i32>,
+) {
+    let Some(ms) = run.duration_ms else { return };
+    // A hook's on_failure policy can turn a failure into a blocking decision.
+    let failed = run.status == HookRunStatus::Failed
+        || (run.status == HookRunStatus::Blocked
+            && run
+                .entries
+                .iter()
+                .any(|e| e.kind == HookOutputEntryKind::Error));
+    if run.builtin || (ms < SLOW_HOOK_MS && !failed) {
+        return;
+    }
+    // Discovery indexes entries by display order within this engine snapshot.
+    let entry = engine.hook_entries.get(run.display_order as usize);
+    tracing::info!(
+        target: HOOK_TIMING_TARGET, parent: None,
+        thread_id = %engine.command_runtime.thread_id,
+        event = hook_event_name_label(run.event_name),
+        source = hook_source_label(run.source),
+        plugin = entry.and_then(timing_plugin).as_deref(),
+        ms, timeout_sec, status = ?run.status, failed, exit_code,
+        "hook_timing"
+    );
+}
+
+pub(super) fn timing_plugin(entry: &super::HookListEntry) -> Option<String> {
+    let id = codex_plugin::PluginId::parse(entry.plugin_id.as_deref()?).ok()?;
+    (id.plugin_name.len() <= 64).then_some(id.plugin_name)
 }
 
 pub(super) async fn execute_handler(

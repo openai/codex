@@ -1,6 +1,7 @@
 //! Exercises SQLite log collection, legacy storage, and feedback snapshot ordering.
 use super::*;
 use codex_core::config::ConfigBuilder;
+use codex_protocol::hooks::HOOK_TIMING_TARGET;
 use codex_state::SqliteConfig;
 use codex_state::StateRuntime;
 use codex_utils_absolute_path::test_support::PathExt;
@@ -34,6 +35,10 @@ async fn feedback_includes_flush_and_query_failures_in_the_same_submission() -> 
             .with(writer.clone())
             .set_default();
         let thread_id = ThreadId::new();
+        let attached = ThreadId::new();
+        tracing::info!(target: HOOK_TIMING_TARGET, %thread_id, "reported hook");
+        tracing::info!(target: HOOK_TIMING_TARGET, thread_id = %attached, "attached hook");
+        tracing::info!(target: HOOK_TIMING_TARGET, "threadless hook");
         tracing::info_span!("thread", thread_id = %thread_id)
             .in_scope(|| tracing::info!("persisted log"));
         writer.flush().await;
@@ -55,7 +60,7 @@ async fn feedback_includes_flush_and_query_failures_in_the_same_submission() -> 
             Some(&runtime),
             &config,
             snapshot,
-            &[thread_id],
+            &[thread_id, attached],
         )
         .await;
         assert_eq!(legacy_logs, None);
@@ -63,6 +68,12 @@ async fn feedback_includes_flush_and_query_failures_in_the_same_submission() -> 
         let logs = String::from_utf8(snapshot.log_attachment(sqlite_logs).buffer)?;
         assert!(logs.contains("persisted log"));
         assert!(logs.contains("latest log"));
+        assert_eq!(
+            logs.contains("reported hook"),
+            scenario == Scenario::Healthy
+        );
+        assert!(!logs.contains("attached hook"));
+        assert!(!logs.contains("threadless hook"));
         let expected_error = match scenario {
             Scenario::Healthy => None,
             Scenario::WriteFailure => Some("constraint"),

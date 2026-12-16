@@ -2446,6 +2446,10 @@ print(json.dumps({
     assert_eq!(preview.len(), 1);
     assert_eq!(preview[0].source, HookSource::Plugin);
     assert_eq!(
+        super::dispatcher::timing_plugin(&engine.hook_entries[0]).as_deref(),
+        Some("demo-plugin")
+    );
+    assert_eq!(
         preview[0].source_path,
         LegacyAppPathString::from_abs_path(&source_path)
     );
