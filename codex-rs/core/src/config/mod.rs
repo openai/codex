@@ -3719,6 +3719,7 @@ impl Config {
             enforce_residency,
             network: network_requirements,
             application: _,
+            workload_grants: _,
             filesystem: filesystem_requirements,
             additional_developer_instructions: _,
             guardian_policy_config_source: _,

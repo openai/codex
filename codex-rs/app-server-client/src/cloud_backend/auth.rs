@@ -201,6 +201,8 @@ fn device_client_requirements(
     requirements.allowed_web_search_modes = None;
     requirements.computer_use = None;
     requirements.windows = None;
+    // Cloud rejects workload identity. Local grant routes cannot affect its login.
+    requirements.workload_grants = None;
     let mut remaining = requirements.clone();
     remaining.allowed_login_methods = None;
     remaining.allowed_chatgpt_workspaces = None;

@@ -1,6 +1,7 @@
 //! Application requirements use managed precedence and deny unlisted destinations.
 
 use super::*;
+use crate::ConfigLayerStack;
 use crate::ConfigRequirements;
 use crate::ConfigRequirementsToml;
 use crate::ConfigRequirementsWithSources;
@@ -8,7 +9,10 @@ use crate::RequirementSource;
 use crate::RequirementsLayerEntry;
 use crate::Sourced;
 use crate::compose_requirements_for_hostname;
+use crate::test_support::CloudConfigBundleFixture;
+use crate::test_support::WORKLOAD_GRANT as ROUTES;
 use pretty_assertions::assert_eq;
+use std::sync::Arc;
 
 const INSTALLATION: &str = r#"
 [application.network.domains]
@@ -38,6 +42,13 @@ fn cloud_source() -> RequirementSource {
     RequirementSource::EnterpriseManaged {
         id: "workspace".to_string(),
         name: "Workspace policy".to_string(),
+    }
+}
+
+fn system_source() -> RequirementSource {
+    RequirementSource::SystemRequirementsToml {
+        file: crate::AbsolutePathBuf::try_from(std::env::temp_dir().join("requirements.toml"))
+            .expect("absolute requirements path"),
     }
 }
 
@@ -71,14 +82,7 @@ fn application_network_defaults_to_enabled_and_denies_unlisted_domains() {
 
 #[test]
 fn application_network_is_preserved_from_each_managed_source() {
-    for source in [
-        RequirementSource::SystemRequirementsToml {
-            file: crate::AbsolutePathBuf::try_from(std::env::temp_dir().join("requirements.toml"))
-                .expect("absolute requirements path"),
-        },
-        managed_source(),
-        cloud_source(),
-    ] {
+    for source in [system_source(), managed_source(), cloud_source()] {
         let requirements = compose_requirements_for_hostname(
             [RequirementsLayerEntry::from_toml(
                 source.clone(),
@@ -249,4 +253,95 @@ fn cloud_bundle_application_network_uses_managed_precedence() {
         "\"blocked.example.com\" = \"deny\"",
     );
     assert_eq!(composed.into_toml(), parse(&expected));
+}
+
+#[test]
+fn workload_grant_routes_are_atomic_managed_requirements() {
+    assert!(!parse(ROUTES).is_empty());
+    let higher = ROUTES.replace("broker.example", "new.example");
+    let compose = |high: &str| {
+        compose_requirements_for_hostname(
+            [
+                RequirementsLayerEntry::from_toml(system_source(), ROUTES),
+                RequirementsLayerEntry::from_toml(cloud_source(), high),
+            ],
+            /*hostname*/ None,
+        )
+    };
+    let malformed = ROUTES.split("partner_issuer").next().unwrap();
+    let clear = "workload_grants = []";
+    for (policy, expected, source) in [
+        ("", ROUTES, system_source()),
+        (higher.as_str(), higher.as_str(), cloud_source()),
+        // Malformed policy must still shadow a valid lower-priority route.
+        (malformed, malformed, cloud_source()),
+        (
+            "workload_grants = 42",
+            "workload_grants = 42",
+            cloud_source(),
+        ),
+        (clear, clear, cloud_source()),
+    ] {
+        let merged = compose(policy).unwrap().unwrap();
+        assert_eq!(merged.clone().into_toml(), parse(expected));
+        let effective = ConfigRequirements::try_from(merged).unwrap();
+        assert_eq!(effective.application, None);
+        let routes = parse(expected).workload_grants.unwrap();
+        assert_eq!(
+            effective.workload_grants,
+            Some(Sourced::new(routes, source))
+        );
+    }
+}
+
+#[test]
+fn workload_grants_keep_their_source_and_share_storage_across_snapshots() {
+    let system = RequirementSource::SystemRequirementsToml {
+        file: crate::AbsolutePathBuf::try_from(std::env::temp_dir().join("requirements.toml"))
+            .expect("absolute requirements path"),
+    };
+    let merged = compose_requirements_for_hostname(
+        [
+            RequirementsLayerEntry::from_toml(system.clone(), INSTALLATION),
+            RequirementsLayerEntry::from_toml(cloud_source(), ROUTES),
+        ],
+        /*hostname*/ None,
+    )
+    .unwrap()
+    .unwrap();
+    let effective = ConfigRequirements::try_from(merged.clone()).unwrap();
+    let app = effective.application.as_ref().unwrap();
+    assert_eq!(app.source, system);
+    assert_eq!(app.value, parse(INSTALLATION).application.unwrap());
+    let grants = effective.workload_grants.as_ref().unwrap();
+    assert_eq!(grants.source, cloud_source());
+    assert_eq!(grants.value, parse(ROUTES).workload_grants.unwrap());
+    let stack = ConfigLayerStack::new(Vec::new(), effective, merged.into_toml()).unwrap();
+    let copy = stack.clone();
+    let routes = stack.requirements_toml().workload_grants.as_ref().unwrap();
+    let raw = copy.requirements_toml().workload_grants.as_ref().unwrap();
+    let loaded = copy.requirements().workload_grants.as_ref().unwrap();
+    assert!(Arc::ptr_eq(routes, raw));
+    assert!(Arc::ptr_eq(routes, &loaded.value));
+}
+
+#[test]
+fn workload_grants_keep_the_strict_application_table_unchanged() {
+    let app = parse(INSTALLATION).application.unwrap();
+    let shared = format!("{INSTALLATION}\n{ROUTES}");
+    let bundle = CloudConfigBundleFixture::enterprise_requirement(shared)
+        .into_bundle()
+        .requirements_toml;
+    let local = crate::loader::LocalApplicationRequirements::default()
+        .compose(bundle.clone())
+        .unwrap();
+    let merged = compose_requirements_for_hostname(bundle.into_layers(), /*hostname*/ None)
+        .unwrap()
+        .unwrap();
+    let effective = ConfigRequirements::try_from(merged).unwrap();
+    assert_eq!(local, Some(app));
+    assert_eq!(effective.application.map(|sourced| sourced.value), local);
+    assert!(effective.workload_grants.is_some());
+    let nested = ROUTES.replace("[[workload_grants]]", "[[application.workload_grants]]");
+    assert!(toml::from_str::<ConfigRequirementsToml>(&nested).is_err());
 }

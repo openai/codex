@@ -26,6 +26,7 @@ use std::fmt;
 use std::num::NonZeroU64;
 use std::path::PathBuf;
 use std::str::FromStr;
+use std::sync::Arc;
 use wildmatch::WildMatchPattern;
 
 use super::requirements_exec_policy::RequirementsExecPolicyToml;
@@ -210,6 +211,8 @@ pub struct ConfigRequirements {
     /// Managed network constraints derived from requirements.
     pub network: Option<Sourced<NetworkConstraints>>,
     pub application: Option<Sourced<ApplicationRequirementsToml>>,
+    /// Opaque managed policy. Only the workload grant command validates and uses it.
+    pub workload_grants: Option<Sourced<Arc<serde_json::Value>>>,
     /// Managed filesystem constraints derived from requirements.
     pub filesystem: Option<Sourced<FilesystemConstraints>>,
     /// Managed instructions included independently of ordinary developer instructions.
@@ -277,6 +280,7 @@ impl Default for ConfigRequirements {
             ),
             network: None,
             application: None,
+            workload_grants: None,
             filesystem: None,
             additional_developer_instructions: None,
             guardian_policy_config_source: None,
@@ -1307,6 +1311,9 @@ pub struct ConfigRequirementsToml {
     #[serde(rename = "network_proxy", alias = "experimental_network")]
     pub network: Option<NetworkRequirementsToml>,
     pub application: Option<ApplicationRequirementsToml>,
+    /// Older clients ignore unknown top-level keys but reject unknown application keys.
+    /// Keep routes atomic across managed layers. An empty list revokes lower layers.
+    pub workload_grants: Option<Arc<serde_json::Value>>,
     pub permissions: Option<PermissionsRequirementsToml>,
     pub auto_review: Option<AutoReviewRequirementsToml>,
     pub models: Option<ModelsRequirementsToml>,
@@ -1510,6 +1517,7 @@ pub struct ConfigRequirementsWithSources {
     pub enforce_residency: Option<Sourced<ResidencyRequirement>>,
     pub network: Option<Sourced<NetworkRequirementsToml>>,
     pub application: Option<Sourced<ApplicationRequirementsToml>>,
+    pub workload_grants: Option<Sourced<Arc<serde_json::Value>>>,
     pub permissions: Option<Sourced<PermissionsRequirementsToml>>,
     /// Kept separate from profiles and filesystem so each retains its own precedence and source.
     pub permissions_network: Option<Box<Sourced<NetworkRequirementsToml>>>,
@@ -1601,6 +1609,7 @@ impl ConfigRequirementsWithSources {
             enforce_residency: _,
             network: _,
             application: _,
+            workload_grants: _,
             permissions: _,
             auto_review: _,
             models: _,
@@ -1674,6 +1683,7 @@ impl ConfigRequirementsWithSources {
                 enforce_residency,
                 network,
                 application,
+                workload_grants,
                 permissions,
                 models,
                 additional_developer_instructions,
@@ -1776,6 +1786,7 @@ impl ConfigRequirementsWithSources {
             enforce_residency,
             network,
             application,
+            workload_grants,
             permissions,
             permissions_network,
             auto_review,
@@ -1842,6 +1853,7 @@ impl ConfigRequirementsWithSources {
             enforce_residency: enforce_residency.map(|sourced| sourced.value),
             network,
             application: application.map(|sourced| sourced.value),
+            workload_grants: workload_grants.map(|sourced| sourced.value),
             permissions,
             auto_review: auto_review.map(|sourced| sourced.value),
             models: models.map(|sourced| sourced.value),
@@ -2017,6 +2029,7 @@ impl ConfigRequirementsToml {
             && self.rules.is_none()
             && self.enforce_residency.is_none()
             && self.network.is_none()
+            && self.workload_grants.is_none()
             && self.application.as_ref().is_none_or(|application| {
                 application.network.is_none()
                     && application
@@ -2434,6 +2447,7 @@ impl TryFrom<ConfigRequirementsWithSources> for ConfigRequirements {
             enforce_residency,
             network,
             application,
+            workload_grants,
             permissions,
             permissions_network,
             auto_review,
@@ -2829,6 +2843,7 @@ impl TryFrom<ConfigRequirementsWithSources> for ConfigRequirements {
             enforce_residency,
             network,
             application,
+            workload_grants,
             filesystem,
             additional_developer_instructions,
             guardian_policy_config_source,

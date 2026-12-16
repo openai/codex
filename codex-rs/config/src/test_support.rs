@@ -78,3 +78,16 @@ impl CloudConfigBundleFixture {
 #[cfg(test)]
 #[path = "test_support_tests.rs"]
 mod tests;
+
+/// A complete managed route for policy loader tests.
+pub const WORKLOAD_GRANT: &str = r#"
+[[workload_grants]]
+connection_id = "ci-read"
+federation_rule_id = "rule-1"
+workspace_id = "workspace-1"
+wif_token_endpoint = "https://auth.example/token"
+platform_issuer = "https://platform.example"
+broker_issuer = "https://broker.example"
+broker_token_endpoint = "https://broker.example/token"
+partner_issuer = "https://partner.example"
+"#;

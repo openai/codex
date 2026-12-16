@@ -147,6 +147,7 @@ fn merge_unset_fields_copies_every_field_and_sets_sources() {
         enforce_residency: Some(enforce_residency),
         network: None,
         application: None,
+        workload_grants: Some(Arc::new(serde_json::json!([]))),
         permissions: None,
         auto_review: Some(auto_review.clone()),
         models: Some(models.clone()),
@@ -239,9 +240,13 @@ fn merge_unset_fields_copies_every_field_and_sets_sources() {
             ))),
             apps: None,
             rules: None,
-            enforce_residency: Some(Sourced::new(enforce_residency, enforce_source)),
+            enforce_residency: Some(Sourced::new(enforce_residency, enforce_source.clone())),
             network: None,
             application: None,
+            workload_grants: Some(Sourced::new(
+                Arc::new(serde_json::json!([])),
+                enforce_source
+            )),
             permissions: None,
             permissions_network: None,
             auto_review: Some(Sourced::new(auto_review, source.clone())),

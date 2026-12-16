@@ -4,6 +4,17 @@ use pretty_assertions::assert_eq;
 use tempfile::tempdir;
 
 #[test]
+fn bundle_validation_defers_workload_grant_schema_checks() {
+    let home = tempdir().unwrap();
+    let base = AbsolutePathBuf::from_absolute_path(home.path()).unwrap();
+    let bundle = codex_config::test_support::CloudConfigBundleFixture::enterprise_requirement(
+        "workload_grants = 42",
+    )
+    .into_bundle();
+    validate_bundle(&bundle, &base).unwrap();
+}
+
+#[test]
 fn cloud_validation_checks_network_spellings_per_fragment() {
     let home = tempdir().expect("tempdir");
     let base_dir = AbsolutePathBuf::from_absolute_path(home.path()).expect("absolute path");

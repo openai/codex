@@ -92,6 +92,25 @@ hooks = true
 }
 
 #[tokio::test]
+async fn cli_cloud_ignores_local_workload_grant_routes_and_revocations() -> Result<()> {
+    let route = codex_config::test_support::WORKLOAD_GRANT;
+    let malformed = route.split("partner_issuer").next().unwrap();
+    let clear = "workload_grants = []";
+    for (device, initial, selected) in [
+        (clear, "", ""),
+        (route, "", clear),
+        ("", clear, route),
+        (malformed, "", ""),
+        ("", malformed, ""),
+        ("", "", malformed),
+    ] {
+        let client = connect_with_requirements(device, initial, selected).await?;
+        client.shutdown().await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn cli_cloud_rejects_a_change_to_client_transport() {
     let result = connect_with_requirements(
         "",
@@ -109,6 +128,8 @@ async fn cli_cloud_rejects_a_change_to_client_transport() {
 async fn cli_cloud_rejects_device_policy_even_when_the_workspace_also_sets_it() {
     for policy in [
         "[features]\nhooks = true",
+        "workload_grants = []\n[features]\nhooks = true",
+        "workload_grants = 42\n[features]\nhooks = true",
         r#"additional_developer_instructions = "Use the approved toolchain.""#,
     ] {
         let result = connect_with_requirements(policy, policy, policy).await;

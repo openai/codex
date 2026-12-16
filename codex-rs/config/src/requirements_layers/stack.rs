@@ -342,6 +342,7 @@ fn populate_merged_regular_fields_with_sources(
         enforce_residency,
         network: _,
         application,
+        workload_grants,
         permissions,
         auto_review,
         models,
@@ -404,6 +405,7 @@ fn populate_merged_regular_fields_with_sources(
     set_sourced!(apps, &["apps"]);
     set_sourced!(enforce_residency, &["enforce_residency"]);
     set_sourced!(application, &["application"]);
+    set_sourced!(workload_grants, &["workload_grants"]);
     let permission_sources = |contributes: fn(&toml::Table) -> bool| {
         RequirementSource::composite(
             layers

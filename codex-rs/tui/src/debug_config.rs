@@ -958,6 +958,7 @@ interrupt_message = false
             gateway: None,
             config_server: None,
             application: None,
+            workload_grants: None,
             allowed_login_methods: None,
             allowed_chatgpt_workspaces: None,
             cli_auth_credentials_store: None,
