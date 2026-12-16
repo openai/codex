@@ -609,6 +609,7 @@ async fn exec_resume_accepts_global_flags_after_subcommand() -> anyhow::Result<(
         .arg("gpt-5.5")
         .args(["--effort", "high"])
         .args(["--verbosity", "high"])
+        .args(["--reasoning-summary", "detailed"])
         .arg("--dangerously-bypass-approvals-and-sandbox")
         .arg("--skip-git-repo-check")
         .arg("echo resume-with-global-flags-after-subcommand")
@@ -618,6 +619,7 @@ async fn exec_resume_accepts_global_flags_after_subcommand() -> anyhow::Result<(
     let resumed = response_mock.requests()[1].body_json();
     assert_eq!(resumed["reasoning"]["effort"], "high");
     assert_eq!(resumed["text"]["verbosity"], "high");
+    assert_eq!(resumed["reasoning"]["summary"], "detailed");
     Ok(())
 }
 

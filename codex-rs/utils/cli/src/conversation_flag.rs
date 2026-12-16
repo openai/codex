@@ -10,13 +10,14 @@ use toml::Value;
 pub struct ConversationFlag {
     pub key: &'static str,
     pub usage: &'static str,
+    pub advice: &'static str,
 }
 
 // Bare keys get TUI guidance even before a headless flag exists.
 macro_rules! conversation_flags {
     ($($key:literal $(=> $name:ident($usage:literal))?),* $(,)?) => {
         pub(crate) const KEYS: &[&str] = &[$($key),*];
-        $($(pub const $name: Self = Self { key: $key, usage: $usage };)?)*
+        $($(pub const $name: Self = Self { key: $key, usage: $usage, advice: "" };)?)*
     };
 }
 
@@ -27,7 +28,7 @@ impl ConversationFlag {
         "memories.use_memories",
         "model",
         "model_reasoning_effort" => EFFORT("--effort <LEVEL>"),
-        "model_reasoning_summary",
+        "model_reasoning_summary" => REASONING_SUMMARY("--reasoning-summary <VALUE>"),
         "model_verbosity" => VERBOSITY("--verbosity <VALUE>"),
         "service_tier",
         "web_search",
@@ -35,11 +36,11 @@ impl ConversationFlag {
 
     /// Call in supported contexts even when only the legacy override was supplied.
     pub fn apply(self, used: &OverrideUsage, cli: &mut CliConfigOverrides, value: Option<Value>) {
-        let Self { key, usage } = self;
+        let Self { key, usage, advice } = self;
         if used.contains(key) {
             let _ = writeln!(
                 std::io::stderr(),
-                "Warning: -c/--config for {key} is deprecated. Use {usage}."
+                "Warning: -c/--config for {key} is deprecated. Use {usage}{advice}."
             );
         }
         if let Some(value) = value {

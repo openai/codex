@@ -7,6 +7,10 @@ use codex_utils_cli::ConversationFlag;
 
 #[derive(clap::Args, Debug, Default)]
 pub struct ConversationOptions {
+    /// Set the reasoning summary in local exec and review. On resume, replaces the saved summary.
+    #[arg(long, global = true, value_parser = ["auto", "concise", "detailed", "none"])]
+    pub(crate) reasoning_summary: Option<String>,
+
     /// Set response detail for supported models in local exec and review.
     #[arg(long, global = true, value_parser = ["low", "medium", "high"])]
     verbosity: Option<String>,
@@ -19,7 +23,7 @@ pub struct ConversationOptions {
 impl Cli {
     fn apply_local_value(
         &mut self,
-        option: ConversationFlag,
+        mut option: ConversationFlag,
         value: Option<String>,
     ) -> anyhow::Result<()> {
         let flag = option.usage;
@@ -36,6 +40,11 @@ impl Cli {
             anyhow::ensure!(value.is_none(), "{flag} requires a prompt when forking");
             return Ok(());
         }
+        if option == ConversationFlag::REASONING_SUMMARY
+            && matches!(self.command, Some(crate::Command::Resume(_)))
+        {
+            option.advice = " to replace the saved summary on resume";
+        }
         option.apply(
             &self.shared.override_usage,
             &mut self.config_overrides,
@@ -48,6 +57,10 @@ impl Cli {
         self.apply_local_value(
             ConversationFlag::VERBOSITY,
             self.conversation.verbosity.clone(),
+        )?;
+        self.apply_local_value(
+            ConversationFlag::REASONING_SUMMARY,
+            self.conversation.reasoning_summary.clone(),
         )?;
         if self.cloud.enabled {
             // Cloud drops unknown levels. `disabled` is the only custom level it recognizes.
