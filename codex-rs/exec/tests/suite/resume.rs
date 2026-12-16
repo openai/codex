@@ -1179,7 +1179,9 @@ async fn exec_resume_preserves_cli_configuration_overrides() -> anyhow::Result<(
     let marker = format!("resume-config-{}", Uuid::new_v4());
     let prompt = format!("echo {marker}");
 
+    let hint = "-c/--config for agents.enabled is deprecated. Use --subagents or --no-subagents.";
     test.cmd_with_server(&server)
+        .args(["-c", "agents.enabled=true", "--config=agents.enabled=true"])
         .arg("--skip-git-repo-check")
         .arg("--sandbox")
         .arg("workspace-write")
@@ -1187,6 +1189,7 @@ async fn exec_resume_preserves_cli_configuration_overrides() -> anyhow::Result<(
         .arg("gpt-5.1")
         .arg(&prompt)
         .assert()
+        .stderr(predicates::str::contains(hint).count(1))
         .success();
 
     let sessions_dir = test.home_path().join("sessions");
@@ -1205,6 +1208,7 @@ async fn exec_resume_preserves_cli_configuration_overrides() -> anyhow::Result<(
         .arg("gpt-5.1-high")
         .arg(&prompt2)
         .arg("resume")
+        .args(["-c", "agents.enabled=true"])
         .arg("--last")
         .output()
         .context("resume run should succeed")?;
@@ -1212,6 +1216,7 @@ async fn exec_resume_preserves_cli_configuration_overrides() -> anyhow::Result<(
     assert!(output.status.success(), "resume run failed: {output:?}");
 
     let stderr = String::from_utf8(output.stderr)?;
+    assert!(!stderr.contains(hint), "{stderr}");
     assert!(
         stderr.contains("model: gpt-5.1-high"),
         "stderr missing model override: {stderr}"

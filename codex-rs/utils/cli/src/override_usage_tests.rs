@@ -60,6 +60,7 @@ fn tui_migration_hint_groups_only_explicit_migrating_keys() {
         None
     );
     overrides.raw_overrides.extend([
+        "agents={enabled=true}".into(),
         "log_dir=private-path".into(),
         "memories={use_memories=true,generate_memories=false}".into(),
         "memories.use_memories=false".into(),
@@ -68,7 +69,7 @@ fn tui_migration_hint_groups_only_explicit_migrating_keys() {
     assert_eq!(
         usage.tui_migration_hint().as_deref(),
         Some(
-            "-c/--config is deprecated for memories.use_memories, log_dir. Save defaults in config.toml. Use an absolute path for log_dir. Relative paths start in the folder containing config.toml."
+            "-c/--config is deprecated for agents.enabled, memories.use_memories, log_dir. Save defaults in config.toml. Use an absolute path for log_dir. Relative paths start in the folder containing config.toml."
         )
     );
 }

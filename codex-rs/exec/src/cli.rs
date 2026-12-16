@@ -1,3 +1,4 @@
+use crate::launch_flags::ExecLaunchFlags;
 use clap::Args;
 use clap::FromArgMatches;
 use clap::Parser;
@@ -16,6 +17,9 @@ use std::path::PathBuf;
     override_usage = "codex exec [OPTIONS] [PROMPT]\n       codex exec [OPTIONS] <COMMAND> [ARGS]"
 )]
 pub struct Cli {
+    #[command(flatten)]
+    pub(crate) launch_flags: ExecLaunchFlags,
+
     /// Action to perform. If omitted, runs a new non-interactive session.
     #[command(subcommand)]
     pub command: Option<Command>,

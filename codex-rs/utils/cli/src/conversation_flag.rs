@@ -1,0 +1,47 @@
+//! Register each migrating key once. Only headless commands that can use a flag apply it.
+
+use crate::CliConfigOverrides;
+use crate::OverrideUsage;
+use std::io::Write;
+use toml::Value;
+
+pub struct ConversationFlag {
+    key: &'static str,
+    usage: &'static str,
+}
+
+// Bare keys get TUI guidance even before a headless flag exists.
+macro_rules! conversation_flags {
+    ($($key:literal $(=> $name:ident($usage:literal))?),* $(,)?) => {
+        pub(crate) const KEYS: &[&str] = &[$($key),*];
+        $($(pub const $name: Self = Self { key: $key, usage: $usage };)?)*
+    };
+}
+
+impl ConversationFlag {
+    conversation_flags! {
+        "agents.enabled" => SUBAGENTS("--subagents or --no-subagents"),
+        "approvals_reviewer",
+        "memories.use_memories",
+        "model",
+        "model_reasoning_effort",
+        "model_reasoning_summary",
+        "model_verbosity",
+        "service_tier",
+        "web_search",
+    }
+
+    /// Call in supported contexts even when only the legacy override was supplied.
+    pub fn apply(self, used: &OverrideUsage, cli: &mut CliConfigOverrides, value: Option<Value>) {
+        let Self { key, usage } = self;
+        if used.contains(key) {
+            let _ = writeln!(
+                std::io::stderr(),
+                "Warning: -c/--config for {key} is deprecated. Use {usage}."
+            );
+        }
+        if let Some(value) = value {
+            cli.raw_overrides.push(format!("{key}={value}"));
+        }
+    }
+}

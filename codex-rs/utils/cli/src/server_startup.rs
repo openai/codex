@@ -61,23 +61,13 @@ impl ServerStartupOptions {
 impl OverrideUsage {
     /// Group explicit overrides being migrated into one client-local launch notice.
     pub fn tui_migration_hint(&self) -> Option<String> {
-        let conversation_keys = [
-            "agents.enabled",
-            "approvals_reviewer",
-            "memories.use_memories",
-            "model",
-            "model_reasoning_effort",
-            "model_reasoning_summary",
-            "model_verbosity",
-            "service_tier",
-            "web_search",
-        ];
         let server_keys = ServerStartupOptions::default()
             .options()
             .into_iter()
             .map(|(key, _, _)| key);
-        let keys = conversation_keys
-            .into_iter()
+        let keys = crate::ConversationFlag::KEYS
+            .iter()
+            .copied()
             .chain(server_keys)
             .filter(|key| self.contains(key))
             .collect::<Vec<_>>();
