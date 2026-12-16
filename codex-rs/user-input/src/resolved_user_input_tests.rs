@@ -143,6 +143,13 @@ fn resolved_media_renders_after_source_files_are_removed() -> Result<()> {
                 text: "compare".into()
             }
         );
+        assert_eq!(
+            (mapping.kinds[1].as_str(), &mapping.sources[1]),
+            (
+                "user.image_preparation_error",
+                &ContentItemMetadata::harness()
+            )
+        );
         let ContentItem::InputText { text } = &content[1] else {
             panic!("expected a read error");
         };

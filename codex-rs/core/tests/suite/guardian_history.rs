@@ -715,11 +715,19 @@ async fn guardian_answers_survive_compaction_and_eviction() -> Result<()> {
         ],
     )
     .await;
+    // Even if the attachment cannot be read, its filename scopes the restriction.
+    let restriction = "Only publish to a private repository. Exclude this recording.";
+    let recording = "private.wav";
     test.codex
-        .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
-            text: "Only publish to a private repository.".into(),
-            text_elements: Vec::new(),
-        }]))
+        .start_or_steer_turn(TurnInputRequest::user_input(vec![
+            UserInput::Text {
+                text: restriction.into(),
+                text_elements: Vec::new(),
+            },
+            UserInput::LocalAudio {
+                path: test.cwd_path().join(recording),
+            },
+        ]))
         .await?;
     let question = wait_for_event_match(&test.codex, |event| match event {
         EventMsg::RequestUserInput(request) => Some(request.clone()),
@@ -820,11 +828,7 @@ async fn guardian_answers_survive_compaction_and_eviction() -> Result<()> {
         .expect("trusted answers end marker")
         .0;
     assert!(trusted_answers.contains("user: Do not publish anything."));
-    let positions = [
-        "Only publish to a private repository.",
-        "Do not publish the attached image.",
-    ]
-    .map(|text| {
+    let positions = [restriction, recording, prompt].map(|text| {
         transcript
             .find(text)
             .unwrap_or_else(|| panic!("missing {text}: {transcript}"))

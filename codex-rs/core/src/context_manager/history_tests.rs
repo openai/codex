@@ -11,6 +11,8 @@ use crate::image_preparation::tests::FailingAttachmentStore;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use codex_attachment_store::InlineAttachmentStore;
+use codex_context_fragments::AnnotatedContent;
+use codex_context_fragments::message_from_parts;
 use codex_history::CodexHarnessMetadata;
 use codex_history::ResponseItemEnvelope;
 use codex_protocol::AgentPath;
@@ -20,6 +22,7 @@ use codex_protocol::models::BaseInstructions;
 use codex_protocol::models::ConfigurationReasoning;
 use codex_protocol::models::ContentItem;
 use codex_protocol::models::ContentItemKind;
+use codex_protocol::models::ContentItemMetadata;
 use codex_protocol::models::DEFAULT_IMAGE_DETAIL;
 use codex_protocol::models::FunctionCallOutputBody;
 use codex_protocol::models::FunctionCallOutputContentItem;
@@ -538,6 +541,21 @@ fn checkpoint_replayed_messages_keep_legacy_review_when_the_source_survives() {
         &[
             user_input_text_msg("Only publish privately."),
             assistant_msg("May I publish to the private repository?"),
+            message_from_parts(
+                "user",
+                vec![
+                    AnnotatedContent::text(
+                        "Yes, keep it private.",
+                        ContentItemKind("user.text".into()),
+                        ContentItemMetadata::user(),
+                    ),
+                    AnnotatedContent::text(
+                        "Could not read audio.",
+                        ContentItemKind("user.audio_preparation_error".into()),
+                        ContentItemMetadata::harness(),
+                    ),
+                ],
+            ),
         ],
         TruncationPolicy::Bytes(10_000),
     );

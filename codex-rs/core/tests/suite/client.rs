@@ -717,11 +717,11 @@ async fn sends_local_audio_to_responses() -> anyhow::Result<()> {
     let request = response_mock.single_request();
     assert!(request.has_content_kinds(&[
         "user.audio",
-        "user.text",
+        "user.audio_preparation_error",
         "audio.wrapper",
         "user.audio",
         "audio.wrapper",
-        "user.text",
+        "user.audio_preparation_error",
         "user.text"
     ]));
     let user_message = request

@@ -338,6 +338,14 @@ impl ResolvedUserInput {
                         Self::LocalAudio { .. } if parts.len() > 1 => {
                             ("audio.wrapper", ContentItemMetadata::harness())
                         }
+                        Self::LocalImage { .. } => (
+                            "user.image_preparation_error",
+                            ContentItemMetadata::harness(),
+                        ),
+                        Self::LocalAudio { .. } => (
+                            "user.audio_preparation_error",
+                            ContentItemMetadata::harness(),
+                        ),
                         _ => ("user.text", ContentItemMetadata::user()),
                     },
                 };
