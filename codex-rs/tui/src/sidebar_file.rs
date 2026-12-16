@@ -11,6 +11,9 @@ use std::path::Path;
 mod linux;
 #[cfg(target_os = "linux")]
 pub(crate) use linux::perform;
+#[cfg(all(test, target_os = "macos"))]
+#[path = "sidebar_file/macos_tests.rs"]
+mod macos_tests;
 #[cfg(windows)]
 mod windows;
 
@@ -139,6 +142,23 @@ impl LocalFile {
         path: &PathUri,
         canceled: impl Fn() -> bool,
     ) -> Result<(), &'static str> {
+        self.open_command(action, path, canceled)?
+            .output()
+            .is_ok_and(|output| output.status.success())
+            .then_some(())
+            .ok_or(match action {
+                Action::Reveal => "Could not show in Finder",
+                Action::Open => "Could not open file",
+            })
+    }
+
+    #[cfg(target_os = "macos")]
+    fn open_command(
+        self,
+        action: Action,
+        path: &PathUri,
+        canceled: impl Fn() -> bool,
+    ) -> Result<std::process::Command, &'static str> {
         use objc2_app_kit::NSWorkspace;
         use objc2_foundation::NSArray;
         use objc2_foundation::NSNumber;
@@ -162,14 +182,12 @@ impl LocalFile {
             "/Applications/Microsoft Excel.app",
             "/Applications/Microsoft PowerPoint.app",
         ];
-        const FAILED: &str = "Could not open file";
         objc2::rc::autoreleasepool(|_| {
             let path = path.to_abs_path().map_err(|_| CHANGED)?;
             let path = path.as_path();
             let reference = NSURL::from_file_path(path)
                 .and_then(|url| url.fileReferenceURL())
                 .ok_or(CHANGED)?;
-            let workspace = NSWorkspace::sharedWorkspace();
             let check = || {
                 let resolved = reference
                     .filePathURL()
@@ -187,10 +205,15 @@ impl LocalFile {
                 }
                 Ok(())
             };
+            let url = reference.absoluteString().ok_or(CHANGED)?.to_string();
+            let mut command = codex_utils_process::background_command("/usr/bin/open");
+            command.current_dir("/");
             check()?;
             if action == Action::Reveal {
-                workspace.activateFileViewerSelectingURLs(&NSArray::from_slice(&[&*reference]));
-                return Ok(());
+                // NSWorkspace can queue a worker's reveal on the main run loop,
+                // which the TUI doesn't drive. Give open the same file reference.
+                command.args(["-R", "--", &url]);
+                return Ok(command);
             }
             // Finder aliases are regular files. Never ask Launch Services to follow one.
             // SAFETY: Foundation exports this immutable key for the process lifetime.
@@ -203,27 +226,18 @@ impl LocalFile {
             if alias.is_none_or(|v| v.boolValue()) {
                 return Err("Cannot open an alias");
             }
-            let app = match self.viewer.ok_or(FAILED)? {
+            let app = match self.viewer.ok_or("Could not open file")? {
                 Viewer::Preview => "/System/Applications/Preview.app".into(),
-                Viewer::Default => workspace
+                Viewer::Default => NSWorkspace::sharedWorkspace()
                     .URLForApplicationToOpenURL(&reference)
                     .and_then(|url| url.to_file_path())
                     .filter(|app| app.to_str().is_some_and(|path| VIEWERS.contains(&path)))
                     .ok_or("No supported app. Use Finder.")?,
             };
-            let url = reference.absoluteString().ok_or(CHANGED)?.to_string();
             check()?;
             // Pin both the viewer and the file reference. No shell or PATH lookup.
-            codex_utils_process::background_command("/usr/bin/open")
-                .arg("-a")
-                .arg(app)
-                .arg("--")
-                .arg(url)
-                .current_dir("/")
-                .output()
-                .is_ok_and(|output| output.status.success())
-                .then_some(())
-                .ok_or(FAILED)
+            command.arg("-a").arg(app).arg("--").arg(url);
+            Ok(command)
         })
     }
 

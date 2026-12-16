@@ -206,6 +206,34 @@ async fn local_media_keeps_click_targets_when_shortcuts_conflict() -> color_eyre
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn failed_reveal_keeps_finder_and_path_buttons_available() -> color_eyre::Result<()> {
+    let html = tempfile::Builder::new().suffix(".html").tempfile()?;
+    let path = PathUri::from_host_native_path(html.path())?;
+    let mut actions = PathActions::default();
+    actions.set_local_file(LocalFile::inspect(&path).await);
+    actions.desktop = DesktopRequest::Finished {
+        outcome: Err("Could not show in Finder"),
+        expires_at: Instant::now() + Duration::from_secs(4),
+    };
+    actions.begin_frame(&FrameRequester::test_dummy());
+    let lines = actions.footer_lines(
+        vec![Hint::Key("esc".into(), "close".into())],
+        Rect::new(0, 0, 34, 5),
+        usize::from(actions.footer_limit()),
+        |_| true,
+        HintFocus::Active,
+    );
+    insta::assert_snapshot!(ratatui::text::Text::from(lines).to_string(), @"
+    Could not show in Finder
+    f show in Finder · c copy path
+    p show path
+    ");
+    assert_eq!(actions.targets.len(), 3);
+    Ok(())
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn file_identity_and_open_eligibility_are_independent_of_text_preview()
