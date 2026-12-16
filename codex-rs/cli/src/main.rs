@@ -34,7 +34,6 @@ use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_cli::CliConfigOverrides;
 use codex_utils_cli::ProfileV2Name;
 use codex_utils_cli::SharedCliOptions;
-use std::collections::HashSet;
 use std::io::IsTerminal;
 use std::io::Write;
 use std::path::PathBuf;
@@ -2669,71 +2668,43 @@ async fn run_interactive_tui(
             return Ok(AppExitInfo::fatal("stdout is not a terminal"));
         }
     }
-    let start_tui = || {
-        let attempt = interactive.clone();
-        // Only a local database failure can retry, after the TUI has flushed its warning.
-        interactive.skip_migration_hint = true;
-        codex_tui::run_main(
-            attempt,
-            arg0_paths.clone(),
-            codex_config::LoaderOverrides::default(),
-            remote_endpoint.clone(),
-        )
-    };
-    run_tui_with_recovery(start_tui, remote_auth_token_env.as_deref()).await
+    // Keep the large TUI future out of the CLI dispatcher's stack frame.
+    let result = Box::pin(codex_tui::run_main(
+        interactive,
+        arg0_paths,
+        codex_config::LoaderOverrides::default(),
+        remote_endpoint,
+    ))
+    .await;
+    finish_tui(result, remote_auth_token_env.as_deref())
 }
 
-async fn run_tui_with_recovery<F, Fut>(
-    mut start_tui: F,
+fn finish_tui(
+    result: std::io::Result<AppExitInfo>,
     remote_auth_token_env: Option<&str>,
-) -> std::io::Result<AppExitInfo>
-where
-    F: FnMut() -> Fut,
-    Fut: std::future::Future<Output = std::io::Result<AppExitInfo>>,
-{
-    let mut attempted_backups = HashSet::new();
-    loop {
-        // Keep the large TUI future out of the CLI dispatcher's stack frame.
-        let err = match Box::pin(start_tui()).await {
-            Ok(mut exit_info) => {
-                if let Some(disconnect) = &mut exit_info.disconnect_info
-                    && let Some(env_var) = remote_auth_token_env
-                {
-                    disconnect
-                        .command
-                        .extend(["--remote-auth-token-env".to_string(), env_var.to_string()]);
-                }
-                return Ok(exit_info);
-            }
-            Err(err) => err,
-        };
-        let Some(startup_error) = local_state_db::startup_error(&err) else {
-            return Err(err);
-        };
-        if local_state_db::is_locked(startup_error.detail()) {
-            local_state_db::print_locked_guidance(startup_error);
-            return Ok(AppExitInfo::fatal(startup_error.to_string()));
-        }
-        if !local_state_db::is_auto_backup_recoverable(startup_error) {
-            local_state_db::print_diagnostic_guidance(startup_error);
-            return Ok(AppExitInfo::fatal(startup_error.to_string()));
-        }
-        if !attempted_backups.insert(startup_error.database_path().to_path_buf()) {
-            local_state_db::print_diagnostic_guidance(startup_error);
-            return Ok(AppExitInfo::fatal(startup_error.to_string()));
-        }
-
-        local_state_db::print_auto_backup_start(startup_error);
-        match local_state_db::backup_files_for_fresh_start(startup_error).await {
-            Ok(backups) => local_state_db::confirm_fresh_start_rebuild(startup_error, &backups)?,
-            Err(backup_err) => {
+) -> std::io::Result<AppExitInfo> {
+    let mut exit_info = match result {
+        Ok(exit_info) => exit_info,
+        Err(err) => {
+            let Some(startup_error) = local_state_db::startup_error(&err) else {
+                return Err(err);
+            };
+            if local_state_db::is_locked(startup_error.detail()) {
+                local_state_db::print_locked_guidance(startup_error);
+            } else {
                 local_state_db::print_diagnostic_guidance(startup_error);
-                return Ok(AppExitInfo::fatal(format!(
-                    "failed to move damaged Codex local database files into a backup folder automatically: {backup_err}"
-                )));
             }
+            return Ok(AppExitInfo::fatal(startup_error.to_string()));
         }
+    };
+    if let Some(disconnect) = &mut exit_info.disconnect_info
+        && let Some(env_var) = remote_auth_token_env
+    {
+        disconnect
+            .command
+            .extend(["--remote-auth-token-env".to_string(), env_var.to_string()]);
     }
+    Ok(exit_info)
 }
 
 fn is_remote_auth_usage_error(err: &std::io::Error) -> bool {
@@ -3946,28 +3917,21 @@ enabled = true
         assert!(lines.is_empty());
     }
 
-    #[tokio::test]
-    async fn format_exit_messages_preserves_auth_env_through_tui_runner() {
-        let exit_info = run_tui_with_recovery(
-            || async {
-                let mut exit_info = sample_exit_info(
-                    Some("123e4567-e89b-12d3-a456-426614174000"),
-                    /*thread_name*/ None,
-                );
-                exit_info.disconnect_info = Some(codex_tui::DisconnectInfo {
-                    command: vec![
-                        "codex".to_string(),
-                        "--remote".to_string(),
-                        "wss://example.com:443/".to_string(),
-                    ],
-                    stop_hint: Some("press ctrl + x".to_string()),
-                });
-                Ok(exit_info)
-            },
-            Some("CODEX_REMOTE_TOKEN"),
-        )
-        .await
-        .unwrap();
+    #[test]
+    fn format_exit_messages_preserves_auth_env_through_tui_runner() {
+        let mut exit_info = sample_exit_info(
+            Some("123e4567-e89b-12d3-a456-426614174000"),
+            /*thread_name*/ None,
+        );
+        exit_info.disconnect_info = Some(codex_tui::DisconnectInfo {
+            command: vec![
+                "codex".to_string(),
+                "--remote".to_string(),
+                "wss://example.com:443/".to_string(),
+            ],
+            stop_hint: Some("press ctrl + x".to_string()),
+        });
+        let exit_info = finish_tui(Ok(exit_info), Some("CODEX_REMOTE_TOKEN")).unwrap();
         assert_eq!(
             exit_info.format_exit_messages(/*color_enabled*/ false),
             vec![

@@ -181,7 +181,6 @@ pub(crate) async fn make_test_app() -> Box<App> {
         launch_cwd: config.cwd.to_path_buf(),
         runtime_working_directory_override: None,
         config,
-        state_db: None,
         realtime_call_client: Arc::default(),
         cli_kv_overrides: Vec::new(),
         harness_overrides: ConfigOverrides::default(),

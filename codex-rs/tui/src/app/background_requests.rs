@@ -1646,7 +1646,6 @@ mod tests {
             &crate::AppServerTarget::Embedded,
             app.cli_kv_overrides.clone(),
             app.loader_overrides.clone(),
-            /*state_db*/ None,
             app.environment_manager.clone(),
         )
         .await

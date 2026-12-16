@@ -82,7 +82,16 @@ async fn configured_log_directory_is_initialized_on_use_and_retries_after_failur
     let sqlite = SqliteConfig::new_for_testing(sqlite_home.as_path().abs());
     sqlite.is_nfs.set(/*value*/ true)?;
     let fallback_logs_path = sqlite.logs_db_path();
-    let sqlite = sqlite.with_local_logs_home(logs_home.clone());
+    let reloaded = SqliteConfig::new_for_testing(sqlite_home.join("other-workspace").abs())
+        .with_local_logs_home(logs_home.clone());
+    let journal = sqlite.state_db_path().with_extension("sqlite-journal");
+    let collision = reloaded.clone().with_local_logs_home(journal);
+    assert_eq!(
+        collision.with_state_home_from(&sqlite).unwrap_err().kind(),
+        std::io::ErrorKind::InvalidInput
+    );
+    let sqlite = reloaded.with_state_home_from(&sqlite)?;
+    assert_eq!(sqlite.home(), sqlite_home);
     sqlite.logs_is_nfs.set(/*value*/ false)?;
 
     // Opening unrelated state must not require the configured logs directory.

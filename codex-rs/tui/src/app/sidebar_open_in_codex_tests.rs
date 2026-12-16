@@ -67,7 +67,6 @@ async fn open_in_codex_scenario() -> Result<()> {
         &crate::AppServerTarget::Embedded,
         Vec::new(),
         codex_config::LoaderOverrides::without_managed_config_for_tests(),
-        /*state_db*/ None,
         Arc::clone(&app.environment_manager),
     )
     .await?;

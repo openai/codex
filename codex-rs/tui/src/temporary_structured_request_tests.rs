@@ -129,10 +129,9 @@ async fn managed_workspace_default_respects_read_only_availability() -> color_ey
             /*strict_config*/ false,
             Default::default(),
             codex_feedback::CodexFeedback::new(),
-            /*log_db*/ None,
-            /*state_db*/ None,
             Arc::new(EnvironmentManager::default_for_tests()),
             Default::default(),
+            &mut codex_app_server_client::EmbeddedStorage::default(),
         )
         .await?;
         let mut app_server = AppServerClient::InProcess(client);

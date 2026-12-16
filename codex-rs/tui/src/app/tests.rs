@@ -9179,7 +9179,6 @@ async fn make_test_app() -> Box<App> {
         runtime_working_directory_override: None,
         local_settings: crate::test_support::client_settings(&config),
         config,
-        state_db: None,
         cli_kv_overrides: Vec::new(),
         harness_overrides: ConfigOverrides::default(),
         loader_overrides: LoaderOverrides::without_managed_config_for_tests(),
@@ -9293,7 +9292,6 @@ pub(super) async fn make_test_app_with_channels() -> (
             runtime_working_directory_override: None,
             local_settings: crate::test_support::client_settings(&config),
             config,
-            state_db: None,
             cli_kv_overrides: Vec::new(),
             harness_overrides: ConfigOverrides::default(),
             loader_overrides: LoaderOverrides::without_managed_config_for_tests(),
@@ -11220,7 +11218,6 @@ async fn in_app_resume_session_cwd_without_metadata_is_non_fatal() -> Result<()>
         app.config.codex_home.join("config.toml"),
         "[tui]\nresume_cwd = \"session\"\n",
     )?;
-    app.state_db = None;
     let active_thread_id = app.chat_widget.thread_id();
     app.chat_widget.insert_str("keep this draft");
     let mut app_server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
@@ -11514,7 +11511,6 @@ async fn in_app_resume_uses_configured_or_explicit_cwd() -> Result<()> {
                     &crate::AppServerTarget::Embedded,
                     Vec::new(),
                     LoaderOverrides::without_managed_config_for_tests(),
-                    /*state_db*/ None,
                     Arc::clone(&environment_manager),
                 )
                 .await?,
@@ -11682,23 +11678,18 @@ async fn remembered_current_cwd_stays_at_launch_across_in_app_resumes() -> Resul
             history_mode: None,
         });
     }
-    let state_db =
-        crate::init_state_db_for_app_server_target(&config, &crate::AppServerTarget::Embedded)
-            .await?;
     let mut app_server = Box::pin(crate::start_app_server_for_picker(
         backend_id,
         &config,
         &crate::AppServerTarget::Embedded,
         Vec::new(),
         LoaderOverrides::without_managed_config_for_tests(),
-        state_db.clone(),
         Arc::new(EnvironmentManager::default_for_tests()),
     ))
     .await?;
     let (mut app, _app_event_rx, _op_rx) = Box::pin(make_test_app_with_channels()).await;
     app.config = config;
     app.launch_cwd = launch_cwd.clone();
-    app.state_db = state_db;
     app.configure_test_session_quiet(test_thread_session(ThreadId::new(), active_cwd));
     let mut tui = crate::tui::test_support::make_test_tui()?;
 

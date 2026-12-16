@@ -438,6 +438,29 @@ trust_level = "trusted"
         }
         args.push(prompt.into());
         if previous.is_empty() {
+            if backend == "embedded" {
+                // Source lookup fails after backing up state. Keep the error and backup location.
+                let storage = tempfile::tempdir()?;
+                let sqlite = codex_state::SqliteConfig::new_for_testing(storage.path().try_into()?);
+                fs::write(sqlite.state_db_path(), "damaged sqlite file")?;
+                fs::create_dir(sqlite.goals_db_path())?;
+                let mut fork = worktree_args.clone();
+                fork.extend(["fork".into(), "missing-session".into()]);
+                let mut isolated = env.clone();
+                isolated.insert(
+                    "CODEX_SQLITE_HOME".into(),
+                    storage.path().display().to_string(),
+                );
+                let output = rejected_start(
+                    &program,
+                    &fork,
+                    &source,
+                    &isolated,
+                    "failed to initialize sqlite local db",
+                )
+                .await?;
+                assert!(output.contains("db-backups"), "{output}");
+            }
             let mut untrusted_args = args.clone();
             untrusted_args.extend([
                 "-c".into(),
@@ -456,11 +479,24 @@ trust_level = "trusted"
             .await?;
             assert!(!home.join("worktrees").exists());
         }
+        let mut client_env = env.clone();
+        let client_home = root.join("fork-sqlite");
+        let client_db =
+            codex_state::SqliteConfig::new_for_testing(client_home.as_path().try_into()?)
+                .state_db_path();
+        if backend == "daemon" && fork {
+            fs::create_dir_all(&client_home)?;
+            fs::write(&client_db, "damaged sqlite file")?;
+            client_env.insert(
+                "CODEX_SQLITE_HOME".into(),
+                client_home.display().to_string(),
+            );
+        }
         let spawned = codex_utils_pty::spawn_pty_process(
             program.as_os_str(),
             &args,
             &launcher,
-            &env,
+            &client_env,
             /*arg0*/ &None,
             codex_utils_pty::TerminalSize {
                 rows: 40,
@@ -568,6 +604,9 @@ trust_level = "trusted"
             })
             .await
             .with_context(|| format!("daemon status timed out: {output}"))??;
+            if fork {
+                assert_eq!(fs::read(&client_db)?, b"damaged sqlite file");
+            }
             // Dismiss the status modal before sending /quit to the composer.
             session.writer_sender().send(b"\x03".to_vec()).await?;
         }

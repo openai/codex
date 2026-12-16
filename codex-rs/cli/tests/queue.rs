@@ -947,7 +947,19 @@ async fn queue_rejects_local_daemon_that_does_not_support_queueing() -> Result<(
 #[cfg(unix)]
 #[tokio::test]
 async fn queue_rejects_overrides_that_bypass_local_daemon() -> Result<()> {
+    assert_queue_rejects_daemon_bypass(&["-c", "analytics.enabled=false"]).await
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn queue_rejects_fallback_when_daemon_refuses_handshake() -> Result<()> {
+    assert_queue_rejects_daemon_bypass(&[]).await
+}
+
+#[cfg(unix)]
+async fn assert_queue_rejects_daemon_bypass(overrides: &[&str]) -> Result<()> {
     let codex_home = socket_test_home()?;
+    let sqlite = codex_state::SqliteConfig::new_for_testing(codex_home.path().try_into()?);
     let socket_path = codex_app_server::app_server_control_socket_path(codex_home.path())?;
     std::fs::create_dir_all(
         socket_path
@@ -956,32 +968,33 @@ async fn queue_rejects_overrides_that_bypass_local_daemon() -> Result<()> {
             .context("missing socket parent")?,
     )?;
     let listener = tokio::net::UnixListener::bind(socket_path.as_path())?;
+    // Stay reachable for probes, but close any connection before initialization.
     let server = tokio::spawn(async move {
-        let (probe, _) = listener.accept().await?;
-        drop(probe);
-        Ok::<_, std::io::Error>(())
+        while let Ok((stream, _)) = listener.accept().await {
+            drop(stream);
+        }
     });
 
-    let output = tokio::process::Command::new(codex_utils_cargo_bin::cargo_bin("codex")?)
+    // Inherited workload identity or executor selection would skip the handshake.
+    let mut command = tokio::process::Command::new(codex_utils_cargo_bin::cargo_bin("codex")?);
+    for key in codex_protocol::shell_environment::NON_INHERITABLE_ENV_VARS {
+        command.env_remove(key);
+    }
+    let output = command
         .env("CODEX_HOME", codex_home.path())
-        .args([
-            "queue",
-            "-C",
-            ".",
-            "-c",
-            "analytics.enabled=false",
-            "--thread",
-            THREAD_ID,
-            "--message",
-            "do the thing",
-        ])
+        .env("CODEX_SQLITE_HOME", codex_home.path())
+        .env_remove("CODEX_EXEC_SERVER_URL")
+        .args(["queue", "-C", "."])
+        .args(overrides)
+        .args(["--thread", THREAD_ID, "--message", "do the thing"])
         .output()
         .await?;
+    server.abort();
     assert!(!output.status.success());
     assert!(
         String::from_utf8(output.stderr)?
             .contains("embedded app server while a local app-server daemon is running")
     );
-    server.await??;
+    assert!(!sqlite.state_db_path().exists());
     Ok(())
 }

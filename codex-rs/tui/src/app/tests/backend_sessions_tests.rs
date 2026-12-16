@@ -411,7 +411,6 @@ async fn backend_sessions_poll_three_sources_and_isolate_closed_or_paused_stream
         &AppServerTarget::Embedded,
         Vec::new(),
         LoaderOverrides::without_managed_config_for_tests(),
-        /*state_db*/ None,
         Arc::clone(&app.environment_manager),
     )
     .await?;

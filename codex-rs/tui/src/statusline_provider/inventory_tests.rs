@@ -91,7 +91,6 @@ command = {replacement}
         &AppServerTarget::Embedded,
         vec![("mcp_servers.cli-weather.command".into(), command)],
         LoaderOverrides::without_managed_config_for_tests(),
-        /*state_db*/ None,
         Arc::new(EnvironmentManager::default_for_tests()),
     ))
     .await?;

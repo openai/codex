@@ -145,7 +145,7 @@ async fn missing_resume_prints_the_migration_hint_once_before_the_error() -> Res
 }
 
 #[tokio::test]
-async fn database_recovery_prints_the_migration_hint_once_across_attempts() -> Result<()> {
+async fn database_recovery_prints_the_migration_hint_once_before_the_error() -> Result<()> {
     daemon_startup("db-recovery").await
 }
 
@@ -481,7 +481,6 @@ model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "respo
                     home.path().to_path_buf().try_into()?,
                 );
                 fs::write(sqlite.state_db_path(), b"not a SQLite database")?;
-                steps.push_back(("PressEntertocontinue.", b"\r"));
             }
             let missing_id = "00000000-0000-0000-0000-000000000001";
             args.extend(["-c", "log_dir=logs", "resume", missing_id].map(str::to_owned));
@@ -706,12 +705,6 @@ model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "respo
                 if let Some((ready, input)) = steps.front()
                     && text.contains(ready)
                 {
-                    if command == "db-recovery" {
-                        ensure!(
-                            text.matches("-c/--configisdeprecatedforlog_dir.").count() == 1,
-                            "expected one hint before the recovery prompt: {text}"
-                        );
-                    }
                     if command == "agents-untrusted" && *ready == "Notasksyet" {
                         initial_agents_screen = screen.screen().contents();
                         if !initial_agents_screen.contains("n new") {
@@ -772,13 +765,9 @@ model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "respo
                     output.clear();
                 } else if steps.is_empty() && text.contains(expected) {
                     if command == "db-recovery" {
-                        // The raw output starts over when we answer the recovery prompt.
-                        ensure!(
-                            !output.contains("-c/--config"),
-                            "repeated hint after recovery: {text}"
-                        );
+                        ensure!(home.path().join("db-backups").is_dir(), "expected a database backup");
                     }
-                    if matches!(command, "missing-resume" | "invalid-add-dir") {
+                    if matches!(command, "missing-resume" | "db-recovery" | "invalid-add-dir") {
                         let hint = "-c/--configisdeprecatedforlog_dir.";
                         ensure!(
                             text.matches(hint).count() == 1

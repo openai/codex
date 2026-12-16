@@ -28,8 +28,6 @@ async fn permission_shortcut_rejections_leave_state_unchanged() -> Result<()> {
             /*strict_config*/ false,
             CloudConfigBundleLoader::default(),
             codex_feedback::CodexFeedback::new(),
-            /*log_db*/ None,
-            /*state_db*/ None,
             Arc::clone(&app.environment_manager),
             Default::default(),
             |mut args| {

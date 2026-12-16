@@ -298,6 +298,21 @@ impl InProcessAppServerClient {
     /// The returned client is ready for requests and ordered event consumption.
     /// Request queues remain bounded without blocking on unread notifications.
     pub async fn start(args: InProcessClientStartArgs) -> IoResult<Self> {
+        Self::start_inner(args, /*storage*/ None).await
+    }
+
+    /// Start an embedded connection with storage managed by app-server.
+    pub async fn start_with_local_storage(
+        args: InProcessClientStartArgs,
+        storage: &mut EmbeddedStorage,
+    ) -> IoResult<Self> {
+        Self::start_inner(args, Some(storage)).await
+    }
+
+    async fn start_inner(
+        args: InProcessClientStartArgs,
+        storage: Option<&mut EmbeddedStorage>,
+    ) -> IoResult<Self> {
         let prefer_search_mcp = args.experimental_api
             && matches!(
                 args.session_source,
@@ -305,8 +320,11 @@ impl InProcessAppServerClient {
             )
             && args.config.features.enabled(Feature::PreferSearchMcp);
         let channel_capacity = args.channel_capacity.max(1);
-        let mut handle =
-            codex_app_server::in_process::start(args.into_runtime_start_args()).await?;
+        let args = args.into_runtime_start_args();
+        let mut handle = match storage {
+            Some(storage) => Box::pin(storage.start(args)).await?,
+            None => codex_app_server::in_process::start(args).await?,
+        };
         let request_sender = handle.sender();
         let thread_permissions_reader = handle.thread_permissions_reader();
         let (command_tx, mut command_rx) = mpsc::channel::<ClientCommand>(channel_capacity);

@@ -22,6 +22,10 @@ async fn automatic_reconnect_restores_draft_and_routes_new_notifications() -> Re
     let workspace_path = workspace.path().canonicalize()?;
     // macOS's default temporary directory leaves too little room for the control socket path.
     let codex_home = tempfile::tempdir_in("/tmp")?;
+    let sqlite = codex_state::SqliteConfig::new_for_testing(codex_home.path().try_into()?);
+    let state = sqlite.state_db_path();
+    sqlite.open_read_write_pool(&state).await?.close().await;
+    let original = std::fs::read(&state)?;
     write_test_config(codex_home.path(), &workspace_path)?;
     let config_path = codex_home.path().join("config.toml");
     let config = std::fs::read_to_string(&config_path)?.replace(
@@ -282,6 +286,8 @@ async fn automatic_reconnect_restores_draft_and_routes_new_notifications() -> Re
             }
         }
     }
+    assert_eq!(std::fs::read(state)?, original);
+    assert!(!sqlite.logs_db_path().exists());
     drop(terminal);
     let methods = tokio::time::timeout(Duration::from_secs(/*secs*/ 5), server).await???;
     assert_eq!(

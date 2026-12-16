@@ -4697,6 +4697,9 @@ impl Config {
         if cfg.log_dir.is_some() && requirements.sqlite_home.is_none() {
             sqlite = sqlite.with_local_logs_home(log_dir.clone());
         }
+        if cfg.log_dir.is_some() {
+            sqlite.validate_log_dir(&log_dir)?;
+        }
         let original_permission_profile = permission_profile.clone();
         apply_requirement_constrained_value(
             "approval_policy",

@@ -5,6 +5,7 @@ use crate::named_session_lookup::LabelVerification;
 use crate::named_session_lookup::SessionCollection;
 use crate::named_session_lookup::lookup;
 use crate::session_archive_commands::SessionArchiveCommandOptions;
+use crate::session_archive_commands::SessionCommand;
 use crate::session_archive_commands::start_app_server_for_session_command;
 use codex_app_server_client::TypedRequestError;
 use codex_app_server_protocol::ClientRequest;
@@ -31,6 +32,18 @@ const JSONRPC_INVALID_REQUEST: i64 = -32600;
 const JSONRPC_METHOD_NOT_FOUND: i64 = -32601;
 const THREAD_QUEUE_ADD_METHOD: &str = "thread/queue/add";
 
+pub(super) async fn ensure_no_local_daemon(codex_home: &Path) -> Result<()> {
+    if super::maybe_probe_default_daemon_socket(codex_home)
+        .await
+        .is_some()
+    {
+        return Err(eyre!(
+            "cannot queue through an embedded app server while a local app-server daemon is running; remove configuration overrides or use --remote"
+        ));
+    }
+    Ok(())
+}
+
 pub async fn run_session_queue_command(
     target: String,
     message: String,
@@ -44,17 +57,15 @@ pub async fn run_session_queue_command(
     }
     let codex_home = find_codex_home().wrap_err("failed to find Codex home")?;
     let explicit_remote = options.explicit_remote_endpoint.is_some();
-    let mut app_server =
-        start_app_server_for_session_command(options, codex_home.to_path_buf()).await?;
-    if !explicit_remote
-        && app_server.uses_embedded_app_server()
-        && super::maybe_probe_default_daemon_socket(codex_home.as_path())
-            .await
-            .is_some()
-    {
-        return Err(eyre!(
-            "cannot queue through an embedded app server while a local app-server daemon is running; remove configuration overrides or use --remote"
-        ));
+    let mut app_server = start_app_server_for_session_command(
+        options,
+        codex_home.to_path_buf(),
+        SessionCommand::Queue,
+    )
+    .await?;
+    // A daemon may have started during embedded initialization.
+    if !explicit_remote && app_server.uses_embedded_app_server() {
+        ensure_no_local_daemon(codex_home.as_path()).await?;
     }
     let implicit_local_daemon = !explicit_remote && !app_server.uses_embedded_app_server();
     let client_message_id = Uuid::now_v7().to_string();

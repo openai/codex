@@ -311,10 +311,11 @@ async fn daemon_startup_falls_back_only_for_implicit_endpoints() -> color_eyre::
         "required daemon",
     ] {
         let home = TempDir::new()?;
-        let config = ConfigBuilder::default()
+        let mut config = ConfigBuilder::default()
             .codex_home(home.path().to_path_buf())
             .build()
             .await?;
+        config.sqlite = codex_state::SqliteConfig::new_for_testing(config.codex_home.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let endpoint = if scenario == "missing socket" {
             RemoteAppServerEndpoint::UnixSocket {
@@ -340,7 +341,7 @@ async fn daemon_startup_falls_back_only_for_implicit_endpoints() -> color_eyre::
             }
         };
         let original_target = target.clone();
-        let mut state_db = None;
+        let state_path = config.sqlite_config().state_db_path();
         let result = start_app_server(
             &mut target,
             Arg0DispatchPaths::default(),
@@ -350,10 +351,9 @@ async fn daemon_startup_falls_back_only_for_implicit_endpoints() -> color_eyre::
             /*strict_config*/ false,
             CloudConfigBundleLoader::default(),
             codex_feedback::CodexFeedback::new(),
-            /*log_db*/ None,
-            &mut state_db,
             Arc::new(EnvironmentManager::default_for_tests()),
             Default::default(),
+            &mut codex_app_server_client::EmbeddedStorage::default(),
         )
         .await;
         reject_handshake.abort();
@@ -365,7 +365,7 @@ async fn daemon_startup_falls_back_only_for_implicit_endpoints() -> color_eyre::
                 assert!(message.contains("failed to connect to remote app server"));
             }
             assert_eq!(target, original_target);
-            assert!(state_db.is_none());
+            assert!(!state_path.exists());
         } else {
             let server = AppServerSession::new(
                 crate::backend_id::BackendId::new(),
@@ -374,7 +374,7 @@ async fn daemon_startup_falls_back_only_for_implicit_endpoints() -> color_eyre::
             );
             assert!(server.uses_embedded_app_server());
             assert_eq!(target, AppServerTarget::Embedded);
-            assert!(state_db.is_some());
+            assert!(state_path.is_file());
             server.shutdown().await?;
         }
     }

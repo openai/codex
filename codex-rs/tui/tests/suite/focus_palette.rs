@@ -33,6 +33,8 @@ mod gov_cloud_guidance;
 mod job_control;
 #[path = "live_palette_tests.rs"]
 mod live_palette;
+#[path = "oss_startup_tests.rs"]
+mod oss_startup;
 #[path = "sixel_geometry_tests.rs"]
 mod sixel_geometry;
 #[path = "startup_color_replay_tests.rs"]
@@ -534,6 +536,7 @@ impl PtyCodex {
             .env_remove(codex_protocol::shell_environment::OPENAI_IDENTITY_TOKEN_FILE_ENV_VAR)
             .env("OPENAI_API_KEY", "focus-palette-test")
             .env("CODEX_HOME", codex_home.path())
+            .env_remove(codex_state::SQLITE_HOME_ENV)
             .stdin(stdin)
             .stdout(stdout)
             .stderr(slave.try_clone()?)
@@ -681,6 +684,24 @@ impl PtyCodex {
         self.parser.screen().contents()
     }
 
+    fn wait_for_exit(&mut self, deadline: Instant) -> Result<std::process::ExitStatus> {
+        while Instant::now() < deadline {
+            self.read_output(Duration::from_millis(/*millis*/ 50))?;
+            self.answer_startup_queries()?;
+            if let Some(status) = self.child.try_wait()? {
+                // The final diagnostic may have arrived between read and exit.
+                loop {
+                    let before = self.output.len();
+                    self.read_output(Duration::ZERO)?;
+                    if self.output.len() == before {
+                        return Ok(status);
+                    }
+                }
+            }
+        }
+        bail!("Codex did not exit: {}", self.screen_contents())
+    }
+
     fn wait_for_exit_query(&mut self, query: &[u8], deadline: Instant) -> Result<()> {
         let exit_start = self.output.len();
         while !contains_bytes(&self.output[exit_start..], query) {
@@ -745,11 +766,6 @@ pub(super) async fn prepare_timed_startup(codex_home: &Path, repo_root: &Path) -
         .close()
         .await;
 
-    // An inherited CODEX_SQLITE_HOME must not redirect the child to a different database.
-    let path = codex_home.join("config.toml");
-    let config = std::fs::read_to_string(&path)?;
-    let sqlite_home = serde_json::to_string(codex_home)?;
-    std::fs::write(path, format!("sqlite_home = {sqlite_home}\n{config}"))?;
     Ok(())
 }
 
@@ -789,23 +805,34 @@ pub(super) fn write_test_config(codex_home: &Path, repo_root: &Path) -> Result<(
     .context("write focus-test API-key authentication")
 }
 
-#[test]
-fn ctrl_c_exits_startup_directory_trust() -> Result<()> {
+fn directory_trust_prompt() -> Result<(TempDir, PtyCodex)> {
     let workspace = tempfile::tempdir()?;
     std::fs::create_dir(workspace.path().join(".git"))?;
     std::fs::write(workspace.path().join(".git/HEAD"), "ref: refs/heads/main\n")?;
     let home = tempfile::tempdir()?;
-    write_test_config(home.path(), home.path())?;
-    let config = home.path().join("config.toml");
-    let mut terminal = PtyCodex::start(workspace.path(), home, &["--no-alt-screen"])?;
+    write_test_config_with_bundled_models(home.path(), home.path())?;
+    let mut terminal =
+        PtyCodex::start(workspace.path(), home, &["--no-daemon", "--no-alt-screen"])?;
     terminal.wait_for_screen("Trust and continue")?;
-    let before = std::fs::read_to_string(&config)?;
-    // Wait for the protected prompt to accept fresh input before sending a single Ctrl+C.
+    // Wait for the protected prompt to accept fresh input.
+    let deadline = Instant::now() + STARTUP_TIMEOUT;
     while !terminal.screen_contains("› 2.") {
+        ensure!(
+            Instant::now() < deadline,
+            "trust prompt did not accept input"
+        );
         terminal.ensure_running()?;
         terminal.write_input(b"\x1b[B")?;
         terminal.read_output(Duration::from_millis(/*millis*/ 50))?;
     }
+    Ok((workspace, terminal))
+}
+
+#[test]
+fn ctrl_c_exits_startup_directory_trust() -> Result<()> {
+    let (_workspace, mut terminal) = directory_trust_prompt()?;
+    let config = terminal._codex_home.path().join("config.toml");
+    let before = std::fs::read_to_string(&config)?;
     terminal.write_input(b"\x03")?;
     loop {
         terminal.read_output(Duration::from_millis(/*millis*/ 50))?;
@@ -819,6 +846,50 @@ fn ctrl_c_exits_startup_directory_trust() -> Result<()> {
             return Ok(());
         }
     }
+}
+
+#[tokio::test]
+async fn ctrl_c_interrupts_embedded_storage_reopen_after_trust() -> Result<()> {
+    let (_workspace, mut terminal) = directory_trust_prompt()?;
+    let storage = tempfile::tempdir()?;
+    let sqlite = SqliteConfig::new_for_testing(storage.path().try_into()?);
+    // Hold the backfill lease to block the replacement server. Recreating
+    // the logs database signals that it has started opening the new store.
+    let runtime = StateRuntime::init(sqlite.clone(), OPENAI_PROVIDER_ID.to_owned()).await?;
+    ensure!(runtime.try_claim_backfill(/*lease_seconds*/ 60).await?);
+    runtime.close().await;
+    std::fs::remove_file(sqlite.logs_db_path())?;
+    let sqlite_home = serde_json::to_string(storage.path())?;
+    std::fs::write(
+        terminal._codex_home.path().join("config.toml"),
+        format!(
+            r#"sqlite_home = {sqlite_home}
+model_provider = "fixture"
+analytics.enabled = false
+[model_providers.fixture]
+name = "fixture"
+base_url = "http://127.0.0.1:1/v1"
+wire_api = "responses"
+"#
+        ),
+    )?;
+    terminal.write_input(b"\x1b[A")?;
+    terminal.wait_for_screen("› 1.")?;
+    terminal.write_input(b"\r")?;
+    let deadline = Instant::now() + STARTUP_TIMEOUT;
+    while !sqlite.logs_db_path().is_file() {
+        ensure!(
+            Instant::now() < deadline,
+            "embedded server did not reconnect"
+        );
+        terminal.ensure_running()?;
+        terminal.read_output(Duration::from_millis(/*millis*/ 50))?;
+        terminal.answer_startup_queries()?;
+    }
+    terminal.write_input(b"\x03")?;
+    let status = terminal.wait_for_exit(deadline)?;
+    ensure!(status.success(), "Codex exited with {status}");
+    Ok(())
 }
 
 #[test]

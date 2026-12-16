@@ -87,8 +87,12 @@ pub async fn run_session_archive_command(
     options: SessionArchiveCommandOptions,
 ) -> Result<String> {
     let codex_home = find_codex_home().wrap_err("failed to find Codex home")?;
-    let mut app_server =
-        start_app_server_for_session_command(options, codex_home.to_path_buf()).await?;
+    let mut app_server = start_app_server_for_session_command(
+        options,
+        codex_home.to_path_buf(),
+        SessionCommand::Archive,
+    )
+    .await?;
     run_session_archive_action_with_app_server(
         &mut app_server,
         codex_home.as_path(),
@@ -229,9 +233,16 @@ fn confirm_session_delete(target: &ResolvedSessionTarget) -> Result<bool> {
     Ok(answer.eq_ignore_ascii_case("y") || answer.eq_ignore_ascii_case("yes"))
 }
 
+#[derive(PartialEq, Eq)]
+pub(super) enum SessionCommand {
+    Archive,
+    Queue,
+}
+
 pub(super) async fn start_app_server_for_session_command(
     options: SessionArchiveCommandOptions,
     codex_home: PathBuf,
+    command: SessionCommand,
 ) -> Result<AppServerSession> {
     let SessionArchiveCommandOptions {
         cli,
@@ -287,7 +298,7 @@ pub(super) async fn start_app_server_for_session_command(
             cli.bypass_hook_trust,
         )
         .is_none();
-    let default_daemon = if explicit_remote_endpoint.is_none() && reuse_implicit_local_daemon {
+    let default_daemon = if reuse_implicit_local_daemon {
         super::maybe_probe_default_daemon_socket(codex_home.as_path()).await
     } else {
         None
@@ -300,10 +311,6 @@ pub(super) async fn start_app_server_for_session_command(
         workload_identity_selected,
         std::env::var_os(codex_exec_server::CODEX_EXEC_SERVER_URL_ENV_VAR).as_deref(),
     )?;
-    let remote_cwd_override = cli
-        .cwd
-        .clone()
-        .filter(|_| app_server_target.uses_remote_workspace());
 
     let local_runtime_paths = ExecServerRuntimeOptions::from_optional_paths(
         arg0_paths.codex_self_exe.clone(),
@@ -397,30 +404,35 @@ pub(super) async fn start_app_server_for_session_command(
             )
             .wrap_err("failed to initialize environment manager")?,
     );
-    let mut state_db = super::init_state_db_for_app_server_target(&config, &app_server_target)
-        .await
-        .wrap_err("failed to initialize state database")?;
-    let app_server = super::start_app_server(
-        &mut app_server_target,
-        arg0_paths,
-        config,
-        cli_kv_overrides,
-        loader_overrides,
-        strict_config,
-        cloud_config_bundle,
-        codex_feedback::CodexFeedback::new(),
-        /*log_db*/ None,
-        &mut state_db,
-        environment_manager,
-        embedded_network_policy,
-    )
-    .await?;
+    // An implicit daemon can accept the socket probe but reject initialization.
+    // Check for a live daemon before embedded startup can recover local storage.
+    let app_server =
+        if let Some(client) = super::connect_or_fallback(&mut app_server_target, &config).await? {
+            client
+        } else {
+            if command == SessionCommand::Queue {
+                super::session_queue_commands::ensure_no_local_daemon(&codex_home).await?;
+            }
+            let client = super::start_embedded_app_server(
+                arg0_paths,
+                config,
+                cli_kv_overrides,
+                loader_overrides,
+                strict_config,
+                cloud_config_bundle,
+                codex_feedback::CodexFeedback::new(),
+                environment_manager,
+                embedded_network_policy,
+                &mut codex_app_server_client::EmbeddedStorage::default(),
+            )
+            .await?;
+            super::AppServerClient::InProcess(client)
+        };
     Ok(AppServerSession::new(
         crate::backend_id::BackendId::new(),
         app_server,
         app_server_target.thread_params_mode(),
-    )
-    .with_remote_cwd_override(remote_cwd_override))
+    ))
 }
 
 #[cfg(test)]

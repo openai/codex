@@ -205,7 +205,6 @@ async fn startup_fallback_requires_no_established_backend() -> Result<()> {
         target.preserve_selected_backend(&selection);
         let loader = LoaderOverrides::without_managed_config_for_tests();
         let policy = codex_app_server_client::EmbeddedNetworkPolicy::load(&loader).await;
-        let mut state_db = None;
         let result = crate::start_app_server(
             &mut target,
             Default::default(),
@@ -215,10 +214,9 @@ async fn startup_fallback_requires_no_established_backend() -> Result<()> {
             /*strict_config*/ false,
             crate::CloudConfigBundleLoader::default(),
             codex_feedback::CodexFeedback::new(),
-            /*log_db*/ None,
-            &mut state_db,
             Arc::clone(&app.environment_manager),
             policy,
+            &mut codex_app_server_client::EmbeddedStorage::default(),
         )
         .await;
         if matches!(selection, SessionSelection::StartFresh) {
@@ -238,7 +236,6 @@ async fn startup_fallback_requires_no_established_backend() -> Result<()> {
         &daemon_target,
         Vec::new(),
         LoaderOverrides::without_managed_config_for_tests(),
-        /*state_db*/ None,
         Arc::clone(&app.environment_manager),
     )
     .await
@@ -265,7 +262,6 @@ async fn auxiliary_picker_connection_preserves_backend_selection() -> Result<()>
                 &AppServerTarget::Embedded,
                 Vec::new(),
                 LoaderOverrides::without_managed_config_for_tests(),
-                /*state_db*/ None,
                 Arc::clone(&app.environment_manager),
             )
             .await?,

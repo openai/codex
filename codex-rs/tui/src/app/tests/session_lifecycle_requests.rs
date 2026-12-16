@@ -4860,9 +4860,6 @@ pub(super) async fn start_recording_app_server_with_realtime_speech(
     realtime_behavior: RealtimeRequestBehavior,
     loader_overrides: LoaderOverrides,
 ) -> Result<RecordingAppServer> {
-    let state_db =
-        crate::init_state_db_for_app_server_target(config, &crate::AppServerTarget::Embedded)
-            .await?;
     let mut embedded = crate::start_embedded_app_server(
         codex_arg0::Arg0DispatchPaths::default(),
         config.clone(),
@@ -4871,10 +4868,9 @@ pub(super) async fn start_recording_app_server_with_realtime_speech(
         /*strict_config*/ false,
         codex_config::CloudConfigBundleLoader::default(),
         codex_feedback::CodexFeedback::new(),
-        /*log_db*/ None,
-        state_db,
         Arc::new(codex_exec_server::EnvironmentManager::default_for_tests()),
         Default::default(),
+        &mut codex_app_server_client::EmbeddedStorage::default(),
     )
     .await?;
     let codex_home = config.codex_home.display().to_string();
@@ -5559,7 +5555,6 @@ async fn approve_for_me_updates_only_the_initially_resumed_thread() -> Result<()
             &crate::AppServerTarget::Embedded,
             Vec::new(),
             loader,
-            /*state_db*/ None,
             Arc::new(EnvironmentManager::default_for_tests()),
         ))
         .await?;
@@ -6027,9 +6022,9 @@ async fn external_transport_registers_dynamic_tools_and_finds_task_mentions() ->
     app_server
         .thread_inject_items(target_id, vec![side_conversation_boundary()])
         .await?;
-    crate::init_state_db_for_app_server_target(&app.config, &crate::AppServerTarget::Embedded)
-        .await?
-        .expect("state database")
+    codex_rollout::state_db::try_init(&app.config)
+        .await
+        .map_err(|err| color_eyre::eyre::eyre!("{err:#}"))?
         .set_thread_preview_if_empty(target_id, "Review database migration")
         .await
         .expect("seed searchable thread preview");
