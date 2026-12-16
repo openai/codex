@@ -72,6 +72,7 @@ async fn experimental_feature_list_returns_feature_metadata_with_stage() -> Resu
     let actual = read_response::<ExperimentalFeatureListResponse>(&mut mcp, request_id).await?;
     let expected_data = FEATURES
         .iter()
+        .filter(|spec| spec.audience == codex_features::Audience::General)
         .map(|spec| {
             let (stage, display_name, description, announcement) = match spec.stage {
                 Stage::Experimental {

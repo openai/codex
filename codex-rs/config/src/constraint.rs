@@ -16,6 +16,9 @@ pub enum ConstraintError {
         requirement_source: RequirementSource,
     },
 
+    #[error("feature `features.{key}` is not allowed by the host")]
+    FeatureNotAllowed { key: &'static str },
+
     #[error("To use model `{model}`, you need to use auto review.")]
     AutoReviewRequired { model: String },
 

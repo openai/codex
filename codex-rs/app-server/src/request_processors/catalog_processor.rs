@@ -401,8 +401,10 @@ impl CatalogRequestProcessor {
             }
             None => self.load_latest_config(/*fallback_cwd*/ None).await?,
         };
+        let policy = config.features.feature_policy();
         let data = FEATURES
             .iter()
+            .filter(|spec| policy.allows_audience(spec.audience))
             .map(|spec| {
                 let (stage, display_name, description, announcement) = match spec.stage {
                     Stage::Experimental {

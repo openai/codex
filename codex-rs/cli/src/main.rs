@@ -2063,7 +2063,11 @@ async fn dispatch_cli(
                 let mut rows = Vec::with_capacity(FEATURES.len());
                 let mut name_width = 0;
                 let mut stage_width = 0;
+                let policy = config.features.feature_policy();
                 for def in FEATURES {
+                    if !policy.allows_audience(def.audience) {
+                        continue;
+                    }
                     let name = def.key;
                     let stage = stage_str(def.stage);
                     let enabled = config.features.enabled(def.id);
