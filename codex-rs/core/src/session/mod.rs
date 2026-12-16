@@ -5663,7 +5663,7 @@ impl Session {
                     reviewer_compaction_hash: metadata.reviewer_compaction_hash,
                 },
             );
-            state.reasoning_effort_pin = ReasoningEffortPin::Compacted;
+            state.reasoning_effort_pin = ReasoningEffortPin::UseFirstRequest;
             state
                 .history
                 .set_world_state_baseline(world_state_baseline.clone());

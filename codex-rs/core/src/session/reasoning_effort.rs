@@ -26,12 +26,12 @@ pub(crate) enum RequestEffortUsage {
 }
 
 impl Session {
-    /// Only a live baseline can be shared. A post-compaction reset belongs to the parent.
+    /// Only an established baseline can be shared.
     pub(crate) async fn active_reasoning_effort_pin(&self) -> Option<ReasoningEffortPin> {
         let state = self.state.lock().await;
         match &state.reasoning_effort_pin {
             pin @ ReasoningEffortPin::Active { .. } => Some(pin.clone()),
-            ReasoningEffortPin::Unset | ReasoningEffortPin::Compacted => None,
+            ReasoningEffortPin::Unset | ReasoningEffortPin::UseFirstRequest => None,
         }
     }
 
@@ -43,9 +43,12 @@ impl Session {
         };
         let should_skip = {
             let mut state = self.state.lock().await;
-            if matches!(state.reasoning_effort_pin, ReasoningEffortPin::Compacted) {
-                // Only successful compaction allows the request baseline to establish
-                // the selection without another update.
+            if matches!(
+                state.reasoning_effort_pin,
+                ReasoningEffortPin::UseFirstRequest
+            ) {
+                // Compare against the effort the first request will send, unless a trusted
+                // update in the inherited history already overrides it.
                 state
                     .reasoning_effort_pin
                     .pin(&settings.model_info.slug, effort.clone());

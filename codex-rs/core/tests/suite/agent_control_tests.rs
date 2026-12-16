@@ -698,7 +698,7 @@ async fn hosted_child_persists_inherited_session_id(
 ) -> anyhow::Result<()> {
     skip_if_no_network!(Ok(()));
     let server = responses::start_mock_server().await;
-    let root = test_codex()
+    let root = super::reasoning_effort_override::override_builder()
         .with_history_mode(history_mode)
         .build_with_auto_env(&server)
         .await?;
@@ -834,6 +834,8 @@ async fn hosted_child_persists_inherited_session_id(
         let request = mock.single_request();
         assert!(request.body_contains_text("ancestor instructions"));
         assert!(!request.body_contains_text("<turn_aborted>"));
+        assert_eq!(request.body_json()["reasoning"]["effort"], "medium");
+        assert!(request.inputs_of_type("configuration_update").is_empty());
         let snapshot = child.thread.conversation_history_snapshot().await;
         let retained = snapshot.retained_context().expect("local authorization");
         assert!(matches!(

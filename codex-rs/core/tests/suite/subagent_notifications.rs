@@ -2354,6 +2354,28 @@ async fn persistent_child_receives_budget_only_through_history(
     Ok(())
 }
 
+#[test_case(None; "same effort")]
+#[test_case(Some(ReasoningEffort::High); "changed effort")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn forked_child_only_appends_a_changed_reasoning_effort(
+    child_effort: Option<ReasoningEffort>,
+) -> Result<()> {
+    use super::reasoning_effort_override::effort_update;
+
+    skip_if_no_network!(Ok(()));
+    // HTTP leaves the child without a prewarmed request baseline.
+    let child_update = child_effort.clone().map(effort_update);
+    let builder = super::reasoning_effort_override::override_builder().with_config(move |config| {
+        config.agent_default_subagent_reasoning_effort = child_effort;
+    });
+    let (parent, child) = spawn_v2_child_and_capture_requests(builder).await?;
+    let mut expected = vec![effort_update(ReasoningEffort::Medium)];
+    assert_eq!(parent.inputs_of_type("configuration_update"), expected);
+    expected.extend(child_update);
+    assert_eq!(child.inputs_of_type("configuration_update"), expected);
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn spawned_multi_agent_v2_child_inherits_parent_developer_context() -> Result<()> {
     skip_if_no_network!(Ok(()));
