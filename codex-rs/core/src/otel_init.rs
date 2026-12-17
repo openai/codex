@@ -214,6 +214,7 @@ pub fn build_provider(
         metrics_exporter,
         runtime_metrics,
         span_attributes: config.otel.span_attributes.clone(),
+        resource_attributes: config.otel.resource_attributes.clone(),
         tracestate: config.otel.tracestate.clone(),
     })
 }

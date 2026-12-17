@@ -1425,6 +1425,7 @@ pub struct OtelRequirementsToml {
     pub trace_exporter: Option<OtelExporterKind>,
     pub metrics_exporter: Option<OtelExporterKind>,
     pub span_attributes: Option<HashMap<String, String>>,
+    pub resource_attributes: Option<HashMap<String, String>>,
     pub tracestate: Option<BTreeMap<String, BTreeMap<String, String>>>,
 }
 
@@ -1483,9 +1484,13 @@ impl OtelRequirementsToml {
     }
 
     fn has_metadata(&self) -> bool {
-        self.span_attributes
+        self.resource_attributes
             .as_ref()
             .is_some_and(|fields| !fields.is_empty())
+            || self
+                .span_attributes
+                .as_ref()
+                .is_some_and(|fields| !fields.is_empty())
             || self
                 .tracestate
                 .as_ref()
@@ -2340,6 +2345,7 @@ macro_rules! otel_merge_functions {
                 let target = requirements.get_or_insert_default();
                 merge_otel_metadata(
                     &mut target.span_attributes,
+                    &mut target.resource_attributes,
                     &mut target.tracestate,
                     higher_priority,
                 );
@@ -2363,6 +2369,7 @@ macro_rules! otel_merge_functions {
             })+
             conflict |= merge_otel_metadata(
                 &mut config.span_attributes,
+                &mut config.resource_attributes,
                 &mut config.tracestate,
                 requirements,
             );
@@ -2387,18 +2394,24 @@ otel_merge_functions!(
 
 fn merge_otel_metadata(
     span_attributes: &mut Option<HashMap<String, String>>,
+    resource_attributes: &mut Option<HashMap<String, String>>,
     tracestate: &mut Option<BTreeMap<String, BTreeMap<String, String>>>,
     requirements: &OtelRequirementsToml,
 ) -> bool {
     let mut conflict = false;
-    if let Some(attributes) = &requirements.span_attributes
-        && !attributes.is_empty()
-    {
-        let configured = span_attributes.get_or_insert_default();
-        for (key, value) in attributes {
-            conflict |= configured
-                .insert(key.clone(), value.clone())
-                .is_some_and(|configured| configured != *value);
+    for (target, managed) in [
+        (span_attributes, &requirements.span_attributes),
+        (resource_attributes, &requirements.resource_attributes),
+    ] {
+        if let Some(attributes) = managed
+            && !attributes.is_empty()
+        {
+            let configured = target.get_or_insert_default();
+            for (key, value) in attributes {
+                conflict |= configured
+                    .insert(key.clone(), value.clone())
+                    .is_some_and(|configured| configured != *value);
+            }
         }
     }
     if let Some(members) = &requirements.tracestate {
@@ -2421,6 +2434,17 @@ fn exact_otel_metadata_requirement_for_config_path(
     requirements: &OtelRequirementsToml,
     segments: &[String],
 ) -> Option<&'static str> {
+    if requirements
+        .resource_attributes
+        .as_ref()
+        .is_some_and(|attributes| {
+            attributes.keys().any(|key| {
+                config_paths_overlap(segments, &["otel", "resource_attributes", key.as_str()])
+            })
+        })
+    {
+        return Some("otel.resource_attributes");
+    }
     if requirements
         .span_attributes
         .as_ref()

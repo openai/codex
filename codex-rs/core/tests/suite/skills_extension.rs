@@ -2762,6 +2762,7 @@ async fn assert_catalog_model_switch(max_context_tokens: Option<usize>) -> Resul
             tls: None,
         },
         runtime_metrics: true,
+        resource_attributes: Default::default(),
         span_attributes: Default::default(),
         tracestate: Default::default(),
     })

@@ -21,9 +21,20 @@ pub(crate) fn resolve_config(
     let trace_exporter = config.trace_exporter.unwrap_or(OtelExporterKind::None);
     let metrics_exporter = config.metrics_exporter.unwrap_or(OtelExporterKind::Statsig);
     // Provider initialization installs process-global OTEL state. Sanitize
-    // user-editable trace metadata here so malformed config is reported as a
+    // user-editable metadata here so malformed config is reported as a
     // startup warning instead of making startup fail.
-    let span_attributes = resolve_span_attributes(config.span_attributes, startup_warnings);
+    let span_attributes = resolve_attributes(
+        config.span_attributes,
+        "otel.span_attributes",
+        codex_otel::validate_span_attributes,
+        startup_warnings,
+    );
+    let resource_attributes = resolve_attributes(
+        config.resource_attributes,
+        "otel.resource_attributes",
+        codex_otel::validate_resource_attributes,
+        startup_warnings,
+    );
     let tracestate = resolve_tracestate(config.tracestate, startup_warnings);
 
     OtelConfig {
@@ -39,23 +50,26 @@ pub(crate) fn resolve_config(
         trace_exporter,
         metrics_exporter,
         span_attributes,
+        resource_attributes,
         tracestate,
     }
 }
 
-fn resolve_span_attributes(
-    span_attributes: Option<HashMap<String, String>>,
+fn resolve_attributes(
+    attributes: Option<HashMap<String, String>>,
+    config_key: &str,
+    validate: fn(&HashMap<String, String>) -> std::io::Result<()>,
     startup_warnings: &mut Vec<String>,
 ) -> HashMap<String, String> {
-    let Some(span_attributes) = span_attributes else {
+    let Some(attributes) = attributes else {
         return HashMap::new();
     };
 
     let mut valid_attributes = HashMap::new();
-    for (key, value) in span_attributes {
+    for (key, value) in attributes {
         let attribute = HashMap::from([(key.clone(), value.clone())]);
-        if let Err(err) = codex_otel::validate_span_attributes(&attribute) {
-            push_invalid_config_warning("otel.span_attributes", err, startup_warnings);
+        if let Err(err) = validate(&attribute) {
+            push_invalid_config_warning(config_key, err, startup_warnings);
             continue;
         }
         valid_attributes.insert(key, value);

@@ -819,6 +819,7 @@ exporter = { otlp-http = { endpoint = "http://127.0.0.1:1/v1/logs", protocol = "
 trace_exporter = { otlp-grpc = { endpoint = "http://127.0.0.1:4317", headers = { "x-api-key" = "managed-grpc-secret" }, tls = { ca-certificate = "ca.pem" } } }
 metrics_exporter = "$METRICS_EXPORTER"
 span_attributes = { "service.name" = "managed-service" }
+resource_attributes = { "deployment.team.name" = "platform" }
 tracestate = { managed = { tenant = "enterprise" } }"#
             .replace("$HELPER", helper)
             .replace("$PROTOCOL", protocol)
@@ -863,6 +864,7 @@ tracestate = { managed = { tenant = "enterprise" } }"#
             },
             "metrics_exporter": metrics_exporter,
             "span_attributes": { "service.name": "managed-service" },
+            "resource_attributes": { "deployment.team.name": "platform" },
             "tracestate": { "managed": { "tenant": "enterprise" } },
         })
     );

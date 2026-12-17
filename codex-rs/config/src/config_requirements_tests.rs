@@ -121,6 +121,9 @@ fn exact_requirement_for_config_path_matches_overlapping_paths() {
 #[test_case::test_case(&["otel", "span_attributes"], Some("otel.span_attributes"); "span_attributes")]
 #[test_case::test_case(&["otel", "span_attributes", "service.name"], Some("otel.span_attributes"); "span_attributes_service_name")]
 #[test_case::test_case(&["otel", "span_attributes", "other"], None; "span_attributes_other")]
+#[test_case::test_case(&["otel", "resource_attributes"], Some("otel.resource_attributes"); "resource_attributes")]
+#[test_case::test_case(&["otel", "resource_attributes", "deployment.team.name"], Some("otel.resource_attributes"); "resource_attributes_managed")]
+#[test_case::test_case(&["otel", "resource_attributes", "other"], None; "resource_attributes_other")]
 #[test_case::test_case(&["otel", "tracestate"], Some("otel.tracestate"); "tracestate")]
 #[test_case::test_case(&["otel", "tracestate", "managed", "tenant"], Some("otel.tracestate"); "tracestate_managed_tenant")]
 #[test_case::test_case(&["otel", "tracestate", "managed"], Some("otel.tracestate"); "tracestate_managed")]
@@ -144,6 +147,7 @@ exporter = "none"
 trace_exporter = "none"
 metrics_exporter = "none"
 span_attributes = { "service.name" = "managed" }
+resource_attributes = { "deployment.team.name" = "platform" }
 tracestate = { managed = { tenant = "enterprise" }, empty = {} }
 "#,
     )?;
@@ -160,6 +164,7 @@ exporter = "statsig"
 trace_exporter = { otlp-grpc = { endpoint = "https://user.example" } }
 metrics_exporter = "statsig"
 span_attributes = { "service.name" = "user", other = "preserved" }
+resource_attributes = { "deployment.team.name" = "user", other = "preserved" }
 tracestate = { managed = { tenant = "user", region = "us" }, other = { keep = "yes" } }
 "#,
     )?;
@@ -180,6 +185,7 @@ exporter = "none"
 trace_exporter = "none"
 metrics_exporter = "none"
 span_attributes = { "service.name" = "managed", other = "preserved" }
+resource_attributes = { "deployment.team.name" = "platform", other = "preserved" }
 tracestate = { managed = { tenant = "enterprise", region = "us" }, other = { keep = "yes" } }
 "#
         )?
@@ -195,6 +201,7 @@ tracestate = { managed = { tenant = "enterprise", region = "us" }, other = { kee
     for empty in [
         "[otel]",
         "[otel.span_attributes]",
+        "[otel.resource_attributes]",
         "[otel.tracestate.empty]",
     ] {
         let requirements: ConfigRequirementsToml = from_str(empty)?;

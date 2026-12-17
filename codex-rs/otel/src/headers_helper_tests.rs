@@ -248,6 +248,7 @@ async fn grpc_and_builtin_metrics_do_not_start_the_helper() {
             trace_exporter: OtelExporter::None,
             metrics_exporter: exporter,
             runtime_metrics: false,
+            resource_attributes: Default::default(),
             span_attributes: Default::default(),
             tracestate: BTreeMap::new(),
         };

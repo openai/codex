@@ -11,7 +11,7 @@
 //! - `hooks` append high-priority event groups first while failing closed on
 //!   active managed-dir conflicts.
 //! - `otel` replaces exact managed values, treats exporters atomically, and
-//!   merges span attributes and fields within each tracestate member by key.
+//!   merges span/resource attributes and fields within each tracestate member by key.
 //! - `permissions.filesystem.deny_read` is a high-priority-first union across
 //!   layers.
 //! - Credential policy retains explicit denials and all file rules at shared and named scopes.

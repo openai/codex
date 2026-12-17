@@ -435,6 +435,7 @@ exporter = { otlp-http = { endpoint = "https://low.example", protocol = "json", 
 trace_exporter = { otlp-grpc = { endpoint = "https://low.example", tls = { client-certificate = "low-client.pem" } } }
 metrics_exporter = "statsig"
 span_attributes = { shared = "low", lower = "preserved" }
+resource_attributes = { shared = "low", lower = "preserved" }
 tracestate = { shared = { tenant = "low", region = "us" }, lower = { tenant = "preserved" }, empty = {} }
 "#,
     )
@@ -450,6 +451,7 @@ environment = "high"
 exporter = { otlp-http = { endpoint = "https://high.example", protocol = "binary", tls = { ca-certificate = "high-ca.pem" } } }
 metrics_exporter = "none"
 span_attributes = { shared = "high", higher = "added" }
+resource_attributes = { shared = "high", higher = "added" }
 tracestate = { shared = { tenant = "replacement" }, lower = {}, higher = { tenant = "added" } }
 "#,
     )
@@ -462,7 +464,7 @@ tracestate = { shared = { tenant = "replacement" }, lower = {}, higher = { tenan
             layer(
                 "empty",
                 "Empty",
-                "[otel]\nspan_attributes = {}\ntracestate = { lower = {} }",
+                "[otel]\nspan_attributes = {}\nresource_attributes = {}\ntracestate = { lower = {} }",
             ),
         ],
         /*hostname*/ None,
@@ -482,6 +484,7 @@ exporter = { otlp-http = { endpoint = "https://high.example", protocol = "binary
 trace_exporter = { otlp-grpc = { endpoint = "https://low.example", tls = { client-certificate = '$LOW_CLIENT' } } }
 metrics_exporter = "none"
 span_attributes = { shared = "high", lower = "preserved", higher = "added" }
+resource_attributes = { shared = "high", lower = "preserved", higher = "added" }
 tracestate = { shared = { tenant = "replacement", region = "us" }, lower = { tenant = "preserved" }, higher = { tenant = "added" } }
 "#
     .replace(
@@ -508,6 +511,7 @@ tracestate = { shared = { tenant = "replacement", region = "us" }, lower = { ten
     for empty in [
         "[otel]",
         "[otel.span_attributes]",
+        "[otel.resource_attributes]",
         "[otel.tracestate.empty]",
     ] {
         assert_eq!(

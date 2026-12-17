@@ -83,6 +83,7 @@ fn check_all_signals(protocol: OtelHttpProtocol, managed_logs: bool) {
         trace_exporter: exporter("traces"),
         metrics_exporter: exporter("metrics"),
         runtime_metrics: false,
+        resource_attributes: Default::default(),
         span_attributes: HashMap::new(),
         tracestate: BTreeMap::new(),
     })

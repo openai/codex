@@ -264,13 +264,13 @@ impl OtelProvider {
         }
 
         // Provider setup installs process-global OTEL state that cannot be
-        // rolled back. Validate trace metadata before any setup path can
-        // mutate those globals, and keep span attribute checks aligned with
-        // config loading when traces are exported.
+        // rolled back. Validate configured metadata before any setup path can
+        // mutate those globals, keeping checks aligned with config loading.
         if trace_enabled {
             crate::config::validate_span_attributes(&settings.span_attributes)?;
         }
         crate::trace_context::validate_tracestate_entries(&settings.tracestate)?;
+        crate::validate_resource_attributes(&settings.resource_attributes)?;
 
         let helper_config = settings
             .headers_helper
@@ -306,6 +306,7 @@ impl OtelProvider {
                 settings.metrics_exporter.clone(),
             )
             .with_http_client_factory(settings.http_client_factory.clone());
+            config = config.with_resource_attributes(settings.resource_attributes.clone());
             if helper_for_metrics {
                 config.headers_helper = headers_helper.clone();
             }
@@ -475,6 +476,19 @@ fn resource_attributes(
         && let Some(host_name) = host_name.and_then(normalize_host_name)
     {
         attributes.push(KeyValue::new(HOST_NAME_ATTRIBUTE, host_name));
+    }
+    let exporter = match kind {
+        ResourceKind::Logs => &settings.exporter,
+        ResourceKind::Traces => &settings.trace_exporter,
+    };
+    if matches!(
+        exporter,
+        OtelExporter::OtlpHttp { .. } | OtelExporter::OtlpGrpc { .. }
+    ) {
+        return crate::resource_attributes::merge_resource_attributes(
+            attributes,
+            &settings.resource_attributes,
+        );
     }
     attributes
 }
@@ -890,7 +904,11 @@ mod tests {
             "codex-cli",
             env!("CARGO_PKG_VERSION"),
             OtelExporter::Statsig,
-        );
+        )
+        .with_resource_attributes(HashMap::from([(
+            "deployment.team.name".to_string(),
+            "private-team".to_string(),
+        )]));
         config.exporter = MetricsExporter::InMemory(exporter.clone());
         let metrics = MetricsClient::new(config)?;
 
@@ -928,6 +946,12 @@ mod tests {
         metrics.shutdown()?;
 
         let exported_metrics = exporter.get_finished_metrics()?;
+        assert!(exported_metrics.iter().all(|metrics| {
+            metrics
+                .resource()
+                .get(&opentelemetry::Key::from_static_str("deployment.team.name"))
+                .is_none()
+        }));
         let mut names: Vec<_> = exported_metrics
             .iter()
             .flat_map(opentelemetry_sdk::metrics::data::ResourceMetrics::scope_metrics)
@@ -986,6 +1010,7 @@ mod tests {
             trace_exporter: OtelExporter::None,
             metrics_exporter: OtelExporter::None,
             runtime_metrics: false,
+            resource_attributes: Default::default(),
             span_attributes: HashMap::new(),
             tracestate: BTreeMap::new(),
         }

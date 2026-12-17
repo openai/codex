@@ -76,6 +76,7 @@ impl BlockingHttpService<'_> {
             trace_exporter: OtelExporter::None,
             metrics_exporter: OtelExporter::None,
             runtime_metrics: false,
+            resource_attributes: HashMap::new(),
             span_attributes: HashMap::new(),
             tracestate: BTreeMap::new(),
         }

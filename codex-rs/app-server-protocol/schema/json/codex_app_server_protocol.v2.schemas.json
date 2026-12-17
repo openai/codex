@@ -14060,6 +14060,15 @@
             }
           ]
         },
+        "resource_attributes": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        },
         "span_attributes": {
           "additionalProperties": {
             "type": "string"

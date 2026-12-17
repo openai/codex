@@ -100,6 +100,7 @@ fn rejected_opt_out_preserves_recording_and_accepted_opt_out_survives_shutdown()
         },
         metrics_exporter: OtelExporter::None,
         runtime_metrics: false,
+        resource_attributes: Default::default(),
         span_attributes: HashMap::from([(String::new(), "invalid".to_string())]),
         tracestate: BTreeMap::new(),
     };
@@ -113,6 +114,15 @@ fn rejected_opt_out_preserves_recording_and_accepted_opt_out_survives_shutdown()
     observe();
     assert_eq!(totals(&metrics), (1, 1, 7.0));
 
+    settings.span_attributes.clear();
+    settings
+        .resource_attributes
+        .insert(String::new(), "invalid".to_string());
+    assert_eq!(
+        OtelProvider::try_new(&settings).err().unwrap().to_string(),
+        "configured resource attribute key must not be empty"
+    );
+
     metrics.shutdown().unwrap();
     observe();
     assert!(OtelProvider::try_new_for_process(&settings).is_err());
@@ -120,7 +130,8 @@ fn rejected_opt_out_preserves_recording_and_accepted_opt_out_survives_shutdown()
     assert_eq!(totals(&replacement), (1, 1, 7.0));
     replacement.shutdown().unwrap();
 
-    settings.span_attributes.clear();
+    settings.resource_attributes.clear();
+
     // A secondary signal provider can also start before the host: preserve its pending counts.
     observe();
     let _secondary = OtelProvider::try_new(&settings).unwrap();

@@ -541,6 +541,7 @@ pub struct OtelRequirements {
     pub trace_exporter: Option<OtelExporter>,
     pub metrics_exporter: Option<OtelExporter>,
     pub span_attributes: Option<HashMap<String, String>>,
+    pub resource_attributes: Option<HashMap<String, String>>,
     pub tracestate: Option<BTreeMap<String, BTreeMap<String, String>>>,
 }
 

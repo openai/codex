@@ -2043,6 +2043,7 @@ exporter = "none"
 trace_exporter = "none"
 metrics_exporter = "none"
 span_attributes = { "service.name" = "managed-service" }
+resource_attributes = { "deployment.team.name" = "platform" }
 tracestate = { managed = { tenant = "enterprise" }, empty = {} }"#,
         ),
     );
@@ -2055,6 +2056,9 @@ tracestate = { managed = { tenant = "enterprise" }, empty = {} }"#,
         ("otel.trace_exporter.otlp-grpc.endpoint", true),
         ("otel.metrics_exporter.otlp-http.headers", true),
         ("otel.span_attributes.\"service.name\"", true),
+        ("otel.resource_attributes", true),
+        ("otel.resource_attributes.\"deployment.team.name\"", true),
+        ("otel.resource_attributes.\"deployment.region\"", false),
         ("otel.tracestate.managed.tenant", true),
         ("otel.environment", false),
         ("otel.tool_result.max_bytes", true),
@@ -2161,6 +2165,7 @@ log_user_prompt = true
 environment = "user"
 exporter = "statsig"
 span_attributes = { "service.name" = "user-service", "service.version" = "user-version" }
+resource_attributes = { "deployment.team.name" = "user-team", "deployment.region" = "us" }
 tracestate = { managed = { tenant = "user-tenant", region = "us" }, local = { tenant = "preserved" }, empty = { tenant = "also-preserved" } }"#,
     )
     .expect("write user config");
@@ -2173,6 +2178,7 @@ tracestate = { managed = { tenant = "user-tenant", region = "us" }, local = { te
 log_user_prompt = false
 exporter = "none"
 span_attributes = { "service.name" = "managed-service" }
+resource_attributes = { "deployment.team.name" = "platform" }
 tracestate = { managed = { tenant = "enterprise" }, empty = {} }"#,
         ),
     );
@@ -2207,6 +2213,7 @@ tracestate = { managed = { tenant = "enterprise" }, empty = {} }"#,
                 "service.name": "managed-service",
                 "service.version": "user-version",
             },
+            "resource_attributes": { "deployment.team.name": "platform", "deployment.region": "us" },
             "tracestate": {
                 "managed": { "tenant": "enterprise", "region": "us" },
                 "local": { "tenant": "preserved" },
@@ -2218,6 +2225,8 @@ tracestate = { managed = { tenant = "enterprise" }, empty = {} }"#,
         ("otel.log_user_prompt", false),
         ("otel.exporter", false),
         ("otel.span_attributes.service.name", false),
+        ("otel.resource_attributes.deployment.team.name", false),
+        ("otel.resource_attributes.deployment.region", true),
         ("otel.tracestate.managed.tenant", false),
         ("otel.tracestate.managed.region", true),
         ("otel.environment", true),

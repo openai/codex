@@ -1,7 +1,6 @@
 use codex_http_client::HttpClientFactory;
 use codex_http_client::OutboundProxyPolicy;
 use codex_otel::BlockingHttpService;
-use codex_otel::BlockingMetricsDestination;
 use codex_otel::EXEC_SERVER_CLIENT_REQUEST_COUNT_METRIC;
 use codex_otel::OtelExporter;
 use codex_otel::OtelHttpProtocol;
@@ -180,6 +179,10 @@ fn otlp_http_exports_paired_histograms_with_cumulative_temporality() -> Result<(
                 "cumulative",
             )
             .env("OTEL_METRIC_EXPORT_INTERVAL", "60000")
+            .env(
+                "OTEL_RESOURCE_ATTRIBUTES",
+                "deployment.team.name=detected,test.detected=retained,service.name=spoofed-service",
+            )
             .output()
             .expect("run test with cumulative temporality configured");
         assert!(
@@ -211,6 +214,38 @@ fn otlp_http_exports_paired_histograms_with_cumulative_temporality() -> Result<(
             assert_eq!(path, "/v1/metrics");
             assert!(headers["content-type"].starts_with("application/json"));
             let payload: serde_json::Value = serde_json::from_slice(&body).expect("OTLP JSON");
+            let resource = payload["resourceMetrics"][0]["resource"]["attributes"]
+                .as_array()
+                .expect("resource attributes")
+                .iter()
+                .map(|attribute| {
+                    (
+                        attribute["key"].as_str().unwrap(),
+                        attribute["value"]["stringValue"].as_str().unwrap(),
+                    )
+                })
+                .collect::<BTreeMap<_, _>>();
+            assert_eq!(
+                resource
+                    .iter()
+                    .filter(|(key, _)| matches!(
+                        **key,
+                        "deployment.team.name"
+                            | "service.name"
+                            | "service.version"
+                            | "env"
+                            | "test.detected"
+                    ))
+                    .map(|(key, value)| (*key, *value))
+                    .collect::<BTreeMap<_, _>>(),
+                BTreeMap::from([
+                    ("deployment.team.name", "platform"),
+                    ("service.name", "codex-cli"),
+                    ("service.version", env!("CARGO_PKG_VERSION")),
+                    ("env", "test"),
+                    ("test.detected", "retained")
+                ])
+            );
             let mut batch = BTreeMap::new();
             for metric in payload["resourceMetrics"][0]["scopeMetrics"][0]["metrics"]
                 .as_array()
@@ -237,12 +272,33 @@ fn otlp_http_exports_paired_histograms_with_cumulative_temporality() -> Result<(
         batches
     });
 
-    let provider = blocking_service()
-        .metrics(BlockingMetricsDestination::OtlpJson(&format!(
-            "http://{addr}/v1/metrics"
-        )))
-        .expect("set up a metrics-only provider")
-        .expect("metrics enabled");
+    let provider = OtelProvider::try_new(&OtelSettings {
+        headers_helper: None,
+        http_client_factory: HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault),
+        environment: "test".to_string(),
+        service_name: "codex-cli".to_string(),
+        service_version: env!("CARGO_PKG_VERSION").to_string(),
+        exporter: OtelExporter::None,
+        trace_exporter: OtelExporter::None,
+        metrics_exporter: OtelExporter::OtlpHttp {
+            auth: None,
+            endpoint: format!("http://{addr}/v1/metrics"),
+            headers: HashMap::new(),
+            protocol: OtelHttpProtocol::Json,
+            tls: None,
+        },
+        runtime_metrics: false,
+        span_attributes: HashMap::new(),
+        resource_attributes: HashMap::from([
+            ("deployment.team.name".to_string(), "platform".to_string()),
+            ("service.name".to_string(), "spoofed".to_string()),
+            ("service.version".to_string(), "spoofed".to_string()),
+            ("env".to_string(), "spoofed".to_string()),
+        ]),
+        tracestate: BTreeMap::new(),
+    })
+    .expect("provider setup")
+    .expect("metrics provider");
     assert!(provider.logger.is_none());
     assert!(provider.tracer_provider.is_none());
     let metrics = provider.metrics().expect("metrics client");
@@ -449,6 +505,13 @@ fn otlp_http_exporter_sends_logs_to_collector()
         trace_exporter: OtelExporter::None,
         metrics_exporter: OtelExporter::None,
         runtime_metrics: false,
+        resource_attributes: HashMap::from([
+            ("deployment.team.name".to_string(), "platform".to_string()),
+            ("service.name".to_string(), "spoofed".to_string()),
+            ("service.version".to_string(), "spoofed".to_string()),
+            ("env".to_string(), "spoofed".to_string()),
+            ("host.name".to_string(), "spoofed".to_string()),
+        ]),
         span_attributes: HashMap::new(),
         tracestate: BTreeMap::new(),
     })?
@@ -489,6 +552,35 @@ fn otlp_http_exporter_sends_logs_to_collector()
         "expected exported log event not found; body prefix: {}",
         body.chars().take(MAX_BODY_PREFIX_CHARS).collect::<String>()
     );
+    let payload: serde_json::Value = serde_json::from_slice(&request.body)?;
+    let resource = payload["resourceLogs"][0]["resource"]["attributes"]
+        .as_array()
+        .expect("resource attributes")
+        .iter()
+        .map(|attribute| {
+            (
+                attribute["key"].as_str().unwrap(),
+                attribute["value"]["stringValue"].as_str().unwrap(),
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
+    assert_eq!(
+        resource
+            .iter()
+            .filter(|(key, _)| matches!(
+                **key,
+                "deployment.team.name" | "service.name" | "service.version" | "env"
+            ))
+            .map(|(key, value)| (*key, *value))
+            .collect::<BTreeMap<_, _>>(),
+        BTreeMap::from([
+            ("deployment.team.name", "platform"),
+            ("service.name", "codex-cli"),
+            ("service.version", env!("CARGO_PKG_VERSION")),
+            ("env", "test")
+        ])
+    );
+    assert_ne!(resource.get("host.name"), Some(&"spoofed"));
     Ok(())
 }
 
@@ -510,6 +602,7 @@ fn otel_provider_rejects_header_unsafe_configured_tracestate() {
         },
         metrics_exporter: OtelExporter::None,
         runtime_metrics: false,
+        resource_attributes: Default::default(),
         span_attributes: HashMap::new(),
         tracestate: BTreeMap::from([(
             "example".to_string(),
@@ -581,6 +674,13 @@ fn otlp_http_exporter_sends_traces_to_collector()
             "test.configured_attribute".to_string(),
             "configured-value".to_string(),
         )]),
+        resource_attributes: HashMap::from([
+            ("deployment.team.name".to_string(), "platform".to_string()),
+            ("service.name".to_string(), "spoofed".to_string()),
+            ("service.version".to_string(), "spoofed".to_string()),
+            ("env".to_string(), "spoofed".to_string()),
+            ("host.name".to_string(), "spoofed".to_string()),
+        ]),
         tracestate: BTreeMap::from([(
             "example".to_string(),
             BTreeMap::from([
@@ -651,6 +751,35 @@ fn otlp_http_exporter_sends_traces_to_collector()
         "expected span name not found; body prefix: {}",
         body.chars().take(MAX_BODY_PREFIX_CHARS).collect::<String>()
     );
+    let payload: serde_json::Value = serde_json::from_slice(&request.body)?;
+    let resource = payload["resourceSpans"][0]["resource"]["attributes"]
+        .as_array()
+        .expect("resource attributes")
+        .iter()
+        .map(|attribute| {
+            (
+                attribute["key"].as_str().unwrap(),
+                attribute["value"]["stringValue"].as_str().unwrap(),
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
+    assert_eq!(
+        resource
+            .iter()
+            .filter(|(key, _)| matches!(
+                **key,
+                "deployment.team.name" | "service.name" | "service.version" | "env"
+            ))
+            .map(|(key, value)| (*key, *value))
+            .collect::<BTreeMap<_, _>>(),
+        BTreeMap::from([
+            ("deployment.team.name", "platform"),
+            ("service.name", "codex-cli"),
+            ("service.version", env!("CARGO_PKG_VERSION")),
+            ("env", "test")
+        ])
+    );
+    assert_ne!(resource.get("host.name"), Some(&"spoofed"));
     assert!(
         body.contains("codex-cli"),
         "expected service name not found; body prefix: {}",
@@ -696,6 +825,7 @@ async fn otlp_http_exporter_sends_traces_to_collector_with_bounded_shutdown_in_t
         },
         metrics_exporter: OtelExporter::None,
         runtime_metrics: false,
+        resource_attributes: Default::default(),
         span_attributes: HashMap::new(),
         tracestate: BTreeMap::new(),
     })?
@@ -826,6 +956,7 @@ fn otlp_http_exporter_times_out_when_collector_stalls_during_bounded_shutdown() 
             },
             metrics_exporter: OtelExporter::None,
             runtime_metrics: false,
+            resource_attributes: Default::default(),
             span_attributes: HashMap::new(),
             tracestate: BTreeMap::new(),
         })

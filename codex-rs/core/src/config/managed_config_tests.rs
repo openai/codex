@@ -1512,6 +1512,7 @@ exporter = { otlp-http = { endpoint = "https://user.example/logs", protocol = "j
 trace_exporter = { otlp-grpc = { endpoint = "https://user.example:4317" } }
 metrics_exporter = "statsig"
 span_attributes = { "deployment.environment" = "user", machine = "laptop" }
+resource_attributes = { "deployment.team.name" = "user", machine = "laptop" }
 tracestate = { vendor = { tenant = "user", region = "us" }, other = { keep = "yes" } }
 "#,
     r#"
@@ -1523,6 +1524,7 @@ exporter = { otlp-http = { endpoint = "https://managed.example/logs", protocol =
 trace_exporter = "none"
 metrics_exporter = { otlp-grpc = { endpoint = "https://managed.example:4317" } }
 span_attributes = { "deployment.environment" = "production", team = "platform" }
+resource_attributes = { "deployment.team.name" = "platform", region = "us" }
 tracestate = { vendor = { tenant = "managed" }, managed = { required = "yes" } }
 "#,
     r#"
@@ -1534,6 +1536,7 @@ exporter = { otlp-http = { endpoint = "https://managed.example/logs", protocol =
 trace_exporter = "none"
 metrics_exporter = { otlp-grpc = { endpoint = "https://managed.example:4317" } }
 span_attributes = { "deployment.environment" = "production", machine = "laptop", team = "platform" }
+resource_attributes = { "deployment.team.name" = "platform", machine = "laptop", region = "us" }
 tracestate = { vendor = { tenant = "managed", region = "us" }, other = { keep = "yes" }, managed = { required = "yes" } }
 "#,
     true; "managed_exact_values_and_unmanaged_metadata"

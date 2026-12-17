@@ -16,6 +16,7 @@ use crate::metrics::validation::validate_tag_key;
 use crate::metrics::validation::validate_tag_value;
 use opentelemetry_sdk::metrics::InMemoryMetricExporter;
 use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -56,6 +57,7 @@ pub struct MetricsConfig {
     pub(crate) runtime_reader: bool,
     pub(super) statsig_settings: Option<StatsigMetricsSettings>,
     pub(crate) default_tags: BTreeMap<String, String>,
+    pub(crate) resource_attributes: HashMap<String, String>,
 }
 
 impl MetricsConfig {
@@ -91,6 +93,7 @@ impl MetricsConfig {
             runtime_reader: false,
             statsig_settings,
             default_tags: BTreeMap::new(),
+            resource_attributes: HashMap::new(),
         }
     }
 
@@ -114,7 +117,20 @@ impl MetricsConfig {
             runtime_reader: false,
             statsig_settings: None,
             default_tags: BTreeMap::new(),
+            resource_attributes: HashMap::new(),
         }
+    }
+
+    /// Add resource metadata for explicit OTLP destinations (or in-memory exports).
+    /// The built-in analytics exporter ignores these attributes.
+    pub fn with_resource_attributes(mut self, attributes: HashMap<String, String>) -> Self {
+        if !matches!(
+            self.exporter,
+            MetricsExporter::Otlp(OtelExporter::Statsig | OtelExporter::None)
+        ) {
+            self.resource_attributes = attributes;
+        }
+        self
     }
 
     /// Override the interval between periodic metric exports.

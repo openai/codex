@@ -29,6 +29,7 @@ pub(crate) fn map_otel_requirements_to_api(otel: OtelRequirementsToml) -> OtelRe
         trace_exporter: otel.trace_exporter.map(map_otel_exporter_to_api),
         metrics_exporter: otel.metrics_exporter.map(map_otel_exporter_to_api),
         span_attributes: otel.span_attributes,
+        resource_attributes: otel.resource_attributes,
         tracestate: otel.tracestate,
     }
 }

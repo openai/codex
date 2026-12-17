@@ -646,6 +646,7 @@ fn exported_logs(
         },
         metrics_exporter: OtelExporter::None,
         runtime_metrics: false,
+        resource_attributes: Default::default(),
         span_attributes: HashMap::new(),
         tracestate: BTreeMap::new(),
     })

@@ -64,6 +64,8 @@ pub struct OtelSettings {
     pub metrics_exporter: OtelExporter,
     pub runtime_metrics: bool,
     pub span_attributes: HashMap<String, String>,
+    /// Resource metadata for explicit OTLP destinations, never built-in analytics.
+    pub resource_attributes: HashMap<String, String>,
     pub tracestate: BTreeMap<String, BTreeMap<String, String>>,
 }
 

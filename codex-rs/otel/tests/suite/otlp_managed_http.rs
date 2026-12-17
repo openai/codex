@@ -147,6 +147,7 @@ pub(super) fn build_provider(
         trace_exporter: traces,
         metrics_exporter: metrics,
         runtime_metrics: false,
+        resource_attributes: Default::default(),
         span_attributes: Default::default(),
         tracestate: Default::default(),
     })?

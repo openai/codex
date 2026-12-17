@@ -82,6 +82,7 @@ let settings = OtelSettings {
     metrics_exporter: OtelExporter::None,
     runtime_metrics: false,
     span_attributes: std::collections::HashMap::new(),
+    resource_attributes: std::collections::HashMap::new(),
     tracestate: std::collections::BTreeMap::new(),
 };
 
@@ -92,6 +93,37 @@ if let Some(provider) = OtelProvider::try_new(&settings)? {
     registry.init();
 }
 ```
+
+### Custom resource attributes
+
+Use one string-to-string map to attach resource metadata to explicitly configured
+OTLP log, trace, and metric destinations (HTTP or gRPC):
+
+```toml
+[otel.resource_attributes]
+"deployment.team.name" = "platform"
+"deployment.environment.name" = "production"
+```
+
+These values appear on OTLP `ResourceLogs`, `ResourceSpans`, and
+`ResourceMetrics`, not on individual records, spans, or metric data points.
+They are not sent to Codex's built-in analytics exporter. Configuring resource
+metadata does not enable any exporter or change analytics consent.
+
+SDK resource detection is retained. Precedence, from highest to lowest, is:
+Codex-owned built-ins, configured resource attributes, then SDK-detected attributes
+(including `OTEL_RESOURCE_ATTRIBUTES`). `service.name`, `service.version`, `env`,
+and `host.name` are reserved even on signals that do not emit all of them.
+Metrics also preserve their detected `os` and `os_version` values. Omitting the
+map leaves existing resources unchanged. Existing environment-variable handling
+is preserved, but no environment variables or intermediary collector are required
+to configure this map.
+
+An empty attribute key is ignored with a startup warning; other valid entries
+are retained. Values must be strings. Managed requirements can set individual
+keys in the same map: higher-priority managed values win while unrelated user
+keys remain editable. Built-in precedence still applies to managed metadata.
+Treat these values as exported metadata and do not put credentials in them.
 
 Configured span attributes and W3C tracestate member fields are applied to
 exported trace spans and propagated trace context:

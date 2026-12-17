@@ -377,9 +377,15 @@ impl MetricsClient {
             runtime_reader,
             statsig_settings,
             default_tags,
+            resource_attributes: configured_resource_attributes,
         } = config;
 
         validate_tags(&default_tags)?;
+        crate::validate_resource_attributes(&configured_resource_attributes).map_err(|err| {
+            MetricsError::InvalidConfig {
+                message: err.to_string(),
+            }
+        })?;
 
         let statsig_disabled_metrics = if statsig_settings.is_some() {
             super::config::STATSIG_DISABLED_METRICS
@@ -393,6 +399,15 @@ impl MetricsClient {
         ));
         resource_attributes.push(KeyValue::new(ENV_ATTRIBUTE, environment));
         resource_attributes.extend(os_resource_attributes());
+        if !matches!(
+            exporter,
+            MetricsExporter::Otlp(OtelExporter::Statsig | OtelExporter::None)
+        ) {
+            resource_attributes = crate::resource_attributes::merge_resource_attributes(
+                resource_attributes,
+                &configured_resource_attributes,
+            );
+        }
 
         let resource = Resource::builder()
             .with_service_name(service_name)
