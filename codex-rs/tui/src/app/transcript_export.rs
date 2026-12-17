@@ -12,6 +12,7 @@ use cap_std::fs::Dir;
 use codex_app_server_client::TypedRequestError;
 use codex_app_server_protocol::ThreadItemPayload;
 use codex_app_server_protocol::Turn;
+use codex_app_server_protocol::TurnItemsView;
 use codex_protocol::ThreadId;
 use codex_protocol::models::local_image_label_text;
 
@@ -19,6 +20,7 @@ use super::App;
 use crate::app_event::TranscriptExportDestination;
 use crate::app_server_session::AppServerSession;
 use crate::app_server_session::HistoryHydrationScope;
+use crate::app_server_session::IncompleteExport;
 use crate::app_server_session::is_history_pagination_unsupported;
 use crate::history_cell::AgentMarkdownCell;
 use crate::history_cell::HistoryCell;
@@ -116,7 +118,7 @@ pub(super) async fn load_export_transcript(
             /*item_cursor*/ None,
             /*config*/ None,
             /*local_settings*/ None,
-            HistoryHydrationScope::Complete,
+            HistoryHydrationScope::Export,
         )
         .await
     {
@@ -125,12 +127,20 @@ pub(super) async fn load_export_transcript(
             Some(TypedRequestError::Server { source, .. })
                 if is_history_pagination_unsupported(source)
         ) {
+            let allow_excerpt = !error.is::<IncompleteExport>();
+            let full = |turn: &Turn| turn.items_view == TurnItemsView::Full;
             match app_server
                 .thread_read(thread_id, /*include_turns*/ true)
                 .await
             {
-                Ok(legacy) if !legacy.turns.is_empty() => thread = legacy,
-                _ => return Ok(visible_transcript),
+                Ok(legacy)
+                    if !legacy.turns.is_empty()
+                        && (allow_excerpt || legacy.turns.iter().all(full)) =>
+                {
+                    thread = legacy
+                }
+                _ if allow_excerpt => return Ok(visible_transcript),
+                _ => return Err(format!("could not load conversation history: {error}")),
             }
         } else {
             return Err(format!("could not load conversation history: {error}"));
