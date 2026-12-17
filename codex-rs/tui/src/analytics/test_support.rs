@@ -12,6 +12,11 @@ pub(super) async fn server() -> wiremock::MockServer {
             let start = params.get("start_date").map_or(today, |date| date.parse().unwrap());
             let end = params.get("end_date").map_or(today, |date| date.parse().unwrap());
             let route = request.url.path().rsplit('/').next().unwrap();
+            if route == "plan_limit_history" {
+                return wiremock::ResponseTemplate::new(/*s*/ 200).set_body_json(json!({
+                    "data_as_of":"2026-09-02T12:00:00Z", "coverage_complete":true, "periods":[]
+                }));
+            }
             let data = start.iter_days().take_while(|date| *date <= end).map(|date| {
                 let date = date.to_string();
                 match route {

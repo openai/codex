@@ -83,7 +83,6 @@ impl Report {
 }
 
 pub(super) struct State {
-    pub enabled: bool,
     pub report: Load<Report>,
     pub window: usize,
     pub cursor: [usize; 2],
@@ -94,7 +93,6 @@ pub(super) struct State {
 impl Default for State {
     fn default() -> Self {
         Self {
-            enabled: false,
             report: Load::Unavailable,
             window: 0,
             cursor: [0; 2],

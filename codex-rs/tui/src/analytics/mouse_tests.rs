@@ -103,7 +103,6 @@ fn clipped_controls_ignore_remapped_keys_and_obsolete_frames() {
     );
     assert!(view.zoomed);
 
-    view.plan.enabled = true;
     view.select_section(Section::Plan);
     view.plan.cursor = [2, 4];
     let retained = view.plan.cursor;

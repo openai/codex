@@ -88,7 +88,7 @@ fn dashboard_navigation_scrolls_to_selected_card() {
     let mut view = fixture::view(models::AccountKind::Consumer);
     press(&mut view, KeyCode::Char('z'));
     screen(&mut view, /*width*/ 80, /*height*/ 24);
-    press(&mut view, KeyCode::Char('6'));
+    press(&mut view, KeyCode::Char('7'));
     let output = screen(&mut view, /*width*/ 80, /*height*/ 24);
     assert!(view.scroll_offset() > 0);
     assert!(

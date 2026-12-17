@@ -70,7 +70,6 @@ fn vim_plan_navigation_preserves_independent_windows_and_collapses_old_details()
         let as_of = "2026-09-02T12:00:00Z"
             .parse::<chrono::DateTime<chrono::Utc>>()
             .unwrap();
-        view.plan.enabled = true;
         view.plan.report = Load::Ready(plan::Report {
             as_of,
             coverage_start: None,

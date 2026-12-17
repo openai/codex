@@ -3,7 +3,7 @@ source: tui/src/analytics/summary_tests.rs
 expression: "screen(&mut view, 64, 60)"
 ---
 " Usage · Plus                                                   "
-"  Overview   Usage   Messages   Plugins   Skills   Chats        "
+"  Overview   Usage   Plan   Messages   Plugins   Skills       › "
 " ────────────────────────────────────────────────────────────── "
 " g Cumulative                                                   "
 "                                                                "

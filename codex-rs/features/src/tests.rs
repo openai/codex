@@ -835,7 +835,7 @@ fn from_sources_ignores_removed_apply_patch_freeform_feature_key() {
 fn from_sources_accepts_and_ignores_removed_boolean_feature_values() {
     for enabled in [false, true] {
         let features_toml: FeaturesToml = toml::from_str(&format!(
-            "personality = {enabled}\nskill_search = {enabled}"
+            "analytics_plan_history = {enabled}\npersonality = {enabled}\nskill_search = {enabled}"
         ))
         .expect("legacy feature values should deserialize");
         let source = FeatureConfigSource {

@@ -64,8 +64,8 @@ fn analytics_exact_fit_content_has_no_scroll_hint() {
 #[test]
 fn analytics_narrow_charts_and_small_terminals_keep_valid_cursors() {
     let mut view = fixture::view(models::AccountKind::Consumer);
-    for section in ['2', '3', '4'] {
-        press(&mut view, KeyCode::Char(section));
+    for section in [Section::Usage, Section::Activity, Section::Plugins] {
+        view.select_section(section);
         press(&mut view, KeyCode::Char('r'));
         fixture::seed_reports(&mut view);
         press(&mut view, KeyCode::Home);
@@ -73,7 +73,7 @@ fn analytics_narrow_charts_and_small_terminals_keep_valid_cursors() {
             screen(&mut view, /*width*/ 28, /*height*/ 12);
             press(&mut view, KeyCode::Right);
         }
-        assert_eq!(view.sections[view.section].cursor, 29);
+        assert_eq!(view.sections[section].cursor, 29);
     }
     for _ in 0..2 {
         for width in [1, 4, 32, 107, 108] {
@@ -331,11 +331,11 @@ fn analytics_model_labels_and_tool_remainders_are_unambiguous() {
         day.values[1].label = "Other".into();
     }
     view.sections[Section::Skills].history = Load::Ready(tools);
-    press(&mut view, KeyCode::Char('3'));
+    view.select_section(Section::Activity);
     let overview = screen(&mut view, /*width*/ 140, /*height*/ 64);
     assert!(overview.contains("Friendly model"));
     assert!(overview.contains("Skills"));
-    press(&mut view, KeyCode::Char('5'));
+    view.select_section(Section::Skills);
     press(&mut view, KeyCode::Enter);
     let skills = screen(&mut view, /*width*/ 100, /*height*/ 32);
     assert!(skills.contains("Other"));
@@ -568,7 +568,7 @@ fn analytics_empty_turns_keep_geometry_and_disable_details() {
     }
     history.data.remove(/*index*/ 6);
     view.sections[Section::Activity].history = Load::Ready(history);
-    press(&mut view, KeyCode::Char('3'));
+    view.select_section(Section::Activity);
     for width in [58, 100] {
         view.sections[Section::Activity].cursor = 4;
         let populated = screen(&mut view, width, /*height*/ 38);

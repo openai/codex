@@ -312,6 +312,7 @@ fn parse_feature_requirements(
             continue;
         }
         if [
+            Feature::AnalyticsPlanHistory.key(),
             Feature::Worktrees.key(),
             Feature::DeferEnvironmentContext.key(),
             Feature::RealtimeConversation.key(),

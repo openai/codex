@@ -284,7 +284,10 @@ impl BottomPaneView for ExperimentalFeaturesView {
                     if feature.stage != ExperimentalFeatureStage::Beta
                         || matches!(
                             feature.name.as_str(),
-                            "worktrees" | "realtime_conversation" | "tui_extensions_statusline"
+                            "analytics_plan_history"
+                                | "worktrees"
+                                | "realtime_conversation"
+                                | "tui_extensions_statusline"
                         )
                     {
                         continue;

@@ -34,16 +34,6 @@ fn dashboard_cards_align_and_keep_stable_summary_heights() {
     let mut view = fixture::view(models::AccountKind::Consumer);
     press(&mut view, KeyCode::Char('z'));
     let wide = screen(&mut view, /*width*/ 144, /*height*/ 64);
-    for (left, right) in [
-        ("1 Overview", "2 Usage"),
-        ("3 Messages", "4 Plugins"),
-        ("5 Skills", "6 Chats"),
-    ] {
-        assert!(
-            wide.lines()
-                .any(|line| line.contains(left) && line.contains(right))
-        );
-    }
     assert!(!wide.contains("Coverage from"));
     let before = view.dashboard_lines(/*width*/ 140, /*height*/ 56);
     press(&mut view, KeyCode::Left);

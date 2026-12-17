@@ -50,11 +50,7 @@ fn experimental_features_keep_following_choice_at_wrap_boundary() {
 /// Experimental settings show each feature's label, description, and default state.
 #[test]
 fn experimental_features_display_metadata() {
-    for feature in [
-        Feature::AnalyticsPlanHistory,
-        Feature::LoginShellPackagePath,
-        Feature::RespectSystemProxy,
-    ] {
+    for feature in [Feature::LoginShellPackagePath, Feature::RespectSystemProxy] {
         let stage = feature.stage();
         let (app_tx, _app_rx) = tokio::sync::mpsc::unbounded_channel();
         let view = ExperimentalFeaturesView::new(
@@ -104,6 +100,7 @@ fn experimental_features_discovery_preserves_server_order_and_accepts_new_keys()
         .send(Ok(vec![
             server_feature("network_proxy"),
             server_feature("future_feature"),
+            server_feature("analytics_plan_history"),
             server_feature("worktrees"),
             server_feature("realtime_conversation"),
             server_feature("tui_extensions_statusline"),

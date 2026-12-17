@@ -14,6 +14,7 @@ fn account_layouts_show_reports_and_wrap_navigation() {
             vec![
                 Section::Summary,
                 Section::Usage,
+                Section::Plan,
                 Section::Activity,
                 Section::Plugins,
                 Section::Skills,
@@ -84,7 +85,7 @@ async fn changing_ranges_and_grouping_preserves_other_reports_and_focus() {
         ),
         context
     );
-    press(&mut view, KeyCode::Char('3'));
+    view.select_section(Section::Activity);
     press(&mut view, KeyCode::Char('r'));
     test_support::settle(&mut view).await;
     assert_eq!(view.ranges, [1, 1, 0]);
@@ -209,23 +210,26 @@ async fn account_reports_request_only_eligible_endpoints_and_refresh() {
             .await;
         let (_home, _app_server, mut view) = client::tests::connected_view(&server, plan).await;
         test_support::settle(&mut view).await;
-        let mut expected = [
+        let mut expected = vec![
             "accounts/check",
             usage,
             activity,
             "analytics/daily-plugin-usage-metrics",
             "analytics/daily-skill-usage-metrics",
             "profiles/me",
-        ]
-        .map(|endpoint| format!("/backend-api/wham/{endpoint}"));
+        ];
+        if plan == "plus" {
+            expected.push("usage/plan_limit_history");
+            assert!(view.plan.report.ready().is_some());
+        } else {
+            assert!(!view.visible_sections().contains(&Section::Plan));
+            assert!(matches!(view.plan.report, Load::Unavailable));
+        }
         expected.sort();
-        let mut paths = server
-            .received_requests()
-            .await
-            .unwrap()
-            .into_iter()
-            .filter(|request| request.url.path().starts_with("/backend-api/wham/"))
-            .map(|request| request.url.path().to_string())
+        let requests = server.received_requests().await.unwrap();
+        let mut paths = requests
+            .iter()
+            .filter_map(|request| request.url.path().strip_prefix("/backend-api/wham/"))
             .collect::<Vec<_>>();
         paths.sort();
         assert_eq!(paths, expected);
@@ -259,7 +263,7 @@ async fn account_reports_request_only_eligible_endpoints_and_refresh() {
                 .iter()
                 .filter(|request| request.url.path().starts_with("/backend-api/wham/"))
                 .count(),
-            12
+            expected.len() * 2
         );
         view.cancel_loads();
     }
@@ -446,7 +450,8 @@ fn navigation_keeps_its_row_when_sections_change() {
             positions.push(
                 rendered
                     .lines()
-                    .position(|line| line.contains("Overview") && line.contains("Usage"))
+                    .skip(/*n*/ 1)
+                    .position(|line| line.contains(view.tab_label(section)))
                     .unwrap(),
             );
         }

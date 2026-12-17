@@ -38,7 +38,6 @@ async fn resize_keeps_visible_weekly_selection_and_respects_manual_scroll() {
         history.periods.push(period);
     }
     let mut view = fixture::view(AccountKind::Consumer);
-    view.plan.enabled = true;
     view.plan.report = Load::Ready(Report::parse(history).unwrap().unwrap());
     view.plan.poll();
     view.section = Section::Plan;
@@ -119,7 +118,6 @@ async fn resize_keeps_visible_weekly_selection_and_respects_manual_scroll() {
 #[test]
 fn period_navigation_preserves_unknowns_and_resets_on_new_snapshot() {
     let mut view = fixture::view(AccountKind::Consumer);
-    view.plan.enabled = true;
     view.plan.report = Load::Ready(Report::parse(response()).unwrap().unwrap());
     view.plan.poll();
     view.section = Section::Plan;
@@ -155,7 +153,6 @@ fn period_navigation_preserves_unknowns_and_resets_on_new_snapshot() {
 #[test]
 fn unavailable_empty_and_zero_history_are_distinct() {
     let mut view = fixture::view(AccountKind::Consumer);
-    view.plan.enabled = true;
     view.section = Section::Plan;
     let mut states = Vec::new();
     states.push(
@@ -213,36 +210,20 @@ fn unavailable_empty_and_zero_history_are_distinct() {
 }
 
 #[tokio::test]
-async fn plan_gate_prevents_requests_and_unavailable_plan_does_not_block_other_reports() {
+async fn unavailable_consumer_plan_does_not_block_other_reports() {
     use crate::analytics::client;
     use crate::analytics::test_support;
     use wiremock::Mock;
     use wiremock::ResponseTemplate;
     use wiremock::matchers::path;
     let server = test_support::server().await;
-    let (_home, _server, mut view) = client::tests::connected_view(&server, "plus").await;
-    test_support::settle(&mut view).await;
-    assert!(
-        !server
-            .received_requests()
-            .await
-            .unwrap()
-            .iter()
-            .any(|request| request.url.path().ends_with("plan_limit_history"))
-    );
-    assert!(!view.visible_sections().contains(&Section::Plan));
     Mock::given(path("/backend-api/wham/usage/plan_limit_history"))
         .respond_with(ResponseTemplate::new(/*s*/ 404))
         .with_priority(/*p*/ 1)
         .expect(/*r*/ 1)
         .mount(&server)
         .await;
-    let (mut config, handle, frame) = view.connection.clone().unwrap();
-    std::sync::Arc::make_mut(&mut config)
-        .features
-        .enable(codex_features::Feature::AnalyticsPlanHistory)
-        .unwrap();
-    view.open(handle, frame, Vec::new(), config);
+    let (_home, _server, mut view) = client::tests::connected_view(&server, "plus").await;
     test_support::settle(&mut view).await;
     assert!(matches!(view.plan.report, Load::Unavailable));
     assert!(view.sections[Section::Usage].history.ready().is_some());
@@ -259,24 +240,11 @@ async fn plan_gate_prevents_requests_and_unavailable_plan_does_not_block_other_r
     view.cancel_loads();
     assert!(receiver.await.is_err());
     server.verify().await;
-    let server = test_support::server().await;
-    let (_home, _server, mut business) = client::tests::connected_view(&server, "business").await;
-    let (mut config, handle, frame) = business.connection.clone().unwrap();
-    std::sync::Arc::make_mut(&mut config)
-        .features
-        .enable(codex_features::Feature::AnalyticsPlanHistory)
-        .unwrap();
-    business.open(handle, frame, Vec::new(), config);
-    test_support::settle(&mut business).await;
-    assert!(!business.visible_sections().contains(&Section::Plan));
-    assert!(matches!(business.plan.report, Load::Unavailable));
-    server.verify().await;
 }
 
 #[test]
 fn plan_escape_collapses_details_before_closing() {
     let mut view = fixture::view(AccountKind::Consumer);
-    view.plan.enabled = true;
     view.plan.report = Load::Ready(Report::parse(response()).unwrap().unwrap());
     view.plan.poll();
     view.section = Section::Plan;
@@ -298,7 +266,6 @@ fn moving_period_selection_collapses_its_previous_details() {
         history.periods.push(older.clone());
     }
     let mut view = fixture::view(AccountKind::Consumer);
-    view.plan.enabled = true;
     view.plan.report = Load::Ready(Report::parse(history).unwrap().unwrap());
     view.plan.poll();
     view.section = Section::Plan;
@@ -348,7 +315,6 @@ fn invalid_history_returns_safe_errors() {
 fn plan_clocks_follow_preference_and_keep_utc() {
     let mut view = fixture::view(AccountKind::Consumer);
     view.clock_format = crate::clock_format::ClockFormat::TwelveHour;
-    view.plan.enabled = true;
     view.section = Section::Plan;
     view.plan.report = Load::Ready(Report::parse(response()).unwrap().unwrap());
     let rendered = view

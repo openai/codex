@@ -159,18 +159,10 @@ impl AnalyticsView {
 
     pub(super) fn visible_sections(&self) -> &'static [Section] {
         match self.account_kind() {
-            Some(AccountKind::Consumer) if self.plan.enabled => &[
-                Section::Summary,
-                Section::Usage,
-                Section::Plan,
-                Section::Activity,
-                Section::Plugins,
-                Section::Skills,
-                Section::Chats,
-            ],
             Some(AccountKind::Consumer) => &[
                 Section::Summary,
                 Section::Usage,
+                Section::Plan,
                 Section::Activity,
                 Section::Plugins,
                 Section::Skills,

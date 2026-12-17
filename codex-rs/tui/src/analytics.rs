@@ -151,9 +151,6 @@ impl AnalyticsView {
             .into_iter()
             .map(|model| (model.model, model.display_name))
             .collect();
-        self.plan.enabled = config
-            .features
-            .enabled(codex_features::Feature::AnalyticsPlanHistory);
         self.connection = Some((config, handle, frame));
         self.is_done = false;
         self.show_help = false;

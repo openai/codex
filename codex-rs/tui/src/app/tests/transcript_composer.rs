@@ -271,7 +271,7 @@ async fn analytics_menu_reopen_preserves_navigation_and_explicit_view_selects_su
                     &tui.terminal,
                 ));
                 if screens.is_empty() && text.contains("Lifetime tokens") {
-                    press_key(&mut app, &mut tui, &mut app_server, KeyCode::Char('4')).await?;
+                    press_key(&mut app, &mut tui, &mut app_server, KeyCode::Char('5')).await?;
                     continue;
                 }
                 if text.contains("Lifetime tokens")
