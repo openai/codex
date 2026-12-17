@@ -114,6 +114,7 @@ pub use compression::existing_rollout_path;
 pub use compression::open_bounded_rollout_line_reader;
 pub use compression::open_rollout_line_reader;
 pub use compression::plain_rollout_path;
+pub use compression::read_bounded_rollout_lines;
 pub use compression::read_rollout_lines;
 pub use compression::spawn_rollout_compression_worker;
 pub use seekable_reader::open_rollout_seekable_reader;

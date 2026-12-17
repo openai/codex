@@ -78,6 +78,19 @@ async fn full_history_load_preserves_records_and_errors_across_representations()
         serde_json::to_value(&expected)?
     );
 
+    // The final record has no newline. Charge decoded bytes, including the CRLFs.
+    let read = |limit| {
+        read_bounded_rollout_lines(&path, limit, |lines| lines.collect::<io::Result<Vec<_>>>())
+    };
+    assert_eq!(
+        read(contents.len()).await?,
+        contents.lines().collect::<Vec<_>>()
+    );
+    assert_eq!(
+        read(contents.len() - 1).await.unwrap_err().kind(),
+        io::ErrorKind::FileTooLarge
+    );
+
     for bytes in [b" \r\n\n".as_slice(), b"valid utf8\n\xff".as_slice()] {
         fs::write(&path, bytes)?;
         let plain = RolloutRecorder::load_rollout_items(&path)

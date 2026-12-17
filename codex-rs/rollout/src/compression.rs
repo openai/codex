@@ -17,6 +17,7 @@ mod path_metadata;
 mod read_diagnostics;
 mod read_metrics;
 
+pub use blocking_reader::read_bounded_rollout_lines;
 pub use blocking_reader::read_rollout_lines;
 use error_metrics::FailureMetric;
 pub(crate) use path_metadata::existing_rollout_with_metadata_sync;

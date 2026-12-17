@@ -540,25 +540,25 @@ async fn feedback_turn_metadata_from_rollout(
     rollout_path: &Path,
     turn_id: Option<&str>,
 ) -> Option<FeedbackRolloutMetadata> {
-    let reader = codex_rollout::open_bounded_rollout_line_reader(
+    let turn_id = turn_id.map(str::to_owned);
+    codex_rollout::read_bounded_rollout_lines(
         rollout_path,
         codex_feedback::MAX_DECODED_UPLOAD_BYTES,
+        move |lines| feedback_turn_metadata(lines, turn_id.as_deref()),
     )
     .await
-    .ok()?;
-    feedback_turn_metadata(reader, turn_id).await
+    .ok()
 }
 
-async fn feedback_turn_metadata(
-    mut reader: codex_rollout::RolloutLineReader,
+fn feedback_turn_metadata(
+    lines: &mut dyn Iterator<Item = std::io::Result<String>>,
     turn_id: Option<&str>,
-) -> Option<FeedbackRolloutMetadata> {
+) -> std::io::Result<FeedbackRolloutMetadata> {
     let mut prompt_hash = None;
     let mut turn = None;
-    loop {
-        let raw = match reader.next_line().await {
-            Ok(Some(raw)) => raw,
-            Ok(None) => break,
+    for line in lines {
+        let raw = match line {
+            Ok(raw) => raw,
             Err(err) if err.kind() == std::io::ErrorKind::FileTooLarge => {
                 // Keep the session prompt and any explicit match. A partial scan
                 // cannot tell us which turn was last.
@@ -567,7 +567,7 @@ async fn feedback_turn_metadata(
                 }
                 break;
             }
-            Err(_) => return None,
+            Err(err) => return Err(err),
         };
         let Ok(line) = codex_rollout::parse_rollout_line(&raw) else {
             continue;
@@ -588,7 +588,7 @@ async fn feedback_turn_metadata(
             _ => {}
         }
     }
-    Some(FeedbackRolloutMetadata {
+    Ok(FeedbackRolloutMetadata {
         model_and_effort: turn,
         prompt_hash,
     })
@@ -860,14 +860,15 @@ mod tests {
 
         // Stop midway through the second turn, after the requested one.
         let limit = std::fs::read(&rollout_path).unwrap().len() - 2;
-        let reader = || codex_rollout::open_bounded_rollout_line_reader(&rollout_path, limit);
-        assert_eq!(
-            feedback_turn_metadata(reader().await.unwrap(), Some("turn-1")).await,
-            expected
-        );
+        let read = |turn_id| {
+            codex_rollout::read_bounded_rollout_lines(&rollout_path, limit, move |lines| {
+                feedback_turn_metadata(lines, turn_id)
+            })
+        };
+        assert_eq!(read(Some("turn-1")).await.ok(), expected);
         for turn_id in [None, Some("turn-2")] {
             assert_eq!(
-                feedback_turn_metadata(reader().await.unwrap(), turn_id).await,
+                read(turn_id).await.ok(),
                 Some(FeedbackRolloutMetadata {
                     model_and_effort: None,
                     prompt_hash: Some(normalized_prompt_hash("actual developer prompt")),

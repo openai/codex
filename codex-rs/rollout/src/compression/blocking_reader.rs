@@ -14,7 +14,7 @@ use super::BlockingLineReader;
 use super::ReadFailureSource;
 use super::ReadMetrics;
 use super::RolloutLineReaderInner;
-use super::open_rollout_line_reader;
+use super::open_line_reader;
 
 /// Opens a fresh reader and processes its lines on the shared blocking worker.
 pub async fn read_rollout_lines<T, F>(path: &Path, read: F) -> io::Result<T>
@@ -22,7 +22,29 @@ where
     T: Send + 'static,
     F: FnOnce(&mut dyn Iterator<Item = io::Result<String>>) -> io::Result<T> + Send + 'static,
 {
-    let reader = open_rollout_line_reader(path).await?;
+    read_lines(path, /*max_bytes*/ None, read).await
+}
+
+/// Like [`read_rollout_lines`], with a limit on decoded bytes including line delimiters.
+/// The iterator yields [`io::ErrorKind::FileTooLarge`] if the rollout exceeds the limit.
+pub async fn read_bounded_rollout_lines<T, F>(
+    path: &Path,
+    max_bytes: usize,
+    read: F,
+) -> io::Result<T>
+where
+    T: Send + 'static,
+    F: FnOnce(&mut dyn Iterator<Item = io::Result<String>>) -> io::Result<T> + Send + 'static,
+{
+    read_lines(path, Some(max_bytes), read).await
+}
+
+async fn read_lines<T, F>(path: &Path, max_bytes: Option<usize>, read: F) -> io::Result<T>
+where
+    T: Send + 'static,
+    F: FnOnce(&mut dyn Iterator<Item = io::Result<String>>) -> io::Result<T> + Send + 'static,
+{
+    let reader = open_line_reader(path, max_bytes).await?;
     let lines: BlockingLineReader = match reader.inner {
         RolloutLineReaderInner::Plain(lines) => {
             // The fresh reader has no buffered data to preserve when converting the file.
