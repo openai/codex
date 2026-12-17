@@ -133,6 +133,8 @@ async fn ripgrep_rollout_paths(
     }
 
     let mut command = Command::from(codex_utils_process::background_command(rg_command));
+    // User ripgrep settings can filter out rollouts or add color codes to paths.
+    command.arg("--no-config");
     // A NUL-only file listing does not flush through ripgrep's line buffer. A one-match
     // count adds a newline after each NUL-delimited path and still stops at the first hit.
     command.args(["--count", "--max-count", "1", "--null"]);
