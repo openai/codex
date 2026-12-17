@@ -17,6 +17,7 @@ use codex_model_provider_info::WireApi;
 use codex_model_provider_info::is_azure_provider_name;
 use codex_model_provider_info::uses_builtin_auth;
 use codex_utils_redacted_string::RedactedString;
+use indexmap::IndexSet;
 use serde::Deserialize;
 use toml::Value;
 
@@ -164,8 +165,29 @@ pub(super) fn expand(
     Ok(Some(source))
 }
 
-/// Apply the implicit gateway permission after normal precedence has selected
-/// one admin allowlist. Its first entry is the default for an unset selection.
+/// Only the effective server list can extend MDM. Unioning all server layers
+/// would restore providers that a higher-priority server policy removed.
+pub(super) fn extend_mdm_allowlist<'a>(
+    allowed: &mut Vec<String>,
+    layers: &'a [ComposableRequirementsLayer],
+) -> Option<&'a RequirementSource> {
+    let mut ids: IndexSet<_> = allowed.drain(..).collect();
+    let mut added_by = None;
+    for layer in layers.iter().rev() {
+        if matches!(layer.source, RequirementSource::EnterpriseManaged { .. })
+            && let Some(server) = &layer.domain_fields.allowed_model_providers
+        {
+            let previous_len = ids.len();
+            ids.extend(server.iter().cloned());
+            added_by = (ids.len() > previous_len).then_some(&layer.source);
+            break;
+        }
+    }
+    allowed.extend(ids);
+    added_by
+}
+
+/// The gateway is always allowed and comes first for an unset selection.
 pub(super) fn include_gateway(
     requirements: &mut ConfigRequirementsWithSources,
     source: RequirementSource,

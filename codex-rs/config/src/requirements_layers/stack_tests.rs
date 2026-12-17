@@ -5,6 +5,7 @@
 use super::super::RequirementsLayerEntry;
 use super::RequirementsCompositionError;
 use super::compose_requirements_for_hostname;
+use crate::ConfigLayerStack;
 use crate::ConfigRequirements;
 use crate::ConfigRequirementsToml;
 use crate::ConfigRequirementsWithSources;
@@ -1217,13 +1218,17 @@ scopes = ["gateway.access", "offline_access"]
 "#;
 
 fn mdm_gateway() -> RequirementsLayerEntry {
+    mdm_gateway_with("")
+}
+
+fn mdm_gateway_with(settings: &str) -> RequirementsLayerEntry {
     RequirementsLayerEntry::from_toml(
         RequirementSource::MdmManagedPreferences {
             domain: "com.openai.codex".into(),
             key: "requirements_toml_base64".into(),
         },
         format!(
-            "[gateway]\nbase_url = 'https://new.example/team/'\n[gateway.auth]\n{GATEWAY_AUTH}"
+            "{settings}\n[gateway]\nbase_url = 'https://new.example/team/'\n[gateway.auth]\n{GATEWAY_AUTH}"
         ),
     )
 }
@@ -1282,7 +1287,7 @@ requires_openai_auth = false
 }
 
 #[test]
-fn gateway_adds_itself_to_the_winning_list_without_trusting_a_lower_local_file() {
+fn mdm_gateway_accepts_server_providers_without_trusting_a_lower_local_file() {
     let system = RequirementsLayerEntry::from_toml(
         RequirementSource::SystemRequirementsToml {
             file: AbsolutePathBuf::from_absolute_path(
@@ -1300,6 +1305,9 @@ fn gateway_adds_itself_to_the_winning_list_without_trusting_a_lower_local_file()
     let policy = compose(vec![system.clone(), cloud.clone(), mdm_gateway()])
         .unwrap()
         .unwrap();
+    let mdm = mdm_gateway_with("allowed_model_providers = []");
+    let empty = compose(vec![system, cloud, mdm]).unwrap().unwrap();
+    assert_eq!(empty, policy);
     assert_eq!(
         policy.allowed_model_providers,
         Some(vec!["gateway".into(), "company".into(), "openai".into()])
@@ -1307,18 +1315,55 @@ fn gateway_adds_itself_to_the_winning_list_without_trusting_a_lower_local_file()
     assert_eq!(policy.chatgpt_base_url, None);
     assert_eq!(policy.model_provider, None);
     assert_eq!(policy.model_providers.unwrap()["company"].base_url, None);
+}
 
-    let mdm = RequirementsLayerEntry::from_toml(
-        mdm_gateway().source,
-        "allowed_model_providers = []\n[gateway]\nbase_url = 'https://gateway.example'",
+#[test]
+fn mdm_gateway_falls_back_only_for_a_stale_saved_provider() -> anyhow::Result<()> {
+    let mdm = mdm_gateway_with("allowed_model_providers = []");
+    let cloud = layer("remote", "Policy", "allowed_model_providers = ['openai']");
+    let policy = super::compose_requirements([cloud, mdm])?.unwrap();
+    let requirements = ConfigRequirements::try_from(policy.clone())?;
+    let stack = ConfigLayerStack::new(vec![], requirements, policy.into_toml())?;
+    let file = AbsolutePathBuf::from_absolute_path(std::env::temp_dir().join("config.toml"))?;
+    let ollama = toml::toml! { model_provider = "ollama" };
+    let openai = toml::toml! { model_provider = "openai" };
+    let stale = stack.with_user_config(&file, ollama.clone().into())?;
+    let approved = stack.with_user_config(&file, openai.into())?;
+    let explicit = stale.clone().with_session_config(ollama.into())?;
+    assert!(!explicit.requirements_toml().allows_model_provider("ollama"));
+
+    let cases = [
+        (stale, "gateway"),
+        (approved, "openai"),
+        (explicit, "ollama"),
+    ];
+    for (layers, expected) in cases {
+        let config = layers.effective_config();
+        assert_eq!(config["model_provider"].as_str(), Some(expected));
+    }
+    Ok(())
+}
+
+#[test]
+fn mdm_gateway_combines_its_providers_with_only_the_effective_server_list() -> anyhow::Result<()> {
+    let baseline = layer("base", "Baseline", "allowed_model_providers = ['removed']");
+    let cloud = layer(
+        "remote",
+        "Policy",
+        "allowed_model_providers = ['shared', 'gateway', 'openai']",
     );
-    let policy = compose(vec![system, cloud, mdm]).unwrap().unwrap();
-    assert_eq!(
-        policy.chatgpt_base_url.as_deref(),
-        Some("https://local.example")
+    let mdm = mdm_gateway_with(
+        "allowed_model_providers = ['company', 'shared']\nmodel_provider = 'gateway'",
     );
-    assert_eq!(policy.allowed_model_providers, Some(vec!["gateway".into()]));
-    assert_eq!(policy.model_provider.as_deref(), Some("gateway"));
+    let source = RequirementSource::composite([mdm.source.clone(), cloud.source.clone()]);
+    let policy = super::compose_requirements([baseline, cloud, mdm])?.unwrap();
+    let allowed = policy.allowed_model_providers.as_ref().unwrap();
+    assert_eq!(allowed.value, ["gateway", "company", "shared", "openai"]);
+    assert_eq!(allowed.source, source);
+    let policy = policy.into_toml();
+    assert!(policy.allows_model_provider("gateway"));
+    assert!(!policy.allows_model_provider("openai"));
+    Ok(())
 }
 
 #[test]

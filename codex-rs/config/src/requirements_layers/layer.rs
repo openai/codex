@@ -252,6 +252,7 @@ impl ComposableRequirementsLayer {
             regular_toml,
             domain_fields: DomainMergedRequirementsFields {
                 gateway: requirements.gateway,
+                allowed_model_providers: requirements.allowed_model_providers,
                 rules: requirements.rules,
                 hooks: requirements.hooks,
                 permissions: requirements.permissions,
@@ -265,6 +266,7 @@ impl ComposableRequirementsLayer {
 #[derive(Clone, Debug)]
 pub(super) struct DomainMergedRequirementsFields {
     pub(super) gateway: Option<Box<crate::GatewayRequirementsToml>>,
+    pub(super) allowed_model_providers: Option<Vec<String>>,
     pub(super) rules: Option<RequirementsExecPolicyToml>,
     pub(super) hooks: Option<ManagedHooksRequirementsToml>,
     pub(super) permissions: Option<crate::config_requirements::PermissionsRequirementsToml>,

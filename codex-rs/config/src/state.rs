@@ -1008,7 +1008,19 @@ impl ConfigLayerStack {
     pub fn effective_config(&self) -> TomlValue {
         let mut merged = TomlValue::Table(toml::map::Map::new());
         for layer in self.layers_low_to_high() {
-            let values = self.normalized_layer_values(&layer.name.effective_values(&layer.config));
+            let mut values =
+                self.normalized_layer_values(&layer.name.effective_values(&layer.config));
+            // A second allowed provider lifts the implicit gateway pin. Fall back only
+            // for a saved user preference, leaving explicit session requests to validation.
+            if self.requirements.gateway_enrolled
+                && self.required_model_provider().is_none()
+                && matches!(layer.name, ConfigLayerSource::User { .. })
+                && let Some(TomlValue::String(id)) = values.get_mut("model_provider")
+                && let Some(allowed) = &self.requirements_toml.allowed_model_providers
+                && !allowed.contains(id)
+            {
+                *id = "gateway".to_owned();
+            }
             merge_normalized_toml_values(&mut merged, values);
         }
         if let Some(definitions) = &self.model_provider_requirements {
