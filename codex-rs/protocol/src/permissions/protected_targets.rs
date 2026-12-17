@@ -265,6 +265,17 @@ impl super::FileSystemSandboxPolicy {
     }
 }
 
+/// Resolve a literal denial on the execution host, retaining any missing suffix.
+/// A cycle has no destination that a mount-based sandbox could protect.
+pub fn resolve_denied_path(path: &Path) -> io::Result<PathBuf> {
+    protected_link_paths(path.to_owned(), /*metadata_link*/ None)?
+        .into_iter()
+        .find_map(|(path, protection)| {
+            (protection == Protection::Subtree).then(|| path.into_path_buf())
+        })
+        .ok_or_else(|| io::Error::other(format!("cyclic denied path {}", path.display())))
+}
+
 /// Keep each symlink in the chain from being retargeted. Metadata protection covers the first
 /// missing component. A literal read denial must keep the full suffix so siblings remain readable.
 fn protected_link_paths(
@@ -352,6 +363,13 @@ fn protected_link_paths(
                     {
                         terminal = Protection::Entry;
                     }
+                }
+                // Keep the resolved prefix and the entire denied suffix. The
+                // Linux mount plan rejects inaccessible paths in a live view.
+                #[cfg(target_os = "linux")]
+                Err(err) if literal_denial && err.kind() == io::ErrorKind::PermissionDenied => {
+                    path.pop();
+                    unresolved_suffix.push(part.as_os_str());
                 }
                 Err(err) if absent(&err) => {}
                 Err(err) => return Err(err),

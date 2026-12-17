@@ -85,7 +85,13 @@ impl<'a> PathAccessMatcher<'a> {
         if paths.has_ambiguous_root {
             return FileSystemAccessMode::Deny;
         }
-        paths
+        self.matching_rule(path)
+            .map(|(_, access)| access)
+            .unwrap_or(FileSystemAccessMode::Deny)
+    }
+
+    fn matching_rule(&self, path: &PathUri) -> Option<(usize, FileSystemAccessMode)> {
+        self.paths()
             .entries
             .iter()
             .filter_map(|entry| {
@@ -94,8 +100,6 @@ impl<'a> PathAccessMatcher<'a> {
                     .then_some((depth, entry.access))
             })
             .max()
-            .map(|(_, access)| access)
-            .unwrap_or(FileSystemAccessMode::Deny)
     }
 
     pub(crate) fn has_full_disk_write_access(&self) -> bool {
@@ -141,5 +145,43 @@ impl<'a> PathAccessMatcher<'a> {
             .writable_paths()
             .any(|root| path.starts_with(root) && root.starts_with(protected)))
         .then_some(*metadata)
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl FileSystemSandboxPolicy {
+    /// A physical deny found through a link or glob can only be reopened
+    /// by a more specific rule at the target. An alias grant alone never suffices.
+    pub fn allows_reopening(
+        &self,
+        cwd: &std::path::Path,
+        target: &std::path::Path,
+        denied: &std::path::Path,
+        requested: FileSystemAccessMode,
+    ) -> bool {
+        let Ok(denied) = codex_utils_absolute_path::AbsolutePathBuf::from_absolute_path(denied)
+        else {
+            return false;
+        };
+        let denied = PathUri::from(denied);
+        super::with_local_policy_context(target, cwd, |path, ctx| {
+            let matcher = PathAccessMatcher::new(Cow::Borrowed(self), *ctx);
+            if !path.starts_with(&denied)
+                || !matcher.matching_rule(path).is_some_and(|(depth, _)| {
+                    denied.lexical_depth().is_some_and(|parent| depth > parent)
+                })
+            {
+                return false;
+            }
+            match requested {
+                FileSystemAccessMode::Read => matcher.resolve_access(path).can_read(),
+                FileSystemAccessMode::Write => {
+                    matcher.metadata_write_denial(path).is_none()
+                        && self.can_write_local_path_with_cwd(target, cwd)
+                }
+                FileSystemAccessMode::Deny => false,
+            }
+        })
+        .unwrap_or(false)
     }
 }

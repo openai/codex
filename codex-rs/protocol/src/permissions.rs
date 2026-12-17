@@ -48,6 +48,7 @@ use enforcement::RootResolution;
 pub use local_aliases::LocalFileSystemPolicyMatcher;
 #[cfg(target_os = "macos")]
 pub use protected_targets::SeatbeltEntries;
+pub use protected_targets::resolve_denied_path;
 pub use windows_glob::WindowsDenyReadGlobScan;
 pub use windows_glob::windows_deny_read_glob_scan;
 

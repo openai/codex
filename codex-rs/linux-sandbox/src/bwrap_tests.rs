@@ -115,7 +115,8 @@ fn proc_self_fd_access_follows_masks_and_the_final_proc_mount() {
         ("/proc/cpuinfo", false, ProcAccess::Inherited),
         ("/proc/self/environ", false, ProcAccess::Inherited),
         ("/proc/self/fd", false, ProcAccess::Hidden),
-        ("/proc", true, ProcAccess::Fresh),
+        ("/proc", false, ProcAccess::Hidden),
+        ("/etc/passwd", true, ProcAccess::Fresh),
     ] {
         let mut policy = FileSystemSandboxPolicy::read_only();
         let denied_path = AbsolutePathBuf::from_absolute_path(denied).expect("absolute path");
@@ -123,6 +124,12 @@ fn proc_self_fd_access_follows_masks_and_the_final_proc_mount() {
             denied_path.into(),
             FileSystemAccessMode::Deny,
         ));
+        if denied == "/proc" {
+            let error = create_filesystem_args(&policy, Path::new("/"), BwrapOptions::default())
+                .unwrap_err();
+            let message = error.to_string();
+            assert!(message.contains("deny-read path /proc with a fresh procfs"));
+        }
         let plan = create_filesystem_args(
             &policy,
             Path::new("/"),
@@ -1043,6 +1050,7 @@ fn non_utf8_daemon_socket_mask_path_is_rejected() {
         finish_bind(
             &mut Vec::new(),
             &mut proc_self_fd_access,
+            Path::new("/"),
             Path::new("/"),
             &BTreeSet::from([daemon_directory]),
         )

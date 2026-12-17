@@ -3,9 +3,14 @@
 use super::LONG_TIMEOUT_MS;
 use super::codex_linux_sandbox_exe;
 use super::create_env_from_core_vars;
+use super::expect_denied;
 use super::run_cmd_result_with_permission_profile_for_cwd;
 use super::should_skip_bwrap_tests;
 use FileSystemAccessMode::Deny;
+use FileSystemAccessMode::Read;
+use FileSystemAccessMode::Write;
+use codex_protocol::error::CodexErrorDetails;
+use codex_protocol::error::SandboxErr;
 use codex_protocol::models::PermissionProfile;
 use codex_protocol::permissions::FileSystemAccessMode;
 use codex_protocol::permissions::FileSystemPath;
@@ -448,4 +453,271 @@ printf 'allowed\n' > allowed.txt
 
 fn entry(path: AbsolutePathBuf, access: FileSystemAccessMode) -> FileSystemSandboxEntry {
     FileSystemSandboxEntry::new(path.into(), access)
+}
+
+fn minimal_reads() -> FileSystemSandboxPolicy {
+    let value = FileSystemSpecialPath::Minimal;
+    let helper = AbsolutePathBuf::try_from(codex_linux_sandbox_exe().parent().unwrap()).unwrap();
+    FileSystemSandboxPolicy::restricted(vec![
+        FileSystemSandboxEntry::new(FileSystemPath::Special { value }, Read),
+        entry(helper, Read),
+    ])
+}
+
+#[tokio::test]
+async fn fresh_procfs_cannot_reopen_a_denied_file() {
+    if should_skip_bwrap_tests().await {
+        return;
+    }
+    let proc = AbsolutePathBuf::from_absolute_path("/proc").unwrap();
+    let mut policy = minimal_reads();
+    policy
+        .entries
+        .extend([entry(proc.join("version"), Deny), entry(proc, Read)]);
+    let profile =
+        PermissionProfile::from_runtime_permissions(&policy, NetworkSandboxPolicy::Enabled);
+    let result = super::run_cmd_result_with_permission_profile(
+        &["/bin/cat", "/proc/version"],
+        profile,
+        LONG_TIMEOUT_MS,
+        /*use_legacy_landlock*/ false,
+    )
+    .await;
+    let output = expect_denied(result, "procfs must preserve the denial");
+    assert!(output.stdout.text.is_empty() && output.stderr.text.contains("/proc/version"));
+}
+
+#[test_case::test_case(FileSystemAccessMode::Read; "read_alias")]
+#[test_case::test_case(FileSystemAccessMode::Write; "write_alias")]
+#[tokio::test]
+async fn alias_grant_cannot_reopen_a_denied_child(
+    access: FileSystemAccessMode,
+) -> std::io::Result<()> {
+    if should_skip_bwrap_tests().await {
+        return Ok(());
+    }
+    use std::fs;
+    use std::os::unix::fs::symlink;
+    let temp = tempfile::tempdir()?;
+    let fixture = AbsolutePathBuf::try_from(temp.path())?;
+    let workspace = fixture.join("workspace");
+    let denied = workspace.join("private");
+    let child = denied.join("child");
+    let alias = fixture.join("extra");
+    fs::create_dir_all(&child)?;
+    fs::write(child.join("canary"), "protected")?;
+    symlink(&child, &alias)?;
+
+    let shell = async |script: &str, policy: &FileSystemSandboxPolicy| {
+        run_cmd_result_with_permission_profile_for_cwd(
+            &["/bin/sh", "-c", script],
+            workspace.clone(),
+            PermissionProfile::from_runtime_permissions(policy, NetworkSandboxPolicy::Enabled),
+            create_env_from_core_vars(),
+            LONG_TIMEOUT_MS,
+            /*use_legacy_landlock*/ false,
+        )
+        .await
+    };
+    let (mut policy, probe) = if access == Write {
+        (FileSystemSandboxPolicy::read_only(), ": > ../extra/canary")
+    } else {
+        (minimal_reads(), "cat ../extra/canary")
+    };
+    policy.entries.extend([
+        entry(workspace.clone(), Write),
+        entry(denied, Deny),
+        entry(alias.clone(), access),
+    ]);
+    let err = shell(probe, &policy)
+        .await
+        .expect_err("alias into denied subtree");
+    let CodexErrorDetails::Sandbox(SandboxErr::Denied { output, .. }) = err.details() else {
+        panic!("expected a sandbox denial, got {err:?}");
+    };
+    assert!(output.stderr.text.contains("beneath denied path"));
+    assert!(output.stdout.text.is_empty());
+    assert_eq!(fs::read_to_string(child.join("canary"))?, "protected");
+
+    if access == Write {
+        return Ok(());
+    }
+    // Mirror the denial through the parent alias while keeping public children readable.
+    fs::remove_file(&alias)?;
+    symlink(&workspace, &alias)?;
+    fs::write(workspace.join("public"), "public")?;
+
+    // Both links already have a view. A redundant bind fails verification.
+    let library = fixture.join("library");
+    fs::create_dir_all(library.join("data"))?;
+    fs::write(library.join("data/item"), "item")?;
+    symlink("data", library.join("directory-link"))?;
+    symlink(library.join("data/item"), library.join("file-link"))?;
+    // The first hop is in the library but the executable is not.
+    write_executable(
+        fixture.join("binary").as_path(),
+        "#!/bin/sh\necho granted\n",
+    )?;
+    symlink("..", library.join("up"))?;
+    symlink("up/binary", library.join("tool"))?;
+    symlink("tool", library.join("launch"))?;
+    // A second bind must not expose the ungranted sibling.
+    let outside = fixture.join("outside");
+    fs::create_dir(&outside)?;
+    fs::write(outside.join("public"), "visible")?;
+    fs::write(outside.join("private"), "secret")?;
+    symlink("../outside", library.join("partial"))?;
+    // Only the alias is granted. A nested relative link must use that same
+    // view, including masks whose physical name cannot be encoded in UTF-8.
+    let sdk = fixture.join("sdk");
+    let view = fixture.join("view");
+    let secret = sdk.join(std::ffi::OsStr::from_bytes(b"\xff"));
+    fs::create_dir(&sdk)?;
+    fs::write(&secret, "secret")?;
+    fs::write(sdk.join("�"), "peer")?;
+    symlink(&sdk, &view)?;
+    symlink("�", sdk.join("tool"))?;
+    fs::create_dir(sdk.join("bin"))?;
+    symlink("..", sdk.join("bin/up"))?;
+    symlink("up/�", sdk.join("bin/reader"))?;
+    symlink("sdk/bin", fixture.join("bin"))?;
+    symlink(secret, fixture.join("deny"))?;
+    fs::create_dir(sdk.join("out"))?;
+    fs::write(sdk.join("out/key"), "private")?;
+    symlink("../view/�", library.join("from-view"))?;
+    fs::create_dir(library.join("private"))?;
+    fs::write(library.join("private/key"), "private")?;
+    symlink(library.join("private/key"), fixture.join("blocked"))?;
+    let real = fixture.join("real");
+    fs::create_dir_all(real.join(".codex"))?;
+    symlink(&real, fixture.join("work"))?;
+    fs::create_dir(workspace.join(".codex"))?;
+    for (path, mode) in [
+        (library.join("data"), Write),
+        (library.join("data/later"), Deny),
+        (library.clone(), Read),
+        (library.join("directory-link"), Read),
+        (library.join("file-link"), Read),
+        (library.join("launch"), Read),
+        (outside.join("public"), Read),
+        (library.join("partial"), Read),
+        (view.clone(), Read),
+        (view.join("out"), Write),
+        (sdk.join("out/key"), Deny),
+        (library.join("from-view"), Read),
+        (library.join("private"), Deny),
+        (fixture.join("blocked"), Deny),
+        (fixture.join("work"), Write),
+        (real.join(".codex"), Read),
+        (view.join("tool"), Read),
+        (fixture.join("bin"), Read),
+        (fixture.join("bin/reader"), Read),
+        (fixture.join("deny"), Deny),
+        (workspace.join(".codex"), Read),
+    ] {
+        policy.entries.push(entry(path, mode));
+    }
+    let script = r#"set -eu
+if cat "../extra/private/child/canary" 2>/dev/null; then exit 1; fi
+test "$(cat "../library/directory-link/item" "../library/file-link")" = itemitem
+test "$(../library/launch)" = granted
+test "$(cat "../library/partial/public")" = visible
+if cat "../library/partial/private" 2>/dev/null; then exit 2; fi
+test "$(cat "../view/tool")" = peer
+test "$(cat "../bin/reader")" = peer
+test "$(cat "../library/from-view")" = peer
+for secret in ../view/out/key ../sdk/out/key ../library/private/key; do
+    if cat "$secret" 2>/dev/null || (: > "$secret") 2>/dev/null; then exit 4; fi
+done
+if (: > ../real/.codex/policy) 2>/dev/null; then exit 5; fi
+printf ok > ../sdk/out/public
+printf ok > ../real/public
+if cat "../view/$(printf '\377')" 2>/dev/null; then exit 3; fi
+cat "../extra/public""#;
+    let output = shell(script, &policy).await.unwrap();
+    assert_eq!(output.exit_code, 0, "{output:?}");
+    assert_eq!(output.stdout.text, "public");
+
+    assert_eq!(fs::read(sdk.join("out/key"))?, b"private");
+    assert_eq!(fs::read(sdk.join("out/public"))?, b"ok");
+    assert_eq!(fs::read(real.join("public"))?, b"ok");
+
+    symlink("workspace/later", fixture.join("deny-link"))?;
+    policy.entries.push(entry(fixture.join("deny-link"), Deny));
+    let err = shell(": > marker", &policy)
+        .await
+        .expect_err("missing alias mask");
+    let CodexErrorDetails::Sandbox(SandboxErr::Denied { output, .. }) = err.details() else {
+        panic!("expected a sandbox denial, got {err:?}");
+    };
+    assert!(output.stderr.text.contains("with missing denied path"));
+    assert!(!workspace.join("marker").exists());
+    assert!(!workspace.join("later").exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn later_bind_cannot_redirect_an_earlier_views_mask() -> std::io::Result<()> {
+    use std::fs;
+    use std::os::unix::fs::symlink;
+    if should_skip_bwrap_tests().await {
+        return Ok(());
+    }
+    let temp = tempfile::tempdir()?;
+    let base = AbsolutePathBuf::try_from(temp.path())?;
+    for dir in [
+        "cwd",
+        "a/w/sub",
+        "a/data/child/private",
+        "z/view/w/sub",
+        "z/zz",
+        "view/data/child",
+        "view/other/child",
+    ] {
+        fs::create_dir_all(base.join(dir))?;
+    }
+    symlink("../a/w", base.join("view/w"))?;
+    symlink("../../data", base.join("a/w/sub/link"))?;
+    symlink("z/zz", base.join("zz"))?;
+    symlink("../view", base.join("z/zz/bridge"))?;
+    symlink("../../a/data", base.join("z/view/other"))?;
+    symlink("../../other", base.join("z/view/w/sub/link"))?;
+    let child = base.join("a/data/child");
+    fs::write(child.join("private/key"), "secret")?;
+    fs::write(child.join("public"), "public")?;
+
+    let mut policy = minimal_reads();
+    // The last bind redirects view/w/sub/link from view/data to view/other.
+    // Both earlier child binds must retain their own copy of the mask.
+    for name in [
+        "cwd",
+        "view/data",
+        "view/other",
+        "view/w",
+        "view/w/sub/link/child",
+        "zz",
+        "zz/bridge/other/child",
+        "zz/bridge/w/sub",
+    ] {
+        policy.entries.push(entry(base.join(name), Read));
+    }
+    policy.entries.push(entry(child.join("private"), Deny));
+    let script = r#"set -eu
+for path in ../view/data ../view/other; do
+    cat "$path/child/public"
+    if cat "$path/child/private/key"; then exit 1; fi
+done"#;
+    let output = run_cmd_result_with_permission_profile_for_cwd(
+        &["/bin/sh", "-c", script],
+        base.join("cwd"),
+        PermissionProfile::from_runtime_permissions(&policy, NetworkSandboxPolicy::Enabled),
+        create_env_from_core_vars(),
+        LONG_TIMEOUT_MS,
+        /*use_legacy_landlock*/ false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(output.exit_code, 0, "{output:?}");
+    assert_eq!(output.stdout.text, "publicpublic");
+    Ok(())
 }
