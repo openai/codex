@@ -199,6 +199,7 @@ impl App {
         }
         let pane = self.sidebar_mut();
         pane.agents.pending_link = None;
+        pane.desktop_click = None;
         pane.focus_document_request = None;
         let child = target.child;
         if self

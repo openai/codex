@@ -232,7 +232,7 @@ impl App {
 
     /// A missed settings update can change the executor or cwd. Wait for
     /// refreshed thread metadata before publishing any more terminal URLs.
-    fn terminal_file_link_workspace(
+    pub(super) fn terminal_file_link_workspace(
         &self,
         source: ThreadId,
     ) -> Option<codex_utils_path_uri::PathUri> {
@@ -241,9 +241,10 @@ impl App {
             return None;
         }
         let channel = self.threads.thread_event_channels.get(&source)?;
-        self.chat_widget
+        let widget = &self.view_for_thread(source)?.chat_widget;
+        widget
             .server_local_workspace()
-            .filter(|cwd| cwd == self.chat_widget.session_cwd())
+            .filter(|cwd| cwd == widget.session_cwd())
             .filter(|cwd| {
                 !channel.history_may_be_incomplete
                     || channel.local_workspace_after_gap.as_ref() == Some(cwd)
@@ -1872,7 +1873,7 @@ impl App {
             } else if let ViewAction::OpenDocument(link) = action
                 && let Some(source) = self.current_displayed_thread_id()
             {
-                self.queue_document_open(app_server, source, link);
+                self.open_transcript_link(tui, app_server, source, link);
             }
         }
         if was_select_mode && !self.transcript_view.is_select_mode() {

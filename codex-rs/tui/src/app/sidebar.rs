@@ -110,6 +110,7 @@ pub(super) struct SidebarPane {
         std::collections::VecDeque<crate::open_in_codex::DocumentRequest>,
     >,
     pub(super) focus_document_request: Option<uuid::Uuid>,
+    pub(super) desktop_click: Option<tokio_util::task::AbortOnDropHandle<()>>,
     content: SidebarContent,
     tabs: Vec<SidebarTab>,
     pub(super) agents: super::sidebar_subagents::Overview,
@@ -196,6 +197,7 @@ impl SidebarPane {
         if self.content != content {
             self.cancel_hidden_document_primary(/*visible*/ false);
         }
+        self.desktop_click = None;
         self.focus_document_request = None;
         self.agents.pending_link = None;
         if self.content != content {
@@ -585,6 +587,7 @@ impl SidebarPane {
         self.link_history.clear();
         self.hidden |= self.focus.is_some();
         self.cancel_hidden_document_primary(/*visible*/ false);
+        self.desktop_click = None;
         self.focus_document_request = None;
         self.agents.pending_link = None;
         self.opening = None;

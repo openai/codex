@@ -531,7 +531,10 @@ impl ChatWidget {
 
     pub(crate) fn has_preview_workspace(&self) -> bool {
         self.server_local_workspace().is_some_and(|path| {
-            path.infer_path_convention() == Some(codex_utils_path_uri::PathConvention::Posix)
+            path.infer_path_convention().is_some_and(|style| {
+                style == codex_utils_path_uri::PathConvention::Posix
+                    || style == codex_utils_path_uri::PathConvention::native()
+            })
         })
     }
 

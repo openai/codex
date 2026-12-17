@@ -2,7 +2,6 @@
 #![cfg(not(windows))]
 
 use super::*;
-use crate::app::owned_transcript::tests::attach_thread;
 use crate::app::test_support::enable_side_retention;
 use crate::app::test_support::side_frame;
 use crate::app::tests::make_test_app_with_channels;
@@ -25,8 +24,9 @@ async fn sidebar_links_restore_hidden_and_unfocused_tabs_until_a_manual_switch()
     let mut tui = crate::tui::test_support::make_test_tui()?;
     tui.set_owned_screen(/*owned*/ true)?;
     let mut server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
-    let parent = server.start_thread(&app.config).await?.session.thread_id;
-    attach_thread(&mut app, parent);
+    let session = server.start_thread(&app.config).await?.session;
+    let parent = session.thread_id;
+    app.configure_test_session(session);
     let state = |app: &App| (app.visible_sidebar_tab(), app.panel_focus());
     let guide = app.open_preview(&mut tui, &mut server, "guide.md").await?;
     app.hide_sidebar(&mut tui, &mut server).await?;
@@ -37,6 +37,30 @@ async fn sidebar_links_restore_hidden_and_unfocused_tabs_until_a_manual_switch()
         path: "guide.md".into(),
         location: None,
     };
+    // The failed desktop request already queued its fallback before the next click.
+    assert!(app.document_request_is_current(&tui, &server, parent, parent));
+    let old = tokio::spawn(async {}).id();
+    let current = tokio::spawn(async {});
+    let current_id = current.id();
+    app.sidebar_mut().desktop_click = Some(tokio_util::task::AbortOnDropHandle::new(current));
+    let stale = AppEvent::OpenSidebarDocument {
+        fallback_for: Some(old),
+        backend_id: server.backend_id(),
+        focused_thread: parent,
+        source: parent,
+        link: link.clone(),
+    };
+    Box::pin(app.handle_event(&mut tui, &mut server, stale)).await?;
+    assert_eq!(
+        app.sidebar()
+            .unwrap()
+            .desktop_click
+            .as_ref()
+            .unwrap()
+            .abort_handle()
+            .id(),
+        current_id
+    );
     app.open_document(&mut tui, &mut server, parent, link)
         .await?;
     let leader = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL);

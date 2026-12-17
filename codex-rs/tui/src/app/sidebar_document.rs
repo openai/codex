@@ -758,6 +758,63 @@ impl App {
         );
     }
 
+    fn can_open_on_desktop(&self, server: &AppServerSession, source: ThreadId) -> bool {
+        !self.reconnect.offline
+            && self.pending_thread_switch_resets == 0
+            && !self.app_server_target.uses_remote_workspace()
+            && self.thread_backend_id(source) == Some(server.backend_id())
+            && crate::projectless::has_only_local_environments(&self.environment_manager)
+            && server.can_use_local_desktop()
+    }
+
+    /// Only a click in a transcript can hand a file to the desktop. The Files
+    /// chooser and links inside a reader always navigate within the sidebar.
+    pub(super) fn open_transcript_link(
+        &mut self,
+        tui: &tui::Tui,
+        server: &AppServerSession,
+        source: ThreadId,
+        link: FileLink,
+    ) {
+        let Some(focused_thread) = self.current_displayed_thread_id() else {
+            return;
+        };
+        // A delayed fallback must not steal focus from the next file click.
+        self.sidebar_mut().desktop_click = None;
+        // Sixel can learn cell dimensions on a later resize. The sidebar owns
+        // that repaint, so route by protocol even before the first measurement.
+        let images = !cfg!(windows) && self.transcript_view.image_protocol.is_some();
+        let original = AppServerPath::from_app_server(link.path.clone());
+        if let Some(action) = crate::sidebar_file::transcript_action(&link, images)
+            && let Some(cwd) = self.terminal_file_link_workspace(source)
+            && self.document_request_is_current(tui, server, focused_thread, source)
+            && self.can_open_on_desktop(server, source)
+            && let Ok(path) = crate::app_server_session::fs::resolve_preview_path(&original, &cwd)
+        {
+            let request = desktop_request::DesktopRequest::start(
+                tui, server, source, original, path, /*preview*/ None, action,
+            );
+            let tx = self.app_event_tx.clone();
+            let backend_id = server.backend_id();
+            let task = tokio::spawn(async move {
+                if !request.succeeded().await {
+                    tx.send(AppEvent::OpenSidebarDocument {
+                        fallback_for: Some(tokio::task::id()),
+                        backend_id,
+                        focused_thread,
+                        source,
+                        link,
+                    });
+                }
+            });
+            let pane = self.sidebar_mut();
+            pane.focus_document_request = None;
+            pane.desktop_click = Some(tokio_util::task::AbortOnDropHandle::new(task));
+        } else {
+            self.queue_document_open(server, source, link);
+        }
+    }
+
     pub(super) fn queue_document_open(
         &self,
         server: &AppServerSession,
@@ -766,6 +823,7 @@ impl App {
     ) {
         if let Some(focused_thread) = self.current_displayed_thread_id() {
             self.app_event_tx.send(AppEvent::OpenSidebarDocument {
+                fallback_for: None,
                 backend_id: server.backend_id(),
                 focused_thread,
                 source,
@@ -813,6 +871,7 @@ impl App {
         let request = uuid::Uuid::new_v4();
         let pane = self.sidebar_mut();
         pane.agents.pending_link = None;
+        pane.desktop_click = None;
         pane.focus_document_request = Some(request);
         tokio::spawn(async move {
             let resolved = resolver

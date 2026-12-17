@@ -345,7 +345,9 @@ fn terminal_file_links_resolve_visible_document_labels_without_reading_files() {
     let cwd = PathUri::parse(&format!("{root}/project")).unwrap();
     let (mut view, cells) = transcript(
         &format!(
-            "[Report](../Draft%20%231.html) [Source](./lib.rs#L42) [Data]({root}/.cache/no-ext)"
+            "[Report](../Draft%20%231.html) [Source](./lib.rs#L42) [Data]({root}/.cache/no-ext) \
+             [Installer](./setup.command) [Package](./setup.pkg) [Windows](./setup.msix) \
+             [Gzip](./bundle.tgz) [XZ](./bundle.tar.xz) [PDF](./report.pdf)"
         ),
         /*width*/ 48,
     );
@@ -379,6 +381,7 @@ fn terminal_file_links_resolve_visible_document_labels_without_reading_files() {
     Report → /Draft%20%231.html
     Source → /project/lib.rs
     Data → /.cache/no-ext
+    PDF → /project/report.pdf
     ");
     #[cfg(unix)]
     {
@@ -391,6 +394,68 @@ fn terminal_file_links_resolve_visible_document_labels_without_reading_files() {
             .find_map(|cell| osc8_hyperlink_parts(cell.symbol()));
         assert_eq!(first, Some(("file://build-host/Draft%20%231.html", "R")));
     }
+}
+
+#[test]
+fn transcript_file_clicks_use_the_target_and_keep_source_locations_in_the_reader() {
+    use crate::sidebar_file::transcript_action;
+
+    crate::markdown_render::preferences::set_document_links(/*enabled*/ true);
+    let (mut view, cells) = transcript(
+        "[README.md](./Q4%20Report.HTM) [Source](./index.html#L3) [Code](lib.rs) \
+         [Notes](docs.md) [Data](data.csv) [Plot](plot.png) [Demo](demo.gif) \
+         [Movie](clip.mp4) [Slides](slides.pptx) [PDF](file.pdf) [Zip](out.tar.gz) \
+         [Installer](setup.exe) [Package](setup.pkg) [Windows](setup.MSIX) \
+         [Gzip](bundle.tgz) [XZ](bundle.TAR.xz) [Other](file.unknown)",
+        /*width*/ 120,
+    );
+    view.document_links = true;
+    view.render(view.area, &mut Buffer::empty(view.area), &cells);
+    let regions: Vec<_> = view
+        .visible_document_links()
+        .map(|(area, _)| area)
+        .collect();
+    let mut actions = Vec::new();
+    for area in regions {
+        view.handle_mouse(
+            mouse(MouseEventKind::Down(MouseButton::Left), area.x, area.y),
+            &cells,
+        );
+        let Some(ViewAction::OpenDocument(link)) = view.handle_mouse(
+            mouse(MouseEventKind::Up(MouseButton::Left), area.x, area.y),
+            &cells,
+        ) else {
+            panic!("expected a document at {area:?}");
+        };
+        let destination = |images| {
+            transcript_action(&link, images)
+                .map_or_else(|| "Sidebar".to_string(), |action| format!("{action:?}"))
+        };
+        let mut line = format!("{} → {}", link.path, destination(true));
+        if destination(true) != destination(false) {
+            line.push_str(&format!(" ({} without graphics)", destination(false)));
+        }
+        actions.push(line);
+    }
+    insta::assert_snapshot!(actions.join("\n"), @"
+    ./Q4 Report.HTM → OpenBrowser
+    ./index.html → Sidebar
+    lib.rs → Sidebar
+    docs.md → Sidebar
+    data.csv → Sidebar
+    plot.png → Sidebar (OpenDefault without graphics)
+    demo.gif → OpenDefault
+    clip.mp4 → OpenDefault
+    slides.pptx → OpenDefault
+    file.pdf → OpenDefault
+    out.tar.gz → Reveal
+    setup.exe → Reveal
+    setup.pkg → Reveal
+    setup.MSIX → Reveal
+    bundle.tgz → Reveal
+    bundle.TAR.xz → Reveal
+    file.unknown → Sidebar
+    ");
 }
 
 #[test]

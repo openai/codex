@@ -187,7 +187,7 @@ impl App {
         } else if let ViewAction::OpenLink(url) = action {
             self.open_url_in_browser(url);
         } else if let ViewAction::OpenDocument(link) = action {
-            self.queue_document_open(server, id, link);
+            self.open_transcript_link(tui, server, id, link);
         } else if let ViewAction::OpenAgent(agent) = action
             && let Some(backend) = agent_links
         {

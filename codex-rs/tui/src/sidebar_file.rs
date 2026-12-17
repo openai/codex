@@ -1,14 +1,14 @@
-//! Bind explicit desktop requests to the regular file observed during the preview read.
-//! A failed decoder doesn't prevent the file manager from selecting the file.
+//! Choose a destination for a transcript click and bind desktop requests to the inspected file.
 
+use crate::markdown_render::FileLink;
 use crate::terminal_hyperlinks::SAFE_WORKSPACE_EXTENSIONS;
-#[cfg(not(windows))]
 use codex_utils_path_uri::PathUri;
-#[cfg(not(windows))]
 use std::path::Path;
 
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "linux")]
+pub(crate) use linux::CHOOSER_TIMEOUT;
 #[cfg(target_os = "linux")]
 pub(crate) use linux::perform;
 #[cfg(all(test, target_os = "macos"))]
@@ -21,6 +21,9 @@ mod windows;
 pub(crate) enum Viewer {
     Default,
     Preview,
+    /// Eligible for a guarded text read, with no desktop viewer action.
+    #[cfg(windows)]
+    SidebarOnly,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,21 +37,79 @@ pub(crate) struct LocalFile {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Action {
+    /// The explicit sidebar action uses the viewer permitted by the preview.
     Open,
+    OpenDefault,
+    OpenBrowser,
     Reveal,
 }
 
+/// Source locations always navigate in the reader, even for HTML reports.
+pub(crate) fn transcript_action(link: &FileLink, image_preview: bool) -> Option<Action> {
+    if link.location.is_some() {
+        return None;
+    }
+    default_action(Path::new(&link.path), image_preview)
+}
+
+/// Unlisted files (including source, Markdown and tabular text) stay in the sidebar.
+pub(crate) fn default_action(path: &Path, image_preview: bool) -> Option<Action> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    match ext.as_str() {
+        "html" | "htm" => Some(Action::OpenBrowser),
+        "png" | "jpg" | "jpeg" | "webp" => (!image_preview).then_some(Action::OpenDefault),
+        "svg" | "gif" | "heic" | "heif" | "tif" | "tiff" | "bmp" | "avif" | "pdf" | "doc"
+        | "docx" | "odt" | "rtf" | "xls" | "xlsx" | "ods" | "ppt" | "pptx" | "odp" | "mp4"
+        | "mov" | "webm" | "mkv" | "m4v" | "avi" | "mp3" | "wav" | "m4a" | "ogg" | "flac"
+        | "aac" => Some(Action::OpenDefault),
+        "zip" | "tar" | "gz" | "tgz" | "7z" | "rar" | "exe" | "app" | "dmg" | "pkg" | "msi"
+        | "msix" | "command" => Some(Action::Reveal),
+        "xz" if path
+            .file_stem()
+            .and_then(|stem| Path::new(stem).extension())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("tar")) =>
+        {
+            Some(Action::Reveal)
+        }
+        _ => None,
+    }
+}
+
 impl LocalFile {
+    /// A transcript click has no previous preview. Establish file identity now,
+    /// before the platform rechecks it at handoff. Never launch executable files.
+    pub(crate) async fn inspect_transcript(path: &PathUri, action: Action) -> Option<Self> {
+        let native = path.to_abs_path().ok()?;
+        let native = native.as_path();
+        if default_action(native, /*image_preview*/ false) != Some(action) {
+            return None;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let metadata = tokio::fs::symlink_metadata(native).await.ok()?;
+            if action != Action::Reveal && metadata.mode() & 0o111 != 0 {
+                return None;
+            }
+            Self::from_metadata(native, &metadata)
+        }
+        #[cfg(not(unix))]
+        Self::inspect(path).await
+    }
+
     pub(crate) fn actions(self) -> impl Iterator<Item = (char, &'static str, Action)> {
-        let open = self.viewer.map(|viewer| {
-            let label = match viewer {
-                Viewer::Default | Viewer::Preview if cfg!(target_os = "linux") => "open with…",
-                Viewer::Default if cfg!(windows) => "open in Notepad",
-                Viewer::Default => "open",
-                Viewer::Preview => "open in Preview",
-            };
-            ('o', label, Action::Open)
-        });
+        let open = match self.viewer {
+            None => None,
+            #[cfg(windows)]
+            Some(Viewer::SidebarOnly) => None,
+            Some(Viewer::Default | Viewer::Preview) if cfg!(target_os = "linux") => {
+                Some("open with…")
+            }
+            Some(Viewer::Default) if cfg!(windows) => Some("open in Notepad"),
+            Some(Viewer::Default) => Some("open"),
+            Some(Viewer::Preview) => Some("open in Preview"),
+        }
+        .map(|label| ('o', label, Action::Open));
         let reveal = if cfg!(windows) {
             "show in Explorer"
         } else if cfg!(target_os = "linux") {
@@ -84,7 +145,12 @@ impl LocalFile {
 
     #[cfg(not(windows))]
     pub(crate) fn from_cap_metadata(path: &Path, metadata: &cap_std::fs::Metadata) -> Option<Self> {
-        if !metadata.is_file() {
+        let bundle = cfg!(target_os = "macos")
+            && metadata.is_dir()
+            && path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("app"));
+        if !metadata.is_file() && !bundle {
             return None;
         }
         let name = path.file_name()?.to_str()?;
@@ -148,7 +214,7 @@ impl LocalFile {
             .then_some(())
             .ok_or(match action {
                 Action::Reveal => "Could not show in Finder",
-                Action::Open => "Could not open file",
+                Action::Open | Action::OpenBrowser | Action::OpenDefault => "Could not open file",
             })
     }
 
@@ -226,13 +292,30 @@ impl LocalFile {
             if alias.is_none_or(|v| v.boolValue()) {
                 return Err("Cannot open an alias");
             }
-            let app = match self.viewer.ok_or("Could not open file")? {
-                Viewer::Preview => "/System/Applications/Preview.app".into(),
-                Viewer::Default => NSWorkspace::sharedWorkspace()
-                    .URLForApplicationToOpenURL(&reference)
+            let app = if action == Action::Open && self.viewer == Some(Viewer::Preview) {
+                "/System/Applications/Preview.app".into()
+            } else {
+                // Ask Launch Services for the HTTPS handler without navigating anywhere.
+                let target = match action {
+                    Action::OpenBrowser => {
+                        NSURL::URLWithString(objc2_foundation::ns_string!("https://example.com/"))
+                            .ok_or(CHANGED)?
+                    }
+                    Action::OpenDefault => reference.clone(),
+                    Action::Open if self.viewer == Some(Viewer::Default) => reference.clone(),
+                    Action::Open | Action::Reveal => return Err("Could not open file"),
+                };
+                NSWorkspace::sharedWorkspace()
+                    .URLForApplicationToOpenURL(&target)
                     .and_then(|url| url.to_file_path())
-                    .filter(|app| app.to_str().is_some_and(|path| VIEWERS.contains(&path)))
-                    .ok_or("No supported app. Use Finder.")?,
+                    .filter(|app| {
+                        if action == Action::Open {
+                            app.to_str().is_some_and(|path| VIEWERS.contains(&path))
+                        } else {
+                            installed_viewer(app)
+                        }
+                    })
+                    .ok_or("No supported app. Use Finder.")?
             };
             check()?;
             // Pin both the viewer and the file reference. No shell or PATH lookup.
@@ -250,4 +333,12 @@ impl LocalFile {
     ) -> Result<(), &'static str> {
         Err("Desktop actions unavailable")
     }
+}
+
+#[cfg(target_os = "macos")]
+fn installed_viewer(app: &Path) -> bool {
+    // Launch Services reports Safari on the signed cryptex volume on recent macOS.
+    app.starts_with("/Applications")
+        || app.starts_with("/System/Applications")
+        || app.starts_with("/System/Volumes/Preboot/Cryptexes/App/System/Applications")
 }

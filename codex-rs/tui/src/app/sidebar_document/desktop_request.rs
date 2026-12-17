@@ -1,4 +1,4 @@
-//! A tab owns one cancellable desktop handoff. The worker keeps its permit
+//! A tab or transcript click owns a cancellable desktop handoff. The worker keeps its permit
 //! until the system call returns, even when the tab times out or closes.
 
 use crate::app_server_session::AppServerSession;
@@ -37,25 +37,45 @@ impl DesktopRequest {
         thread: ThreadId,
         original: AppServerPath,
         path: PathUri,
-        file: LocalFile,
+        preview: Option<LocalFile>,
         action: Action,
     ) -> Self {
         let deadline = Instant::now() + Duration::from_secs(10);
+        // The desktop may ask the user to pick an app even for a default open.
+        #[cfg(target_os = "linux")]
+        let deadline = if matches!(action, Action::OpenDefault | Action::OpenBrowser) {
+            deadline + crate::sidebar_file::CHOOSER_TIMEOUT
+        } else {
+            deadline
+        };
         let (mut tx, result) = oneshot::channel();
         let worker = tui.desktop_worker.clone();
         let frames = tui.frame_requester();
         let fs = server.file_system();
         tokio::spawn(async move {
+            let verify = async {
+                if let Some(file) = preview {
+                    return fs
+                        .verified_file(thread, &original, &path, preview)
+                        .await
+                        .filter(|current| *current == file);
+                }
+                let resolved = fs.resolve_thread_file(thread, &original).await.ok()?;
+                if !crate::app_server_session::fs::same_document_path(&resolved, &path) {
+                    return None;
+                }
+                LocalFile::inspect_transcript(&path, action).await
+            };
             let resolved = tokio::select! {
                 biased;
                 _ = tx.closed() => return,
-                result = fs.verified_file(thread, &original, &path, Some(file)) => result,
+                result = verify => result,
             };
-            if resolved != Some(file) {
+            let Some(file) = resolved else {
                 let _ = tx.send(Err("File changed. Reopen preview."));
                 frames.schedule_frame();
                 return;
-            }
+            };
             let Ok(permit) = worker.try_acquire_owned() else {
                 let _ = tx.send(Err("Desktop busy. Try again."));
                 frames.schedule_frame();
@@ -86,6 +106,16 @@ impl DesktopRequest {
             });
         });
         Self::Pending { deadline, result }
+    }
+
+    pub(super) async fn succeeded(self) -> bool {
+        let Self::Pending { deadline, result } = self else {
+            return false;
+        };
+        matches!(
+            tokio::time::timeout_at(deadline.into(), result).await,
+            Ok(Ok(Ok(())))
+        )
     }
 
     pub(in crate::app) fn is_pending(&self) -> bool {
@@ -119,7 +149,7 @@ impl DesktopRequest {
                 }
                 Err(TryRecvError::Empty) => Err("Open timed out"),
                 Err(TryRecvError::Closed) => Err("Could not open file"),
-                // The Linux portal acknowledges submission, not the user's selection.
+                // A successful Linux handoff needs no further sidebar feedback.
                 #[cfg(target_os = "linux")]
                 Ok(Ok(())) => {
                     *self = Self::Idle;

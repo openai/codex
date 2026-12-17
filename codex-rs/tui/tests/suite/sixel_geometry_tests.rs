@@ -115,6 +115,8 @@ async fn open_preview_without_dimensions() -> Result<(PtyCodex, TempDir)> {
         + 1;
     let row = row + 1;
     terminal.write_input(format!("\x1b[<0;{column};{row}M\x1b[<0;{column};{row}m").as_bytes())?;
+    // The click must open the image tab even before the PTY reports pixel dimensions.
+    terminal.wait_for_screen("PNG · 32 × 24")?;
     terminal.wait_for_screen("Image preview unavailable")?;
     assert!(!contains_bytes(&terminal.output, b"\x1bP9;1;0q"));
     let composer_row = terminal

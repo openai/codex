@@ -88,17 +88,11 @@ fn local_desktop_session() -> bool {
         && direct_file_session(&terminal)
 }
 
-// The pane and Codex must share a filesystem, even when a client is on another host.
-fn pane_local_files(terminal: &TerminalInfo) -> bool {
+fn direct_file_session(terminal: &TerminalInfo) -> bool {
     !terminal.is_vscode_dev_container()
         && !is_ssh_session()
-        && ["SSH_CLIENT", "MOSH_IP"]
-            .iter()
-            .all(|key| std::env::var_os(key).is_none())
-}
-
-fn direct_file_session(terminal: &TerminalInfo) -> bool {
-    pane_local_files(terminal)
+        && std::env::var_os("SSH_CLIENT").is_none()
+        && std::env::var_os("MOSH_IP").is_none()
         && !attachable_session()
         && !is_tmux_session()
         && !zellij_session()
@@ -169,8 +163,8 @@ fn direct_terminal_name() -> Option<TerminalName> {
         .then_some(terminal.name)
 }
 
-/// Direct terminals (including native remote Rex panes) resolve paths on the
-/// pane host. An attachable multiplexer can forward OSC 8 to a different host.
+/// Native Rex resolves files on the pane host. Other Unix links identify
+/// the file's host explicitly, including when forwarded through SSH.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum FileLinkHost {
     Pane,
@@ -206,13 +200,17 @@ fn needs_macos_file_link_fallback(terminal: &TerminalInfo) -> bool {
 
 fn file_link_host() -> Option<FileLinkHost> {
     let terminal = terminal_info();
-    if cfg!(target_os = "macos") && needs_macos_file_link_fallback(&terminal) {
+    // An SSH client may run macOS even when the host runs Linux.
+    if (cfg!(target_os = "macos") || is_ssh_session() || std::env::var_os("SSH_CLIENT").is_some())
+        && needs_macos_file_link_fallback(&terminal)
+    {
         return None;
     }
     let term = std::env::var("TERM").ok();
     if terminal.name == TerminalName::Dumb
         || term.as_deref() == Some("dumb")
-        || !pane_local_files(&terminal)
+        || terminal.is_vscode_dev_container()
+        || std::env::var_os("MOSH_IP").is_some()
         // A multiplexer or shell can replace VS Code's TERM_PROGRAM.
         || std::env::var("REMOTE_CONTAINERS").as_deref() == Ok("true")
         || std::env::var_os("WSL_INTEROP").is_some()
@@ -222,13 +220,16 @@ fn file_link_host() -> Option<FileLinkHost> {
     {
         return None;
     }
-    if screen_active() || attachable_session() || !is_direct_terminal(&terminal, term.as_deref()) {
-        // Never turn a local Windows drive into a UNC network share.
-        return codex_config::os_host_name()
-            .filter(|name| cfg!(unix) && name != "localhost")
-            .map(FileLinkHost::Named);
+    // Never turn a local Windows drive into a UNC network share.
+    if (cfg!(windows) || terminal.name == TerminalName::Rex)
+        && !screen_active()
+        && direct_file_session(&terminal)
+    {
+        return Some(FileLinkHost::Pane);
     }
-    Some(FileLinkHost::Pane)
+    codex_config::os_host_name()
+        .filter(|name| cfg!(unix) && name != "localhost")
+        .map(FileLinkHost::Named)
 }
 
 /// Only a local foreground terminal can associate a resume report with this PID.

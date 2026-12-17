@@ -5,6 +5,23 @@ use pretty_assertions::assert_eq;
 use std::io::Read;
 use std::os::unix::fs::symlink;
 
+#[test]
+fn portal_failure_requests_fallback_but_user_cancellation_does_not() -> color_eyre::Result<()> {
+    let signal = zbus::Message::signal("/request", "org.freedesktop.portal.Request", "Response")?;
+    for (code, expected) in [
+        (0u32, Ok(())),
+        (1, Ok(())),
+        (2, Err("Desktop could not open file")),
+    ] {
+        let reply = signal
+            .clone()
+            .build(&(code, HashMap::<String, OwnedValue>::new()))?;
+        assert_eq!(portal_outcome(&reply), expected);
+    }
+    assert_eq!(portal_outcome(&signal.build(&"invalid")?), Err(UNAVAILABLE));
+    Ok(())
+}
+
 #[tokio::test]
 async fn file_descriptor_stays_bound_to_the_observed_file() -> color_eyre::Result<()> {
     let dir = tempfile::tempdir()?;

@@ -26,6 +26,7 @@ use zbus::zvariant::OwnedObjectPath;
 use zbus::zvariant::OwnedValue;
 use zbus::zvariant::Value;
 
+pub(crate) const CHOOSER_TIMEOUT: Duration = Duration::from_secs(120);
 const UNAVAILABLE: &str = "Desktop portal unavailable";
 const MONITORING: &str = "File monitoring unavailable";
 const CHANGED: &str = "File changed. Reopen preview.";
@@ -138,6 +139,9 @@ pub(crate) async fn perform(
     let mut options = HashMap::new();
     let method = match action {
         Action::Reveal => "OpenDirectory",
+        // Hand HTML to the registered desktop handler by descriptor too.
+        // A separate browser lookup would reopen a replaceable pathname.
+        Action::OpenDefault | Action::OpenBrowser => "OpenFile",
         Action::Open if expected.viewer.is_some() => {
             options.insert("ask", Value::from(true));
             "OpenFile"
@@ -163,12 +167,20 @@ pub(crate) async fn perform(
         _ = changes.readable() => return Err(CHANGED),
         reply = portal.call(method, &args) => reply.map_err(|_| UNAVAILABLE)?,
     };
+    // The request handle only acknowledges submission. Keep watching until
+    // the desktop has handled the click, including while an app chooser is open.
+    let (mut done, outcome) = oneshot::channel();
     tokio::spawn(async move {
         let _permit = permit;
+        let _file = guard.file;
         let response = async {
             while let Some(Ok(message)) = messages.next().await {
                 let header = message.header();
-                if header.sender() == Some(&owner)
+                if header.message_type() == zbus::message::Type::Signal
+                    && header.sender() == Some(&owner)
+                    && header
+                        .interface()
+                        .is_some_and(|i| i.as_str() == "org.freedesktop.portal.Request")
                     && header
                         .path()
                         .is_some_and(|path| path.as_str() == request.as_str())
@@ -176,9 +188,10 @@ pub(crate) async fn perform(
                         .member()
                         .is_some_and(|member| member.as_str() == "Response")
                 {
-                    return;
+                    return portal_outcome(&message);
                 }
             }
+            Err(UNAVAILABLE)
         };
         let lost_owner = async {
             while let Some(change) = owners.next().await {
@@ -191,10 +204,15 @@ pub(crate) async fn perform(
             }
         };
         tokio::select! {
-            _ = response => return,
-            _ = lost_owner => return,
+            biased;
             _ = changes.readable() => {},
-            _ = tokio::time::sleep(Duration::from_secs(120)) => {},
+            _ = lost_owner => return,
+            _ = done.closed(), if action != Action::Open => {},
+            result = response => {
+                let _ = done.send(result);
+                return;
+            }
+            _ = tokio::time::sleep(CHOOSER_TIMEOUT) => {},
         }
         let close = bus.call_method(
             Some(owner.as_str()),
@@ -205,7 +223,21 @@ pub(crate) async fn perform(
         );
         let _ = tokio::time::timeout(Duration::from_secs(1), close).await;
     });
-    Ok(())
+    if action == Action::Open {
+        // The explicit sidebar chooser can outlive the tab's submission timeout.
+        return Ok(());
+    }
+    outcome.await.unwrap_or(Err(UNAVAILABLE))
+}
+
+fn portal_outcome(message: &zbus::Message) -> Result<(), &'static str> {
+    let (code, _): (u32, HashMap<String, OwnedValue>) =
+        message.body().deserialize().map_err(|_| UNAVAILABLE)?;
+    match code {
+        // Respect a deliberate cancellation instead of opening a sidebar.
+        0 | 1 => Ok(()),
+        _ => Err("Desktop could not open file"),
+    }
 }
 
 #[cfg(test)]

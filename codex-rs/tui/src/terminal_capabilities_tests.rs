@@ -135,23 +135,23 @@ fn desktop_and_file_links_follow_the_current_pane() {
     let host = codex_config::os_host_name()
         .filter(|name| name != "localhost")
         .map(super::FileLinkHost::Named);
-    let mux = host.as_ref();
+    let named = host.as_ref();
     let ghostty = ("TERM_PROGRAM", "ghostty");
     let version = "TERM_PROGRAM_VERSION";
     let fallback = if cfg!(target_os = "macos") {
         None
     } else {
-        pane
+        named
     };
     let cases = [
-        (&[socket, ("TMUX", "session")][..], false, mux),
-        (&[socket, ("HERDR_ENV", "1")], false, mux),
-        (&[("ZELLIJ", "1")], false, mux),
-        (&[("TERM", "screen-256color")], false, mux),
+        (&[socket, ("TMUX", "session")][..], false, named),
+        (&[socket, ("HERDR_ENV", "1")], false, named),
+        (&[("ZELLIJ", "1")], false, named),
+        (&[("TERM", "screen-256color")], false, named),
         (
             &[("TMUX", "session"), ("SSH_CLIENT", "client")],
             false,
-            None,
+            named,
         ),
         (&[][..], true, pane),
         (&[socket], true, pane),
@@ -159,11 +159,11 @@ fn desktop_and_file_links_follow_the_current_pane() {
         (&[("REX_SERVER", "/tmp/rex:local.sock")], true, pane),
         (&[("REX_SERVER", "ssh://devbox")], false, pane),
         (&[("REX_SERVER", "devbox:1234")], false, pane),
-        (&[socket, ("SSH_CLIENT", "client")], false, None),
-        (&[socket, ("SSH_CONNECTION", "connection")], false, None),
-        (&[socket, ("SSH_TTY", "/dev/pts/1")], false, None),
+        (&[socket, ("SSH_CLIENT", "client")], false, named),
+        (&[socket, ("SSH_CONNECTION", "connection")], false, named),
+        (&[socket, ("SSH_TTY", "/dev/pts/1")], false, named),
         (&[socket, ("MOSH_IP", "192.0.2.1")], false, None),
-        (&[("TERM_PROGRAM", "iTerm.app")], true, pane),
+        (&[("TERM_PROGRAM", "iTerm.app")], true, named),
         (&[("TERM_PROGRAM", "WezTerm")], true, fallback),
         (&[("TERM_PROGRAM", ""), ("TERM", "wezterm")], true, fallback),
         (
@@ -179,15 +179,21 @@ fn desktop_and_file_links_follow_the_current_pane() {
                 ("WEZTERM_VERSION", "20240203"),
             ],
             false,
-            if cfg!(target_os = "macos") { None } else { mux },
+            fallback,
         ),
         (&[ghostty], true, fallback),
         (&[ghostty, (version, "unknown")], true, fallback),
         (&[ghostty, (version, "1.3.1")], true, fallback),
+        (&[ghostty, ("SSH_CLIENT", "client")], false, None),
+        (
+            &[ghostty, (version, "1.4.0"), ("SSH_TTY", "pts")],
+            false,
+            named,
+        ),
         (&[ghostty, (version, "1.4.0-rc.1")], true, fallback),
-        (&[ghostty, (version, "1.4.0")], true, pane),
-        (&[ghostty, (version, "1.4.0+build")], true, pane),
-        (&[ghostty, (version, "1.10.0")], true, pane),
+        (&[ghostty, (version, "1.4.0")], true, named),
+        (&[ghostty, (version, "1.4.0+build")], true, named),
+        (&[ghostty, (version, "1.10.0")], true, named),
         (
             &[
                 ("TMUX", "session"),
@@ -196,9 +202,13 @@ fn desktop_and_file_links_follow_the_current_pane() {
                 ("GHOSTTY_RESOURCES_DIR", "/ghostty"),
             ],
             false,
-            if cfg!(target_os = "macos") { None } else { mux },
+            if cfg!(target_os = "macos") {
+                None
+            } else {
+                named
+            },
         ),
-        (&[("TERM_PROGRAM", "unknown")], false, pane),
+        (&[("TERM_PROGRAM", "unknown")], false, named),
         (
             &[("TERM_PROGRAM", "unknown"), ("REMOTE_CONTAINERS", "true")],
             false,
@@ -213,7 +223,7 @@ fn desktop_and_file_links_follow_the_current_pane() {
         (
             &[("TERM_PROGRAM", "iTerm.app"), ("SSH_TTY", "pts")],
             false,
-            None,
+            named,
         ),
         (
             &[("TERM_PROGRAM", "vscode"), ("REMOTE_CONTAINERS", "true")],

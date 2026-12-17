@@ -601,6 +601,15 @@ impl TranscriptView {
         host: FileLinkHost,
     ) {
         for (area, destination) in self.visible_document_links() {
+            // A terminal can only open a file URL. It cannot express "reveal"
+            // and might instead run an installer or extract an archive.
+            if crate::sidebar_file::default_action(
+                std::path::Path::new(destination),
+                /*image_preview*/ false,
+            ) == Some(crate::sidebar_file::Action::Reveal)
+            {
+                continue;
+            }
             let path = AppServerPath::from_app_server(destination);
             if let Ok(path) = crate::app_server_session::fs::resolve_preview_path(&path, cwd)
                 && path.infer_path_convention() == Some(PathConvention::native())

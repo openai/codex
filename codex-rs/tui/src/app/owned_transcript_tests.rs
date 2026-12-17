@@ -102,6 +102,7 @@ async fn terminal_file_links_require_current_local_thread_metadata() {
         app.configure_test_session(session.clone());
         app.ensure_thread_channel(id);
         assert_eq!(app.terminal_file_link_workspace(id), expected);
+        assert_eq!(app.chat_widget.has_preview_workspace(), expected.is_some());
     }
     app.right_click_paste_environment.wsl = true;
     assert_eq!(app.terminal_file_link_workspace(id), None);

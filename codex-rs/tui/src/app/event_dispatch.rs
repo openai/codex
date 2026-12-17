@@ -4097,8 +4097,11 @@ impl App {
                     }
                 }
             }
-            AppEvent::OpenSidebarDocument { backend_id, source, focused_thread, link } => {
+            AppEvent::OpenSidebarDocument { fallback_for, backend_id, source, focused_thread, link } => {
                 if app_server.backend_id() == backend_id
+                    && fallback_for.is_none_or(|id| self.sidebar()
+                        .and_then(|pane| pane.desktop_click.as_ref())
+                        .is_some_and(|task| task.abort_handle().id() == id))
                     && self.document_request_is_current(tui, app_server, focused_thread, source)
                 {
                     Box::pin(self.open_document(tui, app_server, source, link)).await?;

@@ -267,6 +267,13 @@ impl App {
         thread_id: ThreadId,
     ) -> bool {
         let docked_resume = self.docked_task_opening(tui);
+        if self
+            .current_displayed_thread_id()
+            .is_some_and(|id| id != thread_id)
+            && let Some(pane) = self.threads.sidebars.get_mut(&self.sidebar_parent())
+        {
+            pane.desktop_click = None;
+        }
         if let Some((parent, agent)) = self.docked_agent()
             && matches!(self.current_displayed_thread_id(), Some(id) if id != thread_id)
             && (thread_id == parent || thread_id == agent)

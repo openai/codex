@@ -573,6 +573,8 @@ pub(crate) enum AppEvent {
         agent: ThreadId,
     },
     OpenSidebarDocument {
+        /// A failed external open can already be queued when its click is canceled.
+        fallback_for: Option<tokio::task::Id>,
         backend_id: crate::backend_id::BackendId,
         source: ThreadId,
         focused_thread: ThreadId,
