@@ -2996,16 +2996,8 @@ impl Renderable for ChatComposerPresentation<'_> {
         self.composer.cursor_pos_with_options(area, self.options)
     }
 
-    fn cursor_style(&self, area: Rect) -> crossterm::cursor::SetCursorStyle {
-        if self
-            .options
-            .footer
-            .is_some_and(|footer| footer.is_interactive)
-        {
-            crossterm::cursor::SetCursorStyle::SteadyBar
-        } else {
-            self.composer.cursor_style(area)
-        }
+    fn cursor_style(&self, _area: Rect) -> crossterm::cursor::SetCursorStyle {
+        self.composer.cursor_style_with_options(self.options)
     }
 }
 
