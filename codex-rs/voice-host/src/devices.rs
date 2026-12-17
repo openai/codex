@@ -6,6 +6,10 @@
 #[path = "input_channel.rs"]
 mod input_channel;
 
+#[cfg(windows)]
+#[path = "windows_capture_clock.rs"]
+mod windows_capture_clock;
+
 #[path = "audio_sink.rs"]
 mod audio_sink;
 #[path = "device_buffers.rs"]
@@ -392,6 +396,8 @@ where
     let mut origin = None;
     let mut boundary = CaptureBoundary::default();
     let mut capture = FramePacker::default();
+    #[cfg(windows)]
+    let clock = windows_capture_clock::CaptureClock::new()?;
     device.build_input_stream(
         *config,
         move |data: &[T], info: &cpal::InputCallbackInfo| {
@@ -401,6 +407,11 @@ where
                 return;
             }
             let timestamp = info.timestamp();
+            #[cfg(windows)]
+            let Some(timestamp) = clock.timestamp(timestamp) else {
+                capture.reset();
+                return;
+            };
             let origin = origin.get_or_insert(timestamp.capture);
             let (Some(callback), Some(captured)) = (
                 timestamp.callback.checked_duration_since(*origin),
