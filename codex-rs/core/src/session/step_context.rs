@@ -108,7 +108,8 @@ impl StepContext {
                 AMAZON_BEDROCK_PROVIDER_ID | AMAZON_BEDROCK_RUNTIME_PROVIDER_ID => {
                     Some(Feature::IncrementalToolsLegacy)
                 }
-                GCP_PROVIDER_ID => Some(Feature::IncrementalToolsLegacyGcp),
+                // Custom Vertex catalogs can still use regular Responses with tools in history.
+                GCP_PROVIDER_ID => Some(Feature::IncrementalTools),
                 _ => None,
             }
         }

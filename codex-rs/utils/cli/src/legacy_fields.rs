@@ -124,7 +124,7 @@ pub(super) fn fields(path: &str) -> &'static str {
             hooks image_detail_original image_generation
             image_generation_animation image_resize_notice imagegenext in_app_browser in_app_chat
             in_app_dictation in_app_local_automation in_app_updates in_app_voice incremental_exec_tools
-            incremental_tools incremental_tools_legacy incremental_tools_legacy_gcp instant_interrupt
+            incremental_tools incremental_tools_legacy instant_interrupt
             interrupt_on_cancel item_ids js_repl js_repl_tools_only local_thread_store_compression
             local_thread_store_shared_compression login_shell_package_path mcp_2026_07_28 mcp_connection_sharing
             mcp_lazy_stdio_startup mcp_oauth_refresh_coordination mcp_shared_repl_cwd mcp_tool_list_changed
