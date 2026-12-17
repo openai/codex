@@ -356,6 +356,7 @@ struct AgentsCommand {
 }
 
 #[derive(Debug, Parser)]
+#[command(mut_arg("worktree", |arg| arg.hide(true)))]
 struct ResumeCommand {
     /// Session id (UUID) or session name. UUIDs take precedence if it parses.
     /// If omitted, use --last to pick the most recent recorded session.
@@ -382,6 +383,7 @@ struct ResumeCommand {
 }
 
 #[derive(Debug, Parser)]
+#[command(mut_arg("worktree", |arg| arg.hide(true)))]
 struct SessionArchiveCommand {
     /// Session id (UUID) or session name. UUIDs take precedence if it parses.
     #[arg(value_name = "SESSION")]
