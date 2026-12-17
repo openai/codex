@@ -23,6 +23,10 @@ pub(crate) struct ExecLaunchFlags {
 
 #[derive(Debug, Default, clap::Args)]
 pub(crate) struct PromptOptions {
+    /// Select the built-in web search mode for local exec. Full access can promote cached to live.
+    #[arg(long, value_name = "MODE", value_parser = ["disabled", "cached", "indexed", "live"])]
+    web_search: Option<String>,
+
     /// Choose the reviewer for on-request or granular approvals in local exec. Resume saves it.
     #[arg(long, value_parser = ["user", "auto-review", "auto_review"])]
     approvals_reviewer: Option<String>,
@@ -39,10 +43,18 @@ impl Cli {
             .and_then(|options| options.approvals_reviewer.as_deref())
             .or(self.prompt_options.approvals_reviewer.as_deref())
             .map(|reviewer| reviewer.replace('-', "_"));
+        let web_search = child
+            .and_then(|options| options.web_search.as_ref())
+            .or(self.prompt_options.web_search.as_ref())
+            .cloned();
         if self.cloud.enabled
             || self.remote.is_some()
             || matches!(self.command, Some(Command::Review(_)))
         {
+            anyhow::ensure!(
+                web_search.is_none(),
+                "--web-search requires a local exec prompt, resume, or fork"
+            );
             anyhow::ensure!(
                 reviewer.is_none(),
                 "--approvals-reviewer requires a local exec prompt, resume, or fork"
@@ -53,6 +65,7 @@ impl Cli {
             reviewer.is_none() || !self.auto_review,
             "--approvals-reviewer cannot be combined with --approve-for-me"
         );
+        self.apply_local_value(ConversationFlag::WEB_SEARCH, web_search)?;
         let mut flag = ConversationFlag::APPROVALS_REVIEWER;
         if self.auto_review || self.root_auto_review {
             flag.usage = "--approve-for-me";

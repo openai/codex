@@ -186,25 +186,23 @@ fn worktree_flag_is_accepted_before_fork_subcommand() {
 }
 
 #[test]
-fn reviewer_option_requires_a_local_prompt_command() {
-    for args in [
-        vec!["--cloud", "--approvals-reviewer", "user", "hello"],
-        vec![
-            "--remote",
-            "unix://",
-            "resume",
-            "--last",
-            "--approvals-reviewer",
-            "user",
-        ],
-        vec!["--approvals-reviewer", "user", "review", "--uncommitted"],
-    ] {
-        let mut cli = Cli::parse_from(std::iter::once("codex-exec").chain(args));
-        let error = cli.apply_launch_flags().unwrap_err();
-        insta::allow_duplicates! {
-            insta::assert_snapshot!(error, @"--approvals-reviewer requires a local exec prompt, resume, or fork");
-        }
-    }
+fn prompt_options_require_a_local_exec_prompt_resume_or_fork() {
+    let message = |flag, value| {
+        let [cloud, remote, review] = [
+            vec!["--cloud", flag, value, "hello"],
+            vec!["--remote", "unix://", "resume", "--last", flag, value],
+            vec![flag, value, "review", "--uncommitted"],
+        ]
+        .map(|args| {
+            let mut cli = Cli::parse_from(std::iter::once("codex-exec").chain(args));
+            cli.apply_launch_flags().unwrap_err().to_string()
+        });
+        assert_eq!(remote, cloud);
+        assert_eq!(review, cloud);
+        cloud
+    };
+    insta::assert_snapshot!(message("--approvals-reviewer", "user"), @"--approvals-reviewer requires a local exec prompt, resume, or fork");
+    insta::assert_snapshot!(message("--web-search", "disabled"), @"--web-search requires a local exec prompt, resume, or fork");
 }
 
 #[test]

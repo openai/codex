@@ -39,8 +39,10 @@ impl Cli {
             return Ok(());
         }
         // A promptless fork saves conversation settings but never starts a turn.
-        if option == ConversationFlag::VERBOSITY
-            && let Some(crate::Command::Fork(args)) = &self.command
+        if matches!(
+            option,
+            ConversationFlag::VERBOSITY | ConversationFlag::WEB_SEARCH
+        ) && let Some(crate::Command::Fork(args)) = &self.command
             && args.prompt.is_none()
             && self.prompt.is_none()
         {

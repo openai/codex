@@ -31,7 +31,7 @@ impl ConversationFlag {
         "model_reasoning_summary" => REASONING_SUMMARY("--reasoning-summary <VALUE>"),
         "model_verbosity" => VERBOSITY("--verbosity <VALUE>"),
         "service_tier" => SERVICE_TIER("--service-tier <TIER>"),
-        "web_search",
+        "web_search" => WEB_SEARCH("--web-search <MODE>"),
     }
 
     /// Call in supported contexts even when only the legacy override was supplied.

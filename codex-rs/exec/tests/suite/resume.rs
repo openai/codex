@@ -1323,6 +1323,10 @@ async fn exec_fork_rejects_turn_options_without_a_prompt() -> anyhow::Result<()>
             "Forking with images requires a prompt",
         ),
         (
+            vec!["--web-search", "disabled"],
+            "--web-search <MODE> requires a prompt when forking",
+        ),
+        (
             vec!["--verbosity", "low"],
             "--verbosity <VALUE> requires a prompt when forking",
         ),

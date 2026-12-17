@@ -19,7 +19,7 @@ use std::path::PathBuf;
 )]
 pub struct Cli {
     #[command(flatten)]
-    pub(crate) prompt_options: PromptOptions,
+    pub(crate) prompt_options: Box<PromptOptions>,
 
     #[command(flatten)]
     pub(crate) new_conversation: crate::conversation_options::NewConversationOptions,
