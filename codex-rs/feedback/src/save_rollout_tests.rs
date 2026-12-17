@@ -36,6 +36,7 @@ fn save_bounds_files_before_reading_or_compression() -> Result<()> {
                 archive::Input::Path(second),
             ]
             .into_iter(),
+            Default::default(),
             archive::Limits {
                 max_bytes,
                 max_attachments,
@@ -69,6 +70,7 @@ fn save_preserves_duplicate_names_and_rejects_missing_selected_files() -> Result
         &destination,
         b"{}",
         paths.iter().map(archive::Input::Path),
+        Default::default(),
         archive::Limits::default(),
     )?;
     let mut zip = zip::ZipArchive::new(fs::File::open(&destination)?)?;
@@ -85,6 +87,7 @@ fn save_preserves_duplicate_names_and_rejects_missing_selected_files() -> Result
         &destination,
         b"{}",
         paths.iter().map(archive::Input::Path),
+        Default::default(),
         archive::Limits::default(),
     )
     .unwrap_err();
@@ -96,6 +99,7 @@ fn save_preserves_duplicate_names_and_rejects_missing_selected_files() -> Result
         .feedback_attachments(
             &sentry::protocol::EnvelopeHeaders::default(),
             /*include_logs*/ false,
+            Default::default(),
             Vec::new(),
             &paths,
             /*logs_override*/ None,

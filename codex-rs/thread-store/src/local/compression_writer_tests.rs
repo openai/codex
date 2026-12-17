@@ -11,6 +11,7 @@ use codex_protocol::ThreadId;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::ThreadMemoryMode;
 use codex_protocol::protocol::UserMessageEvent;
+use codex_rollout::RolloutImageMode;
 use codex_rollout::RolloutItem;
 use codex_rollout::RolloutRecorder;
 use codex_rollout::WriterLockCoordinator;
@@ -53,6 +54,7 @@ fn resume(thread_id: ThreadId, path: &Path, home: &Path) -> ResumeThreadParams {
         history: None,
         include_archived: true,
         metadata: ThreadPersistenceMetadata {
+            rollout_image_mode: RolloutImageMode::Inline,
             cwd: Some(home.to_path_buf()),
             model_provider: "test-provider".into(),
             memory_mode: ThreadMemoryMode::Enabled,

@@ -67,6 +67,7 @@ mod tests {
     use codex_protocol::ContextWindowId;
     use codex_protocol::models::BaseInstructions;
     use codex_protocol::protocol::SessionSource;
+    use codex_rollout::RolloutImageMode;
 
     #[tokio::test]
     async fn deletion_cleans_associated_sqlite_and_shared_memory()
@@ -194,6 +195,7 @@ mod tests {
                         cwd: None,
                         model_provider: "test-provider".to_string(),
                         memory_mode: ThreadMemoryMode::Enabled,
+                        rollout_image_mode: RolloutImageMode::Inline,
                     },
                 })
                 .await
@@ -494,6 +496,7 @@ mod tests {
             cwd: None,
             model_provider: "test-provider".to_string(),
             memory_mode: ThreadMemoryMode::Enabled,
+            rollout_image_mode: RolloutImageMode::Inline,
         }
     }
 

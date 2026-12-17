@@ -6,6 +6,7 @@ use codex_protocol::protocol::ThreadMemoryMode;
 use codex_protocol::realtime::RealtimeItem;
 use codex_protocol::realtime::RealtimeItemContent;
 use codex_rollout::ResponseItemEnvelope;
+use codex_rollout::RolloutImageMode;
 use codex_rollout::RolloutItem;
 use codex_rollout::RolloutRecorder;
 use tempfile::TempDir;
@@ -44,6 +45,7 @@ async fn retry_after_uncertain_local_input_seal_does_not_append_again() {
                 cwd: Some(home.path().to_path_buf()),
                 model_provider: "test-provider".into(),
                 memory_mode: ThreadMemoryMode::Enabled,
+                rollout_image_mode: RolloutImageMode::Inline,
             },
         })
         .await
@@ -123,6 +125,7 @@ async fn retry_after_uncertain_local_carryover_seal_does_not_append_again() {
                 cwd: Some(home.path().to_path_buf()),
                 model_provider: "test-provider".into(),
                 memory_mode: ThreadMemoryMode::Enabled,
+                rollout_image_mode: RolloutImageMode::Inline,
             },
         })
         .await

@@ -83,13 +83,18 @@ impl<'a> LineageWalk<'a> {
     /// Opens all remaining ancestors, oldest first in the resulting lineage.
     pub(in crate::local) async fn finish(mut self) -> ThreadStoreResult<RolloutLineage> {
         self.resolve_all().await?;
+        Ok(self.into_resolved_lineage())
+    }
+
+    /// Consume only the visited ranges, without opening older ancestors for an image read.
+    pub(in crate::local) fn into_resolved_lineage(mut self) -> RolloutLineage {
         self.segments.reverse();
-        Ok(RolloutLineage {
+        RolloutLineage {
             segments: self.segments,
             reads: AncestorReads::new(self.ancestor_paths),
             requested_thread_id: self.requested_thread_id,
             mode: self.mode,
-        })
+        }
     }
 
     pub(in crate::local) async fn resolve_all(

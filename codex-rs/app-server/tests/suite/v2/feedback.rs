@@ -1,10 +1,14 @@
+use std::io::Write;
 use std::time::Duration;
 
 use anyhow::Result;
 use app_test_support::TestAppServer;
+use app_test_support::create_fake_rollout;
+use app_test_support::rollout_path;
 use codex_app_server_protocol::RequestId;
 use pretty_assertions::assert_eq;
 use serde_json::json;
+use tempfile::TempDir;
 use tokio::io::AsyncBufReadExt;
 use tokio::io::AsyncWriteExt;
 use tokio::io::BufReader;
@@ -916,5 +920,102 @@ async fn feedback_save_handles_rollout_materialization() -> Result<()> {
             .await
             .is_err()
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn feedback_save_bundles_explicit_rollout_images_without_automatic_logs() -> Result<()> {
+    use std::io::Read;
+    use std::path::Path;
+
+    let home = TempDir::new()?;
+    let mut app_server = TestAppServer::builder()
+        .with_codex_home(home.path())
+        .build_initialized_with_timeout(Duration::from_secs(/*secs*/ 60))
+        .await?;
+    let timestamp = "2026-07-24T00-00-00";
+    let thread_id = create_fake_rollout(
+        home.path(),
+        timestamp,
+        "2026-07-24T00:00:00Z",
+        "explicit feedback attachment",
+        /*model_provider*/ None,
+        /*git_info*/ None,
+    )?;
+    let rollout = rollout_path(home.path(), timestamp, &thread_id);
+    let owner = codex_rollout::rollout_image_owner(&rollout).await?;
+    let mut image_line = codex_rollout::decode_rollout_line(json!({
+        "timestamp": "2026-07-24T00:00:01Z", "type": "response_item",
+        "payload": {"type": "message", "role": "user", "content": [
+            {"type": "input_image", "image_url": "data:image/png;base64,aW1hZ2U="}
+        ]}
+    }))?;
+    codex_rollout::externalize_rollout_images(
+        home.path(),
+        owner,
+        std::slice::from_mut(&mut image_line.item),
+    )
+    .await?;
+    writeln!(
+        std::fs::OpenOptions::new().append(true).open(&rollout)?,
+        "{}",
+        codex_rollout::encode_rollout_line(&image_line)?
+    )?;
+    let persisted = std::fs::read(&rollout)?;
+    let binary = home.path().join("explicit-feedback.bin");
+    std::fs::write(&binary, [0xff, 0x00, 0x80])?;
+
+    let mut save =
+        async |name: &str| -> Result<std::collections::BTreeMap<std::ffi::OsString, Vec<u8>>> {
+            let path = home.path().join(name);
+            let request = app_server
+                .send_raw_request(
+                    "feedback/save",
+                    Some(json!({
+                        "classification": "bug", "includeLogs": false,
+                        "extraLogFiles": [binary, rollout], "savePath": path,
+                    })),
+                )
+                .await?;
+            app_server
+                .read_stream_until_response_message(RequestId::Integer(request))
+                .await?;
+            let mut zip = zip::ZipArchive::new(std::fs::File::open(path)?)?;
+            let mut files = std::collections::BTreeMap::new();
+            for index in 0..zip.len() {
+                let mut entry = zip.by_index(index)?;
+                let name = Path::new(entry.name()?.as_ref())
+                    .file_name()
+                    .unwrap()
+                    .to_owned();
+                let mut bytes = Vec::new();
+                entry.read_to_end(&mut bytes)?;
+                files.insert(name, bytes);
+            }
+            Ok(files)
+        };
+    let files = save("feedback.zip").await?;
+    assert_eq!(files[rollout.file_name().unwrap()], persisted);
+    assert_eq!(files[binary.file_name().unwrap()], [0xff, 0x00, 0x80]);
+    let db_file = home.path().join("export.sqlite");
+    let images = std::ffi::OsStr::new(codex_feedback::ROLLOUT_IMAGES_FILENAME);
+    std::fs::write(&db_file, &files[images])?;
+    let db = codex_state::rollout_images::standalone_config(home.path())?
+        .open_read_only_pool(&db_file, /*busy_timeout*/ None)
+        .await?;
+    let payload: Vec<u8> = sqlx::query_scalar("SELECT bytes FROM images JOIN image_owners USING(digest) WHERE thread_id = ? AND session_id = ?")
+        .bind(owner.thread_id.to_string()).bind(owner.session_id.to_string()).fetch_one(&db).await?;
+    assert_eq!(payload, b"image");
+    db.close().await;
+
+    std::fs::rename(
+        codex_rollout::image_db_path(home.path()),
+        home.path().join("missing-images"),
+    )?;
+    let files = save("incomplete.zip").await?;
+    assert_eq!(files[rollout.file_name().unwrap()], persisted);
+    assert!(!files.contains_key(images));
+    let note = &files[std::ffi::OsStr::new(codex_feedback::ROLLOUT_IMAGE_OMISSIONS_FILENAME)];
+    assert!(std::str::from_utf8(note)?.contains(rollout.file_name().unwrap().to_str().unwrap()));
     Ok(())
 }

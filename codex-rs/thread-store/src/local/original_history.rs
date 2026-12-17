@@ -42,6 +42,7 @@ pub(super) async fn read(
             operation: "original_history_after_revert",
         });
     }
+    let path = source.path.clone();
     let (stop, keep_running) = tokio::sync::oneshot::channel::<()>();
     let result = tokio::task::spawn_blocking(move || {
         let mut file = open_rollout_seekable_reader(&source.path, || stop.is_closed())?;
@@ -139,13 +140,21 @@ pub(super) async fn read(
     })
     .await;
     drop(keep_running);
-    result
+    let mut history = result
         .map_err(|error| ThreadStoreError::Internal {
             message: format!("original history reader failed: {error}"),
         })?
         .map_err(|error| ThreadStoreError::Internal {
             message: format!("cannot read original history: {error}"),
-        })
+        })?;
+    super::rollout_image_hydration::hydrate_history_images(
+        &store.config.codex_home,
+        &path,
+        history.items.iter_mut().map(|record| &mut record.item),
+        &super::rollout_lineage::AncestorReads::default(),
+    )
+    .await?;
+    Ok(history)
 }
 
 /// Find the last complete record boundary without scanning the earlier history.

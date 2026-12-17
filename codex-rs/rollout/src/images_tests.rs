@@ -92,7 +92,7 @@ async fn identical_user_and_generated_images_share_one_owner_entry() -> anyhow::
                 .decode(legacy_fields[0].value.rsplit(',').next().unwrap())?
                 .starts_with(b"\x89PNG")
         );
-        *item = crate::decode_stored_rollout_line(serde_json::from_str(&encoded_line)?)?.item;
+        *item = crate::parse_rollout_line(&encoded_line)?.item;
     }
 
     let digest = blake3::hash(&STANDARD.decode(encoded)?)
@@ -295,7 +295,7 @@ async fn envelope_only_authorizes_typed_image_slots() -> anyhow::Result<()> {
     value["payload"]["message"] = value["payload"]["images"][0].clone();
     let expected = crate::parse_rollout_item(&value.to_string())?;
     value["images"][0]["pointer"] = "/payload/message".into();
-    let actual = crate::decode_stored_rollout_line(value.clone())?;
+    let actual = crate::decode_rollout_line(value.clone())?;
     assert_eq!(
         serde_json::to_value(actual.item)?,
         serde_json::to_value(&expected)?
@@ -303,7 +303,7 @@ async fn envelope_only_authorizes_typed_image_slots() -> anyhow::Result<()> {
     value["images"][0]["pointer"] = "/payload/images/0".into();
     value["images"][0]["prefix"] = "data:text/plain;base64,".into();
     assert_eq!(
-        serde_json::to_value(crate::decode_stored_rollout_line(value)?.item)?,
+        serde_json::to_value(crate::decode_rollout_line(value)?.item)?,
         serde_json::to_value(expected)?
     );
     let untrusted = crate::parse_rollout_line(&serde_json::to_string(&line)?)?;

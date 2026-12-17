@@ -29,6 +29,7 @@ use codex_message_board::LocalBoardOptions;
 use codex_message_board::configure_local_board;
 use codex_protocol::ThreadId;
 use codex_protocol::protocol::HistoryPosition;
+use codex_protocol::protocol::ThreadSource;
 use codex_state::DirectionalThreadSpawnEdgeStatus;
 use codex_state::SqliteConfig;
 use codex_state::StateRuntime;
@@ -74,17 +75,7 @@ async fn thread_delete_rejects_paginated_writer_owned_by_another_process() -> Re
         .with_codex_home(codex_home.path())
         .build_initialized()
         .await?;
-    let request_id = other
-        .send_thread_delete_request(ThreadDeleteParams {
-            thread_id: thread_id.clone(),
-            saved_side_chat_ids: None,
-        })
-        .await?;
-    let error: JSONRPCError = timeout(
-        DEFAULT_READ_TIMEOUT,
-        other.read_stream_until_error_message(RequestId::Integer(request_id)),
-    )
-    .await??;
+    let error = delete_error(&mut other, delete_params(&thread_id)).await?;
     assert_eq!(error.error.code, -32600);
     assert_eq!(
         error.error.message,
@@ -100,6 +91,126 @@ async fn thread_delete_rejects_paginated_writer_owned_by_another_process() -> Re
             },
         })
         .await?;
+    Ok(())
+}
+
+fn delete_params(thread_id: &str) -> ThreadDeleteParams {
+    ThreadDeleteParams {
+        thread_id: thread_id.to_owned(),
+        saved_side_chat_ids: None,
+    }
+}
+
+async fn delete_error(app: &mut TestAppServer, params: ThreadDeleteParams) -> Result<JSONRPCError> {
+    let request = app.send_thread_delete_request(params).await?;
+    timeout(
+        DEFAULT_READ_TIMEOUT,
+        app.read_stream_until_error_message(RequestId::Integer(request)),
+    )
+    .await?
+}
+
+async fn loaded_thread_ids(app: &mut TestAppServer) -> Result<Vec<String>> {
+    let loaded: ThreadLoadedListResponse = app
+        .request(|request_id| ClientRequest::ThreadLoadedList {
+            request_id,
+            params: ThreadLoadedListParams::default(),
+        })
+        .await?;
+    Ok(loaded.data)
+}
+
+#[tokio::test]
+async fn thread_delete_image_preflight_failure_preserves_loaded_thread() -> Result<()> {
+    let home = TempDir::new()?;
+    let mut app = TestAppServer::builder()
+        .with_codex_home(home.path())
+        .build_initialized()
+        .await?;
+    let thread = app.start_thread(ThreadStartParams::default()).await?.thread;
+    std::fs::write(home.path().join("rollout-images"), b"not a directory")?;
+    let error = delete_error(&mut app, delete_params(&thread.id)).await?;
+    assert!(error.error.message.contains("image"));
+    assert_eq!(loaded_thread_ids(&mut app).await?, vec![thread.id]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn thread_delete_retries_saved_side_chat_cleanup_only_for_its_parent() -> Result<()> {
+    let home = TempDir::new()?;
+    let home = home.path();
+    let mut app = TestAppServer::builder()
+        .with_codex_home(home)
+        .build_initialized()
+        .await?;
+    let sqlite = SqliteConfig::new_for_testing(home.abs());
+    let state = StateRuntime::init(sqlite.clone(), "mock_provider".into()).await?;
+    let parent = ThreadId::new();
+    let child = ThreadId::new();
+    let filename = format!("rollout-2026-10-01T12-00-00-{child}.jsonl");
+    let mut metadata = codex_state::ThreadMetadataBuilder::new(
+        child,
+        home.join(&filename),
+        chrono::Utc::now(),
+        codex_protocol::protocol::SessionSource::Cli,
+    )
+    .build("mock_provider");
+    metadata.attached_thread_parent_id = Some(parent);
+    metadata.thread_source = Some(ThreadSource::Feature(ThreadSource::TUI_SIDE_CHAT.into()));
+    state.upsert_thread(&metadata).await?;
+    let item =
+        codex_rollout::RolloutItem::EventMsg(codex_protocol::protocol::EventMsg::UserMessage(
+            codex_protocol::protocol::UserMessageEvent {
+                images: Some(vec!["data:image/png;base64,YQ==".into()]),
+                ..Default::default()
+            },
+        ));
+    codex_rollout::externalize_rollout_images(
+        home,
+        codex_rollout::RolloutImageOwner::new(parent.into(), parent),
+        &mut [item],
+    )
+    .await?;
+    let params = ThreadDeleteParams {
+        thread_id: parent.to_string(),
+        saved_side_chat_ids: Some(vec![child.to_string()]),
+    };
+
+    // A moved rollout with a different fork parent overrides the stale attachment.
+    let archive = home.join(codex_rollout::ARCHIVED_SESSIONS_SUBDIR);
+    std::fs::create_dir_all(&archive)?;
+    let moved = archive.join(filename);
+    let meta = codex_protocol::protocol::SessionMeta {
+        id: child,
+        session_id: child.into(),
+        forked_from_id: Some(ThreadId::new()),
+        ..Default::default()
+    };
+    let line = json!({"timestamp":"2026-10-01T12:00:00Z", "type":"session_meta", "payload": meta});
+    std::fs::write(&moved, format!("{line}\n"))?;
+    let error = delete_error(&mut app, params.clone()).await?.error.message;
+    assert!(error.contains("outside the TUI sidebar"), "{error}");
+    std::fs::remove_file(moved)?;
+
+    // Only the parent's image owner remains. If SQLite cleanup fails after
+    // releasing it, the child attachment still proves the retry is valid.
+    let pool = sqlite.open_read_write_pool(&sqlite.state_db_path()).await?;
+    sqlx::query(
+        "CREATE TRIGGER fail_delete BEFORE DELETE ON threads BEGIN SELECT RAISE(ABORT, 'cleanup failed'); END",
+    )
+    .execute(&pool)
+    .await?;
+    let error = delete_error(&mut app, params.clone()).await?.error.message;
+    assert!(error.contains("failed to delete thread state"), "{error}");
+    assert!(!codex_rollout::has_thread_images(home, &[parent]).await?);
+    assert!(state.get_thread(child).await?.is_some());
+    sqlx::query("DROP TRIGGER fail_delete")
+        .execute(&pool)
+        .await?;
+    let _: ThreadDeleteResponse = app
+        .request(|request_id| ClientRequest::ThreadDelete { request_id, params })
+        .await?;
+    assert!(state.get_thread(child).await?.is_none());
     Ok(())
 }
 
@@ -126,7 +237,6 @@ async fn thread_delete_deletes_spawned_descendants() -> Result<()> {
     let parent_thread_id = ThreadId::from_string(&parent_id)?;
     let child_thread_id = ThreadId::from_string(&child_id)?;
     let grandchild_thread_id = ThreadId::from_string(&grandchild_id)?;
-
     for (parent, child, status) in [
         (
             parent_thread_id,
@@ -153,10 +263,7 @@ async fn thread_delete_deletes_spawned_descendants() -> Result<()> {
     let _: ThreadDeleteResponse = mcp
         .request(|request_id| ClientRequest::ThreadDelete {
             request_id,
-            params: ThreadDeleteParams {
-                thread_id: parent_id.clone(),
-                saved_side_chat_ids: None,
-            },
+            params: delete_params(&parent_id),
         })
         .await?;
 
@@ -253,17 +360,7 @@ async fn thread_delete_preflights_external_fork_references_for_spawned_subtrees(
         .build_initialized()
         .await?;
 
-    let delete_id = mcp
-        .send_thread_delete_request(ThreadDeleteParams {
-            thread_id: parent_id.clone(),
-            saved_side_chat_ids: None,
-        })
-        .await?;
-    let delete_err: JSONRPCError = timeout(
-        DEFAULT_READ_TIMEOUT,
-        mcp.read_stream_until_error_message(RequestId::Integer(delete_id)),
-    )
-    .await??;
+    let delete_err = delete_error(&mut mcp, delete_params(&parent_id)).await?;
     assert_eq!(
         delete_err.error.message,
         format!("cannot delete thread {parent_thread_id}: forked history still references it")
@@ -336,29 +433,14 @@ async fn thread_delete_handles_live_threads_before_rollout_exists() -> Result<()
         })
         .await?;
 
-    let delete_id = mcp
-        .send_thread_delete_request(ThreadDeleteParams {
-            thread_id: thread.id.clone(),
-            saved_side_chat_ids: None,
-        })
-        .await?;
-    let delete_err: JSONRPCError = timeout(
-        DEFAULT_READ_TIMEOUT,
-        mcp.read_stream_until_error_message(RequestId::Integer(delete_id)),
-    )
-    .await??;
+    let delete_err = delete_error(&mut mcp, delete_params(&thread.id)).await?;
     let expected_message = format!(
         "thread is not persisted and cannot be deleted: {}",
         thread.id
     );
     assert_eq!(delete_err.error.message, expected_message);
 
-    let ThreadLoadedListResponse { mut data, .. } = mcp
-        .request(|request_id| ClientRequest::ThreadLoadedList {
-            request_id,
-            params: ThreadLoadedListParams::default(),
-        })
-        .await?;
+    let mut data = loaded_thread_ids(&mut mcp).await?;
     data.sort();
     assert_eq!(data, vec![thread.id]);
 
@@ -499,10 +581,7 @@ async fn thread_delete_removes_persisted_boards_even_with_agent_feature_disabled
     let _: ThreadDeleteResponse = app
         .request(|request_id| ClientRequest::ThreadDelete {
             request_id,
-            params: ThreadDeleteParams {
-                thread_id: thread.id.clone(),
-                saved_side_chat_ids: None,
-            },
+            params: delete_params(&thread.id),
         })
         .await?;
     assert_eq!(board_counts(&pool).await?, (0, 0, 0));
@@ -580,17 +659,7 @@ async fn thread_delete_recovers_only_corrupt_board_with_agent_feature_disabled(
         .await?;
 
     // An ordinary open failure must leave both storage and the thread intact.
-    let request_id = app
-        .send_thread_delete_request(ThreadDeleteParams {
-            thread_id: thread_id.clone(),
-            saved_side_chat_ids: None,
-        })
-        .await?;
-    let error = timeout(
-        DEFAULT_READ_TIMEOUT,
-        app.read_stream_until_error_message(RequestId::Integer(request_id)),
-    )
-    .await??;
+    let error = delete_error(&mut app, delete_params(&thread_id)).await?;
     assert_eq!(error.error.code, -32603);
     assert!(database.is_dir());
     assert!(!home.path().join("db-backups").exists());
@@ -610,10 +679,7 @@ async fn thread_delete_recovers_only_corrupt_board_with_agent_feature_disabled(
     let _: ThreadDeleteResponse = app
         .request(|request_id| ClientRequest::ThreadDelete {
             request_id,
-            params: ThreadDeleteParams {
-                thread_id: thread_id.clone(),
-                saved_side_chat_ids: None,
-            },
+            params: delete_params(&thread_id),
         })
         .await?;
     assert_eq!(

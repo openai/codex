@@ -102,6 +102,7 @@ impl TurnCache {
                     items_view: StoredTurnItemsView::NotLoaded,
                 },
                 params.turn_id.as_deref(),
+                codex_thread_store::ImageHydration::Eager,
             )
             .await?;
         let mut db = self.open_reader(&page.turns).await;

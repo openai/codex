@@ -65,7 +65,8 @@ pub(super) async fn create_thread(
                 .map(|base| base.end_ordinal_exclusive),
         )
         .with_subagent_history_start_ordinal(params.subagent_history_start_ordinal)
-        .with_initial_window_id(params.initial_window_id),
+        .with_initial_window_id(params.initial_window_id)
+        .with_image_mode(params.metadata.rollout_image_mode),
         writer_lock,
     )
     .await

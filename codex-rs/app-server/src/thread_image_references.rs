@@ -1,7 +1,5 @@
-//! Replace inline images on opted-in history pages without changing stored items.
+//! Project inline images and private rollout references onto public, item-scoped image refs.
 
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD;
 use codex_app_server_protocol::DeferredImageInput;
 use codex_app_server_protocol::DeferredImagePayload;
 use codex_app_server_protocol::GeneratedImageRef;
@@ -24,11 +22,10 @@ use codex_app_server_protocol::ThreadTurnsListResponse;
 use codex_app_server_protocol::ThreadTurnsListTurn;
 use codex_app_server_protocol::Turn;
 use codex_app_server_protocol::UserInput;
+use codex_rollout::is_rollout_image_reference;
+use codex_rollout::rollout_image_dimensions;
+use codex_utils_image::encoded_dimensions;
 use codex_utils_image::parse_base64_image_data_url;
-use image::ImageDecoder;
-use image::ImageReader;
-use image::metadata::Orientation;
-use std::io::Cursor;
 
 fn image_body(url: &str) -> Option<&str> {
     parse_base64_image_data_url(url).filter(|encoded| !encoded.is_empty())
@@ -40,7 +37,7 @@ fn is_deferrable_image(input: &UserInput) -> bool {
         UserInput::Image {
             image: ImageReference::Inline { url },
             ..
-        } if image_body(url).is_some()
+        } if is_rollout_image_reference(url.as_bytes()) || image_body(url).is_some()
     )
 }
 
@@ -89,30 +86,7 @@ fn generated_body(result: &str) -> Option<&str> {
     }
 }
 
-/// Read display dimensions from a bounded header without decoding pixels.
-fn encoded_dimensions(encoded: &str) -> Option<[u32; 2]> {
-    const HEADER_BYTES: usize = 96 * 1024;
-    let prefix = &encoded.as_bytes()[..encoded.len().min(HEADER_BYTES / 3 * 4)];
-    let header = STANDARD.decode(prefix).ok()?;
-    let mut decoder = ImageReader::new(Cursor::new(header))
-        .with_guessed_format()
-        .ok()?
-        .into_decoder()
-        .ok()?;
-    let (width, height) = decoder.dimensions();
-    if width == 0 || height == 0 {
-        return None;
-    }
-    Some(match decoder.orientation().ok()? {
-        Orientation::Rotate90
-        | Orientation::Rotate270
-        | Orientation::Rotate90FlipH
-        | Orientation::Rotate270FlipH => [height, width],
-        _ => [width, height],
-    })
-}
-
-pub(crate) fn may_have_inline_image(item: &ThreadItem) -> bool {
+pub(crate) fn may_have_deferrable_image(item: &ThreadItem) -> bool {
     match &item.payload {
         ThreadItemPayload::UserMessage { content, .. } => content.iter().any(is_deferrable_image),
         // Checking for bare base64 can scan the entire result. Leave that to the worker.
@@ -128,18 +102,24 @@ fn image_ref(
     turn_id: &str,
     item_id: &str,
     index: u32,
-    encoded: &str,
+    value: &str,
+    inline_body: fn(&str) -> Option<&str>,
     source_key: Option<String>,
-) -> ThreadImageRef {
-    let dimensions = encoded_dimensions(encoded);
-    ThreadImageRef {
+) -> Option<ThreadImageRef> {
+    // Only public coordinates and dimensions may leave the server.
+    let dimensions = if is_rollout_image_reference(value) {
+        rollout_image_dimensions(value)
+    } else {
+        encoded_dimensions(inline_body(value)?)
+    };
+    Some(ThreadImageRef {
         turn_id: turn_id.to_owned(),
         item_id: item_id.to_owned(),
         index,
         width: dimensions.map(|[w, _]| w),
         height: dimensions.map(|[_, h]| h),
         source_key,
-    }
+    })
 }
 
 fn project_item(turn_id: &str, item: ThreadItem) -> ThreadListItem {
@@ -156,12 +136,18 @@ fn project_item(turn_id: &str, item: ThreadItem) -> ThreadListItem {
                         image: ImageReference::Inline { url },
                         detail,
                     } = &entry.input
-                        && let Some(encoded) = image_body(url)
                         && let Ok(index) = u32::try_from(index)
+                        && let Some(image_ref) = image_ref(
+                            turn_id,
+                            &id,
+                            index,
+                            url,
+                            image_body,
+                            entry.source_key(client_id.as_deref()),
+                        )
                     {
-                        let source_key = entry.source_key(client_id.as_deref());
                         return ThreadListInput::Deferred(DeferredImageInput::Image {
-                            image_ref: image_ref(turn_id, &id, index, encoded, source_key),
+                            image_ref,
                             detail: *detail,
                         });
                     }
@@ -187,11 +173,17 @@ fn project_item(turn_id: &str, item: ThreadItem) -> ThreadListItem {
             imagegen_request_id: _,
             generation_id,
             image_metadata,
-        }) if let Some(encoded) = generated_body(result) => {
+        }) if let Some(image_ref) = image_ref(
+            turn_id,
+            &id,
+            /*index*/ 0,
+            result,
+            generated_body,
+            /*source_key*/ None,
+        ) =>
+        {
             DeferredImagePayload::ImageGeneration {
-                image_ref: Box::new(image_ref(
-                    turn_id, &id, /*index*/ 0, encoded, /*source_key*/ None,
-                )),
+                image_ref: Box::new(image_ref),
                 id,
                 status,
                 revised_prompt,

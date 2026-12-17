@@ -6,6 +6,8 @@ use serde::Deserialize;
 use serde::Serialize;
 
 use super::super::LocalThreadStore;
+use super::images::ImageHydration;
+use super::images::hydrate_projected_payloads;
 use super::read::validate_thread_for_paginated_reads;
 use super::segment_paging::validate_page_size;
 use super::sqlite_integer;
@@ -254,6 +256,18 @@ LIMIT 1
         }
     }
 
+    hydrate_projected_payloads(
+        store,
+        &lineage,
+        rows.iter_mut().filter_map(|entry| match entry {
+            ThreadTimelineEntry::Item { position, item, .. } => {
+                Some((Some(*position), &mut item.payload))
+            }
+            _ => None,
+        }),
+        ImageHydration::Eager,
+    )
+    .await?;
     rows.reverse();
     Ok(TimelinePage {
         items: rows,

@@ -492,6 +492,7 @@ mod tests {
     use codex_protocol::protocol::UserMessageEvent;
     use codex_protocol::user_input::UserInput;
     use codex_rollout::CompactedItem;
+    use codex_rollout::RolloutImageMode;
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -525,6 +526,7 @@ mod tests {
             initial_window_id: codex_protocol::ContextWindowId::new_uuid_v7(),
             runtime_workspace_roots: None,
             metadata: ThreadPersistenceMetadata {
+                rollout_image_mode: RolloutImageMode::Inline,
                 cwd: None,
                 model_provider: "test-provider".to_string(),
                 memory_mode: ThreadMemoryMode::Enabled,
@@ -923,6 +925,7 @@ mod tests {
                 cwd: None,
                 model_provider: "test-provider".to_string(),
                 memory_mode: ThreadMemoryMode::Enabled,
+                rollout_image_mode: RolloutImageMode::Inline,
             },
         }
     }

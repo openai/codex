@@ -60,6 +60,12 @@ pub const CODEX_APP_DIRECTORY_CACHE_ATTACHMENT_FILENAME: &str = "codex-app-direc
 pub const GUARDIAN_MESSAGE_BOARD_ATTACHMENT_FILENAME: &str = "guardian-message-board.json";
 /// Filename used for the Windows sandbox log feedback attachment.
 pub const WINDOWS_SANDBOX_LOG_ATTACHMENT_FILENAME: &str = "windows-sandbox.log";
+/// Media type for buffered rollout history, including files with caller-selected names.
+pub const ROLLOUT_CONTENT_TYPE: &str = "application/jsonl";
+/// Image database containing only the images selected for this report.
+pub use codex_rollout::IMAGE_DB_FILENAME as ROLLOUT_IMAGES_FILENAME;
+/// Lists referenced images that could not be included with the selected rollouts.
+pub const ROLLOUT_IMAGE_OMISSIONS_FILENAME: &str = "omitted-rollout-images.txt";
 const DEFAULT_MAX_BYTES: usize = 4 * 1024 * 1024; // 4 MiB
 const SENTRY_DSN: &str =
     "https://ae32ed50620d7a7792c1ce5df38b3e3e@o33249.ingest.us.sentry.io/4510195390611458";
@@ -71,7 +77,7 @@ pub const MAX_ATTACHMENTS_BYTES: usize = 126 * 1024 * 1024;
 // they may already be compressed, and callers need an error for incomplete delivery.
 // This bounds the decoded request including framing, not guaranteed attachment storage.
 // https://develop.sentry.dev/sdk/foundations/envelopes/#size-limits
-const MAX_DECODED_UPLOAD_BYTES: usize = 200 * 1024 * 1024;
+pub const MAX_DECODED_UPLOAD_BYTES: usize = 200 * 1024 * 1024;
 const MAX_EVENT_BYTES: usize = 1024 * 1024;
 const FEEDBACK_TAGS_TARGET: &str = "feedback_tags";
 // Leave room for every feature, usage settings, and request/auth diagnostics.
@@ -403,13 +409,51 @@ pub struct FeedbackAttachmentPath {
 }
 
 impl FeedbackAttachmentPath {
+    /// Returns the original compressed file when decoding fails and no preferred plain rollout exists.
+    fn undecodable_rollout_path(&self, error: &io::Error) -> Option<PathBuf> {
+        codex_rollout::rollout_id_from_path(&self.path)?;
+        let plain = codex_rollout::plain_rollout_path(&self.path);
+        (error.raw_os_error().is_none()
+            && matches!(
+                error.kind(),
+                io::ErrorKind::UnexpectedEof | io::ErrorKind::InvalidData | io::ErrorKind::Other
+            )
+            && !plain.try_exists().unwrap_or(true))
+        .then(|| plain.with_extension("jsonl.zst"))
+    }
+
     /// Read a whole regular file within the caller's size limit.
     pub fn read_attachment(&self, max_bytes: usize) -> io::Result<Option<FeedbackAttachment>> {
+        self.read_attachment_bytes(max_bytes, /*known_rollout*/ false)
+    }
+
+    /// Reads a recognized rollout as decoded JSONL, including one with a custom filename.
+    pub fn read_rollout_attachment(
+        &self,
+        max_bytes: usize,
+    ) -> io::Result<Option<FeedbackAttachment>> {
+        let decoded = self.read_attachment_bytes(max_bytes, /*known_rollout*/ true);
+        // A custom archive was explicitly selected as a file. Preserve those exact
+        // compressed bytes if decoding is corrupt or exceeds the inspection budget.
+        if self.path.extension().is_some_and(|ext| ext == "zst")
+            && codex_rollout::rollout_id_from_path(&self.path).is_none()
+            && !matches!(decoded, Ok(Some(_)))
+        {
+            return self.read_attachment(max_bytes);
+        }
+        decoded
+    }
+
+    fn read_attachment_bytes(
+        &self,
+        max_bytes: usize,
+        known_rollout: bool,
+    ) -> io::Result<Option<FeedbackAttachment>> {
         let mut attachment_path = self.path.clone();
-        let mut rollout_path = codex_rollout::rollout_id_from_path(&self.path)
-            .map(|_| codex_rollout::plain_rollout_path(&self.path));
+        let is_rollout = known_rollout || codex_rollout::rollout_id_from_path(&self.path).is_some();
+        let mut rollout_path = is_rollout.then(|| codex_rollout::plain_rollout_path(&self.path));
         let mut raw_rollout = false;
-        let decoded = if let Some(plain_path) = &rollout_path {
+        let decoded = if rollout_path.is_some() {
             match codex_rollout::read_rollout_prefix(&self.path, max_bytes.saturating_add(1)) {
                 Ok(Some(buffer)) => Some(buffer),
                 Ok(None) => {
@@ -418,24 +462,15 @@ impl FeedbackAttachmentPath {
                     );
                     return Ok(None);
                 }
-                Err(error)
-                    if error.raw_os_error().is_none()
-                        && matches!(
-                            error.kind(),
-                            io::ErrorKind::UnexpectedEof
-                                | io::ErrorKind::InvalidData
-                                | io::ErrorKind::Other
-                        )
-                        && !plain_path.try_exists().unwrap_or(true) =>
-                {
-                    // Preserve a selected, undecodable archive for diagnosis. Never replace
-                    // a preferred plain rollout with its potentially stale compressed sibling.
-                    attachment_path = plain_path.with_extension("jsonl.zst");
+                Err(error) => {
+                    let Some(raw_path) = self.undecodable_rollout_path(&error) else {
+                        return Err(error);
+                    };
+                    attachment_path = raw_path;
                     rollout_path = None;
                     raw_rollout = true;
                     None
                 }
-                Err(error) => return Err(error),
             }
         } else {
             None
@@ -489,6 +524,7 @@ impl FeedbackAttachmentPath {
             .extension()
             .and_then(|extension| extension.to_str())
         {
+            _ if known_rollout && !raw_rollout => ROLLOUT_CONTENT_TYPE.to_string(),
             Some(extension) if extension.eq_ignore_ascii_case("jsonl") => "text/plain".to_string(),
             _ => mime_guess::from_path(&filename)
                 .first_or_octet_stream()
@@ -518,6 +554,15 @@ pub struct FeedbackAttachment {
     pub buffer: Vec<u8>,
 }
 
+/// Frozen rollouts and their optional, generated image data. A selected file is
+/// always required, even when its name matches one of the generated attachments.
+#[derive(Default)]
+pub struct FeedbackRollouts {
+    pub selected: Vec<FeedbackAttachment>,
+    pub images: Option<FeedbackAttachment>,
+    pub omissions: Option<FeedbackAttachment>,
+}
+
 /// Inputs that control one feedback upload to Sentry.
 ///
 /// The caller is responsible for applying any user-consent gate before setting
@@ -528,10 +573,8 @@ pub struct FeedbackUploadOptions<'a> {
     pub reason: Option<&'a str>,
     pub tags: Option<&'a BTreeMap<String, String>>,
     pub include_logs: bool,
-    /// Owned diagnostics and frozen rollout prefixes that are safe to upload.
-    ///
-    /// Diagnostics follow `codex-logs.log`; rollout prefixes join the archive with
-    /// path-backed rollouts. Callers must apply any user consent gate first.
+    pub rollouts: FeedbackRollouts,
+    /// Owned diagnostics that follow the logs in the upload.
     pub extra_attachments: Vec<FeedbackAttachment>,
     pub extra_attachment_paths: &'a [FeedbackAttachmentPath],
     pub session_source: Option<SessionSource>,
@@ -681,6 +724,7 @@ impl FeedbackSnapshot {
                         .iter()
                         .map(archive::Input::Path),
                 ),
+            options.rollouts,
             archive::Limits::default(),
         )
     }
@@ -743,6 +787,7 @@ impl FeedbackSnapshot {
         let mut attachments = self.feedback_attachments(
             &headers,
             options.include_logs,
+            options.rollouts,
             options.extra_attachments,
             options.extra_attachment_paths,
             options.logs_override,
@@ -885,6 +930,7 @@ impl FeedbackSnapshot {
         &'a self,
         headers: &'a sentry::protocol::EnvelopeHeaders,
         include_logs: bool,
+        rollouts: FeedbackRollouts,
         extra_attachments: Vec<FeedbackAttachment>,
         extra_attachment_paths: &'a [FeedbackAttachmentPath],
         logs_override: Option<Vec<u8>>,
@@ -893,63 +939,19 @@ impl FeedbackSnapshot {
 
         // Partition metadata without reading files before the event is accepted. Keep
         // generated diagnostics first, then rollouts, then remaining files in caller order.
-        let (rollouts, diagnostics_attachments): (Vec<_>, Vec<_>) =
-            extra_attachments.into_iter().partition(|attachment| {
-                codex_rollout::rollout_id_from_path(Path::new(&attachment.filename)).is_some()
-            });
         let (rollout_paths, diagnostic_paths): (Vec<_>, Vec<_>) =
             extra_attachment_paths.iter().partition(|attachment| {
                 codex_rollout::rollout_id_from_path(&attachment.path).is_some()
             });
-        let has_rollouts = !rollouts.is_empty() || !rollout_paths.is_empty();
+        let has_rollouts = !rollouts.selected.is_empty()
+            || rollouts.images.is_some()
+            || rollouts.omissions.is_some()
+            || !rollout_paths.is_empty();
         let archive = has_rollouts
             .then_some((rollout_paths, rollouts))
             .into_iter()
             .flat_map(move |(paths, rollouts)| {
-                let archive =
-                    tempfile::tempdir()
-                        .map_err(anyhow::Error::from)
-                        .and_then(|directory| {
-                            let output_path = directory.path().join("rollouts.tar.gz");
-                            let Some(archive) = rollout_archive::archive_rollouts(
-                                &output_path,
-                                paths.iter().copied(),
-                                &rollouts,
-                                MAX_DECODED_UPLOAD_BYTES,
-                            )?
-                            else {
-                                return Ok(None);
-                            };
-                            let attachment = archive
-                                .read_attachment(MAX_DECODED_UPLOAD_BYTES)?
-                                .context("rollout archive is missing or exceeds the size limit")?;
-                            // Measure framing without copying the archive. Account for the extra
-                            // decimal digits when the empty attachment's length becomes nonzero.
-                            let mut envelope =
-                                sentry::protocol::Envelope::new().with_headers(headers.clone());
-                            envelope.add_item(Attachment {
-                                filename: attachment.filename.clone(),
-                                content_type: attachment.content_type.clone(),
-                                ..Default::default()
-                            });
-                            let mut framing = Vec::new();
-                            envelope.to_writer(&mut framing)?;
-                            let archive_bytes = attachment.buffer.len();
-                            let envelope_bytes = framing.len()
-                                + archive_bytes
-                                + archive_bytes.checked_ilog10().unwrap_or(0) as usize;
-                            anyhow::ensure!(
-                                envelope_bytes <= MAX_DECODED_UPLOAD_BYTES,
-                                "rollout archive envelope exceeds the size limit"
-                            );
-                            Ok(Some(attachment))
-                        });
-                rollout_archive::with_individual_fallback(
-                    archive,
-                    paths,
-                    rollouts,
-                    MAX_DECODED_UPLOAD_BYTES,
-                )
+                rollout_archive::upload_rollouts(headers, paths, rollouts, MAX_DECODED_UPLOAD_BYTES)
             });
         let logs = include_logs.then(|| self.log_attachment(logs_override));
         let diagnostics = self
@@ -961,7 +963,7 @@ impl FeedbackSnapshot {
             });
 
         logs.into_iter()
-            .chain(diagnostics_attachments)
+            .chain(extra_attachments)
             .chain(diagnostics)
             .map(Ok)
             .chain(archive)

@@ -67,12 +67,7 @@ async fn read_fork_history(
     boundary: &ForkBoundary,
     lineage: RolloutLineage,
 ) -> ThreadStoreResult<(Option<HistoryPosition>, Vec<RolloutItem>, Option<String>)> {
-    let source_segment = lineage
-        .segments()
-        .last()
-        .ok_or_else(|| ThreadStoreError::Internal {
-            message: "fork lineage has no source segment".to_string(),
-        })?;
+    let source_segment = lineage.fork_source()?;
     if !matches!(boundary, ForkBoundary::Latest) {
         for segment in lineage
             .segments()
@@ -99,7 +94,12 @@ async fn read_fork_history(
 
     let history_base = history_base_at_boundary(store, thread_id, boundary, &lineage).await?;
     drop(source_writer_guard);
-    let model_context = model_context::load_for_fork(lineage.clone(), history_base).await?;
+    let model_context = model_context::load_for_fork(
+        store.config.codex_home.as_path(),
+        lineage.clone(),
+        history_base,
+    )
+    .await?;
     // A bounded replay starts with session metadata followed by the compaction. Its opening
     // user message can only be recovered from the transcript within the same fork boundary.
     let preview = if let [RolloutItem::SessionMeta(_), RolloutItem::Compacted(_), ..] =
@@ -120,12 +120,7 @@ pub(super) async fn history_base_at_boundary(
     boundary: &ForkBoundary,
     lineage: &RolloutLineage,
 ) -> ThreadStoreResult<Option<HistoryPosition>> {
-    let source_segment = lineage
-        .segments()
-        .last()
-        .ok_or_else(|| ThreadStoreError::Internal {
-            message: "fork lineage has no source segment".to_string(),
-        })?;
+    let source_segment = lineage.fork_source()?;
     let latest_projection_state =
         super::thread_history::projection_state(store, source_segment.rollout_id())
             .await?

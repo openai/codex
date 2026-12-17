@@ -4,6 +4,7 @@ use std::sync::Arc;
 use chrono::DateTime;
 use chrono::Utc;
 use codex_app_server_protocol::CodexErrorInfo;
+use codex_app_server_protocol::ThreadItemPayload;
 use codex_app_server_protocol::ThreadTimelineEntry;
 use codex_protocol::SanitizedGitUrl;
 use codex_protocol::SessionId;
@@ -23,6 +24,7 @@ use codex_protocol::protocol::ThreadHistoryMode;
 use codex_protocol::protocol::ThreadMemoryMode as MemoryMode;
 use codex_protocol::protocol::ThreadSource;
 use codex_protocol::protocol::TokenUsage;
+use codex_rollout::RolloutImageMode;
 use codex_rollout::RolloutItem;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use serde::Deserialize;
@@ -64,6 +66,9 @@ pub struct ThreadPersistenceMetadata {
     pub model_provider: String,
     /// Memory mode associated with the live thread.
     pub memory_mode: MemoryMode,
+    /// How the writer stores images in a paginated rollout.
+    #[serde(default, skip_serializing_if = "RolloutImageMode::is_inline")]
+    pub rollout_image_mode: RolloutImageMode,
 }
 
 /// Extra configuration fields for a thread.
@@ -661,7 +666,7 @@ pub enum ItemSortKey {
 }
 
 /// A projected app-server `ThreadItem` snapshot within a turn.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StoredThreadItem {
     /// Turn containing this item.
     pub turn_id: String,
@@ -675,8 +680,29 @@ pub struct StoredThreadItem {
     pub started_at_ms: Option<i64>,
     /// Exact lifecycle completion time in Unix milliseconds, when recorded by the producer.
     pub completed_at_ms: Option<i64>,
-    /// Serialized app-server item payload. Its lifecycle times are stored in the columns above.
-    pub item_json: Vec<u8>,
+    /// Parsed once at the SQLite boundary so hydrated images stay shared until the API writes JSON.
+    #[serde(rename = "item_json", with = "item_payload_bytes")]
+    pub payload: ThreadItemPayload,
+}
+
+/// Preserves the serialized thread-store representation used by existing clients.
+mod item_payload_bytes {
+    use super::*;
+
+    pub(super) fn serialize<S: Serializer>(
+        value: &ThreadItemPayload,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let bytes = serde_json::to_vec(value).map_err(serde::ser::Error::custom)?;
+        serializer.serialize_bytes(&bytes)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<ThreadItemPayload, D::Error> {
+        let bytes = Vec::<u8>::deserialize(deserializer)?;
+        serde_json::from_slice(&bytes).map_err(serde::de::Error::custom)
+    }
 }
 
 /// A page of persisted items within a thread, optionally filtered to a turn.

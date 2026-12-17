@@ -411,6 +411,14 @@ impl RolloutLineage {
         }))
     }
 
+    pub(super) fn fork_source(&self) -> ThreadStoreResult<&RolloutLineageSegment> {
+        self.segments
+            .last()
+            .ok_or_else(|| ThreadStoreError::Internal {
+                message: "fork lineage has no source segment".to_string(),
+            })
+    }
+
     pub(super) fn segments(&self) -> &[RolloutLineageSegment] {
         self.segments.as_slice()
     }

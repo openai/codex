@@ -30,7 +30,6 @@ codex-agent-message-board-host = { workspace = true }
 codex-utils-process = { workspace = true }
 anyhow = { workspace = true }
 base64 = { workspace = true }
-image = { workspace = true, features = ["gif", "jpeg", "png", "webp"] }
 axum = { workspace = true, default-features = false, features = [
     "http1",
     "json",

@@ -528,9 +528,9 @@ async fn migration_projects_explicit_and_implicit_legacy_completed_items() {
     assert_eq!(items.items[0].turn_id, "explicit");
     assert_eq!(items.items[3].turn_id, turns.turns[1].turn_id);
     let command: serde_json::Value =
-        serde_json::from_slice(&items.items[0].item_json).expect("parse projected command");
+        serde_json::to_value(&items.items[0].payload).expect("parse projected command");
     let reasoning: serde_json::Value =
-        serde_json::from_slice(&items.items[3].item_json).expect("parse projected reasoning");
+        serde_json::to_value(&items.items[3].payload).expect("parse projected reasoning");
     assert_eq!(command["type"], "commandExecution");
     let aggregated_output = command["aggregatedOutput"]
         .as_str()
@@ -545,7 +545,7 @@ async fn migration_projects_explicit_and_implicit_legacy_completed_items() {
     for (item, model) in items.items[1..3].iter().zip([None, Some("gpt-5")]) {
         assert_eq!(item.turn_id, "explicit");
         assert_eq!(
-            serde_json::from_slice::<serde_json::Value>(&item.item_json).unwrap(),
+            serde_json::to_value(&item.payload).unwrap(),
             json!({
                 "type": "subAgentActivity",
                 "id": if model.is_some() { "spawn" } else { "old-spawn" },

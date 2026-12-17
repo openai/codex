@@ -471,6 +471,23 @@ pub trait ThreadStore: Any + Send + Sync {
         })
     }
 
+    /// Loads records needed to recover the parent's latest settings and runtime version when
+    /// forking at an earlier turn. The result may omit model history and must not be replayed.
+    fn load_latest_fork_settings(
+        &self,
+        thread_id: ThreadId,
+    ) -> ThreadStoreFuture<'_, Vec<RolloutItem>> {
+        Box::pin(async move {
+            Ok(self
+                .load_latest_model_context(LoadThreadHistoryParams {
+                    thread_id,
+                    include_archived: true,
+                })
+                .await?
+                .items)
+        })
+    }
+
     /// Checks whether a previously loaded model context still represents the stored history.
     ///
     /// Stores that cannot validate the opaque revision must return false. A false result or an

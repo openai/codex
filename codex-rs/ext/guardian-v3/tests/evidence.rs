@@ -73,6 +73,7 @@ async fn create_store(path: &Path, owner: ThreadId) -> anyhow::Result<LocalThrea
                 cwd: Some(path.to_path_buf()),
                 model_provider: "test-provider".into(),
                 memory_mode: ThreadMemoryMode::Disabled,
+                rollout_image_mode: Default::default(),
             },
         })
         .await?;

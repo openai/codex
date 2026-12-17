@@ -60,15 +60,7 @@ pub fn parse_rollout_item(json: &str) -> serde_json::Result<RolloutItem> {
 /// Keep this JSON-specific workaround at the persistence boundary so history
 /// remains format-neutral and resume and projection use the same item decoder.
 /// Remove it once Serde supports format-specific buffering.
-pub fn decode_rollout_line(mut value: Value) -> serde_json::Result<RolloutLine> {
-    // Keep the inline fallback for readers until paginated history can resolve references.
-    if let Some(fields) = value.as_object_mut() {
-        fields.remove("images");
-    }
-    decode_stored_rollout_line(value)
-}
-
-fn decode_stored_rollout_line(value: Value) -> serde_json::Result<RolloutLine> {
+pub fn decode_rollout_line(value: Value) -> serde_json::Result<RolloutLine> {
     let Value::Object(mut fields) = value else {
         return Err(serde_json::Error::custom(
             "rollout line must be a JSON object",

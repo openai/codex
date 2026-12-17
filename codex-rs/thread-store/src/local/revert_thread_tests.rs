@@ -7,6 +7,7 @@ use codex_protocol::protocol::ThreadHistoryMode;
 use codex_protocol::protocol::ThreadMemoryMode;
 use codex_protocol::protocol::TurnCompleteEvent;
 use codex_protocol::protocol::TurnStartedEvent;
+use codex_rollout::RolloutImageMode;
 use codex_rollout::RolloutItem;
 use codex_utils_absolute_path::test_support::PathExt;
 use pretty_assertions::assert_eq;
@@ -107,6 +108,12 @@ async fn revert_keeps_thread_id_and_hides_suffix_across_repeated_reverts() {
     assert_eq!(
         replacement_meta.runtime_workspace_roots,
         Some(vec![home.path().join("workspace")])
+    );
+    assert_eq!(
+        codex_rollout::rollout_image_owner(first_replacement_path.as_path())
+            .await
+            .expect("read replacement image owner"),
+        codex_rollout::RolloutImageOwner::new(thread_id.into(), thread_id)
     );
     assert_eq!(reverted_turn_ids(&store, thread_id).await, vec!["turn-1"]);
 
@@ -379,6 +386,7 @@ async fn create_paginated_thread(store: &LocalThreadStore, thread_id: ThreadId) 
                 cwd: Some(std::env::current_dir().expect("cwd")),
                 model_provider: "test-provider".to_string(),
                 memory_mode: ThreadMemoryMode::Enabled,
+                rollout_image_mode: RolloutImageMode::BlobReferences,
             },
         })
         .await

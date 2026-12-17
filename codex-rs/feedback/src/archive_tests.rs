@@ -12,6 +12,7 @@ fn options() -> FeedbackUploadOptions<'static> {
         reason: Some("synthetic feedback"),
         tags: None,
         include_logs: false,
+        rollouts: Default::default(),
         extra_attachments: Vec::new(),
         extra_attachment_paths: &[],
         session_source: None,
@@ -39,6 +40,7 @@ fn archive_preserves_selected_bytes_and_safe_names() -> Result<()> {
                 content_type: None,
             })
         }),
+        Default::default(),
         Limits::default(),
     )?;
     let mut archive = ZipArchive::new(File::open(&path)?)?;
@@ -75,6 +77,7 @@ fn archive_bounds_all_contents_and_cleans_failed_exports() -> Result<()> {
         &path,
         b"{}",
         attachments(2),
+        Default::default(),
         Limits {
             max_bytes: 1024,
             max_attachments: 2,
@@ -90,6 +93,7 @@ fn archive_bounds_all_contents_and_cleans_failed_exports() -> Result<()> {
         &path,
         b"{}",
         attachments(2),
+        Default::default(),
         Limits {
             max_bytes: bytes,
             max_attachments: 2,
@@ -105,6 +109,7 @@ fn archive_bounds_all_contents_and_cleans_failed_exports() -> Result<()> {
             &path,
             b"{}",
             attachments(count),
+            Default::default(),
             Limits {
                 max_bytes,
                 max_attachments: 2,
@@ -114,6 +119,69 @@ fn archive_bounds_all_contents_and_cleans_failed_exports() -> Result<()> {
         assert!(failure.to_string().contains(error), "{failure:#}");
         assert_eq!(std::fs::read_dir(directory.path())?.count(), 0);
     }
+    Ok(())
+}
+
+#[test]
+fn saved_rollout_images_use_only_the_remaining_archive_budget() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("feedback.zip");
+    let selected_name = crate::ROLLOUT_IMAGES_FILENAME;
+    let export = |max_bytes, max_attachments| -> Result<_> {
+        let images = FeedbackAttachment {
+            filename: crate::ROLLOUT_IMAGES_FILENAME.to_string(),
+            content_type: Some("application/vnd.sqlite3".to_string()),
+            buffer: vec![0; 512],
+        };
+        super::save(
+            &path,
+            b"{}",
+            [Input::Owned(FeedbackAttachment {
+                filename: selected_name.into(),
+                content_type: None,
+                buffer: b"selected log".to_vec(),
+            })]
+            .into_iter(),
+            FeedbackRollouts {
+                images: Some(images),
+                omissions: Some(FeedbackAttachment {
+                    filename: crate::ROLLOUT_IMAGE_OMISSIONS_FILENAME.into(),
+                    content_type: None,
+                    buffer: b"one image unavailable".to_vec(),
+                }),
+                ..Default::default()
+            },
+            Limits {
+                max_bytes,
+                max_attachments,
+            },
+        )?;
+        let mut archive = ZipArchive::new(File::open(&path)?)?;
+        let mut actual = String::new();
+        archive
+            .by_name(&format!("attachments/0000/{selected_name}"))?
+            .read_to_string(&mut actual)?;
+        assert_eq!(actual, "selected log");
+        let bytes = (0..archive.len()).try_fold(0, |sum, index| {
+            Ok::<_, zip::result::ZipError>(sum + archive.by_index(index)?.size() as usize)
+        })?;
+        let manifest: Vec<serde_json::Value> =
+            serde_json::from_reader(archive.by_name("manifest.json")?)?;
+        drop(archive);
+        std::fs::remove_file(&path)?;
+        Ok((bytes, manifest))
+    };
+    let (bytes, complete) = export(/*max_bytes*/ 1024, /*max_attachments*/ 2)?;
+    assert_eq!(complete[1]["filename"], crate::ROLLOUT_IMAGES_FILENAME);
+    assert!(complete[1]["imageOmissions"].is_string());
+    assert_eq!(export(bytes, /*max_attachments*/ 2)?.1, complete);
+    // The image bytes fit, but their manifest entry would put us one byte over.
+    let (_, omitted) = export(bytes - 1, /*max_attachments*/ 2)?;
+    assert_eq!(
+        omitted[1]["filename"],
+        crate::ROLLOUT_IMAGE_OMISSIONS_FILENAME
+    );
+    assert_eq!(export(bytes, /*max_attachments*/ 1)?.1, complete[..1]);
     Ok(())
 }
 

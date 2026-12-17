@@ -409,25 +409,29 @@ async fn stored_thread_from_sqlite_metadata(
     store: &LocalThreadStore,
     metadata: ThreadMetadata,
 ) -> ThreadStoreResult<StoredThread> {
-    let session_meta = match read_required_session_meta_line(metadata.rollout_path.as_path()).await
-    {
-        Ok(meta_line) if meta_line.meta.id != metadata.id => {
-            return Err(ThreadStoreError::Internal {
-                message: format!(
-                    "session metadata {} belongs to thread {}, expected {}",
-                    metadata.rollout_path.display(),
-                    meta_line.meta.id,
-                    metadata.id
-                ),
-            });
-        }
-        Ok(meta_line) => Some(meta_line.meta),
-        Err(_)
-            if codex_rollout::existing_rollout_path(metadata.rollout_path.as_path())
-                .await
-                .is_none() =>
+    let session_meta = match read_session_meta_line(&metadata.rollout_path).await {
+        Ok(line) => Some(line.meta),
+        Err(err)
+            if err.kind() == std::io::ErrorKind::NotFound
+                && codex_rollout::existing_rollout_path(&metadata.rollout_path)
+                    .await
+                    .is_none() =>
         {
-            None
+            // Archiving moves the selected rollout before SQLite records its new path.
+            // A thread may have older rollouts, so only follow the selected rollout ID.
+            if metadata.attached_thread_parent_id.is_some()
+                && let Some(id) = codex_rollout::rollout_id_from_path(&metadata.rollout_path)
+                && let Some(path) =
+                    codex_rollout::find_rollout_path_by_rollout_id(&store.config.codex_home, id)
+                        .await
+                        .map_err(|err| ThreadStoreError::Internal {
+                            message: err.to_string(),
+                        })?
+            {
+                Some(read_required_session_meta_line(&path).await?.meta)
+            } else {
+                None
+            }
         }
         Err(err) => {
             return Err(ThreadStoreError::Internal {
@@ -438,6 +442,18 @@ async fn stored_thread_from_sqlite_metadata(
             });
         }
     };
+    if let Some(meta) = &session_meta
+        && meta.id != metadata.id
+    {
+        return Err(ThreadStoreError::Internal {
+            message: format!(
+                "session metadata {} belongs to thread {}, expected {}",
+                metadata.rollout_path.display(),
+                meta.id,
+                metadata.id
+            ),
+        });
+    }
     Ok(stored_thread_from_metadata(store, metadata, session_meta).await)
 }
 
@@ -455,11 +471,17 @@ async fn stored_thread_from_metadata(
     let mut thread = stored_thread_from_state_metadata(store, metadata, parent_thread_id);
     if let Some(meta) = session_meta {
         thread.forked_from_id = meta.forked_from_id;
+        thread.attached_to_thread_id = meta.forked_from_id.filter(|_| meta.attached_thread);
+        thread.thread_source = meta.thread_source;
         thread.creator_user_id = thread.creator_user_id.or(meta.creator_user_id);
         thread.creator_account_id = thread.creator_account_id.or(meta.creator_account_id);
         thread.originator = thread
             .originator
             .or_else(|| (!meta.originator.is_empty()).then_some(meta.originator));
+    } else {
+        // A deletion retry can outlive its rollout. SQLite records the fork parent for
+        // attached threads only. Never substitute it for a surviving rollout's metadata.
+        thread.forked_from_id = thread.attached_to_thread_id;
     }
     thread.history_mode = history_mode;
     thread.name = name;
@@ -554,7 +576,7 @@ async fn thread_name_from_metadata(
     }
 }
 
-async fn read_required_session_meta_line(
+pub(super) async fn read_required_session_meta_line(
     path: &std::path::Path,
 ) -> ThreadStoreResult<SessionMetaLine> {
     read_session_meta_line(path)

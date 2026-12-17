@@ -39,8 +39,7 @@ pub(super) async fn create_thread(
         && let (Some(parent), Some(base)) = (params.forked_from_id, params.history_base)
     {
         let lineage = store.resolve_rollout_lineage_for_reference(parent).await?;
-        let prefix = super::model_context::load_for_fork(lineage, Some(base)).await?;
-        codex_rollout::next_model_id_ordinals(&prefix).0
+        super::model_context::next_fork_item_ordinal(lineage, base).await?
     } else {
         0
     };
@@ -170,7 +169,8 @@ pub(super) async fn resume_thread(
     )?;
     let recorder = RolloutRecorder::new_with_writer_lock(
         &config,
-        RolloutRecorderParams::resume(rollout_path),
+        RolloutRecorderParams::resume(rollout_path)
+            .with_image_mode(params.metadata.rollout_image_mode),
         writer_lock.clone(),
     )
     .await

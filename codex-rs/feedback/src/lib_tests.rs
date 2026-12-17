@@ -124,6 +124,7 @@ async fn upload_test_feedback(
                 reason: Some("private feedback"),
                 tags: None,
                 include_logs: true,
+                rollouts: Default::default(),
                 extra_attachments,
                 extra_attachment_paths: &[],
                 session_source: Some(SessionSource::Cli),
@@ -197,6 +198,7 @@ async fn feedback_upload_deadline_stops_retries_and_later_attachments() {
                 reason: None,
                 tags: None,
                 include_logs: true,
+                rollouts: Default::default(),
                 extra_attachments: attachments.into(),
                 extra_attachment_paths: &[],
                 session_source: Some(SessionSource::Cli),
@@ -338,6 +340,7 @@ async fn feedback_upload_delivers_large_files_intact() {
                 reason: Some("large diagnostic upload"),
                 tags: None,
                 include_logs: false,
+                rollouts: Default::default(),
                 extra_attachments: Vec::new(),
                 extra_attachment_paths: &[
                     FeedbackAttachmentPath {
@@ -439,6 +442,7 @@ async fn feedback_upload_reports_unreadable_or_oversized_attachments() {
                     reason: None,
                     tags: None,
                     include_logs: false,
+                    rollouts: Default::default(),
                     extra_attachments: Vec::new(),
                     extra_attachment_paths: &[FeedbackAttachmentPath {
                         path,
@@ -620,6 +624,7 @@ fn feedback_attachments_gate_connectivity_diagnostics() {
         .feedback_attachments(
             &sentry::protocol::EnvelopeHeaders::default(),
             /*include_logs*/ true,
+            Default::default(),
             vec![FeedbackAttachment {
                 filename: DOCTOR_REPORT_ATTACHMENT_FILENAME.to_string(),
                 content_type: Some("application/json".to_string()),
@@ -667,6 +672,7 @@ fn feedback_attachments_gate_connectivity_diagnostics() {
         .feedback_attachments(
             &sentry::protocol::EnvelopeHeaders::default(),
             /*include_logs*/ true,
+            Default::default(),
             Vec::new(),
             &[],
             Some(vec![1]),
@@ -702,6 +708,7 @@ fn path_backed_attachments_use_binary_content_types() {
         .feedback_attachments(
             &sentry::protocol::EnvelopeHeaders::default(),
             /*include_logs*/ false,
+            Default::default(),
             Vec::new(),
             &[
                 FeedbackAttachmentPath {

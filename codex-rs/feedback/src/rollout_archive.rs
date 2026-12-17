@@ -1,13 +1,13 @@
-//! Writes selected rollouts to a bounded gzip tar at a caller-provided local path.
-//! Invalid inputs are logged and skipped; only a complete archive is published.
-//! Archive failures fall back to lazy individual attachments using the original sources.
+//! Builds the bounded rollout attachment for feedback uploads. Retry without
+//! optional images before falling back to individual attachments.
 
+use crate::archive::BudgetWriter;
 use std::collections::HashSet;
-use std::fs;
 use std::io;
 use std::io::BufWriter;
+use std::io::Read;
+use std::io::Seek;
 use std::io::Write;
-use std::path::Path;
 
 use anyhow::Context;
 use anyhow::Result;
@@ -16,27 +16,24 @@ use flate2::write::GzEncoder;
 
 use crate::FeedbackAttachment;
 use crate::FeedbackAttachmentPath;
+use crate::FeedbackRollouts;
 
-pub(super) fn archive_rollouts<'a>(
-    output_path: &Path,
-    rollout_paths: impl IntoIterator<Item = &'a FeedbackAttachmentPath>,
+fn upload_archive<'a>(
+    headers: &sentry::protocol::EnvelopeHeaders,
+    paths: &[&FeedbackAttachmentPath],
     rollouts: impl IntoIterator<Item = &'a FeedbackAttachment>,
     max_bytes: usize,
-) -> Result<Option<FeedbackAttachmentPath>> {
-    let parent = output_path
-        .parent()
-        .filter(|path| !path.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent).context("failed to create rollout archive directory")?;
-    let file = tempfile::NamedTempFile::new_in(parent)?;
-    let writer = BoundedWriter {
-        inner: BufWriter::new(file),
-        written: 0,
-        max_bytes,
+) -> Result<Option<FeedbackAttachment>> {
+    // Spool while reading potentially large input files. Only materialize the
+    // completed archive after releasing those buffers.
+    let writer = BudgetWriter {
+        inner: BufWriter::new(tempfile::tempfile()?),
+        remaining: max_bytes,
+        limit_error: "compressed rollout archive exceeds the size limit",
     };
     let mut archive = tar::Builder::new(GzEncoder::new(writer, Compression::default()));
     let mut filenames = HashSet::new();
-    for path in rollout_paths {
+    for path in paths {
         match path.read_attachment(max_bytes) {
             Ok(Some(rollout)) => append_rollout(&mut archive, &mut filenames, &rollout, max_bytes)?,
             Ok(None) => {} // The attachment reader already logs oversized or nonregular files.
@@ -49,47 +46,75 @@ pub(super) fn archive_rollouts<'a>(
     if filenames.is_empty() {
         return Ok(None);
     }
-    let writer = archive
-        .into_inner()?
-        .finish()
-        .context("failed to finish rollout archive")?;
-    let file = writer.inner.into_inner()?;
-    // Keep failed writes and incomplete gzip streams out of the destination path.
-    file.persist_noclobber(output_path)?;
-    Ok(Some(FeedbackAttachmentPath {
-        path: output_path.to_path_buf(),
-        attachment_filename_override: None,
-    }))
+    let output = archive.into_inner()?.finish()?;
+    let mut file = output.inner.into_inner()?;
+    file.rewind()?;
+    let mut buffer = Vec::with_capacity(max_bytes - output.remaining);
+    file.read_to_end(&mut buffer)?;
+    let attachment = FeedbackAttachment {
+        filename: "rollouts.tar.gz".into(),
+        content_type: Some("application/gzip".into()),
+        buffer,
+    };
+    // Measure framing without copying the archive. Account for the extra decimal
+    // digits when the empty attachment's length becomes nonzero.
+    let mut envelope = sentry::protocol::Envelope::new().with_headers(headers.clone());
+    envelope.add_item(sentry::protocol::Attachment {
+        filename: attachment.filename.clone(),
+        content_type: attachment.content_type.clone(),
+        ..Default::default()
+    });
+    let mut framing = Vec::new();
+    envelope.to_writer(&mut framing)?;
+    let archive_bytes = attachment.buffer.len();
+    let envelope_bytes =
+        framing.len() + archive_bytes + archive_bytes.checked_ilog10().unwrap_or(0) as usize;
+    anyhow::ensure!(
+        envelope_bytes <= max_bytes,
+        io::Error::new(
+            io::ErrorKind::FileTooLarge,
+            "rollout archive envelope exceeds the size limit"
+        )
+    );
+    Ok(Some(attachment))
 }
 
-pub(super) fn with_individual_fallback<'a>(
-    archive: Result<Option<FeedbackAttachment>>,
+pub(super) fn upload_rollouts<'a>(
+    headers: &sentry::protocol::EnvelopeHeaders,
     rollout_paths: Vec<&'a FeedbackAttachmentPath>,
-    rollouts: Vec<FeedbackAttachment>,
+    rollouts: FeedbackRollouts,
     max_bytes: usize,
-) -> impl Iterator<Item = Result<FeedbackAttachment>> + 'a {
-    let (archive, fallback) = match archive {
-        Ok(archive) => (archive, false),
+) -> Box<dyn Iterator<Item = Result<FeedbackAttachment>> + 'a> {
+    let FeedbackRollouts {
+        selected,
+        images,
+        omissions,
+    } = rollouts;
+    let files = selected.iter().chain(&images).chain(&omissions);
+    let mut archive = upload_archive(headers, &rollout_paths, files, max_bytes);
+    // A compressible rollout can fit in the tar but exceed the individual envelope
+    // limit. Keep the archive when only the optional image data puts it over budget.
+    if let Err(error) = &archive
+        && error
+            .downcast_ref::<io::Error>()
+            .is_some_and(|e| e.kind() == io::ErrorKind::FileTooLarge)
+        && (images.is_some() || omissions.is_some())
+    {
+        tracing::warn!(%error, "retrying rollout archive without optional images");
+        archive = upload_archive(headers, &rollout_paths, &selected, max_bytes);
+    }
+    match archive {
+        Ok(archive) => Box::new(archive.into_iter().map(Ok)),
         Err(error) => {
             tracing::error!(%error, "rollout archiving failed; uploading individual attachments");
-            (None, true)
+            let buffered = selected.into_iter().chain(images).chain(omissions).map(Ok);
+            let paths = rollout_paths.into_iter().map(move |path| {
+                path.read_attachment(max_bytes)?
+                    .context("feedback attachment is not a regular file or exceeds the size limit")
+            });
+            Box::new(buffered.chain(paths))
         }
-    };
-    archive
-        .into_iter()
-        .map(Ok)
-        .chain(fallback.then_some(rollouts).into_iter().flatten().map(Ok))
-        .chain(
-            fallback
-                .then_some(rollout_paths)
-                .into_iter()
-                .flatten()
-                .map(move |path| {
-                    path.read_attachment(max_bytes)?.context(
-                        "feedback attachment is not a regular file or exceeds the size limit",
-                    )
-                }),
-        )
+    }
 }
 
 fn append_rollout<W: Write>(
@@ -106,13 +131,25 @@ fn append_rollout<W: Write>(
         );
         return Ok(());
     }
+    let mut filename = rollout.filename.clone();
     if rollout.filename.is_empty()
         || matches!(rollout.filename.as_str(), "." | "..")
         || rollout.filename.contains(['/', '\\', ':'])
         || filenames.contains(&rollout.filename)
     {
-        tracing::error!("rollout skipped: invalid or duplicate archive filename");
-        return Ok(());
+        if rollout.content_type.as_deref() != Some(crate::ROLLOUT_CONTENT_TYPE) {
+            tracing::error!("rollout skipped: invalid or duplicate archive filename");
+            return Ok(());
+        }
+        // Trusted custom rollouts can share a basename or use names unsafe in a tar.
+        let mut index = filenames.len();
+        loop {
+            filename = format!("custom-rollout-{index}.jsonl");
+            if !filenames.contains(&filename) {
+                break;
+            }
+            index += 1;
+        }
     }
     let mut header = tar::Header::new_gnu();
     header.set_size(rollout.buffer.len() as u64);
@@ -120,29 +157,8 @@ fn append_rollout<W: Write>(
     header.set_mtime(0);
     header.set_entry_type(tar::EntryType::Regular);
     archive
-        .append_data(&mut header, &rollout.filename, rollout.buffer.as_slice())
+        .append_data(&mut header, &filename, rollout.buffer.as_slice())
         .context("failed to write rollout archive")?;
-    filenames.insert(rollout.filename.clone());
+    filenames.insert(filename);
     Ok(())
-}
-
-struct BoundedWriter<W> {
-    inner: W,
-    written: usize,
-    max_bytes: usize,
-}
-
-impl<W: Write> Write for BoundedWriter<W> {
-    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-        if buffer.len() > self.max_bytes.saturating_sub(self.written) {
-            return Err(io::Error::other("rollout archive exceeds the size limit"));
-        }
-        let written = self.inner.write(buffer)?;
-        self.written += written;
-        Ok(written)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.inner.flush()
-    }
 }

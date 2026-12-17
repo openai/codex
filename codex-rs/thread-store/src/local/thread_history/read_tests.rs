@@ -1,9 +1,14 @@
 use std::fs;
+use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::Utc;
 use codex_app_server_protocol::CodexErrorInfo;
+use codex_app_server_protocol::ImageReference;
+use codex_app_server_protocol::ThreadItem;
+use codex_app_server_protocol::ThreadItemPayload;
 use codex_app_server_protocol::ThreadTimelineEntry;
+use codex_app_server_protocol::UserInput;
 use codex_protocol::ThreadId;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::HistoryPosition;
@@ -16,8 +21,10 @@ use codex_protocol::realtime::RealtimeItem;
 use codex_protocol::realtime::RealtimeItemContent;
 use codex_protocol::realtime::RealtimeSessionOutcome;
 use codex_protocol::realtime::RealtimeTranscriptRole;
+use codex_rollout::RolloutImageOwner;
 use codex_rollout::RolloutItem;
 use codex_rollout::RolloutLine;
+use codex_rollout::UNAVAILABLE_IMAGE_TEXT;
 use pretty_assertions::assert_eq;
 use tempfile::TempDir;
 
@@ -30,6 +37,7 @@ use crate::SortDirection;
 use crate::StoredTurnError;
 use crate::StoredTurnStatus;
 use crate::ThreadHistoryHead;
+use crate::ThreadStore;
 use crate::local::test_support::test_config;
 use crate::local::thread_history_materialization::materialize_to_sqlite;
 
@@ -377,7 +385,7 @@ async fn list_turns_pages_projected_rows_and_applies_item_views() {
             None,
             None,
         ),
-        ("turn-3", 30, "inProgress", None, None, None),
+        ("turn-3", 30, "inProgress", None, Some("future"), None),
     ] {
         insert_turn(
             db,
@@ -400,18 +408,27 @@ async fn list_turns_pages_projected_rows_and_applies_item_views() {
         ("turn-1", "user-1", 11),
         ("turn-1", "middle-1", 12),
         ("turn-1", "agent-1", 13),
+        ("turn-3", "future", 31),
     ] {
         insert_item(db, thread_id, turn_id, item_id, ordinal).await;
     }
 
+    // Lookahead rows may contain a future item type. Decode only the requested page.
+    sqlx::query(
+        r#"UPDATE thread_items SET item_json = '{"type":"futureItem","id":"future"}' WHERE item_id = 'future'"#,
+    )
+    .execute(db)
+    .await
+    .unwrap();
+    let mut turns = turn_params(
+        thread_id,
+        /*cursor*/ None,
+        /*page_size*/ 2,
+        SortDirection::Asc,
+        StoredTurnItemsView::Summary,
+    );
     let first_page = store
-        .list_turns(turn_params(
-            thread_id,
-            /*cursor*/ None,
-            /*page_size*/ 2,
-            SortDirection::Asc,
-            StoredTurnItemsView::Summary,
-        ))
+        .list_turns(turns.clone())
         .await
         .expect("first turns page");
     assert_eq!(turn_ids(&first_page), vec!["turn-1", "turn-2"]);
@@ -438,16 +455,10 @@ async fn list_turns_pages_projected_rows_and_applies_item_views() {
             additional_details: Some("retry later".to_string()),
         })
     );
-    let second_page = store
-        .list_turns(turn_params(
-            thread_id,
-            first_page.next_cursor,
-            /*page_size*/ 2,
-            SortDirection::Asc,
-            StoredTurnItemsView::NotLoaded,
-        ))
-        .await
-        .expect("second turns page");
+    turns.cursor = first_page.next_cursor;
+    assert!(store.list_turns(turns.clone()).await.is_err());
+    turns.items_view = StoredTurnItemsView::NotLoaded;
+    let second_page = store.list_turns(turns).await.expect("second turns page");
     assert_eq!(turn_ids(&second_page), vec!["turn-3"]);
     assert_eq!(second_page.turns[0].root_turn_id.as_deref(), Some("root-1"));
     assert_eq!(second_page.turns[0].items, Vec::new());
@@ -463,6 +474,25 @@ async fn list_turns_pages_projected_rows_and_applies_item_views() {
         .await
         .expect("backwards turns page");
     assert_eq!(turn_ids(&backwards_page), vec!["turn-3", "turn-2"]);
+
+    for mut items in [
+        item_params(
+            thread_id,
+            /*turn_id*/ None,
+            /*cursor*/ None,
+            /*page_size*/ 3,
+            SortDirection::Asc,
+        ),
+        ListItemsParams {
+            page_size: 3,
+            ..updated_item_params(thread_id, /*after_updated_at_ordinal*/ 0)
+        },
+    ] {
+        let page = store.list_items(items.clone()).await.unwrap();
+        assert_eq!(item_ids(&page), ["user-1", "middle-1", "agent-1"]);
+        items.position = Some(ListItemsPosition::Cursor(page.next_cursor.unwrap()));
+        assert!(store.list_items(items).await.is_err());
+    }
 }
 
 #[tokio::test]
@@ -1826,7 +1856,7 @@ async fn inherited_search_excludes_turns_created_after_the_fork() {
 }
 
 #[tokio::test]
-async fn lineage_reads_nested_forks() {
+async fn lineage_reads_nested_forks() -> Result<(), Box<dyn std::error::Error>> {
     let (home, store, child_id) = store_with_mode(ThreadHistoryMode::Paginated).await;
     let root_id = ThreadId::default();
     let middle_id = ThreadId::default();
@@ -1883,8 +1913,7 @@ async fn lineage_reads_nested_forks() {
     sqlx::query("UPDATE thread_turns SET root_turn_id = 'causal-root' WHERE thread_id = ? AND turn_id = 'shared'")
         .bind(middle_id.to_string())
         .execute(db)
-        .await
-        .expect("record terminal turn root");
+        .await?;
     insert_item(
         db,
         root_id,
@@ -1902,6 +1931,36 @@ async fn lineage_reads_nested_forks() {
     )
     .await;
 
+    let image = "data:image/png;base64,c2NyZWVuc2hvdA==";
+    let reference = crate::local::test_support::store_image(
+        home.path(),
+        RolloutImageOwner::new(root_id.into(), root_id),
+        image,
+    )
+    .await;
+    sqlx::query(
+        "UPDATE thread_items SET item_json = json_insert(item_json, '$.content[#]', json_object('type', 'image', 'url', ?)) WHERE thread_id = ? AND item_id = 'before-fork'",
+    )
+    .bind(reference.as_ref())
+    .bind(root_id.to_string())
+    .execute(db)
+    .await?;
+
+    let before_fork = |attachment| {
+        let mut item = expected_item("shared", "before-fork", /*rollout_ordinal*/ 3);
+        let ThreadItemPayload::UserMessage { content, .. } = &mut item.payload else {
+            unreachable!();
+        };
+        content.push(attachment);
+        item
+    };
+    let with_image = before_fork(UserInput::Image {
+        image: ImageReference::Inline {
+            url: Arc::from(image),
+        },
+        detail: None,
+    });
+
     let first_descending_page = store
         .list_turns(turn_params(
             child_id,
@@ -1910,8 +1969,7 @@ async fn lineage_reads_nested_forks() {
             SortDirection::Desc,
             StoredTurnItemsView::NotLoaded,
         ))
-        .await
-        .expect("first nested descending page");
+        .await?;
     assert_eq!(turn_ids(&first_descending_page), vec!["child", "middle"]);
     assert_eq!(first_descending_page.turns[0].root_turn_id, None);
     let second_descending_page = store
@@ -1922,8 +1980,7 @@ async fn lineage_reads_nested_forks() {
             SortDirection::Desc,
             StoredTurnItemsView::Summary,
         ))
-        .await
-        .expect("second nested descending page");
+        .await?;
     assert_eq!(turn_ids(&second_descending_page), vec!["shared", "root"]);
     assert_eq!(
         second_descending_page.turns[0].root_turn_id.as_deref(),
@@ -1935,12 +1992,43 @@ async fn lineage_reads_nested_forks() {
     );
     assert_eq!(
         second_descending_page.turns[0].items,
-        vec![expected_item(
-            "shared",
-            "before-fork",
-            /*rollout_ordinal*/ 3
-        )]
+        std::slice::from_ref(&with_image)
     );
+    let inherited = store
+        .list_items(item_params(
+            child_id,
+            Some("shared"),
+            /*cursor*/ None,
+            /*page_size*/ 10,
+            SortDirection::Asc,
+        ))
+        .await?;
+    assert_eq!(inherited.items, [with_image]);
+
+    let image_db = store
+        .config
+        .sqlite
+        .open_read_write_pool(&codex_rollout::image_db_path(home.path()))
+        .await?;
+    sqlx::query("DELETE FROM image_owners")
+        .execute(&image_db)
+        .await?;
+    let missing = before_fork(UserInput::Text {
+        text: String::from(UNAVAILABLE_IMAGE_TEXT),
+        text_elements: Vec::new(),
+    });
+    let timeline = store
+        .list_timeline(ListTimelineParams {
+            thread_id: child_id,
+            cursor: None,
+            page_size: 20,
+        })
+        .await?;
+    assert!(timeline.items.contains(&ThreadTimelineEntry::Item {
+        position: 3,
+        turn_id: "shared".to_string(),
+        item: Box::new(ThreadItem::untimed(missing.payload)),
+    }));
 
     let ascending_page = store
         .list_turns(turn_params(
@@ -1950,13 +2038,12 @@ async fn lineage_reads_nested_forks() {
             SortDirection::Asc,
             StoredTurnItemsView::Summary,
         ))
-        .await
-        .expect("first nested ascending page");
+        .await?;
     assert_eq!(turn_ids(&ascending_page), vec!["root", "shared"]);
 
     let mut held_connections = Vec::new();
     for _ in 0..4 {
-        held_connections.push(db.acquire().await.expect("hold history connection"));
+        held_connections.push(db.acquire().await?);
     }
     let occurrences = tokio::time::timeout(
         Duration::from_secs(5),
@@ -1968,8 +2055,7 @@ async fn lineage_reads_nested_forks() {
         }),
     )
     .await
-    .expect("inherited search releases its row connection")
-    .expect("search inherited occurrence");
+    .expect("inherited search releases its row connection")?;
     assert_eq!(occurrences.items[0].item_id, "before-fork");
     assert!(occurrences.next_cursor.is_some());
 
@@ -1981,13 +2067,20 @@ async fn lineage_reads_nested_forks() {
             SortDirection::Asc,
             StoredTurnItemsView::NotLoaded,
         ))
-        .await
-        .expect("navigate to effective occurrence turn");
+        .await?;
     assert_eq!(turn_ids(&occurrence_turn), vec!["shared"]);
     assert_eq!(
         occurrence_turn.turns[0].root_turn_id.as_deref(),
         Some("causal-root")
     );
+
+    // Cursor-only reads need no access to the ancestor's images.
+    sqlx::query("DROP TABLE image_owners")
+        .execute(&image_db)
+        .await?;
+    let head = store.read_history_head(child_id).await?;
+    assert_eq!(head.items_backwards_cursor, inherited.backwards_cursor);
+    Ok(())
 }
 
 async fn store_with_mode(history_mode: ThreadHistoryMode) -> (TempDir, LocalThreadStore, ThreadId) {
@@ -2251,7 +2344,7 @@ fn expected_item(turn_id: &str, item_id: &str, rollout_ordinal: u64) -> StoredTh
         created_at_ms: i64::try_from(rollout_ordinal).expect("fixture ordinal fits i64") * 1_000,
         started_at_ms: None,
         completed_at_ms: None,
-        item_json: fixture_item(item_id).1.into_bytes(),
+        payload: serde_json::from_str(&fixture_item(item_id).1).expect("parse fixture item"),
     }
 }
 

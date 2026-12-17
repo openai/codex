@@ -7,6 +7,7 @@ use codex_protocol::ThreadId;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::ThreadMemoryMode;
+use codex_rollout::RolloutImageMode;
 use codex_rollout::RolloutItem;
 use codex_thread_store::AppendThreadItemsParams;
 use codex_thread_store::ReadThreadParams;
@@ -330,6 +331,7 @@ fn persistence_metadata(
         cwd: Some(meta.cwd.clone()),
         model_provider: meta.model_provider.clone()?,
         memory_mode,
+        rollout_image_mode: RolloutImageMode::Inline,
     })
 }
 

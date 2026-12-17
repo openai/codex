@@ -7,6 +7,8 @@ use codex_core::context::ContextualUserFragment;
 use codex_core::context::MemoryContextFragment;
 use codex_protocol::ToolName;
 use codex_protocol::models::ContentItem;
+use codex_protocol::models::FunctionCallOutputContentItem;
+use codex_protocol::models::ImageReference;
 use codex_protocol::models::MessagePhase;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::protocol::InterAgentCommunication;
@@ -14,6 +16,7 @@ use codex_protocol::request_user_input::RequestUserInputResponse;
 use codex_rollout::ReverseJsonlScanner;
 use codex_rollout::RolloutItem;
 use codex_rollout::ScanOutcome;
+use codex_rollout::is_rollout_image_reference;
 use codex_rollout::open_rollout_seekable_reader;
 use codex_rollout::should_persist_response_item_for_memories;
 use codex_secrets::redact_secrets;
@@ -333,19 +336,51 @@ pub(crate) fn sanitize_response_item_for_memories(item: &ResponseItem) -> Option
 
     let mut item = item.clone();
     item.clear_encrypted_content();
-    if let ResponseItem::Message {
-        role,
-        content,
-        status,
-        ..
-    } = &mut item
-        && role == "user"
-    {
-        *status = None;
-        content.retain(|content_item| !is_memory_excluded_contextual_user_fragment(content_item));
-        if content.is_empty() {
-            return None;
+    match &mut item {
+        ResponseItem::Message {
+            role,
+            content,
+            status,
+            ..
+        } => {
+            if role == "user" {
+                *status = None;
+                content.retain(|part| !is_memory_excluded_contextual_user_fragment(part));
+                if content.is_empty() {
+                    return None;
+                }
+            }
+            for part in content {
+                if let ContentItem::InputImage {
+                    image: ImageReference::Inline { image_url },
+                    ..
+                } = part
+                    && is_rollout_image_reference(image_url.as_bytes())
+                {
+                    *part = ContentItem::InputText {
+                        text: "[image omitted]".into(),
+                    };
+                }
+            }
         }
+        ResponseItem::FunctionCallOutput { output, .. }
+        | ResponseItem::CustomToolCallOutput { output, .. } => {
+            if let Some(parts) = output.content_items_mut() {
+                for part in parts {
+                    if let FunctionCallOutputContentItem::InputImage {
+                        image: ImageReference::Inline { image_url },
+                        ..
+                    } = part
+                        && is_rollout_image_reference(image_url.as_bytes())
+                    {
+                        *part = FunctionCallOutputContentItem::InputText {
+                            text: "[image omitted]".into(),
+                        };
+                    }
+                }
+            }
+        }
+        _ => {}
     }
 
     Some(item)

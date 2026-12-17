@@ -5,6 +5,7 @@ use crate::ThreadPersistenceMetadata;
 use codex_protocol::items::FunctionCallOutputItem;
 use codex_protocol::models::FunctionCallOutputBody;
 use codex_protocol::protocol::ItemCompletedEvent;
+use codex_rollout::RolloutImageMode;
 use pretty_assertions::assert_eq;
 
 #[test]
@@ -18,6 +19,7 @@ fn delegated_output_emits_only_first_preview_in_live_patch() {
             history_revision: None,
             include_archived: false,
             metadata: ThreadPersistenceMetadata {
+                rollout_image_mode: RolloutImageMode::Inline,
                 cwd: None,
                 model_provider: "test-provider".to_string(),
                 memory_mode: ThreadMemoryMode::Enabled,

@@ -1254,7 +1254,7 @@ impl RolloutRecorder {
                     reject_unknown_thread_history_mode(&value)?;
                 }
 
-                let rollout_line = match crate::decode_stored_rollout_line(value) {
+                let rollout_line = match crate::decode_rollout_line(value) {
                     Ok(rollout_line) => rollout_line,
                     Err(e) => {
                         trace!("failed to parse rollout line: {e}");

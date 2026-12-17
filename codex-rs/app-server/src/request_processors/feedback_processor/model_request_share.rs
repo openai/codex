@@ -8,6 +8,7 @@ use codex_login::AuthOwner;
 use codex_model_provider::provider_uses_first_party_auth_path;
 use codex_otel::auth_storage::AuthStorageOriginator;
 use codex_protocol::protocol::ThreadHistoryMode;
+use codex_rollout::RolloutRecorder;
 use url::Url;
 
 pub(super) struct ModelRequestShare {
@@ -27,7 +28,6 @@ impl ModelRequestShare {
         account: &FeedbackModelRequestShare,
         thread_id: ThreadId,
         selected_turn_id: &str,
-        items: Vec<RolloutItem>,
     ) -> Option<Self> {
         let manager = &feedback.auth_manager;
         let auth = report_auth?;
@@ -48,7 +48,7 @@ impl ModelRequestShare {
             return None;
         }
         let store = feedback.thread_manager.thread_store();
-        let turn_ids = share_turn_ids(&thread, store.as_ref(), selected_turn_id, items).await?;
+        let turn_ids = share_turn_ids(&thread, store.as_ref(), selected_turn_id).await?;
         Some(Self {
             owner,
             auth_manager: Arc::clone(manager),
@@ -155,32 +155,18 @@ async fn share_turn_ids(
     thread: &CodexThread,
     store: &dyn ThreadStore,
     selected: &str,
-    rollout: Vec<RolloutItem>,
 ) -> Option<Vec<String>> {
     let snapshot = thread.configured_snapshot().await;
-    let thread_id = thread.startup_metadata().thread_id;
     let forked = snapshot.forked_from_thread_id.is_some();
     let mode = snapshot.history_mode;
-    let mut ids = history_turn_ids(store, thread_id, mode, forked, &rollout).await;
-    drop(rollout);
+    let mut ids = history_turn_ids(store, thread, mode, forked).await;
     let skip = match ids.iter().rposition(|id| id == selected) {
         Some(index) => index + 1,
         None if thread.current_turn_id().await.as_deref() == Some(selected) => 0,
         None => {
             // The turn may have finished since the snapshot. Require its position in
             // fresh history so a reverted turn cannot authorize sharing newer turns.
-            let fresh = if forked || mode == ThreadHistoryMode::Legacy {
-                let (items, _, 0) = RolloutRecorder::load_rollout_items(&thread.rollout_path()?)
-                    .await
-                    .ok()?
-                else {
-                    return None;
-                };
-                items
-            } else {
-                Vec::new()
-            };
-            ids = history_turn_ids(store, thread_id, mode, forked, &fresh).await;
+            ids = history_turn_ids(store, thread, mode, forked).await;
             ids.iter().rposition(|id| id == selected)? + 1
         }
     };
@@ -195,11 +181,25 @@ async fn share_turn_ids(
 
 async fn history_turn_ids(
     store: &dyn ThreadStore,
-    thread_id: ThreadId,
+    thread: &CodexThread,
     mode: ThreadHistoryMode,
     forked: bool,
-    rollout: &[RolloutItem],
 ) -> Vec<String> {
+    let thread_id = thread.startup_metadata().thread_id;
+    // Ordinary paginated threads only need turn IDs from the index.
+    let items = if forked || mode == ThreadHistoryMode::Legacy {
+        // An unreadable rollout item may be a rollback boundary.
+        let Some(path) = thread.rollout_path() else {
+            return Vec::new();
+        };
+        let Ok((items, _, 0)) = RolloutRecorder::load_rollout_items(&path).await else {
+            return Vec::new();
+        };
+        items
+    } else {
+        Vec::new()
+    };
+    let rollout = items.as_slice();
     // Copied settings retain the ancestor ID. The child's settings mark its local suffix.
     let rollout = if forked {
         let start = rollout.iter().position(|item| {
@@ -245,8 +245,10 @@ async fn history_turn_ids(
                     let mut ids: Vec<_> = page
                         .turns
                         .into_iter()
-                        .filter(|turn| is_root(&turn.turn_id, turn.root_turn_id.as_deref()))
-                        .map(|turn| turn.turn_id)
+                        .filter_map(|turn| {
+                            is_root(&turn.turn_id, turn.root_turn_id.as_deref())
+                                .then_some(turn.turn_id)
+                        })
                         .collect();
                     if forked {
                         let local: std::collections::HashSet<_> = local.collect();

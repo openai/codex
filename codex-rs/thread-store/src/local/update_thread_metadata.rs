@@ -962,6 +962,7 @@ mod tests {
     use codex_protocol::models::PermissionProfile;
     use codex_protocol::openai_models::ReasoningEffort;
     use codex_protocol::protocol::ThreadHistoryMode;
+    use codex_rollout::RolloutImageMode;
     use codex_utils_absolute_path::test_support::PathExt;
     use futures::FutureExt;
     use pretty_assertions::assert_eq;
@@ -2465,6 +2466,7 @@ mod tests {
             cwd: Some(std::env::current_dir().expect("cwd")),
             model_provider: "test-provider".to_string(),
             memory_mode: ThreadMemoryMode::Enabled,
+            rollout_image_mode: RolloutImageMode::Inline,
         }
     }
 

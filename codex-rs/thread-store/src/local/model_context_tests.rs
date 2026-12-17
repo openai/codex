@@ -2,6 +2,7 @@ use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use codex_protocol::ThreadId;
 use codex_protocol::config_types::ReasoningSummary;
@@ -201,41 +202,77 @@ async fn loads_recent_context_after_many_empty_wake_turns() {
 }
 
 #[tokio::test]
-async fn fork_context_excludes_items_after_frozen_cutoff() {
-    let home = TempDir::new().expect("temp dir");
+async fn fork_context_excludes_items_after_frozen_cutoff() -> Result<(), Box<dyn std::error::Error>>
+{
+    let home = TempDir::new()?;
+    let destination_home = TempDir::new()?;
     let uuid = Uuid::from_u128(/*v*/ 1007);
-    let thread_id = ThreadId::from_string(&uuid.to_string()).expect("thread id");
+    let thread_id = ThreadId::from_string(&uuid.to_string())?;
+    let frozen = image_message("frozen message", "data:image/png;base64,aW1hZ2U=");
+    let checkpoint = serde_json::from_value(serde_json::json!({
+        "type": "compacted", "payload": {
+            "message": "checkpoint", "replacement_history": [], "window_number": 2,
+            "resume_metadata": {
+                "next_item_ordinal": 24,
+                "multi_agent_version": MultiAgentVersion::V2
+            }
+        }
+    }))?;
+    let settings = turn_context(home.path(), "later-turn");
     let path = write_ordinaled_paginated_rollout(
         home.path(),
         "2025-01-03T13-00-06",
         uuid,
-        [turn_started("frozen-turn"), user_message("frozen message")],
+        [
+            turn_started("frozen-turn"),
+            store_image(home.path(), thread_id, &frozen).await,
+            checkpoint,
+            store_image(
+                home.path(),
+                thread_id,
+                &image_message("later image", "data:image/png;base64,Yg=="),
+            )
+            .await,
+            settings.clone(),
+        ],
     );
-    let history_base =
-        history_position(path.as_path(), thread_id, /*end_ordinal_exclusive*/ 3);
-    append_items(path.as_path(), [user_message("later message")]);
+    // Only the post-cutoff image is corrupt. Scanning settings must never fetch its bytes.
+    let pool = test_config(home.path())
+        .sqlite
+        .open_read_write_pool(&codex_rollout::image_db_path(home.path()))
+        .await?;
+    let damaged = sqlx::query("UPDATE images SET bytes = X'00' WHERE bytes = X'62'")
+        .execute(&pool)
+        .await?;
+    assert_eq!(damaged.rows_affected(), 1);
+    pool.close().await;
     let store = LocalThreadStore::new(test_config(home.path()), /*state_db*/ None);
     let lineage = store
         .resolve_rollout_lineage(thread_id, /*initial_path*/ None)
-        .await
-        .expect("resolve source lineage");
-    let session_meta = codex_rollout::read_session_meta_line(path.as_path())
-        .await
-        .expect("read source metadata");
-
-    let context = load_for_fork(lineage, Some(history_base))
-        .await
-        .expect("load frozen fork context");
-
-    let expected = vec![
-        RolloutItem::SessionMeta(Box::new(session_meta)),
-        turn_started("frozen-turn"),
-        user_message("frozen message"),
-    ];
+        .await?;
+    let prefix = history_position(&path, thread_id, /*end_ordinal_exclusive*/ 3);
+    let context = load_for_fork(destination_home.path(), lineage.clone(), Some(prefix)).await?;
+    let mut meta = codex_rollout::read_session_meta_line(&path).await?;
+    meta.meta.multi_agent_version = Some(MultiAgentVersion::V2);
+    let meta = RolloutItem::SessionMeta(Box::new(meta));
     assert_eq!(
-        serde_json::to_value(context).expect("serialize fork context"),
-        serde_json::to_value(expected).expect("serialize expected fork context")
+        serde_json::to_value(context)?,
+        serde_json::to_value([meta.clone(), turn_started("frozen-turn"), frozen])?
     );
+
+    // Settings and the next ordinal can be read past the cutoff without loading images.
+    let latest = store.load_latest_fork_settings(thread_id).await?;
+    assert_eq!(
+        serde_json::to_value(latest)?,
+        serde_json::to_value([meta, settings])?
+    );
+
+    let end = history_position(&path, thread_id, /*end_ordinal_exclusive*/ 6);
+    load_for_fork(home.path(), lineage.clone(), Some(end))
+        .await
+        .expect_err("replay must validate the image");
+    assert_eq!(next_fork_item_ordinal(lineage, end).await?, 24);
+    Ok(())
 }
 
 #[tokio::test]
@@ -305,7 +342,7 @@ async fn fork_version_stops_before_older_segments_once_resolved() {
         // The usable compaction should stop the scan before it reaches this missing segment.
         std::fs::remove_file(root_path).expect("remove older segment after resolving lineage");
 
-        let context = load_for_fork(lineage, /*history_base*/ None)
+        let context = load_for_fork(home.path(), lineage, /*history_base*/ None)
             .await
             .expect("resolve version without reading older segments");
         source_meta.meta.multi_agent_version = stored_version.or(Some(MultiAgentVersion::V2));
@@ -358,7 +395,7 @@ async fn fork_version_respects_inherited_segment_cutoffs() {
         .await
         .expect("read child metadata");
 
-    let context = load_for_fork(lineage, /*history_base*/ None)
+    let context = load_for_fork(home.path(), lineage, /*history_base*/ None)
         .await
         .expect("recover version from inherited prefix");
     source_meta.meta.multi_agent_version = Some(MultiAgentVersion::V2);
@@ -451,13 +488,14 @@ async fn replays_nested_archived_lineage_from_frozen_prefix() {
 
     let middle_uuid = Uuid::from_u128(/*v*/ 2002);
     let middle_id = ThreadId::from_string(&middle_uuid.to_string()).expect("middle id");
+    let inherited = image_message("middle inherited", "data:image/png;base64,cm9vdA==");
     let middle_path = write_ordinaled_paginated_rollout(
         home.path(),
         "2025-01-03T13-01-01",
         middle_uuid,
         [
             turn_started("middle-turn"),
-            user_message("middle inherited"),
+            store_image(home.path(), middle_id, &inherited).await,
             completed_user_message("middle-turn", "middle inherited"),
             turn_context(home.path(), "middle-turn"),
             turn_complete("middle-turn"),
@@ -474,13 +512,14 @@ async fn replays_nested_archived_lineage_from_frozen_prefix() {
 
     let child_uuid = Uuid::from_u128(/*v*/ 2003);
     let child_id = ThreadId::from_string(&child_uuid.to_string()).expect("child id");
+    let local = image_message("child local", "data:image/png;base64,Y2hpbGQ=");
     let child_path = write_ordinaled_paginated_rollout(
         home.path(),
         "2025-01-03T13-01-02",
         child_uuid,
         [
             turn_started("child-turn"),
-            user_message("child local"),
+            store_image(home.path(), child_id, &local).await,
             completed_user_message("child-turn", "child local"),
             turn_context(home.path(), "child-turn"),
             turn_complete("child-turn"),
@@ -515,12 +554,12 @@ async fn replays_nested_archived_lineage_from_frozen_prefix() {
         RolloutItem::SessionMeta(Box::new(child_meta)),
         compacted("root checkpoint", Some(Vec::new())),
         turn_started("middle-turn"),
-        user_message("middle inherited"),
+        inherited,
         completed_user_message("middle-turn", "middle inherited"),
         turn_context(home.path(), "middle-turn"),
         turn_complete("middle-turn"),
         turn_started("child-turn"),
-        user_message("child local"),
+        local,
         completed_user_message("child-turn", "child local"),
         turn_context(home.path(), "child-turn"),
         turn_complete("child-turn"),
@@ -569,6 +608,18 @@ fn write_paginated_rollout<const N: usize>(
     path
 }
 
+async fn store_image(home: &Path, thread_id: ThreadId, message: &RolloutItem) -> RolloutItem {
+    let mut stored = message.clone();
+    codex_rollout::externalize_rollout_images(
+        home,
+        codex_rollout::RolloutImageOwner::new(thread_id.into(), thread_id),
+        std::slice::from_mut(&mut stored),
+    )
+    .await
+    .expect("store image");
+    stored
+}
+
 fn write_ordinaled_paginated_rollout<const N: usize>(
     home: &Path,
     timestamp: &str,
@@ -591,7 +642,7 @@ fn write_ordinaled_paginated_rollout<const N: usize>(
         writeln!(
             file,
             "{}",
-            serde_json::to_string(&line).expect("serialize line")
+            codex_rollout::encode_rollout_line(&line).expect("serialize line")
         )
         .expect("append rollout line");
     }
@@ -677,7 +728,7 @@ fn append_items(path: &Path, items: impl IntoIterator<Item = RolloutItem>) {
         writeln!(
             file,
             "{}",
-            serde_json::to_string(&line).expect("serialize line")
+            codex_rollout::encode_rollout_line(&line).expect("serialize line")
         )
         .expect("append rollout line");
     }
@@ -725,6 +776,21 @@ fn user_message(message: &str) -> RolloutItem {
         }
         .into(),
     )
+}
+
+fn image_message(message: &str, image_url: &str) -> RolloutItem {
+    let mut item = user_message(message);
+    if let RolloutItem::ResponseItem(response_item) = &mut item
+        && let ResponseItem::Message { content, .. } = &mut response_item.item
+    {
+        content.push(ContentItem::InputImage {
+            image: codex_protocol::models::ImageReference::Inline {
+                image_url: Arc::from(image_url),
+            },
+            detail: None,
+        });
+    }
+    item
 }
 
 fn contextual_user_message() -> RolloutItem {
