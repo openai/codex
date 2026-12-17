@@ -152,6 +152,9 @@ async fn residency_slot_reservation_unloads_oldest_idle_v2_agent() {
         },
         Ok(_) => panic!("expected evicted thread to be missing"),
     }
+    // A wake that began before eviction can still be looking up its routing options.
+    let queue = &first.thread.session.input_queue;
+    assert!(queue.pending_wake_options().await.is_none());
     let retained = first
         .thread
         .session

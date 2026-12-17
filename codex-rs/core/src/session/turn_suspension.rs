@@ -71,9 +71,13 @@ pub(super) async fn suspend_turn_and_shutdown(
         {
             return Ok(SuspendTurnOutcome::UnsupportedTask);
         }
-        active.take().ok_or_else(|| {
+        let turn = active.take().ok_or_else(|| {
             CodexErr::Fatal("accepted root turn suspension had no running turn".to_string())
-        })?
+        })?;
+        // A late reply can wake an idle root while we save the suspended prompt.
+        // Close admission before anyone can observe the empty slot.
+        session.shutting_down.cancel();
+        turn
     };
 
     let task = turn.task.take().ok_or_else(|| {
@@ -121,8 +125,8 @@ pub(super) async fn suspend_turn_and_shutdown(
     }
     session.input_queue.clear_pending(&turn).await;
 
-    // The root task has stopped without a terminal event. Fence new starts and stop every
-    // other local session, even if the suspension caller disconnects during cleanup.
+    // The root task has stopped without a terminal event. Stop the rest of the tree
+    // even if the suspension caller disconnects during cleanup.
     // The host owns the separate tree-cleanup wait and any persistence-writer fencing.
     runtime.request_shutdown();
 

@@ -879,6 +879,66 @@ async fn agent_message_wake_reservation_preserves_existing_boundaries(
     if interrupted {
         session.mark_interrupted();
     }
+    assert_leaves_worker_mail_queued(&Arc::new(session)).await;
+}
+
+#[tokio::test]
+async fn suspension_prevents_a_wake_while_joining_the_worker() {
+    let (mut session, turn, _events) = make_session_and_context_with_rx().await;
+    let setup = Arc::get_mut(&mut session).expect("unique session");
+    setup
+        .features
+        .enable(Feature::WakeOnAgentMessages)
+        .expect("enable agent-message wakes");
+    crate::session::tests::attach_thread_persistence(setup).await;
+    session
+        .spawn_task(
+            turn,
+            Vec::new(),
+            NeverEndingTask {
+                kind: TaskKind::Regular,
+                listen_to_cancellation_token: true,
+            },
+        )
+        .await;
+    let cancel = session
+        .active_turn
+        .lock()
+        .await
+        .as_ref()
+        .expect("active turn")
+        .task
+        .as_ref()
+        .expect("running task")
+        .cancellation_token
+        .clone();
+
+    // Poll only until suspension has taken the task. Hold the join open while mail arrives.
+    let suspension =
+        crate::session::turn_suspension::suspend_turn_and_shutdown(&session, "suspend".into());
+    tokio::pin!(suspension);
+    tokio::select! {
+        biased;
+        () = cancel.cancelled() => {}
+        result = &mut suspension => panic!("suspension ended before joining the worker: {result:?}"),
+    }
+    assert_leaves_worker_mail_queued(&session).await;
+    suspension.await.expect("finish suspension");
+}
+
+#[tokio::test]
+async fn shutdown_prevents_a_late_idle_wake() {
+    let (mut session, _turn_context) = make_session_and_context().await;
+    session
+        .features
+        .enable(Feature::WakeOnAgentMessages)
+        .expect("enable agent-message wakes");
+    let session = Arc::new(session);
+    crate::session::handlers::shutdown_session_runtime(&session).await;
+    assert_leaves_worker_mail_queued(&session).await;
+}
+
+async fn assert_leaves_worker_mail_queued(session: &Arc<Session>) {
     let communication = InterAgentCommunication::new(
         AgentPath::try_from("/root/worker").expect("valid worker path"),
         AgentPath::root(),

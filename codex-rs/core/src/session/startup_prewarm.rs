@@ -265,15 +265,12 @@ impl Session {
     ) -> PrewarmEligibility {
         let websocket_connect_timeout = self.provider().await.websocket_connect_timeout();
         let mut state = self.state.lock().await;
-        if state.shutting_down {
-            return PrewarmEligibility::Ineligible;
-        }
         // Publish the warmup before another turn can be admitted. No network work
         // or awaits occur while these guards are held.
         let Ok(active_turn) = self.active_turn.try_lock() else {
             return PrewarmEligibility::Ineligible;
         };
-        if active_turn.is_some() {
+        if active_turn.is_some() || self.shutting_down.is_cancelled() {
             return PrewarmEligibility::Ineligible;
         }
         self.schedule_model_startup_prewarm(&mut state, input, websocket_connect_timeout);

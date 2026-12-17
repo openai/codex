@@ -386,8 +386,10 @@ async fn steered_input_checkpoint_controls_next_request(
     Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn hosted_suspension_preserves_pending_agent_mail_once() -> anyhow::Result<()> {
+    const ORIGINAL_PROMPT: &str = "Start work.";
+
     let (release_first, first) = oneshot::channel();
     let (_hold_second, second) = oneshot::channel();
     let (server, _) = start_streaming_sse_server(vec![
@@ -398,6 +400,10 @@ async fn hosted_suspension_preserves_pending_agent_mail_once() -> anyhow::Result
         vec![StreamingSseChunk {
             gate: Some(second),
             body: responses::sse_completed("second"),
+        }],
+        vec![StreamingSseChunk {
+            gate: None,
+            body: responses::sse_completed("recovered"),
         }],
     ])
     .await;
@@ -414,7 +420,7 @@ async fn hosted_suspension_preserves_pending_agent_mail_once() -> anyhow::Result
     let base_url = format!("{}/v1", server.uri());
     let config_server = responses::start_mock_server().await;
     let test = test_codex()
-        .with_thread_store(store)
+        .with_thread_store(store.clone())
         .with_history_mode(ThreadHistoryMode::Legacy)
         .with_thread_extension(AgentRuntimeOwnership::Host)
         .with_thread_extension(Arc::new(HostRuntime) as Arc<dyn AgentTurnAdmission>)
@@ -424,6 +430,10 @@ async fn hosted_suspension_preserves_pending_agent_mail_once() -> anyhow::Result
                 .features
                 .enable(Feature::MultiAgentV2)
                 .expect("enable multi-agent V2");
+            config
+                .features
+                .enable(Feature::WakeOnAgentMessages)
+                .expect("enable agent-message wakes");
             config
                 .features
                 .disable(Feature::InstantInterrupt)
@@ -449,7 +459,7 @@ async fn hosted_suspension_preserves_pending_agent_mail_once() -> anyhow::Result
     };
     let thread = &test.codex;
     let TurnInputSubmission::Started { turn_id, .. } =
-        thread.start_or_steer_turn(prompt("Start work.")).await?
+        thread.start_or_steer_turn(prompt(ORIGINAL_PROMPT)).await?
     else {
         anyhow::bail!("expected a new turn");
     };
@@ -502,10 +512,36 @@ async fn hosted_suspension_preserves_pending_agent_mail_once() -> anyhow::Result
     thread.inject_response_items(vec![another.clone()]).await?;
     let send = || thread.inject_response_items(vec![result.clone()]);
     tokio::try_join!(send(), send())?;
+    let late = mail("late", "MESSAGE");
+    let flush = Arc::new(Barrier::new(/*n*/ 2));
+    *store.next_flush.lock().await = Some(flush.clone());
+    let inject = async {
+        // Pass the preflight flush. Hold the cancelled worker's flush after the slot clears.
+        flush.wait().await;
+        *store.next_flush.lock().await = Some(flush.clone());
+        // Keep the join deadline from expiring during injection.
+        tokio::time::pause();
+        flush.wait().await;
+        flush.wait().await;
+        assert!(!thread.has_active_turn().await);
+        thread.inject_response_items(vec![late.clone()]).await?;
+        assert!(!thread.has_active_turn().await);
+        flush.wait().await;
+        tokio::time::resume();
+        Ok(())
+    };
+    let (outcome, ()) = timeout(Duration::from_secs(10), async {
+        tokio::try_join!(thread.suspend_turn_and_shutdown(), inject)
+    })
+    .await??;
     assert_eq!(
-        thread.suspend_turn_and_shutdown().await?,
-        SuspendTurnOutcome::Suspended { turn_id }
+        outcome,
+        SuspendTurnOutcome::Suspended {
+            turn_id: turn_id.clone()
+        }
     );
+    assert_eq!(server.requests().await.len(), 2);
+
     let history = test
         .thread_store
         .load_history(LoadThreadHistoryParams {
@@ -515,17 +551,71 @@ async fn hosted_suspension_preserves_pending_agent_mail_once() -> anyhow::Result
         .await?;
     let saved = history
         .items
-        .into_iter()
+        .iter()
         .filter_map(|item| match item {
             RolloutItem::ResponseItem(envelope)
-                if matches!(envelope.item, ResponseItem::AgentMessage { .. }) =>
+                if matches!(envelope.item, ResponseItem::AgentMessage { .. })
+                    && envelope.item.id() != late.id() =>
             {
-                Some(responses::strip_metadata(envelope.item))
+                Some(responses::strip_metadata(envelope.item.clone()))
             }
             _ => None,
         })
         .collect::<Vec<_>>();
     assert_eq!(saved, [message, another, result]);
+
+    test.thread_manager.remove_thread(&history.thread_id).await;
+    let mut options = test.start_thread_options().await;
+    options.initial_history = InitialHistory::Resumed(ResumedHistory {
+        history_revision: history.revision,
+        conversation_id: history.thread_id,
+        history: Arc::new(history.items),
+        rollout_path: None,
+    });
+    options
+        .thread_extension_init
+        .insert(AgentRuntimeOwnership::Host);
+    options
+        .thread_extension_init
+        .insert(Arc::new(HostRuntime) as Arc<dyn AgentTurnAdmission>);
+    let resumed = test.thread_manager.start_thread(options).await?.thread;
+    assert_eq!(
+        resumed
+            .recover_turn_if_idle(codex_core::RecoverTurnRequest {
+                turn_id: turn_id.clone(),
+                thread_settings: Default::default(),
+                trace: None,
+                prompt_cache_ttl: None,
+                cyber_access_program: None,
+            })
+            .await?,
+        codex_core::StartIfIdleSubmission::Started {
+            root_turn_id: turn_id.clone(),
+            turn_id,
+        }
+    );
+    timeout(Duration::from_secs(10), wait_for_successful_turn(&resumed)).await?;
+    let requests = server.requests().await;
+    assert_eq!(requests.len(), 3);
+    let request: serde_json::Value = serde_json::from_slice(&requests[2])?;
+    let input = request["input"].as_array().expect("recovered model input");
+    let prompts = input
+        .iter()
+        .filter(|item| item["role"] == "user")
+        .filter_map(|item| item["content"].as_array())
+        .flatten()
+        .filter(|part| part["text"] == ORIGINAL_PROMPT);
+    assert_eq!(prompts.count(), 1);
+    let late_id = json!(late.id());
+    let delivered = input
+        .iter()
+        .filter(|item| item["id"] == late_id)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        responses::strip_metadata_from_json(json!(delivered)),
+        json!([late])
+    );
+    resumed.shutdown_and_wait().await?;
     server.shutdown().await;
     Ok(())
 }
