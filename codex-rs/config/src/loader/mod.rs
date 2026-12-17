@@ -80,7 +80,7 @@ use crate::thread_config::ThreadConfigContext;
 use crate::thread_config::ThreadConfigLoader;
 use codex_features::FeaturePolicy;
 use codex_file_system::ExecutorFileSystem;
-use codex_git_utils::resolve_root_git_project_for_trust;
+use codex_git_utils::discover_git_checkout;
 use codex_network_proxy::is_credential_broker_provider_env_key;
 use codex_protocol::config_types::ApprovalsReviewer;
 use codex_protocol::config_types::SandboxMode;
@@ -1635,7 +1635,15 @@ async fn project_trust_context(
             .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?
     };
 
-    let discovered_root = discover_project_root(fs, cwd, project_root_markers).await?;
+    let (cwd_is_dir, checkout) = find_git_checkout(fs, cwd).await.unwrap_or_default();
+    let checkout_root = checkout.as_ref().map(|checkout| checkout.root.clone());
+    let repo_root = checkout.and_then(|checkout| checkout.trust_root);
+    // Custom markers and non-directory inputs can start a different project search.
+    let discovered_root = if project_root_markers == [".git"] && cwd_is_dir {
+        checkout_root.clone()
+    } else {
+        discover_project_root(fs, cwd, project_root_markers).await?
+    };
     let has_project_root_marker = discovered_root.is_some();
     let project_root = discovered_root.unwrap_or_else(|| cwd.clone());
     let projects = project_trust_config.projects.unwrap_or_default();
@@ -1645,8 +1653,6 @@ async fn project_trust_context(
         .first()
         .cloned()
         .unwrap_or_else(|| project_trust_key(project_root.as_path()));
-    let checkout_root = find_git_checkout_root(fs, cwd).await;
-    let repo_root = resolve_root_git_project_for_trust(fs, cwd).await;
     let repo_root_lookup_keys = repo_root
         .as_ref()
         .map(|root| normalized_project_trust_keys(root.as_path()));
@@ -1907,10 +1913,11 @@ pub async fn discover_project_root(
     Ok(None)
 }
 
-async fn find_git_checkout_root(
+/// A search from cwd also answers the default project lookup, even on a miss.
+async fn find_git_checkout(
     fs: &dyn ExecutorFileSystem,
     cwd: &AbsolutePathBuf,
-) -> Option<AbsolutePathBuf> {
+) -> Option<(bool, Option<codex_git_utils::GitCheckout>)> {
     let cwd_uri = PathUri::from_abs_path(cwd);
     let base = match fs
         .get_metadata(&cwd_uri, Default::default(), /*sandbox*/ None)
@@ -1919,31 +1926,7 @@ async fn find_git_checkout_root(
         Ok(metadata) if metadata.is_directory => cwd.clone(),
         _ => cwd.parent()?,
     };
-
-    for dir in base.ancestors() {
-        let dot_git = dir.join(".git");
-        let dot_git_uri = PathUri::from_abs_path(&dot_git);
-        let Ok(metadata) = fs
-            .get_metadata(&dot_git_uri, Default::default(), /*sandbox*/ None)
-            .await
-        else {
-            continue;
-        };
-        if metadata.is_directory
-            && fs
-                .get_metadata(
-                    &PathUri::from_abs_path(&dot_git.join("HEAD")),
-                    Default::default(),
-                    /*sandbox*/ None,
-                )
-                .await
-                .is_err()
-        {
-            continue;
-        }
-        return Some(dir);
-    }
-    None
+    Some((&base == cwd, discover_git_checkout(fs, &base).await))
 }
 
 struct LoadedProjectLayers {

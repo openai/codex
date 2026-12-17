@@ -3,6 +3,7 @@ use crate::ConfigLayerStack;
 use crate::LoaderOverrides;
 use crate::NoopThreadConfigLoader;
 use crate::loader::LocalConfigLayers;
+use crate::loader::ProjectTrustDecision;
 use crate::loader::load_config_layers_state;
 use crate::loader::local::load_local_config_layers_with_overrides;
 use crate::loader::project_trust_key;
@@ -349,6 +350,18 @@ async fn managed_project_discovery_ignores_incomplete_nested_git_directory() -> 
                 |reason| reason.starts_with(&format!("{trust_key} is marked as untrusted"))
             ))
     );
+
+    // A broken pointer bounds trust; completing the inner checkout moves that boundary.
+    std::fs::write(fixture.project.join(".git"), "gitdir: missing\n")?;
+    let unset = |dir: &AbsolutePathBuf| ProjectTrustDecision {
+        trust_key: project_trust_key(dir.as_path()),
+        trust_level: None,
+    };
+    let (before, _) = fixture.load().await?;
+    assert_eq!(before.project_trust, Some(unset(&fixture.project)));
+    std::fs::write(fixture.cwd.join(".git/HEAD"), "ref: refs/heads/main\n")?;
+    let (after, _) = fixture.load().await?;
+    assert_eq!(after.project_trust, Some(unset(&fixture.cwd)));
     Ok(())
 }
 

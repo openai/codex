@@ -9,6 +9,27 @@ use codex_utils_path_uri::PathUri;
 
 const MAX_GIT_METADATA_FILE_BYTES: u64 = 64 * 1024;
 
+/// A broken pointer marks a project boundary, but cannot supply a trust root.
+pub struct GitCheckout {
+    pub root: AbsolutePathBuf,
+    pub trust_root: Option<AbsolutePathBuf>,
+}
+
+/// Find the nearest checkout and validate it in one pass up the directory tree.
+pub async fn discover_git_checkout(
+    fs: &dyn ExecutorFileSystem,
+    dir: &AbsolutePathBuf,
+) -> Option<GitCheckout> {
+    let TrustPath::Native(root) = find_checkout(fs, TrustPath::Native(dir.clone())).await? else {
+        return None;
+    };
+    let trust_root = match validate_checkout(fs, TrustPath::Native(root.clone())).await {
+        Some(TrustPath::Native(root)) => Some(root),
+        Some(TrustPath::Uri(_)) | None => None,
+    };
+    Some(GitCheckout { root, trust_root })
+}
+
 /// Resolve the path that should be used for trust checks. Similar to
 /// [`crate::get_git_repo_root`], but resolves to the root of the main
 /// repository. Handles worktrees via filesystem inspection without invoking
@@ -77,7 +98,11 @@ async fn resolve_root(fs: &dyn ExecutorFileSystem, cwd: TrustPath) -> Option<Tru
         Ok(metadata) if metadata.is_directory => cwd.clone(),
         _ => cwd.parent()?,
     };
-    let mut base = base;
+    let checkout = find_checkout(fs, base).await?;
+    validate_checkout(fs, checkout).await
+}
+
+async fn find_checkout(fs: &dyn ExecutorFileSystem, mut base: TrustPath) -> Option<TrustPath> {
     let repo_root = loop {
         let candidate = match &base {
             TrustPath::Native(path) => find_nearest_native_ancestor_with_markers(
@@ -103,10 +128,13 @@ async fn resolve_root(fs: &dyn ExecutorFileSystem, cwd: TrustPath) -> Option<Tru
             ),
         };
         let dot_git = candidate.join(".git")?;
-        let metadata = fs
+        let Ok(metadata) = fs
             .get_metadata(&dot_git.uri(), Default::default(), /*sandbox*/ None)
             .await
-            .ok()?;
+        else {
+            base = candidate.parent()?;
+            continue;
+        };
         if !metadata.is_directory
             || fs
                 .get_metadata(
@@ -121,6 +149,10 @@ async fn resolve_root(fs: &dyn ExecutorFileSystem, cwd: TrustPath) -> Option<Tru
         }
         base = candidate.parent()?;
     };
+    Some(repo_root)
+}
+
+async fn validate_checkout(fs: &dyn ExecutorFileSystem, repo_root: TrustPath) -> Option<TrustPath> {
     let dot_git_uri = repo_root.join(".git")?.uri();
     let dot_git_metadata = fs
         .get_metadata(&dot_git_uri, Default::default(), /*sandbox*/ None)

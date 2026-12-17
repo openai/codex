@@ -59,6 +59,8 @@ pub use status::GitWorktreeStatus;
 pub use status::get_has_changes_in_repo;
 pub use status::get_worktree_status_in_repo;
 pub use status::probe_worktree_changes;
+pub use trust::GitCheckout;
+pub use trust::discover_git_checkout;
 pub use trust::resolve_root_git_project_for_trust;
 pub use trust::resolve_root_git_project_uri_for_trust;
 pub use worktree::RepositoryIdentity;
