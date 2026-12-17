@@ -3,6 +3,7 @@ use opentelemetry::global;
 use opentelemetry::trace::TracerProvider as _;
 use opentelemetry_sdk::propagation::TraceContextPropagator;
 use opentelemetry_sdk::trace::SdkTracerProvider;
+use std::sync::Arc;
 use tracing::dispatcher::DefaultGuard;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
@@ -35,12 +36,18 @@ pub async fn run_in_trace_subprocess() -> anyhow::Result<bool> {
 /// so live spans never cross tracing registries.
 pub struct NamedTraceEvents {
     events: tokio::sync::mpsc::UnboundedReceiver<()>,
-    _subscriber: DefaultGuard,
+    _subscriber: Arc<DefaultGuard>,
     _interest_cache_guard: tracing::Dispatch,
 }
 
 impl NamedTraceEvents {
     pub fn subscribe(name: &'static str) -> Self {
+        let [events] = Self::subscribe_many([name]);
+        events
+    }
+
+    /// Collect each event independently under one tracing registry.
+    pub fn subscribe_many<const N: usize>(names: [&'static str; N]) -> [Self; N] {
         struct EventLayer {
             name: &'static str,
             sender: tokio::sync::mpsc::UnboundedSender<()>,
@@ -57,19 +64,22 @@ impl NamedTraceEvents {
             }
         }
 
-        let (sender, events) = tokio::sync::mpsc::unbounded_channel();
+        let mut layers = Vec::with_capacity(N);
+        let receivers = names.map(|name| {
+            let (sender, events) = tokio::sync::mpsc::unbounded_channel();
+            layers.push(EventLayer { name, sender });
+            events
+        });
         // Keep a parallel test without a subscriber from caching this event as disabled.
         let interest_cache_guard =
             tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
-        let subscriber = tracing_subscriber::registry()
-            .with(EventLayer { name, sender })
-            .set_default();
+        let subscriber = Arc::new(tracing_subscriber::registry().with(layers).set_default());
         tracing::callsite::rebuild_interest_cache();
-        Self {
+        receivers.map(|events| Self {
             events,
-            _subscriber: subscriber,
-            _interest_cache_guard: interest_cache_guard,
-        }
+            _subscriber: Arc::clone(&subscriber),
+            _interest_cache_guard: interest_cache_guard.clone(),
+        })
     }
 
     pub async fn next(&mut self) -> anyhow::Result<()> {

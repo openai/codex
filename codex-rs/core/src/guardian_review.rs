@@ -105,8 +105,25 @@ pub fn reviewer_headers(config: &crate::config::Config) -> crate::CodexResponses
     }
 }
 
+/// The shadow strategy selected once for an enrolled root and its workers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShadowVariant {
+    DedicatedTurn,
+    Persistent,
+}
+
+impl ShadowVariant {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::DedicatedTurn => "dedicated_turn",
+            Self::Persistent => "persistent",
+        }
+    }
+}
+
 /// Kept out of the authoritative reviewer slot so routing and prewarming stay unchanged.
 pub struct ShadowReviewer {
+    pub variant: ShadowVariant,
     pub reviewer: std::sync::Arc<dyn AttachedReviewer>,
     /// Cancels in-flight shadows on intake failure, shutdown or leaving Auto Review.
     pub cancellation: tokio_util::sync::CancellationToken,

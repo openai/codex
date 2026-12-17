@@ -1492,6 +1492,7 @@ fn sanitize_project_config(
                 "max_instruction_tokens",
                 "shadow_board_limit_mib",
                 "shadow_enabled",
+                "shadow_variant_split",
             ] {
                 if guardian.remove(key).is_some() {
                     ignored_keys.push(format!("features.guardianv3.{key}"));

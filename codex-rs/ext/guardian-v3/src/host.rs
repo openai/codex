@@ -15,6 +15,7 @@ use codex_core::guardian_review::PreserveReviewWrites;
 use codex_core::guardian_review::ReviewPreparationError;
 use codex_core::guardian_review::ReviewRetrieval;
 use codex_core::guardian_review::ShadowReviewer;
+use codex_core::guardian_review::ShadowVariant;
 use codex_extension_api::ExtensionData;
 use codex_extension_api::ExtensionFuture;
 use codex_extension_api::ExtensionRegistryBuilder;
@@ -137,17 +138,19 @@ impl BoardSettings {
         } else {
             BoardStorage::File(config.sqlite_config().clone())
         };
-        Self::new(config, storage)
+        Self::new(config, storage, ShadowVariant::DedicatedTurn)
     }
 
-    fn new(config: &Config, storage: BoardStorage) -> Self {
+    fn new(config: &Config, storage: BoardStorage, variant: ShadowVariant) -> Self {
         let config = config.guardian_v3.clone().unwrap_or_default();
-        let retrieval = crate::board_retrieval(
-            config
-                .reviewer
-                .as_ref()
-                .and_then(|reviewer| reviewer.retrieval_instructions.as_deref()),
-        );
+        let instructions = config
+            .reviewer
+            .as_ref()
+            .and_then(|reviewer| reviewer.retrieval_instructions.as_deref());
+        let retrieval = match variant {
+            ShadowVariant::DedicatedTurn => crate::board_retrieval(instructions),
+            ShadowVariant::Persistent => crate::persistent::retrieval(instructions),
+        };
         Self {
             storage,
             config,
@@ -456,7 +459,15 @@ impl ThreadLifecycleContributor<Config> for Host {
         {
             if matches!(*self.roots, Roots::Shadow(_)) {
                 // Observe settings changes even before the root is ready.
-                input.thread_store.insert(shadow::Enrollment::default());
+                let split = input
+                    .config
+                    .guardian_v3
+                    .as_ref()
+                    .and_then(|settings| settings.shadow_variant_split);
+                input.thread_store.insert(shadow::Enrollment::new(
+                    input.session_store.level_id(),
+                    split,
+                ));
                 if let Some(metrics) = input.extension_metrics {
                     input.thread_store.insert(ShadowMetrics(metrics));
                 }

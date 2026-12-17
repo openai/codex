@@ -1,6 +1,7 @@
 //! Shared fixture with a larger transcript message cap and fallback limits elsewhere.
 
 use codex_guardian_context as context;
+pub use codex_guardian_v3::route_pending_history;
 
 pub fn elastic_budget_config() -> context::ElasticBudgetConfig {
     const MESSAGE_ENTRY_TOKENS: usize = 4_000;

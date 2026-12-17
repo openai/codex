@@ -877,6 +877,7 @@ fn project_config_cannot_override_guardian_v3_prompts_limits_or_shadow_toggle() 
         max_instruction_tokens = 1
         shadow_board_limit_mib = 512
         shadow_enabled = true
+        shadow_variant_split = { dedicated_turn = 0, persistent = 100 }
         [features.guardianv3.housekeeper]
         routing_instructions = "Use project routing"
         batch_timeout_ms = 15000
@@ -905,6 +906,7 @@ fn project_config_cannot_override_guardian_v3_prompts_limits_or_shadow_toggle() 
             "features.guardianv3.max_instruction_tokens",
             "features.guardianv3.shadow_board_limit_mib",
             "features.guardianv3.shadow_enabled",
+            "features.guardianv3.shadow_variant_split",
             "features.guardianv3.housekeeper.routing_instructions",
             "features.guardianv3.reviewer.retrieval_instructions",
         ]

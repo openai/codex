@@ -34,6 +34,7 @@ pub use feature_configs::GuardianV3ConfigToml;
 pub use feature_configs::GuardianV3HousekeeperBatchLimit;
 pub use feature_configs::GuardianV3HousekeeperConfigToml;
 pub use feature_configs::GuardianV3ReviewerConfigToml;
+pub use feature_configs::GuardianV3ShadowVariantSplit;
 pub use feature_configs::MultiAgentV2ConfigToml;
 pub use feature_configs::NetworkProxyConfigToml;
 pub use feature_configs::NetworkProxyDomainPermissionToml;
@@ -1087,7 +1088,11 @@ pub struct FeaturesToml {
         deserialize_with = "feature_configs::deserialize_guardian_v2_feature"
     )]
     pub guardianv2: Option<FeatureToml<GuardianV2ConfigToml>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "feature_configs::deserialize_guardian_v3_feature"
+    )]
     pub guardianv3: Option<FeatureToml<GuardianV3ConfigToml>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub multi_agent_v2: Option<FeatureToml<MultiAgentV2ConfigToml>>,

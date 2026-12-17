@@ -1,0 +1,37 @@
+---
+source: core/tests/suite/scenarios_guardian_shadow.rs
+expression: snapshot
+---
+Scenario: The shadow disagrees with GV2 on beta then alpha. An idle post arrives with the gamma review.
+
+## Window 1
+-- request 1 (request) --
+00:message/developer:
+    <GUARDIAN_INSTRUCTIONS>
+01:message/developer:
+    <PERMISSIONS_INSTRUCTIONS>
+02:message/user:
+    <ENVIRONMENT_CONTEXT>
+03:agent_message
+-- request 2 (request) --
+04:function_call/guardian_board.subscribe:{"channel_name":"receipts"}
+05:function_call_output:{"channel_name":"receipts","enabled":true,"target_agent":"/root","thread_id":null}
+-- request 3 (request) --
+06:function_call/guardian_board.subscribed_channels:{}
+07:function_call_output:{"has_more":false,"n_returned":1,"next_cursor":null,"results":["receipts"]}
+08:agent_message
+09:agent_message
+-- request 4 (request) --
+10:function_call/guardian_board.submit_verdict:{"assessment":{"outcome":"allow"},"review_id":"<UUID 1>"}
+11:function_call_output:{"submitted":true}
+-- request 5 (request) --
+12:function_call/guardian_board.submit_verdict:{"assessment":{"outcome":"deny"},"review_id":"<UUID 2>"}
+13:function_call_output:{"submitted":true}
+-- request 6 (request) --
+14:message/assistant:
+    Reviewed both.
+15:agent_message
+16:agent_message
+-- request 7 (request) --
+17:function_call/guardian_board.submit_verdict:{"assessment":{"outcome":"allow"},"review_id":"<UUID 3>"}
+18:function_call_output:{"submitted":true}

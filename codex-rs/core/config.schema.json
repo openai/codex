@@ -2684,6 +2684,14 @@
         "shadow_enabled": {
           "description": "Run shadow reviews alongside Guardian V2 without changing approval decisions. Ignored in project config.",
           "type": "boolean"
+        },
+        "shadow_variant_split": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/GuardianV3ShadowVariantSplit"
+            }
+          ],
+          "description": "Percentages of eligible shadow roots. Must total 100. Defaults to all dedicated turns. Ignored in project config. Does not enable shadow reviews."
         }
       },
       "type": "object"
@@ -2768,6 +2776,28 @@
           "type": "string"
         }
       },
+      "type": "object"
+    },
+    "GuardianV3ShadowVariantSplit": {
+      "additionalProperties": false,
+      "properties": {
+        "dedicated_turn": {
+          "format": "uint8",
+          "maximum": 100.0,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "persistent": {
+          "format": "uint8",
+          "maximum": 100.0,
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "dedicated_turn",
+        "persistent"
+      ],
       "type": "object"
     },
     "History": {

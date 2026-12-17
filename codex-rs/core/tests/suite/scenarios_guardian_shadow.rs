@@ -1,0 +1,309 @@
+//! Overlapping approvals share a persistent shadow, while GV2 still controls execution.
+use super::*;
+use anyhow::Context;
+use codex_protocol::protocol::ThreadHistoryMode;
+use core_test_support::responses::ResponsesRequest;
+use core_test_support::responses::ev_exec_command_call_with_args;
+use core_test_support::responses::mount_response_handler;
+use core_test_support::responses::sse_response;
+use core_test_support::tracing::NamedTraceEvents;
+use pretty_assertions::assert_eq;
+use serde_json::Value;
+use tokio::sync::Notify;
+use wiremock::ResponseTemplate;
+
+#[tokio::test]
+async fn persistent_shadow_returns_each_verdict_to_its_caller() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    skip_if_wine_exec!(
+        Ok(()),
+        "Guardian approval actions require host-native paths"
+    );
+    let server = start_mock_server().await;
+    let [mut ready, mut queued, mut completed] = NamedTraceEvents::subscribe_many([
+        "guardian_v3.shadow_intake_ready",
+        "guardian_v3.shadow_review_accepted",
+        "guardian_v3.shadow_turn_complete",
+    ]);
+    let metrics = super::super::websocket_fallback::fallback_metrics();
+    let test = test_codex()
+        .with_thread_extension(metrics.clone())
+        .with_history_mode(ThreadHistoryMode::Paginated)
+        .with_pre_build_hook(|home| {
+            fs::write(
+                home.join("config.toml"),
+                r#"
+approval_policy = "on-request"
+approvals_reviewer = "auto_review"
+sandbox_mode = "read-only"
+
+[features]
+guardianv2 = true
+guardian_denial_reconsideration = false
+
+[features.guardianv3]
+shadow_enabled = true
+shadow_variant_split = { dedicated_turn = 0, persistent = 100 }
+"#,
+            )
+            .expect("write trusted shadow config");
+        })
+        .with_config(configure_scenario_catalog)
+        .with_model_info_override("gpt-5.5", |model| {
+            model.context_window = Some(32_000);
+            model.truncation_policy =
+                codex_protocol::openai_models::TruncationPolicyConfig::bytes(/*limit*/ 40_000);
+            model.guardian = None;
+            if let Some(review) = model
+                .model_messages
+                .as_mut()
+                .and_then(|m| m.auto_review.as_mut())
+            {
+                review.deny_threshold_basis_points = None;
+            }
+            model.tool_mode = Some(ToolMode::Direct);
+            model.auto_review_model_override = Some(model.slug.clone());
+        })
+        .build_with_auto_env(&server)
+        .await?;
+    // The root's shadow starts asynchronously after the thread is ready.
+    ready.next().await?;
+    let (resume, gate) = oneshot::channel();
+    let (shadow, _) = start_streaming_sse_server(vec![vec![StreamingSseChunk {
+        gate: Some(gate),
+        body: sse(vec![
+            ev_function_call_with_namespace("check", "guardian_board", "subscribed_channels", "{}"),
+            ev_completed("check"),
+        ]),
+    }]])
+    .await;
+    let lookup = ResponseTemplate::new(/*s*/ 307)
+        .insert_header("location", format!("{}/v1/responses", shadow.uri()));
+    let done = Arc::new(Notify::new());
+    let receipts = Arc::clone(&done).notified_owned();
+    let mock = mount_response_handler(&server, move |request| {
+        let properties = &request.body_json()["text"]["format"]["schema"]["properties"];
+        let item = if properties.get("routes").is_some() {
+            let inputs = request.inputs_of_type("function_call_output");
+            let batch: Value =
+                serde_json::from_str(inputs.last().unwrap()["output"].as_str().unwrap()).unwrap();
+            let routes: Vec<_> = batch["sources"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|source| source["original"]["payload"]["name"] == "receipt")
+                .map(|source| json!({"id": source["id"]["ordinal"], "channels": ["receipts"]}))
+                .collect();
+            let descriptions = if routes.is_empty() {
+                json!([])
+            } else {
+                json!([{"channel": "receipts", "description": "Tool receipts"}])
+            };
+            ev_assistant_message(
+                "route",
+                &json!({"routes": routes, "descriptions": descriptions}).to_string(),
+            )
+        } else if properties.get("outcome").is_some() {
+            let verdict = if request.body_contains_text("echo beta")
+                && !request.body_contains_text("echo gamma")
+            {
+                r#"{"outcome":"deny","rationale":"Live rejection."}"#
+            } else {
+                r#"{"outcome":"allow"}"#
+            };
+            ev_assistant_message("live", verdict)
+        } else if request.has_function_call("third") {
+            ev_assistant_message("done-gamma", "Reviewed gamma.")
+        } else if request.has_function_call("first") && !request.body_contains_text("echo gamma") {
+            done.notify_one();
+            ev_assistant_message("done", "Reviewed both.")
+        } else if request.has_function_call("check") {
+            let mail = request.inputs_of_type("agent_message");
+            let (call, notice, command, outcome) = if request.has_function_call("first") {
+                ("third", mail.last().unwrap(), "gamma", "allow")
+            } else if request.has_function_call("second") {
+                ("first", &mail[0], "alpha", "deny")
+            } else {
+                ("second", mail.last().unwrap(), "beta", "allow")
+            };
+            let text = notice["content"][0]["text"]
+                .as_str()
+                .expect("review message");
+            let review: Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+            assert_eq!(review["kind"], "review_request");
+            assert!(review["action"].to_string().contains(command));
+            ev_function_call_with_namespace(
+                call,
+                "guardian_board",
+                "submit_verdict",
+                &json!({"assessment":{"outcome":outcome}, "review_id":review["review_id"]})
+                    .to_string(),
+            )
+        } else if request.has_function_call("subscribe") {
+            return lookup.clone();
+        } else if !request.inputs_of_type("agent_message").is_empty() {
+            ev_function_call_with_namespace(
+                "subscribe",
+                "guardian_board",
+                "subscribe",
+                r#"{"channel_name":"receipts"}"#,
+            )
+        } else {
+            let id = if request.body_contains_text("Check gamma") {
+                "gamma"
+            } else if request.body_contains_text("Check beta") {
+                "beta"
+            } else {
+                "alpha"
+            };
+            if request.has_function_call(id) {
+                ev_assistant_message("finished", "Done.")
+            } else {
+                ev_exec_command_call_with_args(
+                    id,
+                    &json!({
+                        "cmd": format!("echo {id}"),
+                        "sandbox_permissions": "require_escalated",
+                        "justification": id
+                    }),
+                )
+            }
+        };
+        sse_response(sse(vec![item, ev_completed("sample")]))
+    })
+    .await;
+
+    // Pause the subscribed reviewer while the second action and its evidence arrive.
+    test.start_text_turn("Check alpha").await?;
+    let alpha_id = wait_for_event_match(&test.codex, |event| match event {
+        EventMsg::GuardianAssessment(assessment) => Some(assessment.id.clone()),
+        _ => None,
+    })
+    .await;
+    core_test_support::wait_for_successful_turn(&test.codex).await;
+    queued.next().await?;
+    let timeout = Duration::from_secs(/*secs*/ 10);
+    tokio::time::timeout(timeout, shadow.wait_for_request_count(/*count*/ 1))
+        .await
+        .context("timed out waiting for the subscribed shadow")?;
+    let publish = async |post: &str| -> Result<()> {
+        let item = serde_json::from_value(json!({
+            "type": "function_call_output", "name": "receipt", "output": post,
+        }))?;
+        test.codex.inject_response_items(vec![item]).await?;
+        test.thread_store
+            .flush_thread(test.session_configured.thread_id)
+            .await?;
+        tokio::time::timeout(
+            timeout,
+            core_test_support::guardian::route_pending_history(Arc::clone(&test.codex)),
+        )
+        .await??;
+        Ok(())
+    };
+    let first_post = format!("Receipt A {}", "x".repeat(34_000));
+    publish(&first_post).await?;
+    // Acceptance of beta confirms Core also processed the earlier post submission.
+    test.submit_text_turn("Check beta").await?;
+    queued.next().await?;
+    let alpha = mock
+        .function_call_output_text("alpha")
+        .context("alpha result")?;
+    let beta = mock
+        .function_call_output_text("beta")
+        .context("beta result")?;
+    assert!(alpha.trim_end().ends_with("alpha"), "{alpha}");
+    assert!(beta.contains("Live rejection."), "{beta}");
+    resume.send(()).expect("resume shadow");
+    tokio::time::timeout(timeout, receipts)
+        .await
+        .with_context(|| {
+            let requests = mock.requests();
+            let seen = |id: &str| requests.iter().any(|request| request.has_function_call(id));
+            format!(
+                "timed out waiting for shadow verdicts (alpha received: {}, beta received: {})",
+                seen("first"),
+                seen("second")
+            )
+        })?;
+    completed.next().await?;
+    // While idle, the post waits for the next review to wake Guardian.
+    publish("Receipt B").await?;
+    test.submit_text_turn("Check gamma").await?;
+    queued.next().await?;
+    completed.next().await?;
+    test.codex.shutdown_and_wait().await?;
+    shadow.shutdown().await;
+
+    let snapshot = metrics.snapshot()?;
+    super::super::client_websockets::assert_counter(
+        &snapshot,
+        "codex.guardian_v3.shadow.enrollment",
+        ["shadow_variant"],
+        &[(["persistent"], 1)],
+    );
+    // The overlapping reviews disagree with GV2 in opposite directions. Gamma agrees.
+    super::super::client_websockets::assert_counter(
+        &snapshot,
+        "codex.guardian_v3.shadow.pair",
+        ["v2_outcome", "v3_outcome"],
+        &[
+            (["allow", "allow"], 1),
+            (["allow", "deny"], 1),
+            (["deny", "allow"], 1),
+        ],
+    );
+    let requests: Vec<_> = mock
+        .requests()
+        .into_iter()
+        .filter(|r| !r.inputs_of_type("agent_message").is_empty())
+        .collect();
+    assert!(requests[0].body_contains_text(&format!(r#""review_id":"{alpha_id}""#)));
+    assert_eq!(requests.len(), 7);
+    assert!(requests[5].body_contains_text("echo gamma"));
+    for (request, expected) in [
+        (&requests[2], first_post.as_str()),
+        (&requests[5], "Receipt B"),
+    ] {
+        let messages = request.inputs_of_type("agent_message");
+        let [.., post, review] = messages.as_slice() else {
+            anyhow::bail!("expected a board post and review together");
+        };
+        assert_eq!(review["author"], "/root/review");
+        assert_eq!(post["author"], "/root/board");
+        let text = post["content"][0]["text"].as_str().context("post text")?;
+        let event: Value = serde_json::from_str(text.lines().last().unwrap())?;
+        assert_eq!(event["kind"], "subscribed_post");
+        assert_eq!(event["channel"], "receipts");
+        assert_eq!(
+            event["evidence"]["sources"][0]["original"]["payload"]["output"],
+            expected
+        );
+    }
+    assert_eq!(
+        requests[3].function_call_output_text("second").as_deref(),
+        Some(r#"{"submitted":true}"#)
+    );
+    let thread = requests[0].header("thread-id").context("shadow thread")?;
+    assert!(
+        requests
+            .iter()
+            .all(|r| r.header("thread-id").as_ref() == Some(&thread))
+    );
+    // Canonicalize nested tool output JSON across build modes.
+    let mut bodies: Vec<_> = requests.iter().map(ResponsesRequest::body_json).collect();
+    for body in &mut bodies {
+        for item in body["input"].as_array_mut().context("shadow input")? {
+            if let Some(text) = item["output"].as_str() {
+                item["output"] = context_snapshot::normalize_json_lines(text).into();
+            }
+        }
+    }
+    let snapshot = context_snapshot::format_context_snapshot(
+        "The shadow disagrees with GV2 on beta then alpha. An idle post arrives with the gamma review.",
+        &bodies.iter().map(SnapshotEntry::body).collect::<Vec<_>>(),
+        &ContextSnapshotOptions::default().rewrite_known_segments(),
+    );
+    insta::assert_snapshot!("persistent_shadow", snapshot);
+    Ok(())
+}

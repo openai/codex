@@ -15,6 +15,7 @@ codex_rust_crate(
         "src/host_tests.rs",
         "src/persistent_tests.rs",
         "src/shadow_metrics_tests.rs",
+        "src/shadow_tests.rs",
         "tests/common/board_host.rs",
         "//codex-rs/message-board:tests/common/mod.rs",
     ],

@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::Once;
 use std::sync::PoisonError;
 use std::sync::Weak;
 
@@ -10,11 +11,15 @@ use anyhow::Context;
 use codex_core::CodexThread;
 use codex_core::config::Config;
 use codex_core::guardian_review::ShadowReviewer;
+use codex_core::guardian_review::ShadowVariant;
 use codex_extension_api::ConfigContributor;
 use codex_extension_api::ExtensionData;
+use codex_features::GuardianV3ShadowVariantSplit;
 use codex_guardian_reviewer::routes_approval_policy_to_guardian;
 use codex_protocol::AgentPath;
 use codex_protocol::ThreadId;
+use sha2::Digest;
+use sha2::Sha256;
 use tokio_util::task::TaskTracker;
 
 use super::ActorReviewer;
@@ -25,6 +30,10 @@ use super::IntakeStart;
 use super::RootWorker;
 use super::Roots;
 use super::TreeDelivery;
+
+#[cfg(test)]
+#[path = "shadow_tests.rs"]
+mod tests;
 
 pub(super) struct Actor {
     pub(super) root: ThreadId,
@@ -42,13 +51,31 @@ enum State {
 }
 
 pub(super) struct Enrollment {
+    variant: ShadowVariant,
+    counted: Once,
     state: Mutex<State>,
     tasks: TaskTracker,
 }
 
-impl Default for Enrollment {
-    fn default() -> Self {
+impl Enrollment {
+    pub(super) fn new(root: &str, split: Option<GuardianV3ShadowVariantSplit>) -> Self {
+        // Use the same bucket across launches and percentage ramps. Workers and
+        // intake restarts reuse this assignment, even if their config differs.
+        let percent = split.map_or(0, |split| split.persistent);
+        let variant = if percent == 0 {
+            ShadowVariant::DedicatedTurn
+        } else {
+            let hash = Sha256::digest(root.as_bytes());
+            let bucket = u16::from_be_bytes([hash[0], hash[1]]) % 100;
+            if bucket < u16::from(percent) {
+                ShadowVariant::Persistent
+            } else {
+                ShadowVariant::DedicatedTurn
+            }
+        };
         Self {
+            variant,
+            counted: Once::new(),
             state: Mutex::new(State::PendingStart(IntakeStart::Initial(
                 codex_protocol::protocol::ThreadHistoryMode::Paginated,
                 codex_history::HistoryInitialization::New,
@@ -147,7 +174,13 @@ impl ConfigContributor<Config> for Host {
 }
 
 impl Host {
-    fn attach_shadow(&self, thread: &ExtensionData, identity: &Actor, tree: &Arc<TreeDelivery>) {
+    fn attach_shadow(
+        &self,
+        thread: &ExtensionData,
+        identity: &Actor,
+        tree: &Arc<TreeDelivery>,
+        enrollment: &Enrollment,
+    ) {
         let mut actors = tree.actors.lock().unwrap_or_else(PoisonError::into_inner);
         if tree.stop.is_cancelled() {
             return;
@@ -155,16 +188,28 @@ impl Host {
         let Some(board) = tree.board.get() else {
             return;
         };
+        let variant = enrollment.variant;
         let cancellation = tree.stop.child_token();
         let reviewer = self.reviewer(identity, tree, &board.retrieval, cancellation.clone());
         actors.retain(|actor| actor.strong_count() > 0);
         actors.push(Arc::downgrade(&reviewer));
         thread.insert_arc(Arc::clone(&reviewer));
         thread.insert(ShadowReviewer {
+            variant,
             reviewer: reviewer.clone(),
             cancellation,
         });
         if identity.actor == identity.root {
+            // A restart can be the first successful attachment.
+            if let Some(metrics) = thread.get::<crate::shadow_metrics::ShadowMetrics>() {
+                enrollment.counted.call_once(|| {
+                    metrics.0.counter(
+                        "codex.guardian_v3.shadow.enrollment",
+                        /*inc*/ 1,
+                        &[("shadow_variant", variant.label())],
+                    );
+                });
+            }
             reviewer.schedule_root_prewarm();
             // User-message and turn-end wakes may have arrived before startup.
             super::wake_worker(thread);
@@ -201,7 +246,7 @@ impl Host {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             if let State::Running(tree) = &*state {
-                self.attach_shadow(thread, &identity, tree);
+                self.attach_shadow(thread, &identity, tree, &enrollment);
             }
             return;
         }
@@ -251,15 +296,15 @@ impl Host {
                     }
                 }
                 let thread = root_thread.thread_extension_data();
-                let settings = BoardSettings::new(root_thread.config().await.as_ref(), BoardStorage::Memory);
+                let settings = BoardSettings::new(root_thread.config().await.as_ref(), BoardStorage::Memory, current.variant);
                 host.activate(root, &tree, thread, start, &settings, Some(Arc::downgrade(&root_thread))).await?;
-                host.attach_shadow(thread, &identity, &tree);
+                host.attach_shadow(thread, &identity, &tree, &current);
                 if !tree.stop.is_cancelled() {
                     let event_name = match start {
                         IntakeStart::Initial(..) => "guardian_v3.shadow_intake_started",
                         IntakeStart::Restart => "guardian_v3.shadow_intake_restarted",
                     };
-                    tracing::debug!(event.name = event_name, %root, "Guardian shadow intake started");
+                    tracing::debug!(name: "guardian_v3.shadow_intake_ready", root = %root, shadow_variant = current.variant.label(), event.name = event_name, "Guardian shadow intake started");
                 }
                 anyhow::Ok(())
             };

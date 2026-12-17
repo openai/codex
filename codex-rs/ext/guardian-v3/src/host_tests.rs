@@ -5,6 +5,7 @@ use anyhow::Context;
 use board_host::PausedClockHost;
 use board_host::board_host;
 use codex_core::guardian_review::PreserveReviewWrites;
+use codex_core::guardian_review::ShadowVariant;
 use codex_core::guardian_review::review_input_tokens;
 use codex_history::CodexHarnessMetadata;
 use codex_history::HistoryInitialization;
@@ -569,12 +570,14 @@ fn inbox_trims_only_the_largest_serialized_text_in_tool_calls_and_results() -> a
     Ok(())
 }
 
-#[test_case::test_case(None; "capture_failure_and_reenrollment")]
-#[test_case::test_case(Some((20, 1)); "two_copies_exceed_the_limit")]
-#[test_case::test_case(Some((40, 0)); "one_copy_exceeds_the_limit_without_sampling")]
+#[test_case::test_case(None, ShadowVariant::DedicatedTurn; "capture_failure_and_reenrollment")]
+#[test_case::test_case(None, ShadowVariant::Persistent; "persistent_workers_and_reenrollment")]
+#[test_case::test_case(Some((20, 1)), ShadowVariant::DedicatedTurn; "two_copies_exceed_the_limit")]
+#[test_case::test_case(Some((40, 0)), ShadowVariant::DedicatedTurn; "one_copy_exceeds_the_limit_without_sampling")]
 #[tokio::test]
 async fn shadow_intake_enrolls_only_new_opted_in_roots(
     overflow: Option<(usize, usize)>,
+    variant: ShadowVariant,
 ) -> anyhow::Result<()> {
     use codex_core::ConfigRefreshOutcome;
     use codex_core::InheritedSessionId;
@@ -668,6 +671,13 @@ async fn shadow_intake_enrolls_only_new_opted_in_roots(
     let lifecycle = &registry.thread_lifecycle_contributors()[0];
     let mut config = test.config.clone();
     config.features.disable(Feature::GuardianV3Shadow)?;
+    if variant == ShadowVariant::Persistent {
+        Arc::make_mut(config.guardian_v3.as_mut().context("root settings")?).shadow_variant_split =
+            Some(codex_features::GuardianV3ShadowVariantSplit {
+                dedicated_turn: 0,
+                persistent: 100,
+            });
+    }
     let mode = test
         .codex
         .thread_settings_snapshot()
@@ -776,10 +786,14 @@ async fn shadow_intake_enrolls_only_new_opted_in_roots(
         .context("child reviewer")?;
     assert!(child_store.get::<super::RootWorker>().is_none());
     for reviewer in [&old_reviewer, &child_reviewer] {
-        assert!(matches!(
-            reviewer.reviewer.retrieval(),
-            codex_core::guardian_review::ReviewRetrieval::Extension(prompt) if prompt.contains(ROOT_GUIDANCE)
-        ));
+        use codex_core::guardian_review::ReviewRetrieval;
+        assert_eq!(reviewer.variant, variant);
+        let prompt = match (variant, reviewer.reviewer.retrieval()) {
+            (ShadowVariant::DedicatedTurn, ReviewRetrieval::Extension(prompt))
+            | (ShadowVariant::Persistent, ReviewRetrieval::PersistentShadow(prompt)) => prompt,
+            _ => anyhow::bail!("review strategy did not match root enrollment"),
+        };
+        assert!(prompt.contains(ROOT_GUIDANCE));
     }
     if let Some((message_kib, expected_calls)) = overflow {
         use serde_json::json;
@@ -953,6 +967,8 @@ async fn shadow_intake_enrolls_only_new_opted_in_roots(
         .get::<ShadowReviewer>()
         .context("fresh child reviewer")?;
     assert!(!new_child.cancellation.is_cancelled());
+    assert_eq!(new_reviewer.variant, variant);
+    assert_eq!(new_child.variant, variant);
     let export = crate::feedback_board(&test.thread_manager, child_id)
         .await
         .context("re-enrolled child's shadow board")?;

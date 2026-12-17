@@ -69,6 +69,7 @@ impl ReviewHost for GatedHost {
         let [live, _] = crate::CohortSample::start(
             telemetry,
             GuardianScope::Permissions,
+            "dedicated_turn",
             std::time::Instant::now(),
         );
         Some((cancel.clone().drop_guard(), live))

@@ -6505,6 +6505,7 @@ dependencies = [
  "codex-features",
  "codex-guardian-context",
  "codex-guardian-v2",
+ "codex-guardian-v3",
  "codex-home",
  "codex-hooks",
  "codex-http-client",

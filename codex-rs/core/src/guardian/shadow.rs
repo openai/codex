@@ -70,7 +70,12 @@ pub(in crate::guardian) fn start(
     }
     let telemetry = &live.context.turn().session_telemetry;
     let category = live.request.category;
-    let [baseline, candidate] = CohortSample::start(telemetry, category, Instant::now());
+    let [baseline, candidate] = CohortSample::start(
+        telemetry,
+        category,
+        observer.variant.label(),
+        Instant::now(),
+    );
     let deadline = ReviewDeadline::from_timeout(config.guardian_review_timeout);
     let mut shadow = live.clone();
     shadow.attached_reviewer = Some(Arc::clone(&observer.reviewer));

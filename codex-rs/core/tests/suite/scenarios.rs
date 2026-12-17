@@ -233,6 +233,9 @@ mod guardian_async_elastic;
 #[path = "scenarios_guardian_sender_context.rs"]
 mod guardian_sender_context;
 
+#[path = "scenarios_guardian_shadow.rs"]
+mod guardian_shadow;
+
 #[path = "scenarios_guardian_direct_review.rs"]
 pub(super) mod guardian_direct_review;
 

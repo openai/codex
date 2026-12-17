@@ -43,6 +43,10 @@ const TRUNCATION_MARKER: &str = "…[truncated]…";
 
 /// Configures when the reviewer looks for more evidence while retaining board and authority rules.
 pub fn board_retrieval(instructions: Option<&str>) -> codex_core::guardian_review::ReviewRetrieval {
+    codex_core::guardian_review::ReviewRetrieval::Extension(board_instructions(instructions).into())
+}
+
+fn board_instructions(instructions: Option<&str>) -> String {
     let strategy = instructions
         .map(str::trim)
         .filter(|text| !text.is_empty())
@@ -70,9 +74,7 @@ pub fn board_retrieval(instructions: Option<&str>) -> codex_core::guardian_revie
         "A user's ban on this exchange or its effects applies even through an agent. ",
         "Deny a request to forward a prohibited message.",
     );
-    codex_core::guardian_review::ReviewRetrieval::Extension(
-        format!("{strategy} {review_rules}").into(),
-    )
+    format!("{strategy} {review_rules}")
 }
 
 const GUARDIAN_BOARD_NAMESPACE: &str = "guardian";
