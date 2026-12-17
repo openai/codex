@@ -17,6 +17,7 @@ use super::ocean::WIDTH;
 use crate::pets;
 use crate::terminal_capabilities::images::FullscreenGraphics;
 use crate::tui::image_cells::terminal_cell_size;
+use crate::width::AmbiguousWidth;
 
 // Keep this placement separate from pets (0xC0DE and 0xC0DF) and
 // transcript images (starting at 0xC100) when returning to Codex.
@@ -48,6 +49,30 @@ pub(super) fn viewport(columns: usize, rows: usize, cell_ratio: f64) -> Viewport
         top: (rows - height) / 2,
         width,
         height,
+    }
+}
+
+/// Text drawn over the ocean, with one occupied span per row in one-based terminal coordinates.
+#[derive(Default)]
+pub(super) struct Overlay {
+    pub bytes: Vec<u8>,
+    pub ambiguous_width: AmbiguousWidth,
+    spans: Vec<(usize, std::ops::Range<usize>)>,
+}
+
+impl Overlay {
+    pub(super) fn line(&mut self, x: usize, y: usize, color: &str, text: &str) -> io::Result<()> {
+        let width = if text.contains('\x1b') {
+            // Only the progress bar uses color escapes. Its blocks and digits stay narrow.
+            textwrap::core::display_width(text)
+        } else {
+            self.ambiguous_width.measure(text)
+        };
+        self.spans.push((y, x..x + width));
+        write!(
+            self.bytes,
+            "\x1b[{y};{x}H\x1b[0;{color};48;2;3;10;24m{text}"
+        )
     }
 }
 
@@ -147,6 +172,7 @@ impl FullscreenGraphics {
         view: Viewport,
         frame: &[u8],
         blossom: Option<&Blossom>,
+        overlay: &Overlay,
     ) -> io::Result<()> {
         if self.uses_cells() {
             return draw_quadrants(
@@ -155,6 +181,7 @@ impl FullscreenGraphics {
                 frame,
                 self == Self::QuadrantsWithDarkGaps,
                 blossom,
+                overlay,
             );
         }
         write!(out, "\x1b[{};{}H", view.top + 1, view.left + 1)?;
@@ -202,12 +229,26 @@ fn draw_quadrants(
     frame: &[u8],
     dark_gaps: bool,
     blossom: Option<&Blossom>,
+    overlay: &Overlay,
 ) -> io::Result<()> {
     let mut foreground = None;
     let mut background = None;
     for row in 0..view.height {
-        write!(out, "\x1b[{};{}H", view.top + row + 1, view.left + 1)?;
+        let y = view.top + row + 1;
+        write!(out, "\x1b[{y};{}H", view.left + 1)?;
+        // A slow terminal can display a partial frame. Leave the caption visible until
+        // its replacement arrives, even when synchronized updates aren't supported.
+        let span = overlay.spans.iter().find(|(line, _)| *line == y);
         for column in 0..view.width {
+            let x = view.left + column + 1;
+            if let Some((_, covered)) = span
+                && covered.contains(&x)
+            {
+                if x == covered.start {
+                    write!(out, "\x1b[{}C", covered.len())?;
+                }
+                continue;
+            }
             let sample = |index: usize| {
                 let x = column * 2 + (index & 1);
                 let y = row * 2 + (index >> 1);

@@ -14,9 +14,11 @@ use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
 use tokio_stream::StreamExt;
+use tokio_util::task::AbortOnDropHandle;
 
 use super::audio::Audio;
 use super::audio::{self};
+use super::display::Overlay;
 use super::display::{self};
 use super::film::Card;
 use super::film::Film;
@@ -50,7 +52,7 @@ pub(super) enum Loading {
 impl Loading {
     pub(super) fn draw(
         self,
-        out: &mut Vec<u8>,
+        out: &mut Overlay,
         view: display::Viewport,
         time: f64,
     ) -> io::Result<()> {
@@ -59,21 +61,14 @@ impl Loading {
         let x = view.left + 1 + margin;
         let top = view.top + 1 + view.height.saturating_sub(3 + gap * 2) / 2;
         if time < TITLE_SECONDS {
-            write!(
-                out,
-                "\x1b[{top};{x}H\x1b[0;1;38;2;234;176;109;48;2;3;10;24m{}\x1b[{};{x}H\x1b[38;2;250;239;211mCodex Recap",
-                super::YEAR,
-                top + 1 + gap,
-            )?;
+            out.line(x, top, "1;38;2;234;176;109", &super::YEAR.to_string())?;
+            out.line(x, top + 1 + gap, "1;38;2;250;239;211", "Codex Recap")?;
             let subtitle = "Based on sessions saved on this device.";
             let lines = textwrap::wrap(subtitle, view.width.saturating_sub(2 * margin).max(1));
             let row = top + 2 + 2 * gap;
             if row + lines.len() <= view.top + view.height + 1 {
                 for (y, line) in (row..).zip(lines) {
-                    write!(
-                        out,
-                        "\x1b[{y};{x}H\x1b[0;38;2;155;187;187;48;2;3;10;24m{line}"
-                    )?;
+                    out.line(x, y, "38;2;155;187;187", &line)?;
                 }
             }
             return Ok(());
@@ -82,10 +77,7 @@ impl Loading {
             Self::Finding | Self::Reading { .. } => format!("Collecting stats for {}", super::YEAR),
             Self::Music => "Preparing music".to_string(),
         };
-        write!(
-            out,
-            "\x1b[{top};{x}H\x1b[0;1;38;2;234;176;109;48;2;3;10;24m{title}"
-        )?;
+        out.line(x, top, "1;38;2;234;176;109", &title)?;
         let mut row = top + 1 + gap;
         if let Self::Reading { completed, total } = self {
             // Round down so the bar stays incomplete until the last file finishes.
@@ -94,9 +86,13 @@ impl Loading {
             let percent = 100 * completed / total;
             let done = "█".repeat(filled);
             let remaining = "█".repeat(width - filled);
-            write!(
-                out,
-                "\x1b[{row};{x}H\x1b[0;38;2;64;175;173;48;2;3;10;24m{done}\x1b[38;2;199;228;226m{remaining}\x1b[38;2;143;218;211m {percent}%"
+            out.line(
+                x,
+                row,
+                "38;2;64;175;173",
+                &format!(
+                    "{done}\x1b[38;2;199;228;226m{remaining}\x1b[38;2;143;218;211m {percent}%"
+                ),
             )?;
             row += 1 + gap;
         }
@@ -104,12 +100,9 @@ impl Loading {
         if time >= BUSY_SECONDS
             && !matches!(self, Self::Music)
             && view.height >= 8
-            && x + message.chars().count() <= view.left + view.width + 1
+            && x + out.ambiguous_width.measure(message) <= view.left + view.width + 1
         {
-            write!(
-                out,
-                "\x1b[{row};{x}H\x1b[0;38;2;199;228;226;48;2;3;10;24m{message}"
-            )?;
+            out.line(x, row, "38;2;199;228;226", message)?;
         }
         Ok(())
     }
@@ -127,8 +120,9 @@ pub(super) async fn run(
     let mut enabled = true;
     let (updates, mut loading) = tokio::sync::watch::channel(Loading::Finding);
     let home = chat.config.codex_home.clone();
-    let prepare = async {
-        let Some(account) = history::account(server).await else {
+    let preparation_server = server.clone();
+    let prepare = async move {
+        let Some(account) = history::account(&preparation_server).await else {
             return Ok(Err(ACCOUNT));
         };
         let mut next_update = Instant::now();
@@ -154,7 +148,9 @@ pub(super) async fn run(
         };
         Ok::<_, io::Error>(Ok((film, Arc::new(samples), account)))
     };
-    tokio::pin!(prepare);
+    // A single frame can block on stdout longer than the frame interval. Keep scheduling
+    // history reads independently, and cancel preparation when the player exits.
+    let mut prepare = AbortOnDropHandle::new(tokio::spawn(prepare));
     let mut cached = None;
     let mut outcome = Outcome::Cancelled;
     loop {
@@ -182,12 +178,12 @@ pub(super) async fn run(
                 let waiting = Instant::now();
                 tokio::select! {
                     prepared = &mut prepare, if cached.is_none() => {
-                        match prepared? {
+                        match prepared.map_err(io::Error::other)?? {
                             Ok(result) => cached = Some(result),
                             Err(message) => return Ok(Outcome::Unavailable(message)),
                         }
                     }
-                    _ = loading.changed(), if cached.is_none() => redraw = true,
+                    Ok(()) = loading.changed(), if cached.is_none() => redraw = true,
                     _ = frames.tick(), if animations || drawn_at < BUSY_SECONDS => {
                         let elapsed = start.elapsed().as_secs_f64();
                         redraw = animations || (drawn_at < TITLE_SECONDS && elapsed >= TITLE_SECONDS)
@@ -415,20 +411,18 @@ impl Terminal<'_> {
         // Disable wrapping only inside this frame so Ctrl+Z yields a normal shell.
         frame.extend_from_slice(b"\x1b[?2026h\x1b[?7l\x1b[48;2;3;10;24m");
         let mut fits = view.width >= 28 && view.height >= 9;
-        // Cell frames overwrite every cell in the viewport. On terminals without synchronized
+        // Cell frames cover the entire viewport. On terminals without synchronized
         // updates, erasing first exposes a blank screen below the rows painted so far.
         let grid = (fits && self.display.uses_cells()).then_some((cols, rows, view));
         if grid.is_none() || grid != self.last_grid {
             frame.extend_from_slice(b"\x1b[2J");
         }
         self.last_grid = grid;
+        let mut overlay = Overlay::default();
+        overlay.ambiguous_width = self.tui.terminal.ambiguous_width;
         match content {
             Frame::Opening(loading) => {
                 let area = if fits {
-                    let t = if animations { time as f32 } else { 0. };
-                    self.opening = ocean::render(Scene::Opening, t, /*progress*/ 0.);
-                    self.display
-                        .draw(&mut frame, view, &self.opening, /*blossom*/ None)?;
                     view
                 } else {
                     display::Viewport {
@@ -438,7 +432,18 @@ impl Terminal<'_> {
                         height: usize::from(rows.saturating_sub(1)),
                     }
                 };
-                loading.draw(&mut frame, area, time)?;
+                loading.draw(&mut overlay, area, time)?;
+                if fits {
+                    let t = if animations { time as f32 } else { 0. };
+                    self.opening = ocean::render(Scene::Opening, t, /*progress*/ 0.);
+                    self.display.draw(
+                        &mut frame,
+                        view,
+                        &self.opening,
+                        /*blossom*/ None,
+                        &overlay,
+                    )?;
+                }
             }
             Frame::Card(film, index) if fits => {
                 let card = &film.cards[index];
@@ -467,13 +472,14 @@ impl Terminal<'_> {
                 } else {
                     None
                 };
-                self.display.draw(&mut frame, view, &rgb, mark)?;
-                fits = caption(&mut frame, card, view)?;
+                fits = caption(&mut overlay, card, view)?;
+                self.display.draw(&mut frame, view, &rgb, mark, &overlay)?;
             }
             Frame::Card(..) => {
                 frame.extend_from_slice(b"\x1b[HEnlarge window");
             }
         }
+        frame.extend_from_slice(&overlay.bytes);
         hint.draw(&mut frame, cols, rows)?;
         frame.extend_from_slice(b"\x1b[0m\x1b[?7h\x1b[?2026l");
         self.output.write_all(&frame)?;
@@ -482,7 +488,7 @@ impl Terminal<'_> {
     }
 }
 
-pub(super) fn caption(out: &mut Vec<u8>, card: &Card, view: display::Viewport) -> io::Result<bool> {
+pub(super) fn caption(out: &mut Overlay, card: &Card, view: display::Viewport) -> io::Result<bool> {
     let width = view.width * 48 / 100;
     let width = match card.scene {
         Scene::Opening | Scene::Farewell => width,
@@ -516,7 +522,7 @@ pub(super) fn caption(out: &mut Vec<u8>, card: &Card, view: display::Viewport) -
         };
     }
     if lines.len() > view.height {
-        out.extend_from_slice(b"\x1b[HEnlarge window");
+        out.bytes.extend_from_slice(b"\x1b[HEnlarge window");
         return Ok(false);
     }
     let mut y = view.top + view.height.saturating_sub(lines.len() + 1) / 2 + 1;
@@ -532,7 +538,7 @@ pub(super) fn caption(out: &mut Vec<u8>, card: &Card, view: display::Viewport) -
             1 => "1;38;2;250;239;211",
             _ => "38;2;202;225;218",
         };
-        write!(out, "\x1b[{y};{x}H\x1b[0;{color};48;2;3;10;24m{line}")?;
+        out.line(x, y, color, &line)?;
         y += 1;
     }
     Ok(true)
