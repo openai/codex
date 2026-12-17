@@ -278,13 +278,7 @@ async fn bedrock_function_continuation_replays_assistant_commentary(
             "start_index": 0, "end_index": 6
         }]}
     ]);
-    let mut expected_content = commentary["item"]["content"].clone();
-    if provider_id == AMAZON_BEDROCK_PROVIDER_ID {
-        expected_content[0]
-            .as_object_mut()
-            .expect("output text part")
-            .remove("annotations");
-    }
+    let expected_content = commentary["item"]["content"].clone();
     let reasoning = ev_reasoning_item("rs_plan", &[], &[]);
     let mut answer = ev_assistant_message("msg_answer", "Checked.");
     answer["item"]["phase"] = json!("final_answer");
