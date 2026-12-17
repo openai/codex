@@ -26,6 +26,33 @@ fn codex_command(codex_home: &Path) -> Result<assert_cmd::Command> {
 }
 
 #[test]
+fn reviewer_migration_accounts_for_the_approval_preset_on_either_side_of_exec() -> Result<()> {
+    let home = TempDir::new()?;
+    for args in [["--approve-for-me", "exec"], ["exec", "--approve-for-me"]] {
+        let output = codex_command(home.path())?
+            .args(args)
+            .args(["-c", "approvals_reviewer=auto_review"])
+            // Stop after flag validation, before starting a conversation.
+            .args(["--trust", "--ignore-user-config", "hello"])
+            .assert()
+            .failure()
+            .stderr(contains(
+                "--trust cannot be combined with --ignore-user-config",
+            ));
+        let stderr = std::str::from_utf8(&output.get_output().stderr)?;
+        let warnings = stderr
+            .lines()
+            .filter(|line| line.contains("approvals_reviewer"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        insta::allow_duplicates! {
+            insta::assert_snapshot!(warnings, @"Warning: -c/--config for approvals_reviewer is deprecated. Use --approve-for-me without this override for automatic review.");
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn config_overrides_reject_new_fields_even_without_strict_config() -> Result<()> {
     for (config_override, ignored_path) in [
         ("foo=bar", "foo"),

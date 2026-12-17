@@ -24,7 +24,7 @@ macro_rules! conversation_flags {
 impl ConversationFlag {
     conversation_flags! {
         "agents.enabled" => SUBAGENTS("--subagents or --no-subagents"),
-        "approvals_reviewer",
+        "approvals_reviewer" => APPROVALS_REVIEWER("--approvals-reviewer <VALUE>"),
         "memories.use_memories",
         "model",
         "model_reasoning_effort" => EFFORT("--effort <LEVEL>"),

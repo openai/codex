@@ -28,7 +28,7 @@ pub(crate) struct NewConversationOptions {
 }
 
 impl Cli {
-    fn apply_local_value(
+    pub(crate) fn apply_local_value(
         &mut self,
         mut option: ConversationFlag,
         value: Option<String>,

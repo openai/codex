@@ -186,6 +186,42 @@ fn worktree_flag_is_accepted_before_fork_subcommand() {
 }
 
 #[test]
+fn reviewer_option_requires_a_local_prompt_command() {
+    for args in [
+        vec!["--cloud", "--approvals-reviewer", "user", "hello"],
+        vec![
+            "--remote",
+            "unix://",
+            "resume",
+            "--last",
+            "--approvals-reviewer",
+            "user",
+        ],
+        vec!["--approvals-reviewer", "user", "review", "--uncommitted"],
+    ] {
+        let mut cli = Cli::parse_from(std::iter::once("codex-exec").chain(args));
+        let error = cli.apply_launch_flags().unwrap_err();
+        insta::allow_duplicates! {
+            insta::assert_snapshot!(error, @"--approvals-reviewer requires a local exec prompt, resume, or fork");
+        }
+    }
+}
+
+#[test]
+fn reviewer_option_rejects_the_auto_review_preset() {
+    let mut cli = Cli::try_parse_from([
+        "codex-exec",
+        "--approve-for-me",
+        "fork",
+        "session-id",
+        "--approvals-reviewer",
+        "user",
+    ])
+    .unwrap();
+    assert!(cli.apply_launch_flags().is_err());
+}
+
+#[test]
 fn subagent_preference_follows_the_last_flag_on_local_prompts() {
     for (args, expected) in [
         (vec!["hello"], None),

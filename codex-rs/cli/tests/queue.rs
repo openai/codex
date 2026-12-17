@@ -414,7 +414,7 @@ async fn exec_keeps_saved_approval_settings_for_local_and_remote() -> Result<()>
     insta::assert_snapshot!(warning, @r#"
     WARNING: This thread is configured to ask a human for approval. `codex exec` runs non-interactively and immediately rejects approval requests it receives.
     - To review requests yourself, run this turn from the TUI.
-    - To change the thread's saved reviewer, pass `--config 'approvals_reviewer="auto_review"'` to `codex exec resume`.
+    - To change the thread's saved reviewer, pass `--approvals-reviewer auto-review` to `codex exec resume`.
     - To disable approval prompts for this and future turns, pass `--config 'approval_policy="never"'` to `codex exec resume`.
     "#);
     run(&["resume", &auto], auto_denial).await?;
@@ -424,7 +424,11 @@ async fn exec_keeps_saved_approval_settings_for_local_and_remote() -> Result<()>
     let (explicit_fresh, _) = run(&["-c", on_request], human_denial).await?;
     let (fresh, _) = run(&[], never_denial).await?;
     run(&["-c", on_request, "resume", &fresh], human_warning).await?;
-    run(&["-c", auto_review, "resume", &fresh], auto_denial).await?;
+    run(
+        &["resume", &fresh, "--approvals-reviewer", "auto-review"],
+        auto_denial,
+    )
+    .await?;
     std::fs::write(home.path().join("bot.config.toml"), never)?;
     run(&["--profile", "bot", "resume", &fresh], never_denial).await?;
 

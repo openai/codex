@@ -1,6 +1,7 @@
-//! Requested defaults for a new local exec thread.
+//! Local exec preferences for prompt commands.
 
 use crate::cli::Cli;
+use crate::cli::Command;
 use codex_utils_cli::ConversationFlag;
 
 #[derive(Debug, Default, clap::Args)]
@@ -20,8 +21,48 @@ pub(crate) struct ExecLaunchFlags {
     no_subagents: bool,
 }
 
+#[derive(Debug, Default, clap::Args)]
+pub(crate) struct PromptOptions {
+    /// Choose the reviewer for on-request or granular approvals in local exec. Resume saves it.
+    #[arg(long, value_parser = ["user", "auto-review", "auto_review"])]
+    approvals_reviewer: Option<String>,
+}
+
 impl Cli {
+    fn apply_prompt_options(&mut self) -> anyhow::Result<()> {
+        let child = match &self.command {
+            Some(Command::Resume(args)) => Some(&args.prompt_options),
+            Some(Command::Fork(args)) => Some(&args.prompt_options),
+            Some(Command::Review(_)) | None => None,
+        };
+        let reviewer = child
+            .and_then(|options| options.approvals_reviewer.as_deref())
+            .or(self.prompt_options.approvals_reviewer.as_deref())
+            .map(|reviewer| reviewer.replace('-', "_"));
+        if self.cloud.enabled
+            || self.remote.is_some()
+            || matches!(self.command, Some(Command::Review(_)))
+        {
+            anyhow::ensure!(
+                reviewer.is_none(),
+                "--approvals-reviewer requires a local exec prompt, resume, or fork"
+            );
+            return Ok(());
+        }
+        anyhow::ensure!(
+            reviewer.is_none() || !self.auto_review,
+            "--approvals-reviewer cannot be combined with --approve-for-me"
+        );
+        let mut flag = ConversationFlag::APPROVALS_REVIEWER;
+        if self.auto_review || self.root_auto_review {
+            flag.usage = "--approve-for-me";
+            flag.advice = " without this override for automatic review";
+        }
+        self.apply_local_value(flag, reviewer)
+    }
+
     pub(crate) fn apply_launch_flags(&mut self) -> anyhow::Result<()> {
+        self.apply_prompt_options()?;
         let requested = self.launch_flags.subagents || self.launch_flags.no_subagents;
         if self.command.is_some() || self.remote.is_some() || self.cloud.enabled {
             anyhow::ensure!(

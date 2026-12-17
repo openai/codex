@@ -57,6 +57,7 @@ pub(super) async fn fork_source(
     let client = AppServerClient::InProcess(client);
     let result = async {
         let lookup = crate::cli::ResumeArgs {
+            prompt_options: Default::default(),
             session_id: Some(args.session_id.clone()),
             last: false,
             all: true,

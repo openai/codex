@@ -316,6 +316,7 @@ pub async fn run_main(mut cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Re
     let Cli {
         new_conversation: _,
         launch_flags: _,
+        prompt_options: _,
         conversation,
         mut command,
         remote: _,
@@ -336,6 +337,7 @@ pub async fn run_main(mut cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Re
         prompt,
         output_schema: output_schema_path,
         mut config_overrides,
+        root_auto_review: _,
     } = cli;
     if output_schema_path.is_some() && matches!(command, Some(ExecCommand::Review(_))) {
         anyhow::bail!(
@@ -1282,6 +1284,7 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
         }
     } else if let Some(ExecCommand::Fork(args)) = command.as_ref() {
         let source_args = crate::cli::ResumeArgs {
+            prompt_options: Default::default(),
             session_id: Some(args.session_id.clone()),
             last: false,
             all: true,

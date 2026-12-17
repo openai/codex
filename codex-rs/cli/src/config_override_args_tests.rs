@@ -166,3 +166,18 @@ fn legacy_daemon_can_replay_saved_toggles_on_the_control_socket() {
         assert_eq!(result.is_ok(), accepted);
     }
 }
+
+#[test]
+fn conflicting_approvals_reviewer_choices_across_scopes() {
+    let error = try_parse_from([
+        "codex",
+        "--approve-for-me",
+        "exec",
+        "resume",
+        "--last",
+        "--approvals-reviewer",
+        "user",
+    ])
+    .unwrap_err();
+    assert_eq!(error.kind(), clap::error::ErrorKind::ArgumentConflict);
+}
