@@ -321,10 +321,23 @@ impl Client {
         if value.encoded_len() > crate::MAX_MESSAGE_BYTES {
             return Err(MutationError::InvalidRequest);
         }
+        self.mutation_response(value, path)
+            .await
+            .map_err(MutationError::OutcomeUnknown)
+    }
+
+    pub(super) async fn mutation_response<T: Message + Send + 'static>(
+        &self,
+        value: T,
+        path: &'static str,
+    ) -> Result<Bytes, Error> {
         let mut grpc = self.grpc.clone();
         let mut request = tonic::Request::new(value);
         *request.metadata_mut() =
             tonic::metadata::MetadataMap::from_headers(self.credentials.headers.clone());
+        request
+            .extensions_mut()
+            .insert(crate::transport::RequireTrailers);
         // Read the final trailers separately: initial metadata cannot acknowledge
         // the mutation, and tonic permits HTTP 200 without a final gRPC status.
         tokio::time::timeout(crate::REQUEST_TIMEOUT, async {
@@ -340,20 +353,23 @@ impl Client {
             if response.metadata().contains_key("grpc-status") {
                 return Err(Error::InvalidResponse);
             }
-            let mut response = response.into_inner();
-            let payload = response.message().await?.ok_or(Error::InvalidResponse)?;
-            let trailers = response.trailers().await?.ok_or(Error::InvalidResponse)?;
+            let (_, mut response, extensions) = response.into_parts();
+            let payload = response.message().await?;
+            let trailers = response.trailers().await?;
             if trailers
-                .get("grpc-status")
+                .as_ref()
+                .and_then(|trailers| trailers.get("grpc-status"))
                 .is_none_or(|status| status != "0")
             {
+                if let Some(source) = extensions.get() {
+                    self.http.retire(source);
+                }
                 return Err(Error::InvalidResponse);
             }
-            Ok(payload)
+            payload.ok_or(Error::InvalidResponse)
         })
         .await
-        .map_err(|_| MutationError::OutcomeUnknown(Error::Timeout))?
-        .map_err(MutationError::OutcomeUnknown)
+        .map_err(|_| Error::Timeout)?
     }
 }
 fn decode_admission(message_id: &str, payload: Bytes) -> Result<AdmissionOutcome, DecodeFailure> {

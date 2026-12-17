@@ -565,10 +565,102 @@ async fn server_rejection_and_transport_status_do_not_prove_no_admission() {
 }
 
 #[tokio::test]
+async fn malformed_send_status_retires_the_connection_without_replaying_the_message() {
+    let mut bad = http::HeaderMap::new();
+    bad.insert("grpc-status", http::HeaderValue::from_static("invalid"));
+    bad.insert(
+        "grpc-status-details-bin",
+        http::HeaderValue::from_static("!!!"),
+    );
+    let mut conflict = http::HeaderMap::new();
+    conflict.append("grpc-status", http::HeaderValue::from_static("0"));
+    conflict.append("grpc-status", http::HeaderValue::from_static("7"));
+    for bad in [bad, conflict] {
+        let read = || response(vec![frame(b"\x0a\x03\x72\x01u")], tonic::Status::ok(""));
+        let mut server = fixture_responses(vec![
+            response_with_trailers(vec![frame(&[10, 3, 10, 1, b'n'])], bad.clone()),
+            response_with_trailers(vec![frame(&admitted(/*outcome*/ 1))], bad),
+            read(),
+            read(),
+        ])
+        .await;
+        let other = server.client.clone();
+        let mut events = server.client.attach("t").await.unwrap();
+        let old = assert_request(&mut server, "Attach", b"\x0a\x01t").await;
+        assert!(matches!(
+            server.client.add_user_message(&request()).await,
+            Err(MutationError::OutcomeUnknown(Error::Rpc(RpcStatus {
+                code: 2,
+                ..
+            })))
+        ));
+        let (send, _) = server.requests.recv().await.unwrap();
+        assert!(send.uri.path().ends_with("/AddUserMessage"));
+        assert_eq!(send.extensions.get::<SocketAddr>(), Some(&old));
+
+        assert_eq!(other.read_thread_name("u").await.unwrap(), None);
+        let fresh = assert_request(&mut server, "ReadThread", b"\x0a\x01u").await;
+        assert_ne!(fresh, old);
+
+        // A late error from the old stream must not retire the replacement.
+        assert!(matches!(
+            events.next().await,
+            Some(Ok(Event::Notification(_)))
+        ));
+        assert!(matches!(events.next().await, Some(Err(Error::Rpc(_)))));
+        assert_eq!(server.client.read_thread_name("u").await.unwrap(), None);
+        assert_eq!(
+            assert_request(&mut server, "ReadThread", b"\x0a\x01u").await,
+            fresh
+        );
+        assert!(server.requests.try_recv().is_err());
+    }
+}
+
+#[tokio::test]
+async fn late_missing_status_does_not_retire_the_replacement() {
+    let (finish, wait) = tokio::sync::oneshot::channel();
+    let delayed = async_stream::stream! {
+        yield Ok::<_, Infallible>(Frame::data(frame(&admitted(/*outcome*/ 1))));
+        wait.await.unwrap();
+    };
+    let reply = |body| {
+        http::Response::builder()
+            .header("content-type", "application/grpc")
+            .body(body)
+            .unwrap()
+    };
+    let mut server = fixture_responses(vec![
+        reply(Body::new(StreamBody::new(delayed))),
+        reply(Body::empty()),
+    ])
+    .await;
+    let source = server.client.http.current();
+    let request = request();
+    let (result, replacement) = tokio::join!(server.client.add_user_message(&request), async {
+        server.requests.recv().await.unwrap();
+        assert!(matches!(
+            server.client.activate("t").await,
+            Err(MutationError::OutcomeUnknown(Error::InvalidResponse))
+        ));
+        let replacement = server.client.http.current();
+        assert!(!Arc::ptr_eq(&source, &replacement));
+        finish.send(()).unwrap();
+        replacement
+    });
+    assert!(matches!(
+        result,
+        Err(MutationError::OutcomeUnknown(Error::InvalidResponse))
+    ));
+    assert!(Arc::ptr_eq(&replacement, &server.client.http.current()));
+}
+
+#[tokio::test]
 async fn mutations_require_explicit_successful_grpc_status() {
     let mut ok_trailers = http::HeaderMap::new();
     ok_trailers.insert("grpc-status", http::HeaderValue::from_static("0"));
     for (initial_status, trailers, include_message, expect_success) in [
+        (None, None, false, false),
         (None, None, true, false),
         (None, Some(http::HeaderMap::new()), true, false),
         (Some("0"), None, true, false),
@@ -606,6 +698,7 @@ async fn mutations_require_explicit_successful_grpc_status() {
                     .unwrap(),
             )
             .await;
+            let source = fixture.client.http.current();
             let result = if method == "AddUserMessage" {
                 fixture
                     .client
@@ -632,6 +725,10 @@ async fn mutations_require_explicit_successful_grpc_status() {
                     Err(MutationError::OutcomeUnknown(Error::InvalidResponse))
                 ));
             }
+            assert_eq!(
+                Arc::ptr_eq(&source, &fixture.client.http.current()),
+                expect_success
+            );
             fixture.requests.recv().await.unwrap();
             assert!(fixture.requests.try_recv().is_err());
         }

@@ -100,7 +100,7 @@ impl Client {
             None => wire::ManagedEnvironment::default(),
         };
         let response = self
-            .raw_unary(
+            .mutation_response(
                 wire::PrewarmRequest {
                     config: effort.map(|model_reasoning_effort| wire::ThreadConfig {
                         model_reasoning_effort: Some(model_reasoning_effort),

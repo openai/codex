@@ -71,6 +71,7 @@ impl Client {
             }
             let response = self
                 .http
+                .current()
                 .get(url.clone())
                 .headers(self.credentials.headers.clone())
                 .header("x-openai-product-sku", "codex")

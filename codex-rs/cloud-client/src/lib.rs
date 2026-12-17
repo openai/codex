@@ -16,6 +16,7 @@ mod prewarm;
 mod realtime;
 mod transcript;
 mod transcript_wire;
+mod transport;
 mod turns;
 mod turns_wire;
 mod types;
@@ -93,38 +94,29 @@ pub use types::RpcStatus;
 
 use bytes::Bytes;
 use bytes::BytesMut;
-use codex_http_client::ClientRouteClass;
-use codex_http_client::HttpClient;
-use codex_http_client::HttpClientBuilder;
 use codex_http_client::HttpClientFactory;
-use codex_http_client::RouteAwareClientPool;
 use futures::StreamExt;
 use futures::stream::BoxStream;
-use http_body_util::BodyExt;
 use prost::Message;
-use std::io;
+use std::sync::Arc;
 use std::time::Duration;
-use tonic::body::Body;
 use tonic::client::Grpc;
 use tonic_prost::ProstCodec;
-use tower::service_fn;
-use tower::util::BoxCloneSyncService;
+use transport::HttpPool;
+use transport::Transport;
 use url::Url;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(150);
-const HTTP2_KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(10);
-const HTTP2_KEEP_ALIVE_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
 const MODEL_CATALOG_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_MODEL_CATALOG_BYTES: usize = 1024 * 1024;
-type Transport = BoxCloneSyncService<http::Request<Body>, http::Response<Body>, io::Error>;
 
 /// One fixed origin and account. Construct a new client when credentials change.
 /// Supply a trusted native gRPC origin, without a path (not the HTTP `/grpc` gateway).
 #[derive(Clone)]
 pub struct Client {
     grpc: Grpc<Transport>,
-    http: HttpClient,
+    http: Arc<HttpPool>,
     model_catalog_url: Url,
     factory: HttpClientFactory,
     credentials: Credentials,
@@ -185,43 +177,15 @@ impl Client {
         {
             return Err(Error::InvalidEndpoint);
         }
-        let builder = HttpClientBuilder::new()
-            .without_redirects()
-            .without_request_logging()
-            .http2_prior_knowledge()
-            .http2_keep_alive(HTTP2_KEEP_ALIVE_INTERVAL, HTTP2_KEEP_ALIVE_TIMEOUT)
-            .connect_timeout(Duration::from_secs(30));
-        let http = if local_http {
-            // Plaintext credentials must never leave loopback through an outbound proxy.
-            builder.build_direct().map_err(|_| Error::ClientBuild)?
-        } else {
-            RouteAwareClientPool::with_builder(factory.clone(), ClientRouteClass::Api, builder)
-                .into_client()
-        };
+        let http = HttpPool::new(factory, &endpoint)?;
         let origin = endpoint
             .as_str()
             .parse()
             .map_err(|_| Error::InvalidEndpoint)?;
-        let grpc_http = http.clone();
-        let transport = service_fn(move |request: http::Request<Body>| {
-            let http = grpc_http.clone();
-            async move {
-                let (parts, body) = request.into_parts();
-                let response = http
-                    .request(parts.method, parts.uri.to_string())
-                    .version(parts.version)
-                    .headers(parts.headers)
-                    .body_stream(body.into_data_stream())
-                    .send()
-                    .await
-                    .map_err(|_| io::Error::other("gRPC transport failed"))?;
-                Ok(response.into_http_response().map(Body::new))
-            }
-        });
         let mut model_catalog_url = endpoint;
         model_catalog_url.set_path("/v2/models");
         Ok(Self {
-            grpc: Grpc::with_origin(BoxCloneSyncService::new(transport), origin)
+            grpc: Grpc::with_origin(http.transport(), origin)
                 .max_decoding_message_size(MAX_MESSAGE_BYTES)
                 .max_encoding_message_size(MAX_MESSAGE_BYTES),
             http,
@@ -273,6 +237,7 @@ impl Client {
         }
         let mut response = self
             .http
+            .current()
             .get(url)
             .headers(self.credentials.headers.clone())
             .timeout(MODEL_CATALOG_TIMEOUT)

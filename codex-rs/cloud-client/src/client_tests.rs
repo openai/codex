@@ -1,7 +1,9 @@
 //! Exercises native HTTP/2 framing, metadata, trailers and cancellation with synthetic data.
 use super::*;
 use bytes::Bytes;
+use codex_http_client::HttpClientBuilder;
 use codex_http_client::OutboundProxyPolicy;
+use http_body_util::BodyExt;
 use http_body_util::StreamBody;
 use hyper::body::Frame;
 use hyper::service::service_fn;
@@ -10,7 +12,9 @@ use hyper_util::rt::TokioIo;
 use pretty_assertions::assert_eq;
 use prost::Message;
 use std::convert::Infallible;
+use std::net::SocketAddr;
 use tokio::sync::mpsc;
+use tonic::body::Body;
 
 struct Fixture {
     client: Client,
@@ -33,21 +37,28 @@ async fn fixture_responses(responses: Vec<http::Response<Body>>) -> Fixture {
         responses,
     )));
     let task = tokio::spawn(async move {
-        let (socket, _) = listener.accept().await.unwrap();
-        let service = service_fn(move |request: http::Request<hyper::body::Incoming>| {
+        let mut connections = tokio::task::JoinSet::new();
+        loop {
+            let (socket, peer) = listener.accept().await.unwrap();
             let sender = sender.clone();
-            let response = responses.lock().unwrap().pop_front().unwrap();
-            async move {
-                let (parts, body) = request.into_parts();
-                sender
-                    .send((parts, body.collect().await.unwrap().to_bytes()))
-                    .unwrap();
-                Ok::<_, Infallible>(response)
-            }
-        });
-        let _ = hyper::server::conn::http2::Builder::new(TokioExecutor::new())
-            .serve_connection(TokioIo::new(socket), service)
-            .await;
+            let responses = responses.clone();
+            let service = service_fn(move |request: http::Request<hyper::body::Incoming>| {
+                let sender = sender.clone();
+                let response = responses.lock().unwrap().pop_front().unwrap();
+                async move {
+                    let (mut parts, body) = request.into_parts();
+                    parts.extensions.insert(peer);
+                    sender
+                        .send((parts, body.collect().await.unwrap().to_bytes()))
+                        .unwrap();
+                    Ok::<_, Infallible>(response)
+                }
+            });
+            connections.spawn(
+                hyper::server::conn::http2::Builder::new(TokioExecutor::new())
+                    .serve_connection(TokioIo::new(socket), service),
+            );
+        }
     });
     let client = Client::new(
         &HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault),
@@ -68,12 +79,13 @@ fn frame(payload: &[u8]) -> Bytes {
     bytes.into()
 }
 fn response(messages: Vec<Bytes>, status: tonic::Status) -> http::Response<Body> {
+    response_with_trailers(messages, status.into_http::<Body>().into_parts().0.headers)
+}
+fn response_with_trailers(messages: Vec<Bytes>, trailers: http::HeaderMap) -> http::Response<Body> {
     let frames = messages
         .into_iter()
         .map(Frame::data)
-        .chain([Frame::trailers(
-            status.into_http::<Body>().into_parts().0.headers,
-        )]);
+        .chain([Frame::trailers(trailers)]);
     http::Response::builder()
         .header("content-type", "application/grpc")
         .body(Body::new(StreamBody::new(futures::stream::iter(
@@ -81,7 +93,7 @@ fn response(messages: Vec<Bytes>, status: tonic::Status) -> http::Response<Body>
         ))))
         .unwrap()
 }
-async fn assert_request(fixture: &mut Fixture, method: &str, expected: &[u8]) {
+async fn assert_request(fixture: &mut Fixture, method: &str, expected: &[u8]) -> SocketAddr {
     let (parts, body) = tokio::time::timeout(Duration::from_secs(5), fixture.requests.recv())
         .await
         .unwrap()
@@ -97,6 +109,7 @@ async fn assert_request(fixture: &mut Fixture, method: &str, expected: &[u8]) {
     assert_eq!(parts.headers["content-type"], "application/grpc");
     assert!(!parts.headers.contains_key("grpc-timeout"));
     assert_eq!(body, frame(expected));
+    *parts.extensions.get::<SocketAddr>().unwrap()
 }
 #[tokio::test]
 async fn activation_sends_only_identity_and_excludes_turns() {
@@ -535,6 +548,11 @@ async fn prewarm_uses_managed_defaults_and_preserves_resolved_settings() {
         response(vec![frame(&activation)], tonic::Status::ok("")),
         response(vec![frame(&prewarm)], tonic::Status::ok("")),
         response(vec![frame(&prewarm)], tonic::Status::ok("")),
+        http::Response::builder()
+            .header("content-type", "application/grpc")
+            .header("grpc-status", "0")
+            .body(Body::new(http_body_util::Full::new(frame(&prewarm))))
+            .unwrap(),
     ])
     .await;
     let expected = server.client.activate("t").await.unwrap();
@@ -563,6 +581,24 @@ async fn prewarm_uses_managed_defaults_and_preserves_resolved_settings() {
         assert!(server.requests.try_recv().is_err());
     }
 
+    // The same settings cannot confirm thread creation without a final status.
+    let expected = [
+        b"\x52\x04\x0a\x02\x0a\x00".as_slice(),
+        PREWARM_CODEX_PLUGINS,
+    ]
+    .concat();
+    let source = server.client.http.current();
+    assert!(matches!(
+        server
+            .client
+            .prewarm_default_thread(/*model*/ None, /*model_provider*/ None)
+            .await,
+        Err(Error::InvalidResponse)
+    ));
+    assert!(!Arc::ptr_eq(&source, &server.client.http.current()));
+    assert_request(&mut server, "Prewarm", &expected).await;
+    assert!(server.requests.try_recv().is_err());
+
     // Missing authoritative policy must fail rather than supplying local defaults.
     let mut missing_sandbox = vec![0x18, 1];
     for (tag, _, bytes) in fields {
@@ -583,11 +619,6 @@ async fn prewarm_uses_managed_defaults_and_preserves_resolved_settings() {
             .await,
         Err(Error::InvalidResponse)
     ));
-    let expected = [
-        b"\x52\x04\x0a\x02\x0a\x00".as_slice(),
-        PREWARM_CODEX_PLUGINS,
-    ]
-    .concat();
     assert_request(&mut server, "Prewarm", &expected).await;
     assert!(server.requests.try_recv().is_err());
 }
@@ -707,6 +738,68 @@ async fn successful_stream_ends_and_bad_frames_terminate() {
         assert!(stream.next().await.is_none());
     }
 }
+
+#[tokio::test]
+async fn matching_initial_and_final_ok_preserve_the_read_and_connection() {
+    let mut reply = response(vec![frame(b"\x0a\x03\x72\x01t")], tonic::Status::ok(""));
+    reply
+        .headers_mut()
+        .insert("grpc-status", http::HeaderValue::from_static("0"));
+    let mut server = fixture(reply).await;
+    let source = server.client.http.current();
+    assert_eq!(server.client.read_thread_name("t").await.unwrap(), None);
+    assert!(Arc::ptr_eq(&source, &server.client.http.current()));
+    assert_request(&mut server, "ReadThread", b"\x0a\x01t").await;
+}
+
+#[tokio::test]
+async fn only_malformed_initial_status_retires_the_connection() {
+    let header = |status| {
+        http::Response::builder()
+            .header("content-type", "application/grpc")
+            .header("grpc-status", status)
+    };
+    let payload = frame(b"\x0a\x03\x72\x01t");
+    let body = || Body::new(http_body_util::Full::new(payload.clone()));
+    let denied = response(vec![payload.clone()], tonic::Status::permission_denied(""));
+    let mut server = fixture_responses(vec![
+        header("0").body(body()).unwrap(),
+        header("2")
+            .header("grpc-message", "known%20error")
+            .body(Body::empty())
+            .unwrap(),
+        header("2")
+            .header("grpc-message", "%FF")
+            .body(Body::empty())
+            .unwrap(),
+        header("invalid").body(Body::empty()).unwrap(),
+        header("0")
+            .header("grpc-status-details-bin", "!!!")
+            .body(Body::empty())
+            .unwrap(),
+        header("0")
+            .header("grpc-message", "%FF")
+            .body(body())
+            .unwrap(),
+        header("0").body(denied.into_body()).unwrap(),
+        header("7").body(Body::empty()).unwrap(),
+    ])
+    .await;
+    assert_eq!(server.client.read_thread_name("t").await.unwrap(), None);
+    let first = assert_request(&mut server, "ReadThread", b"\x0a\x01t").await;
+    let mut peers = Vec::new();
+    for expected in [2, 2, 2, 2, 2, 2, 7] {
+        let Error::Rpc(status) = server.client.read_thread_name("t").await.unwrap_err() else {
+            panic!("expected RPC error");
+        };
+        assert_eq!(status.code, expected);
+        peers.push(assert_request(&mut server, "ReadThread", b"\x0a\x01t").await);
+    }
+    assert_eq!(first, peers[0]);
+    assert_eq!(peers[0], peers[1]);
+    assert!(peers[1..].windows(2).all(|p| p[0] != p[1]));
+}
+
 #[tokio::test]
 async fn unary_checks_status_trailers_and_preserves_details() {
     let fixture = fixture(response(
