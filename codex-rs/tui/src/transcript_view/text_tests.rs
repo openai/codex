@@ -617,7 +617,41 @@ fn rtl_transcript_preserves_command_boundaries() {
         "שלום https://example.org/?a=1&b=2 #",
         "שלום & https://example.org/#help",
         "שלום https://example.org/$name#help",
+        "שלום #145C43 עולם",
     ] {
         assert_eq!(paint(command), command);
+    }
+    for markdown in [
+        "שלום `#145C43 echo` עולם",
+        "שלום `a&b` עולם",
+        "./نص `#145C43` سلام :",
+        "שמש `#145C43`",
+        "שש קו`#abc` שש",
+        "שש `#abc` \u{5b0}שש",
+        "שמש `#145C43` שלום \u{5b0}.",
+        "سلام `#145C43` صدى echo",
+        "سلام `#145C43` هنا `أمر`",
+        "سلام `#145C43` !!",
+        "سلام `#145C43` صدى 123 .",
+    ] {
+        let mut lines = crate::markdown::render_markdown_for_viewport(markdown, /*width*/ 80);
+        bidi::prepare_message(&mut lines);
+        bidi::paint_rows(&mut lines, /*width*/ 80);
+        assert_eq!(lines[0].line.to_string(), markdown.replace('`', ""));
+    }
+    for (markdown, width, row, expected) in [
+        ("שמש `#145C43` עולם", 11, 0, "שמש #145C43"),
+        ("שלום `#145C43` שמש", 11, 1, "#145C43 שמש"),
+        ("אאאאאאאאאאא: ב `#abc` ש", 11, 1, ": ב #abc ש"),
+        ("אבג `#145C43`. שמש", 7, 2, ". שמש"),
+        ("אבג `#123456cd` בא", 7, 2, "cd בא"),
+    ] {
+        let mut lines = crate::markdown::render_markdown_for_viewport(markdown, width);
+        bidi::prepare_message(&mut lines);
+        bidi::resolve_paragraphs(&mut lines);
+        let fragment = TextLayout::new(vec![lines[row].clone()], width);
+        assert_eq!(fragment.rows[0].painted_line().line.to_string(), expected);
+        bidi::paint_rows(&mut lines, usize::from(width));
+        assert_eq!(lines[row].line.to_string(), expected);
     }
 }

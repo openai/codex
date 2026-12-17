@@ -1368,14 +1368,13 @@ fn layout_line(logical: &LogicalLine, text_start: usize, width: u16) -> Vec<Text
                 Alignment::Right => columns.saturating_sub(text_width),
             };
             let range = text_start + source.start..text_start + source.end;
-            let visual = logical.origin.bidi.as_ref().and_then(|levels| {
-                let start = logical.origin.range.start;
-                bidi::project(
-                    &wrapped,
-                    levels.get(start + source.start..start + source.end)?,
-                    columns,
-                )
-            });
+            let start = logical.origin.range.start;
+            let visual = bidi::project(
+                &wrapped,
+                &logical.origin,
+                start + source.start..start + source.end,
+                columns,
+            );
             TextRow {
                 markdown_reply: crate::style::ReplyColors::new(
                     &logical.origin,

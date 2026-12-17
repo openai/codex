@@ -1,7 +1,9 @@
 ---
 source: tui/src/insert_history.rs
-expression: "rows[..3].join(\"\\n\")"
+expression: "rows[..5].join(\"\\n\")"
 ---
 › ابحرم https://example.org/?a=1&b=2#help
 • (ابًحَرْمَ) Codex 123 لغش مث --file.rs حتفا
   ### انه Google Gemini حرش بتكا
+  رضخأ #145C43 :نوللا
+  1. «صنلا ىلع ظفاح #145C43. ىلإ نوللا ريّغ»

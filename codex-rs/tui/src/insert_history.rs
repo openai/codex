@@ -1424,6 +1424,10 @@ mod tests {
         let live_paragraph = live_last_line(&stream);
         stream.push("\n\n### اكتب شرح Google Gemini هنا");
         let live_heading = live_last_line(&stream);
+        stream.push("\n\nاللون: `#145C43` أخضر");
+        let live_color = live_last_line(&stream);
+        stream.push("\n\n1. «غيّر اللون إلى `#145C43`. حافظ على النص»");
+        let live_item = live_last_line(&stream);
         let (committed, source) = stream.finalize();
         let finalized = AgentMarkdownCell::new(source.unwrap(), cwd);
         let question = "مرحبا https://example.org/?a=1&b=2#help";
@@ -1431,11 +1435,11 @@ mod tests {
         let mut lines = prompt.display_hyperlink_lines(width);
         lines.extend(committed.unwrap().display_hyperlink_lines(width));
         lines.extend(finalized.display_hyperlink_lines(width));
-        let backend = VT100Backend::new(width, /*height*/ 12);
+        let backend = VT100Backend::new(width, /*height*/ 20);
         let mut term = crate::custom_terminal::Terminal::with_options(backend).unwrap();
         term.bidi_layout = true;
         term.set_viewport_area(Rect::new(
-            /*x*/ 0, /*y*/ 11, width, /*height*/ 1,
+            /*x*/ 0, /*y*/ 19, width, /*height*/ 1,
         ));
         let size = term.last_known_screen_size;
         insert_history_hyperlink_lines_with_mode_and_wrap_policy(
@@ -1453,10 +1457,13 @@ mod tests {
             .rows(/*start*/ 0, width)
             .filter(|row| !row.trim().is_empty())
             .collect::<Vec<_>>();
-        assert_eq!(rows.len(), 5);
-        assert_eq!(rows[1..3], rows[3..]);
-        assert_eq!([live_paragraph, live_heading], rows[1..3]);
-        insta::assert_snapshot!(rows[..3].join("\n"));
+        assert_eq!(rows.len(), 9);
+        assert_eq!(rows[1..5], rows[5..]);
+        assert_eq!(
+            [live_paragraph, live_heading, live_color, live_item],
+            rows[1..5]
+        );
+        insta::assert_snapshot!(rows[..5].join("\n"));
     }
 
     #[test]

@@ -3,6 +3,7 @@
 //! still supplies glyph shaping. Never use the visual line as a copy or reflow source.
 
 use super::HyperlinkLine;
+use super::LogicalLineSource;
 use super::line_text;
 use super::push_link_range;
 use super::push_styled_content;
@@ -35,7 +36,7 @@ pub(crate) fn session_lines(mut lines: Vec<HyperlinkLine>, enabled: bool) -> Vec
 }
 
 pub(crate) fn resolve_paragraphs(lines: &mut [HyperlinkLine]) {
-    for group in lines.chunk_by_mut(|a, b| {
+    'paragraph: for group in lines.chunk_by_mut(|a, b| {
         matches!(
             (&a.source, &b.source),
             (Some(a), Some(b)) if Arc::ptr_eq(&a.text, &b.text)
@@ -65,24 +66,76 @@ pub(crate) fn resolve_paragraphs(lines: &mut [HyperlinkLine]) {
             text.to_mut()
                 .replace_range(range.clone(), &"a".repeat(range.len()));
         }
-        // Keep the generated Markdown heading marker on the left. Literal hashes
-        // in the heading body still need the same shell-comment guard as prose.
+        // Keep the generated Markdown heading marker on the left.
         let heading = source
             .copy
             .as_ref()
             .filter(|_| source.labelled_body.is_none())
             .map_or(0, |copy| copy.heading);
-        if text
-            .get(heading..)
-            .is_none_or(|body| body.contains(['#', '&']))
+        let Some(body) = text.get(heading..) else {
+            continue;
+        };
+        let check_colors = body.contains('#');
+        if body.contains('&') || (check_colors && source.labelled_body.is_some()) {
+            continue;
+        }
+        // Moving a shell comment across a command can change what runs on
+        // paste. Only allow complete inline colors between runs of RTL prose.
+        if check_colors
+            && body.split_whitespace().any(|word| {
+                // A leading mark travels with the space separating two words.
+                word.starts_with(|c| bidi_class(c) == BidiClass::NSM)
+                    || !word
+                        .chars()
+                        .any(|c| c.is_alphanumeric() && bidi_class(c) != BidiClass::NSM)
+            })
         {
             continue;
         }
+        let rtl_prose = |part: &str| {
+            part.chars()
+                .any(|c| c.is_alphabetic() && matches!(bidi_class(c), BidiClass::R | BidiClass::AL))
+                && part.chars().all(|c| {
+                    matches!(
+                        bidi_class(c),
+                        BidiClass::R
+                            | BidiClass::AL
+                            | BidiClass::NSM
+                            | BidiClass::EN
+                            | BidiClass::AN
+                    ) || c == ' '
+                        || matches!(c, '«' | '»' | '“' | '”' | '.' | ',' | ':' | '،' | '؟')
+                })
+        };
+        let mut prose_start = heading;
         for range in source.copy.iter().flat_map(|copy| &copy.literal_ranges) {
+            let mut range = range.clone();
+            if check_colors {
+                let Some(hex) = text.get(range.clone()).and_then(|s| s.strip_prefix('#')) else {
+                    continue 'paragraph;
+                };
+                // Keep attached punctuation with the color so a trailing period
+                // cannot turn a shell comment into a ".#abc" argument.
+                let rest = text[range.end..].trim_start_matches(['.', ',', ':', '،', '؟']);
+                if !matches!(hex.len(), 3 | 4 | 6 | 8)
+                    || !hex.bytes().all(|b| b.is_ascii_hexdigit())
+                    || !text
+                        .get(prose_start..range.start)
+                        .is_some_and(|part| part.ends_with(' ') && rtl_prose(part))
+                    || !rest.starts_with(' ')
+                {
+                    continue 'paragraph;
+                }
+                range.end = text.len() - rest.len();
+                prose_start = range.end;
+            }
             if text.get(range.clone()).is_some() {
                 text.to_mut()
                     .replace_range(range.clone(), &"a".repeat(range.len()));
             }
+        }
+        if check_colors && !text.get(prose_start..).is_some_and(rtl_prose) {
+            continue;
         }
         // An unquoted URL's & is also a shell operator. An LTR base keeps the
         // masked URL at level zero, so no text can move across that boundary.
@@ -110,15 +163,21 @@ pub(crate) fn row_levels(line: &HyperlinkLine) -> Option<&[Level]> {
 pub(crate) fn paint_rows(lines: &mut [HyperlinkLine], width: usize) {
     resolve_paragraphs(lines);
     for line in lines {
-        if let Some(levels) = row_levels(line)
-            && let Some(visual) = project(line, levels, width)
+        if let Some(source) = &line.source
+            && let Some(visual) = project(line, source, source.range.clone(), width)
         {
             *line = visual.line;
         }
     }
 }
 
-pub(crate) fn project(line: &HyperlinkLine, levels: &[Level], width: usize) -> Option<VisualRow> {
+pub(crate) fn project(
+    line: &HyperlinkLine,
+    origin: &LogicalLineSource,
+    range: Range<usize>,
+    width: usize,
+) -> Option<VisualRow> {
+    let levels = origin.bidi.as_ref()?.get(range.clone())?;
     let source = line.source.as_ref()?;
     // Never reorder across terminal autowrap boundaries (e.g. an oversized URL).
     if line.width() > width || levels.len() != source.range.len() {
@@ -128,6 +187,20 @@ pub(crate) fn project(line: &HyperlinkLine, levels: &[Level], width: usize) -> O
     let start = source.prefix_bytes;
     let body = text.get(start..start + levels.len())?;
     if Some(body) != source.text.get(source.range.clone()) {
+        return None;
+    }
+    // Only whole words passed the paragraph checks. A hard wrap can expose
+    // a fragment such as "." or "cd" as a separate shell word on either row.
+    let check_colors = origin
+        .copy
+        .as_ref()
+        .and_then(|copy| copy.literal_ranges.first())
+        .is_some_and(|literal| origin.text.as_bytes().get(literal.start) == Some(&b'#'));
+    if check_colors
+        && [range.start, range.end].into_iter().any(|at| {
+            at > 0 && at < origin.text.len() && !origin.text.as_bytes()[at - 1..=at].contains(&b' ')
+        })
+    {
         return None;
     }
     // Keep synthetic gutters and trailing wrap padding outside the bidi run.
@@ -164,11 +237,20 @@ pub(crate) fn project(line: &HyperlinkLine, levels: &[Level], width: usize) -> O
     let mut visual = HyperlinkLine::new(Line::default().style(line.line.style));
     visual.line.alignment = line.line.alignment;
     let mut offsets = Vec::new();
+    let mut first_body_cell = check_colors;
     column = 0;
     for index in ParagraphBidiInfo::reorder_visual(&row_levels) {
         let (byte, grapheme, cells, style, link) = graphemes[index];
         if cells == 0 {
             continue;
+        }
+        // Wrapping can leave a color at either edge. Preserve whether the
+        // physical row starts with a comment in terminal scrollback.
+        if first_body_cell && (start..end).contains(&byte) && !grapheme.trim().is_empty() {
+            if grapheme.starts_with('#') != body.trim_start().starts_with('#') {
+                return None;
+            }
+            first_body_cell = false;
         }
         let mut symbol = Cow::Borrowed(grapheme);
         if row_levels[index].is_rtl()
