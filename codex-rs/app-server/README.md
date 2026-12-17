@@ -1495,3 +1495,37 @@ Tracestate requirements merge individual fields within each member. For example,
 requiring `otel.tracestate.vendor.tenant` preserves an ordinary `vendor.region`.
 Only required fields and edits to their ancestors are protected; sibling fields
 retain their origins and remain writable.
+
+### Gateway workspace announcements
+
+Codex reads organization announcements from the gateway enrolled in trusted requirements.
+
+```toml
+[gateway]
+base_url = "https://gateway.example.com"
+```
+
+Codex uses the gateway's management OAuth session to read announcements, even
+when inference uses an API key or another approved provider. Application network
+policy must permit `/v1/organization-messages`. A standalone `[config_server]`
+leaves ChatGPT workspace headlines unchanged.
+
+`account/workspaceMessages/read` includes `gateway: { scopeId,
+dismissedMessageId }` for enrolled clients, or `gateway: null` otherwise.
+Announcements are informational: they never block starting or resuming work,
+including when the gateway is slow or unavailable. App-server transports never
+prompt for announcement acknowledgment.
+
+Render the announcement as text and allow it to be closed. Call
+`account/organizationMessages/dismiss` with the displayed `scopeId` and `messageId`
+to remember dismissal in `organization-message-dismissals.json` under the server's
+`CODEX_HOME`. This only writes local state; nothing is uploaded and no gateway
+request is needed. Desktop and CLI sharing that home share dismissal. Separate
+machines/homes have separate state. The scope includes the gateway, workspace and
+authenticated employee. A changed publication has a new ID and appears again.
+Missing or damaged local state may show the current announcement again.
+
+Clients should load notices asynchronously and leave work available on errors.
+Poll only while actively presenting this feature (for example, once per minute
+while the window is visible). Deploy client and app-server versions supporting
+the read and dismiss contract together.

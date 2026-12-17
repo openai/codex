@@ -345,6 +345,7 @@ pub(crate) use self::permissions_menu::auto_review_available;
 pub(crate) use self::permissions_menu::cyber_model_approval_reviewer;
 mod backend_banners;
 mod compaction;
+mod gateway_organization_notice;
 mod luna_reserve_model;
 mod luna_reserve_return;
 mod security_setup;

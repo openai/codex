@@ -49,6 +49,7 @@ pub(crate) enum BannerDismissal {
 
 pub(super) struct InlineBanner {
     content: InlineBannerContent,
+    view_id: Option<&'static str>,
     dismissal: BannerDismissal,
     shown: Cell<bool>,
     // Current visibility is separate from whether this banner has ever been shown.
@@ -197,6 +198,7 @@ impl BottomPane {
     pub(crate) fn set_inline_banner(&mut self, banner: Option<ActionableBanner>) {
         self.inline_banner = banner.map(|banner| {
             let dismissal = banner.dismissal;
+            let view_id = banner.view_id;
             let has_actions = !banner.actions.is_empty();
             let navigation_action_count = banner.arrow_navigation.then_some(banner.actions.len());
             let mut params: SelectionViewParams = banner.into();
@@ -220,6 +222,7 @@ impl BottomPane {
             let hint: Line<'static> = hint.dim().into();
             params.footer_hint = Some(hint.clone());
             InlineBanner {
+                view_id,
                 content: if has_actions {
                     InlineBannerContent::Actions(Box::new(ListSelectionView::new(
                         params,
@@ -246,6 +249,12 @@ impl BottomPane {
             }
         });
         self.request_redraw();
+    }
+
+    pub(crate) fn inline_banner_id(&self) -> Option<&'static str> {
+        self.inline_banner
+            .as_ref()
+            .and_then(|banner| banner.view_id)
     }
 
     /// Observation for the owning controller; model hiding is not a dismissal.

@@ -839,6 +839,21 @@
       ],
       "type": "string"
     },
+    "DismissOrganizationMessageParams": {
+      "properties": {
+        "messageId": {
+          "type": "string"
+        },
+        "scopeId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "messageId",
+        "scopeId"
+      ],
+      "type": "object"
+    },
     "DynamicToolNamespaceTool": {
       "oneOf": [
         {
@@ -8998,6 +9013,30 @@
         "method"
       ],
       "title": "Account/workspaceMessages/readRequest",
+      "type": "object"
+    },
+    {
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/RequestId"
+        },
+        "method": {
+          "enum": [
+            "account/organizationMessages/dismiss"
+          ],
+          "title": "Account/organizationMessages/dismissRequestMethod",
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/definitions/DismissOrganizationMessageParams"
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
+      "title": "Account/organizationMessages/dismissRequest",
       "type": "object"
     },
     {

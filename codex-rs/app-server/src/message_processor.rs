@@ -2118,6 +2118,11 @@ impl MessageProcessor {
             ClientRequest::GetWorkspaceMessages { .. } => {
                 self.account_processor.get_workspace_messages().await
             }
+            ClientRequest::DismissOrganizationMessage { params, .. } => {
+                self.account_processor
+                    .dismiss_organization_message(params)
+                    .await
+            }
             ClientRequest::SendAddCreditsNudgeEmail { params, .. } => {
                 self.account_processor
                     .send_add_credits_nudge_email(params)

@@ -560,11 +560,35 @@ pub struct AccountVoiceSettingsWriteResponse {}
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "v2/")]
 pub struct GetWorkspaceMessagesResponse {
+    /// Present only for enrolled gateway delivery; dismissal is local to CODEX_HOME.
+    #[serde(default)]
+    pub gateway: Option<GatewayOrganizationMessageState>,
     /// Whether the workspace-message backend route is available for this client.
     pub feature_enabled: bool,
     /// Active workspace messages returned by the backend.
     pub messages: Vec<WorkspaceMessage>,
 }
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct GatewayOrganizationMessageState {
+    pub scope_id: String,
+    pub dismissed_message_id: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct DismissOrganizationMessageParams {
+    pub scope_id: String,
+    pub message_id: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct DismissOrganizationMessageResponse {}
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]

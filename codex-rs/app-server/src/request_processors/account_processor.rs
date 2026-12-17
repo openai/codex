@@ -29,6 +29,7 @@ mod bedrock_setup;
 mod enterprise_login;
 mod gateway_oauth;
 mod gcp_setup;
+mod organization_messages;
 mod rate_limit_resets;
 mod security_setup;
 mod usage;
@@ -1446,6 +1447,9 @@ impl AccountRequestProcessor {
     async fn get_workspace_messages_response(
         &self,
     ) -> Result<GetWorkspaceMessagesResponse, JSONRPCErrorError> {
+        if let Some(response) = self.get_gateway_organization_messages().await? {
+            return Ok(response);
+        }
         let Some((auth, http_client_factory)) =
             self.auth_manager.auth_with_http_client_factory().await
         else {
@@ -1514,6 +1518,7 @@ impl AccountRequestProcessor {
         feature_enabled: bool,
     ) -> Result<GetWorkspaceMessagesResponse, JSONRPCErrorError> {
         Ok(GetWorkspaceMessagesResponse {
+            gateway: None,
             feature_enabled,
             messages: messages
                 .messages
@@ -1828,6 +1833,7 @@ mod tests {
         assert_eq!(
             response,
             GetWorkspaceMessagesResponse {
+                gateway: None,
                 feature_enabled: true,
                 messages: vec![WorkspaceMessage {
                     message_id: "headline-id".to_string(),

@@ -690,6 +690,11 @@ pub(crate) enum AppEvent {
     },
     /// Open retained warnings without changing the draft or transcript position.
     OpenWarnings,
+
+    /// Read the full gateway announcement without dismissing its banner.
+    OpenOrganizationAnnouncement {
+        body: String,
+    },
     /// Copy a diagnostic and acknowledge in the footer, without appending history.
     CopyWarning(String),
     /// Apply the user's decisions for the frozen warning details, in viewer-close order.

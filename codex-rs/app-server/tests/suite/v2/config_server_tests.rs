@@ -60,6 +60,45 @@ async fn config_server_settings_are_fetched_and_applied_at_startup(
     Ok(())
 }
 
+#[test_case::test_case(
+    "config_server", "chatgpt authentication required to read workspace messages", None;
+    "a standalone policy server leaves workspace messages on ChatGPT"
+)]
+#[test_case::test_case(
+    "gateway", "Sign in to the management gateway to read announcements", Some("organizationMessageLoadFailed");
+    "gateway enrollment still applies when policy selects another inference provider"
+)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn workspace_messages_require_sign_in_for_the_enrolled_service(
+    enrollment: &str,
+    expected_message: &str,
+    expected_reason: Option<&str>,
+) -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let setup = ConfigServerSetup::with_provider(enrollment, ProviderPolicy::Required).await?;
+    let mut app = setup.start_app().await?;
+    let login = app
+        .send_login_account_api_key_request("test-api-key")
+        .await?;
+    let _: LoginAccountResponse = app.read_response(login).await?;
+
+    let id = app
+        .send_request("account/workspaceMessages/read", /*params*/ None)
+        .await?;
+    let response = tokio::time::timeout(
+        Duration::from_secs(/*secs*/ 30),
+        app.read_stream_until_error_message(RequestId::Integer(id)),
+    )
+    .await??;
+    assert_eq!(response.error.message, expected_message);
+    assert_eq!(
+        response.error.data,
+        expected_reason.map(|reason| json!({ "reason": reason })),
+    );
+    app.shutdown_gracefully().await?;
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn config_server_settings_recover_after_discovery_failure() -> Result<()> {
     skip_if_no_network!(Ok(()));

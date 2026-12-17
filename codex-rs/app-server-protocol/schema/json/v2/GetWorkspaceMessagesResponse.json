@@ -1,6 +1,23 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
+    "GatewayOrganizationMessageState": {
+      "properties": {
+        "dismissedMessageId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scopeId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "scopeId"
+      ],
+      "type": "object"
+    },
     "WorkspaceMessage": {
       "properties": {
         "archivedAt": {
@@ -49,6 +66,18 @@
     "featureEnabled": {
       "description": "Whether the workspace-message backend route is available for this client.",
       "type": "boolean"
+    },
+    "gateway": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/GatewayOrganizationMessageState"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Present only for enrolled gateway delivery; dismissal is local to CODEX_HOME."
     },
     "messages": {
       "description": "Active workspace messages returned by the backend.",

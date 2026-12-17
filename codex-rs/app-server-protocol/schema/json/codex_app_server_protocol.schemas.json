@@ -2462,6 +2462,30 @@
             },
             "method": {
               "enum": [
+                "account/organizationMessages/dismiss"
+              ],
+              "title": "Account/organizationMessages/dismissRequestMethod",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/definitions/v2/DismissOrganizationMessageParams"
+            }
+          },
+          "required": [
+            "id",
+            "method",
+            "params"
+          ],
+          "title": "Account/organizationMessages/dismissRequest",
+          "type": "object"
+        },
+        {
+          "properties": {
+            "id": {
+              "$ref": "#/definitions/v2/RequestId"
+            },
+            "method": {
+              "enum": [
                 "account/sendAddCreditsNudgeEmail"
               ],
               "title": "Account/sendAddCreditsNudgeEmailRequestMethod",
@@ -11911,6 +11935,28 @@
         ],
         "type": "string"
       },
+      "DismissOrganizationMessageParams": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "messageId": {
+            "type": "string"
+          },
+          "scopeId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "messageId",
+          "scopeId"
+        ],
+        "title": "DismissOrganizationMessageParams",
+        "type": "object"
+      },
+      "DismissOrganizationMessageResponse": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "title": "DismissOrganizationMessageResponse",
+        "type": "object"
+      },
       "DynamicToolCallOutputContentItem": {
         "oneOf": [
           {
@@ -14159,6 +14205,23 @@
           }
         ]
       },
+      "GatewayOrganizationMessageState": {
+        "properties": {
+          "dismissedMessageId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "scopeId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "scopeId"
+        ],
+        "type": "object"
+      },
       "GcpProviderId": {
         "enum": [
           "gcp"
@@ -14353,6 +14416,18 @@
           "featureEnabled": {
             "description": "Whether the workspace-message backend route is available for this client.",
             "type": "boolean"
+          },
+          "gateway": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/v2/GatewayOrganizationMessageState"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Present only for enrolled gateway delivery; dismissal is local to CODEX_HOME."
           },
           "messages": {
             "description": "Active workspace messages returned by the backend.",

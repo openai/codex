@@ -1575,6 +1575,12 @@ client_request_definitions! {
         response: v2::GetWorkspaceMessagesResponse,
     },
 
+    DismissOrganizationMessage => "account/organizationMessages/dismiss" {
+        params: v2::DismissOrganizationMessageParams,
+        serialization: global("organization-messages"),
+        response: v2::DismissOrganizationMessageResponse,
+    },
+
     SendAddCreditsNudgeEmail => "account/sendAddCreditsNudgeEmail" {
         params: v2::SendAddCreditsNudgeEmailParams,
         serialization: global("account-auth"),

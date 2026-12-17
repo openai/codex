@@ -1357,6 +1357,20 @@ class DesktopOnboardingEntrypoint(RootModel[Literal["life_sciences"]]):
     root: Literal["life_sciences"]
 
 
+class DismissOrganizationMessageParams(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    message_id: Annotated[str, Field(alias="messageId")]
+    scope_id: Annotated[str, Field(alias="scopeId")]
+
+
+class DismissOrganizationMessageResponse(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+
+
 class InputTextDynamicToolCallOutputContentItem(BaseModel):
     model_config = ConfigDict(
         populate_by_name=True,
@@ -2128,6 +2142,14 @@ class GatewayOAuthTarget(RootModel[ConfigServerGatewayOAuthTarget]):
             description="An explicit service to authorize instead of the selected model provider."
         ),
     ]
+
+
+class GatewayOrganizationMessageState(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    dismissed_message_id: Annotated[str | None, Field(alias="dismissedMessageId")] = None
+    scope_id: Annotated[str, Field(alias="scopeId")]
 
 
 class GcpProviderId(RootModel[Literal["gcp"]]):
@@ -8942,6 +8964,18 @@ class AccountWorkspaceMessagesReadRequest(BaseModel):
     params: Annotated[None, Field(None)] = None
 
 
+class AccountOrganizationMessagesDismissRequest(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    id: RequestId
+    method: Annotated[
+        Literal["account/organizationMessages/dismiss"],
+        Field(title="Account/organizationMessages/dismissRequestMethod"),
+    ]
+    params: DismissOrganizationMessageParams
+
+
 class AccountSendAddCreditsNudgeEmailRequest(BaseModel):
     model_config = ConfigDict(
         populate_by_name=True,
@@ -13052,6 +13086,12 @@ class GetWorkspaceMessagesResponse(BaseModel):
             description="Whether the workspace-message backend route is available for this client.",
         ),
     ]
+    gateway: Annotated[
+        GatewayOrganizationMessageState | None,
+        Field(
+            description="Present only for enrolled gateway delivery; dismissal is local to CODEX_HOME."
+        ),
+    ] = None
     messages: Annotated[
         list[WorkspaceMessage],
         Field(description="Active workspace messages returned by the backend."),
@@ -15136,6 +15176,7 @@ class ClientRequest(
         | AccountRateLimitResetCreditConsumeRequest
         | AccountUsageReadRequest
         | AccountWorkspaceMessagesReadRequest
+        | AccountOrganizationMessagesDismissRequest
         | AccountSendAddCreditsNudgeEmailRequest
         | FeedbackUploadRequest
         | FeedbackSaveRequest
@@ -15249,6 +15290,7 @@ class ClientRequest(
         | AccountRateLimitResetCreditConsumeRequest
         | AccountUsageReadRequest
         | AccountWorkspaceMessagesReadRequest
+        | AccountOrganizationMessagesDismissRequest
         | AccountSendAddCreditsNudgeEmailRequest
         | FeedbackUploadRequest
         | FeedbackSaveRequest

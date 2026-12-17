@@ -5,6 +5,7 @@ use pretty_assertions::assert_eq;
 #[test]
 fn workspace_headline_from_response_uses_first_non_empty_headline() {
     let response = GetWorkspaceMessagesResponse {
+        gateway: None,
         feature_enabled: true,
         messages: vec![
             WorkspaceMessage {
@@ -47,6 +48,7 @@ fn workspace_headline_from_response_uses_first_non_empty_headline() {
 #[test]
 fn workspace_headline_from_response_reports_feature_disabled() {
     let response = GetWorkspaceMessagesResponse {
+        gateway: None,
         feature_enabled: false,
         messages: Vec::new(),
     };

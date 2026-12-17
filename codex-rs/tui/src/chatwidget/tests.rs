@@ -250,6 +250,8 @@ mod copy_export_picker_tests;
 #[path = "tests/dynamic_activity_tests.rs"]
 mod dynamic_activity_tests;
 mod exec_flow;
+#[path = "tests/gateway_organization_notice_tests.rs"]
+mod gateway_organization_notice_tests;
 mod goal_menu;
 mod goal_validation;
 mod guardian;

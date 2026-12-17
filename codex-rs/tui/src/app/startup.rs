@@ -497,6 +497,7 @@ impl App {
         // Adopt actual launch ownership before constructing session-local preferences.
         startup_try!(tui.prepare_owned_screen(local_settings.tui.fullscreen_transcript));
         let mut local_settings = local_settings.for_tui(tui);
+        let mut gateway_notices_enabled = config.config_layer_stack.requirements().gateway_enrolled;
         let startup_started_at = Instant::now();
         if let SessionSelection::Resume(target) | SessionSelection::Fork(target) =
             &session_selection
@@ -1681,6 +1682,20 @@ See the Codex keymap documentation for supported actions and examples."
         let mut parked_side_completions = HashMap::<_, Vec<AppEvent>>::new();
         let mut previous_view = app.chat_widget.view_id().clone();
         let update_shutdown = CancellationToken::new();
+        let mut notice_owner = app.selected_backend_id();
+        let mut notice_poll_at = tokio::time::Instant::now() + Duration::from_secs(60);
+        let mut notice_fetch: Option<
+            futures::future::BoxFuture<
+                'static,
+                Result<codex_app_server_protocol::GetWorkspaceMessagesResponse>,
+            >,
+        > = Some(Box::pin(crate::gateway_organization_notice::read(
+            backends
+                .session_at(backends.registered_slot(notice_owner))
+                .request_handle(),
+        )));
+        let mut displayed_notice = None;
+
         let exit_reason_result = if let Some(exit_reason) = pre_loop_exit_reason {
             Ok(exit_reason)
         } else {
@@ -1714,6 +1729,29 @@ See the Codex keymap documentation for supported actions and examples."
                 let displayed_owner = app.selected_backend_id();
                 let displayed_session = backends.registered_slot(displayed_owner);
                 app.refresh_model_policy(backends.session_at(displayed_session));
+                if notice_owner != displayed_owner {
+                    notice_owner = displayed_owner;
+                    app.chat_widget
+                        .sync_gateway_organization_notice(/*notice*/ None);
+                    displayed_notice = None;
+                    gateway_notices_enabled = false;
+                    notice_fetch = Some(Box::pin(crate::gateway_organization_notice::read(
+                        backends.session_at(displayed_session).request_handle(),
+                    )));
+                }
+                if let Some(params) = app
+                    .chat_widget
+                    .sync_gateway_organization_notice(displayed_notice.as_mut())
+                {
+                    let handle = backends.session_at(displayed_session).request_handle();
+                    tokio::spawn(async move {
+                        if let Err(error) =
+                            crate::gateway_organization_notice::dismiss(handle, params).await
+                        {
+                            tracing::warn!(%error, "could not save announcement dismissal");
+                        }
+                    });
+                }
                 if let Some(events) = parked_side_completions.remove(&displayed_owner) {
                     for event in events {
                         app.app_event_tx.send(event);
@@ -1935,6 +1973,33 @@ See the Codex keymap documentation for supported actions and examples."
                         crate::boxed_future!(app.finish_cloud_row(tui, &mut backends, key, result)).await;
                         AppRunControl::Continue
                     }
+                    _ = tokio::time::sleep_until(notice_poll_at), if gateway_notices_enabled
+                        && notice_fetch.is_none() && tui.is_terminal_focused() => {
+                        notice_fetch = Some(Box::pin(crate::gateway_organization_notice::read(backends.session_at(displayed_session).request_handle())));
+                        AppRunControl::Continue
+                    }
+                    response = async {
+                        match notice_fetch.as_mut() {
+                            Some(future) => future.await,
+                            None => std::future::pending().await,
+                        }
+                    }, if notice_fetch.is_some() => {
+                        notice_fetch = None;
+                        notice_poll_at = tokio::time::Instant::now() + Duration::from_secs(60);
+                        gateway_notices_enabled = match &response {
+                            Ok(response) => response.gateway.is_some(),
+                            Err(_) => gateway_notices_enabled || crate::gateway_organization_notice::is_gateway_response(&response),
+                        };
+                        if let Ok(response) = response {
+                            let pending = crate::gateway_organization_notice::pending(response);
+                            if pending.as_ref().map(|notice| &notice.params)
+                                != displayed_notice.as_ref().map(|notice| &notice.params) {
+                                displayed_notice = pending;
+                            }
+                        }
+                        AppRunControl::Continue
+                    }
+
                     // Leave the previous frame visible and let other app work run between batches.
                     Some(transition) = std::future::ready(app.pending_input_drain), if app.pending_input_drain.is_some() => {
                         app.finish_thread_input_drain(tui, transition);
@@ -2136,6 +2201,9 @@ See the Codex keymap documentation for supported actions and examples."
                             }
                             AppRunControl::Continue
                         } else if let Some(crate::tui::TerminalInput::Event(event)) = event {
+                            if matches!(&event, TuiEvent::FocusGained) {
+                                notice_poll_at = tokio::time::Instant::now();
+                            }
                             let is_input = matches!(
                                 &event,
                                 TuiEvent::Key(key)
@@ -2262,6 +2330,10 @@ See the Codex keymap documentation for supported actions and examples."
                                     break Err(err);
                                 }
                                 backends.resume_events(displayed_owner);
+                                // Reconnect retains the backend ID, so rediscover notices on the new connection.
+                                notice_fetch = Some(Box::pin(crate::gateway_organization_notice::read(
+                                    backends.session_at(displayed_session).request_handle(),
+                                )));
                                 waiting_for_initial_session_configured = app.pending_startup_thread_start;
                                 if app.pending_startup_thread_start {
                                     let server = backends.session_at(displayed_session);
