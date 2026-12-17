@@ -100,7 +100,7 @@ async fn open_preview_without_dimensions() -> Result<(PtyCodex, TempDir)> {
     )
     .await;
     terminal.wait_for_screen("Ask Codex to do anything")?;
-    terminal.wait_for_screen("GPT-5.6-Terra")?;
+    terminal.wait_for_screen("GPT-5.6 Terra")?;
     terminal.write_input(b"Show the local PNG link\r")?;
     terminal.wait_for_screen("sixel-check.png")?;
     let screen = terminal.screen_contents();

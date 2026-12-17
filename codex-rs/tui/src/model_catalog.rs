@@ -36,6 +36,42 @@ pub(crate) fn model_display_name(model: &str) -> &str {
     }
 }
 
+/// Format the GPT name like desktop, leaving provider suffixes such as (US cross-region) intact.
+pub(crate) fn format_model_display_name(model: &str) -> String {
+    let model = model_display_name(model);
+    let (name, suffix) = model.split_at(model.find(char::is_whitespace).unwrap_or(model.len()));
+    let Some((prefix, remainder)) = name.split_once('-') else {
+        return model.to_string();
+    };
+    if !prefix.eq_ignore_ascii_case("gpt") || remainder.is_empty() {
+        return model.to_string();
+    }
+
+    let mut segments = remainder.split('-');
+    let first = segments.next().unwrap_or_default();
+    let mut display_name = format!("GPT-{first}");
+    let numeric_model = first
+        .chars()
+        .next()
+        .is_some_and(|character| character.is_ascii_digit());
+    for segment in segments {
+        display_name.push(if numeric_model { ' ' } else { '-' });
+        if segment.eq_ignore_ascii_case("oai") {
+            display_name.push_str("OAI");
+            continue;
+        }
+
+        let mut characters = segment.chars();
+        if let Some(first_character) = characters.next() {
+            display_name.extend(first_character.to_uppercase());
+            display_name.push_str(characters.as_str());
+        }
+    }
+
+    display_name.push_str(suffix);
+    display_name
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct ModelCatalog {
     pub(crate) backend: Option<BackendId>,

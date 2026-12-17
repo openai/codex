@@ -113,7 +113,7 @@ async fn prepare_consumed_color_paste() -> Result<(PtyCodex, Instant)> {
     terminal.cursor_answered = true;
     terminal.keyboard_answered = true;
     terminal.wait_for_screen("paste-kept")?;
-    terminal.wait_for_screen("GPT-5.6-Terra")?;
+    terminal.wait_for_screen("GPT-5.6 Terra")?;
     // Retire the live-palette mode probe without supplying another RGB reply or
     // handoff marker: neither outstanding startup color slot may be masked here.
     while !contains_bytes(&terminal.output, b"\x1b[?2031$p") {
@@ -235,7 +235,7 @@ fn check_split_color_reply(continuation: Continuation) -> Result<()> {
                 "missing typed marker: {screen}"
             );
         }
-        terminal.wait_for_screen("GPT-5.6-Terra")?;
+        terminal.wait_for_screen("GPT-5.6 Terra")?;
         let settle = Instant::now() + Duration::from_millis(/*millis*/ 150);
         while Instant::now() < settle {
             terminal.read_output(Duration::from_millis(/*millis*/ 10))?;

@@ -66,7 +66,7 @@ async fn prepare_idle_escape() -> Result<(PtyCodex, PathBuf, Instant)> {
     terminal.cursor_answered = true;
     terminal.keyboard_answered = true;
     terminal.wait_for_screen("seed-")?;
-    terminal.wait_for_screen("GPT-5.6-Terra")?;
+    terminal.wait_for_screen("GPT-5.6 Terra")?;
     // Retire the live mode probe so it cannot mask startup-only reply ownership.
     while !contains_bytes(&terminal.output, b"\x1b[?2031$p") {
         terminal.ensure_running()?;

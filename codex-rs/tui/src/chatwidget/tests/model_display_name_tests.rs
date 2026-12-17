@@ -26,22 +26,18 @@ async fn model_command_popup_tracks_current_display_name() {
 async fn custom_model_display_name_in_pickers_preserves_selection_slug() {
     let slug = "us.openai.gpt-5.6-luna";
     let (mut chat, mut events, _ops) = make_chatwidget_manual(Some(slug)).await;
-    let mut preset = get_available_model(&chat, "gpt-5.5");
-    preset.id = slug.to_string();
-    preset.model = slug.to_string();
-    preset.display_name = "GPT-5.6 Luna".to_string();
-    preset.description = "Custom provider model".to_string();
-    preset.default_reasoning_effort = ReasoningEffortConfig::High;
-    preset.supported_reasoning_efforts = vec![
-        ReasoningEffortPreset {
-            effort: ReasoningEffortConfig::Low,
-            description: "Quick answers".to_string(),
-        },
-        ReasoningEffortPreset {
-            effort: ReasoningEffortConfig::High,
-            description: "Deeper reasoning".to_string(),
-        },
-    ];
+    let preset = crate::app_server_session::model_preset_from_api_model(
+        serde_json::from_value(serde_json::json!({
+            "id": slug, "model": slug, "displayName": "GPT-5.6-Luna (US cross-region)",
+            "description": "Custom provider model", "hidden": false,
+            "supportedReasoningEfforts": [
+                {"reasoningEffort": "low", "description": "Quick answers"},
+                {"reasoningEffort": "high", "description": "Deeper reasoning"},
+            ],
+            "defaultReasoningEffort": "high", "isDefault": true,
+        }))
+        .unwrap(),
+    );
     let mut auto = preset.clone();
     auto.id = "codex-auto-fast".to_string();
     auto.model = auto.id.clone();

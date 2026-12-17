@@ -4,6 +4,7 @@ use super::format::FieldFormatter;
 use super::format::ReportRow;
 use super::format::push_label;
 use super::helpers::format_tokens_compact;
+use crate::model_catalog::format_model_display_name;
 use codex_app_server_protocol::ThreadUsage;
 use codex_app_server_protocol::ThreadUsageBreakdownGroup;
 use codex_protocol::account::PlanType;
@@ -273,39 +274,6 @@ fn grouped_usage(
             .collect::<Vec<_>>()
             .join(", "),
     )
-}
-
-fn format_model_display_name(model: &str) -> String {
-    let model = crate::model_catalog::model_display_name(model);
-    let Some((prefix, remainder)) = model.split_once('-') else {
-        return model.to_string();
-    };
-    if !prefix.eq_ignore_ascii_case("gpt") || remainder.is_empty() {
-        return model.to_string();
-    }
-
-    let mut segments = remainder.split('-');
-    let first = segments.next().unwrap_or_default();
-    let mut display_name = format!("GPT-{first}");
-    let numeric_model = first
-        .chars()
-        .next()
-        .is_some_and(|character| character.is_ascii_digit());
-    for segment in segments {
-        display_name.push(if numeric_model { ' ' } else { '-' });
-        if segment.eq_ignore_ascii_case("oai") {
-            display_name.push_str("OAI");
-            continue;
-        }
-
-        let mut characters = segment.chars();
-        if let Some(first_character) = characters.next() {
-            display_name.extend(first_character.to_uppercase());
-            display_name.push_str(characters.as_str());
-        }
-    }
-
-    display_name
 }
 
 pub(crate) fn format_credit_micros(micros: i64) -> String {
