@@ -47,7 +47,7 @@ pub struct ActorReviewer {
     // Serialize selection and main preparation only. The reservation owns the
     // checkpoint, so cancellation also releases it without an async cleanup.
     active: Mutex<Weak<ForkPoint>>,
-    lifetime: ReviewerTasks,
+    pub(super) lifetime: ReviewerTasks,
 }
 
 #[derive(Clone)]
@@ -99,6 +99,10 @@ impl PreparedReviewer {
 }
 
 impl ActorReviewer {
+    pub(super) fn is_persistent(&self) -> bool {
+        matches!(self.retrieval, ReviewRetrieval::PersistentShadow(_))
+    }
+
     pub(super) async fn shared_worker_for_feedback(&self) -> Option<Arc<RootWorker>> {
         let root = self.root_thread().await?;
         let worker = root.thread_extension_data().get::<RootWorker>()?;
@@ -217,7 +221,7 @@ impl ActorReviewer {
         Conversation::start(
             manager,
             setup,
-            &self.lifetime,
+            self,
             self.binding(worker.reader.clone())?,
             self.lifetime.cancellation.child_token(),
             worker.shadow,
@@ -250,7 +254,7 @@ impl ActorReviewer {
         let mut conversation = Conversation::start(
             manager,
             setup,
-            &self.lifetime,
+            self,
             binding,
             self.lifetime.cancellation.child_token(),
             worker.shadow,

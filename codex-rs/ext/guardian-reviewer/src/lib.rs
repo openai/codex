@@ -72,6 +72,7 @@ pub use assessment::GuardianAssessment;
 pub use assessment::guardian_output_contract_prompt;
 pub use assessment::guardian_output_schema;
 pub(crate) use assessment::parse_guardian_assessment;
+pub use assessment::tool_assessment_prompt;
 pub(crate) use circuit_breaker::AUTO_REVIEW_DENIAL_WINDOW_SIZE;
 pub(crate) use circuit_breaker::GuardianRejectionCircuitBreaker;
 pub(crate) use circuit_breaker::GuardianRejectionCircuitBreakerAction;
@@ -126,6 +127,7 @@ pub use session::prompt_cache_key_override_for_review_session;
 pub use settings::ReviewerConfig;
 pub use settings::ReviewerTurn;
 pub use settings::guardian_cyber_access_program;
+pub use settings::restrict_reviewer_environment;
 pub use settings::reviewer_permission_profile;
 pub use settings::reviewer_tool_policy;
 

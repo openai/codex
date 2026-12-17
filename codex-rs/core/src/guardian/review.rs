@@ -167,6 +167,7 @@ pub(super) async fn guardian_review_session_config(
         .auto_review()
         .deny_threshold_basis_points
         .filter(|_| reviewer_config.allows_guardian_threshold(guardian_model_info.origin));
+    let persistent = matches!(retrieval, ReviewRetrieval::PersistentShadow(_));
     let mut spawn_config = build_guardian_review_session_config(
         reviewer_config,
         live_network_config,
@@ -180,6 +181,12 @@ pub(super) async fn guardian_review_session_config(
         managed_reviewer.as_ref(),
     )?;
     if context.model_info.computer_use_review_required() {
+        // Mail can share a turn, so install the policy at startup instead of
+        // modifying an active conversation when its first computer-use request arrives.
+        if persistent && let Some(instructions) = &mut spawn_config.base_instructions {
+            instructions.push_str("\n\n");
+            instructions.push_str(model_messages.auto_review().node_repl_policy);
+        }
         spawn_config
             .features
             .enable(Feature::RetainClientDeveloperMessages)

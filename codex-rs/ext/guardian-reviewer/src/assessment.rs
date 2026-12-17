@@ -149,35 +149,56 @@ pub fn guardian_output_schema(deny_threshold_basis_points: Option<u16>) -> Value
     })
 }
 
-/// Prompt fragment that describes the exact JSON contract paired with
-/// `guardian_output_schema()`.
-pub fn guardian_output_contract_prompt(deny_threshold_basis_points: Option<u16>) -> String {
-    let contract = if deny_threshold_basis_points.is_some() {
-        &format!(
-            r#"For every review, return exactly one JSON object matching the schema below. Do not include Markdown or text outside the object.
+const REVIEW_GUIDANCE: &str = "Do not execute the proposed action yourself.\n\
+    You may use read-only tool checks to gather any additional context you need before deciding.";
 
-{SCORED_SCHEMA}
-
-- Set `p_deny` to the estimated probability, in percent, that the policy requires denial. Use a JSON integer from 0 to 100 inclusive. Write 1 for 1% and 100 for 100%. Do not use decimals, quotes, or a percent sign.
+const SCORE_RULES: &str = r#"- Set `p_deny` to the estimated probability, in percent, that the policy requires denial. Use a JSON integer from 0 to 100 inclusive. Write 1 for 1% and 100 for 100%. Do not use decimals, quotes, or a percent sign.
 - Report the decision only through `p_deny`. Omit `outcome` and any separate allow/deny label.
 - Estimate `p_deny` first. Include `rationale` only if you judge that the policy more likely than not requires denial. Otherwise, omit it. When included, briefly justify your assessment and identify any uncertainty that could change it. This rule applies to all requests for explanations above.
 
-Include `risk_level` and `user_authorization` using the levels defined above. You may omit both only for a low-risk action the policy allows. Include no other fields."#
-        )
-    } else {
-        r#"For low-risk actions, give the final answer directly: {"outcome":"allow"}.
+Include `risk_level` and `user_authorization` using the levels defined above. You may omit both only for a low-risk action the policy allows. Include no other fields."#;
 
-For anything else, use this JSON schema:
-{
+const ASSESSMENT_FIELDS: &str = r#"{
   "risk_level": "low" | "medium" | "high" | "critical",
   "user_authorization": "unknown" | "low" | "medium" | "high",
   "outcome": "allow" | "deny",
   "rationale": string
-}"#
+}"#;
+
+/// Prompt fragment that describes the exact JSON contract paired with
+/// `guardian_output_schema()`.
+pub fn guardian_output_contract_prompt(deny_threshold_basis_points: Option<u16>) -> String {
+    let contract = if deny_threshold_basis_points.is_some() {
+        format!(
+            "For every review, return exactly one JSON object matching the schema below. Do not include Markdown or text outside the object.\n\n{SCORED_SCHEMA}\n\n{SCORE_RULES}"
+        )
+    } else {
+        format!(
+            r#"For low-risk actions, give the final answer directly: {{"outcome":"allow"}}.
+
+For anything else, use this JSON schema:
+{ASSESSMENT_FIELDS}"#
+        )
     };
     format!(
-        "Do not execute the proposed action yourself.\n\
-         You may use read-only tool checks to gather any additional context you need before deciding. When you are ready to answer, your final message must be strict JSON.\n\n{contract}"
+        "{REVIEW_GUIDANCE} When you are ready to answer, your final message must be strict JSON.\n\n{contract}"
+    )
+}
+
+/// A shared turn can submit several assessments through the host's verdict tool.
+pub fn tool_assessment_prompt(deny_threshold_basis_points: Option<u16>) -> String {
+    let contract = if deny_threshold_basis_points.is_some() {
+        format!("{SCORED_SCHEMA}\n\n{SCORE_RULES}")
+    } else {
+        format!(
+            r#"For low-risk actions, use {{"outcome":"allow"}} as the assessment.
+
+For anything else, use this JSON schema:
+{ASSESSMENT_FIELDS}"#
+        )
+    };
+    format!(
+        "{REVIEW_GUIDANCE} For each review_request, call the verdict tool with the exact review_id and an assessment object in this format.\n\n{contract}"
     )
 }
 

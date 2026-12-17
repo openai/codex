@@ -16,7 +16,6 @@ use codex_extension_api::SessionIsolation;
 use codex_extension_api::ToolName;
 use codex_extension_api::ToolPolicy;
 use codex_guardian_context::effective_input_token_limit;
-use codex_guardian_reviewer::ReviewerTasks;
 use codex_history::InitialHistory;
 use codex_message_board::AgentMessageBoard;
 use codex_protocol::ThreadId;
@@ -62,7 +61,7 @@ impl Conversation {
     pub(super) async fn start(
         manager: &Arc<ThreadManager>,
         prepared: &PreparedGuardianContext,
-        owner: &ReviewerTasks,
+        owner: &crate::ActorReviewer,
         binding: LiveRetrievalBinding,
         stop: CancellationToken,
         shadow: bool,
@@ -87,6 +86,17 @@ impl Conversation {
         options.initial_history = fork_history.unwrap_or(InitialHistory::New);
         let mut registry = ExtensionRegistryBuilder::<Config>::default();
         crate::install_retrieval_tools(&mut registry);
+        let persistent = owner.is_persistent();
+        if persistent {
+            // Native mail retains the recipient's settings, including its environments.
+            for environment in options.environments.iter_mut().flatten() {
+                codex_guardian_reviewer::restrict_reviewer_environment(&mut environment.config);
+            }
+            options
+                .config
+                .features
+                .enable(codex_features::Feature::DeferMailboxPreemption)?;
+        }
         options
             .thread_extension_init
             .insert(IsolatedSessionExtensions(Arc::new(registry.build())));
@@ -119,7 +129,7 @@ impl Conversation {
                         _ = reset.cancelled() => until.cancel(),
                     }
                 },
-                &owner.tasks,
+                &owner.lifetime.tasks,
             )
             .await?;
         let model = spawned

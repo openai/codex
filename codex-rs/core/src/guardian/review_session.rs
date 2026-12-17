@@ -59,6 +59,7 @@ use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::Op;
 use codex_protocol::protocol::SubAgentSource;
 use codex_protocol::protocol::TokenUsage;
+use codex_protocol::turn_input::TurnStartOptions;
 use futures::future::BoxFuture;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
@@ -244,6 +245,24 @@ impl GuardianReviewSessionReuseKey {
     }
 }
 
+pub(super) fn review_turn_start(
+    session: &Session,
+    context: &GuardianReviewContext,
+) -> TurnStartOptions {
+    let parent = context.turn();
+    let program = parent.cyber_access_program.filter(|_| {
+        crate::RequiredCyberAccessPrograms::for_thread(&session.services.thread_extension_data)
+            .is_none()
+    });
+    TurnStartOptions {
+        turn_trigger: Some("guardian_review".to_owned()),
+        cyber_access_program: codex_guardian_reviewer::guardian_cyber_access_program(program),
+        parent_turn_id: Some(parent.sub_id.clone()),
+        root_turn_id: parent.turn_metadata_state.root_turn_id(),
+        ..Default::default()
+    }
+}
+
 pub(super) fn review_turn(
     session: &Session,
     context: &GuardianReviewContext,
@@ -273,7 +292,6 @@ pub(super) fn review_turn(
         .and_then(|environment| environment.cwd().to_abs_path().ok())
         .unwrap_or_else(|| context.turn().config.cwd.clone());
 
-    let parent_turn = context.turn();
     codex_guardian_reviewer::ReviewerTurn {
         items,
         environments: codex_protocol::protocol::TurnEnvironmentSelections::new(
@@ -285,17 +303,12 @@ pub(super) fn review_turn(
         personality: config.personality,
         model: review_model.model.clone(),
         reasoning_effort: review_model.reasoning_effort.clone(),
-        cyber_access_program: parent_turn.cyber_access_program.filter(|_| {
-            crate::RequiredCyberAccessPrograms::for_thread(&session.services.thread_extension_data)
-                .is_none()
-        }),
+        start: review_turn_start(session, context),
         parent_response_id: context
             .parent_response
             .as_ref()
             .map(|parent| parent.id.clone()),
         deny_threshold_basis_points,
-        parent_turn_id: parent_turn.sub_id.clone(),
-        root_turn_id: parent_turn.turn_metadata_state.root_turn_id(),
     }
 }
 

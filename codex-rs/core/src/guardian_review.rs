@@ -62,6 +62,7 @@ pub struct PreserveReviewWrites;
 pub enum ReviewRetrieval {
     ConversationHistory,
     Extension(std::sync::Arc<str>),
+    PersistentShadow(std::sync::Arc<str>),
 }
 
 /// How the host requests review of a single recorded tool call.
@@ -165,6 +166,10 @@ pub fn review_input_tokens(item: &ResponseItem) -> usize {
 /// Holds the model session until the host accepts or discards its verdict.
 /// Dropping an interrupted reservation discards its partially admitted conversation.
 pub trait PreparedAssessment: Send + Sync {
+    /// Only persistent shadows take mail. Dedicated verdict turns remain the default.
+    fn shadow_mail(&self) -> Option<&dyn ShadowMail> {
+        None
+    }
     fn runtime(&self) -> &GuardianReviewSession;
     /// How the reviewer was acquired for this request.
     fn session_kind(&self) -> codex_analytics::GuardianReviewSessionKind;
@@ -178,3 +183,21 @@ pub trait PreparedAssessment: Send + Sync {
         included: usize,
     );
 }
+
+/// Resolves one assessment in a shared conversation. Dropping the future cancels only this request.
+pub trait ShadowMail: Send + Sync {
+    fn review<'a>(
+        &'a self,
+        review_id: &'a str,
+        start: codex_protocol::turn_input::TurnStartOptions,
+        deny_threshold_basis_points: Option<u16>,
+        action: Vec<codex_protocol::models::ResponseItem>,
+    ) -> codex_extension_api::ExtensionFuture<
+        'a,
+        codex_guardian_reviewer::GuardianReviewSessionOutcome,
+    >;
+}
+
+// Leave space for the envelope when Core retains unsampled mail during compaction.
+pub const SHADOW_MAIL_TOKENS: usize =
+    crate::compact_pending_input::MAX_RETAINED_AGENT_MESSAGE_TOKENS as usize - 128;

@@ -105,6 +105,23 @@ impl PreparedGuardianContext {
         key == previous.reuse_key
     }
 
+    /// Agent mail keeps the recipient's country and workspaces. Compare the
+    /// ready environments inherited at startup, ignoring reviewer-only permissions.
+    pub async fn can_share_session(&self, previous: &GuardianReviewSession) -> bool {
+        if !self.matches_session_configuration(previous) {
+            return false;
+        }
+        let current = previous.session.thread_config_snapshot().await;
+        let mut inherited = self.context.environments().turn_environments();
+        current.request_country == self.context.request_country
+            && current.environment_selections().iter().all(|selection| {
+                inherited
+                    .next()
+                    .is_some_and(|env| selection.has_same_workspace(&env.selection))
+            })
+            && inherited.next().is_none()
+    }
+
     pub fn reuse_key(
         &self,
         previous: Option<&GuardianReviewSession>,

@@ -91,14 +91,24 @@ pub fn build_guardian_review_session_config(
             .map(Cow::Owned)
         }
         ReviewRetrieval::ConversationHistory => None,
-        ReviewRetrieval::Extension(prompt) => Some(Cow::Borrowed(prompt.as_ref())),
+        ReviewRetrieval::Extension(prompt) | ReviewRetrieval::PersistentShadow(prompt) => {
+            Some(Cow::Borrowed(prompt.as_ref()))
+        }
+    };
+    let output_contract = match &retrieval {
+        ReviewRetrieval::PersistentShadow(_) => {
+            codex_guardian_reviewer::tool_assessment_prompt(deny_threshold_basis_points)
+        }
+        ReviewRetrieval::ConversationHistory | ReviewRetrieval::Extension(_) => {
+            codex_guardian_reviewer::guardian_output_contract_prompt(deny_threshold_basis_points)
+        }
     };
     let instructions = reviewer_instructions(
         guardian_config.guardian_transcript_mode,
         guardian_config.resolve_guardian_policy(model_messages),
         guardian_config.guardian_extra_policy.as_deref(),
         policy_template,
-        deny_threshold_basis_points,
+        &output_contract,
         retrieval_guidance.as_deref(),
     );
     guardian_config.base_instructions = Some(instructions);

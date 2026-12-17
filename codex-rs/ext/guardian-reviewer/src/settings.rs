@@ -71,6 +71,15 @@ pub fn reviewer_permission_profile(profile: &PermissionProfile) -> PermissionPro
         })
 }
 
+/// Clamp owner-supplied permissions at turn admission or at shared thread startup.
+pub fn restrict_reviewer_environment(environment: &mut EnvironmentConfigState) {
+    if let EnvironmentConfigState::Ready(config) = environment {
+        config.permission_profile = PermissionProfileSnapshot::legacy(reviewer_permission_profile(
+            config.permission_profile.permission_profile(),
+        ));
+    }
+}
+
 /// Context and parent settings captured for a single reviewer turn.
 pub struct ReviewerTurn {
     pub items: Vec<UserInput>,
@@ -80,23 +89,16 @@ pub struct ReviewerTurn {
     pub personality: Option<Personality>,
     pub model: String,
     pub reasoning_effort: Option<ReasoningEffort>,
-    /// The parent turn's selection; Guardian uses Blue for either Daybreak program.
-    pub cyber_access_program: Option<CyberAccessProgram>,
+    pub start: TurnStartOptions,
     pub parent_response_id: Option<String>,
     pub deny_threshold_basis_points: Option<u16>,
-    pub parent_turn_id: String,
-    pub root_turn_id: Option<String>,
 }
 
 impl ReviewerTurn {
     pub fn into_request(mut self) -> TurnInputRequest {
         // Apply the same read-only ceiling to every inherited environment.
         for environment in &mut self.environments.environments {
-            if let EnvironmentConfigState::Ready(config) = &mut environment.config {
-                config.permission_profile = PermissionProfileSnapshot::legacy(
-                    reviewer_permission_profile(config.permission_profile.permission_profile()),
-                );
-            }
+            restrict_reviewer_environment(&mut environment.config);
         }
         TurnInputRequest::user_input(self.items)
             .with_thread_settings(ThreadSettingsOverrides {
@@ -120,14 +122,10 @@ impl ReviewerTurn {
                     .map(|id| HashMap::from([("parent_response_id".to_owned(), id)])),
             )
             .on_start(TurnStartOptions {
-                turn_trigger: Some("guardian_review".to_owned()),
-                cyber_access_program: guardian_cyber_access_program(self.cyber_access_program),
                 final_output_json_schema: Some(crate::guardian_output_schema(
                     self.deny_threshold_basis_points,
                 )),
-                parent_turn_id: Some(self.parent_turn_id),
-                root_turn_id: self.root_turn_id,
-                ..Default::default()
+                ..self.start
             })
     }
 }

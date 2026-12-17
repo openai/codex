@@ -5,8 +5,6 @@ use codex_context_fragments::ContextualUserFragment;
 use codex_prompts::GuardianPolicyInstructions;
 use codex_protocol::TranscriptFormat;
 
-use crate::guardian_output_contract_prompt;
-
 /// Default instructions used by the host's typed conversation-history fragment.
 pub const GUARDIAN_CONVERSATION_HISTORY_PROMPT: &str = r#"## Conversation history retrieval
 The supplied transcript may omit earlier user instructions, including restrictions and revoked permissions. The user_message search_messages and read_messages tools retrieve the owner's stored conversation; they do not retrieve your private reviewer conversation.
@@ -40,7 +38,7 @@ pub fn reviewer_instructions(
     tenant_policy_config: &str,
     extra_policy: Option<&str>,
     policy_template: &str,
-    deny_threshold_basis_points: Option<u16>,
+    output_contract: &str,
     retrieval_guidance: Option<&str>,
 ) -> String {
     let extra_policy = extra_policy.unwrap_or_default();
@@ -49,7 +47,7 @@ pub fn reviewer_instructions(
         tenant_policy_config,
         extra_policy,
         policy_template,
-        &guardian_output_contract_prompt(deny_threshold_basis_points),
+        output_contract,
     )
     .render()
     .into_text()
