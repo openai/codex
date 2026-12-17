@@ -188,6 +188,42 @@ impl TranscriptView {
         self.restart_search();
     }
 
+    /// A review marker hides prompts by identity. Rematch rebuilt cells after replay.
+    pub(crate) fn hide_prompts(
+        &mut self,
+        cells: &[Arc<dyn HistoryCell>],
+        indices: &[usize],
+        hidden: impl Fn(&[Arc<dyn HistoryCell>]) -> Vec<usize>,
+    ) {
+        self.clamp_after_layout |= self.aligned_cells.take().is_some();
+        let key = EntryKey::cell;
+        let mut removed: std::collections::HashSet<_> =
+            indices.iter().map(|&i| key(&cells[i])).collect();
+        let reading = self.held_reading.as_mut();
+        let saved = self.search.saved_snapshot.as_mut();
+        let selected = self.selection.as_mut().map(|s| &mut s.snapshot);
+        let before = selected.as_ref().map(|s| s.cells.len());
+        for snapshot in [reading, saved, selected].into_iter().flatten() {
+            for i in hidden(&snapshot.cells) {
+                let cell = &snapshot.cells[i];
+                if !cells.iter().any(|c| Arc::ptr_eq(c, cell)) {
+                    removed.insert(key(cell));
+                }
+            }
+            let visible = snapshot.cells.iter().filter(|c| !removed.contains(&key(c)));
+            snapshot.cells = visible.cloned().collect();
+            snapshot.pinned.retain(|key, _| !removed.contains(key));
+            snapshot.activities.retain(|key, _| !removed.contains(key));
+        }
+        if let Some(selection) = &mut self.selection {
+            if removed.contains(&selection.start.key) || removed.contains(&selection.end.key) {
+                self.discard_retained_selection();
+            } else if selection.moved && before != Some(selection.snapshot.cells.len()) {
+                selection.pointer = None;
+            }
+        }
+    }
+
     /// Extend the frozen history only with the explicitly inserted older page.
     ///
     /// Current commits and replacements remain outside the snapshot. A retained session header
@@ -200,11 +236,27 @@ impl TranscriptView {
         if inserted.is_empty() {
             return inserted;
         }
-        let Some(snapshot) = self.snapshot_mut() else {
-            return inserted;
-        };
-        let existing = snapshot
-            .cells
+        if let Some(saved) = &mut self.search.saved_snapshot
+            && saved.aligned_y.is_some()
+        {
+            Self::extend_cells(&mut saved.cells, cells, inserted.clone());
+        }
+        if let Some(snapshot) = self.snapshot_mut() {
+            return Self::extend_cells(&mut snapshot.cells, cells, inserted);
+        }
+        // A press before the next paint will select from the displayed revision.
+        if let Some(painted) = &mut self.aligned_cells {
+            Self::extend_cells(painted, cells, inserted.clone());
+        }
+        inserted
+    }
+
+    fn extend_cells(
+        previous: &mut Arc<[Arc<dyn HistoryCell>]>,
+        cells: &[Arc<dyn HistoryCell>],
+        inserted: Range<usize>,
+    ) -> Range<usize> {
+        let existing = previous
             .iter()
             .map(EntryKey::cell)
             .collect::<std::collections::HashSet<_>>();
@@ -217,8 +269,7 @@ impl TranscriptView {
             return 0..0;
         }
         let preceding = &cells[..inserted.start];
-        let index = snapshot
-            .cells
+        let index = previous
             .iter()
             .rposition(|retained| {
                 is_session_history_prefix_cell(retained.as_ref())
@@ -226,9 +277,9 @@ impl TranscriptView {
             })
             .map_or(/*default*/ 0, |index| index + 1);
         let retained = index..index + older.len();
-        let mut extended = snapshot.cells.to_vec();
+        let mut extended = previous.to_vec();
         extended.splice(index..index, older);
-        snapshot.cells = extended.into();
+        *previous = extended.into();
         retained
     }
 }

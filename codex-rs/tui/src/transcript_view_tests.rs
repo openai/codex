@@ -491,6 +491,68 @@ fn hidden_initial_entries_do_not_add_a_separator_but_visible_entries_do() {
     assert_eq!(render(&mut view, &cells, /*width*/ 20, /*height*/ 5), frame);
 }
 
+pub(super) fn chat(view: &mut TranscriptView, cells: &[Arc<dyn HistoryCell>], rows: u16) -> Buffer {
+    let area = Rect::new(/*x*/ 0, /*y*/ 0, /*width*/ 20, rows);
+    let mut buffer = Buffer::empty(area);
+    view.render_with_turn_tip_space(area, &mut buffer, cells, /*tip*/ None);
+    buffer
+}
+
+pub(super) fn partial_chat(cells: &[Arc<dyn HistoryCell>], rows: u16) -> (TranscriptView, Buffer) {
+    let mut view = TranscriptView {
+        history: TranscriptHistoryState::Partial,
+        ..TranscriptView::default()
+    };
+    let frame = chat(&mut view, cells, rows);
+    (view, frame)
+}
+
+#[test]
+fn partial_history_fills_upward_above_the_live_tail() {
+    let mut cells = vec![cell(""), cell("Recent")];
+    let mut view = TranscriptView::default();
+    let tail = |text: &'static str| move |_| Some(vec![HyperlinkLine::from(text)]);
+    view.sync_live_tail(/*width*/ 20, /*key*/ None, tail("Live"));
+    view.history = TranscriptHistoryState::Partial;
+    let partial = chat(&mut view, &cells, /*rows*/ 6);
+    assert!(view.remaining_area().is_empty());
+    insta::assert_debug_snapshot!(text(&partial), @r#""\n\n\nRecent\n\nLive""#);
+    view.scroll(&cells, /*rows*/ -1);
+    view.sync_live_tail(/*width*/ 20, /*key*/ None, tail("New"));
+    assert_eq!(chat(&mut view, &cells, /*rows*/ 6), partial);
+    view.scroll(&cells, /*rows*/ -1);
+    view.begin_search();
+    let mut small = chat(&mut view, &cells, /*rows*/ 3);
+    cells.insert(/*index*/ 0, cell("Earlier"));
+    view.history_page_loaded(&cells, 0..1, /*inserted_images*/ None);
+    view.cancel_search();
+    view.render_passive(small.area, &mut small, &cells, /*inset*/ 0);
+    let mut loading = chat(&mut view, &cells, /*rows*/ 6);
+    assert_eq!(text(&loading), "\nEarlier\n\nRecent\n\nLive");
+    view.jump_to_latest();
+    view.render_passive(loading.area, &mut loading, &cells, /*inset*/ 1);
+    assert_eq!(text(&loading), "Earlier\n\nRecent\n\nNew\n");
+    view.history = TranscriptHistoryState::Complete;
+    assert_eq!(chat(&mut view, &cells, /*rows*/ 6), loading);
+}
+
+#[test]
+fn partial_history_removes_hidden_prompts_while_paused() {
+    let mut cells = vec![cell("context"), prompt("internal"), cell("reply")];
+    let (mut view, before) = partial_chat(&cells, /*rows*/ 10);
+    assert!(text(&before).contains("internal"));
+    view.scroll(&cells, /*rows*/ -1);
+    view.hide_prompts(&cells, &[1], |_| vec![1]);
+    cells.remove(/*index*/ 1);
+    view.restart_search();
+    view.history_loaded(&cells, 0..0);
+    cells.insert(/*index*/ 0, cell("Earlier"));
+    view.history_page_loaded(&cells, 0..1, /*inserted_images*/ None);
+    let frame = chat(&mut view, &cells, /*rows*/ 10);
+    assert!(!view.is_following());
+    insta::assert_debug_snapshot!(text(&frame), @r#""\n\n\n\n\nEarlier\n\ncontext\n\nreply""#);
+}
+
 #[test]
 fn reading_survives_prepend_and_new_output_then_returns_to_latest() {
     let mut cells = vec![cell("older\nline two"), cell("current\nlast line")];
@@ -1480,7 +1542,7 @@ fn parked_screen(
         active,
         |_| Vec::new(),
     );
-    view.render_passive(area, &mut buf, cells);
+    view.render_passive(area, &mut buf, cells, /*inset*/ 0);
     text(&buf).trim_end().to_owned()
 }
 

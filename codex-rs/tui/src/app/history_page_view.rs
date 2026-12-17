@@ -146,6 +146,20 @@ impl ThreadView {
                     .saturating_sub(removed_visible_users);
             }
         }
+        // A paused revision received the same older pages, but not newer prompts.
+        let current = &self.transcript_cells;
+        let hidden = |cells: &[Arc<dyn HistoryCell>]| {
+            let user = |cell: &Arc<dyn HistoryCell>| cell.as_any().is::<UserHistoryCell>();
+            let prompts = current
+                .iter()
+                .enumerate()
+                .filter(|(_, cell)| user(cell))
+                .take(cells.iter().filter(|c| user(c)).count())
+                .map(|(i, cell)| (indices.contains(&i), Arc::clone(cell)))
+                .collect();
+            hidden_transcript_indices(cells, prompts)
+        };
+        self.transcript_view.hide_prompts(current, &indices, hidden);
         for index in indices {
             self.transcript_cells.remove(index);
         }

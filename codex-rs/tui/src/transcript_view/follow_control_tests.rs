@@ -320,7 +320,7 @@ fn hidden_control_does_not_consume_clicks_and_drag_out_cancels() {
     ));
     // A multiline draft shrinks when this chat loses focus. The former control
     // row now belongs to the retained transcript.
-    view.render_passive(buf.area, &mut buf, &cells);
+    view.render_passive(buf.area, &mut buf, &cells, /*inset*/ 0);
     assert!(view.follow_control.area.is_none());
     assert!(
         view.handle_follow_control_mouse(MouseEvent {

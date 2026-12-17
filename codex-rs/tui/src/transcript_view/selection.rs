@@ -362,6 +362,8 @@ impl TranscriptView {
             }
             None => range,
         };
+        let painted = self.aligned_cells.clone();
+        let cells = painted.as_deref().unwrap_or(cells);
         let snapshot = self.capture_snapshot(cells);
         self.held_reading = None;
         let start = Anchor {
@@ -415,6 +417,7 @@ impl TranscriptView {
         }
         let empty = (selection.start.key, selection.start.offset)
             == (selection.end.key, selection.end.offset);
+        self.clamp_after_layout |= selection.snapshot.aligned_y.is_some();
         if empty && selection.resume_on_empty {
             self.position = Position::Latest;
             self.release_live_reading();
@@ -471,6 +474,7 @@ impl TranscriptView {
         if !selection.dragging {
             selection.clear_table_cell_scope();
             selection.pointer_origin_row = row;
+            selection.snapshot.aligned_y = self.aligned_cells.as_ref().map(|_| self.rows_area.y);
             selection.moved_vertically = false;
         }
         let cells = Arc::clone(&selection.snapshot.cells);
@@ -995,7 +999,7 @@ impl TranscriptView {
             };
             let area = Rect::new(
                 self.area.x,
-                self.area.y + y as u16,
+                self.rows_area.y + y as u16,
                 self.area.width,
                 /*height*/ 1,
             );
@@ -1049,7 +1053,12 @@ impl TranscriptView {
         row: u16,
         unit: SelectionUnit,
     ) -> Option<(Anchor, Arc<TextLayout>, usize, Range<usize>)> {
-        let row = row.saturating_sub(self.area.y) as usize;
+        let drag = self.selection.as_ref().filter(|s| s.dragging);
+        let top = drag
+            .filter(|s| !s.moved_vertically && s.pointer_origin_row == row)
+            .and_then(|s| s.snapshot.aligned_y)
+            .unwrap_or(self.rows_area.y);
+        let row = row.saturating_sub(top) as usize;
         let visible = self
             .visible
             .get(row.min(self.visible.len().saturating_sub(/*rhs*/ 1)))?;

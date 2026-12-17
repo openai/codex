@@ -6,6 +6,7 @@ use super::sidebar::PaneFocus;
 use super::sidebar::SidebarContent;
 use super::sidebar::SidebarLayout;
 use super::thread_views::ThreadView;
+use crate::bottom_pane;
 use crate::bottom_pane::FooterLayout;
 use crate::bottom_pane::StatusLineFocus;
 use crate::custom_terminal::Frame;
@@ -580,7 +581,36 @@ impl SidePaneLayout {
                 row.render(status_area, frame.buffer);
             }
         }
-        view.render_passive(transcript, frame.buffer, &peer.transcript_cells);
+        // Keep clicks on the same text when focus restores the composer and wraps around a pet.
+        let (cells, mut inset) = (&peer.transcript_cells, 0);
+        if !watch_only && view.history.has_unloaded_history() {
+            let (width, cap) = (widget.history_wrap_width(area.width), transcript.height);
+            if width < area.width && view.dot_content_height(cells, area.width, cap) < cap {
+                transcript.width = width;
+            }
+            let mut gap = bottom_pane::ComposerGap::default();
+            if widget.no_modal_or_popup_active() {
+                let now = std::time::Instant::now();
+                let hint = widget.usage_notice(width.saturating_sub(2)).map(Into::into);
+                gap.needs_separator = view.composer_gap_has_content(width, hint.as_ref(), now);
+            }
+            let cols = bottom_pane::inset_footer_hint_area(area).width;
+            let footer = view.footer_with_navigation(cols, crate::motion::MotionMode::Reduced, "");
+            let bottom = widget.bottom_pane_renderable(bottom_pane::ComposerRenderOptions {
+                footer: footer.as_ref(),
+                composer_gap: Some(&gap),
+                command_popup_placement: if view.has_active_interaction() {
+                    bottom_pane::CommandPopupPlacement::Hidden
+                } else {
+                    bottom_pane::CommandPopupPlacement::Overlay
+                },
+                max_height: Some(composer_height_limit(area.height)),
+                ..Default::default()
+            });
+            let reserved = area.height - transcript.height;
+            inset = bottom.desired_height(area.width).saturating_sub(reserved);
+        }
+        view.render_passive(transcript, frame.buffer, cells, inset);
         frame.image_placements.extend(view.image_placements());
 
         let composer = Rect {

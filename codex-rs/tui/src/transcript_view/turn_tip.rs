@@ -32,7 +32,7 @@ impl TranscriptView {
             },
             buf,
             cells,
-            RenderContent::Transcript,
+            RenderContent::Conversation(/*inset*/ 0),
         );
         // The final viewport includes prompt-header and footer reservations. Let the tip yield
         // rather than leave only completion metadata visible on a short terminal.
@@ -40,7 +40,7 @@ impl TranscriptView {
             && self.visible.first().is_none_or(|row| row.key == key)
         {
             self.turn_tip_key = None;
-            self.paint_rows(area, buf, cells, RenderContent::Transcript);
+            self.paint_rows(area, buf, cells, RenderContent::Conversation(/*inset*/ 0));
             return None;
         }
         tip?;
@@ -51,7 +51,7 @@ impl TranscriptView {
                 .position(|row| row.key == key && row.row == 0)?,
             None => self.visible.len(),
         };
-        let y = self.area.y.saturating_add(row as u16);
+        let y = self.rows_area.y.saturating_add(row as u16);
         (self.tail_visible && !self.visible.is_empty() && y < area.bottom()).then_some(Rect::new(
             self.area.x,
             y,

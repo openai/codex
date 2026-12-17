@@ -7,6 +7,7 @@ use super::*;
 
 #[derive(Clone)]
 pub(super) struct ViewSnapshot {
+    pub(super) aligned_y: Option<u16>,
     pub(super) cells: Arc<[Arc<dyn HistoryCell>]>,
     pub(super) pinned: HashMap<EntryKey, Arc<TextLayout>>,
     pub(super) activities: HashMap<EntryKey, Arc<[String]>>,
@@ -113,6 +114,7 @@ impl TranscriptView {
             pinned.insert(anchor.key, base);
         }
         ViewSnapshot {
+            aligned_y: self.aligned_cells.as_ref().map(|_| self.rows_area.y),
             cells,
             pinned,
             activities,
@@ -125,8 +127,11 @@ impl TranscriptView {
 
     /// Hold the exact revision the reader saw across a fresh subscription.
     pub(crate) fn take_for_replay(&mut self, parked: &[Arc<dyn HistoryCell>]) -> Self {
+        let following = self.is_following() && self.history.has_unloaded_history();
         if matches!(self.position, Position::Reading(_)) && self.snapshot().is_none() {
             self.held_reading = Some(self.capture_snapshot(parked));
+        } else if following && self.aligned_cells.is_none() {
+            self.visible.clear();
         }
         std::mem::take(self)
     }
@@ -177,6 +182,16 @@ impl TranscriptView {
                 if !self.is_search_expanded(anchor.key) {
                     snapshot.pinned.insert(anchor.key, layout);
                 }
+                self.held_reading = Some(snapshot);
+            }
+        } else if self.aligned_cells.is_some()
+            && !self.search.has_active_query()
+            && self.visible_dot_message(cells).is_none()
+        {
+            // Pause new output on scroll. Stable Find matches already retain their context.
+            if self.held_reading.is_none() {
+                let mut snapshot = self.capture_snapshot(cells);
+                snapshot.pinned.remove(&anchor.key);
                 self.held_reading = Some(snapshot);
             }
         } else if self.held_reading.is_some()

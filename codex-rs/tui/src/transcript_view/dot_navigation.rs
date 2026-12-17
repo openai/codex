@@ -70,7 +70,8 @@ impl TranscriptView {
         let snapshot = self.snapshot_cells();
         let cells = snapshot.as_deref().unwrap_or(cells);
         let mut height = 0;
-        for index in 0..cells.len() {
+        // Conversations can also have a live tail at cells.len().
+        for index in 0..=cells.len() {
             if let Some(layout) = self.layout(cells, index) {
                 height += layout.row_count();
                 if height >= usize::from(cap) {
@@ -282,7 +283,7 @@ impl TranscriptView {
         let snapshot = self.snapshot_cells();
         let cells = snapshot.as_deref().unwrap_or(cells);
         // A live update may have moved the painted message before the press arrives.
-        if let Some(row) = self.visible.get(usize::from(position.y - self.area.y))
+        if let Some(row) = self.visible_row(position.y)
             && row.row >= usize::from(row.layout.separated)
             && let Some(frame) = &row.layout.dot_frame
             && let Some(index) = cells.iter().position(|cell| {
@@ -643,7 +644,7 @@ impl TranscriptView {
             if b.message.id != focus.id {
                 focus.id = b.message.id.clone();
             }
-            let y = self.area.y + y as u16;
+            let y = self.rows_area.y + y as u16;
             let Some(frame) = &row.layout.dot_frame else {
                 if self.area.width > 0 {
                     let cell = &mut buf[(self.area.x, y)];
