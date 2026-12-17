@@ -56,4 +56,3 @@ Scenario: A user requests the bundled statusline skill by name.
     Exercise `tools/list` and `resources/read` with a representative snapshot. After adding the server, star... file, restart its stdio process to load the changes. [hash=303220aff844fc0c]
 
     </skill>
-08:configuration_update:reasoning={"effort":"low"}

@@ -90,23 +90,22 @@ Settings:
     </environment_context>
 07:message/user:
     Plan the release.
-08:configuration_update:reasoning={"effort":"low"}
 -- request 2 (turn; Unchanged policy A) --
-09:message/assistant:
+08:message/assistant:
     Plan ready.
-10:message/user:
+09:message/user:
     Check the plan.
 -- request 3 (turn; Policy B appends to existing history) --
-11:message/assistant:
+10:message/assistant:
     Plan checked.
-12:message/developer:
+11:message/developer:
     <scenario_instructions>scenario_prefix: B</scenario_instructions>
-13:message/user:
+12:message/user:
     Update the plan.
 -- request 4 (compaction; Compaction request) --
-14:message/assistant:
+13:message/assistant:
     Plan updated.
-15:compaction_trigger
+14:compaction_trigger
 
 ## Window 2 (after request 4: input diverged at item 02)
 Settings: unavailable (items only)

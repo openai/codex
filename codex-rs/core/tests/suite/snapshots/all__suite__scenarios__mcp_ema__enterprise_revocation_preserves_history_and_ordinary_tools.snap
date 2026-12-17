@@ -59,10 +59,9 @@ Settings:
     <ENVIRONMENT_CONTEXT>
 05:message/user:
     List my work events.
-06:configuration_update:reasoning={"effort":"low"}
 -- request 2 (turn) --
-07:function_call/mcp__enterprise.calendar_list_events:{}
-08:function_call_output:Wall time: <DURATION> seconds
+06:function_call/mcp__enterprise.calendar_list_events:{}
+07:function_call_output:Wall time: <DURATION> seconds
     Output:
     {"_codex_apps":null}
 
@@ -83,17 +82,16 @@ Settings: relative to window 1
     <ENVIRONMENT_CONTEXT>
 05:message/user:
     List my work events.
-06:configuration_update:reasoning={"effort":"low"}
-07:function_call/mcp__enterprise.calendar_list_events:{}
-08:function_call_output:Wall time: <DURATION> seconds
+06:function_call/mcp__enterprise.calendar_list_events:{}
+07:function_call_output:Wall time: <DURATION> seconds
     Output:
     {"_codex_apps":null}
-09:message/assistant:
+08:message/assistant:
     Here are your work events.
-10:message/user:
+09:message/user:
     List my other calendar events.
 -- request 4 (turn) --
-11:function_call/mcp__ordinary.calendar_list_events:{}
-12:function_call_output:Wall time: <DURATION> seconds
+10:function_call/mcp__ordinary.calendar_list_events:{}
+11:function_call_output:Wall time: <DURATION> seconds
     Output:
     {"_codex_apps":null}

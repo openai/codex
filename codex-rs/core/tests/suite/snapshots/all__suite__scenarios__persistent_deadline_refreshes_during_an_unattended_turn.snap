@@ -48,33 +48,32 @@ Scenario: Persistent renews the deadline at 12 and 24 hours without user input. 
     Wait a full day and tell me when it has elapsed.
 07:message/developer:
     <current_time_reminder>It is 2026-06-17 17:34:15 UTC.</current_time_reminder>
-08:configuration_update:reasoning={"effort":"disabled"}
 -- request 2 (turn) --
-09:function_call/clock.sleep:{"duration_ms":43199000}
-10:function_call_output:Wall time: <DURATION> seconds
+08:function_call/clock.sleep:{"duration_ms":43199000}
+09:function_call_output:Wall time: <DURATION> seconds
     Sleep completed.
-11:message/developer:
+10:message/developer:
     <current_time_reminder>It is 2026-06-18 05:34:14 UTC.</current_time_reminder>
 -- request 3 (turn) --
-12:function_call/clock.sleep:{"duration_ms":1000}
-13:function_call_output:Wall time: <DURATION> seconds
+11:function_call/clock.sleep:{"duration_ms":1000}
+12:function_call_output:Wall time: <DURATION> seconds
     Sleep completed.
-14:message/developer:
+13:message/developer:
     <developer_instructions>Finish by 2026-06-19 05:34:15 UTC. This replaces the previous task deadline.</developer_instructions>
 -- request 4 (turn) --
-15:function_call/clock.sleep:{"duration_ms":43200000}
-16:function_call_output:Wall time: <DURATION> seconds
+14:function_call/clock.sleep:{"duration_ms":43200000}
+15:function_call_output:Wall time: <DURATION> seconds
     Sleep completed.
-17:message/developer:
+16:message/developer:
     <current_time_reminder>It is 2026-06-18 17:34:15 UTC.</current_time_reminder>
-18:message/developer:
+17:message/developer:
     <developer_instructions>Finish by 2026-06-19 17:34:15 UTC. This replaces the previous task deadline.</developer_instructions>
 -- request 5 (turn) --
-19:message/assistant:
+18:message/assistant:
     The full day has elapsed.
-20:message/developer:
+19:message/developer:
     <developer_instructions>Check the clock before reporting completion.</developer_instructions>
 
     Finish by 2026-06-19 17:34:15 UTC.
-21:message/user:
+20:message/user:
     When did the wait finish?

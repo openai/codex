@@ -468,10 +468,7 @@ text(await answer);"#,
     // The top-level effort stays pinned. The appended updates govern each request.
     assert_eq!(
         requests[4].inputs_of_type("configuration_update"),
-        [
-            effort_update(ReasoningEffort::Medium),
-            effort_update(ReasoningEffort::High),
-        ]
+        [effort_update(ReasoningEffort::High)]
     );
     assert_eq!(
         fs::read_to_string(path)?,
@@ -589,10 +586,7 @@ text({reasoning_effort, max_concurrent_subagents, updatable});"#),
     );
     assert_eq!(
         requests[2].inputs_of_type("configuration_update"),
-        [
-            effort_update(ReasoningEffort::Medium),
-            effort_update(ReasoningEffort::Low),
-        ]
+        [effort_update(ReasoningEffort::Low)]
     );
     assert_eq!(
         fs::read_to_string(test.home.path().join("config.toml"))?,

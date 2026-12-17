@@ -36,17 +36,16 @@ Scenario: With retention disabled, the client can still send retain=true. Tool o
 05:message/user:
     <ENVIRONMENT_CONTEXT>
 06:function_call_output/codex_app.send_message_to_thread:Investigate the failing tests; report your findings without changing files.
-07:configuration_update:reasoning={"effort":"low"}
 -- request 2 (turn) --
-08:message/assistant:
+07:message/assistant:
     I will investigate the tests.
-09:function_call_output/codex_app.task_details:Investigate the failing tests carefully. Investigate the failing tests carefully. Investigate the failin...s carefully. Investigate the failing tests carefully. [hash=3c65017b6f98a38f]
+08:function_call_output/codex_app.task_details:Investigate the failing tests carefully. Investigate the failing tests carefully. Investigate the failin...s carefully. Investigate the failing tests carefully. [hash=3c65017b6f98a38f]
 -- request 3 (turn) --
-10:message/assistant:
+09:message/assistant:
     I will use those task details.
-11:function_call_output/codex_app.send_message_to_thread:Report your findings without changing files.
+10:function_call_output/codex_app.send_message_to_thread:Report your findings without changing files.
 
-## Window 2 (after request 3: input diverged at item 11)
+## Window 2 (after request 3: input diverged at item 10)
 -- request 4 (compaction) --
 00:additional_tools/developer (3; hash=201f29b5f1f92e3f):
         - namespace/functions; hash=7611e06869d676cc
@@ -78,15 +77,14 @@ Scenario: With retention disabled, the client can still send retain=true. Tool o
 05:message/user:
     <ENVIRONMENT_CONTEXT>
 06:function_call_output/codex_app.send_message_to_thread:Investigate the failing tests; report your findings without changing files.
-07:configuration_update:reasoning={"effort":"low"}
-08:message/assistant:
+07:message/assistant:
     I will investigate the tests.
-09:function_call_output/codex_app.task_details:Investigate the failing tests carefully. Investigate the failing tests carefully. Investigate the failin...s carefully. Investigate the failing tests carefully. [hash=3c65017b6f98a38f]
-10:message/assistant:
+08:function_call_output/codex_app.task_details:Investigate the failing tests carefully. Investigate the failing tests carefully. Investigate the failin...s carefully. Investigate the failing tests carefully. [hash=3c65017b6f98a38f]
+09:message/assistant:
     I will use those task details.
-11:function_call_output/codex_app.send_message_to_thread:Output exceeded the available model context and was truncated
-12:function_call_output/example.progress:Output exceeded the available model context and was truncated
-13:compaction_trigger
+10:function_call_output/codex_app.send_message_to_thread:Output exceeded the available model context and was truncated
+11:function_call_output/example.progress:Output exceeded the available model context and was truncated
+12:compaction_trigger
 
 ## Window 3 (after request 4: input diverged at item 06)
 -- request 5 (turn) --

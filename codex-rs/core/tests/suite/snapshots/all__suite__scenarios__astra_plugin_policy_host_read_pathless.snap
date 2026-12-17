@@ -96,12 +96,11 @@ Settings:
     </environment_context>
 06:message/user:
     Plan a team kickoff. Which planning skills are available?
-07:configuration_update:reasoning={"effort":"low"}
 -- request 2 (turn) --
-08:custom_tool_call/exec:const result = await tools.skills__list({authority: {kind: "host"}, plugin: "calendar"});
+07:custom_tool_call/exec:const result = await tools.skills__list({authority: {kind: "host"}, plugin: "calendar"});
     text(result.skills.map(skill => skill.package));
     text((await tools.skills__read({package: result.skills[0].package})).contents);
-09:custom_tool_call_output:Script completed
+08:custom_tool_call_output:Script completed
     Wall time <DURATION> seconds
     Output:
      | ["calendar:agenda"] | ---

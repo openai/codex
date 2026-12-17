@@ -105,9 +105,8 @@ Settings:
     </environment_context>
 06:message/user:
     Which skills are available?
-07:configuration_update:reasoning={"effort":"low"}
 -- request 2 (turn) --
-08:message/assistant:
+07:message/assistant:
     Skills are available.
-09:message/user:
+08:message/user:
     Are those same skills still available?

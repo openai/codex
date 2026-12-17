@@ -39,9 +39,8 @@ Scenario: One approval changes both settings for this turn and later turns in th
     <ENVIRONMENT_CONTEXT>
 06:message/user:
     Use high effort and allow eight helpers for this session.
-07:configuration_update:reasoning={"effort":"medium"}
 -- request 2 (turn) --
-08:custom_tool_call/exec:text(ALL_TOOLS.filter(t => t.name.startsWith("codex_settings__")).map(t => t.name));
+07:custom_tool_call/exec:text(ALL_TOOLS.filter(t => t.name.startsWith("codex_settings__")).map(t => t.name));
     const {supported_reasoning_efforts, ...before} = await tools.codex_settings__list({});
     function sortKeys(value) {
       if (Array.isArray(value)) return value.map(sortKeys);
@@ -53,22 +52,22 @@ Scenario: One approval changes both settings for this turn and later turns in th
     text(sortKeys(await tools.codex_settings__update({reasoning_effort: "high", max_concurrent_subagents: 8})));
     const {reasoning_effort, max_concurrent_subagents} = await tools.codex_settings__list({});
     text({reasoning_effort, max_concurrent_subagents});
-09:custom_tool_call_output:Script completed
+08:custom_tool_call_output:Script completed
     Wall time <DURATION> seconds
     Output:
      | ["codex_settings__list","codex_settings__update"] | {"max_concurrent_subagents":3,"reasoning_effort":"medium","updatable":["reasoning_effort","max_concurrent_subagents"]} | ["low","medium","high","xhigh","max","ultra"] | {"saved_as_default":false,"scope":"This session, including later turns until the chat unloads.","updated...x_concurrent_subagents":8,"reasoning_effort":"high"}} [hash=a24fc0a3b9709d23] | {"reasoning_effort":"high","max_concurrent_subagents":8}
-10:message/developer:
+09:message/developer:
     <MULTI_AGENT_ROLE>
-11:message/developer:
+10:message/developer:
     <MULTI_AGENT_MODE>
-12:configuration_update:reasoning={"effort":"high"}
+11:configuration_update:reasoning={"effort":"high"}
 -- request 3 (turn) --
-13:message/user:
+12:message/user:
     Which settings are active now?
 -- request 4 (turn) --
-14:custom_tool_call/exec:const {reasoning_effort, max_concurrent_subagents} = await tools.codex_settings__list({});
+13:custom_tool_call/exec:const {reasoning_effort, max_concurrent_subagents} = await tools.codex_settings__list({});
     text({reasoning_effort, max_concurrent_subagents});
-15:custom_tool_call_output:Script completed
+14:custom_tool_call_output:Script completed
     Wall time <DURATION> seconds
     Output:
      | {"reasoning_effort":"high","max_concurrent_subagents":8}

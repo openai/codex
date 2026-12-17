@@ -37,9 +37,8 @@ Scenario: Astra receives new user input after its unfinished response is interru
     <ENVIRONMENT_CONTEXT>
 06:message/user:
     Draft a launch update.
-07:configuration_update:reasoning={"effort":"low"}
 -- request 2 (request) --
-08:message/assistant:
+07:message/assistant:
     I will draft the update.
-09:message/user:
+08:message/user:
     Make it a customer update.

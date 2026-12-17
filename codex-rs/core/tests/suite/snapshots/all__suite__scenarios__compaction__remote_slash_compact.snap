@@ -88,14 +88,13 @@ Settings:
     </environment_context>
 06:message/user:
     Plan the release.
-07:configuration_update:reasoning={"effort":"low"}
 -- request 2 (compaction; Remote /compact request) --
-08:message/assistant:
+07:message/assistant:
     The release plan has three steps.
-09:function_call/check_release:{}
-10:function_call_output:The release candidate passed.
-11:agent_message
-12:compaction_trigger
+08:function_call/check_release:{}
+09:function_call_output:The release candidate passed.
+10:agent_message
+11:compaction_trigger
 
 ## Window 2 (after request 2: input diverged at item 07)
 Settings: same as window 1

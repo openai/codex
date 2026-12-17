@@ -119,11 +119,10 @@ Scenario: Astra sees two environments with different permissions. One workspace 
     </environment_context>
 06:message/user:
     Ask before continuing in the other workspace.
-07:configuration_update:reasoning={"effort":"low"}
 -- request 2 (turn) --
-08:function_call/functions.request_user_input:{"questions":[{"header":"Continue","id":"continue","options":[{"description":"Continue working.","label"...o"}],"question":"Continue in the other workspace?"}]} [hash=028e565351844d96]
-09:function_call_output:{"answers":{"continue":{"answers":["Yes"]}}}
-10:message/developer:
+07:function_call/functions.request_user_input:{"questions":[{"header":"Continue","id":"continue","options":[{"description":"Continue working.","label"...o"}],"question":"Continue in the other workspace?"}]} [hash=028e565351844d96]
+08:function_call_output:{"answers":{"continue":{"answers":["Yes"]}}}
+09:message/developer:
     <permissions instructions><environment id="environment-b">
 
     Filesystem sandboxing defines which files can be read or written. `sandbox_mode` is `read-only`: The san... permits reading files. Network access is restricted. [hash=be7da4425f89053c]
@@ -141,7 +140,7 @@ Scenario: Astra sees two environments with different permissions. One workspace 
     - ["gh", "pr", "check"]
     - ["cargo", "test"]
     </environment></permissions instructions>
-11:message/user:
+10:message/user:
     <environment_context>
       <environments>
         <environment id="environment-b">
@@ -155,9 +154,9 @@ Scenario: Astra sees two environments with different permissions. One workspace 
       <timezone><HOST_TIMEZONE></timezone>
     </environment_context>
 -- request 3 (turn) --
-12:message/assistant:
+11:message/assistant:
     I continued in the other workspace.
-13:message/developer:
+12:message/developer:
     <permissions instructions><environment id="environment-b">
 
     Filesystem sandboxing defines which files can be read or written. `sandbox_mode` is `workspace-write`: T...ctories requires approval. Network access is enabled. [hash=4bea877c3f99797a]
@@ -175,7 +174,7 @@ Scenario: Astra sees two environments with different permissions. One workspace 
     - ["cargo", "test"]
      The writable root is `<CWD 2>`.
     </environment></permissions instructions>
-14:message/user:
+13:message/user:
     <environment_context>
       <environments>
         <environment id="environment-b">
@@ -188,10 +187,10 @@ Scenario: Astra sees two environments with different permissions. One workspace 
       <current_date><CURRENT_DATE></current_date>
       <timezone><HOST_TIMEZONE></timezone>
     </environment_context>
-15:message/user:
+14:message/user:
     Which workspace are you using now?
 -- request 4 (turn) --
-16:message/assistant:
+15:message/assistant:
     I am back in the original workspace.
-17:message/user:
+16:message/user:
     Check the same workspaces again.

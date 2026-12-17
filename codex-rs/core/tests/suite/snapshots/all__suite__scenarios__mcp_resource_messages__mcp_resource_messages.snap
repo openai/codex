@@ -69,25 +69,24 @@ Settings:
     </environment_context>
 03:message/user:
     List available MCP resources and templates.
-04:configuration_update:reasoning={"effort":"low"}
 -- request 2 (turn) --
-05:custom_tool_call/exec:text(await tools.mcp_utils__list_mcp_resources({}));
+04:custom_tool_call/exec:text(await tools.mcp_utils__list_mcp_resources({}));
     text(await tools.mcp_utils__list_mcp_resource_templates({}));
-06:custom_tool_call_output:Script completed
+05:custom_tool_call_output:Script completed
     Wall time <DURATION> seconds
     Output:
      | {"resources":[],"deferredServers":["resources"]} | {"resourceTemplates":[],"deferredServers":["resources"]}
 -- request 3 (turn) --
-07:message/user:
+06:message/user:
     Query the deferred server by name and read its example note.
 -- request 4 (turn) --
-08:custom_tool_call/exec:text(await tools.mcp_utils__list_mcp_resources({"server":"resources"}));
+07:custom_tool_call/exec:text(await tools.mcp_utils__list_mcp_resources({"server":"resources"}));
     text(await tools.mcp_utils__list_mcp_resource_templates({"server":"resources"}));
     text(await tools.mcp_utils__read_mcp_resource({"server":"resources","uri":"memo://codex/example-note"}));
     const resourceTools = ALL_TOOLS.filter(({ name }) =>
         name.startsWith("mcp_utils__list_mcp_resource") || name === "mcp_utils__read_mcp_resource");
     text(resourceTools);
-09:custom_tool_call_output:Script completed
+08:custom_tool_call_output:Script completed
     Wall time <DURATION> seconds
     Output:
      | {"server":"resources","resources":[{"server":"resources","uri":"memo://codex/example-note","name":"examp...ed for integration tests.","mimeType":"text/plain"}]} [hash=75d187638a7af2d4] | {"server":"resources","resourceTemplates":[{"server":"resources","uriTemplate":"memo://codex/{slug}","na... resources used in tests.","mimeType":"text/plain"}]} [hash=b1c7082eb114fc9b] | {"server":"resources","uri":"memo://codex/example-note","contents":[{"uri":"memo://codex/example-note","...mple MCP resource served by the rmcp test server."}]} [hash=45385fc57640b555] | [{"name":"mcp_utils__list_mcp_resource_templates","description":"Catalog instructions for list_mcp_resou...ry.\\n  uri: string;\\n}): Promise<unknown>; };\\n```"}] [hash=01286babbf809168]

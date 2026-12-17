@@ -89,13 +89,12 @@ Settings:
     </environment_context>
 05:message/user:
     Find calendar timezone option 99, call it with UTC, then yield and wait for completion.
-06:configuration_update:reasoning={"effort":"low"}
 -- request 2 (turn) --
-07:custom_tool_call/exec:const result = await tools.tool_search({query: "calendar_timezone_option_99", limit: 1});
+06:custom_tool_call/exec:const result = await tools.tool_search({query: "calendar_timezone_option_99", limit: 1});
     store("calendarToolName", result.tools[0].name);
     text(result.tools[0].name);
     text(result.tools[0].description);
-08:custom_tool_call_output:Script completed
+07:custom_tool_call_output:Script completed
     Wall time <DURATION> seconds
     Output:
      | mcp__codex_apps__calendar_timezone_option_99 | Read timezone option 99.
@@ -107,16 +106,16 @@ Settings:
     declare const tools: { mcp__codex_apps__calendar_timezone_option_99(args: { filter?: null | ({ [key: str... | { name: string; }; }): Promise<CallToolResult>; }; [hash=dda77255e49c6392]
     ```
 -- request 3 (turn) --
-09:custom_tool_call/exec:const name = load("calendarToolName");
+08:custom_tool_call/exec:const name = load("calendarToolName");
     text((await tools[name]({ timezone: "UTC", filter: null, objectFilter: {} })).content[0].text);
     text('started'); yield_control(); text('finished');
-10:custom_tool_call_output:Script running with cell ID 2
+09:custom_tool_call_output:Script running with cell ID 2
     Wall time <DURATION> seconds
     Output:
      | called calendar_timezone_option_99 for  at  with | started
 -- request 4 (turn) --
-11:function_call/functions.wait:{"cell_id":"2"}
-12:function_call_output:Script completed
+10:function_call/functions.wait:{"cell_id":"2"}
+11:function_call_output:Script completed
     Wall time <DURATION> seconds
     Output:
      | finished

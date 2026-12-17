@@ -105,33 +105,32 @@ Settings:
     </environment_context>
 06:message/user:
     Inspect the available skills.
-07:configuration_update:reasoning={"effort":"low"}
 -- request 2 (turn) --
-08:message/developer:
+07:message/developer:
     <skills_instructions>
     ## Host skills update
     ### Added or updated skills:
     - release-notes: Draft release notes grouped by feature and bug fix. (file: r0/release-notes/SKILL.md)
     </skills_instructions>
-09:message/user:
+08:message/user:
     Check the release-notes skill.
 -- request 3 (turn) --
-10:message/developer:
+09:message/developer:
     <skills_instructions>
     ## Host skills update
     ### Added or updated skills:
     - incident-summary: Summarize incidents and follow-up actions. (file: r0/incident-summary/SKILL.md)
     </skills_instructions>
-11:message/user:
+10:message/user:
     Check the incident-summary skill.
 -- request 4 (turn) --
-12:message/user:
+11:message/user:
     List the available skills after removing browser-testing.
 -- request 5 (turn) --
-13:message/user:
+12:message/user:
     Continue with the same skills.
 -- request 6 (turn) --
-14:message/user:
+13:message/user:
     <environment_context>
       <cwd><CWD 2></cwd>
       <shell><HOST_SHELL></shell>
@@ -139,11 +138,11 @@ Settings:
       <timezone><HOST_TIMEZONE></timezone>
       <filesystem><workspace_roots><root><CWD 2></root></workspace_roots><permission_profile type="disabled"...e="unrestricted" /></permission_profile></filesystem> [hash=46e2a5c52f0891de]
     </environment_context>
-15:message/user:
+14:message/user:
     Resume with the same skills.
-16:configuration_update:reasoning={"effort":"low"}
+15:configuration_update:reasoning={"effort":"low"}
 -- request 7 (compaction) --
-17:compaction_trigger
+16:compaction_trigger
 
 ## Window 2 (after request 7: input diverged at item 02)
 Settings: same as window 1

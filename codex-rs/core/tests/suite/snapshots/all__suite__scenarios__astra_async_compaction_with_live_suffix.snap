@@ -40,13 +40,12 @@ Scenario: Astra compacts a completed launch-notes turn in the background. The us
     Draft the launch notes.
 07:message/developer:
     cutoff_budget: 400 tokens remain.
-08:configuration_update:reasoning={"effort":"low"}
 -- request 2 (request) --
-09:message/assistant:
+08:message/assistant:
     I drafted the launch notes.
-10:compaction_trigger
+09:compaction_trigger
 
-## Window 2 (after request 2: input diverged at item 10)
+## Window 2 (after request 2: input diverged at item 09)
 -- request 3 (request) --
 00:additional_tools/developer (3; hash=201f29b5f1f92e3f):
         - namespace/functions; hash=7611e06869d676cc
@@ -82,14 +81,13 @@ Scenario: Astra compacts a completed launch-notes turn in the background. The us
     Draft the launch notes.
 07:message/developer:
     cutoff_budget: 400 tokens remain.
-08:configuration_update:reasoning={"effort":"low"}
-09:message/assistant:
+08:message/assistant:
     I drafted the launch notes.
-10:message/developer[3]:
+09:message/developer[3]:
     [01] <COLLABORATION_MODE>
     [02] cutoff_budget: 350 tokens remain.
     [03] install_budget: 350 tokens remain.
-11:message/user:
+10:message/user:
     Check who can finish the notes.
 
 ## Window 3 (after request 3: input diverged at item 02)

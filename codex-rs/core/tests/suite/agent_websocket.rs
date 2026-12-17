@@ -1201,9 +1201,13 @@ async fn websocket_first_turn_skips_unsent_prewarm_during_handshake() -> Result<
     assert!(first.get("generate").is_none());
     assert!(first.get("previous_response_id").is_none());
     assert_eq!(first["reasoning"]["effort"], "high");
-    assert!(first["input"].as_array().unwrap().contains(
-        &super::reasoning_effort_override::effort_update(ReasoningEffort::High)
-    ));
+    assert!(
+        first["input"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item["type"] != "configuration_update")
+    );
     server.shutdown().await;
     Ok(())
 }

@@ -47,20 +47,19 @@ Scenario: Persistent keeps standing guidance across turns and renews the deadlin
     Verify the report.
 07:message/developer:
     <current_time_reminder>It is 2026-06-17 17:35:15 UTC.</current_time_reminder>
-08:configuration_update:reasoning={"effort":"disabled"}
 -- request 2 (turn) --
-09:function_call/clock.curr_time:{}
-10:function_call_output:It is 2026-06-17 17:36:15 UTC.
-11:message/developer:
+08:function_call/clock.curr_time:{}
+09:function_call_output:It is 2026-06-17 17:36:15 UTC.
+10:message/developer:
     <current_time_reminder>It is 2026-06-17 17:37:15 UTC.</current_time_reminder>
 -- request 3 (turn) --
-12:message/assistant:
+11:message/assistant:
     Verified.
-13:message/developer:
+12:message/developer:
     <developer_instructions>Cross-check the figures.</developer_instructions>
 
     Finish by 2026-06-17 18:38:15 UTC.
-14:message/user:
+13:message/user:
     Verify the revised report.
-15:message/developer:
+14:message/developer:
     <current_time_reminder>It is 2026-06-17 17:39:15 UTC.</current_time_reminder>

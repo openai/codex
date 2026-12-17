@@ -64,10 +64,9 @@ Settings:
     </environment_context>
 05:message/user:
     Prepare a worker with my instructions.
-06:configuration_update:reasoning={"effort":"low"}
 -- request 2 (turn) --
-07:function_call/host_spawn:{}
-08:function_call_output:Done.
+06:function_call/host_spawn:{}
+07:function_call_output:Done.
 
 ## Window 2 (after request 2: input diverged at item 00)
 Settings: relative to window 1

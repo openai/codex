@@ -44,12 +44,11 @@ Scenario: A synchronous MCP SessionStart hook returns a public status and marked
     [02] <ENVIRONMENT_CONTEXT>
 09:message/user:
     Load the context.
-10:configuration_update:reasoning={"effort":"low"}
 -- request 2 (turn) --
-11:message/assistant:
+10:message/assistant:
     Context loaded.
-12:message/user:
+11:message/user:
     <ENVIRONMENT_CONTEXT>
-13:message/user:
+12:message/user:
     Use the context again.
-14:configuration_update:reasoning={"effort":"low"}
+13:configuration_update:reasoning={"effort":"low"}

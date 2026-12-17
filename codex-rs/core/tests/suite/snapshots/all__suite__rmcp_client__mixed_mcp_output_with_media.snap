@@ -23,13 +23,12 @@ Scenario: Direct MCP page comparison with JSON, before and after images, text, a
     <ENVIRONMENT_CONTEXT>
 05:message/user:
     Compare the two versions of the page.
-06:configuration_update:reasoning={"effort":"low"}
 -- request 2 (turn; Tool result) --
-07:function_call/mcp__pages.compare_pages:{}
-08:function_call_output:Wall time: <DURATION> seconds
+06:function_call/mcp__pages.compare_pages:{}
+07:function_call_output:Wall time: <DURATION> seconds
     Output: | {"changed":true} | <input_image> | The page changed | <input_image> | <input_audio>
 -- request 3 (turn; Follow-up turn) --
-09:message/assistant:
+08:message/assistant:
     The page changed.
-10:message/user:
+09:message/user:
     What changed?

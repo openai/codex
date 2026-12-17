@@ -41,7 +41,6 @@ Scenario: Available file references pass through. A later request replaces missi
     [03] <input_image:file_id>
     [04] <input_image:file_id>
     [05] <input_image:file_id>
-07:configuration_update:reasoning={"effort":"low"}
 
 ## Window 2 (after request 1: input diverged at item 06)
 -- request 2 (turn) --
@@ -80,8 +79,7 @@ Scenario: Available file references pass through. A later request replaces missi
     [03] <input_image:file_id>
     [04] [image unavailable]
     [05] <input_image:file_id>
-07:configuration_update:reasoning={"effort":"low"}
-08:message/assistant:
+07:message/assistant:
     The images are available.
-09:message/user:
+08:message/user:
     Compare them again.

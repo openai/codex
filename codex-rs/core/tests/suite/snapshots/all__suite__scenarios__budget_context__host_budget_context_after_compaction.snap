@@ -50,19 +50,18 @@ Scenario: Core renders the host's roster with native World State cadence. Compac
     <rollout_budget>
     You have 1000 weighted tokens left in the shared session token budget.
     </rollout_budget>
-08:configuration_update:reasoning={"effort":"low"}
 -- request 2 (turn) --
-09:message/user:
+08:message/user:
     Continue planning.
 -- request 3 (turn) --
-10:message/developer:
+09:message/developer:
     <rollout_budget>
     You have 400 weighted tokens left in the shared session token budget.
     </rollout_budget>
-11:message/user:
+10:message/user:
     Check the release plan.
 -- request 4 (compaction) --
-12:compaction_trigger
+11:compaction_trigger
 
 ## Window 2 (after request 4: input diverged at item 02)
 -- request 5 (turn) --

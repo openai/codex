@@ -132,10 +132,7 @@ async fn check_side_chat_first_request(storage: SideChatStorage) -> Result<()> {
     assert!(child.input().starts_with(&parent_request.input()));
     assert_eq!(
         child.inputs_of_type("configuration_update"),
-        vec![
-            json!({"type": "configuration_update", "reasoning": {"effort": "disabled"}}),
-            json!({"type": "configuration_update", "reasoning": {"effort": "low"}}),
-        ]
+        vec![json!({"type": "configuration_update", "reasoning": {"effort": "low"}})]
     );
     let instructions = child.message_input_texts("developer");
     assert!(instructions.iter().any(|text| {

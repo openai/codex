@@ -40,7 +40,7 @@ use tokio_util::task::AbortOnDropHandle;
 #[derive(Clone)]
 pub(crate) enum ReasoningEffortPin {
     Unset,
-    /// Agent forks and successful compactions can use the first request as their baseline.
+    /// New threads, agent forks, and successful compactions can use the first request as their baseline.
     UseFirstRequest,
     Active {
         model: String,

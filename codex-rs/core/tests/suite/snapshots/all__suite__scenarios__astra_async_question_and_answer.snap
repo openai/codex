@@ -37,26 +37,25 @@ Scenario: Astra uses the catalog question schema to ask who a launch update is f
     <ENVIRONMENT_CONTEXT>
 06:message/user:
     Draft a short launch update. Ask me who it is for and keep working while I answer.
-07:configuration_update:reasoning={"effort":"low"}
 -- request 2 (request) --
-08:tool_search_call
-09:tool_search_output
+07:tool_search_call
+08:tool_search_output
 -- request 3 (request) --
-10:function_call/message_user.request_user_input_async:{"questions":[{"options":["Internal team","Customers"],"title":"Who should receive the launch update?"}]}
-11:function_call_output:{"accepted":true}
+09:function_call/message_user.request_user_input_async:{"questions":[{"options":["Internal team","Customers"],"title":"Who should receive the launch update?"}]}
+10:function_call_output:{"accepted":true}
 -- request 4 (request) --
-12:message/assistant:
+11:message/assistant:
     I drafted a short launch update.
-13:message/user:
+12:message/user:
     <send_user_message_question_reply>
     [{"answer":"Customers","question":"Who should receive the launch update?","questionItemId":"[\\"request_user_input_async\\",\\"audience-question\\",0]"}]
     </send_user_message_question_reply>
 -- request 5 (request) --
-14:message/assistant:
+13:message/assistant:
     Here is the launch update for customers.
-15:message/developer:
+14:message/developer:
     <PERMISSIONS_INSTRUCTIONS>
-16:message/user:
+15:message/user:
     <ENVIRONMENT_CONTEXT>
-17:message/user:
+16:message/user:
     Now give it an email subject.

@@ -37,19 +37,18 @@ Scenario: A Code Mode script drops its command handle. WorldState retains it whi
     <ENVIRONMENT_CONTEXT>
 06:message/user:
     Start the command and print only its output.
-07:configuration_update:reasoning={"effort":"low"}
 -- request 2 (turn) --
-08:custom_tool_call/exec:// @exec: {"yield_time_ms": 30000}
+07:custom_tool_call/exec:// @exec: {"yield_time_ms": 30000}
     const result = await tools.exec_command({cmd: "while [ ! -f release-command ]; do sleep 0.02; done; prin...inished; exit 7", login: false, yield_time_ms: 250}); [hash=836937cabebedcb5]
     text(result.output);
-09:custom_tool_call_output:Script completed
+08:custom_tool_call_output:Script completed
     Wall time <DURATION> seconds
     Output:
 
-10:message/developer:
+09:message/developer:
     <command_sessions>running 1000</command_sessions>
 -- request 3 (turn) --
-11:message/user:
+10:message/user:
     Keep the command running.
 
 ## Window 2 (after request 3: settings changed (model))
@@ -85,33 +84,32 @@ Scenario: A Code Mode script drops its command handle. WorldState retains it whi
     <ENVIRONMENT_CONTEXT>
 06:message/user:
     Start the command and print only its output.
-07:configuration_update:reasoning={"effort":"low"}
-08:custom_tool_call/exec:// @exec: {"yield_time_ms": 30000}
+07:custom_tool_call/exec:// @exec: {"yield_time_ms": 30000}
     const result = await tools.exec_command({cmd: "while [ ! -f release-command ]; do sleep 0.02; done; prin...inished; exit 7", login: false, yield_time_ms: 250}); [hash=836937cabebedcb5]
     text(result.output);
-09:custom_tool_call_output:Script completed
+08:custom_tool_call_output:Script completed
     Wall time <DURATION> seconds
     Output:
 
-10:message/developer:
+09:message/developer:
     <command_sessions>running 1000</command_sessions>
-11:message/user:
+10:message/user:
     Keep the command running.
-12:message/developer:
+11:message/developer:
     <command_sessions>running 1000 | write_stdin unavailable</command_sessions>
-13:message/developer:
+12:message/developer:
     Listed `Tool:` entries are unavailable until redefined or rediscovered. `Namespace instructions:` removes guidance only. Unlisted entries are unchanged.
     - Tool: tools.exec_command
     - Tool: tools.write_stdin
-14:message/developer:
+13:message/developer:
     <model_instructions>
     The current model is no-command-polling.
     </model_instructions>
-15:message/user:
+14:message/user:
     Check the command while polling is unavailable.
-16:configuration_update:reasoning={"effort":"low"}
+15:configuration_update:reasoning={"effort":"low"}
 -- request 5 (compaction) --
-17:compaction_trigger
+16:compaction_trigger
 
 ## Window 3 (after request 5: input diverged at item 00, settings changed (model))
 -- request 6 (turn) --
