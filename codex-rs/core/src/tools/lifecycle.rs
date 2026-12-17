@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use codex_extension_api::CommandStartInput;
+use codex_extension_api::ConversationHistorySnapshot;
 use codex_extension_api::McpToolContext;
 use codex_extension_api::McpToolResultInput;
 use codex_extension_api::ToolCallOutcome;
@@ -21,14 +22,14 @@ use crate::tools::context::ToolInvocation;
 pub(crate) async fn notify_tool_start(
     invocation: &ToolInvocation,
     mcp_tool: Option<&McpToolContext>,
-) {
+) -> Option<Arc<dyn ConversationHistorySnapshot>> {
     let contributors = invocation
         .session
         .services
         .extensions
         .tool_lifecycle_contributors();
     if contributors.is_empty() {
-        return;
+        return None;
     }
     invocation
         .step_context
@@ -73,6 +74,7 @@ pub(crate) async fn notify_tool_start(
             })
             .await;
     }
+    Some(conversation_history)
 }
 
 pub(crate) async fn notify_command_start(

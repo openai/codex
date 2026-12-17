@@ -135,6 +135,7 @@ impl codex_extension_api::ToolLifecycleContributor for CaptureMcpOrigin {
         _thread: &codex_extension_api::ExtensionData,
         turn: &codex_extension_api::ExtensionData,
         tool: &codex_extension_api::McpToolContext,
+        _history: &dyn codex_extension_api::ConversationHistorySnapshot,
     ) -> Option<(&'static str, Value)> {
         if let Some((id, origin)) = tool.native_realtime_origin() {
             self.calls

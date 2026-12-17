@@ -12,6 +12,7 @@ use codex_protocol::items::TurnItem;
 use codex_protocol::protocol::TokenUsageInfo;
 use codex_tools::ToolExecutor;
 
+use crate::ConversationHistorySnapshot;
 use crate::ExtensionData;
 use crate::ExtensionMetrics;
 
@@ -502,11 +503,13 @@ pub trait ToolLifecycleContributor: Send + Sync {
 
     /// Provides one private request metadata entry for an MCP call. Use the captured
     /// registration to scope data to its intended recipient. Keys must be unique.
+    /// The history is the same snapshot supplied to [`ToolLifecycleContributor::on_tool_start`].
     fn mcp_tool_request_meta(
         &self,
         _thread_store: &ExtensionData,
         _turn_store: &ExtensionData,
         _mcp_tool: &McpToolContext,
+        _conversation_history: &dyn ConversationHistorySnapshot,
     ) -> Option<(&'static str, serde_json::Value)> {
         None
     }

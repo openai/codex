@@ -279,7 +279,7 @@ impl McpHandler {
                     .get(call.server_name()),
             )
         });
-        notify_tool_start(&invocation, mcp_tool.as_ref()).await;
+        let conversation_history = notify_tool_start(&invocation, mcp_tool.as_ref()).await;
 
         let originating_call = invocation.originating_call().await;
         let ToolInvocation {
@@ -369,6 +369,7 @@ impl McpHandler {
             originating_call,
             &self.definition.tool_info,
             prepared_mcp_call,
+            conversation_history,
             self.hook_tool_name(),
             tool_name,
             &source,

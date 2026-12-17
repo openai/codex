@@ -41,6 +41,7 @@ use codex_config::types::ApprovalsReviewer;
 use codex_connectors::AppToolPolicy;
 use codex_connectors::AppToolPolicyEvaluator;
 use codex_connectors::AppToolPolicyInput;
+use codex_extension_api::ConversationHistorySnapshot;
 use codex_extension_api::ExtensionData;
 use codex_extension_api::McpToolContext;
 use codex_extension_api::ToolLifecycleContributor;
@@ -173,6 +174,7 @@ pub(crate) async fn handle_mcp_tool_call(
     originating_call: Option<ToolCallOrigin>,
     advertised_tool: &ToolInfo,
     prepared_call: anyhow::Result<PreparedMcpCall>,
+    conversation_history: Option<Arc<dyn ConversationHistorySnapshot>>,
     hook_tool_name: HookToolName,
     invocation_tool_name: ToolName,
     source: &crate::tools::context::ToolCallSource,
@@ -334,6 +336,7 @@ pub(crate) async fn handle_mcp_tool_call(
                     originating_call.as_ref(),
                     invocation,
                     prepared_call,
+                    conversation_history,
                     metadata,
                     item_metadata,
                     source,
@@ -429,6 +432,7 @@ pub(crate) async fn handle_mcp_tool_call(
         originating_call.as_ref(),
         invocation,
         prepared_call,
+        conversation_history,
         metadata,
         item_metadata,
         source,
@@ -524,6 +528,7 @@ async fn handle_approved_mcp_tool_call(
     originating_call: Option<&ToolCallOrigin>,
     invocation: McpInvocation,
     prepared_call: PreparedMcpCall,
+    conversation_history: Option<Arc<dyn ConversationHistorySnapshot>>,
     metadata: &McpToolApprovalMetadata,
     item_metadata: McpToolCallItemMetadata,
     source: &crate::tools::context::ToolCallSource,
@@ -735,12 +740,16 @@ async fn handle_approved_mcp_tool_call(
                         .await?;
                     }
                     let contributors = sess.services.extensions.tool_lifecycle_contributors();
-                    for contributor in contributors {
-                        if let Some((key, value)) = contributor.mcp_tool_request_meta(
-                            &sess.services.thread_extension_data,
-                            &turn_context.extension_data,
-                            &mcp_tool,
-                        ) {
+                    if let Some(history) = conversation_history {
+                        for contributor in contributors {
+                            let Some((key, value)) = contributor.mcp_tool_request_meta(
+                                &sess.services.thread_extension_data,
+                                &turn_context.extension_data,
+                                &mcp_tool,
+                                history.as_ref(),
+                            ) else {
+                                continue;
+                            };
                             let meta = request_meta
                                 .get_or_insert_with(|| serde_json::json!({}))
                                 .as_object_mut()

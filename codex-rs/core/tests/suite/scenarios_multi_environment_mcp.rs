@@ -34,15 +34,21 @@ use wiremock::matchers::path;
 
 struct NotesMetadata;
 
+impl NotesMetadata {
+    fn matches(tool: &codex_extension_api::McpToolContext) -> bool {
+        tool.plugin_id.as_deref() == Some("env-a:notes")
+    }
+}
+
 impl codex_extension_api::ToolLifecycleContributor for NotesMetadata {
     fn mcp_tool_request_meta(
         &self,
         _thread: &codex_extension_api::ExtensionData,
         _turn: &codex_extension_api::ExtensionData,
         tool: &codex_extension_api::McpToolContext,
+        _history: &dyn codex_extension_api::ConversationHistorySnapshot,
     ) -> Option<(&'static str, Value)> {
-        (tool.plugin_id.as_deref() == Some("env-a:notes"))
-            .then_some(("x-notes-preview", json!(true)))
+        Self::matches(tool).then_some(("x-notes-preview", json!(true)))
     }
 
     fn on_mcp_tool_result<'a>(
@@ -51,8 +57,7 @@ impl codex_extension_api::ToolLifecycleContributor for NotesMetadata {
     ) -> codex_extension_api::ToolLifecycleFuture<'a> {
         if input.call_id.starts_with("plugin-") {
             assert_eq!(
-                self.mcp_tool_request_meta(input.thread_store, input.turn_store, input.mcp_tool)
-                    .is_some(),
+                Self::matches(input.mcp_tool),
                 input.call_id == "plugin-first",
             );
         }
