@@ -7,6 +7,7 @@ use core_test_support::responses::ev_exec_command_call_with_args;
 use core_test_support::responses::mount_response_handler;
 use core_test_support::responses::sse_response;
 use core_test_support::tracing::NamedTraceEvents;
+use core_test_support::tracing::run_in_trace_subprocess;
 use pretty_assertions::assert_eq;
 use serde_json::Value;
 use tokio::sync::Notify;
@@ -19,12 +20,20 @@ async fn persistent_shadow_returns_each_verdict_to_its_caller() -> Result<()> {
         Ok(()),
         "Guardian approval actions require host-native paths"
     );
-    let server = start_mock_server().await;
+    if run_in_trace_subprocess().await? {
+        return Ok(());
+    }
+
+    // SQLite workers can drop the last reference to a nested span. They must
+    // close its parent through the same registry as the test thread.
     let [mut ready, mut queued, mut completed] = NamedTraceEvents::subscribe_many([
         "guardian_v3.shadow_intake_ready",
         "guardian_v3.shadow_review_accepted",
         "guardian_v3.shadow_turn_complete",
     ]);
+    let collector = tracing::dispatcher::get_default(Clone::clone);
+    tracing::dispatcher::set_global_default(collector)?;
+    let server = start_mock_server().await;
     let metrics = super::super::websocket_fallback::fallback_metrics();
     let test = test_codex()
         .with_thread_extension(metrics.clone())
