@@ -16,6 +16,7 @@ use crate::tools::router::ToolRouter;
 use codex_code_mode::ExecDefinition;
 use codex_code_mode::ExecDefinitions;
 use codex_code_mode::PUBLIC_TOOL_NAME;
+use codex_extension_api::ExtensionData;
 use codex_extension_api::ExtensionMetrics;
 use codex_otel::EXEC_TOOL_ENTRY_UPDATES_METRIC;
 use codex_otel::EXEC_TOOL_UPDATE_BYTES_METRIC;
@@ -46,11 +47,18 @@ const ACTION_ADDED: &str = "added";
 const ACTION_REMOVED: &str = "removed";
 const ACTION_SCHEMA_CHANGED: &str = "schema_changed";
 
+/// A single turn-local entry. Only the ordered specs determine serialization and hashes.
+/// Routes, metrics, and granular exec updates still come from each captured step.
+struct ToolDeclarations {
+    specs: Arc<[ToolSpec]>,
+    definitions: Vec<Value>,
+    hashes: BTreeMap<String, WorldStateHash>,
+}
+
 /// The exact serialized Responses Lite declarations visible in one captured step.
 pub(crate) struct TopLevelToolsState {
     messages: ResolvedIncrementalToolMessages,
-    definitions: Vec<Value>,
-    hashes: BTreeMap<String, WorldStateHash>,
+    declarations: Arc<ToolDeclarations>,
     tool_router: Option<Arc<ToolRouter>>,
     code_mode_available: bool,
     metrics: Option<Arc<dyn ExtensionMetrics>>,
@@ -74,16 +82,31 @@ pub(crate) enum TopLevelToolsSnapshot {
     ToolsOnly(BTreeMap<String, WorldStateHash>),
 }
 
-impl TopLevelToolsState {
+impl ToolDeclarations {
+    fn for_specs(specs: Arc<[ToolSpec]>, turn_data: &ExtensionData) -> Result<Arc<Self>> {
+        if let Some(cached) = turn_data.get::<Self>()
+            && (Arc::ptr_eq(&cached.specs, &specs) || cached.specs == specs)
+        {
+            return Ok(cached);
+        }
+
+        // Serialize and check collisions outside the attachment lock. A failed build
+        // leaves the last valid entry intact.
+        let definitions = codex_tools::create_tools_json_for_responses_lite(
+            specs
+                .iter()
+                .filter(|tool| !matches!(tool, ToolSpec::WebSearch { .. })),
+        )?;
+        let declarations = Arc::new(Self::new(specs, definitions)?);
+        turn_data.insert_arc(Arc::clone(&declarations));
+        Ok(declarations)
+    }
+
     #[expect(
         clippy::expect_used,
-        reason = "the Responses Lite serializer emits objects with array-valued namespace members"
+        reason = "the Responses Lite serializer emits objects"
     )]
-    pub(crate) fn new(
-        messages: ResolvedIncrementalToolMessages,
-        definitions: Vec<Value>,
-        metrics: Option<Arc<dyn ExtensionMetrics>>,
-    ) -> Result<Self> {
+    fn new(specs: Arc<[ToolSpec]>, definitions: Vec<Value>) -> Result<Self> {
         let mut hashes = BTreeMap::new();
         let mut insert_hash = |name: String, definition: &Value| -> Result<()> {
             let hash = WorldStateHash::from_json(definition);
@@ -94,49 +117,50 @@ impl TopLevelToolsState {
         };
         for definition in &definitions {
             let name = definition_name(definition);
-            let mut header = definition.clone();
-            if let Some(tools) = header
-                .as_object_mut()
-                .expect("serialized tool object")
-                .remove("tools")
-            {
-                for tool in tools.as_array().expect("serialized namespace members") {
-                    insert_hash(format!("{name}.{}", definition_name(tool)), tool)?;
-                }
+            let Some(members) = definition["tools"].as_array() else {
+                insert_hash(name.to_string(), definition)?;
+                continue;
+            };
+            for tool in members {
+                insert_hash(format!("{name}.{}", definition_name(tool)), tool)?;
             }
+            // Hash the namespace separately without cloning all of its members.
+            let header = definition
+                .as_object()
+                .expect("serialized namespace")
+                .iter()
+                .filter(|(key, _)| *key != "tools")
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect::<Value>();
             insert_hash(name.to_string(), &header)?;
         }
         Ok(Self {
-            messages,
+            specs,
             definitions,
             hashes,
-            tool_router: None,
-            code_mode_available: false,
-            metrics,
-            incremental_exec_tools: false,
-            exec_definitions: None,
         })
     }
+}
 
-    /// Consult the captured routes only for declarations missing from the new catalog.
-    pub(crate) fn with_tool_router(
-        mut self,
+impl TopLevelToolsState {
+    pub(crate) fn for_router(
+        messages: ResolvedIncrementalToolMessages,
         router: Arc<ToolRouter>,
         code_mode_available: bool,
-    ) -> Self {
-        self.tool_router = Some(router);
-        self.code_mode_available = code_mode_available;
-        self
-    }
-
-    /// Track granular exec updates as part of this tool catalog.
-    pub(crate) fn with_incremental_exec_tools(
-        mut self,
-        exec_definitions: Option<Arc<ExecDefinitions>>,
-    ) -> Self {
-        self.incremental_exec_tools = true;
-        self.exec_definitions = exec_definitions;
-        self
+        turn_data: &ExtensionData,
+        metrics: Arc<dyn ExtensionMetrics>,
+    ) -> Result<Self> {
+        let declarations = ToolDeclarations::for_specs(router.model_visible_specs(), turn_data)?;
+        let exec_definitions = router.exec_definitions();
+        Ok(Self {
+            messages,
+            declarations,
+            tool_router: Some(router),
+            code_mode_available,
+            metrics: Some(metrics),
+            incremental_exec_tools: exec_definitions.is_some(),
+            exec_definitions,
+        })
     }
 }
 
@@ -207,7 +231,7 @@ impl WorldStateSection for TopLevelToolsState {
         };
         // Only an advertised CodeModeOnly exec declaration gets granular updates.
         let exec_catalog = self.exec_definitions.as_deref().and_then(|definitions| {
-            self.definitions.iter().find_map(|namespace| {
+            self.declarations.definitions.iter().find_map(|namespace| {
                 if namespace["type"] != "namespace"
                     || namespace["name"] != DEFAULT_FUNCTION_NAMESPACE
                 {
@@ -235,12 +259,12 @@ impl WorldStateSection for TopLevelToolsState {
                 &mut updates,
             );
             TopLevelToolsSnapshot::WithExec {
-                tools: self.hashes.clone(),
+                tools: self.declarations.hashes.clone(),
                 exec,
                 exec_helpers,
             }
         } else {
-            TopLevelToolsSnapshot::ToolsOnly(self.hashes.clone())
+            TopLevelToolsSnapshot::ToolsOnly(self.declarations.hashes.clone())
         };
         // Exec and its siblings can arrive in separate declaration batches that share one hint.
         if previous.is_some()
@@ -272,12 +296,13 @@ impl TopLevelToolsState {
         previous: Option<&BTreeMap<String, WorldStateHash>>,
         manages_exec: bool,
     ) -> Vec<WorldStateUpdate> {
-        let changed =
-            |name: &str| previous.and_then(|previous| previous.get(name)) != self.hashes.get(name);
+        let changed = |name: &str| {
+            previous.and_then(|previous| previous.get(name)) != self.declarations.hashes.get(name)
+        };
         let mut namespace_updates = Vec::new();
         let mut tools = Vec::new();
         // Tool declarations: collect changed standalone tools and namespace members.
-        for definition in &self.definitions {
+        for definition in &self.declarations.definitions {
             let name = definition_name(definition);
             let Some(members) = definition["tools"].as_array() else {
                 if changed(name) {
@@ -363,12 +388,13 @@ impl TopLevelToolsState {
                 .keys()
                 .filter_map(|key| key.split_once('.').map(|(namespace, _)| namespace))
                 .filter(|namespace| {
-                    previous.contains_key(*namespace) && !self.hashes.contains_key(*namespace)
+                    previous.contains_key(*namespace)
+                        && !self.declarations.hashes.contains_key(*namespace)
                 })
                 .collect::<BTreeSet<_>>();
             let mut tools = previous
                 .keys()
-                .filter(|key| !self.hashes.contains_key(*key))
+                .filter(|key| !self.declarations.hashes.contains_key(*key))
                 .filter(|key| !namespaces.contains(key.as_str()))
                 .inspect(|name| {
                     // Count members even when the notice collapses their removed namespace.
@@ -541,7 +567,8 @@ impl TopLevelToolsState {
             } else if let Some(previous_tools) = previous {
                 // When granular updates start, reuse the full declaration if it is already current.
                 if previous_exec.is_none()
-                    && previous_tools.get("functions.exec") == self.hashes.get("functions.exec")
+                    && previous_tools.get("functions.exec")
+                        == self.declarations.hashes.get("functions.exec")
                 {
                     return exec;
                 }

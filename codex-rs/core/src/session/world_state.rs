@@ -55,7 +55,6 @@ use codex_protocol::models::ResponseItem;
 use codex_protocol::openai_models::ModelInfo;
 use codex_protocol::protocol::MultiAgentVersion;
 use codex_tools::ToolName;
-use codex_tools::ToolSpec;
 
 impl Session {
     pub(super) async fn record_submission_context(
@@ -272,25 +271,13 @@ impl Session {
         let preserve_parent_tool_declarations =
             !new_window && self.preserve_parent_tool_declarations();
         if incremental_tools && !preserve_parent_tool_declarations {
-            let specs = step_context.tool_router.model_visible_specs();
-            let definitions = codex_tools::create_tools_json_for_responses_lite(
-                specs
-                    .iter()
-                    .filter(|tool| !matches!(tool, ToolSpec::WebSearch { .. })),
-            )?;
-            let mut top_level = TopLevelToolsState::new(
+            world_state.add_section(TopLevelToolsState::for_router(
                 model_messages.incremental_tools(),
-                definitions,
-                Some(Arc::clone(&extension_metrics)),
-            )?
-            .with_tool_router(
                 Arc::clone(&step_context.tool_router),
                 turn_context.code_mode_available,
-            );
-            if let Some(entries) = step_context.tool_router.exec_definitions() {
-                top_level = top_level.with_incremental_exec_tools(Some(entries));
-            }
-            world_state.add_section(top_level);
+                &turn_context.extension_data,
+                Arc::clone(&extension_metrics),
+            )?);
         }
         world_state.add_section(model_state);
         let token_budget_enabled = turn_context.config.features.enabled(Feature::TokenBudget)
