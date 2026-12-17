@@ -30,6 +30,7 @@ const ENTRY_TOKENS: usize = 100;
 pub(crate) struct CatalogAccess {
     grants: Option<std::sync::Arc<crate::TurnSkillFilesystemGrants>>,
     repository_environment: Option<String>,
+    omit_package_paths: bool,
     pathless_host: Option<SkillCatalog>,
 }
 
@@ -38,6 +39,10 @@ impl CatalogAccess {
         input: &codex_extension_api::WorldStateContributionInput<'_>,
         step: &SkillsStepState,
     ) -> Self {
+        let omit_package_paths = input
+            .step_store
+            .get::<crate::PathlessHostSkills>()
+            .is_some();
         let mut pathless_host = step
             .host_catalog
             .as_ref()
@@ -47,6 +52,7 @@ impl CatalogAccess {
             step.apply_host_read_names(host);
         }
         Self {
+            omit_package_paths,
             pathless_host,
             grants: input.step_store.get::<crate::TurnSkillFilesystemGrants>(),
             repository_environment: match input.environments {
@@ -99,13 +105,17 @@ fn catalog_entries(
         .as_ref()
         .or(step.host_catalog.as_ref())
         .map_or(&[][..], |catalog| catalog.entries.as_slice());
-    let directories = discoverable_directories(all_host);
     let host = all_host
         .iter()
         .filter(|skill| skill.is_model_visible())
         .collect::<Vec<_>>();
-    let mut aliases = build_alias_plan(&host).unwrap_or_default();
-    aliases.preserve_host_roots(published_roots);
+    let (aliases, directories) = if access.pathless_host.is_some() || host.is_empty() {
+        Default::default()
+    } else {
+        let mut aliases = build_alias_plan(&host).unwrap_or_default();
+        aliases.preserve_host_roots(published_roots);
+        (aliases, discoverable_directories(all_host))
+    };
     let catalog = VisibleSkillCatalog::new(plugins, step.catalog.merged.entries.iter().chain(host));
     // Count identities after grouping so multiple installations count as one plugin.
     let mut name_counts = BTreeMap::new();
@@ -130,6 +140,11 @@ fn catalog_entries(
         entry.bound_routes();
         entries.push(entry);
     }
+    if access.omit_package_paths {
+        for skill in &catalog.standalone_skills {
+            *name_counts.entry(&skill.name).or_insert(0) += 1;
+        }
+    }
     for primary in catalog.standalone_skills {
         let mut entry = Entry {
             id: serde_json::json!([
@@ -140,6 +155,7 @@ fn catalog_entries(
             ])
             .to_string(),
             name: primary.name.clone(),
+            ambiguous_name: access.omit_package_paths && name_counts[primary.name.as_str()] > 1,
             description: if step.config.omit_descriptions {
                 String::new()
             } else {
@@ -304,6 +320,7 @@ impl Entry {
                 // An unusually long package can still be found by listing its
                 // authority. A handle must never be cut into an unreadable prefix.
                 let route = if child.is_none()
+                    && (!access.omit_package_paths || skill.reserved_read_name())
                     && approx_token_count(&format!("- {} [{source} {}]\n", self.name, skill.id.0))
                         <= ENTRY_TOKENS
                 {

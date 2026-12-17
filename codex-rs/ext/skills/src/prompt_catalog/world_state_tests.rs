@@ -50,6 +50,40 @@ fn authority_labels_follow_plugin_name_collisions() {
 }
 
 #[test]
+fn switching_to_read_by_name_removes_remote_locations_from_grouped_updates() {
+    for mask in [2, 4] {
+        let step = fixture(mask);
+        let layout = SkillCatalogLayout::DescriptionsAndNames;
+        let budget = SkillMetadataBudget::Tokens(1000);
+        let project = |access| {
+            super::super::catalog_entries(&PluginIndex::default(), &step, &BTreeMap::new(), &access)
+        };
+        let mut snapshot = CatalogSnapshot::default();
+        let paths = project(CatalogAccess::default());
+        let names = project(CatalogAccess {
+            omit_package_paths: true,
+            ..Default::default()
+        });
+        let first = snapshot.update(&paths, layout, budget).unwrap();
+        assert!(first.contains("skill://"), "{first}");
+        let update = snapshot.update(&names, layout, budget).unwrap();
+        assert_eq!(
+            update,
+            "\n## Added or updated plugins and skills\n- search\n"
+        );
+        assert_eq!(snapshot.update(&names, layout, budget), None);
+        assert_eq!(
+            snapshot
+                .update(&paths, layout, budget)
+                .unwrap()
+                .lines()
+                .last(),
+            first.lines().last()
+        );
+    }
+}
+
+#[test]
 fn added_rows_fit_the_remaining_window_and_keep_their_allocation() {
     for layout in [
         SkillCatalogLayout::Descriptions,

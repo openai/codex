@@ -45,7 +45,7 @@ impl<'a> PreparedSkillCatalog<'a> {
             .filter(|entry| entry.is_model_visible())
             .collect::<Vec<_>>();
         policy.order_entries(&mut entries);
-        let alias_plan = if policy.pathless_host_skills {
+        let alias_plan = if policy.pathless_host_skills || policy.omit_package_paths {
             None
         } else {
             alias_plan

@@ -187,6 +187,7 @@ fn grouped_pathless_standalone_keeps_its_qualified_read_handle() {
     step.apply_host_read_names(&mut host);
     let handle = host.entries[2].read_locator();
     let access = CatalogAccess {
+        omit_package_paths: true,
         pathless_host: Some(host),
         ..Default::default()
     };
@@ -211,7 +212,7 @@ fn grouped_pathless_standalone_keeps_its_qualified_read_handle() {
         rows,
         [
             "- notes (plugin, 1 skill) - Organize notes. | find",
-            "- search [cloud skill://cloud/search]",
+            "- search [cloud]",
             &format!("- search [skills.read {handle}]"),
         ]
     );
