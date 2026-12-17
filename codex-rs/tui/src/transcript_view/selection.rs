@@ -521,7 +521,7 @@ impl TranscriptView {
         selection.preferred_column = None;
         self.pin_selection_range(&cells, &mut selection);
         let bounds = (selection.start, selection.end);
-        if selection.table_cell.is_none() && selection.unit != SelectionUnit::Line {
+        if table_head(&selection).is_none() && selection.unit != SelectionUnit::Line {
             selection.include_swept_glyphs();
         }
         selection.mouse_endpoints =

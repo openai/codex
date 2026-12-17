@@ -485,7 +485,14 @@ impl TextLayout {
             return None;
         };
         let byte = origin.range.start + offset - position;
-        let column = display_width(&origin.text[..byte]) + usize::from(trailing);
+        let column = if display_row.visual.is_some()
+            && let Some(width) = table.rtl_width
+        {
+            // In a mirrored grid, omitted cells occupy the visual left margin.
+            width.checked_sub(usize::from(column) - display_row.first_column + 1)?
+        } else {
+            display_width(&origin.text[..byte]) + usize::from(trailing)
+        };
         let cell = table.cell_at(byte + usize::from(trailing), column)?;
         Some(TableCellHit::new(
             table,

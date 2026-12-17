@@ -1,0 +1,14 @@
+---
+source: tui/src/transcript_view/table_copy_tests.rs
+expression: painted.trim_end()
+---
+•                   فصولا    ةزيملا
+  ━━━━━━━━━━━━━━━━━━━━━━━━  ━━━━━━━━
+       Google Gemini معدي     ثحبلا
+            ةيبرعلا ةغللا
+  ────────────────────────  ────────
+       (https://x.io) انه      طبار
+
+   Name     Language
+  ━━━━━━━  ━━━━━━━━━━
+   Codex    العربية

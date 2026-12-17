@@ -1,6 +1,7 @@
 //! Selection regressions through the real Markdown renderer, layout, and clipboard serializer.
 
 use super::*;
+use crate::terminal_hyperlinks::strip_osc8;
 use crate::transcript_view::tests::render;
 use pretty_assertions::assert_eq;
 
@@ -10,7 +11,7 @@ fn symbol_position(buffer: &Buffer, symbol: &str) -> (u16, u16) {
     let index = buffer
         .content()
         .iter()
-        .position(|cell| cell.symbol() == symbol)
+        .position(|cell| strip_osc8(cell.symbol()) == symbol)
         .unwrap();
     buffer.pos_of(index)
 }
@@ -20,6 +21,52 @@ fn table_cells(markdown: impl Into<String>) -> [Arc<dyn HistoryCell>; 1] {
         markdown.into(),
         Path::new("/"),
     ))]
+}
+
+#[test]
+fn rtl_table_wraps_cells_and_copies_in_markdown_order() {
+    use crate::transcript_view::tests::text;
+
+    let source = "| الميزة | الوصف |\n|---|---|\n| البحث | يدعم Google Gemini اللغة العربية |";
+    let cells = table_cells(format!(
+        "{source}\n| رابط | [هنا](https://x.io) |\n\n| Name | Language |\n|---|---|\n| Codex | العربية |"
+    ));
+    let mut native_view = TranscriptView::default();
+    let native = render(
+        &mut native_view,
+        &cells,
+        /*width*/ 36,
+        /*height*/ 14,
+    );
+    let logical = text(&native);
+    assert!(logical.find("الميزة").unwrap() < logical.find("الوصف").unwrap());
+
+    let mut view = TranscriptView {
+        bidi_layout: true,
+        ..Default::default()
+    };
+    let buffer = render(&mut view, &cells, /*width*/ 36, /*height*/ 14);
+    let painted = strip_osc8(&text(&buffer));
+
+    let (x, y) = symbol_position(&buffer, "ز");
+    let (to, last) = symbol_position(&buffer, "غ");
+    view.begin_selection(&cells, x, y, /*clicks*/ 3);
+    view.extend_selection(to, last);
+    assert_eq!(view.selected_text(&cells).as_deref(), Some(source));
+
+    let (start, row) = symbol_position(&buffer, "G");
+    let line = painted.lines().nth(row as usize).unwrap();
+    let end = line.chars().position(|c| c == 'ي').unwrap();
+    view.begin_selection(&cells, start, row, /*clicks*/ 1);
+    view.extend_selection(end as u16, row);
+    assert_eq!(
+        view.selected_text(&cells).as_deref(),
+        Some("يدعم Google Gemini")
+    );
+
+    let (column, row) = symbol_position(&buffer, "ه");
+    assert_eq!(view.link_at(column, row).as_deref(), Some("https://x.io"));
+    insta::assert_snapshot!(painted.trim_end());
 }
 
 #[test]

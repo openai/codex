@@ -1,4 +1,4 @@
-//! Visual order for message prose on terminals that leave ordering to the application. Resolve direction on
+//! Visual order for message prose and RTL grids on terminals without bidi layout. Resolve direction on
 //! the logical paragraph, then permute graphemes only after wrapping. The terminal
 //! still supplies glyph shaping. Never use the visual line as a copy or reflow source.
 
@@ -45,6 +45,35 @@ pub(crate) fn resolve_paragraphs(lines: &mut [HyperlinkLine]) {
         let Some(source) = &group[0].source else {
             continue;
         };
+        if source.message
+            && let Some(table) = source.copy.as_ref().and_then(|copy| copy.table.as_ref())
+            && table.rtl_width.is_some()
+        {
+            // Level 1 reverses the grid. Nest each cell two levels deeper so its
+            // own paragraph keeps its reading order, independent of adjacent cells.
+            let mut levels = vec![Level::rtl(); source.text.len()];
+            for (output, cell) in table.source_fragments() {
+                // Wrapping can trim a whitespace-only cell out of the displayed row.
+                let Some(slot) = levels.get_mut(output.clone()) else {
+                    continue;
+                };
+                if let Some(cell_levels) = &cell.bidi {
+                    slot.copy_from_slice(&cell_levels[cell.range.clone()]);
+                } else {
+                    slot.fill(Level::ltr());
+                }
+                for level in slot {
+                    if level.raise(/*amount*/ 2).is_err() {
+                        continue 'paragraph;
+                    }
+                }
+            }
+            let levels: Arc<[Level]> = levels.into();
+            for source in group.iter_mut().filter_map(|line| line.source.as_mut()) {
+                source.bidi = Some(Arc::clone(&levels));
+            }
+            continue;
+        }
         // Invisible direction changes can disguise executable syntax. Allow zero-width
         // nonspacing marks and boundary neutrals (e.g. joiners), which set no direction.
         if !source.message || source
@@ -237,12 +266,33 @@ pub(crate) fn project(
     let mut visual = HyperlinkLine::new(Line::default().style(line.line.style));
     visual.line.alignment = line.line.alignment;
     let mut offsets = Vec::new();
+    // The renderer omits trailing grid padding. On the visual left it is
+    // needed for alignment, but must not introduce copyable source bytes.
+    let mut padding = origin
+        .copy
+        .as_ref()
+        .and_then(|copy| copy.table.as_ref()?.rtl_width)
+        .filter(|_| range == (0..origin.text.len()))
+        .map_or(0, |grid| {
+            grid.saturating_sub(super::source_text_width(body))
+                .min(width - line.width())
+        });
     let mut first_body_cell = check_colors;
     column = 0;
     for index in ParagraphBidiInfo::reorder_visual(&row_levels) {
         let (byte, grapheme, cells, style, link) = graphemes[index];
         if cells == 0 {
             continue;
+        }
+        if padding > 0 && (start..end).contains(&byte) {
+            push_styled_content(
+                &mut visual.line.spans,
+                &" ".repeat(padding),
+                line.line.style,
+            );
+            offsets.resize(padding, body.len()..body.len());
+            column += padding;
+            padding = 0;
         }
         // Wrapping can leave a color at either edge. Preserve whether the
         // physical row starts with a comment in terminal scrollback.
