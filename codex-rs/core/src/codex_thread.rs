@@ -1414,6 +1414,15 @@ impl CodexThread {
         for item in &items {
             self.session.validate_injected_response_item(&item.item)?;
         }
+        Self::validate_item_retention(&items)?;
+        let turn_context = self.session.history_injection_context().await?;
+        Ok(self
+            .session
+            .inject_client_response_items(items, &turn_context)
+            .await?)
+    }
+
+    fn validate_item_retention(items: &[InjectedResponseItem]) -> CodexResult<()> {
         let mut indexed_items = items.iter().enumerate();
         while let Some((index, item)) = indexed_items.next() {
             if matches!(
@@ -1435,12 +1444,7 @@ impl CodexThread {
                 )));
             }
         }
-
-        let turn_context = self.session.history_injection_context().await?;
-        Ok(self
-            .session
-            .inject_client_response_items(items, &turn_context)
-            .await?)
+        Ok(())
     }
 
     pub fn rollout_path(&self) -> Option<PathBuf> {

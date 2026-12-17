@@ -1,8 +1,8 @@
 //! Records client injections and preserves their existing active-turn delivery.
 
+use super::DurableRecord;
 use super::HistorySource;
 use super::InputOrigin;
-use super::RealtimeRecord;
 use super::TurnInput as PendingTurnInput;
 use super::session::Session;
 use super::step_context::StepContext;
@@ -62,7 +62,14 @@ pub(crate) fn plaintext_agent_messages<'a>(
 
 impl Session {
     pub(crate) fn validate_injected_response_item(&self, item: &ResponseItem) -> CodexResult<()> {
-        if self.tool_policy.dynamic_tools_only
+        Self::validate_item_for_injection(item, &self.tool_policy)
+    }
+
+    pub(super) fn validate_item_for_injection(
+        item: &ResponseItem,
+        tool_policy: &codex_extension_api::ToolPolicy,
+    ) -> CodexResult<()> {
+        if tool_policy.dynamic_tools_only
             && matches!(
                 item,
                 ResponseItem::AdditionalTools { .. } | ResponseItem::ToolSearchOutput { .. }
@@ -429,7 +436,7 @@ impl Session {
             model_info,
             items,
             images,
-            sealed_chunk.then_some(RealtimeRecord::Chunk),
+            sealed_chunk.then_some(DurableRecord::RealtimeChunk),
             Some(origin),
         )
         .await
