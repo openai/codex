@@ -227,7 +227,6 @@ fn player_prompts() -> std::io::Result<()> {
     let mut screen = vt100::Parser::new(
         /*rows*/ 12, /*cols*/ 72, /*scrollback_len*/ 0,
     );
-    let mut frame = Vec::new();
     let mut screens = Vec::new();
     for (cols, rows, completed, time, hint) in [
         (72, 12, 10_666, 3.9, player::Hint::Mute),
@@ -243,24 +242,26 @@ fn player_prompts() -> std::io::Result<()> {
             width: cols.into(),
             height: usize::from(rows - 1),
         };
-        frame.clear();
+        let mut overlay = display::Overlay::default();
         player::Loading::Reading {
             completed,
             total: 22_675,
         }
-        .draw(&mut frame, view, time)?;
+        .draw(&mut overlay, view, time)?;
+        let mut frame = overlay.bytes;
         hint.draw(&mut frame, cols, rows)?;
         loading.process(&frame);
         screens.push(loading.screen().contents());
     }
-    frame.clear();
+    let mut overlay = display::Overlay::default();
     player::caption(
-        &mut frame,
+        &mut overlay,
         film.cards.last().unwrap(),
         display::viewport(
             /*columns*/ 72, /*rows*/ 11, /*cell_ratio*/ 0.5,
         ),
     )?;
+    let mut frame = overlay.bytes;
     player::Hint::Mute.draw(&mut frame, /*cols*/ 72, /*rows*/ 12)?;
     screen.process(&frame);
     let playback = screen.screen().contents();
@@ -331,11 +332,11 @@ fn farewell_blossom() {
 }
 
 fn caption_screen(card: &Card, columns: u16) -> vt100::Parser {
-    let mut frame = Vec::new();
+    let mut overlay = display::Overlay::default();
     let view = display::viewport(columns.into(), /*rows*/ 12, /*cell_ratio*/ 0.5);
-    assert!(player::caption(&mut frame, card, view).unwrap());
+    assert!(player::caption(&mut overlay, card, view).unwrap());
     let mut screen = vt100::Parser::new(/*rows*/ 12, columns, /*scrollback_len*/ 0);
-    screen.process(&frame);
+    screen.process(&overlay.bytes);
     screen
 }
 
