@@ -13,6 +13,7 @@ impl BwrapArgs {
             mounts: Vec::new(),
             proc_self_fd_access,
             preserved_files,
+            registry: None,
             synthetic_mount_targets,
         })
     }
@@ -686,7 +687,7 @@ fn transient_empty_preserved_file_uses_empty_file_bind_data() {
     );
     let metadata = std::fs::symlink_metadata(&dot_git).expect("stat .git");
     assert!(
-        !args.synthetic_mount_targets[0].should_remove_after_bwrap(&metadata),
+        args.synthetic_mount_targets[0].matches(&metadata),
         "pre-existing empty preserved files must not be cleaned up as synthetic targets",
     );
 }
@@ -829,6 +830,62 @@ fn ignores_missing_writable_roots() {
             .expect_err("never mount a lossy replacement name");
         assert!(err.to_string().contains("UTF-8"), "{err}");
     }
+}
+
+#[test]
+fn inaccessible_denial_is_only_harmless_outside_the_mounts() {
+    use std::os::unix::fs::DirBuilderExt;
+
+    let temp = TempDir::new().unwrap();
+    let root = AbsolutePathBuf::try_from(temp.path()).unwrap();
+    let hidden = root.join("hidden");
+    fs::DirBuilder::new().mode(0o000).create(&hidden).unwrap();
+    let denied = hidden.join("private");
+    if !fs::metadata(&denied).is_err_and(|e| e.kind() == io::ErrorKind::PermissionDenied) {
+        return; // Privileged test runners can traverse the directory.
+    }
+    let work = root.join("work");
+    fs::create_dir(&work).unwrap();
+    let mut policy = FileSystemSandboxPolicy::restricted(vec![
+        FileSystemSandboxEntry::new(work.clone().into(), FileSystemAccessMode::Read),
+        FileSystemSandboxEntry::new(denied.into(), FileSystemAccessMode::Deny),
+    ]);
+    create_filesystem_args(&policy, &work, BwrapOptions::default()).unwrap();
+    policy.entries.push(FileSystemSandboxEntry::new(
+        hidden.clone().into(),
+        FileSystemAccessMode::Read,
+    ));
+    let result = create_filesystem_args(&policy, &work, BwrapOptions::default());
+    fs::remove_dir(hidden).unwrap();
+    assert!(result.is_err());
+}
+
+#[test_case::test_case("settings", &["settings/one", "settings/two"]; "shared missing parent")]
+#[test_case::test_case(".aws", &[".aws/credentials-dir"]; "missing protected parent")]
+fn missing_denials_share_one_visible_mask(parent: &str, denied: &[&str]) {
+    let temp = TempDir::new().unwrap();
+    let workspace = AbsolutePathBuf::try_from(temp.path()).unwrap();
+    let mut policy = FileSystemSandboxPolicy::workspace_write(
+        std::slice::from_ref(&workspace),
+        /*exclude_tmpdir_env_var*/ true,
+        /*exclude_slash_tmp*/ true,
+    );
+    for path in denied {
+        policy.entries.push(FileSystemSandboxEntry::new(
+            workspace.join(path).into(),
+            FileSystemAccessMode::Deny,
+        ));
+    }
+    let plan = create_filesystem_args(&policy, temp.path(), BwrapOptions::default()).unwrap();
+    let parent = temp.path().join(parent);
+    let targets: Vec<_> = plan
+        .synthetic_mount_targets
+        .iter()
+        .map(SyntheticMountTarget::path)
+        .filter(|path| path.starts_with(&parent))
+        .collect();
+    assert_eq!(targets, vec![parent.as_path()]);
+    assert_empty_directory_mounted_read_only(&plan.args, &parent);
 }
 
 #[test]

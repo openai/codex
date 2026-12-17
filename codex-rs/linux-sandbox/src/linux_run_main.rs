@@ -17,6 +17,8 @@ use std::sync::atomic::Ordering;
 
 use crate::bwrap::BwrapNetworkMode;
 use crate::bwrap::BwrapOptions;
+use crate::bwrap::SyntheticMountTarget;
+use crate::bwrap::SyntheticMountTargetKind;
 use crate::bwrap::WSL_INTEROP_DIR;
 use crate::bwrap::WSLG_DISTRO_ROOT;
 use crate::bwrap::create_bwrap_command_args;
@@ -24,6 +26,9 @@ use crate::launcher::exec_bwrap;
 use crate::launcher::initialize_bwrap_launcher;
 use crate::launcher::preferred_bwrap_supports_argv0;
 use crate::managed_tcp::Relay;
+use crate::mounts::Mount;
+use crate::mounts::Op;
+use crate::mounts::Source;
 use crate::proxy_routing::HostProxyBridge;
 use crate::proxy_routing::activate_proxy_routes_in_netns;
 use crate::proxy_routing::prepare_host_proxy_route_spec;
@@ -40,6 +45,12 @@ use codex_protocol::protocol::FileSystemSandboxPolicy;
 use codex_protocol::protocol::FileSystemSpecialPath;
 use codex_protocol::protocol::NetworkSandboxPolicy;
 use codex_sandboxing::linux::CODEX_LINUX_SANDBOX_ARG0;
+use rustix::fs::Mode;
+use rustix::fs::OFlags;
+use std::io;
+use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::OpenOptionsExt;
+use std::sync::Arc;
 
 static BWRAP_CHILD_PID: AtomicI32 = AtomicI32::new(0);
 static PENDING_FORWARDED_SIGNAL: AtomicI32 = AtomicI32::new(0);
@@ -47,14 +58,37 @@ static PENDING_FORWARDED_SIGNAL: AtomicI32 = AtomicI32::new(0);
 const FORWARDED_SIGNALS: &[libc::c_int] =
     &[libc::SIGHUP, libc::SIGINT, libc::SIGQUIT, libc::SIGTERM];
 const SYNTHETIC_MOUNT_MARKER_SYNTHETIC: &[u8] = b"synthetic\n";
+const SYNTHETIC_DIRECTORY_MARKER: &[u8] = b"directory\n";
 const SYNTHETIC_MOUNT_MARKER_EXISTING: &[u8] = b"existing\n";
 const FIRST_NON_STDIO_FD: i64 = (libc::STDERR_FILENO + 1) as i64;
 
 #[derive(Debug)]
 struct SyntheticMountTargetRegistration {
-    target: crate::bwrap::SyntheticMountTarget,
+    pid: String,
+    // Keep both inodes alive. A reused inode number is not proof of ownership.
+    owned: Option<Placeholder>,
     marker_file: PathBuf,
     marker_dir: PathBuf,
+}
+
+#[derive(Debug)]
+struct Placeholder {
+    name: Vec<u8>,
+    parent: Arc<File>,
+    leaf: File,
+    lease: Option<File>,
+    marker_dir: PathBuf,
+}
+
+// Keep the same identity across a rename of the containing directory.
+fn object_registry(parent: &fs::Metadata, leaf: &fs::Metadata) -> PathBuf {
+    synthetic_mount_registry_root().join(format!(
+        "object-{}-{}-{}-{}",
+        parent.dev(),
+        parent.ino(),
+        leaf.dev(),
+        leaf.ino()
+    ))
 }
 
 #[derive(Debug, Parser)]
@@ -531,6 +565,7 @@ pub fn run_main() -> ! {
             (None, Vec::new())
         };
         let options = BwrapOptions {
+            register_targets: true,
             expected_helper_mounts: expected_helper_mounts.as_deref(),
             require_command_cwd: expected_cwd_identity.is_some(),
             implicit_tmpdir_root: implicit_tmpdir_root.as_deref(),
@@ -733,55 +768,44 @@ fn run_bwrap_with_proc_fallback(
         options.mount_proc = false;
     }
 
-    let mut replanned = false;
-    let mut bwrap_args = loop {
-        let mut bwrap_args = build_bwrap_argv(
-            inner.command.clone(),
-            file_system_sandbox_policy,
-            sandbox_policy_cwd,
-            command_cwd,
-            options,
-        )
-        .unwrap_or_else(|err| exit_with_bwrap_build_error(err));
-        if matches!(
-            options.network_mode,
-            BwrapNetworkMode::ProxyOnly | BwrapNetworkMode::PreparedProxy
-        ) && bwrap_args.synthetic_mount_targets.is_empty()
-        {
-            // The caller can exit during the procfs probe, even when no ports were
-            // granted and there are no bridges to supervise.
-            kill_on_parent_death(caller_pid);
+    // A cleanup between stat and registration could detach a peer's mask.
+    // Release the lock before forking, including before any bridge starts.
+    let mut bwrap_args = build_bwrap_argv(
+        inner.command,
+        file_system_sandbox_policy,
+        sandbox_policy_cwd,
+        command_cwd,
+        options,
+    )
+    .unwrap_or_else(|err| exit_with_bwrap_build_error(err));
+    if let Some(projection) = projection.take() {
+        projection
+            .apply(&mut bwrap_args)
+            .unwrap_or_else(|err| panic!("cannot mount credential files: {err}"));
+    }
+    let mask = ForwardedSignalMask::block();
+    let registry = bwrap_args.registry.take();
+    let registrations = if registry.is_some() {
+        register_mounts(&bwrap_args.synthetic_mount_targets, &bwrap_args.mounts)
+            .unwrap_or_else(|err| exit_with_bwrap_build_error(err.into()))
+    } else {
+        if !bwrap_args.synthetic_mount_targets.is_empty() {
+            exit_with_bwrap_build_error(
+                io::Error::other("cannot coordinate sandbox mount points").into(),
+            );
         }
-        let targets = std::mem::take(&mut bwrap_args.synthetic_mount_targets);
-        // Consume the original files once, after revalidation and before any marker or fork.
-        let mut finalize = || {
-            if let Some(projection) = projection.take() {
-                projection
-                    .apply(&mut bwrap_args)
-                    .unwrap_or_else(|err| panic!("cannot mount credential files: {err}"));
-            }
-        };
-        if targets.is_empty() && proxy_bridges.is_empty() {
-            finalize();
-            break bwrap_args;
-        }
-        // Register before either fork so markers name the PID the caller will reap.
-        let mask = ForwardedSignalMask::block();
-        match register_after_validation(&targets, finalize) {
-            Ok(registrations) => {
-                break start_bwrap_supervisors(
-                    bwrap_args,
-                    proxy_bridges,
-                    registrations,
-                    mask,
-                    options,
-                );
-            }
-            Err(err) if replanned => exit_with_bwrap_build_error(err),
-            Err(_) => mask.restore(),
-        }
-        replanned = true;
+        Vec::new()
     };
+    drop(registry);
+    if matches!(
+        options.network_mode,
+        BwrapNetworkMode::ProxyOnly | BwrapNetworkMode::PreparedProxy
+    ) && registrations.is_empty()
+    {
+        kill_on_parent_death(caller_pid);
+    }
+    let mut bwrap_args =
+        start_bwrap_supervisors(bwrap_args, proxy_bridges, registrations, mask, options);
     track_launcher(&mut bwrap_args, options);
     if transparent_tcp {
         crate::tcp_net_setup::mount_resolver(
@@ -1000,6 +1024,7 @@ fn start_bwrap_supervisors(
         let child_pid = fork_supervised_child();
         if child_pid > 0 {
             drop(bwrap_args);
+            drop(registrations);
             // Bridge threads inherit the blocked signals. The supervising thread
             // receives cancellation and forwards it to the child.
             start_host_proxy_bridges(proxy_bridges);
@@ -1198,110 +1223,217 @@ fn wait_for_child(pid: libc::pid_t) -> (libc::pid_t, libc::c_int) {
     }
 }
 
-fn register_synthetic_mount_targets(
-    targets: &[crate::bwrap::SyntheticMountTarget],
-) -> CodexResult<Vec<SyntheticMountTargetRegistration>> {
-    register_after_validation(targets, || {})
-}
-
-fn register_after_validation(
-    targets: &[crate::bwrap::SyntheticMountTarget],
-    finalize: impl FnOnce(),
-) -> CodexResult<Vec<SyntheticMountTargetRegistration>> {
-    if targets.is_empty() {
-        finalize();
+// Planning, acquisition and cleanup share the same lock. Include existing
+// masks and all their ancestors: a bind can depend on a peer's directory
+// even when this launch only created a different child.
+fn register_mounts(
+    targets: &[SyntheticMountTarget],
+    mounts: &[Mount],
+) -> io::Result<Vec<SyntheticMountTargetRegistration>> {
+    use std::collections::BTreeMap;
+    let planned: BTreeMap<_, _> = targets.iter().map(|t| (t.path(), t)).collect();
+    if planned.is_empty() {
         return Ok(Vec::new());
     }
-    with_synthetic_mount_registry_lock(|| {
-        // Cleanup may have unlinked a bind source since planning. Replan before
-        // publishing any markers so the missing path gets a synthetic mask.
-        if targets
-            .iter()
-            .any(crate::bwrap::SyntheticMountTarget::file_bind_changed)
-        {
-            return Err(codex_protocol::error::CodexErr::Fatal(
-                "read-only mount source changed during launch".into(),
-            ));
-        }
-        finalize();
-        let registrations = targets
-            .iter()
-            .map(|target| {
-                let marker_dir = synthetic_mount_marker_dir(target.path());
-                fs::create_dir_all(&marker_dir).unwrap_or_else(|err| {
-                    panic!(
-                        "failed to create synthetic bubblewrap mount marker directory {}: {err}",
-                        marker_dir.display()
-                    )
-                });
-                let target = if target.preserves_pre_existing_path()
-                    && synthetic_mount_marker_dir_has_active_synthetic_owner(&marker_dir)
-                {
-                    match target.kind() {
-                        crate::bwrap::SyntheticMountTargetKind::EmptyFile => {
-                            crate::bwrap::SyntheticMountTarget::missing(target.path())
-                        }
-                        crate::bwrap::SyntheticMountTargetKind::EmptyDirectory => {
-                            crate::bwrap::SyntheticMountTarget::missing_empty_directory(
-                                target.path(),
-                            )
-                        }
-                    }
-                } else {
-                    target.clone()
-                };
-                let marker_file = marker_dir.join(std::process::id().to_string());
-                fs::write(&marker_file, synthetic_mount_marker_contents(&target)).unwrap_or_else(
-                    |err| {
-                        panic!(
-                            "failed to register synthetic bubblewrap mount target {}: {err}",
-                            target.path().display()
-                        )
-                    },
-                );
-                SyntheticMountTargetRegistration {
-                    target,
-                    marker_file,
-                    marker_dir,
+    // Rollback needs to read peer markers even after EMFILE.
+    let rollback_fd = File::open("/dev/null")?;
+    let mut registrations = Vec::new();
+    let mut parents = BTreeMap::new();
+    let mut acquire = || -> io::Result<()> {
+        for (&path, &target) in &planned {
+            let marker_dir = synthetic_mount_marker_dir(path);
+            ensure_registry(&marker_dir)?;
+            let name = path
+                .file_name()
+                .ok_or_else(|| io::Error::other("invalid mount point"))?;
+            let dir = path
+                .parent()
+                .ok_or_else(|| io::Error::other("invalid mount parent"))?;
+            let parent = match parents.entry(dir) {
+                std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    entry.insert(Arc::new(mount_parent(dir, mounts)?))
                 }
-            })
-            .collect();
-        Ok(registrations)
-    })
-}
-
-fn synthetic_mount_marker_contents(target: &crate::bwrap::SyntheticMountTarget) -> &'static [u8] {
-    if target.preserves_pre_existing_path() {
-        SYNTHETIC_MOUNT_MARKER_EXISTING
-    } else {
-        SYNTHETIC_MOUNT_MARKER_SYNTHETIC
+            };
+            let mut flags = OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+            if target.kind() == SyntheticMountTargetKind::EmptyDirectory {
+                flags |= OFlags::DIRECTORY;
+            }
+            let open =
+                || rustix::fs::openat(parent.as_ref(), name, flags, Mode::empty()).map(File::from);
+            let (file, created) = if target.preserves_pre_existing_path() {
+                let file = open()?;
+                if !target.matches(&file.metadata()?) {
+                    return Err(io::Error::other(format!("mount point changed: {path:?}")));
+                }
+                (file, false)
+            } else {
+                let file = match target.kind() {
+                    SyntheticMountTargetKind::EmptyFile => File::from(rustix::fs::openat(
+                        parent.as_ref(),
+                        name,
+                        OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                        Mode::RUSR | Mode::WUSR,
+                    )?),
+                    SyntheticMountTargetKind::EmptyDirectory => {
+                        // Check for a free slot before creating a directory.
+                        drop(parent.try_clone()?);
+                        rustix::fs::mkdirat(parent.as_ref(), name, Mode::RWXU)?;
+                        open()?
+                    }
+                };
+                (file, true)
+            };
+            let metadata = file.metadata()?;
+            let object = object_registry(&parent.metadata()?, &metadata);
+            let owned = created
+                || find_active_marker(&object, |owner| {
+                    match File::open(owner).map(|file| file.try_lock()) {
+                        Ok(Ok(())) => None, // Stale PID.
+                        Ok(Err(fs::TryLockError::WouldBlock)) => Some(Ok(())),
+                        Err(err) | Ok(Err(fs::TryLockError::Error(err))) => Some(Err(err)),
+                    }
+                })
+                .transpose()?
+                .is_some();
+            let original_name = if owned && !created {
+                fs::read(object.join("name"))?
+            } else {
+                name.as_bytes().to_vec()
+            };
+            let pid = std::process::id().to_string();
+            let marker_file = marker_dir.join(&pid);
+            registrations.push(SyntheticMountTargetRegistration {
+                pid: pid.clone(),
+                marker_dir,
+                marker_file: marker_file.clone(),
+                owned: owned.then(|| Placeholder {
+                    name: original_name,
+                    parent: Arc::clone(parent),
+                    leaf: file,
+                    lease: None,
+                    marker_dir: object.clone(),
+                }),
+            });
+            // Legacy readers look up the exact "synthetic" marker by path.
+            // New readers also require a live owner of this specific object.
+            if let Some(placeholder) = registrations.last_mut().and_then(|r| r.owned.as_mut()) {
+                ensure_registry(&object)?;
+                if created {
+                    write_marker(&object.join("name"), name.as_bytes())?;
+                }
+                let lease = write_marker(&marker_file, SYNTHETIC_MOUNT_MARKER_SYNTHETIC)?;
+                lease.lock()?;
+                placeholder.lease = Some(lease);
+                let owner = object.join(pid);
+                let _ = fs::remove_file(&owner);
+                fs::hard_link(marker_file, owner)?;
+            } else {
+                write_marker(&marker_file, SYNTHETIC_MOUNT_MARKER_EXISTING)?;
+            }
+        }
+        Ok(())
+    };
+    if let Err(err) = acquire() {
+        drop(rollback_fd);
+        release_targets(&registrations);
+        return Err(err);
     }
+    Ok(registrations)
 }
 
-fn synthetic_mount_marker_dir_has_active_synthetic_owner(marker_dir: &Path) -> bool {
-    synthetic_mount_marker_dir_has_active_process_matching(marker_dir, |path| {
-        match fs::read(path) {
-            Ok(contents) => contents == SYNTHETIC_MOUNT_MARKER_SYNTHETIC,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
-            Err(err) => panic!(
-                "failed to read synthetic bubblewrap mount marker {}: {err}",
-                path.display()
-            ),
+// Walk relative to the covering directory descriptor when there is one.
+// Never follow a substituted symlink in a writable parent.
+fn mount_parent(path: &Path, mounts: &[Mount]) -> io::Result<File> {
+    let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let bind = mounts.iter().rev().find(|m| {
+        path.starts_with(&m.dest) && matches!(m.op, Op::Read(_) | Op::Write(_) | Op::SharedMemory)
+    });
+    let (mut parent, suffix) = match bind {
+        Some(Mount {
+            op: Op::Read(Source::Fd(file)) | Op::Write(Source::Fd(file)),
+            dest,
+        }) => (
+            file.try_clone()?,
+            path.strip_prefix(dest).map_err(io::Error::other)?,
+        ),
+        _ => (
+            File::from(rustix::fs::open("/", flags, Mode::empty())?),
+            path.strip_prefix("/").map_err(io::Error::other)?,
+        ),
+    };
+    for part in suffix.components() {
+        let std::path::Component::Normal(name) = part else {
+            return Err(io::Error::other("invalid mount parent"));
+        };
+        parent = rustix::fs::openat(&parent, name, flags, Mode::empty())?.into();
+    }
+    Ok(parent)
+}
+
+fn write_marker(path: &Path, bytes: &[u8]) -> io::Result<File> {
+    use std::io::Write;
+    // PID reuse can leave stale markers. Never truncate a linked file.
+    let _ = fs::remove_file(path);
+    let mut file = File::create_new(path)?;
+    file.write_all(bytes)?;
+    Ok(file)
+}
+
+/// Legacy markers lack identity. Borrow their lifetime without taking
+/// responsibility for deleting an object we cannot authenticate.
+pub(crate) fn active_synthetic_target(path: &Path) -> Option<SyntheticMountTarget> {
+    let metadata = fs::symlink_metadata(path).ok()?;
+    let object = object_registry(&path.parent()?.metadata().ok()?, &metadata);
+    if synthetic_mount_marker_dir_has_active_process(&object) {
+        return if metadata.is_dir() {
+            Some(SyntheticMountTarget::existing_empty_directory(
+                path, &metadata,
+            ))
+        } else if metadata.is_file() {
+            Some(SyntheticMountTarget::existing_empty_file(path, &metadata))
+        } else {
+            None
+        };
+    }
+    find_active_marker(&synthetic_mount_marker_dir(path), |owner| {
+        if owner.symlink_metadata().ok()?.nlink() != 1 {
+            return None; // A new reader's marker belongs to a different object.
+        }
+        match fs::read(owner).ok()?.as_slice() {
+            SYNTHETIC_MOUNT_MARKER_SYNTHETIC if metadata.is_file() => {
+                Some(SyntheticMountTarget::existing_empty_file(path, &metadata))
+            }
+            SYNTHETIC_MOUNT_MARKER_SYNTHETIC | SYNTHETIC_DIRECTORY_MARKER if metadata.is_dir() => {
+                Some(SyntheticMountTarget::existing_empty_directory(
+                    path, &metadata,
+                ))
+            }
+            _ => None,
         }
     })
+}
+
+pub(crate) fn has_legacy_owner(registry: &Path, path: &Path) -> bool {
+    synthetic_mount_marker_dir_has_active_process(
+        &registry.join(format!("{:016x}", hash_path(path))),
+    )
 }
 
 fn synthetic_mount_marker_dir_has_active_process(marker_dir: &Path) -> bool {
-    synthetic_mount_marker_dir_has_active_process_matching(marker_dir, |_| true)
+    find_active_marker(marker_dir, |_| Some(())).is_some()
 }
 
-fn synthetic_mount_marker_dir_has_active_process_matching(
-    marker_dir: &Path,
-    matches_marker: impl Fn(&Path) -> bool,
-) -> bool {
+fn find_active_marker<T>(marker_dir: &Path, read_marker: impl Fn(&Path) -> Option<T>) -> Option<T> {
+    if marker_dir
+        .symlink_metadata()
+        .is_ok_and(|m| !m.is_dir() || m.uid() != unsafe { libc::geteuid() })
+    {
+        panic!("invalid sandbox marker directory");
+    }
     let entries = match fs::read_dir(marker_dir) {
         Ok(entries) => entries,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return false,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return None,
         Err(err) => panic!(
             "failed to read synthetic bubblewrap mount marker directory {}: {err}",
             marker_dir.display()
@@ -1322,87 +1454,80 @@ fn synthetic_mount_marker_dir_has_active_process_matching(
         else {
             continue;
         };
-        if !process_is_active(pid) {
-            match fs::remove_file(&path) {
-                Ok(()) => {}
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-                Err(err) => panic!(
-                    "failed to remove stale synthetic bubblewrap mount marker {}: {err}",
-                    path.display()
-                ),
-            }
+        if pid <= 0
+            || !process_is_active(pid)
+            || !path
+                .symlink_metadata()
+                .is_ok_and(|m| m.is_file() && m.uid() == unsafe { libc::geteuid() })
+        {
             continue;
         }
-        let matches_marker = matches_marker(&path);
-        if matches_marker {
-            return true;
+        if let Some(value) = read_marker(&path) {
+            return Some(value);
         }
     }
-    false
+    None
 }
 
 fn cleanup_synthetic_mount_targets(targets: &[SyntheticMountTargetRegistration]) {
-    with_synthetic_mount_registry_lock(|| {
-        for target in targets.iter().rev() {
-            match fs::remove_file(&target.marker_file) {
-                Ok(()) => {}
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-                Err(err) => panic!(
-                    "failed to unregister synthetic bubblewrap mount target {}: {err}",
-                    target.target.path().display()
-                ),
-            }
-        }
-
-        for target in targets.iter().rev() {
-            if synthetic_mount_marker_dir_has_active_process(&target.marker_dir) {
-                continue;
-            }
-            remove_synthetic_mount_target(&target.target);
-            match fs::remove_dir(&target.marker_dir) {
-                Ok(()) => {}
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-                Err(err) if err.kind() == std::io::ErrorKind::DirectoryNotEmpty => {}
-                Err(err) => panic!(
-                    "failed to remove synthetic bubblewrap mount marker directory {}: {err}",
-                    target.marker_dir.display()
-                ),
-            }
-        }
-    });
+    if !targets.is_empty() {
+        let Ok(_lock) = lock_registry() else {
+            eprintln!("cannot safely clean up sandbox mount points without the registry lock");
+            return;
+        };
+        release_targets(targets);
+    }
 }
 
-fn remove_synthetic_mount_target(target: &crate::bwrap::SyntheticMountTarget) {
-    let path = target.path();
-    let metadata = match fs::symlink_metadata(path) {
-        Ok(metadata) => metadata,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return,
-        Err(err) => panic!(
-            "failed to inspect synthetic bubblewrap mount target {}: {err}",
-            path.display()
-        ),
-    };
-    if !target.should_remove_after_bwrap(&metadata) {
-        return;
-    }
-    match target.kind() {
-        crate::bwrap::SyntheticMountTargetKind::EmptyFile => match fs::remove_file(path) {
-            Ok(()) => {}
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            Err(err) => panic!(
-                "failed to remove synthetic bubblewrap mount target {}: {err}",
-                path.display()
-            ),
-        },
-        crate::bwrap::SyntheticMountTargetKind::EmptyDirectory => match fs::remove_dir(path) {
-            Ok(()) => {}
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            Err(err) if err.kind() == std::io::ErrorKind::DirectoryNotEmpty => {}
-            Err(err) => panic!(
-                "failed to remove synthetic bubblewrap mount target {}: {err}",
-                path.display()
-            ),
-        },
+// Parents sort before their children at registration. Release the last
+// child's mount point before attempting rmdir on a borrowed ancestor.
+fn release_targets(targets: &[SyntheticMountTargetRegistration]) {
+    for registration in targets.iter().rev() {
+        if let Some(placeholder) = &registration.owned {
+            let _ = fs::remove_file(placeholder.marker_dir.join(&registration.pid));
+        }
+        let _ = fs::remove_file(&registration.marker_file);
+        if synthetic_mount_marker_dir_has_active_process(&registration.marker_dir) {
+            continue;
+        }
+        let _ = fs::remove_dir(&registration.marker_dir);
+        let Some(Placeholder {
+            name,
+            parent,
+            leaf,
+            marker_dir,
+            ..
+        }) = &registration.owned
+        else {
+            continue;
+        };
+        if synthetic_mount_marker_dir_has_active_process(marker_dir) {
+            continue;
+        }
+        // Case variants and hard links share a lease. Only the original
+        // directory entry can be removed, never a newly named file.
+        let _ = fs::remove_file(marker_dir.join("name"));
+        let _ = fs::remove_dir(marker_dir);
+        let name = std::ffi::OsStr::from_bytes(name);
+        if Path::new(name).file_name() != Some(name) {
+            continue;
+        }
+        let Ok(metadata) = leaf.metadata() else {
+            continue;
+        };
+        let flags = if metadata.is_dir() {
+            rustix::fs::AtFlags::REMOVEDIR
+        } else if metadata.is_file() && metadata.len() == 0 && metadata.nlink() == 1 {
+            rustix::fs::AtFlags::empty()
+        } else {
+            continue;
+        };
+        // Never follow the old absolute path through a replaced ancestor.
+        if rustix::fs::statat(parent.as_ref(), name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW)
+            .is_ok_and(|st| (st.st_dev, st.st_ino) == (metadata.dev(), metadata.ino()))
+        {
+            let _ = rustix::fs::unlinkat(parent.as_ref(), name, flags);
+        }
     }
 }
 
@@ -1415,43 +1540,44 @@ fn process_is_active(pid: libc::pid_t) -> bool {
     !matches!(err.raw_os_error(), Some(libc::ESRCH))
 }
 
-fn with_synthetic_mount_registry_lock<T>(f: impl FnOnce() -> T) -> T {
-    let registry_root = synthetic_mount_registry_root();
-    fs::create_dir_all(&registry_root).unwrap_or_else(|err| {
-        panic!(
-            "failed to create synthetic bubblewrap mount registry {}: {err}",
-            registry_root.display()
-        )
-    });
-    let lock_path = registry_root.join("lock");
-    let lock_file = OpenOptions::new()
+pub(crate) fn ensure_registry(path: &Path) -> io::Result<()> {
+    match fs::DirBuilder::new().mode(0o700).create(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            let dir = OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+                .open(path)?;
+            let metadata = dir.metadata()?;
+            if metadata.uid() != unsafe { libc::geteuid() } || metadata.mode() & 0o002 != 0 {
+                return Err(io::Error::other("untrusted sandbox mount registry"));
+            }
+            // Older launchers used the process umask.
+            if metadata.mode() & 0o077 != 0 {
+                rustix::fs::fchmod(dir, Mode::RWXU)?;
+            }
+            Ok(())
+        }
+        Err(e) => Err(e),
+    }
+}
+
+pub(crate) fn lock_registry() -> io::Result<File> {
+    let root = synthetic_mount_registry_root();
+    ensure_registry(&root)?;
+    let file = OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
-        .open(&lock_path)
-        .unwrap_or_else(|err| {
-            panic!(
-                "failed to open synthetic bubblewrap mount registry lock {}: {err}",
-                lock_path.display()
-            )
-        });
-    if unsafe { libc::flock(lock_file.as_raw_fd(), libc::LOCK_EX) } < 0 {
-        let err = std::io::Error::last_os_error();
-        panic!(
-            "failed to lock synthetic bubblewrap mount registry {}: {err}",
-            lock_path.display()
-        );
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(root.join("lock"))?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.uid() != unsafe { libc::geteuid() } || meta.nlink() != 1 {
+        return Err(io::Error::other("invalid sandbox registry lock"));
     }
-    let result = f();
-    if unsafe { libc::flock(lock_file.as_raw_fd(), libc::LOCK_UN) } < 0 {
-        let err = std::io::Error::last_os_error();
-        panic!(
-            "failed to unlock synthetic bubblewrap mount registry {}: {err}",
-            lock_path.display()
-        );
-    }
-    result
+    file.lock()?;
+    Ok(file)
 }
 
 fn synthetic_mount_marker_dir(path: &Path) -> PathBuf {
@@ -1464,9 +1590,8 @@ pub(crate) fn synthetic_mount_registry_root() -> PathBuf {
     REGISTRY_ROOT
         .get_or_init(|| {
             let effective_uid = unsafe { libc::geteuid() };
-            let temp_dir = std::env::var_os("TMPDIR")
-                .filter(|value| !value.is_empty())
-                .map_or_else(|| PathBuf::from("/tmp"), PathBuf::from);
+            // Command-local TMPDIRs can share the very same mount point.
+            let temp_dir = Path::new("/tmp");
             let temp_dir = temp_dir.canonicalize().unwrap_or_else(|err| {
                 panic!(
                     "failed to resolve synthetic mount registry temp directory {}: {err}",
@@ -1528,9 +1653,7 @@ fn exit_with_wait_status(status: libc::c_int) -> ! {
 fn run_bwrap_in_child_capture_stderr(bwrap_args: crate::bwrap::BwrapArgs) -> String {
     const MAX_PREFLIGHT_STDERR_BYTES: u64 = 64 * 1024;
     let setup_signal_mask = ForwardedSignalMask::block();
-    let synthetic_mount_registrations =
-        register_synthetic_mount_targets(&bwrap_args.synthetic_mount_targets)
-            .unwrap_or_else(|err| exit_with_bwrap_build_error(err));
+    assert!(bwrap_args.synthetic_mount_targets.is_empty());
 
     let mut pipe_fds = [0; 2];
     let pipe_res = unsafe { libc::pipe2(pipe_fds.as_mut_ptr(), libc::O_CLOEXEC) };
@@ -1579,7 +1702,7 @@ fn run_bwrap_in_child_capture_stderr(bwrap_args: crate::bwrap::BwrapArgs) -> Str
     let (_, status) = wait_for_child(pid);
     let cleanup_signal_mask = ForwardedSignalMask::block();
     BWRAP_CHILD_PID.store(0, Ordering::SeqCst);
-    cleanup_synthetic_mount_targets(&synthetic_mount_registrations);
+
     signal_forwarders.restore();
     cleanup_signal_mask.restore();
     if libc::WIFSIGNALED(status) {

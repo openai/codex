@@ -5,6 +5,7 @@ use super::codex_linux_sandbox_exe;
 use super::create_env_from_core_vars;
 use super::run_cmd_result_with_permission_profile_for_cwd;
 use super::should_skip_bwrap_tests;
+use FileSystemAccessMode::Deny;
 use codex_protocol::models::PermissionProfile;
 use codex_protocol::permissions::FileSystemAccessMode;
 use codex_protocol::permissions::FileSystemPath;
@@ -16,6 +17,182 @@ use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_cargo_bin::write_executable;
 use pretty_assertions::assert_eq;
 use std::os::unix::ffi::OsStrExt;
+
+#[test_case::test_case("settings", &["one", "two"]; "shared missing parent")]
+#[test_case::test_case(".aws", &["credentials-dir"]; "missing protected parent")]
+#[tokio::test]
+async fn missing_denials_preserve_sibling_access(parent: &str, children: &[&str]) {
+    if should_skip_bwrap_tests().await {
+        eprintln!("skipping bwrap test: bwrap sandbox prerequisites are unavailable");
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = AbsolutePathBuf::try_from(temp.path()).unwrap();
+    let directory = workspace.join(parent);
+    let mut policy = FileSystemSandboxPolicy::workspace_write(
+        std::slice::from_ref(&workspace),
+        /*exclude_tmpdir_env_var*/ true,
+        /*exclude_slash_tmp*/ true,
+    );
+    // An explicit denial of missing metadata must replace its default
+    // read-only directory mask, not stack a file mount on top of it.
+    policy.entries.push(entry(workspace.join(".git"), Deny));
+    for child in children {
+        policy.entries.push(entry(directory.join(child), Deny));
+    }
+    let mut cmd = vec![
+        "/bin/sh",
+        "-c",
+        r#"
+set -eu
+parent=$1
+shift
+printf ok > allowed
+if mkdir -p .git/created 2>/dev/null; then exit 5; fi
+# An absent parent alone would also make the child operations fail.
+if mkdir "$parent" 2>/dev/null; then exit 4; fi
+for child in "$@"; do
+    if mkdir "$parent/$child" 2>/dev/null; then exit 1; fi
+    if (echo changed > "$parent/$child/token") 2>/dev/null; then exit 2; fi
+    if cat "$parent/$child/token" 2>/dev/null; then exit 3; fi
+done
+if [ -f "$parent/public" ]; then cat "$parent/public"; fi
+"#,
+        "sh",
+        parent,
+    ];
+    cmd.extend_from_slice(children);
+    let run = async || {
+        run_cmd_result_with_permission_profile_for_cwd(
+            &cmd,
+            workspace.clone(),
+            PermissionProfile::from_runtime_permissions(&policy, NetworkSandboxPolicy::Enabled),
+            create_env_from_core_vars(),
+            LONG_TIMEOUT_MS,
+            /*use_legacy_landlock*/ false,
+        )
+        .await
+        .unwrap()
+    };
+    let output = run().await;
+    assert_eq!(
+        (output.exit_code, output.stdout.text, output.stderr.text),
+        (0, String::new(), String::new())
+    );
+    assert_eq!(std::fs::read(workspace.join("allowed")).unwrap(), b"ok");
+    assert!(!directory.try_exists().unwrap());
+
+    // A later launch against real directories must re-evaluate the masks
+    // without covering the allowed sibling.
+    std::fs::create_dir(&directory).unwrap();
+    std::fs::write(directory.join("public"), "visible").unwrap();
+    for child in children {
+        std::fs::create_dir(directory.join(child)).unwrap();
+        std::fs::write(directory.join(child).join("token"), "secret").unwrap();
+    }
+    let output = run().await;
+    assert_eq!(
+        (output.exit_code, output.stdout.text, output.stderr.text),
+        (0, "visible".to_string(), String::new())
+    );
+    for child in children {
+        assert_eq!(
+            std::fs::read(directory.join(child).join("token")).unwrap(),
+            b"secret"
+        );
+    }
+}
+
+#[test_case::test_case([0, 1]; "creator exits first after workspace rename")]
+#[test_case::test_case([1, 0]; "creator exits last")]
+#[tokio::test]
+async fn overlapping_masks_survive_peer_cleanup(order: [usize; 2]) {
+    use std::process::Stdio;
+    use std::time::Duration;
+    use tokio::io::AsyncReadExt;
+    use tokio::time::timeout;
+
+    if should_skip_bwrap_tests().await {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let root = AbsolutePathBuf::try_from(temp.path()).unwrap();
+    let mut workspace = root.join("work");
+    std::fs::create_dir(&workspace).unwrap();
+    // Wait for both masks to be installed, then release one command at a time via stdin EOF.
+    let limit = Duration::from_millis(LONG_TIMEOUT_MS);
+    let mut children = Vec::new();
+    for (name, access) in [
+        ("settings/private", Deny),
+        ("settings", FileSystemAccessMode::Read),
+    ] {
+        if !children.is_empty() && order[0] == 0 {
+            let moved = root.join("moved");
+            std::fs::rename(&workspace, &moved).unwrap();
+            workspace = moved;
+        }
+        let tmpdir = temp.path().join(children.len().to_string());
+        std::fs::create_dir(&tmpdir).unwrap();
+        let mut policy = FileSystemSandboxPolicy::workspace_write(
+            std::slice::from_ref(&workspace),
+            /*exclude_tmpdir_env_var*/ true,
+            /*exclude_slash_tmp*/ true,
+        );
+        policy.entries.push(entry(workspace.join("private"), Deny));
+        policy
+            .entries
+            .push(entry(workspace.join("shared/private"), Deny));
+        policy.entries.push(entry(workspace.join(name), access));
+        let profile =
+            PermissionProfile::from_runtime_permissions(&policy, NetworkSandboxPolicy::Enabled);
+        let mut child = tokio::process::Command::new(codex_linux_sandbox_exe())
+            .current_dir(workspace.as_path())
+            .env("TMPDIR", tmpdir)
+            .arg("--sandbox-policy-cwd")
+            .arg(workspace.as_path())
+            .arg("--permission-profile")
+            .arg(serde_json::to_string(&profile).unwrap())
+            .args([
+                "--",
+                "/bin/sh",
+                "-c",
+                r#"
+printf R
+read go
+if cat shared/private/key 2>/dev/null; then exit 3; fi
+if (echo bad > private) 2>/dev/null; then exit 1; fi
+if (mkdir -p settings && echo bad > settings/private) 2>/dev/null; then exit 2; fi
+echo allowed > sibling
+"#,
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let ready = timeout(limit, child.stdout.as_mut().unwrap().read_u8())
+            .await
+            .unwrap_or_else(|_| panic!("sandbox for {name} did not signal readiness"))
+            .expect("read sandbox readiness byte");
+        assert_eq!(ready, b'R');
+        children.push(child);
+    }
+    std::fs::create_dir_all(workspace.join("shared/private")).unwrap();
+    std::fs::write(workspace.join("shared/private/key"), "secret").unwrap();
+    for index in order {
+        let status = timeout(limit, children[index].wait())
+            .await
+            .unwrap_or_else(|_| panic!("sandbox {index} did not exit after stdin closed"))
+            .expect("wait for sandbox exit");
+        assert!(status.success(), "sandbox {index} exited with {status}");
+    }
+    assert_eq!(
+        std::fs::read(workspace.join("sibling")).unwrap(),
+        b"allowed\n"
+    );
+    assert!(!workspace.join("private").try_exists().unwrap());
+    assert!(!workspace.join("settings").try_exists().unwrap());
+}
 
 enum DeniedFileRules {
     ExactPaths,
@@ -267,4 +444,8 @@ printf 'allowed\n' > allowed.txt
         );
         assert!(!fixture.path().join("protected-rg-ran").exists());
     }
+}
+
+fn entry(path: AbsolutePathBuf, access: FileSystemAccessMode) -> FileSystemSandboxEntry {
+    FileSystemSandboxEntry::new(path.into(), access)
 }

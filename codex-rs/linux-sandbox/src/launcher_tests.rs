@@ -107,6 +107,7 @@ fn translates_multiple_fd_mounts_for_legacy_system_bubblewrap() {
         ],
         preserved_files: Vec::new(),
         synthetic_mount_targets: Vec::new(),
+        registry: None,
         proc_self_fd_access: crate::bwrap::ProcAccess::Fresh,
     }
     .render(/*native_fd_binds*/ false)
