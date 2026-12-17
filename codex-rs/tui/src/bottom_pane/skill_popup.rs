@@ -1,3 +1,4 @@
+use codex_core_plugins::remote::AccountSkill;
 use codex_core_plugins::store::PLUGINS_CACHE_DIR;
 use codex_utils_path_uri::PathUri;
 use crossterm::event::KeyCode;
@@ -36,7 +37,22 @@ pub(crate) struct MentionItem {
     pub(crate) sort_rank: u8,
 }
 
-pub(super) fn prepare_cloud_skills(skills: &mut Vec<codex_core_plugins::remote::AccountSkill>) {
+/// Filter and disambiguate once per account response, before sharing the rows across editors.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub(crate) struct CloudSkillList {
+    pub(super) entries: std::sync::Arc<[AccountSkill]>,
+}
+
+impl From<Vec<AccountSkill>> for CloudSkillList {
+    fn from(mut skills: Vec<AccountSkill>) -> Self {
+        prepare_cloud_skills(&mut skills);
+        Self {
+            entries: skills.into(),
+        }
+    }
+}
+
+fn prepare_cloud_skills(skills: &mut Vec<AccountSkill>) {
     skills.retain(|skill| {
         !skill.name.trim().is_empty()
             && (skill

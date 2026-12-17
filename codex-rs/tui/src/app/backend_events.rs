@@ -15,6 +15,7 @@ use codex_app_server_protocol::ThreadItemPayload;
 
 impl App {
     pub(super) fn disconnect_backend(&mut self, owner: BackendId) {
+        self.cloud_account_access_lost(owner);
         self.backend_registry.disconnect(owner);
         self.agents_overview
             .pending_pin_change

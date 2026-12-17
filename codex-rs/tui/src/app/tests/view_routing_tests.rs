@@ -10,6 +10,8 @@ use crate::backend_id::ThreadKey;
 use crate::bottom_pane::QueuedInputAction;
 use crate::tui::test_support::make_test_tui;
 use codex_app_server_client::AppServerEvent;
+use codex_core_plugins::remote::AccountSkill;
+use codex_core_plugins::remote::AccountSkillCatalog;
 use pretty_assertions::assert_eq;
 
 pub(super) fn widget(app: &App, tui: &mut tui::Tui) -> ChatWidget {
@@ -602,6 +604,19 @@ async fn parked_view_coalesces_refreshes_and_expires_navigation() -> Result<()> 
     Ok(())
 }
 
+fn cloud_catalog(name: &str) -> AccountSkillCatalog {
+    let skill = AccountSkill {
+        name: name.into(),
+        uri: Some(format!("skill://user/demo/{name}")),
+        description: None,
+        plugin_name: None,
+    };
+    AccountSkillCatalog {
+        linked: Some((vec![skill], Default::default())),
+        chatgpt: Some(Vec::new()),
+    }
+}
+
 #[tokio::test]
 async fn warm_cloud_editors_keep_their_own_plugin_picker_refresh() -> Result<()> {
     use codex_app_server_client::AppServerClient;
@@ -634,6 +649,8 @@ async fn warm_cloud_editors_keep_their_own_plugin_picker_refresh() -> Result<()>
         crate::ThreadParamsMode::Cloud,
     );
     app.bind_test_backend(owner);
+    app.backend_registry.connect(&server);
+    app.backend_event_generations.insert(owner, Uuid::new_v4());
     let first = owner.thread(ThreadId::new());
     app.bind_thread_view(Some(first.thread_id));
     let first_sender = app.chat_widget.event_sender().clone();
@@ -648,10 +665,23 @@ async fn warm_cloud_editors_keep_their_own_plugin_picker_refresh() -> Result<()>
     let newer = catalog(&mut commands).await?;
 
     app.select_loaded_view(second);
+    app.bind_backend_workspace(&server, app.config.cwd.to_path_buf());
+    let warm = app.backend_registry.begin_skill_lookup(owner).unwrap();
+    app.finish_cloud_account_skills(owner, warm, Ok(cloud_catalog("release-notes")));
+    app.chat_widget.insert_str("$");
+    let visible =
+        |app: &App| render_bottom_popup(&app.chat_widget, /*width*/ 80).contains("[Cloud skill]");
+    assert!(visible(&app));
+    let pending = app.backend_registry.begin_skill_lookup(owner).unwrap();
     while events.try_recv().is_ok() {}
     for (request, result) in [
         (newer, Ok(Ok(serde_json::json!({"marketplaces": []})))),
-        (older, Err(std::io::Error::other("superseded catalog"))),
+        (
+            older,
+            Err(std::io::Error::other(
+                codex_app_server_client::CloudRecoverySignInChanged,
+            )),
+        ),
     ] {
         request.response.send(result).unwrap();
         let event = timeout(Duration::from_secs(5), events.recv())
@@ -659,6 +689,20 @@ async fn warm_cloud_editors_keep_their_own_plugin_picker_refresh() -> Result<()>
             .expect("catalog result");
         app.handle_event(&mut tui, &mut server, event).await?;
     }
+
+    // The superseded request still reports account loss before its editor returns.
+    let event = timeout(
+        Duration::from_secs(5),
+        app.saved_openings.next_event(&mut events),
+    )
+    .await?
+    .unwrap();
+    let event = app.accept_backend_completion(event).unwrap();
+    assert_matches!(event, AppEvent::CloudAccountAccessLost { backend } if backend == owner);
+    app.handle_event(&mut tui, &mut server, event).await?;
+    assert!(!visible(&app));
+    app.finish_cloud_account_skills(owner, pending, Ok(cloud_catalog("release-notes")));
+    assert!(!visible(&app));
 
     // Both queries belong to the parked editor. One refresh can serve them on return.
     first_sender.send(AppEvent::RefreshCloudPluginPicker);
@@ -734,6 +778,191 @@ async fn parked_inventory_keeps_every_request_and_result() -> Result<()> {
         AppEvent::PluginRemoteSectionsLoaded { .. },
     ] if [*a, *b, *c, *d] == [thread_id; 4]);
     server.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn slow_cloud_login_hides_rows_until_the_same_check_finishes() -> Result<()> {
+    use crate::app::agents_overview::tests::overview_session_stub;
+    let (mut app, mut tui, mut events) = make_routed_test_app().await?;
+    let owner = crate::backend_id::BackendId::new();
+    let (mut server, _commands, _inbox) =
+        overview_session_stub(owner, crate::ThreadParamsMode::Cloud);
+    app.bind_test_backend(owner);
+    app.backend_registry.connect(&server);
+    app.bind_backend_workspace(&server, app.config.cwd.to_path_buf());
+    app.chat_widget.insert_str("$");
+    let visible =
+        |app: &App| render_bottom_popup(&app.chat_widget, /*width*/ 80).contains("[Cloud skill]");
+    for current in [true, false] {
+        let warm = app.backend_registry.begin_skill_lookup(owner).unwrap();
+        app.finish_cloud_account_skills(owner, warm, Ok(cloud_catalog("warm")));
+        assert!(visible(&app));
+        let pending = app.backend_registry.begin_skill_lookup(owner).unwrap();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        app.check_cloud_login(owner, async move { rx.await.unwrap() })
+            .await;
+        assert!(!visible(&app));
+        app.finish_cloud_account_skills(owner, pending, Ok(cloud_catalog("updated")));
+        app.bind_cloud_account_skills(owner);
+        assert!(!visible(&app));
+        while events.try_recv().is_ok() {}
+        tx.send(current).unwrap();
+        let event = events.recv().await.unwrap();
+        assert_matches!(event, AppEvent::CloudAccountLoginChecked { .. });
+        app.handle_event(&mut tui, &mut server, event).await?;
+        assert_eq!(visible(&app), current);
+        assert_eq!(
+            render_bottom_popup(&app.chat_widget, /*width*/ 80).contains("updated"),
+            current
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn cloud_skill_lookup_survives_editor_replacement_and_stays_with_its_account() -> Result<()> {
+    use crate::app::agents_overview::tests::overview_session_stub;
+    use crate::app::agents_overview_pins::PinError;
+    use crate::app::backend_sessions::BackendSessions;
+    use crate::backend_id::BackendId;
+    use codex_app_server_protocol::AccountUpdatedNotification;
+
+    let (mut app, mut tui, mut events) = make_routed_test_app().await?;
+    let owner = BackendId::new();
+    let (mut cloud, _commands, _inbox) =
+        overview_session_stub(owner, crate::ThreadParamsMode::Cloud);
+    let (mut local, _local_commands, _local_inbox) =
+        overview_session_stub(BackendId::new(), crate::ThreadParamsMode::Embedded);
+    let cwd = app.config.cwd.to_path_buf();
+    app.bind_test_backend(owner);
+    app.backend_registry.connect(&cloud);
+    app.bind_backend_workspace(&cloud, cwd.clone());
+    app.bind_thread_view(Some(ThreadId::new()));
+    let request = |app: &App| app.backend_registry.skill_lookup(owner).unwrap();
+    app.preload_cloud_account_skills(&cloud);
+    let request_id = request(&app);
+    let loaded = |request_id, name: &str| AppEvent::CloudAccountSkillsLoaded {
+        backend: owner,
+        request_id,
+        result: Ok(cloud_catalog(name)),
+    };
+    let visible =
+        |app: &App| render_bottom_popup(&app.chat_widget, /*width*/ 80).contains("[Cloud skill]");
+
+    // Retire the requesting editor. The next editor joins the same lookup.
+    let second = ThreadId::new();
+    let next = widget(&app, &mut tui);
+    app.replace_chat_widget_for_session(next, /*session*/ None, Some(second));
+    app.preload_cloud_account_skills(&cloud);
+    assert_eq!(request(&app), request_id);
+    // Enter queues the draft until admission, so a late result must not show a selectable row.
+    app.chat_widget
+        .begin_cloud_connection(second, /*thread_name*/ None);
+    app.chat_widget.handle_paste("$".into());
+    app.handle_event(&mut tui, &mut cloud, loaded(request_id, "release-notes"))
+        .await?;
+    app.configure_test_session(test_thread_session(second, cwd.clone()));
+    app.chat_widget.pre_draw_tick();
+    assert!(!visible(&app));
+    app.chat_widget.finish_cloud_connection(second);
+    app.chat_widget.pre_draw_tick();
+    let requests = std::iter::from_fn(|| events.try_recv().ok())
+        .filter_map(|event| app.route_thread_view_event(&tui, &cloud, event))
+        .filter(|event| matches!(event, AppEvent::RefreshCloudSkillPicker))
+        .count();
+    assert_eq!(requests, 1);
+    let popup = render_bottom_popup(&app.chat_widget, /*width*/ 80);
+    let row = popup
+        .lines()
+        .find(|line| line.contains("[Cloud skill]"))
+        .unwrap();
+    insta::assert_snapshot!(row.split_whitespace().collect::<Vec<_>>().join(" "), @"› release-notes [Cloud skill]");
+
+    // A fresh editor can open the picker immediately after replay, before any app events run.
+    let third = ThreadId::new();
+    let next = widget(&app, &mut tui);
+    app.replace_chat_widget_for_session(next, /*session*/ None, Some(third));
+    app.configure_test_session(test_thread_session(third, cwd.clone()));
+    app.chat_widget.insert_str("$");
+    assert!(visible(&app));
+    app.refresh_cloud_account_skills(&cloud);
+    let partial = AccountSkillCatalog {
+        linked: None,
+        chatgpt: Some(Vec::new()),
+    };
+    app.finish_cloud_account_skills(owner, request(&app), Ok(partial));
+    assert!(visible(&app));
+
+    // The partial refresh leaves discovery eligible for retry on the next activation.
+    // Reconnecting another backend retires the local mailbox. The Cloud lookup still completes.
+    app.backend_event_generations.insert(owner, Uuid::new_v4());
+    app.preload_cloud_account_skills(&cloud);
+    app.bind_test_backend(local.backend_id());
+    app.bind_backend_workspace(&local, cwd.clone());
+    app.rotate_event_receiver(&mut events);
+    let event = app.saved_openings.next_event(&mut events).await.unwrap();
+    let background = request(&app);
+    assert_matches!(app.accept_backend_completion(event),
+        Some(AppEvent::CloudAccountSkillsLoaded { request_id, .. }) if request_id == background);
+    app.handle_event(&mut tui, &mut local, loaded(background, "copy-edit"))
+        .await?;
+    assert_eq!(app.backend_registry.skill_lookup(owner), None);
+    assert!(!visible(&app));
+    app.bind_test_backend(owner);
+    app.bind_backend_workspace(&cloud, cwd);
+    assert!(render_bottom_popup(&app.chat_widget, /*width*/ 80).contains("copy-edit"));
+
+    app.refresh_cloud_account_skills(&cloud);
+    let stale = request(&app);
+    let changed = ServerNotification::AccountUpdated(AccountUpdatedNotification {
+        reason: None,
+        auth_mode: None,
+        plan_type: None,
+    });
+    app.handle_app_server_event(
+        &cloud,
+        AppServerEvent::ServerNotification(Box::new(changed)),
+    )
+    .await;
+    app.handle_event(&mut tui, &mut cloud, loaded(stale, "stale"))
+        .await?;
+    assert!(!visible(&app));
+
+    let warm = |app: &mut App, server: &AppServerSession| {
+        app.preload_cloud_account_skills(server);
+        app.finish_cloud_account_skills(owner, request(app), Ok(cloud_catalog("warm")));
+        assert!(visible(app));
+        app.refresh_cloud_account_skills(server);
+    };
+
+    // Fresh starts, accounts without subscriptions and rejected pins must also revoke the list.
+    warm(&mut app, &cloud);
+    app.claim_started_thread(&mut cloud, ThreadId::new())
+        .await?;
+    assert!(!visible(&app));
+    warm(&mut app, &cloud);
+    app.backend_registry.disconnect(owner);
+    app.update_cloud_rows(&tui, &BackendSessions::new(local));
+    assert!(!visible(&app));
+
+    app.backend_registry.connect(&cloud);
+    warm(&mut app, &cloud);
+    // A superseded pin still reports loss of access without completing the newer pin.
+    let current = (Uuid::new_v4(), owner);
+    app.agents_overview.pending_pin_change = Some(current);
+    let error = Err(PinError::SignIn);
+    app.complete_agents_overview_pin(
+        &cloud,
+        owner,
+        Uuid::new_v4(),
+        third,
+        /*pinned*/ true,
+        error,
+    );
+    assert_eq!(app.agents_overview.pending_pin_change, Some(current));
+    assert!(!app.backend_registry.cloud_skills_ready(owner));
+    assert_eq!(app.backend_registry.skill_lookup(owner), None);
     Ok(())
 }
 

@@ -325,6 +325,8 @@ impl App {
                 tui.frame_requester().schedule_frame();
                 return None;
             }
+            self.revalidate_cloud_account_skills(server).await;
+            self.preload_cloud_account_skills(server);
         }
         if !self.docked_task_opening(tui) {
             tui.defer_thread_switch_clear();

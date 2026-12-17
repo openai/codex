@@ -1,7 +1,9 @@
 //! Numeric Vim prefixes stay in the textarea and keep counted operators in one undo transaction.
 //! Explicit paste and removing the shell prefix cancel bare counts before starting their edits.
 //! The chat composer is the bottom-pane text input state machine.
-//! Opening an editable Cloud mention query requests a background plugin catalog refresh.
+//! A Cloud editor uses its connection's last skill list immediately. Opening a `$` query
+//! also requests a background refresh, even when the list is empty. A draft-only handoff
+//! defers the picker until the first frame where the user can accept a suggestion.
 //! Rich registers retain original payloads across draft clears and composer replacement;
 //! only the live register transfers, not undo or repeat history. Copies receive fresh IDs and labels
 //! before ordinary attachment pruning, including after each semantic repeat action.
@@ -706,7 +708,7 @@ pub(crate) struct ChatComposer {
     /// prepare their argument text without also double-recording the full command invocation.
     pending_slash_command_history: Option<HistoryEntry>,
     skills: Option<Vec<SkillMetadata>>,
-    cloud_account_skills: Vec<codex_core_plugins::remote::AccountSkill>,
+    cloud_account_skills: super::CloudSkillList,
     plugins: Option<Vec<PluginCapabilitySummary>>,
     task_mentions: Option<Vec<crate::task_mentions::TaskMention>>,
     connectors_snapshot: Option<ConnectorsSnapshot>,
@@ -871,7 +873,7 @@ impl ChatComposer {
             queue_submissions: false,
             pending_slash_command_history: None,
             skills: None,
-            cloud_account_skills: Vec::new(),
+            cloud_account_skills: Default::default(),
             plugins: None,
             task_mentions: None,
             connectors_snapshot: None,
@@ -954,11 +956,10 @@ impl ChatComposer {
         self.effort_status_line_transition = None;
     }
 
-    pub(super) fn set_cloud_account_skills(
-        &mut self,
-        mut skills: Vec<codex_core_plugins::remote::AccountSkill>,
-    ) {
-        super::skill_popup::prepare_cloud_skills(&mut skills);
+    pub(super) fn set_cloud_account_skills(&mut self, skills: super::CloudSkillList) {
+        if std::sync::Arc::ptr_eq(&self.cloud_account_skills.entries, &skills.entries) {
+            return;
+        }
         self.cloud_account_skills = skills;
         self.sync_popups();
     }
@@ -2799,7 +2800,10 @@ impl ChatComposer {
                 .connectors_snapshot
                 .as_ref()
                 .is_some_and(|snapshot| !snapshot.connectors.is_empty());
-        skills_ready || plugins_ready || connectors_ready || !self.cloud_account_skills.is_empty()
+        skills_ready
+            || plugins_ready
+            || connectors_ready
+            || !self.cloud_account_skills.entries.is_empty()
     }
 
     fn current_prefixed_token(
@@ -2866,7 +2870,12 @@ impl ChatComposer {
     /// bindable mention matches. The query-independent catalog built during that check is carried
     /// forward only when the selected target is also ambiguous.
     fn current_mention_target(&self) -> Option<MentionCompletionTarget> {
-        if !self.mentions_enabled() && !self.popups.refresh_cloud_plugins {
+        if self
+            .popups
+            .restricted_input_mode
+            .is_some_and(RestrictedInputMode::is_handoff)
+            || (!self.mentions_enabled() && !self.popups.refresh_cloud_plugins)
+        {
             return None;
         }
         let mentions: OnceCell<Vec<MentionItem>> = OnceCell::new();
@@ -4410,6 +4419,7 @@ impl ChatComposer {
     fn mention_items(&self) -> Vec<MentionItem> {
         let mut mentions: Vec<_> = self
             .cloud_account_skills
+            .entries
             .iter()
             .filter(|skill| skill.plugin_name.is_none() || self.plugins_command_enabled)
             .map(MentionItem::from)

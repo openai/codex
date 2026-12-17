@@ -619,6 +619,9 @@ impl App {
         thread_id: ThreadId,
     ) -> Result<()> {
         let result = self.claim_thread_owner(server.backend_id().thread(thread_id));
+        if result.is_ok() {
+            self.revalidate_cloud_account_skills(server).await;
+        }
         if result.is_err()
             && let Err(err) = server.thread_unsubscribe(thread_id).await
         {

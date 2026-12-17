@@ -519,6 +519,9 @@ impl App {
                     .map(super::voice_owner::BackgroundVoice),
             };
         }
+        if same_backend && self.chat_widget.thread_params_mode == crate::ThreadParamsMode::Cloud {
+            self.bind_cloud_account_skills(self.selected_backend_id());
+        }
         thread_links::defer_parent_input(&mut self.thread_views);
         self.refresh_agent_picker();
     }

@@ -409,9 +409,12 @@ impl CloudRequestHandle {
 
     pub(crate) async fn uploaded_skills(
         &self,
-    ) -> color_eyre::eyre::Result<Option<Vec<codex_core_plugins::remote::AccountSkill>>> {
+    ) -> color_eyre::eyre::Result<codex_core_plugins::remote::AccountSkillCatalog> {
         let Some(catalog) = &self.plugin_catalog else {
-            return Ok(Some(Vec::new()));
+            return Ok(codex_core_plugins::remote::AccountSkillCatalog {
+                linked: Some(Default::default()),
+                chatgpt: Some(Vec::new()),
+            });
         };
         catalog.uploaded_skills().await
     }

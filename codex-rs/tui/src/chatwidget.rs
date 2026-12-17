@@ -708,7 +708,6 @@ pub(crate) struct ChatWidget {
     pub(crate) plugin_account_generation: ConnectorScopeGeneration,
     /// Overlapping catalog requests from other resident editors have independent lifetimes.
     pub(crate) pending_plugin_mentions_refresh: Option<uuid::Uuid>,
-    pub(crate) pending_cloud_skills_refresh: Option<uuid::Uuid>,
     plugins_cache: PluginsCacheState,
     plugins_fetch_state: PluginListFetchState,
     plugin_remote_sections_loading: bool,
@@ -2111,7 +2110,7 @@ impl ChatWidget {
         self.app_event_tx.send(AppEvent::RefreshPluginMentions);
     }
 
-    fn cloud_sign_in_changed(error: &color_eyre::Report) -> bool {
+    pub(crate) fn cloud_sign_in_changed(error: &color_eyre::Report) -> bool {
         matches!(
             error.downcast_ref::<TypedRequestError>(),
             Some(TypedRequestError::Transport { source, .. })

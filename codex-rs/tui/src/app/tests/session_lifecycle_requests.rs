@@ -154,6 +154,7 @@ async fn cloud_refreshes_account_skills_without_a_skills_list_rpc() -> Result<()
         crate::ThreadParamsMode::Cloud,
     );
     let mut tui = crate::tui::test_support::make_test_tui()?;
+    app.backend_registry.connect(&server);
     while events.try_recv().is_ok() {}
     for event in [
         AppEvent::CodexOp(refresh),
@@ -183,30 +184,26 @@ async fn cloud_refreshes_account_skills_without_a_skills_list_rpc() -> Result<()
     assert_eq!(backend, server.backend_id());
     app.handle_event(&mut tui, &mut server, AppEvent::RefreshCloudSkillPicker)
         .await?;
-    assert_eq!(
-        app.chat_widget.pending_cloud_skills_refresh,
-        Some(request_id)
-    );
+    assert_eq!(app.backend_registry.skill_lookup(backend), Some(request_id));
     app.handle_event(
         &mut tui,
         &mut server,
         AppEvent::CloudAccountSkillsLoaded {
             backend,
             request_id: uuid::Uuid::new_v4(),
-            result: Ok(None),
+            result: Ok(Default::default()),
         },
     )
     .await?;
-    assert_eq!(
-        app.chat_widget.pending_cloud_skills_refresh,
-        Some(request_id)
-    );
+    assert_eq!(app.backend_registry.skill_lookup(backend), Some(request_id));
 
     app.handle_event(&mut tui, &mut server, result).await?;
-    assert_eq!(app.chat_widget.pending_cloud_skills_refresh, None);
+    // A confirmed empty inventory also survives a new thread. Opening the picker still checks.
+    app.preload_cloud_account_skills(&server);
+    assert_eq!(app.backend_registry.skill_lookup(backend), None);
     app.handle_event(&mut tui, &mut server, AppEvent::RefreshCloudSkillPicker)
         .await?;
-    assert!(app.chat_widget.pending_cloud_skills_refresh.is_some());
+    assert!(app.backend_registry.skill_lookup(backend).is_some());
     assert!(commands.try_recv().is_err());
     Ok(())
 }
@@ -3499,6 +3496,9 @@ async fn cloud_resume_picker_case(prefix: Option<&'static str>) -> Result<()> {
     let mut tui = crate::tui::test_support::make_test_tui()?;
     while events.try_recv().is_ok() {}
     for thread_id in [other, original] {
+        // The stub can resume without a verified saved login. Retire the previous lookup.
+        app.refresh_cloud_account_skills(&server);
+        assert!(app.backend_registry.skill_lookup(backend_id).is_some());
         app.apply_resume_picker_selection(
             &mut tui,
             &mut server,
@@ -3511,6 +3511,7 @@ async fn cloud_resume_picker_case(prefix: Option<&'static str>) -> Result<()> {
             }),
         )
         .await?;
+        assert_eq!(app.backend_registry.skill_lookup(backend_id), None);
         drain_app_events(&mut app, &mut tui, &mut server, &mut events).await?;
         assert_eq!(app.chat_widget.thread_id(), Some(thread_id));
         if thread_id == other {

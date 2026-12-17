@@ -203,6 +203,7 @@ async fn exercise_cloud_navigation(archived: bool) -> Result<()> {
     app.close_command_center(tui, hosts.session_at(slot)).await;
     let saved = |item: &ThreadItemPayload| event(completed_item(id, "saved-turn", item.clone()));
     use CloudOperation::*;
+    let lookup_pending = |a: &App| a.backend_registry.skill_lookup(owner).is_some();
     for visit in ["initial", "revisit", "retry"] {
         let revisit = visit == "revisit";
         if visit == "retry" {
@@ -233,6 +234,7 @@ async fn exercise_cloud_navigation(archived: bool) -> Result<()> {
 
             // Speculative history stays private until the worker validates the login.
             if visit == "initial" {
+                assert!(!lookup_pending(&app));
                 let details = app.agents_overview_details(&row, &Default::default());
                 assert!(app.transcript_cells.is_empty() && details.last_message.is_none());
             }
@@ -266,6 +268,9 @@ async fn exercise_cloud_navigation(archived: bool) -> Result<()> {
             inbox.send(AppServerEvent::ThreadStreamDisconnected(loss))?;
         }
         finish_row(&mut app, tui, hosts, key).await;
+        if visit == "initial" {
+            assert!(lookup_pending(&app));
+        }
         app.drain_active_thread_events(tui).await?;
         drain_app_events(&mut app, tui, hosts.session_at_mut(slot), &mut events).await?;
         let rendered = app.render_transcript_lines_for_reflow(/*width*/ 80);

@@ -213,6 +213,7 @@ pub(crate) use feedback_view::feedback_classification;
 pub(crate) use feedback_view::feedback_consent_params;
 pub(crate) use feedback_view::feedback_selection_params;
 pub(crate) use feedback_view::feedback_success_cell;
+pub(crate) use skill_popup::CloudSkillList;
 pub(crate) use skills_toggle_view::SkillsToggleItem;
 pub(crate) use skills_toggle_view::SkillsToggleView;
 pub(crate) use status_line_setup::StatusLineItem;
@@ -468,10 +469,7 @@ impl BottomPane {
         }
     }
 
-    pub(crate) fn set_cloud_account_skills(
-        &mut self,
-        skills: Vec<codex_core_plugins::remote::AccountSkill>,
-    ) {
+    pub(crate) fn set_cloud_account_skills(&mut self, skills: CloudSkillList) {
         self.composer.set_cloud_account_skills(skills);
         self.request_redraw();
     }

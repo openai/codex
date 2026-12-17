@@ -120,7 +120,13 @@ async fn cloud_skill_picker_shows_plugin_skills_and_submits_the_selected_uri() {
         "skill"
     );
     chat.refresh_plugin_mentions();
-    chat.insert_str("$demo");
+    chat.insert_str("$");
+    let popup = render_bottom_popup(&chat, /*width*/ 100);
+    assert!(
+        popup.contains("[Demo]") && popup.contains("[Another]"),
+        "{popup}"
+    );
+    chat.insert_str("demo");
     let popup = render_bottom_popup(&chat, /*width*/ 100);
     let rows = popup
         .lines()

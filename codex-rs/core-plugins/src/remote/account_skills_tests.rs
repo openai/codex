@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use super::AccountSkill;
+use super::AccountSkillCatalog;
 use super::fetch_cloud_account_skills;
 use super::fetch_cloud_builtin_skill_files;
 use crate::test_support::recording_remote_plugin_service_config;
@@ -106,7 +107,10 @@ async fn combines_cloud_resource_pages_with_chatgpt_skill_completions() {
     let (mut config, _) = recording_remote_plugin_service_config(server.uri());
     config.product_sku = "tpp".to_string();
     let auth = CodexAuth::create_dummy_chatgpt_auth_for_testing();
-    let skills = fetch_cloud_account_skills(&config, &auth).await.unwrap();
+    let mut catalog = AccountSkillCatalog::default();
+    let full = fetch_cloud_account_skills(&config, &auth).await.unwrap();
+    assert!(full.is_complete());
+    let skills = catalog.update(full);
 
     assert_eq!(
         skills,
@@ -140,25 +144,35 @@ async fn combines_cloud_resource_pages_with_chatgpt_skill_completions() {
 
     server.reset().await;
     Mock::given(method("GET"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"hazelnuts": [{
-            "id": "system_review-plan", "name": "review-plan", "description": "Review a ChatGPT plan.", "enabled": true, "files":{"SKILL.md":{"length":22710}}
-        }]})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"hazelnuts": [
+            {"id": "skill-1", "name": "duplicate", "description": "Linked.", "enabled": true},
+            {"id": "system_review-plan", "name": "review-plan", "description": "Review a ChatGPT plan.", "enabled": true, "files":{"SKILL.md":{"length":22710}}}
+        ]})))
         .mount(&server).await;
-    assert_eq!(
-        fetch_cloud_account_skills(&config, &auth).await.unwrap(),
-        vec![skills[3].clone()]
-    );
+    let chatgpt = fetch_cloud_account_skills(&config, &auth).await.unwrap();
+    assert!(!chatgpt.is_complete());
+    assert_eq!(catalog.update(chatgpt), skills);
 
     server.reset().await;
     Mock::given(method("POST"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "id": 1, "result": {"resources": [{"uri": first_uri, "mimeType": "mcp/skill", "description": "Review a project plan", "_meta": {"skill_name": "review-plan"}}]}
+            "id": 1, "result": {"resources": [{"uri": first_uri, "mimeType": "mcp/skill", "description": "Review a project plan", "_meta": {"skill_name": "review-plan", "skill_id": "skill-1"}}]}
         })))
         .mount(&server).await;
-    assert_eq!(
-        fetch_cloud_account_skills(&config, &auth).await.unwrap(),
-        vec![skills[1].clone()]
-    );
+    let linked = fetch_cloud_account_skills(&config, &auth).await.unwrap();
+    assert!(!linked.is_complete());
+    let retained = vec![skills[1].clone(), skills[3].clone()];
+    assert_eq!(catalog.update(linked), retained);
+    assert_eq!(catalog.update(AccountSkillCatalog::default()), retained);
+
+    // An empty successful source removes its own rows, even when the other source fails.
+    server.reset().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"hazelnuts": []})))
+        .mount(&server)
+        .await;
+    let empty = fetch_cloud_account_skills(&config, &auth).await.unwrap();
+    assert_eq!(catalog.update(empty), vec![skills[1].clone()]);
 }
 
 #[tokio::test]

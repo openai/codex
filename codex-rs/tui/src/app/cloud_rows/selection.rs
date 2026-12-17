@@ -31,8 +31,7 @@ impl App {
     pub(in crate::app) fn retry_cloud_task(&mut self, key: ThreadKey) {
         let selected = self.thread_views.current_key() == Some(key)
             && self.chat_widget.cloud_connection_pending();
-        let rows = &mut self.agents_overview.cloud_rows;
-        if selected && rows.check_access(key.backend_id).is_ok() {
+        if selected && self.check_cloud_access(key.backend_id).is_ok() {
             self.accept_cloud_row(key);
         }
     }
@@ -100,7 +99,7 @@ impl App {
             self.add_session_picker_error("The Cloud task is no longer available.".into());
             return Ok(());
         };
-        if let Err(reason) = self.agents_overview.cloud_rows.check_access(owner) {
+        if let Err(reason) = self.check_cloud_access(owner) {
             self.add_session_picker_error(reason.into());
             return Ok(());
         }
@@ -132,6 +131,7 @@ impl App {
         let rows = &mut self.agents_overview.cloud_rows;
         if saved && !matches!(&rows.handle, Some(h) if Box::pin(verify(h)).await) {
             rows.reset();
+            self.cloud_account_access_lost(owner);
             self.add_session_picker_error("Check your Cloud sign-in and reopen Codex.".into());
             return Ok(());
         }
@@ -292,6 +292,7 @@ impl App {
             self.chat_widget.archive_cloud_connection();
             view.apply(self, id);
         } else {
+            self.cloud_account_access_lost(key.backend_id);
             // Don't offer unarchive against an unverified account.
             self.chat_widget.cloud_task_login = std::sync::Weak::new();
             self.chat_widget.fail_cloud_connection();

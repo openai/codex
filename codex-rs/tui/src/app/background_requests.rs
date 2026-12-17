@@ -413,19 +413,19 @@ impl App {
     }
 
     pub(super) fn refresh_cloud_account_skills(&mut self, app_server: &AppServerSession) {
-        if self.chat_widget.pending_cloud_skills_refresh.is_some() {
-            return;
-        }
-        let request_id = Uuid::new_v4();
-        self.chat_widget.pending_cloud_skills_refresh = Some(request_id);
         let backend = app_server.backend_id();
+        let Some(request_id) = self.backend_registry.begin_skill_lookup(backend) else {
+            return;
+        };
         let request_handle = app_server.request_handle();
-        let app_event_tx = self.chat_widget.event_sender().clone();
+        let app_event_tx = self.backend_completion_sender(backend);
         tokio::spawn(async move {
-            let result = request_handle
-                .cloud_account_skills()
+            // Bound credential reads as well as HTTP so later editors can retry.
+            let timeout = std::time::Duration::from_secs(/*secs*/ 60);
+            let result = tokio::time::timeout(timeout, request_handle.cloud_account_skills())
                 .await
-                .map_err(|error| error.to_string());
+                .map_err(|_| "Cloud skill discovery timed out".to_string())
+                .and_then(|result| result.map_err(|error| error.to_string()));
             app_event_tx.send(AppEvent::CloudAccountSkillsLoaded {
                 backend,
                 request_id,
@@ -794,10 +794,19 @@ impl App {
             return;
         }
 
+        let account_tx = (mode == crate::ThreadParamsMode::Cloud)
+            .then(|| self.backend_completion_sender(backend));
         tokio::spawn(async move {
             let result = fetch_plugin_mentions(request_handle, request_id, cwd.clone(), mode)
                 .await
                 .map(Some);
+            if let Some(tx) = account_tx
+                && result
+                    .as_ref()
+                    .is_err_and(ChatWidget::cloud_sign_in_changed)
+            {
+                tx.send(AppEvent::CloudAccountAccessLost { backend });
+            }
             app_event_tx.send(AppEvent::PluginMentionsLoaded {
                 generation,
                 backend,

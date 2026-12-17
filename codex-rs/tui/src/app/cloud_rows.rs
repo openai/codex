@@ -161,15 +161,34 @@ impl App {
         }
     }
 
+    fn check_cloud_access(&mut self, owner: BackendId) -> Result<(), &'static str> {
+        self.agents_overview
+            .cloud_rows
+            .check_access(owner)
+            .inspect_err(|_| self.cloud_account_access_lost(owner))
+    }
+
     pub(super) fn observe_cloud_row(&mut self, owner: BackendId, event: &AppServerEvent) {
+        // Invalidate the account even when no Command Center rows are being tracked.
+        let reset = match event {
+            AppServerEvent::Disconnected { .. } | AppServerEvent::Lagged { .. } => true,
+            AppServerEvent::ServerNotification(n)
+            | AppServerEvent::CloudInventoryChanged(Some(n)) => {
+                matches!(n.as_ref(), ServerNotification::AccountUpdated(_))
+            }
+            _ => false,
+        };
+        if reset {
+            self.cloud_account_access_lost(owner);
+        }
         let rows = &mut self.agents_overview.cloud_rows;
         if rows.owner != Some(owner) || rows.sign_in_required {
             return;
         }
+        if reset {
+            return rows.reset();
+        }
         let notification = match event {
-            AppServerEvent::Disconnected { .. } | AppServerEvent::Lagged { .. } => {
-                return rows.reset();
-            }
             AppServerEvent::ThreadStreamDisconnected(error) => {
                 let Ok(id) = ThreadId::from_string(&error.thread_id) else {
                     return;
@@ -192,9 +211,6 @@ impl App {
             | AppServerEvent::CloudInventoryChanged(Some(n)) => n,
             _ => return,
         };
-        if matches!(notification.as_ref(), ServerNotification::AccountUpdated(_)) {
-            return rows.reset();
-        }
         let Thread(id) = server_notification_thread_target(notification) else {
             return;
         };
@@ -260,6 +276,8 @@ impl App {
     }
 
     pub(super) fn update_cloud_rows(&mut self, tui: &tui::Tui, backends: &BackendSessions) {
+        // Account skills also work on logins without automatic thread subscriptions.
+        self.discard_revoked_cloud_skills(self.selected_backend_id());
         let owner = self.backend_registry.connected_cloud_owner();
         let slot = owner.and_then(|id| backends.listening_slot(id));
         let server = slot.map(|slot| backends.session_at(slot));
@@ -301,7 +319,8 @@ impl App {
         }
         let rows = &mut self.agents_overview.cloud_rows;
         if wanted != rows.wanted || (!wanted.is_empty() && !handle.model_catalog_is_current()) {
-            let denied = rows.check_access(owner).is_err();
+            let denied = self.check_cloud_access(owner).is_err();
+            let rows = &mut self.agents_overview.cloud_rows;
             if editing.is_some_and(|k| denied || (rows.contains(k) && !wanted.contains(&k))) {
                 let editor = &mut self.thread_views.current_mut().chat_widget;
                 editor.fail_cloud_connection();
@@ -325,6 +344,7 @@ impl App {
             rows.capacity_check = None;
             tui.frame_requester().schedule_frame();
         }
+        let rows = &mut self.agents_overview.cloud_rows;
         let mut loading = rows.rows.values().filter(|row| row.work.is_some()).count();
         let now = Instant::now();
         for key in wanted {
@@ -481,8 +501,8 @@ impl App {
                 rows.rows.remove(&key);
             }
         }
-        if let Err(reason) = rows.check_access(owner) {
-            if rows.sign_in_required(owner) {
+        if let Err(reason) = self.check_cloud_access(owner) {
+            if self.agents_overview.cloud_rows.sign_in_required(owner) {
                 self.cancel_agents_overview_refresh(owner);
             }
             if self.chat_widget.cloud_connection_pending() && self.selected_backend_id() == owner {
@@ -492,6 +512,7 @@ impl App {
             }
             return;
         }
+        let rows = &mut self.agents_overview.cloud_rows;
         if editing && rows.manual.contains(&key) {
             return self.prompt_cloud_retry(key);
         }
@@ -525,6 +546,8 @@ impl App {
                     }
                     self.install_cloud_row(tui, server, key, *cache).await;
                 }
+                // While connecting, replay cannot submit ListSkills. Warm a cold account once.
+                self.preload_cloud_account_skills(server);
                 let handoff = self.chat_widget.pause_input_for_resume_handoff();
                 self.chat_widget.finish_cloud_connection(id);
                 self.drain_outgoing_thread_events(/*reattached*/ None).await;

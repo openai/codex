@@ -104,11 +104,44 @@ struct ResourceMetadata {
     plugin_name: Option<String>,
 }
 
+/// Each source can fail independently. A successful empty source clears its previous rows.
+#[derive(Debug, Default)]
+pub struct AccountSkillCatalog {
+    /// Linked resources and the upload IDs they already cover.
+    pub linked: Option<(Vec<AccountSkill>, HashSet<String>)>,
+    /// Readable ChatGPT skills, including uploads that may also have a linked resource.
+    pub chatgpt: Option<Vec<(String, AccountSkill)>>,
+}
+
+impl AccountSkillCatalog {
+    pub fn is_complete(&self) -> bool {
+        self.linked.is_some() && self.chatgpt.is_some()
+    }
+
+    /// Replace only verified sources. Deduplicate after merging so a link added or
+    /// removed during a ChatGPT outage still takes effect.
+    pub fn update(&mut self, fresh: Self) -> Vec<AccountSkill> {
+        if fresh.linked.is_some() {
+            self.linked = fresh.linked;
+        }
+        if fresh.chatgpt.is_some() {
+            self.chatgpt = fresh.chatgpt;
+        }
+        let (mut skills, mut seen) = self.linked.clone().unwrap_or_default();
+        for (id, skill) in self.chatgpt.iter().flatten() {
+            if seen.insert(id.clone()) {
+                skills.push(skill.clone());
+            }
+        }
+        skills
+    }
+}
+
 /// Lists available Cloud skills without fetching their bundles.
 pub async fn fetch_cloud_account_skills(
     config: &RemotePluginServiceConfig,
     auth: &CodexAuth,
-) -> Result<Vec<AccountSkill>, RemotePluginCatalogError> {
+) -> Result<AccountSkillCatalog, RemotePluginCatalogError> {
     let auth = ensure_chatgpt_auth(Some(auth))?;
     let (linked, chatgpt) = tokio::join!(
         fetch_linked_skills(config, auth),
@@ -116,23 +149,32 @@ pub async fn fetch_cloud_account_skills(
     );
     let Ok(Ok(chatgpt)) = chatgpt else {
         tracing::warn!("Could not refresh ChatGPT skills for the Cloud picker");
-        return linked.map(|(skills, _)| skills);
+        return Ok(AccountSkillCatalog {
+            linked: Some(linked?),
+            chatgpt: None,
+        });
     };
-    let (mut skills, mut seen_ids) = linked.unwrap_or_else(|_| {
-        tracing::warn!("Could not refresh uploaded and plugin skills for the Cloud picker");
-        Default::default()
-    });
+    let linked = linked
+        .inspect_err(|_| {
+            tracing::warn!("Could not refresh uploaded and plugin skills for the Cloud picker");
+        })
+        .ok();
+    let mut rows = Vec::new();
     for skill in chatgpt.hazelnuts {
-        if skill.is_readable() && seen_ids.insert(skill.id.clone()) {
-            skills.push(AccountSkill {
+        if skill.is_readable() {
+            let row = AccountSkill {
                 uri: skill.builtin_uri(),
                 name: skill.name,
                 description: Some(skill.description),
                 plugin_name: None,
-            });
+            };
+            rows.push((skill.id, row));
         }
     }
-    Ok(skills)
+    Ok(AccountSkillCatalog {
+        linked,
+        chatgpt: Some(rows),
+    })
 }
 
 async fn fetch_linked_skills(

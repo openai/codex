@@ -127,6 +127,9 @@ impl App {
             && !matches!(
                 &event,
                 AppEvent::RetryReconnect
+                    | AppEvent::CloudAccountAccessLost { .. }
+                    | AppEvent::CloudAccountLoginChecked { .. }
+                    | AppEvent::CloudAccountSkillsLoaded { .. }
                     | AppEvent::ExitFromReconnect
                     | AppEvent::OpenDaemonMenu
                     | AppEvent::OpenWarnings
@@ -1513,10 +1516,14 @@ impl App {
                 self.chat_widget.on_images_prepared(id);
             }
             AppEvent::CodexOp(AppCommand::ListSkills { .. }) if self.active_thread_id().is_none() => {}
-            AppEvent::CodexOp(AppCommand::ListSkills { .. })
+            AppEvent::CodexOp(AppCommand::ListSkills { force_reload, .. })
                 if app_server.thread_params_mode() == crate::ThreadParamsMode::Cloud =>
             {
-                self.refresh_cloud_account_skills(app_server);
+                if force_reload {
+                    self.refresh_cloud_account_skills(app_server);
+                } else {
+                    self.preload_cloud_account_skills(app_server);
+                }
             }
             AppEvent::CodexOp(AppCommand::ListSkills { cwd, force_reload: true })
                 if self.awaiting_side_replay(tui)
@@ -2271,21 +2278,14 @@ impl App {
                     }
                 }
             }
+            AppEvent::CloudAccountLoginChecked { backend, check_id, current } => {
+                self.finish_cloud_login_check(backend, check_id, current);
+            }
+            AppEvent::CloudAccountAccessLost { backend } => {
+                self.cloud_account_access_lost(backend);
+            }
             AppEvent::CloudAccountSkillsLoaded { backend, request_id, result } => {
-                if app_server.thread_params_mode() == crate::ThreadParamsMode::Cloud
-                    && backend == app_server.backend_id()
-                    && self.chat_widget.pending_cloud_skills_refresh == Some(request_id)
-                {
-                    self.chat_widget.pending_cloud_skills_refresh = None;
-                    match result {
-                        Ok(Some(skills)) => self.chat_widget.set_cloud_account_skills(skills),
-                        Ok(None) => {}
-                        Err(error) => {
-                            self.chat_widget.set_cloud_account_skills(Vec::new());
-                            tracing::warn!("{error}");
-                        }
-                    }
-                }
+                self.finish_cloud_account_skills(backend, request_id, result);
             }
             AppEvent::SkillsListLoaded { result, .. } => {
                 self.handle_skills_list_result(

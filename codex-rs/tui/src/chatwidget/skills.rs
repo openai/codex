@@ -26,9 +26,9 @@ use codex_utils_plugins::mention_syntax::TOOL_MENTION_SIGIL;
 impl ChatWidget {
     pub(crate) fn set_cloud_account_skills(
         &mut self,
-        skills: Vec<codex_core_plugins::remote::AccountSkill>,
+        skills: impl Into<crate::bottom_pane::CloudSkillList>,
     ) {
-        self.bottom_pane.set_cloud_account_skills(skills);
+        self.bottom_pane.set_cloud_account_skills(skills.into());
     }
 
     pub(crate) fn open_skills_list(&mut self) {

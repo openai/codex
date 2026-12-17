@@ -6,7 +6,7 @@ use codex_app_server_protocol::PluginInstalledResponse;
 use codex_app_server_protocol::PluginMarketplaceEntry;
 use codex_app_server_protocol::PluginSource;
 use codex_app_server_protocol::PluginSummary;
-use codex_core_plugins::remote::AccountSkill;
+use codex_core_plugins::remote::AccountSkillCatalog;
 use codex_core_plugins::remote::RemotePluginServiceConfig;
 use codex_core_plugins::remote::fetch_cloud_account_skills;
 use codex_core_plugins::remote::fetch_cloud_installed_plugin_marketplaces;
@@ -32,7 +32,7 @@ impl AccountPluginCatalog {
     pub async fn uploaded_skills(
         &self,
         auth: &CodexAuth,
-    ) -> Result<Vec<AccountSkill>, JSONRPCErrorError> {
+    ) -> Result<AccountSkillCatalog, JSONRPCErrorError> {
         fetch_cloud_account_skills(&self.service, auth)
             .await
             .map_err(|_| internal_error("Could not load your ChatGPT account skills."))

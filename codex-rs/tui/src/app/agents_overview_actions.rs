@@ -227,6 +227,9 @@ impl App {
         pinned: bool,
         result: Result<PinTarget, PinError>,
     ) {
+        if matches!(result, Err(PinError::SignIn)) {
+            self.cloud_account_access_lost(backend_id);
+        }
         let Some((_, owner)) = self
             .agents_overview
             .pending_pin_change

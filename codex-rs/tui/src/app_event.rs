@@ -1509,11 +1509,22 @@ pub(crate) enum AppEvent {
         result: Result<SkillsListResponse, String>,
     },
 
+    /// Account loss is connection-wide, even if the requesting editor has since closed.
+    CloudAccountAccessLost {
+        backend: crate::backend_id::BackendId,
+    },
+
+    CloudAccountLoginChecked {
+        backend: crate::backend_id::BackendId,
+        check_id: Uuid,
+        current: bool,
+    },
+
     /// Skill inventory for the native Cloud account.
     CloudAccountSkillsLoaded {
         backend: crate::backend_id::BackendId,
         request_id: Uuid,
-        result: Result<Option<Vec<codex_core_plugins::remote::AccountSkill>>, String>,
+        result: Result<codex_core_plugins::remote::AccountSkillCatalog, String>,
     },
 
     /// Result of the skills refresh issued while replaying a docked conversation.
