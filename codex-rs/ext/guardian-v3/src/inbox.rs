@@ -1,6 +1,5 @@
-//! Each acting agent's reviewer owns its channel subscriptions and inbox of post IDs.
-//! Each committed channel post reaches its current subscribers once per original.
-//! Replacement model conversations replay the inbox with their own admission cursor.
+//! Resolve subscribers once per original. Dedicated reviewers retain post IDs for
+//! replay. Persistent reviewers receive live posts through Core's agent queue.
 
 use crate::EvidenceCursor;
 use crate::EvidenceId;
@@ -8,6 +7,7 @@ use crate::EvidenceSnapshot;
 use crate::GUARDIAN_BOARD_NAMESPACE;
 use crate::delivery::evidence_item;
 use crate::housekeeper::BatchInterruption;
+use crate::persistent::PostRecipient;
 use anyhow::ensure;
 use codex_core::guardian_review::OptionalReviewInputs;
 use codex_core::guardian_review::review_input_tokens;
@@ -138,10 +138,24 @@ impl LiveDelivery {
             .flat_map(HashMap::values)
             .filter_map(Weak::upgrade)
             .collect();
+        let mut recipients = Vec::new();
         for inbox in inboxes {
-            inbox.enqueue(id, post.message_id)?;
+            if let Some(recipient) = inbox.record_post(id, post.message_id)? {
+                recipients.push((inbox.actor, recipient));
+            }
         }
         published.post_ids.insert(post.message_id);
+        // Let subscriptions change while we read and submit posts for each recipient.
+        drop(published);
+        for (actor, recipient) in recipients {
+            if recipient
+                .send(board, actor, id.ordinal, &post)
+                .await
+                .is_err()
+            {
+                tracing::warn!(%actor, "Guardian shadow post delivery failed");
+            }
+        }
         Ok(())
     }
 }
@@ -158,6 +172,8 @@ pub(super) struct ActorInbox {
 struct InboxState {
     channels: BTreeSet<String>,
     posts: Vec<(u64, Uuid)>,
+    last_original: Option<u64>,
+    recipient: Option<PostRecipient>,
 }
 
 impl Drop for ActorInbox {
@@ -180,23 +196,33 @@ impl ActorInbox {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn enqueue(&self, id: EvidenceId, post: Uuid) -> anyhow::Result<()> {
+    pub(super) fn bind_recipient(&self, recipient: PostRecipient) -> CodexResult<()> {
+        let mut state = self.state();
+        let state = state.as_mut().ok_or(CodexErr::ThreadNotFound(self.actor))?;
+        state.recipient = Some(recipient);
+        Ok(())
+    }
+
+    fn record_post(&self, id: EvidenceId, post: Uuid) -> anyhow::Result<Option<PostRecipient>> {
         let mut state = self.state();
         let Some(state) = state.as_mut() else {
-            return Ok(());
+            return Ok(None);
         };
-        if let Some(&(last, _)) = state.posts.last() {
+        if let Some(last) = state.last_original {
             // Another subscribed channel may already have delivered this original.
             if last == id.ordinal {
-                return Ok(());
+                return Ok(None);
             }
             ensure!(
                 last < id.ordinal,
                 "Guardian inbox received evidence out of source order"
             );
         }
-        state.posts.push((id.ordinal, post));
-        Ok(())
+        state.last_original = Some(id.ordinal);
+        if state.recipient.is_none() {
+            state.posts.push((id.ordinal, post));
+        }
+        Ok(state.recipient.clone())
     }
 
     pub(super) fn close(&self) {

@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use crate::LiveRetrievalBinding;
 use crate::inbox::ActorInbox;
+use crate::persistent::PostRecipient;
 use crate::persistent::Replies;
 use codex_analytics::GuardianReviewSessionKind;
 use codex_core::CodexThread;
@@ -138,12 +139,6 @@ impl Conversation {
                 &owner.lifetime.tasks,
             )
             .await?;
-        if let Some(replies) = spawned.thread.thread_extension_data().get::<Replies>() {
-            owner
-                .lifetime
-                .tasks
-                .spawn(replies.observe(spawned.thread.clone()));
-        }
         let model = spawned
             .thread
             .model_info(&spawned.session_configured.model, &settings)
@@ -153,6 +148,16 @@ impl Conversation {
         let runtime = prepared
             .bind_thread(&spawned.thread, key, state, stop)
             .await;
+        if let Some(replies) = spawned.thread.thread_extension_data().get::<Replies>() {
+            inbox.bind_recipient(PostRecipient {
+                thread: Arc::downgrade(&spawned.thread),
+                policy,
+            })?;
+            owner
+                .lifetime
+                .tasks
+                .spawn(replies.observe(spawned.thread.clone()));
+        }
         Ok(Self {
             kind,
             thread: spawned.thread,

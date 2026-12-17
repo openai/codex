@@ -1,5 +1,5 @@
-//! One shadow conversation can answer several pending requests. Only a matching
-//! tool call resolves a request; no result from this module authorizes execution.
+//! Reviews wake the shadow conversation. Subscribed posts use Core's queue-only delivery.
+//! Only reviews have waiters. No result here authorizes execution.
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
@@ -7,8 +7,10 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::OnceLock;
 use std::sync::PoisonError;
+use std::sync::Weak;
 
 use crate::retrieval_tools::NAMESPACE;
+use anyhow::Context;
 use codex_analytics::GuardianReviewSessionKind;
 use codex_core::CodexThread;
 use codex_core::guardian_review::GuardianReviewSession;
@@ -20,6 +22,8 @@ use codex_guardian_reviewer::GuardianReviewResponse;
 use codex_guardian_reviewer::GuardianReviewSessionOutcome as Outcome;
 use codex_guardian_reviewer::SessionDisposition;
 use codex_guardian_reviewer::guardian_output_schema;
+use codex_message_board::AgentMessageBoard;
+use codex_message_board::PostMetadata;
 use codex_protocol::AgentPath;
 use codex_protocol::error::CodexErr;
 use codex_protocol::models::ResponseItem;
@@ -27,6 +31,7 @@ use codex_protocol::protocol::ErrorEvent;
 use codex_protocol::protocol::Event;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::InterAgentCommunication;
+use codex_protocol::protocol::Op;
 use codex_protocol::protocol::TruncationPolicy;
 use codex_protocol::turn_input::TurnInput;
 use codex_protocol::turn_input::TurnInputRequest;
@@ -42,6 +47,7 @@ use codex_tools::ToolExecutor;
 use codex_tools::ToolExecutorFuture;
 use codex_tools::ToolName;
 use codex_tools::ToolSpec;
+use futures::FutureExt;
 use serde_json::json;
 use serde_json::value::RawValue;
 use tokio::sync::oneshot;
@@ -51,6 +57,78 @@ use tokio_util::sync::DropGuard;
 #[cfg(test)]
 #[path = "persistent_tests.rs"]
 mod tests;
+
+/// A subscription must not keep a retired Guardian conversation alive.
+#[derive(Clone)]
+pub(super) struct PostRecipient {
+    pub(super) thread: Weak<CodexThread>,
+    pub(super) policy: TruncationPolicy,
+}
+
+impl PostRecipient {
+    pub(super) async fn send(
+        &self,
+        board: &dyn AgentMessageBoard,
+        actor: codex_protocol::ThreadId,
+        ordinal: u64,
+        post: &PostMetadata,
+    ) -> anyhow::Result<()> {
+        let thread = self.thread.upgrade().context("Guardian thread closed")?;
+        let replies = thread
+            .thread_extension_data()
+            .get::<Replies>()
+            .context("missing Guardian replies")?;
+        // Read as the subscriber, not the housekeeper.
+        let id = post.message_id;
+        let texts = board.read_post_texts_by_id(actor, &[id]).await?;
+        let text = texts.first().context("missing Guardian post")?;
+        let channel = serde_json::to_string(&post.channel_name)?;
+        let prefix = format!(
+            r#"{{"kind":"subscribed_post","channel":{channel},"message_id":"{id}","evidence":"#
+        );
+        let limit =
+            TruncationPolicy::Tokens(codex_core::guardian_review::SHADOW_MAIL_TOKENS).byte_budget();
+        let bytes = self
+            .policy
+            .byte_budget()
+            .min(limit.saturating_sub(prefix.len() + 1));
+        let item =
+            crate::delivery::evidence_item(ordinal, id, text, TruncationPolicy::Bytes(bytes))?;
+        let ResponseItem::FunctionCallOutput { output, .. } = item else {
+            anyhow::bail!("expected Guardian evidence");
+        };
+        let evidence = output.text_content().context("missing Guardian evidence")?;
+        let communication = InterAgentCommunication::new(
+            AgentPath::root()
+                .join("board")
+                .map_err(anyhow::Error::msg)?,
+            replies.recipient.clone(),
+            Vec::new(),
+            format!("{prefix}{evidence}}}"),
+            /*trigger_turn*/ false,
+        );
+        // start_or_steer_turn always requests a wake, even for queue-only mail.
+        // Best-effort posts must not stall the housekeeper if submission would wait.
+        let submission = thread
+            .submit(Op::InterAgentCommunication {
+                communication,
+                start_options: TurnStartOptions::default(),
+            })
+            .now_or_never();
+        let outcome = match &submission {
+            Some(Ok(_)) => "queued",
+            Some(Err(_)) => "error",
+            None => "skipped",
+        };
+        thread.session_telemetry().counter(
+            "codex.guardian_v3.shadow.post_submission",
+            /*inc*/ 1,
+            &[("outcome", outcome)],
+        );
+        submission.context("Guardian post submission would wait")??;
+        Ok(())
+    }
+}
 
 pub(super) struct PersistentSession {
     pub(super) thread: Arc<CodexThread>,
@@ -73,6 +151,7 @@ impl PreparedAssessment for PersistentSession {
     fn shadow_mail(&self) -> Option<&dyn ShadowMail> {
         Some(self)
     }
+    // Subscribed posts reach Core's agent queue independently of reviews.
     fn take_optional_inputs(&mut self) -> OptionalReviewInputs {
         OptionalReviewInputs::default()
     }
@@ -322,7 +401,10 @@ impl Replies {
                 errors.insert(event.id, error);
                 return;
             }
-            EventMsg::TurnComplete(done) => (done.turn_id, done.error, false),
+            EventMsg::TurnComplete(done) => {
+                tracing::debug!(name: "guardian_v3.shadow_turn_complete", "Guardian shadow turn completed");
+                (done.turn_id, done.error, false)
+            }
             EventMsg::TurnAborted(done) => (done.turn_id.unwrap_or(event.id), done.error, true),
             EventMsg::ShutdownComplete => return self.stop.cancel(),
             _ => return,
