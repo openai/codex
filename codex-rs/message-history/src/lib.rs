@@ -31,8 +31,6 @@ use serde::Deserialize;
 use serde::Serialize;
 
 use std::time::Duration;
-use tokio::fs;
-use tokio::io::AsyncReadExt;
 
 use codex_config::types::History;
 use codex_config::types::HistoryPersistence;
@@ -284,7 +282,10 @@ fn trim_target_bytes(max_bytes: u64, newest_entry_len: u64) -> u64 {
 /// `(log_id, 0)` so callers can still detect that a history file exists.
 pub async fn history_metadata(config: &HistoryConfig) -> (u64, usize) {
     let path = history_filepath(config);
-    history_metadata_for_file(&path).await
+    // Keep the scan on one blocking worker instead of scheduling a task per buffer.
+    tokio::task::spawn_blocking(move || history_metadata_for_file(&path))
+        .await
+        .unwrap_or_default()
 }
 
 /// Look up a single history entry by file identity and zero-based offset.
@@ -324,15 +325,14 @@ async fn ensure_owner_only_permissions(_file: &File) -> Result<()> {
     Ok(())
 }
 
-async fn history_metadata_for_file(path: &Path) -> (u64, usize) {
-    let log_id = match fs::metadata(path).await {
+fn history_metadata_for_file(path: &Path) -> (u64, usize) {
+    let log_id = match std::fs::metadata(path) {
         Ok(metadata) => log_identity(&metadata).unwrap_or(0),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (0, 0),
         Err(_) => return (0, 0),
     };
 
     // Open the file.
-    let mut file = match fs::File::open(path).await {
+    let mut file = match File::open(path) {
         Ok(f) => f,
         Err(_) => return (log_id, 0),
     };
@@ -341,11 +341,12 @@ async fn history_metadata_for_file(path: &Path) -> (u64, usize) {
     let mut buf = [0u8; HISTORY_READ_BUFFER_SIZE];
     let mut count = 0usize;
     loop {
-        match file.read(&mut buf).await {
+        match file.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => {
                 count += memchr_iter(b'\n', &buf[..n]).count();
             }
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(_) => return (log_id, 0),
         }
     }

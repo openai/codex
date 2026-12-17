@@ -8,7 +8,8 @@ use tempfile::TempDir;
 #[tokio::test]
 async fn lookup_reads_history_entries() {
     let temp_dir = TempDir::new().expect("create temp dir");
-    let history_path = temp_dir.path().join(HISTORY_FILENAME);
+    let config = HistoryConfig::new(temp_dir.path(), &History::default());
+    let history_path = history_filepath(&config);
 
     let entries = vec![
         HistoryEntry {
@@ -33,7 +34,7 @@ async fn lookup_reads_history_entries() {
         .expect("write history entry");
     }
 
-    let (log_id, count) = history_metadata_for_file(&history_path).await;
+    let (log_id, count) = history_metadata(&config).await;
     assert_eq!(count, entries.len());
 
     let second_entry = lookup_history_entry(&history_path, log_id, /*offset*/ 1)
@@ -44,7 +45,9 @@ async fn lookup_reads_history_entries() {
 #[tokio::test]
 async fn history_metadata_counts_newlines_across_read_boundaries() {
     let temp_dir = TempDir::new().expect("create temp dir");
-    let history_path = temp_dir.path().join(HISTORY_FILENAME);
+    let config = HistoryConfig::new(temp_dir.path(), &History::default());
+    let history_path = history_filepath(&config);
+    assert_eq!(history_metadata(&config).await, (0, 0));
     let mut contents = vec![b'x'; 3 * HISTORY_READ_BUFFER_SIZE + 1];
     let newline_offsets = [
         0,
@@ -58,7 +61,7 @@ async fn history_metadata_counts_newlines_across_read_boundaries() {
     }
     std::fs::write(&history_path, contents).expect("write history file");
 
-    let (_, count) = history_metadata_for_file(&history_path).await;
+    let (_, count) = history_metadata(&config).await;
 
     assert_eq!(count, newline_offsets.len());
 }
@@ -66,7 +69,8 @@ async fn history_metadata_counts_newlines_across_read_boundaries() {
 #[tokio::test]
 async fn lookup_uses_stable_log_id_after_appends() {
     let temp_dir = TempDir::new().expect("create temp dir");
-    let history_path = temp_dir.path().join(HISTORY_FILENAME);
+    let config = HistoryConfig::new(temp_dir.path(), &History::default());
+    let history_path = history_filepath(&config);
 
     let initial = HistoryEntry {
         session_id: "first-session".to_string(),
@@ -87,7 +91,7 @@ async fn lookup_uses_stable_log_id_after_appends() {
     )
     .expect("write initial entry");
 
-    let (log_id, count) = history_metadata_for_file(&history_path).await;
+    let (log_id, count) = history_metadata(&config).await;
     assert_eq!(count, 1);
 
     let mut append = std::fs::OpenOptions::new()
