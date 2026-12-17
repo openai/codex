@@ -503,9 +503,12 @@ async fn search_tool_accepts_windowed_all_match_mode() {
     tokio::fs::create_dir_all(&memory_root)
         .await
         .expect("create memories dir");
-    tokio::fs::write(memory_root.join("MEMORY.md"), "alpha\nmiddle\nneedle\n")
-        .await
-        .expect("write memory");
+    tokio::fs::write(
+        memory_root.join("MEMORY.md"),
+        "alpha\nalpha\nneedle\nmiddle\nalpha\n",
+    )
+    .await
+    .expect("write memory");
     let tool = memory_tool(&memory_root, crate::SEARCH_TOOL_NAME);
     let payload = ToolPayload::Function {
         arguments: json!({
@@ -549,9 +552,16 @@ async fn search_tool_accepts_windowed_all_match_mode() {
             "matches": [
                 {
                     "path": "MEMORY.md",
-                    "match_line_number": 1,
-                    "content_start_line_number": 1,
-                    "content": "alpha\nmiddle\nneedle",
+                    "match_line_number": 2,
+                    "content_start_line_number": 2,
+                    "content": "alpha\nneedle",
+                    "matched_queries": ["alpha", "needle"]
+                },
+                {
+                    "path": "MEMORY.md",
+                    "match_line_number": 3,
+                    "content_start_line_number": 3,
+                    "content": "needle\nmiddle\nalpha",
                     "matched_queries": ["alpha", "needle"]
                 }
             ],

@@ -201,15 +201,13 @@ async fn search_file(
                 }
             }
             for (idx, (start_index, end_index, matched_query_flags)) in windows.iter().enumerate() {
-                let strictly_contains_another_window = windows.iter().enumerate().any(
-                    |(other_idx, (other_start_index, other_end_index, _))| {
-                        idx != other_idx
-                            && start_index <= other_start_index
-                            && end_index >= other_end_index
-                            && (start_index != other_start_index || end_index != other_end_index)
-                    },
-                );
-                if strictly_contains_another_window {
+                // Each start gets its earliest matching end. Moving the start forward
+                // can only move that end forward or leave it unchanged. For equal
+                // ends, only the last (shortest) window is minimal.
+                if windows
+                    .get(idx + 1)
+                    .is_some_and(|(_, next_end, _)| next_end == end_index)
+                {
                     continue;
                 }
                 matches.push(build_search_match(
