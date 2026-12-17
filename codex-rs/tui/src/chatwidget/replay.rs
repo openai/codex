@@ -936,23 +936,9 @@ impl ChatWidget {
             ThreadItemPayload::ContextCompaction { id } => {
                 self.on_context_compaction_completed(&id, from_replay);
             }
-            ThreadItemPayload::FunctionCallOutput {
-                name,
-                namespace,
-                output,
-                ..
-            } => {
-                if let Some((source_thread_id, prompt)) =
-                    crate::dynamic_tools::parse_delegated_tool_output(
-                        &name,
-                        namespace.as_deref(),
-                        &output,
-                    )
-                {
-                    self.add_to_history(history_cell::DelegatedMessageCell::new(
-                        &source_thread_id,
-                        prompt,
-                    ));
+            ThreadItemPayload::FunctionCallOutput { .. } => {
+                if let Some(cell) = history_cell::DelegatedMessageCell::from_tool_output(&item) {
+                    self.add_to_history(cell);
                 }
             }
             ThreadItemPayload::HookPrompt { .. } => {

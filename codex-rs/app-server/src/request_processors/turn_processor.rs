@@ -2,6 +2,7 @@ use super::thread_input::can_accept_direct_input;
 use super::thread_input::ensure_direct_input_allowed;
 use super::*;
 use chrono::Utc;
+use codex_app_server_protocol::FunctionCallOutputKind;
 use codex_app_server_protocol::ImageReference as V2ImageReference;
 use codex_app_server_protocol::ThreadEnvironmentAttachParams;
 use codex_app_server_protocol::ThreadEnvironmentAttachResponse;
@@ -684,6 +685,15 @@ impl TurnRequestProcessor {
             if tool_output.name.is_empty() {
                 return Err(invalid_request("`toolOutput.name` must not be empty"));
             }
+            if tool_output
+                .kind
+                .is_some_and(FunctionCallOutputKind::is_prompt)
+                && !matches!(tool_output.output, FunctionCallOutputBody::Text(_))
+            {
+                return Err(invalid_request(
+                    "`toolOutput.output` must be a string when `toolOutput.kind` is `delegation` or `automation`",
+                ));
+            }
         }
         let actual_chars = params
             .input
@@ -761,10 +771,13 @@ impl TurnRequestProcessor {
                 internal_chat_message_metadata_passthrough: None,
             };
             validate_response_item_image_urls(std::slice::from_ref(&item))?;
-            if tool_output.retain {
+            if tool_output.retain || tool_output.kind.is_some() {
                 TurnInput::AnnotatedResponseItem(AnnotatedResponseItem {
                     item,
-                    annotations: ResponseItemAnnotations { retain: true },
+                    annotations: ResponseItemAnnotations {
+                        retain: tool_output.retain,
+                        kind: tool_output.kind,
+                    },
                 })
             } else {
                 TurnInput::ResponseItem(item)

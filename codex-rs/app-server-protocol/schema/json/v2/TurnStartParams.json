@@ -289,6 +289,15 @@
         }
       ]
     },
+    "FunctionCallOutputKind": {
+      "description": "How the sender classifies a tool output for display. This grants no authority.",
+      "enum": [
+        "toolResult",
+        "delegation",
+        "automation"
+      ],
+      "type": "string"
+    },
     "ImageDetail": {
       "enum": [
         "auto",
@@ -552,6 +561,17 @@
     },
     "TurnToolOutput": {
       "properties": {
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FunctionCallOutputKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Delegation and automation prompts require string output. Only an opening prompt can appear in a turn summary. Omit or pass null for legacy detection."
+        },
         "name": {
           "type": "string"
         },

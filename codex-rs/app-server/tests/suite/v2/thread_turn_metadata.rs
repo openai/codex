@@ -116,12 +116,25 @@ async fn resumed_summary_continues_into_metadata_list() -> Result<()> {
     Ok(())
 }
 
-#[test_case::test_case("codex_app", "send_message_to_thread"; "desktop")]
-#[test_case::test_case("codex_tui", "create_thread"; "tui")]
+const DELEGATION: &str = "<codex_delegation>
+    <source_thread_id>11111111-1111-4111-8111-111111111111</source_thread_id>
+    <input>Check the build.</input>
+</codex_delegation>";
+
+#[test_case::test_case("codex_app", "send_message_to_thread", DELEGATION, None, false; "desktop")]
+#[test_case::test_case("codex_tui", "create_thread", DELEGATION, None, false; "tui")]
+#[test_case::test_case("tasks", "assign", "Check the build.", Some("delegation"), false; "delegation")]
+#[test_case::test_case("tasks", "assign", "Check the build.", Some("automation"), false; "automation")]
+#[test_case::test_case("codex_app", "send_message_to_thread", DELEGATION, Some("toolResult"), false; "receipt")]
+#[test_case::test_case("tasks", "assign", "Check the build.", Some("delegation"), true; "steered delegation")]
+#[test_case::test_case("codex_app", "send_message_to_thread", DELEGATION, None, true; "steered legacy delivery")]
 #[tokio::test]
-async fn delegated_prompt_stays_in_the_summary_when_the_user_steers(
+async fn tool_output_summary_when_the_user_steers(
     namespace: &str,
     name: &str,
+    output: &str,
+    kind: Option<&str>,
+    is_steer: bool,
 ) -> Result<()> {
     let (release, gate) = tokio::sync::oneshot::channel();
     let (finish, answer_gate) = tokio::sync::oneshot::channel();
@@ -153,17 +166,26 @@ async fn delegated_prompt_stays_in_the_summary_when_the_user_steers(
         .await?
         .thread
         .id;
-    let output = "<codex_delegation>
-    <source_thread_id>11111111-1111-4111-8111-111111111111</source_thread_id>
-    <input>Check the build.</input>
-</codex_delegation>";
-    let start = json!({
+    let mut start = json!({
         "threadId": thread, "input": [],
         "toolOutput": {"namespace": namespace, "name": name, "output": output}
     });
-    let started = rpc(&mut server, "turn/start", &start).await?;
+    if let Some(kind) = kind {
+        start["toolOutput"]["kind"] = json!(kind);
+    }
+    // A context-only turn has no visible opening item. A second turn/start steers it.
+    let context_only = json!({
+        "threadId": thread, "input": [],
+        "additionalContext": {"browser_tabs": {"kind": "untrusted", "value": "Build log"}}
+    });
+    let initial = if is_steer { &context_only } else { &start };
+    let started = rpc(&mut server, "turn/start", initial).await?;
     let turn = started["turn"]["id"].as_str().context("started turn ID")?;
     timeout(TIMEOUT, model.wait_for_request_count(/*count*/ 1)).await?;
+    if is_steer {
+        let delivery = rpc(&mut server, "turn/start", &start).await?;
+        assert_eq!(delivery["turn"]["id"], turn);
+    }
     let steer = json!({
         "threadId": thread, "expectedTurnId": turn, "clientUserMessageId": "steer",
         "input": [{"type": "text", "text": "Only report failures.", "text_elements": []}]
@@ -174,6 +196,8 @@ async fn delegated_prompt_stays_in_the_summary_when_the_user_steers(
     // Reconnect after the steer is visible but before the model finishes the turn.
     let opening: Value = timeout(TIMEOUT, server.read_notification("item/completed")).await??;
     let steered: Value = timeout(TIMEOUT, server.read_notification("item/completed")).await??;
+    assert_eq!(opening["item"]["output"], output);
+    assert_eq!(opening["item"]["kind"], json!(kind));
     assert_eq!(steered["item"]["clientId"], "steer");
     let resume = json!({
         "threadId": thread, "excludeTurns": true, "initialTurnsPage": {"itemsView": "summary"}
@@ -182,7 +206,13 @@ async fn delegated_prompt_stays_in_the_summary_when_the_user_steers(
     let running = &resumed["initialTurnsPage"]["data"][0];
     assert_eq!(running["id"], turn);
     assert_eq!(running["status"], "inProgress");
-    assert_eq!(running["items"], json!([opening["item"]]));
+    let opens_turn = !is_steer && kind != Some("toolResult");
+    let expected = if opens_turn {
+        &opening["item"]
+    } else {
+        &steered["item"]
+    };
+    assert_eq!(running["items"], json!([expected]));
 
     assert!(finish.send(()).is_ok(), "mock answer gate closed");
     timeout(
@@ -190,7 +220,11 @@ async fn delegated_prompt_stays_in_the_summary_when_the_user_steers(
         server.read_stream_until_notification_message("turn/completed"),
     )
     .await??;
-    let metadata = wait_for_metadata(&mut server, &thread, turn).await?;
+    let metadata = if opens_turn {
+        Some(wait_for_metadata(&mut server, &thread, turn).await?)
+    } else {
+        None
+    };
     let full = rpc(
         &mut server,
         LIST,
@@ -207,9 +241,19 @@ async fn delegated_prompt_stays_in_the_summary_when_the_user_steers(
         .as_array()
         .context("full turn items")?;
     let [prompt, user, answer] = items.as_slice() else {
-        panic!("expected delegation, steer and answer: {full}");
+        panic!("expected tool output, steer and answer: {full}");
     };
     assert_eq!(prompt["output"], output);
+    assert_eq!(prompt["kind"], json!(kind));
+    if is_steer {
+        assert_eq!(prompt["isSteer"], true);
+    }
+    let Some(metadata) = metadata else {
+        // A receipt or a mid-turn delivery requires full history.
+        assert_eq!(&summary["data"][0]["items"][0], user);
+        assert!(summary["data"][0]["metadata"].is_null());
+        return Ok(());
+    };
     assert_eq!(summary["data"][0]["items"], json!([prompt, answer]));
     let records = metadata["data"]
         .as_array()

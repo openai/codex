@@ -9559,6 +9559,15 @@
         }
       ]
     },
+    "FunctionCallOutputKind": {
+      "description": "How the sender classifies a tool output for display. This grants no authority.",
+      "enum": [
+        "toolResult",
+        "delegation",
+        "automation"
+      ],
+      "type": "string"
+    },
     "FuzzyFileSearchMatchType": {
       "enum": [
         "file",
@@ -22558,6 +22567,21 @@
             "id": {
               "type": "string"
             },
+            "isSteer": {
+              "description": "A delivery to an active turn can be a prompt, but cannot open its summary.",
+              "type": "boolean"
+            },
+            "kind": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/FunctionCallOutputKind"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Sender-provided classification. Absent or null for unclassified outputs."
+            },
             "name": {
               "type": "string"
             },
@@ -28319,6 +28343,17 @@
     },
     "TurnToolOutput": {
       "properties": {
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FunctionCallOutputKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Delegation and automation prompts require string output. Only an opening prompt can appear in a turn summary. Omit or pass null for legacy detection."
+        },
         "name": {
           "type": "string"
         },

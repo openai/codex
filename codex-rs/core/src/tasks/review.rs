@@ -67,7 +67,7 @@ impl SessionTask for ReviewTask {
             match item {
                 TurnInput::UserInput { mut content, .. } => user_input.append(&mut content),
                 TurnInput::ResponseItem(_)
-                | TurnInput::FunctionCallOutput(_)
+                | TurnInput::FunctionCallOutput { .. }
                 | TurnInput::InterAgentCommunication(_) => {}
             }
         }

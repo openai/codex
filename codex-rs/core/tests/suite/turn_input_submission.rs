@@ -30,6 +30,7 @@ use codex_protocol::config_types::CollaborationMode;
 use codex_protocol::config_types::ModeKind;
 use codex_protocol::config_types::Settings;
 use codex_protocol::items::AgentMessageContent;
+use codex_protocol::items::FunctionCallOutputKind;
 use codex_protocol::items::TurnItem;
 use codex_protocol::protocol::AdditionalContextEntry;
 use codex_protocol::protocol::AdditionalContextKind;
@@ -2257,7 +2258,7 @@ async fn daemon_recovery_includes_local_environment_that_finished_starting() -> 
     Ok(())
 }
 
-/// Retention follows accepted outputs through idle submission, steering, and rollout storage.
+/// Retention and output kind follow each output through submission, steering, and storage.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn tool_output_retention_is_submission_metadata() -> anyhow::Result<()> {
     let (release, gate) = oneshot::channel();
@@ -2282,7 +2283,11 @@ async fn tool_output_retention_is_submission_metadata() -> anyhow::Result<()> {
         .with_extensions(Arc::new(extensions.build()))
         .build_with_streaming_server(&server)
         .await?;
-    for (name, retain) in [("started", true), ("steered", true), ("ordinary", false)] {
+    for (name, retain, kind) in [
+        ("started", true, Some(FunctionCallOutputKind::Delegation)),
+        ("steered", true, Some(FunctionCallOutputKind::ToolResult)),
+        ("ordinary", false, None),
+    ] {
         let item = serde_json::from_value(serde_json::json!({
             "type": "function_call_output", "name": name,
             "namespace": "example", "output": "Inspect the failing tests.",
@@ -2290,7 +2295,7 @@ async fn tool_output_retention_is_submission_metadata() -> anyhow::Result<()> {
         let input = if retain {
             TurnInput::AnnotatedResponseItem(AnnotatedResponseItem {
                 item,
-                annotations: ResponseItemAnnotations { retain },
+                annotations: ResponseItemAnnotations { retain, kind },
             })
         } else {
             TurnInput::ResponseItem(item)
@@ -2317,7 +2322,10 @@ async fn tool_output_retention_is_submission_metadata() -> anyhow::Result<()> {
             "type": "function_call_output", "name": "idle",
             "namespace": "example", "output": "Report your findings.",
         }))?,
-        annotations: ResponseItemAnnotations { retain: true },
+        annotations: ResponseItemAnnotations {
+            retain: true,
+            kind: Some(FunctionCallOutputKind::Automation),
+        },
     }));
     assert!(matches!(
         test.codex.start_turn_if_idle(request).await?,
@@ -2357,10 +2365,36 @@ async fn tool_output_retention_is_submission_metadata() -> anyhow::Result<()> {
             ("idle", true)
         ]
     );
+    let output_kinds = history
+        .get_rollout_items()
+        .iter()
+        .filter_map(|item| {
+            let EventMsg::ItemCompleted(event) = item.event_msg()? else {
+                return None;
+            };
+            let TurnItem::FunctionCallOutput(output) = &event.item else {
+                return None;
+            };
+            Some((output.name.as_str(), output.kind, output.is_steer))
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        output_kinds,
+        vec![
+            ("started", Some(FunctionCallOutputKind::Delegation), false),
+            ("steered", Some(FunctionCallOutputKind::ToolResult), true),
+            ("ordinary", None, true),
+            ("idle", Some(FunctionCallOutputKind::Automation), false),
+        ]
+    );
     for request in server.requests().await {
         let body: Value = serde_json::from_slice(&request)?;
         for item in body["input"].as_array().unwrap() {
             assert!(item.get("retain").is_none());
+            if item["type"] == "function_call_output" {
+                assert!(item.get("kind").is_none());
+            }
+            assert!(item.get("is_steer").is_none());
             assert!(item.get("client_authored").is_none());
         }
     }

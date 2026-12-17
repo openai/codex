@@ -53,6 +53,7 @@ pub use audit::ThreadStateAuditRow;
 pub use audit::read_thread_rollout_paths;
 pub use audit::read_thread_state_audit_rows;
 pub use delegated_preview::delegated_output_preview;
+pub use delegated_preview::delegation_input;
 pub use extract::GUARDIAN_THREAD_PREVIEW;
 pub use extract::GUARDIAN_THREAD_TITLE;
 /// Low-level storage engine: useful for focused tests.

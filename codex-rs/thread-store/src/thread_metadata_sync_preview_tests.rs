@@ -3,6 +3,7 @@
 use super::*;
 use crate::ThreadPersistenceMetadata;
 use codex_protocol::items::FunctionCallOutputItem;
+use codex_protocol::items::FunctionCallOutputKind;
 use codex_protocol::models::FunctionCallOutputBody;
 use codex_protocol::protocol::ItemCompletedEvent;
 use codex_rollout::RolloutImageMode;
@@ -27,12 +28,22 @@ fn delegated_output_emits_only_first_preview_in_live_patch() {
         },
         /*metadata*/ None,
     );
-    for (index, text) in ["first task", "later task"].into_iter().enumerate() {
+    for (index, (kind, text)) in [
+        (Some(FunctionCallOutputKind::Automation), "scheduled task"),
+        (Some(FunctionCallOutputKind::ToolResult), "receipt"),
+        (None, "first task"),
+        (Some(FunctionCallOutputKind::Delegation), "later task"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let item = RolloutItem::EventMsg(EventMsg::ItemCompleted(ItemCompletedEvent {
             content_token_count: None,
             thread_id,
             turn_id: "turn".to_string(),
             item: TurnItem::FunctionCallOutput(FunctionCallOutputItem {
+                kind,
+                is_steer: index > 0,
                 id: format!("output-{index}"),
                 name: "create_thread".to_string(),
                 namespace: Some("codex_tui".to_string()),
@@ -44,7 +55,7 @@ fn delegated_output_emits_only_first_preview_in_live_patch() {
             completed_at_ms: 0,
         }));
         let update = sync.observe_appended_items(&[item]);
-        if index == 0 {
+        if text == "first task" {
             let update = update.expect("first delegated preview patch");
             let expected = ThreadMetadataPatch {
                 preview: Some(text.to_string()),

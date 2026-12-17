@@ -34,6 +34,7 @@ use codex_app_server_protocol::CyberAccessProgram;
 use codex_app_server_protocol::FileChangeApprovalDecision;
 use codex_app_server_protocol::FileChangePatchUpdatedNotification;
 use codex_app_server_protocol::FileChangeRequestApprovalResponse;
+use codex_app_server_protocol::FunctionCallOutputKind;
 use codex_app_server_protocol::ImageReference as V2ImageReference;
 use codex_app_server_protocol::ItemCompletedNotification;
 use codex_app_server_protocol::ItemStartedNotification;
@@ -136,7 +137,7 @@ pub(super) const TINY_PNG_BYTES: &[u8] = &[
     0, 0, 31, 21, 196, 137, 0, 0, 0, 11, 73, 68, 65, 84, 120, 156, 99, 96, 0, 2, 0, 0, 5, 0, 1,
     122, 94, 171, 63, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
 ];
-const TINY_PNG_DATA_URL: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
+pub(super) const TINY_PNG_DATA_URL: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
 
 fn body_contains(req: &wiremock::Request, text: &str) -> bool {
     String::from_utf8(req.body.clone())
@@ -875,6 +876,8 @@ async fn each_scheduled_run_has_its_own_prompt_after_restart(view: TurnItemsView
                 name: "automation_run".to_owned(),
                 namespace: Some("agent".to_owned()),
                 output: codex_protocol::models::FunctionCallOutputBody::Text(text.to_owned()),
+                kind: Some(FunctionCallOutputKind::Automation),
+                is_steer: false,
             }
         );
         assert!(matches!(
@@ -2176,6 +2179,61 @@ async fn turn_start_accepts_text_at_limit_with_mention_item() -> Result<()> {
     )
     .await??;
 
+    Ok(())
+}
+
+#[test_case(json!([{"type": "input_text", "text": "Check the build."}]); "text only")]
+#[test_case(json!([
+    {"type": "input_text", "text": "Check the image."},
+    {"type": "input_image", "image_url": TINY_PNG_DATA_URL}
+]); "text and image")]
+#[tokio::test]
+async fn turn_start_rejects_content_arrays_only_for_prompt_kinds(output: Value) -> Result<()> {
+    let model = create_mock_responses_server_sequence_unchecked(vec![
+        create_final_assistant_message_sse_response("Done.")?,
+    ])
+    .await;
+    let home = TempDir::new()?;
+    MockResponsesConfig::new(&model.uri()).write(home.path())?;
+    let mut server = TestAppServer::builder()
+        .with_codex_home(home.path())
+        .build_initialized()
+        .await?;
+    let thread = server
+        .start_thread(ThreadStartParams::default())
+        .await?
+        .thread;
+    let params = json!({
+        "threadId": thread.id,
+        "input": [],
+        "toolOutput": {
+            "name": "assign",
+            "kind": "toolResult",
+            "output": output
+        }
+    });
+    for kind in ["delegation", "automation"] {
+        let mut invalid = params.clone();
+        invalid["toolOutput"]["kind"] = json!(kind);
+        let request = server.send_raw_request("turn/start", Some(invalid)).await?;
+        let error = timeout(
+            DEFAULT_READ_TIMEOUT,
+            server.read_stream_until_error_message(RequestId::Integer(request)),
+        )
+        .await??;
+        assert_eq!(error.error.code, INVALID_REQUEST_ERROR_CODE);
+        assert!(error.error.message.contains("toolOutput.kind"));
+    }
+
+    let request = server.send_raw_request("turn/start", Some(params)).await?;
+    let started: TurnStartResponse =
+        timeout(DEFAULT_READ_TIMEOUT, server.read_response(request)).await??;
+    assert_eq!(started.turn.status, TurnStatus::InProgress);
+    timeout(
+        DEFAULT_READ_TIMEOUT,
+        server.read_stream_until_notification_message("turn/completed"),
+    )
+    .await??;
     Ok(())
 }
 

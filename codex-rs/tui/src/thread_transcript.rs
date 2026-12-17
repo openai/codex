@@ -327,23 +327,9 @@ fn item_to_cells(
                 ));
             }
         }
-        ThreadItemPayload::FunctionCallOutput {
-            name,
-            namespace,
-            output,
-            ..
-        } => {
-            if let Some((source_thread_id, prompt)) =
-                crate::dynamic_tools::parse_delegated_tool_output(
-                    &name,
-                    namespace.as_deref(),
-                    &output,
-                )
-            {
-                cells.push(Arc::new(DelegatedMessageCell::new(
-                    &source_thread_id,
-                    prompt,
-                )));
+        ThreadItemPayload::FunctionCallOutput { .. } => {
+            if let Some(cell) = DelegatedMessageCell::from_tool_output(&item) {
+                cells.push(Arc::new(cell));
             }
         }
         ThreadItemPayload::Plan { text, .. } => {

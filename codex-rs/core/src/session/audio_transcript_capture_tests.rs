@@ -110,7 +110,11 @@ async fn teardown_records_accepted_siblings_without_starting_asr(reason: TurnAbo
     );
     turn.park_initial_input(vec![
         user_input(local_clip()),
-        TurnInput::FunctionCallOutput(standalone),
+        TurnInput::FunctionCallOutput {
+            item: standalone,
+            kind: None,
+            is_steer: false,
+        },
         user_input(local_clip()),
         user_input(ResolvedUserInput::text("After".into())),
     ]);
@@ -209,12 +213,16 @@ async fn cancelling_pending_asr_preserves_the_drained_batch(steer: Steer) {
         Steer::Injected => TurnInput::ResponseItem(ResponseItemEnvelope::new(
             session.response_item_from_user_input(&[audio]),
         )),
-        Steer::Standalone => TurnInput::FunctionCallOutput(ResponseItemEnvelope::new(
-            serde_json::from_value(
-                json!({"type":"function_call_output", "name":"listen", "output":[job,clip]}),
-            )
-            .unwrap(),
-        )),
+        Steer::Standalone => TurnInput::FunctionCallOutput {
+            item: ResponseItemEnvelope::new(
+                serde_json::from_value(
+                    json!({"type":"function_call_output", "name":"listen", "output":[job,clip]}),
+                )
+                .unwrap(),
+            ),
+            kind: None,
+            is_steer: true,
+        },
     };
     inputs.push(pending.into());
     inputs.push(user_input(ResolvedUserInput::text("After".into())).into());

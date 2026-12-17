@@ -2452,6 +2452,12 @@ mod tests {
                         && field_prefix.trim() == "nativeUsageUsdMicros?")
                     || (path == Path::new("v2/ThreadItem.ts")
                         && matches!(field_prefix.trim(), "startedAtMs?" | "completedAtMs?"))
+                    // Clients pass history items to TurnToolOutput helpers. Older servers omit
+                    // the kind and current servers return null for unclassified outputs.
+                    || ((path == Path::new("v2/ThreadItem.ts")
+                        || path == Path::new("v2/TurnToolOutput.ts"))
+                        && field_prefix.trim() == "kind?"
+                        && contents[colon_idx + 1..].trim_start().starts_with("FunctionCallOutputKind | null"))
                     || ((path == Path::new("v2/ThreadResumeResponse.ts")
                         || path == Path::new("v2/ThreadTurnsListResponse.ts"))
                         && field_prefix.trim() == "itemsRevision?")

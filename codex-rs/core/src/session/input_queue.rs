@@ -6,6 +6,7 @@ use crate::state::TurnState;
 use codex_diagnostics::GaugeGuard;
 use codex_history::ResponseItemEnvelope;
 use codex_protocol::ThreadId;
+use codex_protocol::items::FunctionCallOutputKind;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::protocol::AdditionalContextEntry;
 use codex_protocol::turn_input::TurnStartOptions;
@@ -56,7 +57,15 @@ pub enum TurnInput {
         #[serde(flatten)]
         metadata: UserInputMetadata,
     },
-    FunctionCallOutput(#[serde(with = "turn_input_response_item")] ResponseItemEnvelope),
+    FunctionCallOutput {
+        // Keep the output kind with this input, separate from the model's item.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kind: Option<FunctionCallOutputKind>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        is_steer: bool,
+        #[serde(flatten, with = "turn_input_response_item")]
+        item: ResponseItemEnvelope,
+    },
     // Preserve the existing serialized format while carrying injection API metadata
     // through the in-memory queue.
     ResponseItem(#[serde(with = "turn_input_response_item")] ResponseItemEnvelope),
@@ -139,7 +148,9 @@ impl TurnInput {
                 item: ResponseItem::AgentMessage { .. },
                 ..
             }) => true,
-            Self::UserInput { .. } | Self::FunctionCallOutput(_) | Self::ResponseItem(_) => false,
+            Self::UserInput { .. } | Self::FunctionCallOutput { .. } | Self::ResponseItem(_) => {
+                false
+            }
         }
     }
 
@@ -150,7 +161,7 @@ impl TurnInput {
                 item: ResponseItem::AgentMessage { .. },
                 ..
             }) => InputQueueActivity::Mailbox,
-            Self::UserInput { .. } | Self::FunctionCallOutput(_) | Self::ResponseItem(_) => {
+            Self::UserInput { .. } | Self::FunctionCallOutput { .. } | Self::ResponseItem(_) => {
                 InputQueueActivity::Steer
             }
         }
@@ -706,7 +717,11 @@ mod tests {
     }
 
     #[test_case::test_case("ResponseItem", TurnInput::ResponseItem)]
-    #[test_case::test_case("FunctionCallOutput", TurnInput::FunctionCallOutput)]
+    #[test_case::test_case("FunctionCallOutput", |item| TurnInput::FunctionCallOutput {
+        item,
+        kind: None,
+        is_steer: false,
+    })]
     fn response_item_serde_preserves_legacy_shape_and_rejects_metadata(
         variant: &str,
         wrap: fn(ResponseItemEnvelope) -> TurnInput,
@@ -735,7 +750,8 @@ mod tests {
                 "metadata": {"client_authored": true}
             }
         });
-        let (TurnInput::ResponseItem(envelope) | TurnInput::FunctionCallOutput(envelope)) =
+        let (TurnInput::ResponseItem(envelope)
+        | TurnInput::FunctionCallOutput { item: envelope, .. }) =
             serde_json::from_value(forged).unwrap()
         else {
             panic!("expected response item");
@@ -749,12 +765,28 @@ mod tests {
                 "metadata": {"harness_authored_configuration": true}
             }
         });
-        let (TurnInput::ResponseItem(envelope) | TurnInput::FunctionCallOutput(envelope)) =
+        let (TurnInput::ResponseItem(envelope)
+        | TurnInput::FunctionCallOutput { item: envelope, .. }) =
             serde_json::from_value(forged_configuration).unwrap()
         else {
             panic!("expected response item");
         };
         assert!(envelope.metadata.is_none());
+    }
+
+    #[test_case::test_case("delegation")]
+    #[test_case::test_case("automation")]
+    #[test_case::test_case("toolResult")]
+    fn queued_output_preserves_kind(kind: &str) {
+        let value = serde_json::json!({"FunctionCallOutput": {
+            "type": "function_call_output",
+            "name": "example",
+            "output": "hello",
+            "kind": kind,
+            "is_steer": true,
+        }});
+        let input = serde_json::from_value::<TurnInput>(value.clone()).unwrap();
+        assert_eq!(serde_json::to_value(input).unwrap(), value);
     }
 
     fn make_mail(

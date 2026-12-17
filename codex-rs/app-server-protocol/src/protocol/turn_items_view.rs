@@ -46,7 +46,9 @@ impl TurnItemsView {
     /// A delegated or scheduled prompt can open a turn after any leading compaction.
     pub fn is_delivered_prompt(item: &ThreadItemPayload) -> bool {
         let ThreadItemPayload::FunctionCallOutput {
-            namespace: Some(namespace),
+            is_steer: false,
+            kind,
+            namespace,
             name,
             output: FunctionCallOutputBody::Text(text),
             ..
@@ -54,7 +56,13 @@ impl TurnItemsView {
         else {
             return false;
         };
-        // Recognize the envelope only. Clients parse the original prompt.
+        if let Some(kind) = kind {
+            return kind.is_prompt() && !text.trim().is_empty();
+        }
+        // Fall back to envelope detection for older senders and saved items.
+        let Some(namespace) = namespace else {
+            return false;
+        };
         let has_field = |open: &str, close: &str| {
             text.split_once(open)
                 .is_some_and(|(_, rest)| rest.contains(close))

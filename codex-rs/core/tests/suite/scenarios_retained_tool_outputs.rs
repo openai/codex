@@ -60,7 +60,10 @@ async fn retained_tool_output_survives_compaction_and_resume() -> Result<()> {
                     item: serde_json::from_value(json!({
                         "type": "function_call_output", "name": name, "namespace": "codex_app", "output": output,
                     }))?,
-                    annotations: ResponseItemAnnotations { retain: true },
+                    annotations: ResponseItemAnnotations {
+                        retain: true,
+                        kind: None,
+                    },
                 },
             ));
             test.codex.start_or_steer_turn(request).await?;

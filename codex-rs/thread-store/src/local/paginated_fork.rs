@@ -101,13 +101,13 @@ async fn read_fork_history(
     )
     .await?;
     // A bounded replay starts with session metadata followed by the compaction. Its opening
-    // user message can only be recovered from the transcript within the same fork boundary.
+    // prompt can only be recovered from the transcript within the same fork boundary.
     let preview = if let [RolloutItem::SessionMeta(_), RolloutItem::Compacted(_), ..] =
         model_context.as_slice()
         && let Some(end) = history_base
     {
         let prefix = lineage.truncate_at(end).await?;
-        super::thread_history::first_user_preview(store, &prefix).await?
+        super::thread_history::first_message_preview(store, &prefix).await?
     } else {
         None
     };

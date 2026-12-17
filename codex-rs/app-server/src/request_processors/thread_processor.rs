@@ -61,8 +61,10 @@ use codex_extension_api::ToolPolicy;
 use codex_protocol::SanitizedGitUrl;
 use codex_protocol::config_types::MultiAgentMode;
 use codex_protocol::error::CodexErrorDetails;
+use codex_protocol::items::TurnItem;
 use codex_protocol::mcp::ClientMcpExtensions;
 use codex_protocol::mcp::plain_output_text;
+use codex_protocol::protocol::ItemCompletedEvent;
 use codex_protocol::protocol::ThreadHistoryMode;
 use codex_thread_store::ImageHydration;
 use codex_thread_store::LocalHistoryAccount;
@@ -7209,13 +7211,21 @@ fn preview_from_rollout_items(items: &[RolloutItem]) -> String {
         .iter()
         .find_map(|item| match item {
             RolloutItem::ResponseItem(item) => match codex_core::parse_turn_item(&item.item) {
-                Some(codex_protocol::items::TurnItem::UserMessage(user)) => {
+                Some(TurnItem::UserMessage(user)) => {
                     codex_protocol::protocol::user_message_preview(
                         &user.as_legacy_user_message_event(),
                     )
                 }
                 _ => None,
             },
+            RolloutItem::EventMsg {
+                event:
+                    EventMsg::ItemCompleted(ItemCompletedEvent {
+                        item: TurnItem::FunctionCallOutput(output),
+                        ..
+                    }),
+                ..
+            } => codex_state::delegated_output_preview(output),
             _ => None,
         })
         .unwrap_or_default()

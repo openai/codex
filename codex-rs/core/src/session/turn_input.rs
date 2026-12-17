@@ -1193,7 +1193,7 @@ impl Session {
             .turn_metadata_state
             .update_responsesapi_client_metadata(responsesapi_client_metadata);
 
-        let input = match input {
+        let mut input = match input {
             SubmittedTurnInput::UserInput { content, client_id } => TurnInput::UserInput {
                 content: std::mem::take(content),
                 client_id: client_id.clone(),
@@ -1213,6 +1213,11 @@ impl Session {
                 .await
             }
         };
+        // The first visible item can be a steer when a turn starts with context alone.
+        // Keep the sender's output kind but never promote this delivery to the opener.
+        if let TurnInput::FunctionCallOutput { is_steer, .. } = &mut input {
+            *is_steer = true;
+        }
         self.bind_realtime_handoffs_to_turn(std::slice::from_ref(&input), active_turn_id)
             .await;
         let user_steer =
@@ -1273,9 +1278,11 @@ async fn pending_turn_input(
     turn_id: &str,
     input_metadata: UserInputMetadata,
 ) -> TurnInput {
-    let retain = match &input {
-        SubmittedTurnInput::AnnotatedResponseItem(input) => input.annotations.retain,
-        _ => false,
+    let (retain, kind) = match &input {
+        SubmittedTurnInput::AnnotatedResponseItem(input) => {
+            (input.annotations.retain, input.annotations.kind)
+        }
+        _ => (false, None),
     };
     match input {
         SubmittedTurnInput::UserInput { content, client_id } => TurnInput::UserInput {
@@ -1326,7 +1333,11 @@ async fn pending_turn_input(
             {
                 metadata.get_or_insert_default().retain_across_windows = Some(true);
             }
-            TurnInput::FunctionCallOutput(ResponseItemEnvelope { item, metadata })
+            TurnInput::FunctionCallOutput {
+                item: ResponseItemEnvelope { item, metadata },
+                kind,
+                is_steer: false,
+            }
         }
         SubmittedTurnInput::ResponseItem(item)
         | SubmittedTurnInput::AnnotatedResponseItem(AnnotatedResponseItem { item, .. }) => {

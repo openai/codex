@@ -341,6 +341,8 @@ async fn replayed_delegated_tool_output_is_attributed_without_seeding_composer_h
     let (mut chat, mut rx, _ops) = make_chatwidget_manual(/*model_override*/ None).await;
 
     let item = AppServerThreadItemPayload::FunctionCallOutput {
+        kind: None,
+        is_steer: false,
         id: "delegation-1".to_string(),
         name: "send_message_to_thread".to_string(),
         namespace: Some("codex_tui".to_string()),
@@ -409,6 +411,94 @@ async fn replayed_delegated_tool_output_is_attributed_without_seeding_composer_h
     let continuation = narrow[1].source.as_ref().unwrap();
     assert!(std::sync::Arc::ptr_eq(&first.text, &continuation.text));
 
+    chat.handle_key_event(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+    assert_eq!(chat.bottom_pane.composer_text(), "");
+}
+
+#[tokio::test]
+async fn replayed_explicit_prompts_render_without_attribution_or_composer_history() {
+    use codex_app_server_protocol::FunctionCallOutputKind::Automation;
+    use codex_app_server_protocol::FunctionCallOutputKind::Delegation;
+    use codex_app_server_protocol::FunctionCallOutputKind::ToolResult;
+
+    let (mut chat, mut rx, _ops) = make_chatwidget_manual(/*model_override*/ None).await;
+    let assignment = |id: &str, kind, text: &str| AppServerThreadItemPayload::FunctionCallOutput {
+        id: id.to_string(),
+        namespace: Some("tasks".into()),
+        name: "assign".into(),
+        kind,
+        is_steer: false,
+        output: FunctionCallOutputBody::Text(text.into()),
+    };
+    let items = [
+        assignment("task", Some(Delegation), "Check the build."),
+        assignment(
+            "compact",
+            Some(Delegation),
+            concat!(
+                "<codex_delegation><source_thread_id>source</source_thread_id>",
+                "<source_orbit_id>orbit</source_orbit_id>",
+                "<input>Check `&lt;main&gt;`.</input></codex_delegation>",
+            ),
+        ),
+        AppServerThreadItemPayload::FunctionCallOutput {
+            id: "handoff".into(),
+            namespace: Some("codex_app".into()),
+            name: "handoff_thread".into(),
+            kind: Some(Delegation),
+            is_steer: false,
+            output: FunctionCallOutputBody::Text(
+                concat!(
+                    "<codex_delegation>\n  <source_thread_id>source</source_thread_id>\n",
+                    "  <input>Run tests &amp; report.</input>\n</codex_delegation>",
+                )
+                .into(),
+            ),
+        },
+        assignment("receipt", Some(ToolResult), "Message delivered."),
+        assignment("unmarked", None, "Ordinary output"),
+        assignment("blank", Some(Delegation), "  "),
+        AppServerThreadItemPayload::FunctionCallOutput {
+            id: "schedule".into(),
+            namespace: Some("agent".into()),
+            name: "automation_run".into(),
+            kind: Some(Automation),
+            is_steer: false,
+            output: FunctionCallOutputBody::Text("Scheduled work.".into()),
+        },
+        AppServerThreadItemPayload::FunctionCallOutput {
+            id: "follow-up".into(),
+            namespace: Some("tasks".into()),
+            name: "assign".into(),
+            kind: Some(Delegation),
+            is_steer: true,
+            output: FunctionCallOutputBody::Text("Send the report.".into()),
+        },
+    ];
+    for item in &items {
+        chat.replay_thread_item(
+            item.clone(),
+            "turn-1".into(),
+            ReplayKind::ResumeInitialMessages,
+        );
+    }
+    let cells = drain_insert_history(&mut rx);
+    let projected = crate::thread_transcript::thread_items_to_transcript_cells(
+        /*thread_id*/ None,
+        &chat.config.cwd,
+        items,
+        crate::thread_transcript::RawReasoningVisibility::Hidden,
+        /*config*/ None,
+    );
+    let rendered = lines_to_single_string(&cells.concat());
+    // Chat inserts a blank line between messages when it drains history cells.
+    let transcript = projected
+        .iter()
+        .map(|cell| lines_to_single_string(&cell.transcript_lines(/*width*/ 80)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_eq!(transcript, rendered);
+    assert_chatwidget_snapshot!("replayed_explicit_prompts", rendered);
     chat.handle_key_event(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
     assert_eq!(chat.bottom_pane.composer_text(), "");
 }

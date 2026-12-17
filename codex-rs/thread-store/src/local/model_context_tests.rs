@@ -6,9 +6,12 @@ use std::sync::Arc;
 
 use codex_protocol::ThreadId;
 use codex_protocol::config_types::ReasoningSummary;
+use codex_protocol::items::FunctionCallOutputItem;
+use codex_protocol::items::FunctionCallOutputKind;
 use codex_protocol::items::TurnItem;
 use codex_protocol::items::UserMessageItem;
 use codex_protocol::models::ContentItem;
+use codex_protocol::models::FunctionCallOutputBody;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::protocol::AskForApproval;
 use codex_protocol::protocol::EventMsg;
@@ -29,6 +32,8 @@ use tempfile::TempDir;
 use uuid::Uuid;
 
 use super::*;
+use crate::ForkBoundary;
+use crate::PrepareForkParams;
 use crate::ThreadStore;
 use crate::local::test_support::test_config;
 use crate::local::test_support::write_session_file_with_history_mode;
@@ -273,6 +278,87 @@ async fn fork_context_excludes_items_after_frozen_cutoff() -> Result<(), Box<dyn
         .expect_err("replay must validate the image");
     assert_eq!(next_fork_item_ordinal(lineage, end).await?, 24);
     Ok(())
+}
+
+#[tokio::test]
+async fn compacted_fork_preview_uses_only_deliveries_within_the_frozen_prefix() {
+    let home = TempDir::new().expect("temp dir");
+    let config = test_config(home.path());
+    let state = codex_state::StateRuntime::init(
+        config.sqlite.clone(),
+        config.default_model_provider_id.clone(),
+    )
+    .await
+    .expect("initialize state database");
+    let store = LocalThreadStore::new(config, Some(state));
+    let uuid = Uuid::from_u128(/*v*/ 1010);
+    let thread_id = ThreadId::from_u128(uuid.as_u128());
+    let output = |turn_id: &str, name: &str, kind, text: &str| {
+        RolloutItem::EventMsg(EventMsg::ItemCompleted(ItemCompletedEvent {
+            content_token_count: None,
+            thread_id,
+            turn_id: turn_id.into(),
+            item: TurnItem::FunctionCallOutput(FunctionCallOutputItem {
+                id: name.into(),
+                name: name.into(),
+                namespace: Some("codex_app".into()),
+                kind: Some(kind),
+                is_steer: false,
+                output: FunctionCallOutputBody::Text(text.into()),
+            }),
+            started_at_ms: Some(0),
+            completed_at_ms: 0,
+        }))
+    };
+    write_ordinaled_paginated_rollout(
+        home.path(),
+        "2025-01-03T13-00-06",
+        uuid,
+        [
+            turn_started("scheduled"),
+            output(
+                "scheduled",
+                "create_thread",
+                FunctionCallOutputKind::Automation,
+                "Scheduled task.",
+            ),
+            output(
+                "scheduled",
+                "send_message_to_thread",
+                FunctionCallOutputKind::ToolResult,
+                "Receipt.",
+            ),
+            compacted("before delivery", Some(Vec::new())),
+            turn_complete("scheduled"),
+            turn_started("assigned"),
+            output(
+                "assigned",
+                "assign",
+                FunctionCallOutputKind::Delegation,
+                "Check the build.",
+            ),
+            compacted("after delivery", Some(Vec::new())),
+            turn_complete("assigned"),
+            turn_started("later"),
+            completed_user_message("later", "Follow up."),
+            turn_complete("later"),
+        ],
+    );
+
+    for (last_turn, expected) in [
+        ("scheduled", None),
+        ("assigned", Some("Check the build.")),
+        ("later", Some("Check the build.")),
+    ] {
+        let fork = store
+            .prepare_fork(PrepareForkParams {
+                thread_id,
+                boundary: ForkBoundary::ThroughTurn(last_turn.into()),
+            })
+            .await
+            .expect("prepare bounded fork");
+        assert_eq!(fork.preview_before_compaction.as_deref(), expected);
+    }
 }
 
 #[tokio::test]

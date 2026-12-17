@@ -1,6 +1,7 @@
 use codex_app_server_protocol::ThreadItemPayload;
 use codex_app_server_protocol::UserInput;
 use codex_protocol::ThreadId;
+use codex_protocol::items::FunctionCallOutputItem;
 use codex_protocol::items::UserMessageItem;
 use codex_protocol::protocol::user_message_preview;
 use futures::TryStreamExt;
@@ -25,18 +26,27 @@ pub(in crate::local) struct TurnRow {
     pub final_agent_item_id: Option<String>,
 }
 
-pub(in crate::local) async fn first_user_preview(
+pub(in crate::local) async fn first_message_preview(
     store: &LocalThreadStore,
     prefix: &RolloutLineage,
 ) -> ThreadStoreResult<Option<String>> {
     let pool = store.thread_history_db().await?;
     for segment in prefix.for_history_page().await?.segments() {
+        // Keep the legacy fallback in sync with delegated_output_preview so Rust
+        // only loads tool outputs that can supply a preview.
         let mut messages = sqlx::query_scalar::<_, String>(
             r#"SELECT item_json FROM thread_items
                WHERE thread_id = ?1 AND rollout_ordinal >= ?2 AND rollout_ordinal < ?3
                  AND updated_at_ordinal < ?3
-                 AND (item_type = 'userMessage'
-                      OR (item_type = '' AND json_extract(item_json, '$.type') = 'userMessage'))
+                 AND CASE COALESCE(NULLIF(item_type, ''), json_extract(item_json, '$.type'))
+                     WHEN 'userMessage' THEN 1
+                     WHEN 'functionCallOutput' THEN COALESCE(
+                         json_extract(item_json, '$.kind') = 'delegation',
+                         json_extract(item_json, '$.namespace') IN ('codex_app', 'codex_tui')
+                         AND json_extract(item_json, '$.name') IN ('create_thread', 'send_message_to_thread')
+                     )
+                     ELSE 0
+                 END
                ORDER BY rollout_ordinal"#,
         )
         .bind(segment.rollout_id().to_string())
@@ -49,20 +59,38 @@ pub(in crate::local) async fn first_user_preview(
         )
         .fetch(pool);
         while let Some(json) = messages.try_next().await.map_err(thread_history_error)? {
-            if let ThreadItemPayload::UserMessage {
-                id,
-                client_id,
-                content,
-            } = serde_json::from_str(&json).map_err(thread_history_error)?
-            {
-                let user = UserMessageItem {
+            let preview = match serde_json::from_str(&json).map_err(thread_history_error)? {
+                ThreadItemPayload::UserMessage {
                     id,
                     client_id,
-                    content: content.into_iter().map(UserInput::into_core).collect(),
-                };
-                if let Some(preview) = user_message_preview(&user.as_legacy_user_message_event()) {
-                    return Ok(Some(preview));
+                    content,
+                } => {
+                    let user = UserMessageItem {
+                        id,
+                        client_id,
+                        content: content.into_iter().map(UserInput::into_core).collect(),
+                    };
+                    user_message_preview(&user.as_legacy_user_message_event())
                 }
+                ThreadItemPayload::FunctionCallOutput {
+                    id,
+                    name,
+                    namespace,
+                    kind,
+                    is_steer,
+                    output,
+                } => codex_state::delegated_output_preview(&FunctionCallOutputItem {
+                    id,
+                    name,
+                    namespace,
+                    kind,
+                    is_steer,
+                    output,
+                }),
+                _ => None,
+            };
+            if preview.is_some() {
+                return Ok(preview);
             }
         }
     }

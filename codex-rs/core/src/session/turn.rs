@@ -111,6 +111,7 @@ use codex_protocol::error::CodexErrorDetails;
 use codex_protocol::error::Result as CodexResult;
 use codex_protocol::error::UsageLimitReachedError;
 use codex_protocol::items::FunctionCallOutputItem;
+use codex_protocol::items::FunctionCallOutputKind;
 use codex_protocol::items::PlanItem;
 use codex_protocol::items::TurnItem;
 use codex_protocol::items::build_hook_prompt_message;
@@ -1365,6 +1366,8 @@ pub(crate) async fn run_hooks_and_record_input_entries(
                 name: source.to_owned(),
                 namespace: Some("agent".to_owned()),
                 output: FunctionCallOutputBody::Text(entry.value.clone()),
+                kind: Some(FunctionCallOutputKind::Automation),
+                is_steer: false,
             });
             sess.emit_turn_item_started(turn_context, &item).await;
             sess.emit_turn_item_completed(turn_context, item).await;
@@ -1422,7 +1425,7 @@ pub(crate) async fn run_hooks_and_record_input_entries(
             }
             // Tool outputs retain their durability barrier, including in mixed input batches.
             let input_persist_context = if persist_context == PersistContext::SteeredUserInput
-                && matches!(input_item.as_ref(), TurnInput::FunctionCallOutput(_))
+                && matches!(input_item.as_ref(), TurnInput::FunctionCallOutput { .. })
             {
                 PersistContext::Standard
             } else {
@@ -1556,7 +1559,7 @@ fn user_input_items<'a>(
         .filter_map(|item| match item {
             TurnInput::UserInput { content, .. } => Some(content.as_slice()),
             TurnInput::ResponseItem(_)
-            | TurnInput::FunctionCallOutput(_)
+            | TurnInput::FunctionCallOutput { .. }
             | TurnInput::InterAgentCommunication(_) => None,
         })
         .flatten()

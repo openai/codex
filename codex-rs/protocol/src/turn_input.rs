@@ -1,6 +1,7 @@
 //! Turn-input request and result types shared by Core's submission APIs.
 
 use crate::AgentPath;
+use crate::items::FunctionCallOutputKind;
 use crate::models::ResponseItem;
 use crate::protocol::AdditionalContextEntry;
 use crate::protocol::InterAgentCommunication;
@@ -51,6 +52,9 @@ pub struct ResponseItemAnnotations {
     /// Request compaction retention for a function-call output.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub retain: bool,
+    /// Sender-provided classification for display in history.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<FunctionCallOutputKind>,
 }
 
 /// A Responses item for history injection. Wrapped items must specify a policy.
