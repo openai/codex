@@ -51,23 +51,29 @@ fn layouts_differ_only_in_whether_they_show_plugin_children() {
 }
 
 #[test]
-fn pathless_plugin_routes_only_show_skill_names_in_the_names_layout() {
+fn grouped_pathless_skills_show_each_name_once() {
     let mut step = super::entries_tests::fixture(/*mask*/ 1);
-    let host = step.host_catalog.as_mut().unwrap();
-    host.entries[1].name = "notes:save".into();
-    host.entries[1].prompt_visible = true;
+    let mut host = step.host_catalog.clone().unwrap();
+    let template = host.entries[0].clone();
+    let names = (1..=15)
+        .map(|i| format!("action-{i:02}"))
+        .collect::<Vec<_>>();
+    host.entries.extend(names.iter().map(|name| {
+        let mut skill = template.clone();
+        skill.name = format!("notes:{name}");
+        skill.id = SkillPackageId(format!("skill://host/{}", skill.name));
+        skill
+    }));
     let access = CatalogAccess {
-        pathless_host: Some(host.clone()),
+        pathless_host: Some(host),
         ..Default::default()
     };
+    let plugin = "- notes (plugin, 16 skills) - Organize notes.";
     for (layout, expected) in [
-        (
-            SkillCatalogLayout::Descriptions,
-            "- notes (plugin, 2 skills) - Organize notes.",
-        ),
+        (SkillCatalogLayout::Descriptions, plugin.to_owned()),
         (
             SkillCatalogLayout::DescriptionsAndNames,
-            "- notes [skills.read notes:find, skills.read notes:save] (plugin, 2 skills) - Organize notes. | find, save",
+            format!("{plugin} | {}, find", names.join(", ")),
         ),
     ] {
         step.catalog_layout = layout;
@@ -77,20 +83,138 @@ fn pathless_plugin_routes_only_show_skill_names_in_the_names_layout() {
             &BTreeMap::new(),
             &access,
         );
-        let body = budget::render(
+        let listing = budget::render(
             &entries,
             layout,
             SkillMetadataBudget::Tokens(1000),
             /*include_usage*/ false,
-        )
-        .body
-        .unwrap();
+        );
+        assert_eq!(listing.report.omitted_count, 0);
+        let body = listing.body.unwrap();
         let rows = body
             .lines()
             .filter(|line| line.starts_with("- "))
             .collect::<Vec<_>>();
-        assert_eq!(rows, [expected, "- search [skills.read search]"]);
+        assert_eq!(rows, [expected.as_str(), "- search"]);
     }
+}
+
+#[test]
+fn same_named_host_plugins_keep_distinct_handles_only_in_the_names_layout() {
+    let mut step = super::entries_tests::fixture(/*mask*/ 1);
+    let mut host = step.host_catalog.clone().unwrap();
+    host.entries = ["personal", "work"]
+        .map(|market| {
+            let mut skill = host.entries[0].clone();
+            skill.id = SkillPackageId(format!("/{market}/notes/find/SKILL.md"));
+            skill.plugin_id = Some(format!("notes@{market}"));
+            skill.remote_plugin_id = None;
+            skill.plugin_description = Some(market.into());
+            skill
+        })
+        .into();
+    step.apply_host_read_names(&mut host);
+    let personal = host.entries[0].read_locator();
+    let work = host.entries[1].read_locator();
+    let access = CatalogAccess {
+        pathless_host: Some(host),
+        ..Default::default()
+    };
+    let mut rows = |layout| {
+        step.catalog_layout = layout;
+        catalog_entries(&PluginIndex::default(), &step, &BTreeMap::new(), &access)
+            .iter()
+            .map(|entry| budget::Row::new(entry).line(layout, ENTRY_TOKENS))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        rows(SkillCatalogLayout::DescriptionsAndNames),
+        [
+            format!("- notes [skills.read {personal}] (plugin, 1 skill) - personal | find\n"),
+            format!("- notes [skills.read {work}] (plugin, 1 skill) - work | find\n"),
+        ]
+    );
+    assert_eq!(
+        rows(SkillCatalogLayout::Descriptions),
+        [
+            "- notes [host] (plugin, 1 skill) - personal\n",
+            "- notes [host] (plugin, 1 skill) - work\n",
+        ]
+    );
+}
+
+#[test]
+fn same_named_plugins_keep_unique_handles_when_child_names_are_clipped() {
+    let mut step = super::entries_tests::fixture(/*mask*/ 1);
+    step.catalog_layout = SkillCatalogLayout::DescriptionsAndNames;
+    let mut host = step.host_catalog.clone().unwrap();
+    let template = host.entries[0].clone();
+    host.entries.clear();
+    for (market, unique) in [("personal", "save"), ("work", "send")] {
+        let shared = (1..=8).map(|i| format!("action-{i:02}"));
+        for name in shared.chain([unique.to_owned()]) {
+            let mut skill = template.clone();
+            skill.name = format!("notes:{name}");
+            skill.id = SkillPackageId(format!("/{market}/notes/{name}/SKILL.md"));
+            skill.plugin_id = Some(format!("notes@{market}"));
+            skill.remote_plugin_id = None;
+            skill.plugin_description = Some(format!("{market:.<60}").into());
+            host.entries.push(skill);
+        }
+    }
+    step.apply_host_read_names(&mut host);
+    let access = CatalogAccess {
+        pathless_host: Some(host),
+        ..Default::default()
+    };
+    let entries = catalog_entries(&PluginIndex::default(), &step, &BTreeMap::new(), &access);
+    let rows = entries
+        .iter()
+        .map(|entry| budget::Row::new(entry).line(step.catalog_layout, ENTRY_TOKENS))
+        .collect::<Vec<_>>();
+    let [personal, work] = rows.as_slice() else {
+        panic!("expected both notes plugins: {rows:?}");
+    };
+    assert!(personal.contains("skills.read notes:save]"), "{personal}");
+    assert!(work.contains("skills.read notes:send]"), "{work}");
+}
+
+#[test]
+fn grouped_pathless_standalone_keeps_its_qualified_read_handle() {
+    let mut step = super::entries_tests::fixture(/*mask*/ 3);
+    step.catalog_layout = SkillCatalogLayout::DescriptionsAndNames;
+    let mut host = step.host_catalog.clone().unwrap();
+    step.apply_host_read_names(&mut host);
+    let handle = host.entries[2].read_locator();
+    let access = CatalogAccess {
+        pathless_host: Some(host),
+        ..Default::default()
+    };
+    let entries = catalog_entries(
+        &super::entries_tests::notes_metadata(),
+        &step,
+        &BTreeMap::new(),
+        &access,
+    );
+    let listing = budget::render(
+        &entries,
+        step.catalog_layout,
+        SkillMetadataBudget::Tokens(1000),
+        /*include_usage*/ false,
+    );
+    let body = listing.body.unwrap();
+    let rows = body
+        .lines()
+        .filter(|line| line.starts_with("- "))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        rows,
+        [
+            "- notes (plugin, 1 skill) - Organize notes. | find",
+            "- search [cloud skill://cloud/search]",
+            &format!("- search [skills.read {handle}]"),
+        ]
+    );
 }
 
 #[test]
