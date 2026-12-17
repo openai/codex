@@ -1004,13 +1004,28 @@ async fn persistent_cost_budget_includes_native_workers_and_renews() -> Result<(
             sse(vec![ev_assistant_message("report", "Done."), check]),
             sleep("renew", 43_200 - 120, ev_completed("renew")),
             sse(vec![ev_completed("done")]),
+            sse(vec![ev_completed("late")]),
         ],
     )
     .await;
+    let mut children = test.thread_manager.subscribe_thread_created();
     test.submit_text_turn(
         "Wait a minute, delegate the report check, then wait until twelve hours have elapsed.",
     )
     .await?;
+    // A delayed assignment from an older root turn must not pick up the latest balance.
+    let worker_id = children.recv().await?;
+    let worker = test.thread_manager.get_thread(worker_id).await?;
+    wait_for_event(&worker, |event| matches!(event, EventMsg::TurnComplete(_))).await;
+    let late = TurnInputRequest::user_input(vec![text("Finish the earlier task.")]).on_start(
+        codex_core::TurnStartOptions {
+            parent_turn_id: Some("previous-parent".into()),
+            root_turn_id: Some("previous-root".into()),
+            ..Default::default()
+        },
+    );
+    worker.start_or_steer_turn(late).await?;
+    wait_for_event(&worker, |event| matches!(event, EventMsg::TurnComplete(_))).await;
     let mut requests = requests.requests();
     let root_id = test.session_configured.thread_id.to_string();
     requests
@@ -1097,6 +1112,13 @@ async fn persistent_cost_budget_includes_native_workers_and_renews() -> Result<(
     08:message/developer[2]:
         [01] <current_time_reminder>It is 2026-06-17 17:36:15 UTC.</current_time_reminder>
         [02] <budget_reminder>99928.000 cost units remaining in budget.</budget_reminder>
+    -- request 7 (turn) --
+    09:message/assistant:
+        Done.
+    10:message/user:
+        Finish the earlier task.
+    11:message/developer:
+        <current_time_reminder>It is 2026-06-18 05:34:15 UTC.</current_time_reminder>
     "#);
     Ok(())
 }

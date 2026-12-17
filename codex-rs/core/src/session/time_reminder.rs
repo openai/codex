@@ -134,6 +134,7 @@ pub(super) struct DefaultCostCadence;
 struct SeenCostPrompt;
 
 pub(crate) struct TurnCost {
+    root_turn_id: String,
     budget: PersistentCostBudget,
     default_cadence: bool,
     spending: Mutex<CostSpending>,
@@ -195,38 +196,55 @@ fn uses_external_clock(turn: &TurnContext) -> bool {
 }
 
 impl Session {
+    fn can_share_turn_cost(&self, turn: &TurnContext) -> bool {
+        turn.multi_agent_version == MultiAgentVersion::V2
+            && !turn.config.multi_agent_v2.disable_native_tools
+            && matches!(self.agent_runtime, AgentRuntimeServices::Controller)
+    }
+
     pub(crate) fn capture_persistent_clock_start(&self, turn: &TurnContext) {
+        if turn.root_capabilities_restricted {
+            // Keep the worker's balance even if the root starts another turn during startup hooks.
+            if self.can_share_turn_cost(turn)
+                && turn.session_source.parent_thread_id().is_some()
+                && let Some(account) = self.services.local_agent_runtime.turn_cost.load_full()
+                && account.root_turn_id == turn.root_turn_id()
+            {
+                turn.extension_data.insert_arc(account);
+            }
+            return;
+        }
+
         // Capture before hooks, even if Persistent is selected later by a steer.
         let cost = persistent_cost_budget(&turn.initial_settings)
-            .filter(|_| !turn.root_capabilities_restricted && turn.config.rollout_budget.is_none());
-        let native_v2 = turn.multi_agent_version == MultiAgentVersion::V2
-            && !turn.config.multi_agent_v2.disable_native_tools
-            && matches!(self.agent_runtime, AgentRuntimeServices::Controller);
-        let shared = &self.services.local_agent_runtime.turn_cost;
-        if !turn.root_capabilities_restricted {
-            let account = cost.map(|budget| {
-                let default_cadence = turn.extension_data.get::<DefaultCostCadence>().is_some();
-                turn.extension_data.get_or_init(|| TurnCost {
-                    budget: budget.clone(),
-                    default_cadence,
-                    spending: Mutex::default(),
-                })
+            .filter(|_| turn.config.rollout_budget.is_none());
+        if let Some(budget) = cost {
+            turn.extension_data.insert(TurnCost {
+                root_turn_id: turn.root_turn_id(),
+                budget: budget.clone(),
+                default_cadence: turn.extension_data.get::<DefaultCostCadence>().is_some(),
+                spending: Mutex::default(),
             });
-            shared.store(account.filter(|_| native_v2));
-        } else if native_v2
-            && turn.session_source.parent_thread_id().is_some()
-            && let Some(account) = shared.load_full()
-        {
-            turn.extension_data.insert_arc(account);
         }
         let has_budget = cost.is_some()
             || ResolvedModelMessages::from_model(turn.model_info())
                 .persistent_turn_budget()
                 .is_some();
-        if !turn.root_capabilities_restricted && uses_external_clock(turn) && has_budget {
+        if uses_external_clock(turn) && has_budget {
             turn.extension_data.insert(ExternalClockStart(
                 self.services.time_provider.current_time(self.thread_id),
             ));
+        }
+    }
+
+    /// Only a registered root can replace the balance shared with native V2 workers.
+    pub(crate) fn publish_root_turn_cost(&self, turn: &TurnContext) {
+        if !turn.root_capabilities_restricted {
+            let account = turn
+                .extension_data
+                .get::<TurnCost>()
+                .filter(|_| self.can_share_turn_cost(turn));
+            self.services.local_agent_runtime.turn_cost.store(account);
         }
     }
 

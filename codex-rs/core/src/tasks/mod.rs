@@ -474,6 +474,7 @@ impl Session {
         };
         // Native admission is synchronous, including unrestricted turns that have no guard.
         turn.admitted = host_admission.is_none();
+        self.publish_root_turn_cost(&turn_context);
         let done_clone = Arc::clone(&done);
         let session = Arc::clone(self);
         let ctx = Arc::clone(&turn_context);
