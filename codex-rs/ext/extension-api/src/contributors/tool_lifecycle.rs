@@ -162,7 +162,7 @@ impl McpToolContext {
 /// Input supplied when the host starts executing one tool call.
 pub struct ToolStartInput<'a> {
     /// Model that issued this call or its enclosing code cell, preserved across yields and waits.
-    pub sampling_model: &'a str,
+    pub sampling_model: Arc<codex_protocol::openai_models::CatalogModel>,
     /// Final serving assessment for the unchanged action, including its code cell's value.
     /// When present, replaces asynchronous scoring; it does not grant execution permission.
     pub serving_assessment: Option<bool>,

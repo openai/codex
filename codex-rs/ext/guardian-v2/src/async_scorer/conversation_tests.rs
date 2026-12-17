@@ -21,6 +21,19 @@ use core_test_support::streaming_sse::StreamingSseChunk;
 use core_test_support::streaming_sse::start_streaming_sse_server;
 use pretty_assertions::assert_eq;
 
+impl ConversationBackend {
+    pub(in crate::async_scorer) fn for_turn(
+        thread: &ExtensionData,
+        turn: &ExtensionData,
+    ) -> Option<Arc<Self>> {
+        // A turn-only fixture can hold a retained backend after a policy refresh.
+        match thread.get::<ModelInfo>() {
+            Some(_) => Self::for_action(thread, turn, &sampling_model(thread)),
+            None => turn.get::<Self>(),
+        }
+    }
+}
+
 async fn pending_request(
     fixture: &GuardianFailureFixture,
     label: &str,
@@ -414,7 +427,7 @@ async fn fixed_window_eviction_preserves_the_committed_prefix(tokens: i64) -> Re
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn policy_revisions_keep_separate_classifier_history() -> Result<()> {
+async fn policy_revisions_and_model_selections_keep_separate_classifier_history() -> Result<()> {
     skip_if_no_network!(Ok(()));
     const OLD_SCORE: &str = "old-policy-score";
     const NEW_SCORE: &str = "new-policy-score";
@@ -423,14 +436,23 @@ async fn policy_revisions_keep_separate_classifier_history() -> Result<()> {
     let fixture = GuardianFailureFixture::new().await?;
     let store = fixture.test.codex.thread_extension_data();
     let server = responses::start_mock_server().await;
-    let outputs = [OLD_SCORE, NEW_SCORE, RESUMED_SCORE];
+    let outputs = [
+        OLD_SCORE,
+        NEW_SCORE,
+        RESUMED_SCORE,
+        "second-model",
+        "back-to-first",
+    ];
     let events =
         outputs.map(|id| responses::sse(vec![ev_assistant_message(id, "low"), ev_completed(id)]));
     let mock = responses::mount_sse_sequence(&server, Vec::from(events)).await;
-    let previous = ConversationBackend::new(
-        Arc::new(LunaSampler::new(sampler_config(server.uri()))),
-        /*revision*/ 0,
-        /*metrics*/ None,
+    ConversationBackend::install(
+        store,
+        ConversationBackend::new(
+            Arc::new(LunaSampler::new(sampler_config(server.uri()))),
+            /*revision*/ 0,
+            /*metrics*/ None,
+        ),
     );
     let classify = async |backend: &ConversationBackend, label| -> Result<()> {
         let (mut request, score) = pending_request(&fixture, label).await?;
@@ -444,10 +466,25 @@ async fn policy_revisions_keep_separate_classifier_history() -> Result<()> {
     };
 
     // Each sample commits before the next starts, with the same instructions and authorization.
+    let a = sampling_model(store);
+    let previous = ConversationBackend::for_action(store, store, &a).unwrap();
     classify(&previous, OLD_SCORE).await?;
-    let current = previous.for_policy(/*revision*/ 1);
+    let mut config = store.get::<Config>().unwrap().as_ref().clone();
+    config.guardian_policy_revision += 1;
+    store.insert(config);
+    let current = ConversationBackend::for_action(store, store, &a).unwrap();
     classify(&current, NEW_SCORE).await?;
     classify(&previous, RESUMED_SCORE).await?;
+
+    // Switching back to A at the same revision must not resume either model's history.
+    let mut b = a.as_ref().clone();
+    b.slug = "second".to_owned();
+    for (model, label) in [(b, "second-model"), (a.as_ref().clone(), "back-to-first")] {
+        let model = Arc::new(model);
+        store.insert_arc(Arc::clone(&model));
+        let switched = ConversationBackend::for_action(store, store, &model).unwrap();
+        classify(&switched, label).await?;
+    }
 
     let retained_outputs = mock
         .requests()
@@ -460,7 +497,10 @@ async fn policy_revisions_keep_separate_classifier_history() -> Result<()> {
                 .collect::<Vec<_>>()
         })
         .collect::<Vec<_>>();
-    assert_eq!(retained_outputs, [vec![], vec![], vec![OLD_SCORE]]);
+    assert_eq!(
+        retained_outputs,
+        [vec![], vec![], vec![OLD_SCORE], vec![], vec![]]
+    );
     fixture.test.codex.shutdown_and_wait().await?;
     Ok(())
 }
@@ -588,7 +628,10 @@ async fn delayed_preparation_does_not_block_newer_requests_and_capacity_is_bound
     let reservation = reservations.pop().unwrap();
     let prepared = reservation.prepare(request).await.unwrap();
     assert!(matches!(
-        backend.for_policy(/*revision*/ 1).reserve(|| 0).1,
+        backend
+            .for_selection(/*revision*/ 1, /*model*/ None)
+            .reserve(|| 0)
+            .1,
         Err(LunaSamplerError::QueueFull)
     ));
     drop(prepared);
@@ -963,7 +1006,7 @@ async fn delayed_classification_skips_after_newer_score_and_history_complete() -
     let history = fixture.test.codex.conversation_history_snapshot().await;
     let observe = |call_id, permissions| {
         fixture.registry.tool_lifecycle_contributors()[0].on_tool_start(ToolStartInput {
-            sampling_model: "gpt-5.5",
+            sampling_model: sampling_model(store),
             serving_assessment: None,
             guardian_probe: Some(true),
             permissions,

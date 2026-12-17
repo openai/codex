@@ -26,7 +26,7 @@ impl ProbeComparison {
                 ToolCallSource::Direct => "tool_item",
                 ToolCallSource::CodeMode { .. } => "enclosing_item",
             },
-            model: input.sampling_model.to_owned(),
+            model: input.sampling_model.slug.clone(),
             thread_id: input.thread_store.level_id().to_owned(),
             turn_id: input.turn_id.to_owned(),
             call_id: input.call_id.to_owned(),

@@ -1551,9 +1551,17 @@ impl Session {
                 snapshot: Arc::new(snapshot),
             })
         };
+        // Consecutive turns with unchanged metadata share a selection. A live switch
+        // creates a new selection even when returning to a previously used model.
+        let model_info = self
+            .services
+            .thread_extension_data
+            .get::<CatalogModel>()
+            .filter(|selected| **selected == model_info)
+            .unwrap_or_else(|| Arc::new(model_info));
         let step_settings = Arc::new(ResolvedStepSettings::new(
             Arc::clone(&session_configuration.step_settings),
-            Arc::new(model_info),
+            model_info,
             &self.features,
         ));
         let mut turn_context: TurnContext = self.make_turn_context(

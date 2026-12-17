@@ -1,4 +1,4 @@
-//! Owns policy-scoped score progress and retained classifier conversations.
+//! Owns score progress and classifier conversations for one policy and issuing model.
 //! Concurrent classifications fork the latest compatible completed conversation.
 //! Admission assigns order and reserves capacity atomically before async preparation.
 //! Only newer completions replace history.
@@ -26,6 +26,7 @@ use codex_extension_api::ExtensionMetrics;
 use codex_guardian_context::ContextProfile;
 use codex_guardian_reviewer::ConversationState;
 use codex_protocol::models::ResponseItem;
+use codex_protocol::openai_models::CatalogModel;
 use tokio::sync::OwnedSemaphorePermit;
 use tokio::sync::Semaphore;
 use tokio::sync::oneshot;
@@ -47,6 +48,7 @@ const MAX_OUTSTANDING: usize = 16;
 
 pub(super) struct ConversationBackend {
     revision: u64,
+    model: Option<Arc<CatalogModel>>,
     pub(super) progress: Arc<GuardianV2ScoreProgress>,
     history: Arc<Mutex<Option<Arc<CompletedConversation>>>>,
     sampler: Arc<LunaSampler>,
@@ -68,8 +70,8 @@ pub(super) struct Reservation {
     history: Arc<Mutex<Option<Arc<CompletedConversation>>>>,
     sampler: Arc<LunaSampler>,
     _permit: OwnedSemaphorePermit,
-    pub(super) generation: Weak<()>,
-    pub(super) active: watch::Sender<bool>,
+    generation: Weak<()>,
+    active: watch::Sender<bool>,
 }
 
 pub(super) struct ConversationRequest {
@@ -117,6 +119,7 @@ impl ConversationBackend {
     ) -> Self {
         Self {
             revision,
+            model: None,
             progress: Arc::new(GuardianV2ScoreProgress::new(metrics, Arc::default())),
             history: Arc::default(),
             sampler,
@@ -158,13 +161,45 @@ impl ConversationBackend {
         })
     }
 
-    pub(super) fn for_turn(thread: &ExtensionData, turn: &ExtensionData) -> Option<Arc<Self>> {
-        let config = turn.get::<Config>()?;
-        if let Some(backend) = turn.get::<Self>()
-            && backend.revision == config.guardian_policy_revision
-        {
-            return backend.is_active().then_some(backend);
+    // The outer Arc identifies a selection. The catalog can reuse the inner ModelInfo
+    // when A is selected again after B, but its old scores must stay retired.
+    fn matches(&self, revision: u64, model: &Arc<CatalogModel>) -> bool {
+        self.revision == revision
+            && self
+                .model
+                .as_ref()
+                .is_some_and(|selected| Arc::ptr_eq(selected, model))
+            && self.is_active()
+    }
+
+    /// A review can only read a matching cache, never create or replace one.
+    pub(super) fn for_review(
+        input: &codex_extension_api::ApprovalDecisionInput<'_>,
+    ) -> Option<Arc<Self>> {
+        if !input.thread_store.is_current(&input.sampling_model) {
+            return None;
         }
+        let revision = input.turn_store.get::<Config>()?.guardian_policy_revision;
+        let owner = input.thread_store.get::<Mutex<Arc<Self>>>()?;
+        let latest = owner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let backend = if revision < latest.revision {
+            input.turn_store.get::<Self>()?
+        } else {
+            Arc::clone(&latest)
+        };
+        backend
+            .matches(revision, &input.sampling_model)
+            .then_some(backend)
+    }
+
+    pub(super) fn for_action(
+        thread: &ExtensionData,
+        turn: &ExtensionData,
+        model: &Arc<CatalogModel>,
+    ) -> Option<Arc<Self>> {
+        let revision = turn.get::<Config>()?.guardian_policy_revision;
         let owner = thread.get::<Mutex<Arc<Self>>>()?;
         let mut latest = owner
             .lock()
@@ -172,28 +207,37 @@ impl ConversationBackend {
         if !latest.is_active() {
             return None;
         }
-        // Serialize first use so all producers and consumers of one turn share its backend.
-        if let Some(backend) = turn.get::<Self>()
-            && backend.revision == config.guardian_policy_revision
+        // A yielded cell can start a tool after a newer selection has begun scoring.
+        // It still shares action accounting, but cannot install the thread's cache.
+        let selected = thread.is_current(model);
+        let current = selected && revision >= latest.revision;
+        if !current
+            && let Some(retained) = turn.get::<Self>().filter(|b| b.matches(revision, model))
         {
-            return Some(backend);
+            return Some(retained);
         }
-        let backend = if latest.revision == config.guardian_policy_revision {
+        let backend = if latest.matches(revision, model) {
             Arc::clone(&latest)
         } else {
-            Arc::new(latest.for_policy(config.guardian_policy_revision))
+            let backend = Arc::new(latest.for_selection(revision, Some(Arc::clone(model))));
+            if current {
+                *latest = Arc::clone(&backend);
+            }
+            backend
         };
-        if backend.revision > latest.revision {
-            *latest = Arc::clone(&backend);
+        // A delayed tool must preserve the selected model's cache on an older turn.
+        // The first tool still attaches the shared action state for cleanup.
+        if selected || turn.get::<Self>().is_none() {
+            turn.insert_arc(Arc::clone(&backend));
         }
-        turn.insert_arc(Arc::clone(&backend));
         Some(backend)
     }
 
     /// Starts fresh score and history state while preserving the thread's admission limit.
-    pub(super) fn for_policy(&self, revision: u64) -> Self {
+    pub(super) fn for_selection(&self, revision: u64, model: Option<Arc<CatalogModel>>) -> Self {
         Self {
             revision,
+            model,
             progress: Arc::new(GuardianV2ScoreProgress::new(
                 self.progress.metrics.clone(),
                 Arc::clone(&self.progress.actions),
@@ -206,7 +250,7 @@ impl ConversationBackend {
         }
     }
 
-    fn is_active(&self) -> bool {
+    pub(super) fn is_active(&self) -> bool {
         *self.active.borrow()
     }
 

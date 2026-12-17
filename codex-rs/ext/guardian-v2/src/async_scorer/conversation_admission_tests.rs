@@ -16,7 +16,7 @@ fn earlier_observation_keeps_the_last_available_slot() {
         "http://localhost".to_owned(),
     )));
     let previous = ConversationBackend::new(sampler, /*revision*/ 0, /*metrics*/ None);
-    let current = previous.for_policy(/*revision*/ 1);
+    let current = previous.for_selection(/*revision*/ 1, /*model*/ None);
     let _occupied = (0..MAX_OUTSTANDING - 1)
         .map(|index| previous.reserve(|| index).1.expect("available slot"))
         .collect::<Vec<_>>();

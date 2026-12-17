@@ -1223,7 +1223,7 @@ async fn review_guardian_mcp_elicitation(
         };
         return Ok(Some(mcp_elicitation_response_from_guardian_decision(
             decision,
-            turn_context.model_info(),
+            &review_context.model_info,
         )));
     }
 
@@ -1410,6 +1410,7 @@ async fn review_guardian_mcp_elicitation(
     };
     // Release the registry entry before awaiting review. The tool owns its lifetime.
     drop(approval_context);
+    let issuing_model = Arc::clone(&review_context.model_info);
     let decision = crate::guardian::decide_approval(
         session,
         review_context,
@@ -1436,7 +1437,7 @@ async fn review_guardian_mcp_elicitation(
                 "declining Guardian MCP elicitation before review");
             return mcp_elicitation_decline_without_message();
         }
-        mcp_elicitation_response_from_guardian_decision(decision, turn_context.model_info())
+        mcp_elicitation_response_from_guardian_decision(decision, &issuing_model)
     }))
 }
 

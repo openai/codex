@@ -33,6 +33,8 @@ pub trait SynchronousApprovalReviewer: Send + Sync {
 
 /// Inputs to Guardian's policy choice. Conversation and scores stay thread-owned.
 pub struct ApprovalDecisionInput<'a> {
+    /// Catalog snapshot of the model that issued this action, including delayed tool calls.
+    pub sampling_model: Arc<codex_protocol::openai_models::CatalogModel>,
     /// Final serving value for this action. The host still requires fresh review when stale.
     pub serving_assessment: Option<bool>,
     pub approval_id: &'a str,

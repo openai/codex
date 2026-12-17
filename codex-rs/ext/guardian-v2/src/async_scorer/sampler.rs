@@ -22,6 +22,7 @@ use codex_context_fragments::RenderedFragment;
 use codex_core::SharedModelsManager;
 use codex_core::cyber_access_program::ApiKeyCyberAccessPrograms;
 use codex_extension_api::ExtensionMetrics;
+use codex_history::CompactionCheckpoint;
 use codex_history::ResponseItemEnvelope;
 use codex_http_client::HttpClientFactory;
 use codex_login::AgentIdentityAuthPolicy;
@@ -168,13 +169,8 @@ pub struct LunaSampler {
 }
 
 impl LunaSampler {
-    /// A checkpoint is reusable only when both models declare the same nonempty hash.
-    pub(super) fn supports_parent_compaction(&self, parent_hash: Option<&str>) -> bool {
-        parent_hash
-            .zip(self.config.luna_compaction_hash.as_deref())
-            .is_some_and(|(parent_hash, luna_hash)| {
-                !parent_hash.is_empty() && parent_hash == luna_hash
-            })
+    pub(super) fn supports_parent_compaction(&self, checkpoint: CompactionCheckpoint<'_>) -> bool {
+        checkpoint.is_compatible_with(self.config.luna_compaction_hash.as_deref())
     }
 
     pub(super) fn new(config: LunaSamplerConfig) -> Self {

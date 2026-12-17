@@ -364,7 +364,7 @@ pub(crate) async fn handle_mcp_tool_call(
                     call_id,
                     invocation,
                     item_metadata.clone(),
-                    ResolvedModelMessages::from_model(turn_context.model_info())
+                    ResolvedModelMessages::from_model(&step_context.settings.model_info)
                         .auto_review()
                         .timeout_instructions
                         .to_string(),

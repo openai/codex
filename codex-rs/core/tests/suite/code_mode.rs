@@ -8522,6 +8522,24 @@ impl ToolExecutor for NamespacedCustomTool {
     }
 }
 
+#[derive(Default)]
+struct EditorReviewSettings(Mutex<HashMap<String, bool>>);
+
+impl ToolLifecycleContributor for EditorReviewSettings {
+    fn on_tool_start<'a>(&'a self, input: ToolStartInput<'a>) -> ToolLifecycleFuture<'a> {
+        Box::pin(async move {
+            if input.tool_name.name == "apply_patch"
+                && let ToolPayload::Custom { input: patch } = input.payload
+            {
+                self.0.lock().unwrap().insert(
+                    patch.clone(),
+                    input.sampling_model.computer_use_review_required(),
+                );
+            }
+        })
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn yielded_code_mode_tool_callbacks_keep_their_originating_step() -> Result<()> {
     skip_if_no_network!(Ok(()));
@@ -8531,12 +8549,18 @@ async fn yielded_code_mode_tool_callbacks_keep_their_originating_step() -> Resul
         generation: 0,
         generations: Arc::new(AtomicUsize::new(0)),
     }));
+    let reviews = Arc::new(EditorReviewSettings::default());
+    extensions.tool_lifecycle_contributor(reviews.clone());
+    let configure_model = |model: &mut codex_protocol::openai_models::ModelInfo| {
+        model.tool_mode = Some(ToolMode::CodeMode);
+        model.experimental_supported_tools = vec!["test_sync_tool".to_string()];
+        model.guardian = None;
+        model.node_repl_auto_review_required = model.slug == "gpt-5.4";
+    };
     let mut builder = test_codex()
         .with_extensions(Arc::new(extensions.build()))
-        .with_model_info_override("gpt-5.4", |model| {
-            model.tool_mode = Some(ToolMode::CodeMode);
-            model.experimental_supported_tools = vec!["test_sync_tool".to_string()];
-        })
+        .with_model_info_override("gpt-5.5", configure_model)
+        .with_model_info_override("gpt-5.4", configure_model)
         .with_config(|config| {
             config.features.enable(Feature::CodeMode).unwrap();
             config.features.enable(Feature::ConfigTools).unwrap();
@@ -8599,7 +8623,18 @@ async fn yielded_code_mode_tool_callbacks_keep_their_originating_step() -> Resul
         ]),
     )
     .await;
-    test.submit_turn("run B, then wait for A").await?;
+    test.codex
+        .update_thread_settings(ThreadSettingsOverrides {
+            model: Some("gpt-5.5".to_string()),
+            ..Default::default()
+        })
+        .await?;
+    test.submit_text_turn("run B, then wait for A").await?;
+    // Both calls execute under B's worker. Each must be scored with its own model.
+    assert_eq!(
+        *reviews.0.lock().unwrap(),
+        HashMap::from([("A".to_string(), true), ("B".to_string(), false)])
+    );
     assert_eq!(
         custom_tool_output_body_and_success(&b_finished.single_request(), "call-b").0,
         "B_ORIGIN:3"

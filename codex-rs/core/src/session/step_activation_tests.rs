@@ -782,6 +782,14 @@ async fn submitted_sparse_updates_preserve_captured_steps_and_ordering() {
         .capture_step_context(Arc::clone(&turn), &CancellationToken::new())
         .await
         .expect("capture initial step");
+    let active_model = || {
+        session
+            .services
+            .thread_extension_data
+            .get::<CatalogModel>()
+            .expect("active model selection")
+    };
+    assert!(Arc::ptr_eq(&active_model(), &before.settings.model_info));
     let (submission, first_reply) = settings_submission(
         "activate-model",
         &turn.sub_id,
@@ -883,6 +891,7 @@ async fn submitted_sparse_updates_preserve_captured_steps_and_ordering() {
         ]
     );
     assert!(Arc::ptr_eq(&before.turn, &after.turn));
+    assert!(Arc::ptr_eq(&active_model(), &after.settings.model_info));
     assert_eq!(
         after.settings.model_info.as_ref(),
         &CatalogModel {

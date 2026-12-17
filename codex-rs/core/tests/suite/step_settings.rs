@@ -3109,7 +3109,7 @@ impl ToolLifecycleContributor for SettingsEcho {
                 && input.tool_name.name == "extension_settings"
             {
                 *self.sampling_model.lock().expect("sampling model lock") =
-                    Some(input.sampling_model.to_owned());
+                    Some(input.sampling_model.slug.clone());
             }
         })
     }

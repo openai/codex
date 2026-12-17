@@ -63,12 +63,14 @@ impl GuardianV2Extension {
         let Some(guardian_config) = input.thread_store.get::<GuardianV2Config>() else {
             return;
         };
-        let Some(conversation) =
-            ConversationBackend::for_turn(input.thread_store, input.turn_store)
-        else {
+        let Some(conversation) = ConversationBackend::for_action(
+            input.thread_store,
+            input.turn_store,
+            &input.sampling_model,
+        ) else {
             return;
         };
-        let score_progress = Arc::clone(&conversation.progress);
+        let score_progress = &conversation.progress;
         let is_js_execution = input.mcp_tool.is_some_and(|tool| {
             let info = tool.tool_info();
             is_node_repl_backed_connector(info.server_name(), info.connector_id.as_deref())
@@ -98,7 +100,7 @@ impl GuardianV2Extension {
             score_progress.invalidate(index);
             return;
         }
-        let parent_model = input.thread_store.get::<ModelInfo>();
+        let parent_model = &input.sampling_model.model;
         let probe_comparison = Some(super::probe_shadow::ProbeComparison::capture(&input));
         let has_explicit_guardian_provider = config.guardian_model_provider.is_some();
         let lookup_thread = || async {
@@ -159,19 +161,17 @@ impl GuardianV2Extension {
             };
         // Hosted Guardian always provides its own classifier metadata or fails;
         // only ordinary Codex uses the parent model's Guardian V2 defaults.
-        let scoring_config_model = guardian_classifier_model
-            .as_deref()
-            .or(parent_model.as_deref());
+        let scoring_config_model = guardian_classifier_model.as_deref().unwrap_or(parent_model);
         let requirements = config.config_layer_stack.requirements();
-        let mut policy = guardian_config.policy_for_model(scoring_config_model, requirements);
+        let mut policy = guardian_config.policy_for_model(Some(scoring_config_model), requirements);
         if has_explicit_guardian_provider {
-            requirements.constrain_guardian_policy(
-                &mut policy,
-                parent_model.as_ref().map(|model| model.slug.as_str()),
-            );
+            requirements.constrain_guardian_policy(&mut policy, Some(parent_model.slug.as_str()));
         }
         if !policy.scoring_enabled() {
-            input.thread_store.remove::<GuardianV2Enabled>();
+            input.thread_store.set_if_current(
+                &input.sampling_model,
+                /*value*/ None::<GuardianV2Enabled>,
+            );
         }
         let scope = input
             .mcp_tool
@@ -193,7 +193,8 @@ impl GuardianV2Extension {
         // Mandatory review constraints must not turn transparent catalog wrappers into actions.
         // The legacy all-tools policy still scores wrappers through `other_tools`.
         let wrapper_mode = scoring_config_model
-            .and_then(|model| model.guardian.as_ref())
+            .guardian
+            .as_ref()
             .map_or(policy.other_tools, |catalog| catalog.other_tools);
         if scope.is_none()
             && input.tool_name.is_default_namespace()
@@ -312,45 +313,42 @@ impl GuardianV2Extension {
             .await
             .config_layer_stack
             .requirements()
-            .constrain_guardian_policy(
-                &mut permitted,
-                parent_model.as_ref().map(|model| model.slug.as_str()),
-            );
+            .constrain_guardian_policy(&mut permitted, Some(parent_model.slug.as_str()));
         if !scores_tool(&permitted, input.tool_name, input.payload, scope) {
             score_progress.invalidate(tool_call_index);
             score_progress.clear_score();
             return;
         }
-        input.thread_store.insert(GuardianV2Enabled);
-        let guardian_config = match guardian_config.with_classifier_defaults(scoring_config_model) {
-            Ok(config) => config,
-            Err(error) => {
-                score_progress.fail_closed(sampled_at, tool_call_index);
-                record_classification(
-                    metrics.as_deref(),
-                    probe_comparison.as_ref(),
-                    context_mode,
-                    classification_started_at.elapsed(),
-                    "failure",
-                    /*classification_risk*/ None,
-                    Some("configuration_error"),
-                );
-                self.event_sink.emit_warning(ExtensionWarning {
-                    thread_id: input.thread_store.level_id().to_owned(),
-                    turn_id: Some(input.turn_id.to_owned()),
-                    message: error,
-                });
-                return;
-            }
-        };
+        input
+            .thread_store
+            .set_if_current(&input.sampling_model, Some(GuardianV2Enabled));
+        let guardian_config =
+            match guardian_config.with_classifier_defaults(Some(scoring_config_model)) {
+                Ok(config) => config,
+                Err(error) => {
+                    score_progress.fail_closed(sampled_at, tool_call_index);
+                    record_classification(
+                        metrics.as_deref(),
+                        probe_comparison.as_ref(),
+                        context_mode,
+                        classification_started_at.elapsed(),
+                        "failure",
+                        /*classification_risk*/ None,
+                        Some("configuration_error"),
+                    );
+                    self.event_sink.emit_warning(ExtensionWarning {
+                        thread_id: input.thread_store.level_id().to_owned(),
+                        turn_id: Some(input.turn_id.to_owned()),
+                        message: error,
+                    });
+                    return;
+                }
+            };
         if guardian_config.transcript.include_images {
             input
                 .thread_store
                 .get_or_init(NodeReplReviewEvidence::default)
                 .enable_image_capture();
-        }
-        if !has_explicit_guardian_provider {
-            input.thread_store.insert(guardian_config.clone());
         }
         let guardian_evidence = input
             .thread_store
@@ -366,9 +364,6 @@ impl GuardianV2Extension {
             &guardian_config,
             input.conversation_history.as_ref(),
             &sampler,
-            parent_model
-                .as_ref()
-                .and_then(|model| model.comp_hash.as_deref()),
         ) {
             Ok(compaction) => compaction,
             Err(error) => {
@@ -506,7 +501,9 @@ impl GuardianV2Extension {
             review_context_revision: history.guardian_review_context_revision(),
             root: None,
             root_review_context_revision: None,
-            model: parent_model.clone(),
+            // Live thread authorization is rechecked at publication and approval. The
+            // issuing model is bound separately by the conversation backend.
+            model: input.thread_store.get::<ModelInfo>(),
         };
         let classification = Classification {
             probe_comparison,
@@ -516,8 +513,8 @@ impl GuardianV2Extension {
                 .thread_store
                 .get::<super::decisions::DecisionsSampler>(),
             guardian_config,
-            score_progress,
-            parent_model,
+            conversation,
+            parent_model: Some(Arc::clone(parent_model)),
             metrics,
             analytics,
             sampled_at,

@@ -579,6 +579,10 @@ impl Session {
                 &turn_context,
             );
         }
+        // Publish selection identity under the same active-turn lock as live changes.
+        self.services
+            .thread_extension_data
+            .insert_arc(turn_context.capture_current_model_info());
         let handle = tokio::spawn(storage_originator.scope(task_future));
         let timer = turn_context
             .session_telemetry

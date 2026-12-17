@@ -250,6 +250,15 @@ async fn build_round_trips_every_contributor_category() {
     assert_eq!(registry.turn_item_contributors().len(), 1);
     let thread_store = ExtensionData::new("thread");
     let input = codex_extension_api::ApprovalDecisionInput {
+        sampling_model: Arc::new(codex_protocol::openai_models::CatalogModel {
+            origin: codex_protocol::openai_models::ModelOrigin::ExplicitConfig,
+            model: Arc::new(serde_json::from_value(serde_json::json!({
+                "slug":"test", "display_name":"test", "supported_reasoning_levels":[],
+                "shell_type":"unified_exec", "visibility":"list", "supported_in_api":true,
+                "priority":0, "support_verbosity":false,
+                "truncation_policy":{"mode":"bytes","limit":10000}, "experimental_supported_tools":[]
+            })).unwrap()),
+        }),
         serving_assessment: None,
         permissions: Some(&Default::default()),
         approval_id: "approval-1",
