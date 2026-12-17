@@ -40,6 +40,7 @@ pub fn render_json_schema_to_typescript(schema: &JsonValue) -> String {
         schema,
         DEFAULT_INPUT_SCHEMA_MAX_BYTES,
         SchemaComposition::Legacy,
+        /*show_numeric_bounds*/ false,
     )
 }
 
@@ -47,8 +48,11 @@ pub(crate) fn render_json_schema_to_typescript_with_budget(
     schema: &JsonValue,
     max_bytes: usize,
     composition: SchemaComposition,
+    show_numeric_bounds: bool,
 ) -> String {
-    let rendered = JsonSchemaTypeRenderer::new(schema, max_bytes, composition).render(schema);
+    let mut renderer = JsonSchemaTypeRenderer::new(schema, max_bytes, composition);
+    renderer.show_numeric_bounds = show_numeric_bounds;
+    let rendered = renderer.render(schema);
     if rendered.rendered_len() > max_bytes {
         "unknown".to_string()
     } else {
@@ -64,6 +68,7 @@ struct JsonSchemaTypeRenderer<'a> {
     remaining_local_ref_expansions: usize,
     remaining_render_work_bytes: usize,
     render_work_budget_exhausted: bool,
+    show_numeric_bounds: bool,
 }
 
 impl<'a> JsonSchemaTypeRenderer<'a> {
@@ -76,6 +81,7 @@ impl<'a> JsonSchemaTypeRenderer<'a> {
             remaining_local_ref_expansions: MAX_TOTAL_LOCAL_REF_EXPANSIONS,
             remaining_render_work_bytes: max_bytes.saturating_mul(RENDER_WORK_MULTIPLIER),
             render_work_budget_exhausted: false,
+            show_numeric_bounds: false,
         }
     }
 
@@ -242,7 +248,7 @@ impl<'a> JsonSchemaTypeRenderer<'a> {
         }
         intersections.dedup();
         let base = self.render_base_type(map, branch_context);
-        if !base.is_unknown() && !intersections.contains(&base) {
+        if !base.is_unknown() && !intersections.iter().any(|term| term.includes(&base)) {
             intersections.insert(0, base);
         }
         TypeExpression::intersection(intersections)
@@ -377,6 +383,20 @@ impl<'a> JsonSchemaTypeRenderer<'a> {
     ) -> TypeExpression {
         match schema_type {
             "string" => TypeExpression::atom("string"),
+            "number" | "integer" if self.show_numeric_bounds => {
+                let minimum = map.get("minimum").and_then(JsonValue::as_number);
+                let maximum = map.get("maximum").and_then(JsonValue::as_number);
+                let bounds = match (minimum, maximum) {
+                    (Some(min), Some(max)) => format!("minimum: {min}, maximum: {max}"),
+                    (Some(min), None) => format!("minimum: {min}"),
+                    (None, Some(max)) => format!("maximum: {max}"),
+                    (None, None) => return TypeExpression::atom("number"),
+                };
+                TypeExpression::AnnotatedAtom {
+                    ty: "number",
+                    annotation: bounds,
+                }
+            }
             "number" | "integer" => TypeExpression::atom("number"),
             "boolean" => TypeExpression::atom("boolean"),
             "null" => TypeExpression::atom("null"),

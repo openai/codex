@@ -17,16 +17,22 @@ pub struct CodeModeSchemaOptions {
 impl CodeModeSchemaOptions {
     fn input_schema(self, parameters: &JsonSchema) -> Option<JsonValue> {
         let mut schema = serde_json::to_value(parameters).ok()?;
-        if self.composition == SchemaComposition::IntersectSiblings {
-            // Responses infers `type: object` from `properties`. In a composition,
-            // that would incorrectly exclude null and every other non-object value.
-            for path in &parameters.inferred_type_paths {
-                if let Some(node) = schema
-                    .pointer_mut(path.as_str())
-                    .and_then(JsonValue::as_object_mut)
-                {
-                    node.remove("type");
-                }
+        for hint in &parameters.code_mode_hints {
+            let Some(node) = schema
+                .pointer_mut(hint.path.as_str())
+                .and_then(JsonValue::as_object_mut)
+            else {
+                continue;
+            };
+            // An inferred type can incorrectly exclude other values in a composition.
+            if hint.inferred_type && self.composition == SchemaComposition::IntersectSiblings {
+                node.remove("type");
+            }
+            if let Some(minimum) = &hint.minimum {
+                node.insert("minimum".into(), JsonValue::Number(minimum.clone()));
+            }
+            if let Some(maximum) = &hint.maximum {
+                node.insert("maximum".into(), JsonValue::Number(maximum.clone()));
             }
         }
         Some(schema)

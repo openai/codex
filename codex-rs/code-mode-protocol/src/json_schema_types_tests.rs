@@ -2,6 +2,15 @@ use super::*;
 use pretty_assertions::assert_eq;
 use serde_json::json;
 
+fn render_with_siblings(schema: &JsonValue) -> String {
+    render_json_schema_to_typescript_with_budget(
+        schema,
+        DEFAULT_INPUT_SCHEMA_MAX_BYTES,
+        SchemaComposition::IntersectSiblings,
+        /*show_numeric_bounds*/ true,
+    )
+}
+
 #[test]
 fn renders_recursive_local_refs_with_escaped_pointer_segments() {
     let schema = json!({
@@ -80,11 +89,7 @@ fn intersection_groups_a_union_but_not_an_operator_inside_a_literal() {
     });
 
     assert_eq!(
-        render_json_schema_to_typescript_with_budget(
-            &schema,
-            DEFAULT_INPUT_SCHEMA_MAX_BYTES,
-            SchemaComposition::IntersectSiblings,
-        ),
+        render_with_siblings(&schema),
         r#"string & "a | b" & ("a | b" | "x")"#,
     );
     // Legacy output includes the unnecessary parentheses around the first literal.
@@ -114,11 +119,7 @@ fn any_of_preserves_required_properties_and_array_item_types() {
         "{ emails: unknown[]; } | { phone: string; }",
     );
     assert_eq!(
-        render_json_schema_to_typescript_with_budget(
-            &schema,
-            DEFAULT_INPUT_SCHEMA_MAX_BYTES,
-            SchemaComposition::IntersectSiblings,
-        ),
+        render_with_siblings(&schema),
         concat!(
             "{ emails?: Array<string>; name: string; } & ",
             "({ emails: unknown[]; } | { phone: string; })",
@@ -132,18 +133,11 @@ fn any_of_applies_object_keywords_only_to_the_object_alternative() {
         "properties": {"name": {"type": "string"}},
         "anyOf": [{"type": "null"}, {"type": "object"}]
     });
-    let render = |schema: &JsonValue| {
-        render_json_schema_to_typescript_with_budget(
-            schema,
-            DEFAULT_INPUT_SCHEMA_MAX_BYTES,
-            SchemaComposition::IntersectSiblings,
-        )
-    };
-    assert_eq!(render(&schema), "null | { name?: string; }");
+    assert_eq!(render_with_siblings(&schema), "null | { name?: string; }");
 
     schema["type"] = json!("object");
     assert_eq!(
-        render(&schema),
+        render_with_siblings(&schema),
         concat!(
             "{ name?: string; } & (null | ",
             "{ [key: string]: unknown } | object & { [Symbol.iterator]?: never })",
@@ -159,11 +153,7 @@ fn nullable_object_keeps_null_when_properties_are_in_all_of() {
     });
 
     assert_eq!(
-        render_json_schema_to_typescript_with_budget(
-            &schema,
-            DEFAULT_INPUT_SCHEMA_MAX_BYTES,
-            SchemaComposition::IntersectSiblings,
-        ),
+        render_with_siblings(&schema),
         concat!(
             "null | ({ [key: string]: unknown } | object & { [Symbol.iterator]?: never })",
             " & { name?: string; }",
@@ -180,11 +170,7 @@ fn nullable_union_keeps_the_object_type_when_both_branches_describe_its_properti
     });
 
     assert_eq!(
-        render_json_schema_to_typescript_with_budget(
-            &schema,
-            DEFAULT_INPUT_SCHEMA_MAX_BYTES,
-            SchemaComposition::IntersectSiblings,
-        ),
+        render_with_siblings(&schema),
         concat!(
             "({ [key: string]: unknown } | object & { [Symbol.iterator]?: never })",
             " & { id?: string; } | null",
@@ -206,11 +192,7 @@ fn empty_object_properties_do_not_require_an_index_signature_in_a_composition() 
     });
 
     assert_eq!(
-        render_json_schema_to_typescript_with_budget(
-            &schema,
-            DEFAULT_INPUT_SCHEMA_MAX_BYTES,
-            SchemaComposition::IntersectSiblings,
-        ),
+        render_with_siblings(&schema),
         concat!(
             "({ [key: string]: unknown } | object & { [Symbol.iterator]?: never })",
             " & { id: string; }",
@@ -232,11 +214,7 @@ fn any_of_and_all_of_can_require_properties_declared_by_a_sibling() {
     });
     let open = "({ [key: string]: unknown } | object & { [Symbol.iterator]?: never })";
     assert_eq!(
-        render_json_schema_to_typescript_with_budget(
-            &schema,
-            DEFAULT_INPUT_SCHEMA_MAX_BYTES,
-            SchemaComposition::IntersectSiblings,
-        ),
+        render_with_siblings(&schema),
         format!(
             "{{ email?: string; name?: string; phone?: string; }} & \
              ({{ email: unknown; }} & {open} | {{ phone: unknown; }} & {open}) & \
@@ -252,11 +230,7 @@ fn required_additional_property_uses_its_schema_type() {
         "anyOf": [{"required": ["count"], "additionalProperties": {"type": "number"}}],
     });
     assert_eq!(
-        render_json_schema_to_typescript_with_budget(
-            &schema,
-            DEFAULT_INPUT_SCHEMA_MAX_BYTES,
-            SchemaComposition::IntersectSiblings,
-        ),
+        render_with_siblings(&schema),
         concat!(
             "({ [key: string]: unknown } | object & { [Symbol.iterator]?: never })",
             " & { count: number; [key: string]: number; }",
@@ -272,11 +246,7 @@ fn closed_empty_object_excludes_primitives_in_an_intersection() {
         "anyOf": [{"type": "string"}, {"type": "object"}],
     });
     assert_eq!(
-        render_json_schema_to_typescript_with_budget(
-            &schema,
-            DEFAULT_INPUT_SCHEMA_MAX_BYTES,
-            SchemaComposition::IntersectSiblings,
-        ),
+        render_with_siblings(&schema),
         concat!(
             "Record<string, never> & (string | { [key: string]: unknown }",
             " | object & { [Symbol.iterator]?: never })",

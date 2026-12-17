@@ -7,6 +7,10 @@ use std::fmt::Write as _;
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum TypeExpression {
     Atom(String),
+    AnnotatedAtom {
+        ty: &'static str,
+        annotation: String,
+    },
     Union(Vec<Self>),
     Intersection(Vec<Self>),
 }
@@ -22,6 +26,15 @@ impl TypeExpression {
 
     pub(super) fn is_unknown(&self) -> bool {
         matches!(self, Self::Atom(source) if source == "unknown")
+    }
+
+    // A typed union branch can repeat its base with a constraint. Only the
+    // plain base is redundant, since dropping the annotation loses the limit.
+    pub(super) fn includes(&self, base: &Self) -> bool {
+        match (self, base) {
+            (Self::AnnotatedAtom { ty, .. }, Self::Atom(base)) => *ty == base,
+            _ => self == base,
+        }
     }
 
     pub(super) fn union(mut terms: Vec<Self>) -> Self {
@@ -55,6 +68,7 @@ impl fmt::Display for TypeExpression {
             Self::Union(terms) => (terms, " | "),
             Self::Intersection(terms) => (terms, " & "),
             Self::Atom(source) => return f.write_str(source),
+            Self::AnnotatedAtom { ty, annotation } => return write!(f, "{ty} /* {annotation} */"),
         };
         for (index, term) in terms.iter().enumerate() {
             if index > 0 {

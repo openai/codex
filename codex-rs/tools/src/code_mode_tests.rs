@@ -108,7 +108,7 @@ fn code_mode_restores_only_omitted_mcp_types_that_survive_compaction() {
     );
 
     let compacted = parse(Some(1));
-    assert!(compacted.inferred_type_paths.is_empty());
+    assert!(compacted.code_mode_hints.is_empty());
 }
 
 #[test]
@@ -119,8 +119,8 @@ fn code_mode_catalog_formats_render_the_same_composed_arguments() {
     let parameters = crate::json_schema::parse_external_tool_input_schema(
         &json!({
             "type": "object",
-            "properties": {"name": {"type": "string"}},
-            "required": ["name"],
+            "properties": {"age": {"anyOf": [{"type": "integer", "minimum": 0}, {"type": "null"}]}},
+            "required": ["age"],
             "anyOf": [
                 {"properties": {"email": {"type": "string"}}, "required": ["email"]},
                 {"properties": {"phone": {"type": "string"}}, "required": ["phone"]}
@@ -134,7 +134,7 @@ fn code_mode_catalog_formats_render_the_same_composed_arguments() {
         description: "Sign up.".into(),
         strict: false,
         parameters,
-        output_schema: None,
+        output_schema: Some(json!({"type": "integer", "minimum": 0}).into()),
         defer_loading: None,
     });
 
@@ -145,7 +145,7 @@ fn code_mode_catalog_formats_render_the_same_composed_arguments() {
         ),
         (
             SchemaComposition::IntersectSiblings,
-            "{ name: string; } & ({ email: string; } | { phone: string; })",
+            "{ age: number /* minimum: 0 */ | null; } & ({ email: string; } | { phone: string; })",
         ),
     ] {
         let options = super::CodeModeSchemaOptions {
@@ -159,7 +159,7 @@ fn code_mode_catalog_formats_render_the_same_composed_arguments() {
             options,
             ToolCatalogFormat::Structured,
         );
-        let signature = format!("signup(args: {args}): Promise<unknown>;");
+        let signature = format!("signup(args: {args}): Promise<number>;");
         assert_eq!(structured[0].signature.as_deref(), Some(signature.as_str()));
         assert_eq!(
             legacy[0].description,

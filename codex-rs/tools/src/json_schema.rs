@@ -5,6 +5,7 @@ mod traversal;
 mod types;
 
 pub use types::AdditionalProperties;
+pub(crate) use types::CodeModeSchemaHint;
 pub use types::JsonSchema;
 pub use types::JsonSchemaPrimitiveType;
 pub use types::JsonSchemaType;
@@ -14,7 +15,6 @@ use compaction::compact_large_tool_schema;
 use traversal::DefinitionTraversal;
 use traversal::for_each_schema_child;
 
-use jsonptr::PointerBuf;
 use serde_json::Value as JsonValue;
 use serde_json::json;
 use std::collections::BTreeSet;
@@ -75,22 +75,22 @@ pub fn parse_tool_input_schema(input_schema: &JsonValue) -> Result<JsonSchema, s
     )
 }
 
-/// Remember types inferred for Responses so Code Mode can distinguish them
-/// from explicit constraints in MCP and dynamic tool schemas.
+/// Keep provider constraints for Code Mode alongside the normalized Responses schema.
 pub(crate) fn parse_external_tool_input_schema(
     input_schema: &JsonValue,
     max_bytes: Option<usize>,
 ) -> Result<JsonSchema, serde_json::Error> {
     let budget = max_bytes.unwrap_or(DEFAULT_COMPACT_TOOL_SCHEMA_BYTES);
-    let (mut value, mut inferred_types) = prepare_tool_input_schema(input_schema);
+    let (mut value, mut hints) = prepare_tool_input_schema(input_schema);
     let mut schema = compact_large_tool_schema(&mut value, budget)?;
     // Compaction and definition pruning can discard a whole subtree, but never move one.
-    inferred_types.retain(|path| {
+    hints.retain(|hint| {
         value
-            .pointer(path.as_str())
-            .is_some_and(|node| node["type"].is_string())
+            .pointer(hint.path.as_str())
+            .and_then(JsonValue::as_object)
+            .is_some_and(|node| !node.is_empty())
     });
-    schema.inferred_type_paths = inferred_types.into_boxed_slice();
+    schema.code_mode_hints = hints.into_boxed_slice();
     validate_tool_input_schema(input_schema, schema, Some(budget))
 }
 
@@ -106,11 +106,11 @@ pub fn parse_tool_input_schema_without_compaction(
     )
 }
 
-fn prepare_tool_input_schema(input_schema: &JsonValue) -> (JsonValue, Vec<PointerBuf>) {
+fn prepare_tool_input_schema(input_schema: &JsonValue) -> (JsonValue, Vec<CodeModeSchemaHint>) {
     let mut schema = input_schema.clone();
-    let inferred_types = sanitize_json_schema(&mut schema);
+    let hints = sanitize_json_schema(&mut schema);
     prune_unreachable_definitions(&mut schema);
-    (schema, inferred_types)
+    (schema, hints)
 }
 
 fn validate_tool_input_schema(
@@ -156,9 +156,9 @@ fn has_composition_keyword(map: &serde_json::Map<String, JsonValue>) -> bool {
 /// - Fills required child fields for object/array schema types, including
 ///   nullable unions, with permissive defaults when absent.
 /// - Coerces object schemas with no recognized schema hints into `{}`.
-fn sanitize_json_schema(value: &mut JsonValue) -> Vec<PointerBuf> {
-    // Build pointers on the way out, so an explicit type needs no path allocation.
-    let mut inferred_types = Vec::new();
+fn sanitize_json_schema(value: &mut JsonValue) -> Vec<CodeModeSchemaHint> {
+    // Build pointers on the way out, allocating paths only for nodes with hints.
+    let mut hints = Vec::new();
     match value {
         JsonValue::Bool(_) => {
             // JSON Schema boolean form: true/false. Coerce to an accept-all string.
@@ -166,10 +166,10 @@ fn sanitize_json_schema(value: &mut JsonValue) -> Vec<PointerBuf> {
         }
         JsonValue::Array(values) => {
             for (index, value) in values.iter_mut().enumerate() {
-                inferred_types.extend(sanitize_json_schema(value).into_iter().map(|mut path| {
-                    path.push_front(index);
-                    path
-                }));
+                for mut hint in sanitize_json_schema(value) {
+                    hint.path.push_front(index);
+                    hints.push(hint);
+                }
             }
         }
         JsonValue::Object(map) => {
@@ -184,13 +184,11 @@ fn sanitize_json_schema(value: &mut JsonValue) -> Vec<PointerBuf> {
                     continue;
                 };
                 for (name, value) in table {
-                    inferred_types.extend(sanitize_json_schema(value).into_iter().map(
-                        |mut path| {
-                            path.push_front(name.as_str());
-                            path.push_front(key);
-                            path
-                        },
-                    ));
+                    for mut hint in sanitize_json_schema(value) {
+                        hint.path.push_front(name.as_str());
+                        hint.path.push_front(key);
+                        hints.push(hint);
+                    }
                 }
             }
             for key in SCHEMA_CHILD_KEYS
@@ -200,12 +198,10 @@ fn sanitize_json_schema(value: &mut JsonValue) -> Vec<PointerBuf> {
                 if let Some(value) = map.get_mut(key)
                     && !(key == "additionalProperties" && value.is_boolean())
                 {
-                    inferred_types.extend(sanitize_json_schema(value).into_iter().map(
-                        |mut path| {
-                            path.push_front(key);
-                            path
-                        },
-                    ));
+                    for mut hint in sanitize_json_schema(value) {
+                        hint.path.push_front(key);
+                        hints.push(hint);
+                    }
                 }
             }
 
@@ -215,12 +211,12 @@ fn sanitize_json_schema(value: &mut JsonValue) -> Vec<PointerBuf> {
 
             let mut schema_types = normalized_schema_types(map);
 
-            if schema_types.is_empty() && (map.contains_key("$ref") || has_composition_keyword(map))
-            {
-                return inferred_types;
+            let inferred_type = schema_types.is_empty();
+            if inferred_type && (map.contains_key("$ref") || has_composition_keyword(map)) {
+                return hints;
             }
 
-            if schema_types.is_empty() {
+            if inferred_type {
                 if map.contains_key("properties")
                     || map.contains_key("required")
                     || map.contains_key("additionalProperties")
@@ -239,9 +235,19 @@ fn sanitize_json_schema(value: &mut JsonValue) -> Vec<PointerBuf> {
                     schema_types.push(JsonSchemaPrimitiveType::Number);
                 } else {
                     map.retain(|key, value| key == "encrypted" && value.as_bool() == Some(true));
-                    return inferred_types;
+                    return hints;
                 }
-                inferred_types.push(PointerBuf::new());
+            }
+
+            let minimum = map.get("minimum").and_then(JsonValue::as_number);
+            let maximum = map.get("maximum").and_then(JsonValue::as_number);
+            if inferred_type || minimum.is_some() || maximum.is_some() {
+                hints.push(CodeModeSchemaHint {
+                    inferred_type,
+                    minimum: minimum.cloned(),
+                    maximum: maximum.cloned(),
+                    ..Default::default()
+                });
             }
 
             write_schema_types(map, &schema_types);
@@ -249,7 +255,7 @@ fn sanitize_json_schema(value: &mut JsonValue) -> Vec<PointerBuf> {
         }
         _ => {}
     }
-    inferred_types
+    hints
 }
 
 fn ensure_default_children_for_schema_types(
