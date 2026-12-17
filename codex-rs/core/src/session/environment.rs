@@ -387,13 +387,20 @@ impl Session {
             environment.has_same_workspace(selection)
                 && (!inherited || matches!(environment.config, EnvironmentConfigState::Pending))
         };
+        let (active, configured) = self
+            .services
+            .turn_environments
+            .configuration_targets(selection, inherited);
         let environments = (
-            current.iter_mut().find(|environment| matches(environment)),
-            future.iter_mut().find(|environment| matches(environment)),
+            current.iter_mut().find(|env| active && matches(env)),
+            future.iter_mut().find(|env| configured && matches(env)),
         );
         // Ignore the parent's result if neither the running turn nor future turns are still
         // waiting for this environment's configuration.
         if inherited && matches!(environments, (None, None)) {
+            self.services
+                .turn_environments
+                .finish_inherited_configuration(selection);
             return Ok(());
         }
         if let Ok(config) = &result {
@@ -458,6 +465,11 @@ impl Session {
             // Invalidate MCP before installed configuration can wake a waiting turn.
             self.mark_mcp_runtime_dirty(McpRefreshReason::CurrentEnvironmentsChanged);
             self.services.turn_environments.update_selections(&current);
+        }
+        if inherited {
+            self.services
+                .turn_environments
+                .finish_inherited_configuration(selection);
         }
         Ok(())
     }

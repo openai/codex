@@ -894,7 +894,10 @@ async fn replacement_environment_events_follow_selected_environment() {
         )
         .expect("replace environment");
 
+    // Configuring the replacement does not displace a non-delegated turn binding.
+    environments.update_configured_selections(std::slice::from_ref(&selection));
     environments.update_selections(std::slice::from_ref(&selection));
+    environments.activate_selections(std::slice::from_ref(&selection));
     let reused_snapshot = environments.snapshot().await;
     environments.update_selections(&[TurnEnvironmentSelection {
         cwd: PathUri::from_abs_path(&cwd.join("changed")),

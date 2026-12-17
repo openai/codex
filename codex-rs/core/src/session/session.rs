@@ -1699,7 +1699,10 @@ impl Session {
             } else {
                 ShellSnapshot::disabled()
             };
-            let inherited_environments = inherited_environments.unwrap_or_default();
+            let mut inherited_environments = inherited_environments.unwrap_or_default();
+            inherited_environments.environments.retain(|env| {
+                environment_selections.iter().any(|s| s.environment_id == env.selection().environment_id)
+            });
             let executor_discovery = (!skip_executor_capability_discovery
                 && config.features.enabled(Feature::ExecutorCapabilityDiscoveryV2))
             .then(|| thread_extension_data.get_or_init(super::ExecutorDiscovery::default));

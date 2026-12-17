@@ -3,6 +3,8 @@ use crate::McpRefreshReason;
 use crate::agents_md_manager::AgentsMdManager;
 use crate::agents_md_manager::SessionInstructions;
 use crate::context::UserGoalUpdate;
+use crate::environment_selection::ThreadEnvironments;
+use crate::session::SessionSettingsUpdate;
 use crate::session::Submission;
 use crate::session::handlers::submission_loop;
 use crate::session::step_context::StepContext;
@@ -49,9 +51,11 @@ use codex_protocol::openai_models::ModelTokenBudgetConfig;
 use codex_protocol::openai_models::ModelsResponse;
 use codex_protocol::openai_models::ReasoningEffort;
 use codex_protocol::protocol::AskForApproval;
+use codex_protocol::protocol::EnvironmentConfigState;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::Op;
 use codex_protocol::protocol::TurnAbortReason;
+use codex_protocol::protocol::TurnEnvironmentSelections;
 use pretty_assertions::assert_eq;
 use std::collections::BTreeSet;
 use std::sync::Mutex as StdMutex;
@@ -222,6 +226,112 @@ async fn next_step_waits_for_environment_publication_before_capturing() {
         ("next-step-model", Some(&next_cwd), selections),
     );
     session.abort_all_tasks(TurnAbortReason::Interrupted).await;
+}
+
+enum PendingUpdate {
+    TurnOverride,
+    ThreadOverride,
+    ReplacementReady,
+    ReplacementFailed,
+    ActivatedWhilePending,
+}
+
+#[test_case(PendingUpdate::TurnOverride; "return to pending after a turn override")]
+#[test_case(PendingUpdate::ThreadOverride; "return to pending after a thread override")]
+#[test_case(PendingUpdate::ReplacementReady)]
+#[test_case(PendingUpdate::ReplacementFailed)]
+#[test_case(PendingUpdate::ActivatedWhilePending)]
+#[tokio::test]
+async fn inherited_pending_configuration_survives_reselection(
+    case: PendingUpdate,
+) -> anyhow::Result<()> {
+    let (mut session, turn) = make_session_and_context().await;
+    let parent = &session.services.turn_environments;
+    let local = turn
+        .initial_environments
+        .single_local_environment()
+        .unwrap();
+    let ready = &local.selection;
+    let pending = TurnEnvironmentSelection {
+        config: EnvironmentConfigState::Pending,
+        ..ready.clone()
+    };
+    let selected = std::slice::from_ref(&pending);
+    parent.update_selections(selected);
+    let inherited = parent.snapshot_now();
+    let child = Arc::new(ThreadEnvironments::for_test(
+        &parent.environment_manager(),
+        selected,
+        inherited.clone(),
+    ));
+    let parent = std::mem::replace(&mut session.services.turn_environments, Arc::clone(&child));
+    child.activate_configured(async_channel::unbounded().0);
+    let session = Arc::new(session);
+    session.follow_inherited_environment_configurations(&inherited, selected);
+    let settings = |selections| SessionSettingsUpdate {
+        environments: Some(TurnEnvironmentSelections::new(
+            turn.config.cwd.clone(),
+            selections,
+        )),
+        ..Default::default()
+    };
+    session.update_settings(settings(selected.to_vec())).await?;
+    match case {
+        PendingUpdate::TurnOverride => {
+            child.update_selections(std::slice::from_ref(ready));
+            child.activate_selections(selected);
+        }
+        PendingUpdate::ThreadOverride => {
+            session
+                .update_settings(settings(vec![ready.clone()]))
+                .await?;
+            session.update_settings(settings(selected.to_vec())).await?;
+        }
+        _ => {
+            // Even selecting the same executor again establishes a distinct binding.
+            session.update_settings(settings(vec![])).await?;
+            session.update_settings(settings(selected.to_vec())).await?;
+        }
+    }
+    let waiting = child.snapshot_now();
+    let waiter = waiting
+        .starting()
+        .next()
+        .expect("inherited configuration pending");
+    let config = match case {
+        PendingUpdate::TurnOverride | PendingUpdate::ThreadOverride => ready.config.clone(),
+        PendingUpdate::ReplacementReady => {
+            let mut config = local.config().clone();
+            config.allow_login_shell = !config.allow_login_shell;
+            session.environment_ready(&pending, config.clone()).await?;
+            EnvironmentConfigState::Ready(config)
+        }
+        PendingUpdate::ReplacementFailed => {
+            session
+                .environment_failed(&pending, "offline".into())
+                .await?;
+            EnvironmentConfigState::Failed("offline".into())
+        }
+        PendingUpdate::ActivatedWhilePending => {
+            child.activate_selections(selected);
+            EnvironmentConfigState::Pending
+        }
+    };
+    assert_eq!(child.selections(), selected);
+    parent.update_selections(std::slice::from_ref(ready));
+    // The owner callback holds the only status receiver in this fixture.
+    timeout(Duration::from_secs(5), session.agent_status.closed()).await?;
+    if matches!(case, PendingUpdate::ActivatedWhilePending) {
+        assert_eq!(child.selections(), selected);
+    } else {
+        timeout(Duration::from_secs(5), waiter.wait_until_ready()).await??;
+        assert_eq!(child.selections(), std::slice::from_ref(ready));
+    }
+    let configured = session.configured_environment_selections().await;
+    assert_eq!(configured, [TurnEnvironmentSelection { config, ..pending }]);
+    child.activate_selections(&configured);
+    assert_eq!(child.selections(), configured);
+    Ok(())
 }
 
 #[test_case(None; "thread only")]
