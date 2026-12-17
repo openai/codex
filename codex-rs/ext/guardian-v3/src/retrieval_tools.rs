@@ -22,9 +22,9 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::PoisonError;
 
-const NAMESPACE: &str = "guardian_board";
+pub(super) const NAMESPACE: &str = "guardian_board";
 const JSON_ARGUMENTS: &str = "/original/payload/arguments";
-const LIVE_DESCRIPTION: &str = "Live original evidence by topic. Search and read any channel. Subscribe to receive future evidence from that channel.";
+pub(super) const LIVE_DESCRIPTION: &str = "Live original evidence by topic. Search and read any channel. Subscribe to receive future evidence from that channel.";
 const LIVE_READ_TOOLS: [MessageBoardTool; 5] = [
     MessageBoardTool::GetChannelNames,
     MessageBoardTool::ListThreads,
@@ -139,9 +139,13 @@ impl ToolContributor for RetrievalTools {
         _session: &ExtensionData,
         thread: &ExtensionData,
     ) -> Vec<Arc<dyn ToolExecutor>> {
-        thread
+        let mut tools = thread
             .get::<LiveRetrievalBinding>()
-            .map_or_else(Vec::new, |binding| binding.tools())
+            .map_or_else(Vec::new, |binding| binding.tools());
+        if let Some(replies) = thread.get::<crate::persistent::Replies>() {
+            tools.push(replies);
+        }
+        tools
     }
 }
 

@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use crate::LiveRetrievalBinding;
 use crate::inbox::ActorInbox;
+use crate::persistent::Replies;
 use codex_analytics::GuardianReviewSessionKind;
 use codex_core::CodexThread;
 use codex_core::ThreadManager;
@@ -29,7 +30,8 @@ pub(super) struct Conversation {
     // A prewarmed thread is still new until its first reusable review.
     pub(super) kind: GuardianReviewSessionKind,
     pub(super) thread: Arc<CodexThread>,
-    _stop: DropGuard,
+    // In-flight persistent reviews retain the old thread if configuration changes.
+    pub(super) stop: Arc<DropGuard>,
     pub(super) inbox: Arc<ActorInbox>,
     pub(super) delivered: usize,
     policy: TruncationPolicy,
@@ -96,12 +98,16 @@ impl Conversation {
                 .config
                 .features
                 .enable(codex_features::Feature::DeferMailboxPreemption)?;
+            options
+                .thread_extension_init
+                .insert(Replies::new(&binding.path, stop.clone())?);
         }
         options
             .thread_extension_init
             .insert(IsolatedSessionExtensions(Arc::new(registry.build())));
         // Code Mode dispatches nested calls through the same reviewer tool policy.
         let allowed = LiveRetrievalBinding::tool_names()
+            .chain(persistent.then(Replies::name))
             .chain(["exec", "wait", "environment_info"].map(ToolName::plain))
             .collect();
         options.thread_source = Some(codex_protocol::protocol::ThreadSource::GuardianReview);
@@ -132,6 +138,12 @@ impl Conversation {
                 &owner.lifetime.tasks,
             )
             .await?;
+        if let Some(replies) = spawned.thread.thread_extension_data().get::<Replies>() {
+            owner
+                .lifetime
+                .tasks
+                .spawn(replies.observe(spawned.thread.clone()));
+        }
         let model = spawned
             .thread
             .model_info(&spawned.session_configured.model, &settings)
@@ -144,7 +156,7 @@ impl Conversation {
         Ok(Self {
             kind,
             thread: spawned.thread,
-            _stop: stop_guard,
+            stop: Arc::new(stop_guard),
             delivered: 0,
             inbox,
             policy,

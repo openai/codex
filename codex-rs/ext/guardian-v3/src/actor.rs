@@ -1,5 +1,5 @@
 //! One reusable conversation per actor. Overlapping reviews inherit pre-action
-//! history, copy current subscriptions and read a fixed range of the actor's inbox.
+//! history and subscriptions by default. Persistent shadows share one thread instead.
 use std::sync::Arc;
 use std::sync::PoisonError;
 use std::sync::Weak;
@@ -212,6 +212,24 @@ impl ActorReviewer {
         });
     }
 
+    async fn host_and_worker(
+        &self,
+    ) -> Result<(Arc<ThreadManager>, Arc<RootWorker>), ReviewPreparationError> {
+        let manager = self
+            .manager
+            .upgrade()
+            .ok_or(ReviewPreparationError::ReviewerUnavailable)?;
+        let root = manager
+            .get_thread(self.root)
+            .await
+            .map_err(|_| ReviewPreparationError::EvidenceUnavailable)?;
+        let worker = root
+            .thread_extension_data()
+            .get::<RootWorker>()
+            .ok_or(ReviewPreparationError::EvidenceUnavailable)?;
+        Ok((manager, worker))
+    }
+
     async fn start(
         &self,
         manager: &Arc<ThreadManager>,
@@ -229,6 +247,46 @@ impl ActorReviewer {
         )
         .await
         .map_err(|_| ReviewPreparationError::ReviewerUnavailable)
+    }
+
+    /// Hold the slot only for startup. Core owns message delivery once the thread exists.
+    #[expect(
+        clippy::await_holding_invalid_type,
+        reason = "only one actor may initialize the shared reviewer at a time"
+    )]
+    async fn persistent_session(
+        &self,
+        setup: &PreparedGuardianContext,
+    ) -> Result<crate::persistent::PersistentSession, ReviewPreparationError> {
+        let mut slot = self.slot.lock().await;
+        let reuse = match slot.as_ref() {
+            Some(c) if !c.thread.has_shutdown_status() => tokio::select! {
+                biased;
+                () = c.thread.wait_until_terminated() => false,
+                compatible = setup.can_share_session(&c.runtime) => compatible,
+            },
+            _ => false,
+        };
+        if !reuse {
+            let (manager, worker) = self.host_and_worker().await?;
+            *slot = Some(self.start(&manager, setup, &worker).await?);
+        }
+        let conversation = slot
+            .as_mut()
+            .ok_or(ReviewPreparationError::ReviewerUnavailable)?;
+        let session = crate::persistent::PersistentSession {
+            thread: conversation.thread.clone(),
+            _stop: Arc::clone(&conversation.stop),
+            runtime: conversation.runtime.clone(),
+            kind: conversation.kind,
+            replies: conversation
+                .thread
+                .thread_extension_data()
+                .get::<crate::persistent::Replies>()
+                .ok_or(ReviewPreparationError::ReviewerUnavailable)?,
+        };
+        conversation.kind = GuardianReviewSessionKind::TrunkReused;
+        Ok(session)
     }
 
     async fn fork(
@@ -287,18 +345,7 @@ impl ActorReviewer {
     ) -> Result<PreparedReviewer, ReviewPreparationError> {
         let _task = self.lifetime.tasks.token();
         let reserve = async {
-            let manager = self
-                .manager
-                .upgrade()
-                .ok_or(ReviewPreparationError::ReviewerUnavailable)?;
-            let root = manager
-                .get_thread(self.root)
-                .await
-                .map_err(|_| ReviewPreparationError::EvidenceUnavailable)?;
-            let worker = root
-                .thread_extension_data()
-                .get::<RootWorker>()
-                .ok_or(ReviewPreparationError::EvidenceUnavailable)?;
+            let (manager, worker) = self.host_and_worker().await?;
             let mut active = self.active.lock().await;
             // Cloning the contents lets the main reservation expire independently
             // of any forks that are still starting or running.
@@ -378,6 +425,11 @@ impl AttachedReviewer for ActorReviewer {
         Result<Box<dyn PreparedAssessment>, ReviewPreparationError>,
     > {
         Box::pin(async move {
+            if self.is_persistent() {
+                return Ok(
+                    Box::new(self.persistent_session(setup).await?) as Box<dyn PreparedAssessment>
+                );
+            }
             let reviewer = self.reserve(setup, cancel).await?;
             Ok(Box::new(reviewer) as Box<dyn PreparedAssessment>)
         })

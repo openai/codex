@@ -13,6 +13,7 @@ codex_rust_crate(
     unit_test_srcs = [
         "src/actor_tests.rs",
         "src/host_tests.rs",
+        "src/persistent_tests.rs",
         "src/shadow_metrics_tests.rs",
         "tests/common/board_host.rs",
         "//codex-rs/message-board:tests/common/mod.rs",
