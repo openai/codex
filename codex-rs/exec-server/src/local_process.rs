@@ -1176,7 +1176,7 @@ fn watch_exit(
                 let seq = process.next_seq;
                 process.next_seq += 1;
                 process.exit_code = Some(exit_code);
-                if process.sandbox != SandboxType::None {
+                if exit_code != 0 && process.sandbox != SandboxType::None {
                     let mut stdout = Vec::new();
                     let mut stderr = Vec::new();
                     let mut aggregated = Vec::new();
