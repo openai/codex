@@ -25,7 +25,7 @@
 //! **Guardrails:** inputs exceeding 512 KB or 10 000 lines, or containing an
 //! individual line longer than 4 KiB, are rejected early (returns `None`) to
 //! prevent pathological CPU/memory usage.  Callers must fall back to plain
-//! unstyled text.
+//! unstyled text. Shell command displays also skip highlighting for long tokens.
 
 use super::model_themes;
 use ratatui::style::Color as RtColor;
@@ -759,8 +759,21 @@ pub(crate) fn highlight_code_to_lines(code: &str, lang: &str) -> Vec<Line<'stati
     }
 }
 
-/// Backward-compatible wrapper for bash highlighting used by exec cells.
+/// Highlight displayed commands with the Bash grammar.
 pub(crate) fn highlight_bash_to_lines(script: &str) -> Vec<Line<'static>> {
+    // Long tokens can trigger expensive backtracking in Bash's variable assignment
+    // rule when a later argument contains '=' even on lines well below 4 KiB.
+    const MAX_SHELL_TOKEN_BYTES: usize = 256;
+    if script
+        .split_ascii_whitespace()
+        .any(|token| token.len() > MAX_SHELL_TOKEN_BYTES)
+    {
+        return script
+            .lines()
+            .map(|line| Line::from(line.to_string()))
+            .collect();
+    }
+
     highlight_code_to_lines(script, "bash")
 }
 
@@ -981,9 +994,27 @@ mod tests {
 
     #[test]
     fn highlight_bash_preserves_content() {
-        let script = "echo \"hello world\" && ls -la | grep foo";
-        let lines = highlight_bash_to_lines(script);
+        let args = "hello world ".repeat(24);
+        let script = format!("echo \"{args}\" && ls -la | grep foo");
+        let lines = highlight_bash_to_lines(&script);
         assert_eq!(reconstructed(&lines), script);
+        assert!(
+            lines[0]
+                .spans
+                .iter()
+                .any(|span| span.style != Style::default())
+        );
+    }
+
+    #[test]
+    fn highlight_bash_preserves_plain_lines_for_long_tokens() {
+        let token = "eHh4".repeat(128);
+        let command = format!("printf '%s' '{token}' | base64 -d | git apply --whitespace=nowarn");
+        let script = format!("{command}\n\necho done\n");
+        assert_eq!(
+            highlight_bash_to_lines(&script),
+            vec![Line::from(command), Line::from(""), Line::from("echo done")]
+        );
     }
 
     #[test]
