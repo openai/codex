@@ -45,7 +45,6 @@ use codex_protocol::openai_models::ReasoningEffort;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_approval_presets::ApprovalPreset;
 use codex_utils_path_uri::PathUri;
-use strum_macros::IntoStaticStr;
 use uuid::Uuid;
 
 use crate::app_command::AppCommand;
@@ -344,7 +343,7 @@ impl std::fmt::Debug for OriginRequestHandle {
 }
 
 #[allow(clippy::large_enum_variant)]
-#[derive(Debug, IntoStaticStr)]
+#[derive(Debug)]
 pub(crate) enum AppEvent {
     /// The local operating system is entering sleep.
     SystemSleep,

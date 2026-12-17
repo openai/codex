@@ -2364,7 +2364,6 @@ See the Codex keymap documentation for supported actions and examples."
                             None => std::future::pending().await,
                         }
                     }, if !has_pending_app_events => {
-                        crate::session_log::log_commit_tick();
                         app.chat_widget.on_commit_tick();
                         AppRunControl::Continue
                     }
