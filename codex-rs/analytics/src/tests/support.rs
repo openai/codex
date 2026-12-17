@@ -374,6 +374,7 @@ pub(super) fn sample_turn_resolved_config(
         guardian_v2_enabled: false,
         multi_agent_version: codex_protocol::protocol::MultiAgentVersion::Disabled,
         sandbox_network_access: true,
+        windows_mxc_opt_out: false,
         collaboration_mode: ModeKind::Plan,
         personality: None,
         workspace_kind: None,

@@ -1260,6 +1260,9 @@ pub struct Config {
     /// Local rollout preference after checking network restrictions and native availability.
     pub prefer_mxc: bool,
 
+    /// The effective config or requirements explicitly set `windows.allow_mxc = false`.
+    pub windows_mxc_opt_out: bool,
+
     /// Host feature defaults retained beneath explicit configuration overrides.
     pub runtime_feature_defaults: BTreeMap<Feature, bool>,
 
@@ -4935,6 +4938,8 @@ impl Config {
         let mut config = Self {
             plugins: cfg.plugins,
             prefer_mxc,
+            windows_mxc_opt_out: !allow_mxc
+                || requirements.windows.as_ref().and_then(|windows| windows.allow_mxc) == Some(false),
             model,
             daybreak_enabled: cfg.daybreak.unwrap_or(false),
             service_tier,

@@ -137,6 +137,7 @@ fn turn_event_serializes_expected_shape() {
             guardian_v2_enabled: true,
             multi_agent_version: codex_protocol::protocol::MultiAgentVersion::V2,
             sandbox_network_access: true,
+            windows_mxc_opt_out: true,
             collaboration_mode: Some("plan"),
             personality: Some("pragmatic".to_string()),
             workspace_kind: Some("projectless".to_string()),
@@ -245,6 +246,7 @@ fn turn_event_serializes_expected_shape() {
                 "guardian_v2_enabled": true,
                 "multi_agent_version": "v2",
                 "sandbox_network_access": true,
+                "windows_mxc_opt_out": true,
                 "collaboration_mode": "plan",
                 "personality": "pragmatic",
                 "workspace_kind": "projectless",
@@ -429,6 +431,7 @@ async fn turn_lifecycle_emits_turn_event() {
             .is_none()
     );
     assert_eq!(payload["event_params"]["guardian_v2_enabled"], json!(false));
+    assert_eq!(payload["event_params"]["windows_mxc_opt_out"], json!(false));
     assert_eq!(payload["event_params"]["ephemeral"], json!(false));
     assert_eq!(payload["event_params"]["workspace_kind"], json!(null));
     assert_eq!(payload["event_params"]["num_input_images"], json!(1));

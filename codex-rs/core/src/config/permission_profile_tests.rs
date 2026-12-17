@@ -2365,9 +2365,11 @@ async fn local_mxc_preference_preserves_configured_backend(
             .codex_home(codex_home.path().to_path_buf())
             .fallback_cwd(Some(codex_home.path().to_path_buf()))
             .cloud_config_bundle(
-                CloudConfigBundleFixture::loader_with_enterprise_requirement(format!(
+                CloudConfigBundleFixture::enterprise_requirement(format!(
                     "[windows]\nallow_mxc = {allow_mxc}\nrequire_mxc = {require_mxc}\n"
-                )),
+                ))
+                .add_enterprise_requirement("windows.allow_mxc = false")
+                .into_loader(),
             )
             .build()
             .await?;
@@ -2379,6 +2381,7 @@ async fn local_mxc_preference_preserves_configured_backend(
             ProjectLayers::Refreshed,
         )
         .await?;
+        assert_eq!(config.windows_mxc_opt_out, !allow_mxc);
         let mut caller_config = config.clone();
         caller_config.config_layer_stack = ConfigLayerStack::default();
         caller_config.prefer_mxc = false;

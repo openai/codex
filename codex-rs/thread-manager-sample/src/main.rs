@@ -416,6 +416,7 @@ async fn new_config(
         runtime_auth_mode: Default::default(),
         features: Default::default(),
         prefer_mxc: false,
+        windows_mxc_opt_out: false,
 
         runtime_feature_defaults: Default::default(),
         suppress_unstable_features_warning: false,

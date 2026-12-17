@@ -212,6 +212,7 @@ pub struct TurnResolvedConfigFact {
     pub guardian_v2_enabled: bool,
     pub multi_agent_version: codex_protocol::protocol::MultiAgentVersion,
     pub sandbox_network_access: bool,
+    pub windows_mxc_opt_out: bool,
     pub collaboration_mode: ModeKind,
     pub personality: Option<Personality>,
     pub workspace_kind: Option<String>,
