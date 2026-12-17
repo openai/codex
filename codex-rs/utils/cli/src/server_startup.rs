@@ -8,6 +8,12 @@ use toml::Value;
 
 #[derive(clap::Args, Debug, Default, PartialEq)]
 pub struct ServerStartupOptions {
+    /// Select a login method, subject to managed login restrictions.
+    ///
+    /// This server ignores saved credentials that use a different method.
+    #[arg(long, value_name = "METHOD", value_parser = ["chatgpt", "api"])]
+    forced_login_method: Option<String>,
+
     /// Directory for this server's SQLite logs.
     #[arg(long, value_name = "DIR", value_hint = clap::ValueHint::DirPath, value_parser = startup_path)]
     log_dir: Option<String>,
@@ -32,11 +38,18 @@ impl ServerStartupOptions {
     }
 
     fn options(self) -> impl IntoIterator<Item = (&'static str, &'static str, Option<Value>)> {
-        [(
-            "log_dir",
-            "--log-dir <DIR>",
-            self.log_dir.map(Value::String),
-        )]
+        [
+            (
+                "log_dir",
+                "--log-dir <DIR>",
+                self.log_dir.map(Value::String),
+            ),
+            (
+                "forced_login_method",
+                "--forced-login-method <METHOD>",
+                self.forced_login_method.map(Value::String),
+            ),
+        ]
     }
 
     /// Apply options after explicit config overrides and return migration messages
