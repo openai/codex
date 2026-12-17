@@ -47,6 +47,8 @@ use codex_protocol::protocol::TurnStartedEvent;
 use codex_protocol::protocol::UserMessageAudioKind;
 use codex_protocol::protocol::UserMessageEvent;
 use codex_protocol::protocol::UserMessageImageKind;
+use codex_protocol::user_input::ByteRange;
+use codex_protocol::user_input::TextElement;
 use codex_protocol::user_input::UserInput;
 use codex_rollout::CompactedItem;
 use codex_rollout::RetainedContextEvent;
@@ -337,10 +339,17 @@ async fn list_active_summary_turns(store: &LocalThreadStore, thread_id: ThreadId
 
 #[tokio::test]
 async fn migration_publishes_canonical_projected_history_and_is_idempotent() {
+    assert_migrated_user_message("first question", Vec::new()).await;
+    let element = TextElement::new(ByteRange { start: 0, end: 0 }, Some("selection".into()));
+    assert_migrated_user_message("", vec![element]).await;
+}
+
+async fn assert_migrated_user_message(message: &str, text_elements: Vec<TextElement>) {
     let home = TempDir::new().expect("create Codex home");
     let thread_id = ThreadId::new();
     let user_event = UserMessageEvent {
-        message: "first question".to_string(),
+        message: message.to_string(),
+        text_elements: text_elements.clone(),
         images: Some(vec![Arc::from("https://example.com/image.png")]),
         image_details: vec![Some(ImageDetail::Original)],
         file_ids: Some(vec!["file_123".to_string()]),
@@ -409,8 +418,8 @@ async fn migration_publishes_canonical_projected_history_and_is_idempotent() {
     });
     let expected_content = vec![
         UserInput::Text {
-            text: "first question".to_string(),
-            text_elements: Vec::new(),
+            text: message.to_string(),
+            text_elements,
         },
         UserInput::Image {
             image: ImageReference::File {

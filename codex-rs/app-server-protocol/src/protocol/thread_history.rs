@@ -1650,7 +1650,7 @@ impl ThreadHistoryBuilder {
 
     fn build_user_inputs(&self, payload: &UserMessageEvent) -> Vec<UserInput> {
         let mut content = Vec::new();
-        if !payload.message.trim().is_empty() {
+        if !payload.text_elements.is_empty() || !payload.message.trim().is_empty() {
             content.push(UserInput::Text {
                 text: payload.message.clone(),
                 text_elements: payload

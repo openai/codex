@@ -58,6 +58,8 @@ use codex_protocol::protocol::UserMessageEvent;
 use codex_protocol::protocol::WebSearchBeginEvent;
 use codex_protocol::protocol::WebSearchEndEvent;
 use codex_protocol::review_format::REVIEW_FALLBACK_MESSAGE;
+use codex_protocol::user_input::ByteRange;
+use codex_protocol::user_input::TextElement;
 use codex_protocol::user_input::UserInput as CoreUserInput;
 use codex_rollout::CompactedItem;
 use codex_utils_absolute_path::test_support::PathBufExt;
@@ -359,6 +361,30 @@ fn review_mode_items_replay_without_turn_started() {
             },
         ]
     );
+}
+
+#[test]
+fn legacy_history_preserves_text_elements_on_blank_messages() {
+    let element = TextElement::new(ByteRange { start: 0, end: 0 }, Some("selection".into()));
+    for message in ["", " \t"] {
+        let turns = build_turns_from_rollout_items(&[RolloutItem::EventMsg(
+            EventMsg::UserMessage(UserMessageEvent {
+                message: message.into(),
+                text_elements: vec![element.clone()],
+                ..Default::default()
+            }),
+        )]);
+        let ThreadItemPayload::UserMessage { content, .. } = &turns[0].items[0].payload else {
+            panic!("expected a user message");
+        };
+        assert_eq!(
+            content,
+            &[UserInput::Text {
+                text: message.into(),
+                text_elements: vec![element.clone().into()],
+            }]
+        );
+    }
 }
 
 #[test]

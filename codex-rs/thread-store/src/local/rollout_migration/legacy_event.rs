@@ -43,7 +43,7 @@ pub(super) fn user_message_item(
     let mut content = Vec::new();
     let has_image_order = event.has_complete_image_order();
     let has_audio_order = event.has_complete_audio_order();
-    if !event.message.trim().is_empty() {
+    if !event.text_elements.is_empty() || !event.message.trim().is_empty() {
         content.push(UserInput::Text {
             text: event.message,
             text_elements: event.text_elements,
