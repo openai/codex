@@ -277,14 +277,16 @@ impl Entry {
                 self.add_route(format!("custom resource {}", skill.rendered_path()), child);
             }
             SkillSourceKind::Host if access.pathless_host.is_some() => {
-                // Discover unnamed children through the plugin without printing handles.
-                let route =
-                    if child.is_some() && step.catalog_layout == SkillCatalogLayout::Descriptions {
-                        "host".to_owned()
-                    } else {
-                        let name = skill.prompt_name.as_deref().unwrap_or(&skill.name);
-                        format!("skills.read {name}")
-                    };
+                // skills.list cannot distinguish plugins that share a name.
+                let show_child_handle = self.ambiguous_name
+                    && step.catalog_layout == SkillCatalogLayout::DescriptionsAndNames;
+                let show_standalone_handle = child.is_none() && skill.prompt_name.is_some();
+                let route = if show_child_handle || show_standalone_handle {
+                    let name = skill.prompt_name.as_deref().unwrap_or(&skill.name);
+                    format!("skills.read {name}")
+                } else {
+                    "host".to_owned()
+                };
                 self.add_route(route, child);
             }
             SkillSourceKind::Host => {

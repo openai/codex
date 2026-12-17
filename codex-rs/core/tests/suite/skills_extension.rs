@@ -3292,7 +3292,10 @@ async fn production_turn_reads_host_skill_by_name(
                 catalog.contains("### Available plugins and skills"),
                 "{catalog}"
             );
-            assert!(catalog.contains("[skills.read host-demo]"), "{catalog}");
+            assert_eq!(
+                skill_lines(catalog, "host"),
+                vec!["- host-demo - Demo skill.", "- host-other - Other skill."]
+            );
         } else {
             assert_eq!(
                 skill_lines(catalog, "host"),
