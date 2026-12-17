@@ -40,6 +40,8 @@ use codex_app_server_protocol::TurnStatus as AppServerTurnStatus;
 use codex_app_server_protocol::WebSearchItem;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::UsageLimitReachedError;
+use codex_protocol::protocol::AskForApproval;
+use codex_protocol::protocol::GranularApprovalConfig;
 use codex_protocol::protocol::RealtimeConversationVersion;
 use codex_protocol::protocol::ThreadSource;
 use pretty_assertions::assert_eq;
@@ -130,6 +132,7 @@ fn turn_event_serializes_expected_shape() {
             reasoning_summary: Some("detailed".to_string()),
             service_tier: "flex".to_string(),
             approval_policy: "on-request".to_string(),
+            granular_approval_config: None,
             approvals_reviewer: "auto_review".to_string(),
             guardian_v2_enabled: true,
             multi_agent_version: codex_protocol::protocol::MultiAgentVersion::V2,
@@ -419,6 +422,12 @@ async fn turn_lifecycle_emits_turn_event() {
         })
     );
     assert!(payload["event_params"].get("product_client_id").is_none());
+    assert_eq!(payload["event_params"]["approval_policy"], "on-request");
+    assert!(
+        payload["event_params"]
+            .get("granular_approval_config")
+            .is_none()
+    );
     assert_eq!(payload["event_params"]["guardian_v2_enabled"], json!(false));
     assert_eq!(payload["event_params"]["ephemeral"], json!(false));
     assert_eq!(payload["event_params"]["workspace_kind"], json!(null));
@@ -457,6 +466,13 @@ async fn turn_lifecycle_emits_turn_event() {
 async fn turn_event_counts_completed_tool_items() {
     let mut reducer = AnalyticsReducer::default();
     let mut out = Vec::new();
+    let granular = GranularApprovalConfig {
+        sandbox_approval: false,
+        rules: true,
+        skill_approval: false,
+        request_permissions: true,
+        mcp_elicitations: true,
+    };
 
     ingest_turn_prerequisites(
         &mut reducer,
@@ -472,6 +488,7 @@ async fn turn_event_counts_completed_tool_items() {
             AnalyticsFact::Custom(CustomAnalyticsFact::TurnResolvedConfig(Box::new(
                 TurnResolvedConfigFact {
                     turn_metadata: test_turn_metadata(Some("root-ancestor")),
+                    approval_policy: AskForApproval::Granular(granular),
                     ..sample_turn_resolved_config("thread-2", "turn-2")
                 },
             ))),
@@ -727,6 +744,17 @@ async fn turn_event_counts_completed_tool_items() {
         .expect("turn event should be emitted");
     let payload = serde_json::to_value(turn_event).expect("serialize turn event");
     assert_eq!(payload["event_params"]["root_turn_id"], "root-ancestor");
+    assert_eq!(payload["event_params"]["approval_policy"], "granular");
+    assert_eq!(
+        payload["event_params"]["granular_approval_config"],
+        json!({
+            "sandbox_approval": false,
+            "rules": true,
+            "skill_approval": false,
+            "request_permissions": true,
+            "mcp_elicitations": true,
+        }),
+    );
     assert_eq!(
         payload["event_params"]["voice_session_id"],
         "work-voice-456"
