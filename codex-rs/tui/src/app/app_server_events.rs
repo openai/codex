@@ -608,9 +608,9 @@ impl App {
                     .threads
                     .pending_app_server_requests
                     .resolve_notification(&notification.thread_id, &notification.request_id)
-                    // A background permission prompt can be visible in the foreground.
-                    // Its overlay checks both the owning thread and the RPC ID.
-                    && (matches!(resolved.request, ResolvedAppServerRequest::PermissionsApproval { .. })
+                    // A parent can display a subagent's permission or sign-in prompt.
+                    // These views also check the owning thread before dismissing.
+                    && (matches!(resolved.request, ResolvedAppServerRequest::PermissionsApproval { .. } | ResolvedAppServerRequest::AppSignIn { .. })
                         || self.chat_widget.thread_id().map(|id| id.to_string()) == Some(resolved.thread_id))
                 {
                     self.chat_widget

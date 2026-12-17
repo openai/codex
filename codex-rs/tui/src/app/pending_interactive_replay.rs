@@ -91,6 +91,7 @@ impl PendingInteractiveReplayState {
             AppCommand::ExecApproval { .. }
                 | AppCommand::PatchApproval { .. }
                 | AppCommand::ResolveElicitation { .. }
+                | AppCommand::ResolveAppSignIn { .. }
                 | AppCommand::ResolveUserVerification { .. }
                 | AppCommand::RequestPermissionsResponse { .. }
                 | AppCommand::UserInputAnswer { .. }
@@ -121,6 +122,11 @@ impl PendingInteractiveReplayState {
             ) => id != request_id,
             (
                 AppCommand::ResolveElicitation {
+                    server_name,
+                    request_id,
+                    ..
+                }
+                | AppCommand::ResolveAppSignIn {
                     server_name,
                     request_id,
                     ..

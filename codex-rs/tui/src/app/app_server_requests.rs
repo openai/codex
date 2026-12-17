@@ -10,6 +10,7 @@ use codex_app_server_client::AppServerReplyHandle;
 use codex_app_server_client::AppServerRequestHandle;
 use codex_app_server_protocol::CommandExecutionRequestApprovalResponse;
 use codex_app_server_protocol::FileChangeRequestApprovalResponse;
+use codex_app_server_protocol::McpServerElicitationRequest;
 use codex_app_server_protocol::McpServerElicitationRequestResponse;
 use codex_app_server_protocol::PermissionsRequestApprovalResponse;
 use codex_app_server_protocol::RequestId as AppServerRequestId;
@@ -46,6 +47,11 @@ pub(crate) enum ResolvedAppServerRequest {
         request_id: AppServerRequestId,
     },
     UserInput {
+        request_id: AppServerRequestId,
+    },
+    AppSignIn {
+        thread_id: String,
+        server_name: String,
         request_id: AppServerRequestId,
     },
     McpElicitation {
@@ -144,6 +150,7 @@ impl PendingAppServerRequests {
         reply: Option<AppServerReplyHandle>,
     ) -> Option<UnsupportedAppServerRequest> {
         let pending = |request_id: &AppServerRequestId| PendingServerRequest {
+            app_sign_in: false,
             request_id: request_id.clone(),
             reply: reply.clone(),
         };
@@ -208,13 +215,20 @@ impl PendingAppServerRequests {
                 let thread_id = Self::canonical_thread_id(&params.thread_id);
                 self.user_verification
                     .note_request(&thread_id, request_id, params);
+                let mut request = pending(request_id);
+                request.app_sign_in =
+                    matches!(params.request, McpServerElicitationRequest::Url { .. })
+                        && crate::bottom_pane::AppLinkViewParams::is_app_sign_in_url(
+                            &params.server_name,
+                            params.environment_id.as_deref(),
+                        );
                 self.mcp_requests.insert(
                     McpRequestKey {
                         thread_id,
                         server_name: params.server_name.clone(),
                         request_id: request_id.clone(),
                     },
-                    pending(request_id),
+                    request,
                 );
                 None
             }
@@ -277,6 +291,17 @@ impl PendingAppServerRequests {
     {
         let thread_id = Self::canonical_thread_id(thread_id);
         let op: AppCommand = match op.into() {
+            AppCommand::ResolveAppSignIn {
+                server_name,
+                request_id,
+                decision,
+            } => AppCommand::resolve_elicitation(
+                server_name,
+                request_id,
+                decision,
+                /*content*/ None,
+                /*meta*/ None,
+            ),
             AppCommand::ResolveUserVerification {
                 server_name,
                 request_id,
@@ -499,14 +524,22 @@ impl PendingAppServerRequests {
         if let Some(key) = self.mcp_requests.iter().find_map(|(key, value)| {
             (key.thread_id == thread_id && &value.request_id == request_id).then(|| key.clone())
         }) {
-            self.mcp_requests.remove(&key);
+            let pending = self.mcp_requests.remove(&key)?;
             self.user_verification
                 .remove(&key.thread_id, &key.server_name, &key.request_id);
             return Some(ResolvedThreadAppServerRequest {
                 thread_id: key.thread_id,
-                request: ResolvedAppServerRequest::McpElicitation {
-                    server_name: key.server_name,
-                    request_id: key.request_id,
+                request: if pending.app_sign_in {
+                    ResolvedAppServerRequest::AppSignIn {
+                        thread_id,
+                        server_name: key.server_name,
+                        request_id: key.request_id,
+                    }
+                } else {
+                    ResolvedAppServerRequest::McpElicitation {
+                        server_name: key.server_name,
+                        request_id: key.request_id,
+                    }
                 },
             });
         }
@@ -582,6 +615,7 @@ struct PendingUserInputRequest {
 
 #[derive(Debug)]
 pub(in crate::app) struct PendingServerRequest {
+    app_sign_in: bool,
     pub(in crate::app) request_id: AppServerRequestId,
     pub(in crate::app) reply: Option<AppServerReplyHandle>,
 }

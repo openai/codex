@@ -1115,6 +1115,7 @@ impl ChatWidget {
         let request_thread_id = match request {
             ResolvedAppServerRequest::ExecApproval { thread_id, .. }
             | ResolvedAppServerRequest::FileChangeApproval { thread_id, .. }
+            | ResolvedAppServerRequest::AppSignIn { thread_id, .. }
             | ResolvedAppServerRequest::PermissionsApproval { thread_id, .. } => {
                 Some(thread_id.as_str())
             }
@@ -1997,7 +1998,7 @@ impl ChatWidget {
 
     /// Keep stale input blocked while a pending terminal drain defers the frame.
     pub(crate) fn begin_prompt_draw(&mut self) {
-        self.bottom_pane.archive_prompt_needs_redraw = false;
+        self.bottom_pane.begin_prompt_draw();
     }
 
     pub(crate) fn show_esc_backtrack_hint(&mut self) {

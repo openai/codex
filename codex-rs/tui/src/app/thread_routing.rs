@@ -1171,7 +1171,9 @@ impl App {
             // Another client can resolve a prompt while our reply is queued.
             return Ok(matches!(
                 op,
-                AppCommand::UserInputAnswer { .. } | AppCommand::RequestPermissionsResponse { .. }
+                AppCommand::UserInputAnswer { .. }
+                    | AppCommand::RequestPermissionsResponse { .. }
+                    | AppCommand::ResolveAppSignIn { .. }
             ));
         };
         let Some(reply) = resolution.request.reply else {

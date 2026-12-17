@@ -222,6 +222,11 @@ pub(crate) trait BottomPaneView: Renderable {
         Some(request)
     }
 
+    /// A sign-in prompt can belong to an inactive subagent.
+    fn sign_in_target(&self) -> Option<&super::AppLinkElicitationTarget> {
+        None
+    }
+
     /// Return true when this view already presents the matching app-server request.
     fn matches_app_server_request(&self, _request: &ResolvedAppServerRequest) -> bool {
         false

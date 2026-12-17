@@ -1,4 +1,3 @@
-#[cfg(test)]
 use crate::app_command::AppCommand as Op;
 use codex_app_server_protocol::McpServerElicitationAction;
 use codex_app_server_protocol::RequestId as AppServerRequestId;
@@ -80,6 +79,10 @@ pub(crate) struct AppLinkViewParams {
 }
 
 impl AppLinkViewParams {
+    pub(crate) fn is_app_sign_in_url(server_name: &str, environment_id: Option<&str>) -> bool {
+        server_name == MCP_CODEX_APPS_SERVER_NAME && environment_id.is_none()
+    }
+
     pub(crate) fn from_url_app_server_request(
         thread_id: ThreadId,
         server_name: &str,
@@ -96,7 +99,7 @@ impl AppLinkViewParams {
         else {
             return None;
         };
-        if server_name == MCP_CODEX_APPS_SERVER_NAME && environment_id.is_none() {
+        if Self::is_app_sign_in_url(server_name, environment_id) {
             let url = validate_external_url(url, /*require_chatgpt_host*/ true)?;
             return Self::from_codex_apps_auth_url_parts(
                 thread_id,
@@ -361,6 +364,17 @@ impl AppLinkView {
         let Some(target) = self.elicitation_target.as_ref() else {
             return;
         };
+        if self.is_auth_suggestion() {
+            self.app_event_tx.send(AppEvent::SubmitThreadOp {
+                thread_id: target.thread_id,
+                op: Op::ResolveAppSignIn {
+                    server_name: target.server_name.clone(),
+                    request_id: target.request_id.clone(),
+                    decision,
+                },
+            });
+            return;
+        }
         self.app_event_tx.resolve_elicitation(
             target.thread_id,
             target.server_name.clone(),
@@ -801,16 +815,29 @@ impl BottomPaneView for AppLinkView {
         self.complete
     }
 
+    fn sign_in_target(&self) -> Option<&AppLinkElicitationTarget> {
+        self.elicitation_target
+            .as_ref()
+            .filter(|_| self.is_auth_suggestion())
+    }
+
     fn dismiss_app_server_request(&mut self, request: &ResolvedAppServerRequest) -> bool {
-        let ResolvedAppServerRequest::McpElicitation {
-            server_name,
-            request_id,
-        } = request
-        else {
-            return false;
-        };
         let Some(target) = self.elicitation_target.as_ref() else {
             return false;
+        };
+        let (server_name, request_id) = match request {
+            ResolvedAppServerRequest::AppSignIn {
+                thread_id,
+                server_name,
+                request_id,
+            } if self.is_auth_suggestion() && target.thread_id.to_string() == *thread_id => {
+                (server_name, request_id)
+            }
+            ResolvedAppServerRequest::McpElicitation {
+                server_name,
+                request_id,
+            } if !self.is_auth_suggestion() => (server_name, request_id),
+            _ => return false,
         };
         if target.server_name != *server_name || target.request_id != *request_id {
             return false;

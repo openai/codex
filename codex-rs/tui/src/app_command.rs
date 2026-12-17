@@ -154,6 +154,12 @@ pub(crate) enum AppCommand {
         content: Option<Value>,
         meta: Option<Value>,
     },
+    /// A sign-in reply can race resolution by another client.
+    ResolveAppSignIn {
+        server_name: String,
+        request_id: AppServerRequestId,
+        decision: McpServerElicitationAction,
+    },
     ResolveUserVerification {
         server_name: String,
         request_id: AppServerRequestId,
