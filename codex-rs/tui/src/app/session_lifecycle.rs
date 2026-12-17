@@ -2256,7 +2256,7 @@ impl App {
         let refreshing_history = same_thread
             && !was_reconnecting
             && owned_channel.is_some_and(|channel| channel.history_may_be_incomplete);
-        let retained_input = (same_thread
+        let mut retained_input = (same_thread
             && owned_channel.is_some()
             && (refreshing_history
                 || was_reconnecting
@@ -2308,6 +2308,12 @@ impl App {
             self.capture_root_for_navigation().await;
         }
         let key = app_server.backend_id().thread(resumed_thread_id);
+        if let Some(input) = retained_input
+            .as_mut()
+            .or_else(|| self.threads.input_states.get_mut(&key))
+        {
+            input.reconcile_reopened_queue(resumed.turns.iter());
+        }
         self.detach_idle_threads_for_navigation(app_server, key)
             .await;
         self.local_settings = local_settings;
@@ -2371,6 +2377,8 @@ impl App {
                     let pending_settings = keep_blank_settings
                         .then(|| input.pending_thread_settings.take())
                         .flatten();
+                    // Only sessions that attempted automatic Cloud recovery support idle probes.
+                    let check_reopened_turn = input.reconnect_pending && resumed_turn_running;
                     let reconcile_input = refreshing_history
                         || !input.pending_steers.is_empty()
                         || input.has_unconfirmed_messages();
@@ -2390,6 +2398,12 @@ impl App {
                                 preserve_in_flight_turn,
                             },
                         );
+                    }
+                    if check_reopened_turn
+                        && (self.chat_widget.needs_cloud_receipt_scan()
+                            || self.chat_widget.has_queued_follow_up_messages())
+                    {
+                        self.ensure_cloud_idle_check(app_server, resumed_thread_id);
                     }
                     if let Some(settings) = pending_settings {
                         self.chat_widget.on_thread_settings_updated(settings);

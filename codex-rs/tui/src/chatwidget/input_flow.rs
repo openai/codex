@@ -324,6 +324,8 @@ impl ChatWidget {
                     prepared_images: None,
                     action,
                     delivery,
+                    protect_draft_on_recall: false,
+                    legacy_steer_turn: None,
                     pending_pastes,
                     source,
                 });

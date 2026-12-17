@@ -55,8 +55,14 @@ impl ChatWidget {
 
     pub(super) fn block_recovered_recall(&mut self) -> bool {
         if self.thread_params_mode == crate::ThreadParamsMode::Cloud
-            && (self.input_queue.recovered_queue
+            && (self.read_only_history
+                || self.input_queue.recovered_queue
                 || self.input_queue.recovered_answers
+                || self
+                    .input_queue
+                    .queued_user_messages
+                    .iter()
+                    .any(|message| message.protect_draft_on_recall)
                 || self.input_queue.has_unconfirmed_messages())
             && !self.composer_is_empty()
         {
@@ -284,6 +290,12 @@ impl ChatWidget {
         // Cached activity must not keep recovery commands blocked on an unavailable thread.
         self.review.is_review_mode = false;
         self.mcp_startup_status = None;
+        // The disconnected stream already blocks sending until a live attachment replaces it.
+        // A manual recovery hold would outlive that attachment, even after all receipts arrive.
+        self.input_queue.recovered_queue |= !self.thread_stream_disconnected
+            || self.is_read_only_view()
+            || self.has_queued_question_answer()
+            || (self.input_queue.user_turn_pending_start && self.safety_buffering_prompt.is_none());
         if self.input_queue.user_turn_pending_start
             && let Some(prompt) = self.safety_buffering_prompt.take()
         {
@@ -301,8 +313,13 @@ impl ChatWidget {
                 .push_front(UserMessageHistoryRecord::UserMessageText);
         }
         self.input_queue.user_turn_pending_start = false;
-        self.input_queue.recovered_queue = true;
         if self.thread_stream_disconnected {
+            for message in &mut self.input_queue.queued_user_messages {
+                message.protect_draft_on_recall = true;
+            }
+            for steer in &mut self.input_queue.pending_steers {
+                steer.needs_confirmation = true;
+            }
             self.flush_answer_stream_with_separator();
         }
         self.update_task_running_state();

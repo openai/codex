@@ -1007,6 +1007,8 @@ async fn parent_owned_thread_preserves_queued_input_before_draining() {
         prepared_images: None,
         action: QueuedInputAction::Plain,
         delivery: MessageDelivery::Unsent,
+        protect_draft_on_recall: false,
+        legacy_steer_turn: None,
         pending_pastes: vec![("[Image 1]".to_string(), "pasted contents".to_string())],
         source: UserMessageSource::Prompt,
     };
@@ -2790,6 +2792,55 @@ async fn pending_steer_interrupt_uses_remapped_binding() {
 }
 
 #[tokio::test]
+async fn interrupted_reopened_steer_keeps_its_receipt_while_parked() {
+    for newer in [false, true] {
+        let (mut chat, _rx, mut ops) = make_chatwidget_manual(/*model_override*/ None).await;
+        let id = ThreadId::new();
+        chat.thread_id = Some(id);
+        chat.thread_params_mode = crate::ThreadParamsMode::Cloud;
+        handle_turn_started(&mut chat, "turn");
+        chat.input_queue.pending_steers.push_back(PendingSteer {
+            admitted_turn_id: Some("turn".into()),
+            needs_confirmation: true,
+            ..pending_steer("uncertain")
+        });
+        if newer {
+            chat.input_queue.pending_steers.push_back(PendingSteer {
+                client_id: "fresh".into(),
+                admitted_turn_id: Some("turn".into()),
+                ..pending_steer("new steer")
+            });
+        }
+        chat.apply_external_edit("draft".into());
+        chat.handle_key_event(KeyCode::Esc.into());
+        next_interrupt_op(&mut ops);
+        assert_eq!(
+            chat.input_queue.submit_pending_steers_after_interrupt,
+            newer
+        );
+        chat.record_cloud_interrupt("turn");
+        chat.park_view(crate::backend_id::BackendId::new().thread(id));
+        handle_turn_interrupted(&mut chat, "turn");
+        assert_no_submit_op(&mut ops);
+        chat.on_committed_user_message(
+            &[],
+            Some("test-submission"),
+            /*from_replay*/ false,
+            "turn",
+        );
+        chat.view_id().set_parked_key(/*key*/ None);
+        assert_eq!(chat.maybe_send_next_queued_input(), newer);
+        if newer {
+            assert_matches!(next_submit_op(&mut ops), Op::UserTurn { items, .. }
+                if matches!(items.as_slice(), [UserInput::Text { text, .. }] if text == "new steer"));
+        }
+        assert_no_submit_op(&mut ops);
+        assert_eq!(chat.composer_text_with_pending(), "draft");
+        assert!(chat.queued_user_message_texts().is_empty());
+    }
+}
+
+#[tokio::test]
 async fn cloud_interrupt_retries_only_the_discarded_steer_after_handoff() {
     for receipt in [
         "absent",
@@ -2980,6 +3031,11 @@ async fn rejected_cloud_follow_up_keeps_the_new_draft_separate() {
     assert!(chat.input_queue.recovered_queue);
     assert!(!chat.maybe_send_next_queued_input());
     assert_no_submit_op(&mut ops);
+
+    // A later stream loss must preserve the rejection's independent review requirement.
+    chat.hold_cloud_input();
+    chat.pause_unavailable_thread();
+    assert!(chat.capture_thread_input_state().unwrap().recovered_queue);
 }
 
 #[tokio::test]

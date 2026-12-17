@@ -28,6 +28,19 @@ pub(super) enum ThreadBufferedEvent {
     InterruptFailure(Arc<ThreadInterruptFailure>),
 }
 
+impl ThreadBufferedEvent {
+    pub(super) fn turn(&self) -> Option<&Turn> {
+        let Self::Notification(notification) = self else {
+            return None;
+        };
+        match notification.as_ref() {
+            ServerNotification::TurnStarted(n) => Some(&n.turn),
+            ServerNotification::TurnCompleted(n) => Some(&n.turn),
+            _ => None,
+        }
+    }
+}
+
 /// A snapshot can display this warning before the app loop receives its live copy.
 /// Only replaying the event consumes live delivery, not inspecting a snapshot.
 #[derive(Debug)]

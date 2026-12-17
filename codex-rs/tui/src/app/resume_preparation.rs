@@ -966,6 +966,8 @@ impl App {
             } else {
                 channel.mark_replay_only();
                 self.chat_widget.pause_unavailable_thread();
+                self.chat_widget.pending_cloud_status =
+                    Some(crate::chatwidget::PendingCloudStatus::RecoveryFailed);
                 self.chat_widget.add_error_message(error.to_string());
             }
             return Ok(AppRunControl::Continue);

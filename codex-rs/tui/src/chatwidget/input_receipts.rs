@@ -86,6 +86,7 @@ impl ChatWidget {
                         client_id: client_id.to_string(),
                         admitted_turn_id: Some(turn_id),
                         retry_on_interrupt: false,
+                        needs_confirmation: false,
                         optimistically_rendered: true,
                         user_message: message,
                         history_record,

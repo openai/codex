@@ -555,6 +555,7 @@ impl ChatWidget {
             client_id: client_user_message_id.clone(),
             admitted_turn_id: None,
             retry_on_interrupt: false,
+            needs_confirmation: false,
             optimistically_rendered: false,
             user_message: UserMessage {
                 text: text.clone(),

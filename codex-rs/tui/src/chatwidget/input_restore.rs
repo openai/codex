@@ -434,13 +434,14 @@ impl ChatWidget {
         let queue = &mut self.input_queue;
         // Recovery for the interrupted turn must leave other admitted steers and
         // unresolved submissions alone until their own events arrive.
-        let (later, interrupted): (VecDeque<_>, _) = std::mem::take(&mut queue.pending_steers)
+        let (held, interrupted): (VecDeque<_>, _) = std::mem::take(&mut queue.pending_steers)
             .into_iter()
             .partition(|steer| {
-                steer
+                let other_turn = steer
                     .admitted_turn_id
                     .as_deref()
-                    .is_some_and(|id| id != turn_id)
+                    .is_some_and(|id| id != turn_id);
+                steer.needs_confirmation || other_turn
             });
         queue.pending_steers = interrupted;
         let mut unconfirmed = Vec::new();
@@ -463,7 +464,7 @@ impl ChatWidget {
             }
         }
         self.on_interrupted_turn_with_id(reason, Some(turn_id));
-        self.input_queue.pending_steers.extend(later);
+        self.input_queue.pending_steers.extend(held);
         for (message, record) in unconfirmed {
             self.input_queue.queued_user_messages.push_back(message);
             self.input_queue
@@ -641,11 +642,7 @@ impl ChatWidget {
                 self.input_queue
                     .queued_user_messages
                     .iter()
-                    .filter_map(|message| match &message.delivery {
-                        MessageDelivery::HeldSteer { turn_id, .. }
-                        | MessageDelivery::RetrySteer { turn_id, .. } => Some(turn_id.as_str()),
-                        _ => None,
-                    }),
+                    .filter_map(QueuedUserMessage::steer_turn_id),
             )
     }
 
@@ -659,7 +656,27 @@ impl ChatWidget {
                 && receipt.is_none_or(|id| id == client_id)
             {
                 // A legacy row may be this steer. Only an exact receipt can retire it.
+                message.legacy_steer_turn = Some(turn.to_owned());
                 message.delivery = MessageDelivery::Unconfirmed(Some(client_id.clone()));
+            }
+        }
+        // A legacy echo cannot distinguish a recovered steer from a fresh copy.
+        // Keep both IDs out of Esc retries. Distinct fresh input can still match by content.
+        while receipt.is_none()
+            && self.thread_params_mode == crate::ThreadParamsMode::Cloud
+            && let Some(pending) = self.input_queue.pending_steers.iter().rfind(|pending| {
+                pending.admitted_turn_id.as_deref() == Some(turn)
+                    && (pending.needs_confirmation
+                        || self.input_queue.queued_user_messages.iter().any(|held| {
+                            held.legacy_steer_turn.as_deref() == Some(turn)
+                                && held.user_message.text == pending.user_message.text
+                        }))
+            })
+        {
+            let id = pending.client_id.clone();
+            self.hold_unconfirmed_user_message(&id);
+            if let Some(held) = self.input_queue.queued_user_messages.front_mut() {
+                held.legacy_steer_turn = Some(turn.to_owned());
             }
         }
     }
@@ -674,7 +691,8 @@ impl ChatWidget {
         let retry = self.input_queue.submit_pending_steers_after_interrupt;
         if retry {
             for steer in &mut self.input_queue.pending_steers {
-                if steer.admitted_turn_id.as_deref() == Some(turn_id)
+                if !steer.needs_confirmation
+                    && steer.admitted_turn_id.as_deref() == Some(turn_id)
                     && steer.source != UserMessageSource::QuestionAnswer
                 {
                     steer.retry_on_interrupt = true;
@@ -994,7 +1012,10 @@ impl ChatWidget {
             queued_user_message_history_records: queue.queued_user_message_history_records,
             recovered_queue: queue.recovered_queue,
             recovered_answers: queue.recovered_answers,
-            reconnect_pending: false,
+            reconnect_pending: matches!(
+                self.pending_cloud_status,
+                Some(PendingCloudStatus::RecoveryFailed)
+            ),
             user_turn_pending_start: queue.user_turn_pending_start,
             pending_user_message_client_id: queue.pending_user_message_client_id,
             submit_pending_steers_after_interrupt: queue.submit_pending_steers_after_interrupt,
@@ -1100,7 +1121,9 @@ impl ChatWidget {
                 for pending in pending_steers.into_iter().rev() {
                     queued_user_messages.push_front(QueuedUserMessage {
                         source: pending.source,
-                        delivery: if pending.retry_on_interrupt
+                        delivery: if pending.needs_confirmation {
+                            MessageDelivery::Unconfirmed(Some(pending.client_id))
+                        } else if pending.retry_on_interrupt
                             && let Some(turn_id) = pending.admitted_turn_id
                         {
                             MessageDelivery::RetrySteer {

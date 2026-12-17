@@ -164,6 +164,8 @@ impl App {
                     self.chat_widget.hold_cloud_input();
                     self.ensure_thread_channel(id).mark_replay_only();
                     self.chat_widget.pause_unavailable_thread();
+                    self.chat_widget.pending_cloud_status =
+                        Some(PendingCloudStatus::RecoveryFailed);
                     self.chat_widget.add_error_message(error.to_string());
                 }
             }
@@ -812,7 +814,10 @@ impl App {
                                 .get_mut(&app_server_client.backend_id().thread(thread_id)),
                         )
                     {
-                        if input
+                        if app_server_client.thread_params_mode() == crate::ThreadParamsMode::Cloud
+                        {
+                            input.reconcile_confirmed_messages(std::slice::from_ref(client_id));
+                        } else if input
                             .pending_steers
                             .front()
                             .is_some_and(|pending| pending.client_id == *client_id)

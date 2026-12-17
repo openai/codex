@@ -125,6 +125,10 @@ impl InputQueueState {
         self.queued_user_messages
             .iter()
             .any(QueuedUserMessage::is_unconfirmed)
+            || self
+                .pending_steers
+                .iter()
+                .any(|steer| steer.needs_confirmation)
     }
 
     pub(super) fn has_queued_follow_up_messages(&self) -> bool {
@@ -204,6 +208,7 @@ mod tests {
             client_id: "test-submission".to_string(),
             admitted_turn_id: None,
             retry_on_interrupt: false,
+            needs_confirmation: false,
             optimistically_rendered: false,
             user_message: UserMessage::from("pending"),
             history_record: UserMessageHistoryRecord::UserMessageText,

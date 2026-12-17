@@ -2148,14 +2148,7 @@ impl App {
             .as_ref()
             .is_some_and(|session| session.collaboration_mode.is_some());
         let keep_composer = self.chat_widget.cloud_connection_pending();
-        let live = snapshot.events.iter().filter_map(|event| match event {
-            ThreadBufferedEvent::Notification(n) => match n.as_ref() {
-                ServerNotification::TurnStarted(n) => Some(&n.turn),
-                ServerNotification::TurnCompleted(n) => Some(&n.turn),
-                _ => None,
-            },
-            _ => None,
-        });
+        let live = snapshot.events.iter().filter_map(ThreadBufferedEvent::turn);
         let turns = snapshot.turns.iter().chain(live);
         if keep_composer {
             let editor = &mut self.chat_widget;
@@ -2170,6 +2163,8 @@ impl App {
                 let ended = owner.is_none_or(|t| t.status != TurnStatus::InProgress);
                 editor.recover_questions(&snapshot.turns, ended);
             }
+        } else if let Some(input) = snapshot.input_state.as_mut() {
+            input.reconcile_reopened_queue(turns.clone());
         }
         if let Some(session) = snapshot.session {
             if session.reasoning_effort != Some(ReasoningEffortConfig::Ultra) {

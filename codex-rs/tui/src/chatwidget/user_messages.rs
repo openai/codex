@@ -106,6 +106,10 @@ pub(super) struct QueuedUserMessage {
     pub(super) prepared_images: Option<Vec<UserInput>>,
     pub(super) action: QueuedInputAction,
     pub(super) delivery: MessageDelivery,
+    /// A recovered item must not replace a live draft, even if Esc changes its delivery.
+    pub(super) protect_draft_on_recall: bool,
+    /// Legacy echoes are ambiguous only among steers admitted to the same turn.
+    pub(super) legacy_steer_turn: Option<String>,
     pub(super) pending_pastes: Vec<(String, String)>,
     pub(super) source: UserMessageSource,
 }
@@ -118,6 +122,14 @@ impl QueuedUserMessage {
             QueuedInputAction::ParseSlash
             | QueuedInputAction::PersistentCommand
             | QueuedInputAction::RunShell => false,
+        }
+    }
+
+    pub(super) fn steer_turn_id(&self) -> Option<&str> {
+        match &self.delivery {
+            MessageDelivery::HeldSteer { turn_id, .. }
+            | MessageDelivery::RetrySteer { turn_id, .. } => Some(turn_id),
+            _ => None,
         }
     }
 
@@ -149,6 +161,8 @@ impl QueuedUserMessage {
             prepared_images: None,
             action,
             delivery: MessageDelivery::Unsent,
+            protect_draft_on_recall: false,
+            legacy_steer_turn: None,
             pending_pastes: Vec::new(),
             source: UserMessageSource::Prompt,
         }
@@ -284,6 +298,8 @@ pub(crate) struct PendingSteer {
     /// The admission identifies the turn whose interruption can discard this input.
     pub(super) admitted_turn_id: Option<String>,
     pub(super) retry_on_interrupt: bool,
+    /// After a stream gap, only a matching receipt can release queued follow-ups.
+    pub(super) needs_confirmation: bool,
     pub(super) optimistically_rendered: bool,
     pub(super) user_message: UserMessage,
     pub(super) history_record: UserMessageHistoryRecord,
@@ -1171,6 +1187,34 @@ pub(super) fn remove_confirmed_queued_messages(
 }
 
 impl ThreadInputState {
+    /// Manual reopen replays history before restoring the queue. Check the turn that
+    /// owned the input, even when another client requested the stop.
+    pub(crate) fn reconcile_reopened_queue<'a>(
+        &mut self,
+        turns: impl DoubleEndedIterator<Item = &'a codex_app_server_protocol::Turn> + Clone,
+    ) {
+        use codex_app_server_protocol::TurnStatus;
+
+        let owner = |id: &str| turns.clone().rfind(|turn| turn.id == id);
+        self.recovered_queue |= self.queued_user_messages.iter().any(|message| {
+            message.protect_draft_on_recall
+                && match &message.delivery {
+                    MessageDelivery::Unsent => self
+                        .input_turn_id
+                        .as_deref()
+                        .and_then(owner)
+                        .is_some_and(|t| t.status == TurnStatus::Interrupted),
+                    // Keep a prior interrupt hold unless history settles every tagged turn.
+                    MessageDelivery::RestoreIfInterrupted(ids) => ids.iter().any(|id| {
+                        owner(id).is_none_or(|t| {
+                            !matches!(t.status, TurnStatus::Completed | TurnStatus::Failed)
+                        })
+                    }),
+                    _ => false,
+                }
+        });
+    }
+
     pub(crate) fn reconcile_confirmed_messages(&mut self, confirmed_ids: &[String]) {
         self.pending_steers
             .retain(|steer| !confirmed_ids.contains(&steer.client_id));

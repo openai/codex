@@ -335,6 +335,10 @@ async fn drive_automatic_recovery<F: std::future::Future>(
         tokio::select! {
             value = &mut future => return value,
             Some(command) = commands.recv() => {
+                if matches!(command.operation, codex_app_server_client::CloudOperation::UnsubscribeIfIdle { .. }) {
+                    command.response.send(Ok(Ok(serde_json::Value::Null))).unwrap();
+                    continue;
+                }
                 let codex_app_server_client::CloudOperation::Request(request) = command.operation else {
                     panic!("unexpected submission during automatic recovery");
                 };
@@ -2816,6 +2820,8 @@ async fn cloud_startup_loss_holds_input_and_preserves_event_order() -> Result<()
                 if matches!(case, ProbeDenied) {
                     assert!(refresh.await.is_err());
                     assert!(app.chat_widget.thread_stream_disconnected);
+                    let input = app.chat_widget.capture_thread_input_state().unwrap();
+                    assert!(input.reconnect_pending);
                     assert_eq!(
                         app.chat_widget.queued_user_message_texts(),
                         ["initial", "follow-up", "later"]
@@ -2985,6 +2991,212 @@ async fn cloud_startup_loss_holds_input_and_preserves_event_order() -> Result<()
             assert!(store.buffer.is_empty());
         }
         assert_eq!(app.chat_widget.thread_stream_disconnected, !will_retry);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn reopening_disconnected_cloud_thread_resumes_only_unsent_input() -> Result<()> {
+    use crate::app_command::CloudSubmissionIntent;
+    use crate::app_server_session::user_message_submission::UserMessageAdmission;
+
+    use BeforeLoss::*;
+    enum BeforeLoss {
+        PendingSteer,
+        LocalStop,
+        PlainTab,
+        CheckingIdle,
+    }
+    for (before_loss, status, will_retry, restored) in [
+        (PendingSteer, TurnStatus::Completed, false, "running"),
+        (PendingSteer, TurnStatus::InProgress, false, "running"),
+        (PendingSteer, TurnStatus::InProgress, true, "running"),
+        (PendingSteer, TurnStatus::InProgress, true, "newer"),
+        (LocalStop, TurnStatus::Interrupted, false, "running"),
+        (PlainTab, TurnStatus::Interrupted, false, "running"),
+        (CheckingIdle, TurnStatus::Completed, true, "running"),
+    ] {
+        let (mut app, mut events, mut ops) = make_test_app_with_channels().await;
+        let mut tui = crate::tui::test_support::make_test_tui()?;
+        let [original, other] = std::array::from_fn(|_| ThreadId::new());
+        let (client, mut commands, _stream) =
+            codex_app_server_client::CloudClient::channel(/*capacity*/ 1);
+        let backend_id = crate::backend_id::BackendId::new();
+        let mut server = AppServerSession::new(
+            backend_id,
+            codex_app_server_client::AppServerClient::Cloud(client),
+            crate::ThreadParamsMode::Cloud,
+        );
+        app.app_server_target = AppServerTarget::Cloud;
+        let session = test_thread_session(original, app.config.cwd.to_path_buf());
+        app.enqueue_primary_thread_session(session, Vec::new())
+            .await?;
+        app.bind_test_backend(backend_id);
+        app.chat_widget.thread_params_mode = crate::ThreadParamsMode::Cloud;
+        let started = turn_started_notification(original, "running");
+        app.chat_widget
+            .handle_server_notification(started, /*replay_kind*/ None);
+        let mut echoed = test_user_message("receipt", "steer");
+        if matches!(before_loss, PendingSteer | LocalStop) {
+            app.chat_widget.apply_external_edit("steer".into());
+            app.chat_widget.handle_key_event(KeyCode::Enter.into());
+            let op = next_user_turn_op(&mut ops);
+            let input = app.chat_widget.capture_thread_input_state().unwrap();
+            let id = &input.pending_steers[0].client_id;
+            let admission = UserMessageAdmission::Steered("running".into());
+            app.chat_widget.user_message_admitted(admission, &op, id);
+            if let ThreadItemPayload::UserMessage { client_id, .. } = &mut echoed {
+                *client_id = Some(id.clone());
+            }
+        }
+        let receipt = completed_item(original, "running", echoed);
+        if matches!(before_loss, CheckingIdle) {
+            app.start_cloud_idle_check(
+                backend_id,
+                server.request_handle(),
+                original,
+                "running".into(),
+            );
+        }
+        app.chat_widget.apply_external_edit("follow-up".into());
+        app.chat_widget.handle_key_event(KeyCode::Tab.into());
+        app.chat_widget.apply_external_edit("draft".into());
+        if matches!(before_loss, LocalStop) {
+            // With the steer confirmed, Esc requests an ordinary stop.
+            app.chat_widget
+                .handle_server_notification(receipt.clone(), /*replay_kind*/ None);
+            app.chat_widget.record_cloud_interrupt("running");
+        }
+        app.handle_app_server_event(&server, cloud_stream_loss(original, will_retry))
+            .await;
+        if will_retry {
+            let command = commands.recv().await.unwrap();
+            assert!(matches!(
+                command.operation,
+                codex_app_server_client::CloudOperation::ResumeDisconnectedThread { .. }
+            ));
+            let error = std::io::Error::other("History unavailable");
+            command.response.send(Err(error)).unwrap();
+            assert!(!finish_cloud_phase(&mut app, &mut tui, &mut server).await?);
+        }
+        assert!(app.chat_widget.thread_stream_disconnected);
+        assert!(!app.chat_widget.maybe_send_next_queued_input());
+        let expected = [(CloudSubmissionIntent::StartIfIdle, text_input("follow-up"))];
+        let mut submissions = || {
+            std::iter::from_fn(|| events.try_recv().ok())
+                .filter_map(|event| match event {
+                    AppEvent::SubmitThreadOp { op, .. } | AppEvent::CodexOp(op) => Some(op),
+                    _ => None,
+                })
+                .chain(std::iter::from_fn(|| ops.try_recv().ok()))
+                .filter_map(|op| match op {
+                    Op::UserTurn {
+                        cloud_submission,
+                        items,
+                        ..
+                    } => Some((cloud_submission, items)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(submissions().is_empty());
+        let running = status == TurnStatus::InProgress;
+        let interrupted = status == TurnStatus::Interrupted;
+        let saved_reply = matches!(before_loss, CheckingIdle);
+        let items = if saved_reply {
+            vec![test_agent_message("reply", "Finished.")]
+        } else {
+            vec![]
+        };
+        for (id, turns) in [
+            (other, vec![]),
+            (original, vec![test_turn(restored, status, items)]),
+        ] {
+            let prepared = super::super::resume_preparation::PreparedResume {
+                backend_id,
+                config: app.config.clone(),
+                local_settings: app.local_settings.clone(),
+                thread: AppServerStartedThread {
+                    session: test_thread_session(id, app.config.cwd.to_path_buf()),
+                    turns,
+                    blocks_direct_input: false,
+                    task_tools_available: true,
+                },
+                restored_blank_session: false,
+                view: ThreadOpenState::default(),
+            };
+            drive_automatic_recovery(
+                app.activate_prepared_session(&mut tui, &mut server, prepared),
+                &mut commands,
+            )
+            .await?;
+            assert_eq!(app.chat_widget.thread_id(), Some(id));
+            if id == other {
+                assert!(submissions().is_empty());
+            }
+        }
+        let chat = &mut app.chat_widget;
+        if saved_reply {
+            assert_eq!(submissions(), expected);
+            assert_eq!(chat.composer_text_with_pending(), "draft");
+            continue;
+        }
+        assert_eq!(submissions(), vec![]);
+        if interrupted {
+            assert_eq!(chat.queued_user_message_texts(), ["follow-up"]);
+            assert_eq!(chat.composer_text_with_pending(), "draft");
+            continue;
+        }
+        if running {
+            let checking = matches!(
+                &chat.pending_cloud_status,
+                Some(crate::chatwidget::PendingCloudStatus::CheckingIdle(id, _)) if id == restored
+            );
+            assert_eq!(checking, will_retry);
+            if will_retry {
+                let legacy =
+                    completed_item(original, "running", test_user_message("legacy", "steer"));
+                chat.handle_server_notification(legacy, /*replay_kind*/ None);
+                assert!(!chat.needs_cloud_receipt_scan());
+            } else {
+                chat.handle_server_notification(receipt.clone(), /*replay_kind*/ None);
+            }
+            assert!(submissions().is_empty());
+            chat.handle_key_event(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT));
+            assert_eq!(chat.composer_text_with_pending(), "draft");
+            if !will_retry {
+                chat.record_cloud_interrupt(restored);
+                chat.handle_key_event(KeyEvent::new(KeyCode::Left, KeyModifiers::SHIFT));
+                assert_eq!(chat.composer_text_with_pending(), "draft");
+            }
+            let completed = turn_completed_notification(original, restored, TurnStatus::Completed);
+            chat.handle_server_notification(completed, /*replay_kind*/ None);
+            if !will_retry {
+                assert_eq!(submissions(), expected);
+                continue;
+            }
+            assert!(submissions().is_empty());
+        }
+        // Even after turn completion, keep both inputs until the exact echo.
+        let frame = render_bottom_popup(chat, /*width*/ 80);
+        let visible = frame
+            .lines()
+            .map(str::trim)
+            .filter(|line| {
+                line.contains("follow-up") || line.ends_with("steer") || line.ends_with("draft")
+            })
+            .collect::<Vec<_>>();
+        insta::allow_duplicates! {
+            insta::assert_snapshot!(visible.join("\n"), @"
+            • Queued follow-up inputs
+            ↳ steer
+            ↳ follow-up
+            › draft
+            ");
+        }
+        chat.handle_server_notification(receipt, /*replay_kind*/ None);
+        assert_eq!(submissions(), expected);
+        assert_eq!(chat.composer_text_with_pending(), "draft");
     }
     Ok(())
 }
