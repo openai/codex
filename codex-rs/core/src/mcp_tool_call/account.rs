@@ -2,7 +2,6 @@
 //! must be valid; optional catalog identities never block legacy calls.
 
 use super::MCP_TOOL_LINK_ID_META_KEY;
-use codex_mcp::MCP_TOOL_CODEX_APPS_META_KEY;
 use codex_mcp::ToolInfo;
 use serde_json::Value as JsonValue;
 
@@ -16,24 +15,13 @@ pub(super) fn resolve_account(
     tool_info: &ToolInfo,
     arguments: Option<&JsonValue>,
 ) -> Result<Option<String>, McpToolAccountError> {
-    let tool_meta = tool_info.tool.meta.as_deref();
-    let requires_explicit_link_id = tool_meta
-        .and_then(|meta| meta.get(MCP_TOOL_CODEX_APPS_META_KEY))
-        .and_then(|meta| meta.get("requires_explicit_link_id"))
-        .and_then(JsonValue::as_bool)
-        == Some(true);
-    let link_id = if requires_explicit_link_id {
-        arguments.and_then(|arguments| arguments.get(MCP_TOOL_LINK_ID_META_KEY))
-    } else {
-        tool_meta.and_then(|meta| meta.get(MCP_TOOL_LINK_ID_META_KEY))
+    if !tool_info.requires_explicit_link_id() {
+        return Ok(tool_info.catalog_link_id().map(str::to_owned));
     }
-    .and_then(JsonValue::as_str)
-    .filter(|link_id| !link_id.trim().is_empty())
-    .map(str::to_owned);
-
-    if requires_explicit_link_id && link_id.is_none() {
-        Err(McpToolAccountError::InvalidSelector)
-    } else {
-        Ok(link_id)
-    }
+    let link_id = arguments
+        .and_then(|arguments| arguments.get(MCP_TOOL_LINK_ID_META_KEY))
+        .and_then(JsonValue::as_str)
+        .filter(|id| !id.trim().is_empty())
+        .ok_or(McpToolAccountError::InvalidSelector)?;
+    Ok(Some(link_id.to_owned()))
 }

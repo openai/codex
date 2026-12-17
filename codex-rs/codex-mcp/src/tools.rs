@@ -13,10 +13,12 @@ use codex_protocol::ToolName;
 use rmcp::model::Tool;
 use serde::Deserialize;
 use serde::Serialize;
+use serde_json::Value;
 use sha1::Digest;
 use sha1::Sha1;
 use tracing::warn;
 
+use crate::MCP_TOOL_CODEX_APPS_META_KEY;
 use crate::McpServerExposure;
 use crate::McpServerKey;
 use crate::mcp::sanitize_responses_api_tool_name;
@@ -58,6 +60,42 @@ pub struct ToolInfo {
 }
 
 impl ToolInfo {
+    pub fn requires_explicit_link_id(&self) -> bool {
+        self.tool
+            .meta
+            .as_ref()
+            .and_then(|meta| meta.get(MCP_TOOL_CODEX_APPS_META_KEY))
+            .and_then(|routing| routing.get("requires_explicit_link_id"))
+            .and_then(Value::as_bool)
+            == Some(true)
+    }
+
+    pub fn catalog_link_id(&self) -> Option<&str> {
+        self.tool
+            .meta
+            .as_ref()
+            .and_then(|meta| meta.get("link_id"))
+            .and_then(Value::as_str)
+            .filter(|id| !id.trim().is_empty())
+    }
+
+    pub(crate) fn allows_resource_link(&self, link_id: Option<&str>) -> bool {
+        if !self.requires_explicit_link_id() {
+            return self.catalog_link_id() == link_id;
+        }
+        let Some(link_id) = link_id else { return false };
+        self.tool
+            .meta
+            .as_ref()
+            .and_then(|meta| meta.get("link_accounts"))
+            .and_then(Value::as_array)
+            .is_some_and(|accounts| {
+                accounts
+                    .iter()
+                    .any(|account| account["link_id"].as_str() == Some(link_id))
+            })
+    }
+
     /// The model-facing error when this advertised tool cannot be called.
     pub fn unavailable_to_model_error(&self) -> anyhow::Error {
         anyhow::anyhow!(

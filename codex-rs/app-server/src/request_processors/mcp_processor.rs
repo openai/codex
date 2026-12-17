@@ -674,7 +674,7 @@ impl McpRequestProcessor {
             target,
         } = params;
         let mut resource_params = ReadResourceRequestParams::new(uri);
-        let mut meta = meta.unwrap_or_default();
+        let meta = meta.unwrap_or_default();
         let is_codex_apps = server == codex_mcp::CODEX_APPS_MCP_SERVER_NAME;
         if is_codex_apps && origin_call_id.is_some() && environment_id.is_some() {
             return Err(invalid_request(
@@ -697,8 +697,14 @@ impl McpRequestProcessor {
                 "reserved resource read metadata key: {key}"
             )));
         }
-        if let Some(connector_id) = connector_id {
-            meta.insert(
+        if !meta.is_empty() {
+            resource_params.meta = Some(meta.into());
+        }
+        // Preserve a separate connector restriction for older callers. A verified origin supplies its own route.
+        if let Some(connector_id) = connector_id
+            && (!is_codex_apps || origin_call_id.is_none())
+        {
+            resource_params.meta.get_or_insert_default().insert(
                 "x-codex-turn-metadata".to_string(),
                 serde_json::json!({
                     "mcp_request_meta": {"selected_connector_ids": [connector_id]},
@@ -713,21 +719,18 @@ impl McpRequestProcessor {
                 || target.connector_id.trim().is_empty()
                 || target
                     .link_id
-                    .as_ref()
-                    .is_some_and(|id| id.trim().is_empty() || id.starts_with("synthetic_link::"))
+                    .as_deref()
+                    .is_some_and(|id| id.trim().is_empty())
             {
                 return Err(invalid_request(
-                    "target requires unscoped codex_apps, a connectorId, and a real linkId or null",
+                    "target requires unscoped codex_apps, a connectorId, and a nonblank linkId or null",
                 ));
             }
-            meta.insert(
-                "connector_id".to_string(),
-                serde_json::json!(target.connector_id),
+            codex_mcp::set_resource_target(
+                &mut resource_params,
+                &target.connector_id,
+                target.link_id.as_deref(),
             );
-            meta.insert("link_id".to_string(), serde_json::json!(target.link_id));
-        }
-        if !meta.is_empty() {
-            resource_params.meta = Some(meta.into());
         }
 
         if let Some(thread_id) = thread_id {

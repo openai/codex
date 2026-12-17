@@ -409,9 +409,11 @@ App-server does not persist this selection.
 
 ## Hosted resource reads
 
-`mcpServer/resource/read` accepts `target: {connectorId, linkId}` for direct hosted app reads without tool discovery. A string `linkId` selects that account; `null` explicitly requests no-auth access subject to backend policy. Do not infer no-auth access from unknown or synthetic links.
+`mcpServer/resource/read` accepts `target: {connectorId, linkId}` for direct hosted app reads without tool discovery. Core forwards a nonblank `linkId` unchanged for Plugin Service to authorize. Only explicit `null` requests no-auth access, subject to backend policy.
 
-`originCallId` with `threadId` takes precedence and retains the originating app/account scope. Requests without `target` retain discovery; `connectorId` continues to restrict reads to that connector. Direct targets require backend support for app/account resource reads.
+Use `originCallId` with `threadId` when the runtime must verify the opening call. It takes precedence over caller routing hints. The runtime checks the URI, current action and account, then sends the verified app and link as a direct target. If the opening call has no link, discovery stays restricted to that app.
+
+For discovery without an originating call, `connectorId` restricts reads to that app.
 
 # Project trust
 

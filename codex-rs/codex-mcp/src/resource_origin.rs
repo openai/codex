@@ -23,38 +23,26 @@ const MAX_ORIGIN_BYTES: usize = 1024;
 
 #[derive(Default)]
 pub(crate) struct ResourceOrigins {
-    origins: VecDeque<ResourceOrigin>,
+    origins: VecDeque<McpResourceOrigin>,
     turns: VecDeque<String>,
     current_turn_id: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ResourceOrigin {
-    call_id: String,
-    turn_id: Option<String>,
-    tool: String,
-    connector_id: String,
-    link_id: Option<String>,
-    uri: String,
-    ambiguous_account: bool,
+/// Send the exact app and account to Plugin Service, bypassing catalog discovery.
+pub fn set_resource_target(
+    params: &mut ReadResourceRequestParams,
+    connector_id: &str,
+    link_id: Option<&str>,
+) {
+    let meta = params.meta.get_or_insert_default();
+    meta.insert("connector_id".into(), serde_json::json!(connector_id));
+    meta.insert("link_id".into(), serde_json::json!(link_id));
 }
 
 impl ResourceOrigins {
     pub(crate) fn checkpoint(&self) -> Option<McpResourceOriginCheckpoint> {
         (!self.origins.is_empty()).then(|| McpResourceOriginCheckpoint {
-            origins: self
-                .origins
-                .iter()
-                .map(|origin| McpResourceOrigin {
-                    call_id: origin.call_id.clone(),
-                    turn_id: origin.turn_id.clone(),
-                    tool: origin.tool.clone(),
-                    connector_id: origin.connector_id.clone(),
-                    link_id: origin.link_id.clone(),
-                    uri: origin.uri.clone(),
-                    ambiguous_account: origin.ambiguous_account,
-                })
-                .collect(),
+            origins: self.origins.iter().cloned().collect(),
             turns: self.turns.iter().cloned().collect(),
             current_turn_id: self.current_turn_id.clone(),
         })
@@ -62,6 +50,9 @@ impl ResourceOrigins {
 
     pub(crate) fn restore_checkpoint(&mut self, checkpoint: &McpResourceOriginCheckpoint) {
         if checkpoint.origins.len() > MAX_ORIGINS
+            || checkpoint.origins.iter().any(|origin| {
+                origin_bytes(origin) > MAX_ORIGIN_BYTES || origin.connector_id.trim().is_empty()
+            })
             || checkpoint.turns.len() > MAX_ORIGINS
             || checkpoint
                 .turns
@@ -76,28 +67,8 @@ impl ResourceOrigins {
             return;
         }
 
-        let origins = checkpoint
-            .origins
-            .iter()
-            .map(|origin| ResourceOrigin {
-                call_id: origin.call_id.clone(),
-                turn_id: origin.turn_id.clone(),
-                tool: origin.tool.clone(),
-                connector_id: origin.connector_id.clone(),
-                link_id: origin.link_id.clone(),
-                uri: origin.uri.clone(),
-                ambiguous_account: origin.ambiguous_account,
-            })
-            .collect::<VecDeque<_>>();
-        if origins.iter().any(|origin| {
-            origin.byte_len() > MAX_ORIGIN_BYTES || origin.connector_id.trim().is_empty()
-        }) {
-            *self = Self::default();
-            return;
-        }
-
         *self = Self {
-            origins,
+            origins: checkpoint.origins.iter().cloned().collect(),
             turns: checkpoint.turns.iter().cloned().collect(),
             current_turn_id: checkpoint.current_turn_id.clone(),
         };
@@ -170,7 +141,7 @@ impl ResourceOrigins {
         }
     }
 
-    pub(crate) fn find(&self, call_id: &str) -> anyhow::Result<ResourceOrigin> {
+    pub(crate) fn find(&self, call_id: &str) -> anyhow::Result<McpResourceOrigin> {
         self.origins
             .iter()
             .rev()
@@ -209,7 +180,7 @@ impl ResourceOrigins {
             .and_then(serde_json::Value::as_str)
             .filter(|value| !value.trim().is_empty())
             .is_some_and(|argument_link_id| Some(argument_link_id) != link_id);
-        let origin = ResourceOrigin {
+        let origin = McpResourceOrigin {
             call_id: call_id.to_owned(),
             turn_id: turn_id.map(str::to_owned),
             tool: tool.to_owned(),
@@ -218,7 +189,7 @@ impl ResourceOrigins {
             uri: uri.to_owned(),
             ambiguous_account,
         };
-        if origin.byte_len() > MAX_ORIGIN_BYTES {
+        if origin_bytes(&origin) > MAX_ORIGIN_BYTES {
             return;
         }
 
@@ -236,84 +207,68 @@ impl ResourceOrigins {
     }
 }
 
-impl ResourceOrigin {
-    fn byte_len(&self) -> usize {
-        self.call_id.len()
-            + self.turn_id.as_ref().map_or(0, String::len)
-            + self.tool.len()
-            + self.connector_id.len()
-            + self.link_id.as_ref().map_or(0, String::len)
-            + self.uri.len()
+fn origin_bytes(origin: &McpResourceOrigin) -> usize {
+    origin.call_id.len()
+        + origin.turn_id.as_ref().map_or(0, String::len)
+        + origin.tool.len()
+        + origin.connector_id.len()
+        + origin.link_id.as_ref().map_or(0, String::len)
+        + origin.uri.len()
+}
+
+pub(crate) async fn read_for_origin(
+    origin: &McpResourceOrigin,
+    binding: &McpBinding,
+    thread_id: ThreadId,
+    mut params: ReadResourceRequestParams,
+) -> anyhow::Result<ReadResourceResult> {
+    if origin.uri != params.uri {
+        anyhow::bail!("originating MCP tool call does not match the requested resource");
+    }
+    if origin.ambiguous_account {
+        anyhow::bail!("originating MCP tool call has ambiguous account selection");
     }
 
-    pub(crate) async fn read(
-        &self,
-        binding: &McpBinding,
-        thread_id: ThreadId,
-        mut params: ReadResourceRequestParams,
-    ) -> anyhow::Result<ReadResourceResult> {
-        if self.uri != params.uri {
-            anyhow::bail!("originating MCP tool call does not match the requested resource");
-        }
-        if self.ambiguous_account {
-            anyhow::bail!("originating MCP tool call has ambiguous account selection");
-        }
+    let server = McpServerKey::unscoped(CODEX_APPS_MCP_SERVER_NAME);
+    let tool_info = binding
+        .tool_info(&server, &origin.tool)
+        .context("originating MCP tool is unavailable")?;
+    if tool_info.connector_id.as_deref() != Some(origin.connector_id.as_str()) {
+        anyhow::bail!("originating MCP tool connector does not match its app context");
+    }
+    if !tool_info.allows_resource_link(origin.link_id.as_deref()) {
+        anyhow::bail!("originating MCP tool link does not match its app context");
+    }
 
-        let tool_info = binding
-            .tool_info(
-                &McpServerKey::unscoped(CODEX_APPS_MCP_SERVER_NAME),
-                &self.tool,
-            )
-            .context("originating MCP tool is unavailable")?;
-        if tool_info.connector_id.as_deref() != Some(self.connector_id.as_str()) {
-            anyhow::bail!("originating MCP tool connector does not match its app context");
-        }
-        let tool_meta = tool_info.tool.meta.as_ref().map(|meta| &meta.0);
-        let current_link_id = tool_meta
-            .and_then(|meta| meta.get("link_id"))
-            .and_then(serde_json::Value::as_str)
-            .filter(|value| !value.trim().is_empty());
-        if current_link_id != self.link_id.as_deref() {
-            anyhow::bail!("originating MCP tool link does not match its app context");
-        }
-        if self.link_id.is_none()
-            && tool_meta
-                .and_then(|meta| meta.get("_codex_apps"))
-                .and_then(|meta| meta.get("requires_explicit_link_id"))
-                .and_then(serde_json::Value::as_bool)
-                == Some(true)
-        {
-            anyhow::bail!("originating MCP tool requires an explicit account link");
-        }
+    let annotations = tool_info.tool.annotations.as_ref();
+    if !AppToolPolicyEvaluator::new(&binding.config().config_layer_stack)
+        .policy(AppToolPolicyInput {
+            connector_id: Some(&origin.connector_id),
+            link_id: origin.link_id.as_deref(),
+            tool_name: tool_info.tool.name.as_ref(),
+            tool_title: tool_info.tool.title.as_deref(),
+            destructive_hint: annotations.and_then(|value| value.destructive_hint),
+            open_world_hint: annotations.and_then(|value| value.open_world_hint),
+        })
+        .enabled
+    {
+        anyhow::bail!("originating MCP tool is disabled by app configuration");
+    }
 
-        let annotations = tool_info.tool.annotations.as_ref();
-        if !AppToolPolicyEvaluator::new(&binding.config().config_layer_stack)
-            .policy(AppToolPolicyInput {
-                connector_id: Some(&self.connector_id),
-                link_id: None,
-                tool_name: tool_info.tool.name.as_ref(),
-                tool_title: tool_info.tool.title.as_deref(),
-                destructive_hint: annotations.and_then(|value| value.destructive_hint),
-                open_world_hint: annotations.and_then(|value| value.open_world_hint),
-            })
-            .enabled
-        {
-            anyhow::bail!("originating MCP tool is disabled by app configuration");
-        }
-
-        let meta = params.meta.get_or_insert_default();
-        meta.insert("threadId".into(), serde_json::json!(thread_id));
+    let meta = params.meta.get_or_insert_default();
+    meta.insert("threadId".into(), serde_json::json!(thread_id));
+    if let Some(link_id) = origin.link_id.as_deref() {
+        set_resource_target(&mut params, &origin.connector_id, Some(link_id));
+    } else {
+        // Preserve legacy routing. An absent origin link cannot authorize no-auth.
         meta.insert(
             "x-codex-turn-metadata".into(),
             serde_json::json!({
                 "mcp_request_meta": {
-                    "selected_connector_ids": [&self.connector_id],
-                    "link_id": &self.link_id,
+                    "selected_connector_ids": [&origin.connector_id],
                 }
             }),
         );
-        binding
-            .read_resource(&McpServerKey::unscoped(CODEX_APPS_MCP_SERVER_NAME), params)
-            .await
     }
+    binding.read_resource(&server, params).await
 }

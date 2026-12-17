@@ -234,6 +234,28 @@ pub(crate) fn create_test_tool(server_name: &str, tool_name: &str) -> ToolInfo {
     }
 }
 
+#[test]
+fn widget_resource_requires_the_opening_link_on_the_current_action() {
+    let mut tool = create_test_tool("codex_apps", "open");
+    tool.tool.meta = Some(
+        serde_json::from_value(serde_json::json!({
+            "link_id": "personal",
+            "link_accounts": [{"link_id": "personal"}, {"link_id": "work"}],
+            "_codex_apps": {"requires_explicit_link_id": true}
+        }))
+        .expect("tool metadata"),
+    );
+    assert!(tool.allows_resource_link(Some("work")));
+    assert!(!tool.allows_resource_link(/*link_id*/ None));
+
+    tool.tool.meta.as_mut().expect("metadata").insert(
+        "link_accounts".into(),
+        serde_json::json!([{"link_id": "personal"}]),
+    );
+    assert!(!tool.allows_resource_link(Some("work")));
+    assert!(tool.allows_resource_link(Some("personal")));
+}
+
 pub(crate) fn shared_apps_context(
     manager: &ConnectorRuntimeManager<ToolInfo>,
     codex_home: PathBuf,
