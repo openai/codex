@@ -90,6 +90,7 @@ use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_absolute_path::AbsolutePathBufGuard;
 use codex_utils_path_uri::PathUri;
 use dunce::canonicalize as normalize_path;
+use futures::StreamExt;
 use serde::Deserialize;
 use std::io;
 use std::path::Path;
@@ -2021,20 +2022,21 @@ async fn discover_project_layers(
         })
         .collect::<Vec<_>>();
     dirs.reverse();
+    let mut dirs = futures::stream::iter(dirs)
+        .map(|dir| async move {
+            let path = PathUri::from_abs_path(&dir.join(".codex"));
+            let entry = fs
+                .get_metadata(&path, Default::default(), /*sandbox*/ None)
+                .await;
+            entry.is_ok_and(|m| m.is_directory).then_some(dir)
+        })
+        .buffered(/*n*/ 256)
+        .filter_map(futures::future::ready);
 
     let mut layers = Vec::new();
     let mut startup_warnings = Vec::new();
-    for dir in dirs {
+    while let Some(dir) = dirs.next().await {
         let dot_codex_abs = dir.join(".codex");
-        let dot_codex_uri = PathUri::from_abs_path(&dot_codex_abs);
-        if !fs
-            .get_metadata(&dot_codex_uri, Default::default(), /*sandbox*/ None)
-            .await
-            .map(|metadata| metadata.is_directory)
-            .unwrap_or(false)
-        {
-            continue;
-        }
 
         let decision = trust_context.decision_for_dir(&dir);
         let disabled_reason = trust_context.disabled_reason_for_decision(&decision);

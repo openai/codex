@@ -24,11 +24,12 @@ async fn project_layers_prefer_closest_cwd(
 ) -> std::io::Result<()> {
     let tmp = tempdir()?;
     let project_root = tmp.path().join("project");
-    let nested = project_root.join("child");
+    let nested = project_root.join("middle/child");
     let project_dot_codex = project_root.join(".codex");
     let nested_dot_codex = nested.join(".codex");
     tokio::fs::create_dir_all(&project_dot_codex).await?;
     tokio::fs::create_dir_all(&nested_dot_codex).await?;
+    tokio::fs::write(project_root.join("middle/.codex"), "not a directory").await?;
     tokio::fs::write(project_root.join(marker), marker_contents).await?;
     tokio::fs::write(project_dot_codex.join(CONFIG_TOML_FILE), "foo = \"root\"\n").await?;
     tokio::fs::write(nested_dot_codex.join(CONFIG_TOML_FILE), "foo = \"child\"\n").await?;
