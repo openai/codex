@@ -286,9 +286,7 @@ pub(crate) async fn finalize(
         .enabled(Feature::CurrentTimeReminder)
         && step.turn.config.current_time_reminder.is_some()
     {
-        let reminder = ContextualUserFragment::into(crate::context::CurrentTimeReminder::new(
-            chrono::Utc::now(),
-        ));
+        let reminder = session.current_time_reminder_message(chrono::Utc::now(), step)?;
         existing = existing.saturating_add(review_input_tokens(&reminder));
     }
     if matches!(

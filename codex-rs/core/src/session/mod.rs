@@ -6543,6 +6543,7 @@ impl Session {
         let Some(usage) = usage else {
             return;
         };
+        time_reminder::record_cost_usage(turn_context, sampling_settings, usage);
         let record = self.state.lock().await.record_token_usage(
             self.thread_id,
             turn_context,

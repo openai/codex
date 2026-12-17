@@ -80,6 +80,7 @@ fn model_with_collaboration_messages(
         content_filter_guidance: None,
         persistent_instructions: None,
         persistent_turn_budget: None,
+        persistent_cost_budget: None,
         tools: None,
         instructions_template: None,
         approvals: None,
