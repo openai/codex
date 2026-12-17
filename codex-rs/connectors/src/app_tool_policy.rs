@@ -4,6 +4,7 @@ use codex_config::ConfigLayerStack;
 use codex_config::TomlValue;
 use codex_config::merge_toml_values;
 use codex_config::types::AppToolApproval;
+use codex_config::types::ApprovalsReviewer;
 use codex_config::types::AppsConfigToml;
 use codex_config::types::PluginsConfigToml;
 use serde::Deserialize;
@@ -74,6 +75,26 @@ impl<'a> AppToolPolicyEvaluator<'a> {
             input.tool_name,
         );
         app_tool_policy_from_apps_config(self.apps_config.as_ref(), input, managed_approval)
+    }
+
+    /// Explicit reviewer for this tool and account, before model or managed reviewer overrides.
+    pub fn configured_reviewer(
+        &self,
+        connector_id: Option<&str>,
+        link_id: Option<&str>,
+        tool: Option<(&str, Option<&str>)>,
+    ) -> Option<ApprovalsReviewer> {
+        let apps = self.apps_config.as_ref()?;
+        let app = connector_id.and_then(|id| apps.apps.get(id));
+        tool.and_then(|(name, title)| app?.tools.as_ref()?.for_tool(name, title))
+            .and_then(|tool| tool.approvals_reviewer)
+            .or_else(|| {
+                link_id
+                    .and_then(|id| app?.links.as_ref()?.links.get(id))
+                    .and_then(|link| link.approvals_reviewer)
+            })
+            .or_else(|| app.and_then(|app| app.approvals_reviewer))
+            .or_else(|| apps.default.as_ref()?.approvals_reviewer)
     }
 
     /// Returns the effective local and managed enablement for one connector.

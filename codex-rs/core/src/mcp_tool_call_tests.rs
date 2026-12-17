@@ -423,6 +423,7 @@ impl McpToolApprovalPolicy {
     fn for_server(mode: AppToolApproval) -> Self {
         Self {
             conversation_store: None,
+            configured_reviewer: None,
             encrypted_call: None,
             mode,
             allow_persistent: true,
@@ -4107,4 +4108,63 @@ async fn approval_metadata_is_released_when_the_invocation_future_is_dropped() {
             ),
         ],
     );
+}
+
+#[tokio::test]
+async fn restricted_app_calls_respect_the_selected_account_and_approval_mode() -> anyhow::Result<()>
+{
+    let (session, turn) = make_session_and_context().await;
+    let mut config = approval_config(&turn);
+    config.config_layer_stack = config.config_layer_stack.with_user_config(
+        &turn.config.codex_home.join("config.toml"),
+        toml::from_str(
+            r#"
+[apps.calendar]
+default_tools_approval_mode = "writes"
+approvals_reviewer = "user"
+[apps.calendar.links.work]
+approvals_reviewer = "auto_review"
+[apps.calendar.tools.delete]
+enabled = false
+"#,
+        )?,
+    )?;
+    let mut metadata = McpToolApprovalMetadata {
+        connector_id: Some("calendar".to_string()),
+        link_id: Some("personal".to_string()),
+        ..Default::default()
+    };
+    let approval = |metadata: &McpToolApprovalMetadata, tool: &str| {
+        model_app_approval(&session, &config, metadata, tool)
+    };
+    let personal = (AppToolApproval::Writes, Some(ApprovalsReviewer::User));
+    assert_eq!(approval(&metadata, "create"), Ok(personal));
+    session
+        .services
+        .thread_extension_data
+        .insert(DenyUserReviewedAppActions);
+
+    assert_eq!(
+        approval(&metadata, "delete"),
+        Err("MCP tool call blocked by app configuration".to_string())
+    );
+    assert!(
+        approval(&metadata, "create")
+            .unwrap_err()
+            .contains("user-facing root agent")
+    );
+
+    metadata.annotations = Some(annotations(
+        Some(true),
+        /*destructive*/ None,
+        /*open_world*/ None,
+    ));
+    assert_eq!(approval(&metadata, "list"), Ok(personal));
+    metadata.annotations = None;
+    metadata.link_id = Some("work".to_string());
+    assert_eq!(
+        approval(&metadata, "create"),
+        Ok((AppToolApproval::Writes, Some(ApprovalsReviewer::AutoReview)))
+    );
+    Ok(())
 }

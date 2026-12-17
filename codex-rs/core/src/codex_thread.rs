@@ -1955,6 +1955,17 @@ impl CodexThread {
         arguments: Option<serde_json::Value>,
         meta: Option<serde_json::Value>,
     ) -> anyhow::Result<CallToolResult> {
+        // Direct calls skip the model's per-action approval checks.
+        if server == codex_mcp::CODEX_APPS_MCP_SERVER_NAME
+            && self
+                .thread_extension_data()
+                .get::<crate::DenyUserReviewedAppActions>()
+                .is_some()
+        {
+            return Ok(CallToolResult::from_error_text(
+                "Direct app tool calls are unavailable on this thread.".into(),
+            ));
+        }
         self.session.refresh_mcp_if_dirty().await;
         if crate::search_mcp::can_route_to_web_run(
             server,

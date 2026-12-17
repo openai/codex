@@ -44,18 +44,13 @@ pub(crate) async fn prepare_review_request(
         mcp_invocation.arguments.as_ref(),
     )
     .map_err(|error| FunctionCallError::RespondToModel(error.to_string()))?;
-    if mcp_tool_approval_policy(
+    mcp_tool_approval_policy(
         &invocation.session,
         &call,
         &metadata,
         /*encrypted_call*/ None,
     )
-    .is_none()
-    {
-        return Err(FunctionCallError::RespondToModel(
-            "MCP tool call blocked by app configuration".into(),
-        ));
-    }
+    .map_err(FunctionCallError::RespondToModel)?;
     Ok(build_guardian_mcp_tool_review_request(
         &invocation.call_id,
         &mcp_invocation,

@@ -77,7 +77,24 @@ impl ElicitationReviewer for GuardianMcpElicitationReviewer {
             let Some(session) = session.upgrade() else {
                 return Ok(None);
             };
-            review_guardian_mcp_elicitation(session, request).await
+            let deny_user_fallback = request.server_name == CODEX_APPS_MCP_SERVER_NAME
+                && session
+                    .services
+                    .thread_extension_data
+                    .get::<crate::DenyUserReviewedAppActions>()
+                    .is_some()
+                && request.elicitation.meta().is_some_and(|meta| {
+                    metadata_str(meta, MCP_ELICITATION_APPROVAL_KIND_KEY)
+                        == Some(MCP_ELICITATION_APPROVAL_KIND_MCP_TOOL_CALL)
+                        && meta.get(MCP_ELICITATION_STRICT_AUTO_REVIEW_KEY)
+                            != Some(&Value::Bool(true))
+                });
+            let response = review_guardian_mcp_elicitation(session, request).await?;
+            // None would ask the MCP router to prompt the user.
+            if deny_user_fallback && response.is_none() {
+                return Ok(Some(mcp_elicitation_decline_without_message()));
+            }
+            Ok(response)
         })
     }
 }

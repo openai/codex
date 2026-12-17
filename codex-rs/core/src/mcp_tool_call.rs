@@ -249,36 +249,37 @@ pub(crate) async fn handle_mcp_tool_call(
     };
     let item_metadata = McpToolCallItemMetadata::from_tool_metadata(&server, &metadata);
 
-    let Some(approval_policy) =
-        mcp_tool_approval_policy(&sess, &prepared_call, &metadata, encrypted_call)
-    else {
-        let result = notify_mcp_tool_call_skip(
-            sess.as_ref(),
-            turn_context.as_ref(),
-            call_id,
-            invocation,
-            item_metadata.clone(),
-            "MCP tool call blocked by app configuration".to_string(),
-            /*already_started*/ false,
-        )
-        .await;
-        let status = if result.is_ok() { "ok" } else { "error" };
-        let outcome = McpCallMetricOutcome::from_status(status);
-        emit_mcp_call_metrics(
-            &step_context.session_telemetry,
-            &outcome,
-            &server,
-            &tool_name,
-            metadata.connector_id.as_deref(),
-            metadata.connector_name.as_deref(),
-            /*duration*/ None,
-        );
-        return Ok(CompletedMcpToolCall {
-            result: CallToolResult::from_result(result),
-            tool_input: arguments_value
-                .unwrap_or_else(|| JsonValue::Object(serde_json::Map::new())),
-        });
-    };
+    let approval_policy =
+        match mcp_tool_approval_policy(&sess, &prepared_call, &metadata, encrypted_call) {
+            Ok(policy) => policy,
+            Err(error) => {
+                let result = notify_mcp_tool_call_skip(
+                    sess.as_ref(),
+                    turn_context.as_ref(),
+                    call_id,
+                    invocation,
+                    item_metadata,
+                    error,
+                    /*already_started*/ false,
+                )
+                .await;
+                let outcome = McpCallMetricOutcome::from_status("error");
+                emit_mcp_call_metrics(
+                    &step_context.session_telemetry,
+                    &outcome,
+                    &server,
+                    &tool_name,
+                    metadata.connector_id.as_deref(),
+                    metadata.connector_name.as_deref(),
+                    /*duration*/ None,
+                );
+                return Ok(CompletedMcpToolCall {
+                    result: CallToolResult::from_result(result),
+                    tool_input: arguments_value
+                        .unwrap_or_else(|| JsonValue::Object(serde_json::Map::new())),
+                });
+            }
+        };
     let requested_reviewer = sess.mcp_requested_reviewer(&step_context.settings).await;
     let approval_context = sess.register_mcp_tool_approval_metadata(
         call_id,
@@ -1355,6 +1356,7 @@ fn mcp_tool_call_auth_elicitation_type(
 struct McpToolApprovalPolicy {
     conversation_store: Option<Arc<dyn McpToolApprovalStore>>,
     mode: AppToolApproval,
+    configured_reviewer: Option<ApprovalsReviewer>,
     allow_persistent: bool,
     encrypted_call: Option<crate::guardian::EncryptedMcpCall>,
 }
@@ -1875,15 +1877,11 @@ async fn prepare_mcp_tool_approval(
         return McpToolApprovalRequirement::Remembered;
     }
 
-    let approvals_reviewer = connectors::mcp_approvals_reviewer_from_layers(
-        &config.config_layer_stack,
+    let approvals_reviewer = connectors::resolve_mcp_approvals_reviewer(
         turn_context.config.config_layer_stack.requirements(),
         requested_reviewer,
         Some(step_context.settings.model_info.slug.as_str()),
-        &invocation.server,
-        metadata.connector_id.as_deref(),
-        metadata.link_id.as_deref(),
-        Some((&invocation.tool, metadata.tool_title.as_deref())),
+        || policy.configured_reviewer,
     );
     // Once routed to Guardian, an encrypted call needs a native verdict.
     // A hook or manual fallback would only see ciphertext.
@@ -1938,6 +1936,11 @@ async fn prepare_mcp_tool_approval(
         strict_auto_review: requires_guardian_verdict,
     }
 }
+
+/// Opt-in thread restriction for hosts that cannot route app approvals to a user.
+/// Install before accepting work, including on resume. Model calls requiring an
+/// explicit user reviewer are blocked. Direct Apps calls are blocked unconditionally.
+pub struct DenyUserReviewedAppActions;
 
 #[expect(clippy::too_many_arguments)]
 async fn maybe_request_mcp_tool_approval(
@@ -2328,12 +2331,52 @@ pub(crate) fn allows_mcp_elicitation(policy: AskForApproval) -> bool {
     }
 }
 
+const APP_CONFIG_BLOCKED: &str = "MCP tool call blocked by app configuration";
+
+fn model_app_approval(
+    sess: &Session,
+    config: &codex_mcp::McpConfig,
+    metadata: &McpToolApprovalMetadata,
+    tool_name: &str,
+) -> Result<(AppToolApproval, Option<ApprovalsReviewer>), String> {
+    let evaluator = AppToolPolicyEvaluator::new(&config.config_layer_stack);
+    let input = app_tool_policy_input(metadata, tool_name);
+    let policy = evaluator.policy(input);
+    if !policy.enabled {
+        return Err(APP_CONFIG_BLOCKED.to_string());
+    }
+
+    let reviewer = evaluator.configured_reviewer(
+        input.connector_id,
+        input.link_id,
+        Some((input.tool_name, input.tool_title)),
+    );
+    // Check the selected account before reviewer overrides, saved grants, or prompt shortcuts.
+    if reviewer == Some(ApprovalsReviewer::User)
+        && requires_mcp_tool_approval_for_mode(metadata.annotations.as_ref(), policy.approval)
+        && sess
+            .services
+            .thread_extension_data
+            .get::<DenyUserReviewedAppActions>()
+            .is_some()
+    {
+        return Err(
+            "This action requires human approval, which is unavailable in this subagent. \
+             The action was not executed. Report the proposed action and target account to the \
+             user-facing root agent so it can request approval and perform the action if permitted. \
+             Do not retry this action yourself."
+                .to_string(),
+        );
+    }
+    Ok((policy.approval, reviewer))
+}
+
 fn mcp_tool_approval_policy(
     sess: &Session,
     call: &PreparedMcpCall,
     metadata: &McpToolApprovalMetadata,
     encrypted_call: Option<crate::guardian::EncryptedMcpCall>,
-) -> Option<McpToolApprovalPolicy> {
+) -> Result<McpToolApprovalPolicy, String> {
     let encrypted = codex_tools::has_encrypted_arguments(&call.tool_info().tool.input_schema);
     if encrypted != encrypted_call.is_some()
         || (encrypted
@@ -2343,17 +2386,13 @@ fn mcp_tool_approval_policy(
                     metadata.connector_id.as_deref(),
                 )))
     {
-        return None;
+        return Err(APP_CONFIG_BLOCKED.to_string());
     }
     let is_app = call.server_name() == CODEX_APPS_MCP_SERVER_NAME;
-    let mode = if is_app {
-        let policy = app_tool_policy(call.config(), metadata, call.tool_info().tool.name.as_ref());
-        if !policy.enabled {
-            return None;
-        }
-        policy.approval
+    let (mode, configured_reviewer) = if is_app {
+        model_app_approval(sess, call.config(), metadata, &call.tool_info().tool.name)?
     } else {
-        call.tool_approval_mode()
+        (call.tool_approval_mode(), None)
     };
 
     // Keep the approver's store pinned across hooks, the prompt and the MCP handoff.
@@ -2378,8 +2417,9 @@ fn mcp_tool_approval_policy(
     } else {
         None
     };
-    Some(McpToolApprovalPolicy {
+    Ok(McpToolApprovalPolicy {
         mode,
+        configured_reviewer,
         conversation_store,
         encrypted_call,
         // A saved app approval would resolve back to Auto under this host constraint.
@@ -2400,15 +2440,23 @@ fn app_tool_policy(
     metadata: &McpToolApprovalMetadata,
     tool_name: &str,
 ) -> AppToolPolicy {
+    AppToolPolicyEvaluator::new(&config.config_layer_stack)
+        .policy(app_tool_policy_input(metadata, tool_name))
+}
+
+fn app_tool_policy_input<'a>(
+    metadata: &'a McpToolApprovalMetadata,
+    tool_name: &'a str,
+) -> AppToolPolicyInput<'a> {
     let annotations = metadata.annotations.as_ref();
-    AppToolPolicyEvaluator::new(&config.config_layer_stack).policy(AppToolPolicyInput {
+    AppToolPolicyInput {
         connector_id: metadata.connector_id.as_deref(),
         link_id: metadata.link_id.as_deref(),
         tool_name,
         tool_title: metadata.tool_title.as_deref(),
         destructive_hint: annotations.and_then(|annotations| annotations.destructive_hint),
         open_world_hint: annotations.and_then(|annotations| annotations.open_world_hint),
-    })
+    }
 }
 
 fn mcp_tool_metadata(
