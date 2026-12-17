@@ -22,6 +22,9 @@ pub struct Cli {
     pub(crate) prompt_options: Box<PromptOptions>,
 
     #[command(flatten)]
+    pub(crate) memory: crate::conversation_options::MemoryOptions,
+
+    #[command(flatten)]
     pub(crate) new_conversation: crate::conversation_options::NewConversationOptions,
 
     #[command(flatten)]
@@ -363,6 +366,9 @@ impl FromArgMatches for ResumeArgs {
 
 #[derive(Args, Debug)]
 pub struct ReviewArgs {
+    #[command(flatten)]
+    pub(crate) memory: crate::conversation_options::MemoryOptions,
+
     #[command(flatten)]
     pub(crate) new_conversation: crate::conversation_options::NewConversationOptions,
 

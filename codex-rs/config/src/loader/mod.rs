@@ -605,6 +605,9 @@ pub async fn load_config_layers_state(
     .with_cloud_config_binding(cloud_config_binding)
     .with_applied_config_server(applied_config_server.map(|server| server.configured().clone()))
     .with_user_and_project_exec_policy_rules_ignored(ignore_user_and_project_exec_policy_rules);
+    if let Some(use_memories) = overrides.use_memories {
+        config_layer_stack = config_layer_stack.with_memory_preference(use_memories)?;
+    }
     config_layer_stack.is_projectless = is_projectless;
     config_layer_stack.project_trust = project_trust;
     if strict_config {

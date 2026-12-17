@@ -19,6 +19,7 @@ use crate::guardian_policy::copy_guardian_requirements;
 use crate::permissions_toml::PermissionsToml;
 use crate::shell_environment_policy::validate_shell_environment_policy_filter_config;
 use crate::types::AppsConfigToml;
+use crate::types::MemoriesToml;
 use codex_features::FeaturePolicy;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use serde_json::Value as JsonValue;
@@ -60,6 +61,8 @@ pub struct LoaderOverrides {
     pub feature_policy: FeaturePolicy,
     /// Defer feature checks for the writable user layer until the editor validates its candidate.
     pub editing_user_config: bool,
+    /// Requested memory use for a local invocation, checked on every config load.
+    pub use_memories: Option<bool>,
     /// Optional configuration file supplied with the installed Codex package.
     pub packaged_defaults_path: Option<AbsolutePathBuf>,
     /// Working directory to use when a client request supplies none.
@@ -91,6 +94,7 @@ impl LoaderOverrides {
         Self {
             feature_policy: FeaturePolicy::default(),
             editing_user_config: false,
+            use_memories: None,
             packaged_defaults_path: None,
             default_cwd: None,
             user_config_path: None,
@@ -823,6 +827,61 @@ impl ConfigLayerStack {
         // Editing an existing session layer must enforce the same helper grants as inserting one.
         validate_enabled_config_layers(updated.all_layers_low_to_high())?;
         Ok(updated)
+    }
+
+    pub(crate) fn with_memory_preference(mut self, use_memories: bool) -> std::io::Result<Self> {
+        // A positional memory struct needs its siblings when overlaid with a table.
+        let effective = self.effective_config();
+        let mut memories = match effective.get("memories") {
+            Some(value) if !value.is_table() => value
+                .clone()
+                .try_into::<MemoriesToml>()
+                .map_err(std::io::Error::other)?,
+            _ => MemoriesToml::default(),
+        };
+        memories.use_memories = Some(use_memories);
+        let value = TomlValue::try_from(memories).map_err(std::io::Error::other)?;
+        let preference = TomlValue::Table([("memories".to_owned(), value)].into_iter().collect());
+        // Permission selection inspects the highest session layer for explicit CLI choices.
+        if let Some(layer) = self
+            .layers
+            .iter_mut()
+            .rfind(|layer| layer.name == ConfigLayerSource::SessionFlags && !layer.is_disabled())
+        {
+            // Converting a masked value into a table would expose lower layers' settings.
+            if layer
+                .config
+                .get("memories")
+                .is_some_and(|value| !value.is_table())
+                && effective.get("memories").is_some_and(TomlValue::is_table)
+            {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "a higher-priority config layer replaces the memories CLI override. Write that override as a table before adding --read-memories or --no-read-memories",
+                ));
+            }
+            let mut config = layer.config.clone();
+            merge_toml_values(&mut config, &preference);
+            *layer = Arc::new(ConfigLayerEntry::new(
+                ConfigLayerSource::SessionFlags,
+                config,
+            ));
+        } else {
+            self = self.with_session_config(preference)?;
+        }
+        if !use_memories {
+            let memories = self.effective_config()["memories"]
+                .clone()
+                .try_into::<MemoriesToml>()
+                .map_err(std::io::Error::other)?;
+            if memories.use_memories != Some(false) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "managed configuration requires memory reads and prevents --no-read-memories",
+                ));
+            }
+        }
+        Ok(self)
     }
 
     pub fn with_session_plugins(self, plugins: TomlValue) -> std::io::Result<Self> {

@@ -273,6 +273,15 @@ struct ManagedExecWorktree {
     source_cwd: PathBuf,
 }
 
+impl ManagedExecWorktree {
+    fn unused_checkout_error(&self, message: &str) -> anyhow::Error {
+        anyhow::anyhow!(
+            "{message}; unused checkout at {} remains. Remove it manually with `git worktree remove` when safe",
+            self.checkout.display()
+        )
+    }
+}
+
 fn exec_root_span() -> tracing::Span {
     info_span!(
         "codex.exec",
@@ -297,6 +306,7 @@ fn exec_stderr_env_filter() -> (EnvFilter, Option<mcp_log_filter::McpWorkerFilte
 pub async fn run_main(mut cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Result<()> {
     cli.apply_launch_flags()?;
     cli.apply_conversation_options()?;
+    let use_memories = cli.memory_preference()?;
     remote::validate_cloud(&cli)?;
     if let Some(endpoint) = codex_app_server_client::resolve_remote_endpoint(
         cli.remote.clone(),
@@ -314,6 +324,7 @@ pub async fn run_main(mut cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Re
     }
 
     let Cli {
+        memory: _,
         new_conversation: _,
         launch_flags: _,
         prompt_options: _,
@@ -446,6 +457,7 @@ pub async fn run_main(mut cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Re
         .as_ref()
         .map(|profile_v2| resolve_profile_v2_config_path(&codex_home, profile_v2));
     let loader_overrides = LoaderOverrides {
+        use_memories,
         user_config_path,
         user_config_profile: config_profile_v2,
         ignore_user_config,
@@ -596,10 +608,9 @@ pub async fn run_main(mut cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Re
             .build()
             .await?;
         if source_config.active_project.is_untrusted() {
-            anyhow::bail!(
-                "--worktree requires a source that is not explicitly untrusted; unused checkout at {} remains. Remove it manually with `git worktree remove` when safe",
-                worktree.checkout.display()
-            );
+            return Err(worktree.unused_checkout_error(
+                "--worktree requires a source that is not explicitly untrusted",
+            ));
         }
     }
     if trust {
@@ -1370,7 +1381,10 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
     } else {
         let response = start_thread(&client, &mut request_ids, start_params())
             .await
-            .map_err(anyhow::Error::msg)?;
+            .map_err(|err| match &managed_worktree {
+                Some(worktree) => worktree.unused_checkout_error(&err),
+                None => anyhow::Error::msg(err),
+            })?;
         permissions = read_permissions(&response.thread).await?;
         let event = session_configured_from_thread_start_response(&response, permissions.profile)
             .map_err(anyhow::Error::msg)?;

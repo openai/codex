@@ -751,3 +751,57 @@ foo = "xyzzy"
     assert_eq!(normalized_toml_value, TomlValue::Table(expected_toml_value));
     Ok(())
 }
+
+#[tokio::test]
+async fn memory_preference_preserves_siblings_and_checks_policy_on_reload() -> anyhow::Result<()> {
+    let home = tempdir()?;
+    let cwd = AbsolutePathBuf::try_from(home.path())?;
+    let managed = home.path().join("managed_config.toml");
+    let options = LoaderOverrides {
+        use_memories: Some(false),
+        user_config_path: Some(cwd.join("work.config.toml")),
+        user_config_profile: Some("work".parse().expect("profile-v2 name")),
+        ..LoaderOverrides::with_managed_config_path_for_tests(managed.clone())
+    };
+    std::fs::write(
+        home.path().join(CONFIG_TOML_FILE),
+        "[mcp_servers.demo]\ncommand='echo'\n",
+    )?;
+    std::fs::write(
+        home.path().join("work.config.toml"),
+        r#"memories=["v1", false, false, false, true, true, 20, 20, 20, 20, 20, 10, "extract", "consolidate", "default"]
+[mcp_servers.demo]
+enabled=false
+"#,
+    )?;
+    std::fs::write(&managed, "sandbox_mode = 'workspace-write'")?;
+    let stack = load_config_layers_state(
+        &TestFileSystem,
+        home.path(),
+        Some(cwd.clone()),
+        &[("default_permissions".to_string(), ":read-only".into())],
+        options.clone(),
+        &crate::NoopThreadConfigLoader,
+    )
+    .await?;
+    let config = stack.effective_config();
+    let typed_config = crate::config_toml::ConfigToml::try_from(config.clone())?;
+    assert!(matches!(
+        crate::resolve_permission_config(
+            &stack,
+            &typed_config,
+            /*sandbox_mode_override*/ None
+        ),
+        Some(crate::PermissionConfig::Named { id: ":read-only" })
+    ));
+    assert_eq!(
+        config["memories"]["generate_memories"].as_bool(),
+        Some(false)
+    );
+    assert_eq!(config["memories"]["use_memories"].as_bool(), Some(false));
+
+    std::fs::write(managed, "[memories]\nuse_memories=true\n")?;
+    let error = load_layers(home.path(), cwd, options).await.unwrap_err();
+    assert!(error.to_string().contains("--no-read-memories"));
+    Ok(())
+}

@@ -27,7 +27,47 @@ pub(crate) struct NewConversationOptions {
     service_tier: Option<String>,
 }
 
+#[derive(clap::Args, Debug, Default)]
+pub(crate) struct MemoryOptions {
+    /// Read saved memories for a new local prompt or review when memories are enabled.
+    #[arg(long, overrides_with_all = ["read_memories", "no_read_memories"])]
+    read_memories: bool,
+
+    /// Skip reading saved memories for a new local prompt or review.
+    #[arg(long, overrides_with_all = ["read_memories", "no_read_memories"])]
+    no_read_memories: bool,
+}
+
+impl MemoryOptions {
+    fn preference(&self) -> Option<bool> {
+        (self.read_memories || self.no_read_memories).then_some(self.read_memories)
+    }
+}
+
 impl Cli {
+    pub(crate) fn memory_preference(&self) -> anyhow::Result<Option<bool>> {
+        let preference = self.memory.preference();
+        let selected = match &self.command {
+            None => preference,
+            Some(crate::Command::Review(args)) => args.memory.preference().or(preference),
+            Some(crate::Command::Resume(_) | crate::Command::Fork(_)) => {
+                anyhow::ensure!(
+                    preference.is_none(),
+                    "--read-memories and --no-read-memories require a fresh local prompt or review"
+                );
+                return Ok(None);
+            }
+        };
+        if self.cloud.enabled || self.remote.is_some() {
+            anyhow::ensure!(
+                selected.is_none(),
+                "--read-memories and --no-read-memories require local exec or review"
+            );
+            return Ok(None);
+        }
+        Ok(ConversationFlag::READ_MEMORIES.select(&self.shared.override_usage, selected))
+    }
+
     pub(crate) fn apply_local_value(
         &mut self,
         mut option: ConversationFlag,
