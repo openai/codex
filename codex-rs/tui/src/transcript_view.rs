@@ -36,9 +36,13 @@ use crate::chatwidget::ActiveCellTranscriptKey;
 use crate::history_cell::HistoryCell;
 use crate::history_cell::HistoryRenderMode;
 use crate::pager_overlay::TranscriptHistoryState;
+use crate::terminal_capabilities::FileLinkHost;
 use crate::terminal_hyperlinks::HyperlinkLine;
 use crate::terminal_hyperlinks::TerminalHyperlink;
 use crate::tui::SelectionCopy;
+use codex_app_server_client::AppServerPath;
+use codex_utils_path_uri::PathConvention;
+use codex_utils_path_uri::PathUri;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Position as ScreenPosition;
 use ratatui::layout::Rect;
@@ -586,6 +590,31 @@ impl TranscriptView {
     pub(crate) fn visible_document_links(&self) -> impl Iterator<Item = (Rect, &str)> {
         self.document_regions()
             .map(|(_, link, area)| (area, link.destination.as_str()))
+    }
+
+    /// Only annotate the visible transcript. Preparing an OSC 8 link must never
+    /// read the target. The terminal resolves it when the user activates it.
+    pub(crate) fn paint_terminal_file_links(
+        &self,
+        buf: &mut Buffer,
+        cwd: &PathUri,
+        host: FileLinkHost,
+    ) {
+        for (area, destination) in self.visible_document_links() {
+            let path = AppServerPath::from_app_server(destination);
+            if let Ok(path) = crate::app_server_session::fs::resolve_preview_path(&path, cwd)
+                && path.infer_path_convention() == Some(PathConvention::native())
+                && !path.encoded_path().contains("%00")
+            {
+                let mut url = path.to_url();
+                if let FileLinkHost::Named(name) = &host
+                    && url.set_host(Some(name)).is_err()
+                {
+                    continue;
+                }
+                crate::terminal_hyperlinks::mark_hyperlink_cells(buf, area, url.as_str());
+            }
+        }
     }
 
     pub(crate) fn paint_document_links(&self, buf: &mut Buffer, pointer: Option<ScreenPosition>) {

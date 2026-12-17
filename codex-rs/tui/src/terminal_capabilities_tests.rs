@@ -112,28 +112,120 @@ fn wsl_image_hint_avoids_altgr_when_the_terminal_probe_is_inconclusive() {
 }
 
 #[test]
-fn rex_desktop_actions_follow_the_current_pane() {
-    const CHILD: &str = "CODEX_TEST_REX_DESKTOP";
+fn macos_wezterm_falls_back_for_files_only() {
+    let term = Some("xterm-256color");
+    let terminal = terminal_info_for_test(
+        TerminalName::WezTerm,
+        /*multiplexer*/ None,
+        Some("WezTerm"),
+        term,
+    );
+    assert!(super::needs_macos_file_link_fallback(&terminal));
+    assert!(matches!(
+        super::web_link_display(&terminal, term),
+        super::WebLinkDisplay::LabelOnly
+    ));
+}
+
+#[test]
+fn desktop_and_file_links_follow_the_current_pane() {
+    const CHILD: &str = "CODEX_TEST_TERMINAL_FILES";
     let socket = ("REX_SERVER", "unix:///tmp/rex.sock");
+    let pane = Some(&super::FileLinkHost::Pane);
+    let host = codex_config::os_host_name()
+        .filter(|name| name != "localhost")
+        .map(super::FileLinkHost::Named);
+    let mux = host.as_ref();
+    let ghostty = ("TERM_PROGRAM", "ghostty");
+    let version = "TERM_PROGRAM_VERSION";
+    let fallback = if cfg!(target_os = "macos") {
+        None
+    } else {
+        pane
+    };
     let cases = [
-        (&[][..], true, true),
-        (&[socket], true, true),
-        (&[socket, ("REX_BLOCK", "")], true, false),
-        (&[("REX_SERVER", "/tmp/rex:local.sock")], true, true),
-        (&[("REX_SERVER", "ssh://devbox")], false, true),
-        (&[("REX_SERVER", "devbox:1234")], false, true),
-        (&[socket, ("SSH_CLIENT", "client")], false, false),
-        (&[socket, ("SSH_CONNECTION", "connection")], false, false),
-        (&[socket, ("SSH_TTY", "/dev/pts/1")], false, false),
-        (&[socket, ("MOSH_IP", "192.0.2.1")], false, false),
-        (&[socket, ("TMUX", "session")], false, false),
-        (&[socket, ("HERDR_ENV", "1")], false, false),
+        (&[socket, ("TMUX", "session")][..], false, mux),
+        (&[socket, ("HERDR_ENV", "1")], false, mux),
+        (&[("ZELLIJ", "1")], false, mux),
+        (&[("TERM", "screen-256color")], false, mux),
+        (
+            &[("TMUX", "session"), ("SSH_CLIENT", "client")],
+            false,
+            None,
+        ),
+        (&[][..], true, pane),
+        (&[socket], true, pane),
+        (&[socket, ("REX_BLOCK", "")], true, None),
+        (&[("REX_SERVER", "/tmp/rex:local.sock")], true, pane),
+        (&[("REX_SERVER", "ssh://devbox")], false, pane),
+        (&[("REX_SERVER", "devbox:1234")], false, pane),
+        (&[socket, ("SSH_CLIENT", "client")], false, None),
+        (&[socket, ("SSH_CONNECTION", "connection")], false, None),
+        (&[socket, ("SSH_TTY", "/dev/pts/1")], false, None),
+        (&[socket, ("MOSH_IP", "192.0.2.1")], false, None),
+        (&[("TERM_PROGRAM", "iTerm.app")], true, pane),
+        (&[("TERM_PROGRAM", "WezTerm")], true, fallback),
+        (&[("TERM_PROGRAM", ""), ("TERM", "wezterm")], true, fallback),
+        (
+            &[("TERM_PROGRAM", "unknown"), ("WEZTERM_PANE", "1")],
+            false,
+            fallback,
+        ),
+        (&[("WEZTERM_PANE", "1")], true, pane),
+        (
+            &[
+                ("TMUX", "session"),
+                ("TERM_PROGRAM", "tmux"),
+                ("WEZTERM_VERSION", "20240203"),
+            ],
+            false,
+            if cfg!(target_os = "macos") { None } else { mux },
+        ),
+        (&[ghostty], true, fallback),
+        (&[ghostty, (version, "unknown")], true, fallback),
+        (&[ghostty, (version, "1.3.1")], true, fallback),
+        (&[ghostty, (version, "1.4.0-rc.1")], true, fallback),
+        (&[ghostty, (version, "1.4.0")], true, pane),
+        (&[ghostty, (version, "1.4.0+build")], true, pane),
+        (&[ghostty, (version, "1.10.0")], true, pane),
+        (
+            &[
+                ("TMUX", "session"),
+                ("TERM_PROGRAM", "tmux"),
+                (version, "3.8"),
+                ("GHOSTTY_RESOURCES_DIR", "/ghostty"),
+            ],
+            false,
+            if cfg!(target_os = "macos") { None } else { mux },
+        ),
+        (&[("TERM_PROGRAM", "unknown")], false, pane),
+        (
+            &[("TERM_PROGRAM", "unknown"), ("REMOTE_CONTAINERS", "true")],
+            false,
+            None,
+        ),
+        (
+            &[("TMUX", "session"), ("REMOTE_CONTAINERS", "true")],
+            false,
+            None,
+        ),
+        (&[("TERM", "dumb")], false, None),
+        (
+            &[("TERM_PROGRAM", "iTerm.app"), ("SSH_TTY", "pts")],
+            false,
+            None,
+        ),
+        (
+            &[("TERM_PROGRAM", "vscode"), ("REMOTE_CONTAINERS", "true")],
+            false,
+            None,
+        ),
+        (&[("WSL_INTEROP", "socket")], true, None),
     ];
     if let Ok(index) = std::env::var(CHILD) {
         let (env, expected, links) = cases[index.parse::<usize>().unwrap()];
-        assert_eq!(super::terminal_info().name, TerminalName::Rex);
         assert_eq!(super::local_desktop_session(), expected, "{env:?}");
-        assert_eq!(super::rex_file_link_session(), links, "{env:?}");
+        assert_eq!(super::file_link_host().as_ref(), links, "{env:?}");
         return;
     }
     // Terminal identity is cached per process.
@@ -141,7 +233,7 @@ fn rex_desktop_actions_follow_the_current_pane() {
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "terminal_capabilities::tests::rex_desktop_actions_follow_the_current_pane",
+                "terminal_capabilities::tests::desktop_and_file_links_follow_the_current_pane",
             ])
             .env_clear()
             .env("TERM_PROGRAM", "rex")

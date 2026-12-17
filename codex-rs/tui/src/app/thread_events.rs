@@ -6,8 +6,11 @@
 //! together with the replay behavior that consumes them.
 
 use super::*;
+use crate::backend_id::BackendId;
 use codex_app_server_protocol::McpToolCallProgressNotification;
 use codex_app_server_protocol::McpToolCallStatus;
+use codex_app_server_protocol::ThreadSettings;
+use codex_utils_path_uri::PathUri;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
@@ -969,12 +972,14 @@ fn file_change_item_changes(
 #[derive(Debug)]
 pub(super) struct ThreadEventChannel {
     /// Set on backend handoff so a retained channel is detached through its owning session.
-    pub(super) backend_id: Option<crate::backend_id::BackendId>,
+    pub(super) backend_id: Option<BackendId>,
     /// Pending work for the foreground app loop, independent of bounded replay.
     pub(super) pending_events: VecDeque<ThreadBufferedEvent>,
     pub(super) store: Arc<Mutex<ThreadEventStore>>,
     /// Live Attach restored delivery without reading the history from the gap.
     pub(super) history_may_be_incomplete: bool,
+    /// Live settings can reconfirm the workspace without recovering skipped history.
+    pub(super) local_workspace_after_gap: Option<PathUri>,
     pub(super) recovered_cloud_history: bool,
     /// A probe or replacement stream observed this turn end, but its items have not been reconciled yet.
     pub(super) confirmed_cloud_turn: Option<String>,
@@ -993,10 +998,31 @@ impl ThreadEventChannel {
             store,
             backend_id: None,
             history_may_be_incomplete: false,
+            local_workspace_after_gap: None,
             recovered_cloud_history: false,
             confirmed_cloud_turn: None,
             attachment: ThreadEventAttachment::Live,
             archived: false,
+        }
+    }
+
+    pub(super) fn mark_history_gap(&mut self) {
+        self.history_may_be_incomplete = true;
+        self.local_workspace_after_gap = None;
+    }
+
+    pub(super) fn observe_live_workspace(&mut self, owner: BackendId, settings: &ThreadSettings) {
+        if !self.history_may_be_incomplete || self.backend_id.is_some_and(|id| id != owner) {
+            return;
+        }
+        if let Some(environments) = &settings.environments {
+            self.local_workspace_after_gap =
+                crate::session_state::default_environment_cwd(environments)
+                    .filter(|env| env.is_server_local)
+                    .and_then(|env| env.path.to_inferred_path_uri());
+        }
+        if self.local_workspace_after_gap != settings.cwd.to_inferred_path_uri() {
+            self.local_workspace_after_gap = None;
         }
     }
 

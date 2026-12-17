@@ -567,7 +567,7 @@ impl App {
                 rows.capacity_check = None;
                 if selecting && let Some(channel) = self.threads.thread_event_channels.get_mut(&id)
                 {
-                    channel.history_may_be_incomplete = true;
+                    channel.mark_history_gap();
                 }
                 tracing::warn!(%err, id = %id, "failed to prepare visible Cloud thread");
                 row.retry();

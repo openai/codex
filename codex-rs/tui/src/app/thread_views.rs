@@ -419,7 +419,7 @@ impl App {
                 .backend_id
                 .is_none_or(|owner| owner == key.backend_id)
         {
-            channel.history_may_be_incomplete = true;
+            channel.mark_history_gap();
         }
         if self
             .thread_views

@@ -134,6 +134,9 @@ impl HyperlinkLine {
 
 /// Mark the painted graphemes in one row with an already validated terminal destination.
 pub(crate) fn mark_hyperlink_cells(buf: &mut Buffer, row: Rect, destination: &str) {
+    if destination.len() > super::MAX_HYPERLINK_DESTINATION_BYTES {
+        return;
+    }
     let mut x = row.left();
     while x < row.right() {
         let cell = &mut buf[(x, row.y)];

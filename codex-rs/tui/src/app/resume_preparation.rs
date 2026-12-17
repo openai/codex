@@ -953,7 +953,7 @@ impl App {
             }),
         };
         let channel = self.ensure_thread_channel(thread_id);
-        channel.history_may_be_incomplete = true;
+        channel.mark_history_gap();
         if let Err(error) = result {
             if matches!(
                 error.kind(),

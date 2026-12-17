@@ -24,6 +24,9 @@ fn oversized_destinations_remain_plain_text() {
     let area = buf.area;
     mark_buffer_hyperlinks(&mut buf, area, &[line], /*scroll_rows*/ 0);
     assert_eq!(buf, expected);
+    let file = format!("file:///{}", "%20".repeat(3000));
+    mark_hyperlink_cells(&mut buf, area, &file);
+    assert_eq!(buf, expected);
 }
 
 #[test]

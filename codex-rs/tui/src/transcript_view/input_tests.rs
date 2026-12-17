@@ -332,6 +332,68 @@ fn agent_activity_underlines_the_full_wrapped_label() {
 }
 
 #[test]
+fn terminal_file_links_resolve_visible_document_labels_without_reading_files() {
+    use crate::custom_terminal::osc8_hyperlink_parts;
+    use codex_utils_path_uri::PathUri;
+
+    crate::markdown_render::preferences::set_document_links(/*enabled*/ true);
+    let root = if cfg!(windows) {
+        "file:///C:"
+    } else {
+        "file://"
+    };
+    let cwd = PathUri::parse(&format!("{root}/project")).unwrap();
+    let (mut view, cells) = transcript(
+        &format!(
+            "[Report](../Draft%20%231.html) [Source](./lib.rs#L42) [Data]({root}/.cache/no-ext)"
+        ),
+        /*width*/ 48,
+    );
+    view.document_links = true;
+    let mut buf = Buffer::empty(view.area);
+    view.render(view.area, &mut buf, &cells);
+    let original = tests::text(&buf);
+    view.paint_terminal_file_links(&mut buf, &cwd, FileLinkHost::Pane);
+    assert_eq!(
+        crate::terminal_hyperlinks::strip_osc8(&tests::text(&buf)),
+        original
+    );
+    let mut links = Vec::<(String, &str)>::new();
+    for cell in &buf.content {
+        if let Some((url, symbol)) = osc8_hyperlink_parts(cell.symbol()) {
+            if let Some((label, last)) = links.last_mut()
+                && *last == url
+            {
+                label.push_str(symbol);
+            } else {
+                links.push((symbol.to_string(), url));
+            }
+        }
+    }
+    let summary = links
+        .into_iter()
+        .map(|(label, url)| format!("{label} → {}", url.strip_prefix(root).unwrap()))
+        .collect::<Vec<_>>()
+        .join("\n");
+    insta::assert_snapshot!(summary, @"
+    Report → /Draft%20%231.html
+    Source → /project/lib.rs
+    Data → /.cache/no-ext
+    ");
+    #[cfg(unix)]
+    {
+        let mut mux = Buffer::empty(view.area);
+        view.render(view.area, &mut mux, &cells);
+        view.paint_terminal_file_links(&mut mux, &cwd, FileLinkHost::Named("build-host".into()));
+        let first = mux
+            .content
+            .iter()
+            .find_map(|cell| osc8_hyperlink_parts(cell.symbol()));
+        assert_eq!(first, Some(("file://build-host/Draft%20%231.html", "R")));
+    }
+}
+
+#[test]
 fn workspace_file_links_show_the_title_with_subtle_hover_and_open_the_same_location() {
     use crate::markdown_render::FileLink;
     use crate::markdown_render::SourceLocation;

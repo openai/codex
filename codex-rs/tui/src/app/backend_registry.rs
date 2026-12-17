@@ -23,7 +23,6 @@ use uuid::Uuid;
 
 #[derive(Default)]
 pub(super) struct BackendRegistry {
-    pub(super) rex_links: super::rex_links::RexLinks,
     owners: HashMap<ThreadId, BackendId>,
     cloud_backends: HashSet<BackendId>,
     connections: HashMap<BackendId, AppServerRequestHandle>,
@@ -69,13 +68,11 @@ impl BackendRegistry {
     }
 
     pub(super) fn connect(&mut self, session: &AppServerSession) {
-        self.rex_links.backend_changed(session.backend_id());
         self.connections
             .insert(session.backend_id(), session.request_handle());
     }
 
     pub(super) fn disconnect(&mut self, owner: BackendId) {
-        self.rex_links.backend_changed(owner);
         self.connections.remove(&owner);
     }
 

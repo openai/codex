@@ -215,12 +215,8 @@ impl ThreadView {
 }
 
 impl App {
-    /// Like Desktop, preview images with the user's file access. Confirm the reply
-    /// belongs to a workspace on this host before interpreting its paths here.
-    fn check_local_image_workspace(
-        &self,
-        source: ThreadId,
-    ) -> Option<impl Future<Output = bool> + use<>> {
+    /// Only interpret transcript paths on the host serving this conversation.
+    fn local_transcript_files(&self, source: ThreadId) -> Option<AppServerFileSystem> {
         // A queued switch can still paint cells belonging to the outgoing thread.
         if self.app_server_target.uses_remote_workspace() || self.pending_thread_switch_resets != 0
         {
@@ -231,8 +227,27 @@ impl App {
             return None;
         }
         let request_handle = self.backend_registry.request_handle(owner)?;
-        let fs = AppServerFileSystem { request_handle };
-        Some(async move { fs.preview_workspace(source).await.is_ok() })
+        Some(AppServerFileSystem { request_handle })
+    }
+
+    /// A missed settings update can change the executor or cwd. Wait for
+    /// refreshed thread metadata before publishing any more terminal URLs.
+    fn terminal_file_link_workspace(
+        &self,
+        source: ThreadId,
+    ) -> Option<codex_utils_path_uri::PathUri> {
+        // Startup checks the kernel as well as WSL environment markers.
+        if self.right_click_paste_environment.wsl || self.reconnect.offline {
+            return None;
+        }
+        let channel = self.threads.thread_event_channels.get(&source)?;
+        self.chat_widget
+            .server_local_workspace()
+            .filter(|cwd| cwd == self.chat_widget.session_cwd())
+            .filter(|cwd| {
+                !channel.history_may_be_incomplete
+                    || channel.local_workspace_after_gap.as_ref() == Some(cwd)
+            })
     }
 
     /// Copy draft selections before key shortcuts, or after mouse layout has been refreshed.
@@ -524,12 +539,6 @@ impl App {
                 }
             }
             painted = self.paint_conversation(frame, &prepared);
-            if let Some(local_workspace) =
-                displayed.and_then(|source| self.check_local_image_workspace(source))
-            {
-                self.transcript_view
-                    .request_visible_images(&frames, local_workspace);
-            }
             let owner = parent
                 .and_then(|id| self.backend_registry.owner(id))
                 .unwrap_or_else(|| self.selected_backend_id());
@@ -538,17 +547,33 @@ impl App {
                 tui_link_position.filter(|_| self.chat_widget.no_modal_or_popup_active());
             self.transcript_view
                 .paint_document_links(frame.buffer, link_pointer);
-            self.paint_rex_links(
-                frame.buffer,
-                &frames,
-                conversation_available && self.chat_widget.no_modal_or_popup_active(),
-            );
+            if let Some(source) = displayed
+                && let Some(files) = self.local_transcript_files(source)
+            {
+                // Links use only the current thread's cached environment. Inline images
+                // still require a live workspace check before reading their contents.
+                if conversation_available
+                    && self.chat_widget.no_modal_or_popup_active()
+                    && !self.conversation_frame.panel_covers_transcript()
+                    && !self.transcript_view.has_active_interaction()
+                    && files.request_handle.platform_os() == Some(std::env::consts::OS)
+                    && let Some(cwd) = self.terminal_file_link_workspace(source)
+                    && let Some(host) = crate::terminal_capabilities::terminal_file_link_host()
+                {
+                    self.transcript_view
+                        .paint_terminal_file_links(frame.buffer, &cwd, host);
+                }
+                self.transcript_view
+                    .request_visible_images(&frames, async move {
+                        files.preview_workspace(source).await.is_ok()
+                    });
+            }
             match &self.conversation_frame.sidebar {
                 Some(sidebar::SidebarLayout::Chat(panes)) => {
                     let watch_only = self.docked_agent().is_some_and(|(_, id)| {
                         id == panes.passive_thread && self.agents().is_parent_owned(id)
                     });
-                    let local_workspace = self.check_local_image_workspace(panes.passive_thread);
+                    let local_files = self.local_transcript_files(panes.passive_thread);
                     let key = self.thread_view_key(panes.passive_thread);
                     let focused = &self.transcript_view;
                     let preferences = (
@@ -582,9 +607,12 @@ impl App {
                         );
                         peer.transcript_view
                             .paint_document_links(frame.buffer, link_pointer);
-                        if let Some(local_workspace) = local_workspace {
+                        if let Some(files) = local_files {
+                            let source = panes.passive_thread;
                             peer.transcript_view
-                                .request_visible_images(&frames, local_workspace);
+                                .request_visible_images(&frames, async move {
+                                    files.preview_workspace(source).await.is_ok()
+                                });
                         }
                     }
                 }

@@ -388,7 +388,7 @@ impl App {
         {
             // A foreground stream may predate its settings snapshot. Once
             // parked it needs a new snapshot before local-only promotion.
-            channel.history_may_be_incomplete = true;
+            channel.mark_history_gap();
         }
         if self.threads.parked_stores.is_empty() {
             return;

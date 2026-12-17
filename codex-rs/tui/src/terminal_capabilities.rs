@@ -88,21 +88,21 @@ fn local_desktop_session() -> bool {
         && direct_file_session(&terminal)
 }
 
-// The desktop and the pane can be on different hosts. Both actions require that
-// the pane and Codex share a filesystem, even when Rex handles the click.
-fn direct_file_session(terminal: &TerminalInfo) -> bool {
+// The pane and Codex must share a filesystem, even when a client is on another host.
+fn pane_local_files(terminal: &TerminalInfo) -> bool {
     !terminal.is_vscode_dev_container()
-        && !attachable_session()
-        && !is_tmux_session()
-        && !zellij_session()
+        && !is_ssh_session()
         && ["SSH_CLIENT", "MOSH_IP"]
             .iter()
             .all(|key| std::env::var_os(key).is_none())
-        && is_direct_local_terminal(
-            terminal,
-            std::env::var("TERM").ok().as_deref(),
-            is_ssh_session(),
-        )
+}
+
+fn direct_file_session(terminal: &TerminalInfo) -> bool {
+    pane_local_files(terminal)
+        && !attachable_session()
+        && !is_tmux_session()
+        && !zellij_session()
+        && is_direct_terminal(terminal, std::env::var("TERM").ok().as_deref())
 }
 
 fn attachable_session() -> bool {
@@ -169,17 +169,66 @@ fn direct_terminal_name() -> Option<TerminalName> {
         .then_some(terminal.name)
 }
 
-/// In a native Rex pane the client resolves file URLs against the pane's host.
-/// A nested SSH shell may describe a different filesystem.
-pub(crate) fn supports_rex_file_links() -> bool {
-    direct_stdout() && rex_file_link_session()
+/// Direct terminals (including native remote Rex panes) resolve paths on the
+/// pane host. An attachable multiplexer can forward OSC 8 to a different host.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum FileLinkHost {
+    Pane,
+    Named(String),
 }
 
-fn rex_file_link_session() -> bool {
+pub(crate) fn terminal_file_link_host() -> Option<FileLinkHost> {
+    if !std::io::stdout().is_terminal() {
+        return None;
+    }
+    file_link_host()
+}
+
+fn needs_macos_file_link_fallback(terminal: &TerminalInfo) -> bool {
+    // WezTerm's default open-uri handler hands file URLs to /usr/bin/open
+    // without checking what a transcript label points to.
+    if terminal.name == TerminalName::WezTerm {
+        return true;
+    }
+    // A multiplexer can hide the terminal name. An explicitly identified
+    // client (such as Rex) takes precedence over inherited environment markers.
+    if terminal.name == TerminalName::Unknown {
+        return ["WEZTERM_VERSION", "WEZTERM_EXECUTABLE", "WEZTERM_PANE"]
+            .iter()
+            .any(|key| std::env::var_os(key).is_some_and(|value| !value.is_empty()));
+    }
+    // macOS Ghostty 1.4 checks untrusted OSC 8 targets before opening them.
+    // Keep sidebar clicks available if we cannot establish that protection.
+    // https://github.com/ghostty-org/ghostty/security/advisories/GHSA-cw69-wm67-5pv8
+    const SAFE_FILE_OPENER: semver::Version = semver::Version::new(1, 4, 0);
+    terminal.name == TerminalName::Ghostty && !reports_at_least(terminal, SAFE_FILE_OPENER)
+}
+
+fn file_link_host() -> Option<FileLinkHost> {
     let terminal = terminal_info();
-    terminal.name == TerminalName::Rex
-        && std::env::var_os("REX_BLOCK").is_some_and(|block| !block.is_empty())
-        && direct_file_session(&terminal)
+    if cfg!(target_os = "macos") && needs_macos_file_link_fallback(&terminal) {
+        return None;
+    }
+    let term = std::env::var("TERM").ok();
+    if terminal.name == TerminalName::Dumb
+        || term.as_deref() == Some("dumb")
+        || !pane_local_files(&terminal)
+        // A multiplexer or shell can replace VS Code's TERM_PROGRAM.
+        || std::env::var("REMOTE_CONTAINERS").as_deref() == Ok("true")
+        || std::env::var_os("WSL_INTEROP").is_some()
+        || std::env::var_os("WSL_DISTRO_NAME").is_some()
+        || (terminal.name == TerminalName::Rex
+            && std::env::var_os("REX_BLOCK").is_none_or(|block| block.is_empty()))
+    {
+        return None;
+    }
+    if screen_active() || attachable_session() || !is_direct_terminal(&terminal, term.as_deref()) {
+        // Never turn a local Windows drive into a UNC network share.
+        return codex_config::os_host_name()
+            .filter(|name| cfg!(unix) && name != "localhost")
+            .map(FileLinkHost::Named);
+    }
+    Some(FileLinkHost::Pane)
 }
 
 /// Only a local foreground terminal can associate a resume report with this PID.
@@ -390,21 +439,20 @@ pub(crate) fn forwards_copy_shortcut() -> bool {
     forwards_copy_shortcut_for(&terminal_info())
 }
 
+fn reports_at_least(terminal: &TerminalInfo, minimum: semver::Version) -> bool {
+    terminal
+        .version
+        .as_deref()
+        .and_then(|version| semver::Version::parse(version).ok())
+        .is_some_and(|version| version >= minimum)
+}
+
 pub(crate) fn forwards_copy_shortcut_for(terminal: &TerminalInfo) -> bool {
     terminal.multiplexer.is_none()
         && match terminal.name {
             // Since 1.2, both Ghostty's Cmd-C and Ctrl-Shift-C bindings are
             // "performable": they forward the key if Ghostty has no selection.
-            TerminalName::Ghostty => terminal
-                .version
-                .as_deref()
-                .and_then(|version| semver::Version::parse(version).ok())
-                .is_some_and(|version| {
-                    version
-                        >= semver::Version::new(
-                            /*major*/ 1, /*minor*/ 2, /*patch*/ 0,
-                        )
-                }),
+            TerminalName::Ghostty => reports_at_least(terminal, semver::Version::new(1, 2, 0)),
             // Kitty's Cmd-C uses copy_or_noop. Its Ctrl-Shift-C consumes the key.
             TerminalName::Kitty => cfg!(target_os = "macos"),
             // Windows Terminal's Copy action forwards its key when unselected,

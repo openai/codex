@@ -520,15 +520,18 @@ impl ChatWidget {
         &self.current_cwd
     }
 
-    /// Match the server-local workspace required by `preview_workspace`. The connection
-    /// to the app server may itself be remote, so use the thread's environment metadata.
+    /// The thread's single server-local environment. The server itself may be remote.
+    pub(crate) fn server_local_workspace(&self) -> Option<PathUri> {
+        self.default_environment_cwd
+            .as_ref()
+            .filter(|cwd| cwd.is_server_local)?
+            .path
+            .to_inferred_path_uri()
+    }
+
     pub(crate) fn has_preview_workspace(&self) -> bool {
-        self.default_environment_cwd.as_ref().is_some_and(|cwd| {
-            cwd.is_server_local
-                && cwd.path.to_inferred_path_uri().is_some_and(|path| {
-                    path.infer_path_convention()
-                        == Some(codex_utils_path_uri::PathConvention::Posix)
-                })
+        self.server_local_workspace().is_some_and(|path| {
+            path.infer_path_convention() == Some(codex_utils_path_uri::PathConvention::Posix)
         })
     }
 
