@@ -2,6 +2,7 @@
 //! Keeps CLI/runtime cwd precedence, remote-workspace checks, and interactive prompts aligned.
 //! Stored-backend settings stay with the candidate; active-backend resume refreshes preferences.
 
+use super::resume_preparation::ResumeSource;
 use super::*;
 use crate::onboarding::onboarding_screen::check_directory_trust;
 use crate::startup_draft::StartupDraftPump;
@@ -26,6 +27,16 @@ pub(super) fn resume_current_directory_availability(
 }
 
 impl App {
+    // Keep the original chat responsive to approvals. Retry by ID through its editable
+    // slash command queue so a rename cannot redirect the switch while the turn finishes.
+    fn queue_interactive_resume(&mut self, thread_id: ThreadId) {
+        self.chat_widget.queue_user_message_with_options(
+            format!("/resume {thread_id}").into(),
+            crate::bottom_pane::QueuedInputAction::ParseSlash,
+            Vec::new(),
+        );
+    }
+
     pub(super) fn resume_cwd_context<'a>(
         &'a self,
         target: &AppServerTarget,
@@ -60,7 +71,7 @@ impl App {
         tui: &mut tui::Tui,
         app_server: &mut AppServerSession,
         target_session: &SessionTarget,
-        source: super::resume_preparation::ResumeSource<'_>,
+        source: ResumeSource<'_>,
     ) -> std::result::Result<(Config, crate::local_settings::LocalSettings), AppRunControl> {
         if let Err(error) = target_session.ensure_backend(app_server.backend_id()) {
             self.add_session_picker_error(error.to_string());
@@ -69,7 +80,7 @@ impl App {
         // Active-backend resume keeps its existing eager settings refresh. A stored backend must
         // not replace the displayed conversation's settings before attachment succeeds.
         let (target, current_config, local_settings) = match source {
-            super::resume_preparation::ResumeSource::Active => {
+            ResumeSource::Active | ResumeSource::DuringTurn => {
                 self.refresh_in_memory_config_from_disk_best_effort("resuming a thread")
                     .await;
                 (
@@ -78,7 +89,7 @@ impl App {
                     self.local_settings.clone(),
                 )
             }
-            super::resume_preparation::ResumeSource::Backend(settings) => {
+            ResumeSource::Backend(settings) => {
                 let refreshed = async {
                     let config = self
                         .rebuild_config_for_cwd_from(
@@ -154,6 +165,8 @@ impl App {
                 return Err(AppRunControl::Continue);
             }
         }
+        let defer_resume =
+            matches!(source, ResumeSource::DuringTurn).then_some(target_session.thread_id);
         let resume_cwd = if target.uses_remote_workspace() {
             current_cwd.to_path_buf()
         } else {
@@ -164,6 +177,12 @@ impl App {
                     .await
                     .or_else(|| target_session.cwd.clone())
             };
+            if let Some(id) = defer_resume
+                && cwd.needs_prompt(history_cwd.as_deref())
+            {
+                self.queue_interactive_resume(id);
+                return Err(AppRunControl::Continue);
+            }
             let outcome = crate::session_resume::resolve_cwd_for_resume_or_fork(
                 tui,
                 &local_settings,
@@ -235,6 +254,7 @@ impl App {
                 &trust_cwd,
                 crate::onboarding::DirectoryTrustOptions {
                     resumed_thread: resumed_thread.as_ref(),
+                    defer_resume,
                     ..Default::default()
                 },
                 /*startup_draft*/ None,
@@ -310,6 +330,10 @@ impl App {
             AppRunControl::Continue
         })?;
         if result.should_exit {
+            if let Some(id) = options.defer_resume {
+                self.queue_interactive_resume(id);
+                return Err(AppRunControl::Continue);
+            }
             if options.cancel == Some(crate::onboarding::TrustCancelAction::CurrentTask) {
                 return Err(AppRunControl::Continue);
             }

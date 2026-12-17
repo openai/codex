@@ -2170,7 +2170,11 @@ impl App {
                 tui,
                 app_server,
                 &target_session,
-                super::resume_preparation::ResumeSource::Active,
+                if self.chat_widget.is_agent_turn_running() {
+                    super::resume_preparation::ResumeSource::DuringTurn
+                } else {
+                    super::resume_preparation::ResumeSource::Active
+                },
             )
             .await
         {

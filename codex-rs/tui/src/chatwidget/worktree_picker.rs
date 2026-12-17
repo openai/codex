@@ -76,6 +76,9 @@ impl ChatWidget {
                 },
                 SelectionItem {
                     name: "Create new Git worktree".to_string(),
+                    disabled_reason: self
+                        .is_user_turn_pending_or_running()
+                        .then(|| "Reopen this menu after the turn ends".to_string()),
                     description: Some(
                         "Create a separate checkout of this repository in another directory"
                             .to_string(),
@@ -92,6 +95,7 @@ impl ChatWidget {
             ],
             ..SelectionViewParams::picker()
         });
+        self.input_queue.wait_for_picker = self.is_agent_turn_running();
         self.request_redraw();
     }
 

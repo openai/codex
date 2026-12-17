@@ -31,6 +31,8 @@ use uuid::Uuid;
 pub(crate) struct DirectoryTrustOptions<'a> {
     pub resumed_thread: Option<&'a Thread>,
     pub cancel: Option<TrustCancelAction>,
+    /// Stop at the first interactive trust check so the caller can retry this resume when idle.
+    pub defer_resume: Option<codex_protocol::ThreadId>,
 }
 
 pub(crate) async fn check_directory_trust(
@@ -45,6 +47,7 @@ pub(crate) async fn check_directory_trust(
     let DirectoryTrustOptions {
         resumed_thread,
         cancel,
+        defer_resume,
     } = options;
     let connected = !matches!(target, AppServerTarget::Embedded);
     let mut consent = OnboardingResult::default();
@@ -91,6 +94,10 @@ pub(crate) async fn check_directory_trust(
             color_eyre::eyre::bail!(
                 "Folder trust changed. Reopen the destination with its restricted settings."
             );
+        }
+        if defer_resume.is_some() {
+            consent.should_exit = true;
+            return Ok(consent);
         }
         let remote_trust_key = (connected || project.trust_target != Path::new(&project.trust_key))
             .then_some(project.trust_key);

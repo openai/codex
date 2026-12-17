@@ -276,6 +276,10 @@ impl App {
                 &cwd,
                 crate::onboarding::DirectoryTrustOptions {
                     resumed_thread: resumed.as_ref(),
+                    defer_resume: (picker
+                        && same_backend
+                        && self.chat_widget.is_agent_turn_running())
+                    .then_some(id),
                     ..Default::default()
                 },
                 /*startup_draft*/ None,

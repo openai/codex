@@ -121,6 +121,7 @@ async fn unavailable_thread_routes_local_and_recovery_commands() -> Result<()> {
             );
         }
         assert!(dispatched, "{command}");
+        assert!(app.chat_widget.composer_is_empty(), "{command}");
         assert!(ops.try_recv().is_err(), "{command}");
     }
 

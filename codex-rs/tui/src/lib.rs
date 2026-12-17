@@ -2070,6 +2070,7 @@ async fn run_ratatui_app(
             onboarding::DirectoryTrustOptions {
                 resumed_thread: resumed_thread.as_ref(),
                 cancel: Some(onboarding::TrustCancelAction::StartupOverview),
+                ..Default::default()
             },
             Some(&mut startup_draft),
         )

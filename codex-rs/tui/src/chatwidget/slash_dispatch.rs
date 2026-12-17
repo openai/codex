@@ -235,6 +235,16 @@ impl ChatWidget {
         cmd: SlashCommand,
         source: SlashCommandDispatchSource,
     ) -> bool {
+        if matches!(cmd, SlashCommand::New | SlashCommand::Resume) {
+            // Only a started turn stays subscribed when navigating away.
+            let busy = self.turn_lifecycle.is_running_or_admitted() || self.review.is_review_mode;
+            let resumable =
+                self.is_agent_turn_running() && self.thread_id.is_some() && !self.config.ephemeral;
+            return self.has_pending_submission()
+                || self.pending_image_submission.is_some()
+                || (busy && !self.read_only_history && !resumable);
+        }
+
         if source == SlashCommandDispatchSource::Live && cmd.requires_dispatch_validation() {
             return self.is_user_turn_pending_or_running()
                 || (cmd == SlashCommand::Review
@@ -247,9 +257,7 @@ impl ChatWidget {
                 || (self.bottom_pane.is_task_running()
                     && (self.mcp_startup_status.is_none()
                         || self.input_queue.user_turn_pending_start))))
-            || (matches!(cmd, SlashCommand::Resume | SlashCommand::Cd)
-                && (self.input_queue.user_turn_pending_start
-                    || self.turn_lifecycle.agent_turn_running))
+            || (cmd == SlashCommand::Cd && self.input_queue.user_turn_pending_start)
             || (cmd == SlashCommand::Export && self.input_queue.suppress_queue_autosend)
     }
 
@@ -271,7 +279,10 @@ impl ChatWidget {
         if !self.ensure_side_command_allowed_outside_review(cmd) {
             return;
         }
-        if self.slash_command_blocked_by_active_task(cmd, source) {
+        // The full-screen picker stops polling for approvals. Named resumes skip it.
+        if self.slash_command_blocked_by_active_task(cmd, source)
+            || (cmd == SlashCommand::Resume && self.is_agent_turn_running())
+        {
             let message = format!(
                 "'/{}' is disabled while a task is in progress.",
                 cmd.command()
@@ -293,6 +304,11 @@ impl ChatWidget {
             self.bottom_pane
                 .set_composer_text(String::new(), Vec::new(), Vec::new());
             self.bottom_pane.drain_pending_submission_state();
+            if matches!(cmd, SlashCommand::New | SlashCommand::Resume)
+                && self.composer_is_vim_enabled()
+            {
+                self.bottom_pane.enable_vim_in_insert_mode();
+            }
         }
 
         match cmd {
@@ -1231,6 +1247,13 @@ impl ChatWidget {
             SlashCommand::Resume if !trimmed.is_empty() => {
                 self.app_event_tx
                     .send(AppEvent::ResumeSessionByIdOrName(args));
+                // A canceled switch leaves the following inputs on the original view.
+                if source == SlashCommandDispatchSource::Queued
+                    && self.has_queued_follow_up_messages()
+                {
+                    let hold = self.pause_input_for_resume_handoff();
+                    self.app_event_tx.send(AppEvent::ResumeQueuedInput(hold));
+                }
             }
             SlashCommand::Pets
                 if matches!(

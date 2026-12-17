@@ -2799,6 +2799,32 @@ async fn copy_action_reports_when_no_agent_response_exists() {
 }
 
 #[tokio::test]
+#[serial]
+async fn settings_menus_open_and_close_during_a_turn() {
+    let (mut chat, mut rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+    chat.thread_id = Some(ThreadId::new());
+    handle_turn_started(&mut chat, "turn-1");
+    let mut menus = Vec::new();
+    for command in ["/keymap", "/config", "/theme", "/tui", "/experimental"] {
+        chat.insert_str(command);
+        chat.handle_key_event(KeyCode::Enter.into());
+        let popup = render_bottom_popup(&chat, /*width*/ 80);
+        menus.push(popup.lines().next().unwrap().trim().to_string());
+        chat.handle_key_event(KeyCode::Esc.into());
+        assert!(chat.no_modal_or_popup_active(), "{command}");
+    }
+    insta::assert_snapshot!(menus.join(", "), @"Keymap, Configuration, Select Syntax Theme, TUI mode for next launch, Experimental features");
+    chat.insert_str("/vim");
+    chat.handle_key_event(KeyCode::Enter.into());
+    assert!(chat.composer_is_vim_enabled());
+    assert!(chat.is_agent_turn_running());
+    assert!(op_rx.try_recv().is_err());
+    while let Ok(event) = rx.try_recv() {
+        assert!(!matches!(event, AppEvent::CodexOp(Op::Interrupt)));
+    }
+}
+
+#[tokio::test]
 async fn slash_keymap_offers_change_host_only_with_an_alternate_backend() {
     let (mut chat, _rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
     chat.set_feature_enabled(Feature::TuiMultiBackend, /*enabled*/ true);
@@ -2892,8 +2918,11 @@ async fn slash_keymap_capture_can_capture_app_shortcuts() {
 #[tokio::test]
 async fn slash_keymap_debug_opens_keypress_inspector() {
     let (mut chat, mut rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
-
-    chat.dispatch_command_with_args(SlashCommand::Keymap, "debug".to_string(), Vec::new());
+    chat.thread_id = Some(ThreadId::new());
+    handle_turn_started(&mut chat, "turn-1");
+    queue_composer_text_with_tab(&mut chat, "/clear");
+    chat.insert_str("/keymap debug");
+    chat.handle_key_event(KeyCode::Enter.into());
 
     let popup = render_bottom_popup(&chat, /*width*/ 80);
     assert!(popup.contains("Keypress Inspector"));
@@ -2906,6 +2935,14 @@ async fn slash_keymap_debug_opens_keypress_inspector() {
         "debug inspector should open without transcript messages"
     );
     assert!(op_rx.try_recv().is_err(), "expected no core op to be sent");
+
+    handle_turn_completed(&mut chat, "turn-1", /*duration_ms*/ None);
+    assert!(chat.has_active_modal());
+    chat.handle_key_event(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+    assert_eq!(chat.queued_user_message_texts(), ["/clear"]);
+    let _ = drain_insert_history(&mut rx);
+    chat.maybe_send_next_queued_input();
+    assert!(chat.queued_user_message_texts().is_empty());
 }
 
 #[tokio::test]
@@ -3248,6 +3285,29 @@ async fn slash_clear_requests_ui_clear_when_idle() {
 }
 
 #[tokio::test]
+async fn session_commands_can_leave_a_running_thread_but_preserve_pending_input() {
+    for command in ["/new", "/new named", "/resume named"] {
+        let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+        chat.thread_id = Some(ThreadId::new());
+        chat.input_queue.user_turn_pending_start = true;
+        chat.insert_str(command);
+        chat.handle_key_event(KeyCode::Enter.into());
+        assert_eq!(chat.bottom_pane.composer_text(), command);
+        assert_eq!(drain_insert_history(&mut rx).len(), 1);
+        handle_turn_started(&mut chat, "turn-1");
+        chat.handle_key_event(KeyCode::Enter.into());
+        assert_eq!(chat.bottom_pane.composer_text(), "");
+        assert_matches!(rx.try_recv(), Ok(AppEvent::FollowTranscript));
+        assert_matches!(
+            (command, rx.try_recv().unwrap()),
+            ("/new", AppEvent::NewSession { name: None })
+                | ("/new named", AppEvent::NewSession { name: Some(_) })
+                | ("/resume named", AppEvent::ResumeSessionByIdOrName(_))
+        );
+    }
+}
+
+#[tokio::test]
 async fn slash_new_with_name_requests_named_session() {
     let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
     chat.bottom_pane
@@ -3525,6 +3585,7 @@ async fn slash_memories_opens_memory_menu() {
     let (mut chat, mut rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
     chat.set_feature_enabled(Feature::MemoryTool, /*enabled*/ true);
 
+    handle_turn_started(&mut chat, "turn-1");
     chat.dispatch_command(SlashCommand::Memories);
 
     assert!(render_bottom_popup(&chat, /*width*/ 80).contains("Use memories"));
@@ -3539,6 +3600,11 @@ async fn slash_resume_opens_picker_while_mcp_startup_is_running() {
 
     chat.dispatch_command(SlashCommand::Resume);
 
+    assert_matches!(rx.try_recv(), Ok(AppEvent::OpenResumePicker));
+
+    chat.turn_lifecycle.admitted_turn_id = Some("missing".into());
+    chat.pause_unavailable_thread();
+    chat.dispatch_command(SlashCommand::Resume);
     assert_matches!(rx.try_recv(), Ok(AppEvent::OpenResumePicker));
 }
 
@@ -3659,6 +3725,7 @@ async fn disabling_pets_hides_the_command_and_blocks_typed_and_queued_aliases() 
 async fn slash_pets_opens_picker() {
     let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
     force_pet_image_support(&mut chat);
+    handle_turn_started(&mut chat, "turn-1");
 
     chat.dispatch_command(SlashCommand::Pets);
 
@@ -3674,6 +3741,9 @@ async fn slash_pets_opens_picker() {
 async fn slash_pets_with_arg_selects_named_pet() {
     let (mut chat, mut rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
     force_pet_image_support(&mut chat);
+    chat.thread_id = Some(ThreadId::new());
+    handle_turn_started(&mut chat, "turn-1");
+    chat.queue_user_message("next prompt".into());
 
     chat.bottom_pane
         .set_composer_text("/pets chefito".to_string(), Vec::new(), Vec::new());
@@ -3685,6 +3755,14 @@ async fn slash_pets_with_arg_selects_named_pet() {
         Ok(AppEvent::PetSelected { pet_id }) if pet_id == "chefito"
     );
     assert_matches!(op_rx.try_recv(), Err(TryRecvError::Empty));
+    handle_turn_completed(&mut chat, "turn-1", /*duration_ms*/ None);
+    let request = chat.show_pet_selection_loading_popup();
+    assert_matches!(rx.try_recv(), Ok(AppEvent::ResumeQueuedInput(_)));
+    chat.maybe_send_next_queued_input();
+    assert_eq!(chat.queued_user_message_texts(), ["next prompt"]);
+    assert!(chat.finish_pet_selection_loading_popup(request));
+    chat.pre_draw_tick();
+    assert!(chat.queued_user_message_texts().is_empty());
 }
 
 #[tokio::test]

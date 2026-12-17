@@ -36,6 +36,8 @@ async fn slash_new_and_fork_offer_checkout_choices_inside_local_git_repository()
     assert!(popup.contains("Create new Git worktree"), "popup: {popup}");
     assert_matches!(rx.try_recv(), Err(TryRecvError::Empty));
     chat.handle_key_event(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    chat.thread_id = Some(ThreadId::new());
+    handle_turn_started(&mut chat, "turn-1");
     chat.has_alternate_backend = true;
     chat.bottom_pane
         .set_composer_text("/new named".into(), Vec::new(), Vec::new());
@@ -47,8 +49,25 @@ async fn slash_new_and_fork_offer_checkout_choices_inside_local_git_repository()
     assert!(!chat.has_active_modal());
     assert_eq!(name.as_deref(), Some("named"));
     chat.open_session_checkout_picker(crate::app_event::ManagedWorktreeMode::New, name);
+    insta::assert_snapshot!(render_bottom_popup(&chat, /*width*/ 110), @r"
+      Where should the new conversation run?
+
+
+    › 1. Use current Git worktree            Keep using the current working directory
+         Create new Git worktree (disabled)  Create a separate checkout of this repository in another directory
+                                             (disabled: Reopen this menu after the turn ends)
+
+      enter select · esc back
+    ");
+    chat.handle_key_event(KeyCode::Char('2').into());
+    assert_matches!(rx.try_recv(), Err(TryRecvError::Empty));
+    chat.queue_user_message("next prompt".into());
+    handle_turn_completed(&mut chat, "turn-1", /*duration_ms*/ None);
+    let _ = drain_insert_history(&mut rx);
     chat.handle_key_event(KeyEvent::new(KeyCode::Char('1'), KeyModifiers::NONE));
     assert_matches!(rx.try_recv(), Ok(AppEvent::NewSessionInCurrentWorktree { name: Some(name) }) if name == "named");
+    assert!(chat.pop_next_queued_user_message().is_some());
+    assert_matches!(rx.try_recv(), Ok(AppEvent::ResumeQueuedInput(_)));
     chat.bottom_pane
         .set_composer_text("/fork named".into(), Vec::new(), Vec::new());
     chat.handle_key_event(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));

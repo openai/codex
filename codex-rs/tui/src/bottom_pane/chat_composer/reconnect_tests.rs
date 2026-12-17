@@ -213,7 +213,11 @@ fn unavailable_thread_dispatches_recovery_and_local_commands() {
             ),
             InputResult::Command(command),
         );
-        assert_eq!(composer.current_text(), "");
+        let draft = match command {
+            SlashCommand::New | SlashCommand::Resume => format!("/{}", command.command()),
+            _ => String::new(),
+        };
+        assert_eq!(composer.current_text(), draft);
         if command == SlashCommand::Status {
             composer.handle_restricted_key(
                 KeyCode::F(7).into(),
@@ -615,9 +619,9 @@ fn disconnected_completion_checks_the_full_command_and_task_state() {
     composer.handle_paste("/config".into());
     assert_eq!(
         composer.handle_restricted_key(KeyCode::Enter.into(), mode),
-        InputResult::None
+        InputResult::Command(SlashCommand::Config)
     );
-    assert_eq!(composer.current_text(), "/config");
+    assert_eq!(composer.current_text(), "");
 }
 
 #[test]

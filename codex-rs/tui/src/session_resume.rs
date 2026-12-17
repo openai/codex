@@ -32,6 +32,12 @@ pub(crate) struct ResumeCwdContext<'path> {
     pub(crate) mode: Option<ResumeCwdMode>,
 }
 
+impl ResumeCwdContext<'_> {
+    pub(crate) fn needs_prompt(&self, history_cwd: Option<&Path>) -> bool {
+        self.mode.is_none() && history_cwd.is_some_and(|cwd| cwds_differ(self.current_cwd, cwd))
+    }
+}
+
 pub(crate) fn effective_resume_cwd_mode(
     configured_mode: Option<ResumeCwdMode>,
     cwd_override: Option<&Path>,
@@ -101,13 +107,7 @@ pub(crate) async fn resolve_cwd_for_resume_or_fork(
         }
         return Ok(ResolveCwdOutcome::Continue(None));
     };
-    match cwd_context.mode {
-        Some(ResumeCwdMode::Session) => {
-            return Ok(ResolveCwdOutcome::Continue(Some(history_cwd)));
-        }
-        Some(ResumeCwdMode::Current) | None => {}
-    }
-    if cwds_differ(cwd_context.current_cwd, &history_cwd) {
+    if cwd_context.needs_prompt(Some(&history_cwd)) {
         let selection_outcome = cwd_prompt::run_cwd_selection_prompt(
             tui,
             local_settings,

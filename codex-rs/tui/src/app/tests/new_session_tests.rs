@@ -69,6 +69,106 @@ async fn session_lookup_distinguishes_missing_and_unreadable_rollouts() -> color
 }
 
 #[tokio::test]
+async fn interactive_named_resume_waits_for_the_source_turn_and_keeps_approvals_live() -> Result<()>
+{
+    // With a remembered directory the first interactive step is folder consent.
+    for settings in ["", "[tui]\nresume_cwd = 'session'\n"] {
+        let (mut app, mut events, _ops) = make_test_app_with_channels().await;
+        std::fs::write(&app.local_settings.user_config_path, settings)?;
+        let destination = tempdir()?;
+        crate::legacy_core::config::set_project_trust_level(
+            app.config.codex_home.as_path(),
+            destination.path(),
+            codex_protocol::config_types::TrustLevel::Untrusted,
+        )
+        .map_err(std::io::Error::other)?;
+        let id = crate::tests::write_session_rollout(
+            app.config.codex_home.as_path(),
+            "2025-01-02T10-00-00",
+            "2025-01-02T10:00:00Z",
+            "saved session",
+            &app.config.model_provider_id,
+            destination.path(),
+        )?;
+        let mut server = crate::start_embedded_app_server_for_picker(&app.config).await?;
+        let mut tui = crate::tui::test_support::make_test_tui()?;
+        let source = ThreadId::new();
+        app.configure_test_session_quiet(test_thread_session(source, app.config.cwd.to_path_buf()));
+        app.chat_widget.handle_server_notification(
+            turn_started_notification(source, "turn"),
+            /*replay_kind*/ None,
+        );
+        app.chat_widget.insert_str("another draft");
+        let resume = AppEvent::ResumeSessionByIdOrName(id.to_string());
+        Box::pin(app.handle_event(&mut tui, &mut server, resume)).await?;
+        assert_eq!(
+            app.chat_widget.thread_id(),
+            Some(source),
+            "settings {settings:?}"
+        );
+        assert_eq!(
+            app.chat_widget.queued_user_message_texts(),
+            [format!("/resume {id}")]
+        );
+        let rendered = render_bottom_popup(&app.chat_widget, /*width*/ 100);
+        let queued = rendered
+            .lines()
+            .find(|line| line.contains("/resume"))
+            .expect("queued resume is visible")
+            .trim()
+            .replace(&id.to_string(), "<target>");
+        insta::allow_duplicates! {
+            insta::assert_snapshot!(queued, @"↳ /resume <target>");
+        }
+
+        assert!(app.chat_widget.queue_user_message_with_options(
+            "later message".into(),
+            crate::bottom_pane::QueuedInputAction::Plain,
+            Vec::new(),
+        ));
+        let request = exec_approval_request(source, "turn", "call", /*approval_id*/ None);
+        app.threads
+            .pending_app_server_requests
+            .note_server_request(&request);
+        app.handle_thread_event_now(ThreadBufferedEvent::Request(Box::new(request)));
+        assert!(app.chat_widget.has_active_view());
+        app.chat_widget.handle_key_event(KeyCode::Char('y').into());
+        let response =
+            std::iter::from_fn(|| events.try_recv().ok()).find_map(|event| match event {
+                AppEvent::SubmitThreadOp { thread_id, .. } => Some(thread_id),
+                _ => None,
+            });
+        assert_eq!(response, Some(source));
+        app.chat_widget.handle_server_notification(
+            turn_completed_notification(source, "turn", TurnStatus::Completed),
+            /*replay_kind*/ None,
+        );
+        let mut attempts = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            match event {
+                AppEvent::ResumeSessionByIdOrName(target) => {
+                    attempts.push(target);
+                    assert!(!app.chat_widget.maybe_send_next_queued_input());
+                }
+                // No switch on cancellation. Let the scoped release reach the original chat.
+                release @ AppEvent::ResumeQueuedInput(_) => {
+                    Box::pin(app.handle_event(&mut tui, &mut server, release)).await?;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(attempts, [id.to_string()]);
+        assert!(app.chat_widget.queued_user_message_texts().is_empty());
+        assert_eq!(
+            app.chat_widget.composer_text_with_pending(),
+            "another draft"
+        );
+        server.shutdown().await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn cloud_resume_by_id_points_to_picker_for_unopened_chat() -> Result<()> {
     let (mut app, mut events, _ops) = make_test_app_with_channels().await;
     let (client, mut commands, _events) =

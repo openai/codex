@@ -419,7 +419,7 @@ impl ChatWidget {
         }
         self.pet_selection_load_request_id = None;
         self.bottom_pane
-            .dismiss_active_view_if_id(PET_SELECTION_LOADING_VIEW_ID);
+            .dismiss_view_by_id(PET_SELECTION_LOADING_VIEW_ID);
         true
     }
 
