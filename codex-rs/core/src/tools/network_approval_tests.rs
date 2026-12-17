@@ -61,7 +61,7 @@ async fn execution_cancellation_respects_network_approval_boundary(
         }
 
         async fn run(
-            self: Arc<Self>,
+            self,
             _session: Arc<Session>,
             _ctx: Arc<crate::session::turn_context::TurnContext>,
             _input: Vec<crate::session::TurnInput>,

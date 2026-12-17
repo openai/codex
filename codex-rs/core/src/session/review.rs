@@ -152,11 +152,6 @@ pub(super) async fn spawn_review_thread(
             text: resolved.prompt,
         },
     };
-    let input = vec![TurnInput::UserInput {
-        metadata: Default::default(),
-        content: vec![review_prompt],
-        client_id: None,
-    }];
     let tc = Arc::new(review_turn_context);
     if tc
         .initial_environments
@@ -181,6 +176,12 @@ pub(super) async fn spawn_review_thread(
     // TODO(ccunningham): Review turns currently rely on `spawn_task` for TurnComplete but do not
     // emit a parent TurnStarted. Consider giving review a full parent turn lifecycle
     // (TurnStarted + TurnComplete) for consistency with other standalone tasks.
-    sess.start_task(Arc::clone(&tc), input, ReviewTask::new())
-        .await;
+    sess.start_task(
+        tc,
+        Vec::new(),
+        ReviewTask {
+            prompt: review_prompt,
+        },
+    )
+    .await;
 }

@@ -1,4 +1,3 @@
-use std::borrow::Cow;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::ops::ControlFlow;
@@ -19,17 +18,13 @@ use crate::compact_remote_v2::run_inline_remote_auto_compact_task as run_inline_
 use crate::connectors;
 use crate::context::ContextualUserFragment;
 use crate::context::UserVerificationNotice;
-use crate::context::world_state::AdditionalContextState;
 use crate::context_manager::rejected_audio;
 use crate::cyber_access_program;
 use crate::environment_selection::TurnEnvironmentSnapshot;
 use crate::feedback_tags;
 use crate::hook_environment_executor::with_environment_hooks;
 use crate::hook_runtime::drain_async_hook_results;
-use crate::hook_runtime::inspect_pending_input;
 use crate::hook_runtime::legacy_notify_input_messages;
-use crate::hook_runtime::record_additional_contexts;
-use crate::hook_runtime::record_pending_input;
 use crate::hook_runtime::run_legacy_after_agent_hook;
 use crate::hook_runtime::run_pending_session_start_hooks;
 use crate::hook_runtime::run_turn_stop_hooks;
@@ -49,7 +44,6 @@ use crate::responses_retry::is_terminal_sampling_outcome;
 use crate::responses_retry::terminal_error_event;
 use crate::rollout_budget::ResponseWork;
 use crate::rollout_budget::TurnWork;
-use crate::session::InputQueueEntry;
 use crate::session::PreviousTurnSettings;
 use crate::session::SubmittedAdditionalContext;
 use crate::session::TurnInput;
@@ -59,6 +53,10 @@ use crate::session::sampling_interrupt::SamplingInterrupt;
 use crate::session::session::Session;
 use crate::session::step_context::StepContext;
 use crate::session::turn_context::TurnContext;
+use crate::session::turn_recording::Recording;
+use crate::session::turn_recording::run_hooks_and_record_input_entries;
+use crate::session::turn_recording::turn_input_has_uploaded_audio_file;
+use crate::session::turn_recording::unsupported_uploaded_audio_error;
 use crate::skills::emit_explicit_skill_invocations;
 use crate::stream_events_utils::AssistantText;
 use crate::stream_events_utils::HandleOutputCtx;
@@ -110,19 +108,14 @@ use codex_protocol::error::CodexErr;
 use codex_protocol::error::CodexErrorDetails;
 use codex_protocol::error::Result as CodexResult;
 use codex_protocol::error::UsageLimitReachedError;
-use codex_protocol::items::FunctionCallOutputItem;
-use codex_protocol::items::FunctionCallOutputKind;
 use codex_protocol::items::PlanItem;
 use codex_protocol::items::TurnItem;
 use codex_protocol::items::build_hook_prompt_message;
 use codex_protocol::models::BaseInstructions;
 use codex_protocol::models::ContentItem;
-use codex_protocol::models::FunctionCallOutputBody;
 use codex_protocol::models::MessagePhase;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::openai_models::InputModality;
-use codex_protocol::openai_models::ModelInfo;
-use codex_protocol::protocol::AdditionalContextKind;
 use codex_protocol::protocol::AgentMessageContentDeltaEvent;
 use codex_protocol::protocol::AgentReasoningSectionBreakEvent;
 use codex_protocol::protocol::CodexErrorInfo;
@@ -257,7 +250,7 @@ pub(crate) async fn run_turn(
             &model_info,
             Some(&input),
             /*pending_input*/ &[],
-            PersistContext::TurnStart,
+            Recording::Live(PersistContext::TurnStart),
         )
         .await;
         return match result {
@@ -313,7 +306,7 @@ pub(crate) async fn run_turn(
             &turn_context.capture_current_model_info(),
             Some(&input),
             /*pending_input*/ &[],
-            PersistContext::Standard,
+            Recording::Live(PersistContext::Standard),
         )
         .await;
         if crate::tasks::ends_turn_as_interrupted(&err) {
@@ -363,7 +356,7 @@ pub(crate) async fn run_turn(
                     &turn_context.capture_current_model_info(),
                     Some(&input),
                     /*pending_input*/ &[],
-                    PersistContext::Standard,
+                    Recording::Live(PersistContext::Standard),
                 )
                 .await;
                 return Err(err.into());
@@ -392,7 +385,7 @@ pub(crate) async fn run_turn(
                 &turn_context.capture_current_model_info(),
                 Some(&input),
                 /*pending_input*/ &[],
-                PersistContext::Standard,
+                Recording::Live(PersistContext::Standard),
             )
             .await;
             return Err(err);
@@ -473,7 +466,7 @@ pub(crate) async fn run_turn(
         &first_step_context.settings.model_info,
         Some(&input),
         /*pending_input*/ &[],
-        PersistContext::TurnStart,
+        Recording::Live(PersistContext::TurnStart),
     )
     .await?
     .blocked
@@ -619,7 +612,7 @@ pub(crate) async fn run_turn(
             &turn_context.capture_current_model_info(),
             /*initial_input*/ None,
             &pending_input,
-            PersistContext::SteeredUserInput,
+            Recording::Live(PersistContext::SteeredUserInput),
         )
         .await?
         .blocked
@@ -1314,241 +1307,6 @@ async fn turn_diff_display_roots(step_context: &StepContext) -> Vec<(String, Pat
         display_roots.push((turn_environment.selection.environment_id.clone(), root));
     }
     display_roots
-}
-
-#[derive(Debug)]
-pub(crate) struct RecordedInputs {
-    blocked: bool,
-    pub(crate) deferred_mail_sequence: Option<u64>,
-}
-
-#[instrument(name = "run_hooks_and_record_inputs", level = "trace", skip_all)]
-pub(crate) async fn run_hooks_and_record_input_entries(
-    sess: &Arc<Session>,
-    turn_context: &Arc<TurnContext>,
-    model_info: &ModelInfo,
-    initial_input: Option<&[TurnInput]>,
-    pending_input: &[InputQueueEntry],
-    persist_context: PersistContext,
-) -> CodexResult<RecordedInputs> {
-    if let Some(pending) = turn_context.extension_data.get::<PendingToolContext>()
-        && can_record_input(sess)
-    {
-        let sections = std::mem::take(&mut *pending.lock().await);
-        for section in sections {
-            let mut input = crate::context::world_state::WorldState::default();
-            input.add_section(section);
-            sess.record_input_world_state(turn_context, model_info, input)
-                .await;
-        }
-    }
-    // A started turn owns one initial submission; consume its context exactly once.
-    let initial_context = turn_context
-        .extension_data
-        .remove::<SubmittedAdditionalContext>();
-    // An empty original submission can deliver context by itself; missing input
-    // means its original submission is no longer available for delivery.
-    if matches!(initial_input, Some([]))
-        && let Some(context) = initial_context.as_deref()
-        && can_record_input(sess)
-    {
-        record_delivered_additional_context(sess, turn_context, model_info, context).await;
-        // A scheduled turn can get its entire prompt from additional context.
-        // WorldState can truncate long values or skip unchanged ones. Save the
-        // full prompt on each turn so clients can show it alongside the reply
-        // when they reload the conversation.
-        if let Some(source) = sess.services.extensions.context_only_input_source()
-            && let Some(entry) = context.0.get(source)
-            && entry.kind == AdditionalContextKind::Untrusted
-        {
-            let item = TurnItem::FunctionCallOutput(FunctionCallOutputItem {
-                id: Uuid::now_v7().to_string(),
-                name: source.to_owned(),
-                namespace: Some("agent".to_owned()),
-                output: FunctionCallOutputBody::Text(entry.value.clone()),
-                kind: Some(FunctionCallOutputKind::Automation),
-                is_steer: false,
-            });
-            sess.emit_turn_item_started(turn_context, &item).await;
-            sess.emit_turn_item_completed(turn_context, item).await;
-        }
-    }
-    let initial_input = initial_input.unwrap_or_default();
-    // A forced interrupt can drop the drained batch while a checkpoint is waiting.
-    // Record hosted follow-ups and their injected corrections before that wait.
-    let batch_hosted_mail = persist_context == PersistContext::SteeredUserInput
-        && turn_context.config.multi_agent_v2.disable_native_tools
-        && pending_input.iter().any(|entry| matches!(
-            &entry.input,
-            TurnInput::ResponseItem(item) if matches!(item.item, ResponseItem::AgentMessage { .. })
-        ));
-    let mut checkpoint_agent_mail = false;
-    let mut deferred_mail_sequence = None;
-    let mut blocked_input = false;
-    let mut accepted_user_input = false;
-    let mut input_error = None;
-    for input_item in recordable_inputs(
-        sess,
-        model_info,
-        initial_input,
-        pending_input,
-        initial_context.as_deref(),
-    ) {
-        let (input_item, additional_context) = input_item?;
-        let hook_outcome = inspect_pending_input(sess, turn_context, &input_item).await;
-        let realtime_handoff_id = match input_item.as_ref() {
-            TurnInput::UserInput { metadata, .. } => metadata.realtime_handoff_id,
-            _ => None,
-        };
-        if hook_outcome.should_stop {
-            if let Some(id) = realtime_handoff_id {
-                sess.reject_realtime_handoff(id).await;
-            }
-            blocked_input = true;
-            record_additional_contexts(sess, turn_context, hook_outcome.additional_contexts).await;
-        } else {
-            if let Some(context) = additional_context {
-                record_delivered_additional_context(sess, turn_context, model_info, context).await;
-            } else {
-                sess.record_submission_context(turn_context, model_info, /*section*/ None)
-                    .await;
-            }
-            if batch_hosted_mail
-                && let TurnInput::InterAgentCommunication(mail) = input_item.as_ref()
-            {
-                sess.record_inter_agent_communication(turn_context, model_info, mail.clone())
-                    .await;
-                record_additional_contexts(sess, turn_context, hook_outcome.additional_contexts)
-                    .await;
-                checkpoint_agent_mail = true;
-                continue;
-            }
-            // Tool outputs retain their durability barrier, including in mixed input batches.
-            let input_persist_context = if persist_context == PersistContext::SteeredUserInput
-                && matches!(input_item.as_ref(), TurnInput::FunctionCallOutput { .. })
-            {
-                PersistContext::Standard
-            } else {
-                persist_context
-            };
-            let is_user_input = matches!(input_item.as_ref(), TurnInput::UserInput { content, .. } if !content.is_empty());
-            let is_deferred_mail = persist_context == PersistContext::Standard
-                && turn_context.config.multi_agent_v2.disable_native_tools
-                && matches!(
-                    input_item.as_ref(),
-                    TurnInput::ResponseItem(item) if item.metadata.is_none()
-                        && super::inject::plaintext_agent_messages([&item.item]).is_some()
-                );
-            match record_pending_input(
-                sess,
-                turn_context,
-                model_info,
-                input_item.into_owned(),
-                hook_outcome.additional_contexts,
-                input_persist_context,
-            )
-            .await
-            {
-                Ok(sequence) if is_deferred_mail => deferred_mail_sequence = sequence,
-                Ok(_) => accepted_user_input |= is_user_input,
-                Err(error) => {
-                    // The batch has left the queue. Persist its unrelated siblings before failing.
-                    input_error.get_or_insert(error);
-                }
-            }
-        }
-    }
-    if checkpoint_agent_mail {
-        sess.ensure_rollout_materialized(persist_context).await;
-    }
-    // The batch has left the input queue. Persist every accepted item before the
-    // optional lookup can suspend this task long enough for an interrupt to abort it.
-    if !initial_input.is_empty() || !pending_input.is_empty() {
-        super::file_audio::resolve_pending(sess).await;
-    }
-    if let Some(error) = input_error {
-        sess.conversation.stop_for_history_recovery().await;
-        return Err(CodexErr::Io(error));
-    }
-    Ok(RecordedInputs {
-        blocked: blocked_input && !accepted_user_input,
-        deferred_mail_sequence,
-    })
-}
-
-pub(crate) async fn record_delivered_additional_context(
-    sess: &Session,
-    turn_context: &TurnContext,
-    model_info: &ModelInfo,
-    context: &SubmittedAdditionalContext,
-) {
-    let section = AdditionalContextState::new(
-        &context.0,
-        sess.enabled(Feature::UntrustedAsToolOutput),
-        &turn_context.session_telemetry,
-        &sess.context_ids,
-    );
-    sess.record_submission_context(turn_context, model_info, Some(section))
-        .await;
-}
-
-pub(super) type PendingToolContext = tokio::sync::Mutex<Vec<AdditionalContextState>>;
-
-/// Yields usable input with its context in order, then reports unsupported audio after valid siblings can be recorded.
-pub(crate) fn recordable_inputs<'a>(
-    sess: &Session,
-    model_info: &ModelInfo,
-    initial_input: &'a [TurnInput],
-    pending_input: &'a [InputQueueEntry],
-    initial_context: Option<&'a SubmittedAdditionalContext>,
-) -> impl Iterator<Item = CodexResult<(Cow<'a, TurnInput>, Option<&'a SubmittedAdditionalContext>)>>
-{
-    let input = initial_input
-        .iter()
-        .enumerate()
-        .map(move |(index, item)| (item, initial_context.filter(|_| index == 0)))
-        .chain(pending_input.iter().map(InputQueueEntry::input_and_context));
-    let rejected_audio = !model_info.input_modalities.contains(&InputModality::Audio)
-        && input
-            .clone()
-            .any(|(item, _)| turn_input_has_uploaded_audio_file(item));
-    let can_record = can_record_input(sess);
-    input
-        .filter_map(move |(item, context)| {
-            if !can_record {
-                return None;
-            }
-            let mut item = Cow::Borrowed(item);
-            if rejected_audio
-                && turn_input_has_uploaded_audio_file(&item)
-                && let TurnInput::UserInput { content, .. } = item.to_mut()
-            {
-                content.retain(|part| !part.is_uploaded_audio_file());
-                if content.is_empty() {
-                    return None;
-                }
-            }
-            Some(Ok((item, context)))
-        })
-        .chain(rejected_audio.then(|| Err(unsupported_uploaded_audio_error())))
-}
-
-fn can_record_input(sess: &Session) -> bool {
-    // Only finalized evidence may enter reusable Guardian history.
-    sess.services
-        .thread_extension_data
-        .get::<crate::guardian::PendingReviewContext>()
-        .is_none()
-}
-
-fn turn_input_has_uploaded_audio_file(input: &TurnInput) -> bool {
-    matches!(input, TurnInput::UserInput { content, .. } if content.iter().any(ResolvedUserInput::is_uploaded_audio_file))
-}
-
-fn unsupported_uploaded_audio_error() -> CodexErr {
-    CodexErr::UnsupportedOperation(
-        "The selected model does not support uploaded audio. Choose an audio-capable model or remove the attachment.".to_string(),
-    )
 }
 
 fn user_input_items<'a>(

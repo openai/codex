@@ -20,7 +20,8 @@ use crate::session::TurnInput;
 use crate::session::UserInputMetadata;
 use crate::session::step_context::StepContext;
 use crate::session::tests::make_session_and_context;
-use crate::session::turn::run_hooks_and_record_input_entries;
+use crate::session::turn_recording::Recording;
+use crate::session::turn_recording::run_hooks_and_record_input_entries;
 
 const WAV: &str =
     "data:audio/wav;base64,UklGRiYAAABXQVZFZm10IBAAAAABAAEAwF0AAIC7AAACABAAZGF0YQIAAAAAAA==";
@@ -234,7 +235,7 @@ async fn cancelling_pending_asr_preserves_the_drained_batch(steer: Steer) {
             turn.model_info(),
             /*initial_input*/ None,
             &inputs,
-            PersistContext::SteeredUserInput,
+            Recording::Live(PersistContext::SteeredUserInput),
         ),
     )
     .await

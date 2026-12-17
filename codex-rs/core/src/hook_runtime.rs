@@ -30,11 +30,8 @@ use codex_hooks::hook_handler_type_label;
 use codex_otel::HOOK_RUN_DURATION_METRIC;
 use codex_otel::HOOK_RUN_METRIC;
 use codex_protocol::SessionId;
-use codex_protocol::items::FunctionCallOutputItem;
-use codex_protocol::items::TurnItem;
 use codex_protocol::models::ContentItem;
 use codex_protocol::models::ResponseItem;
-use codex_protocol::openai_models::ModelInfo;
 use codex_protocol::protocol::AskForApproval;
 use codex_protocol::protocol::CodexErrorInfo;
 use codex_protocol::protocol::EventMsg;
@@ -52,7 +49,6 @@ use codex_protocol::protocol::SessionSource;
 use codex_protocol::protocol::SubAgentSource;
 use codex_protocol::protocol::WarningEvent;
 use codex_rollout::state_db;
-use codex_thread_store::PersistContext;
 use codex_thread_store::ReadThreadParams;
 use codex_user_input::ResolvedUserInput;
 use codex_utils_absolute_path::AbsolutePathBuf;
@@ -70,7 +66,6 @@ use crate::event_mapping::user_input_parts;
 use crate::guardian::GuardianReviewContext;
 use crate::hook_environment_executor::with_environment_hooks;
 use crate::hook_environment_executor::with_tool_environment_hooks;
-use crate::session::InputOrigin;
 use crate::session::TurnInput;
 use crate::session::session::Session;
 use crate::session::step_context::StepContext;
@@ -82,6 +77,7 @@ use crate::tools::registry::PreToolUsePayload;
 use crate::tools::sandboxing::PermissionRequestPayload;
 use crate::turn_metadata::ExecutionMetadata;
 
+#[derive(Default)]
 pub(crate) struct HookRuntimeOutcome {
     pub should_stop: bool,
     pub additional_contexts: Vec<codex_hooks::HookContext>,
@@ -781,9 +777,26 @@ pub(crate) async fn inspect_pending_input(
     sess: &Arc<Session>,
     turn_context: &Arc<TurnContext>,
     pending_input_item: &TurnInput,
+    interrupted: bool,
 ) -> HookRuntimeOutcome {
     match pending_input_item {
         TurnInput::UserInput { content, .. } => {
+            let current_hooks = || {
+                with_environment_hooks(
+                    sess,
+                    turn_context,
+                    &turn_context.initial_environments.refresh_readiness(),
+                )
+            };
+            if interrupted {
+                // The caller must resubmit a prompt with an unrun hook.
+                return HookRuntimeOutcome {
+                    should_stop: current_hooks()
+                        .execution_mode_for_event(HookEventName::UserPromptSubmit)
+                        .is_some(),
+                    ..Default::default()
+                };
+            }
             let request = UserPromptSubmitRequest {
                 session_id: sess.session_id().into(),
                 turn_id: turn_context.sub_id.clone(),
@@ -798,11 +811,7 @@ pub(crate) async fn inspect_pending_input(
                     .filter_map(ResolvedUserInput::as_text)
                     .collect(),
             };
-            let hooks = with_environment_hooks(
-                sess,
-                turn_context,
-                &turn_context.initial_environments.refresh_readiness(),
-            );
+            let hooks = current_hooks();
             let preview_runs = hooks.preview_user_prompt_submit(&request);
             run_context_injecting_hook(
                 sess,
@@ -812,86 +821,10 @@ pub(crate) async fn inspect_pending_input(
             )
             .await
         }
-        TurnInput::ResponseItem(_) | TurnInput::FunctionCallOutput { .. } => HookRuntimeOutcome {
-            should_stop: false,
-            additional_contexts: Vec::new(),
-        },
-        TurnInput::InterAgentCommunication(_) => HookRuntimeOutcome {
-            should_stop: false,
-            additional_contexts: Vec::new(),
-        },
+        TurnInput::ResponseItem(_)
+        | TurnInput::FunctionCallOutput { .. }
+        | TurnInput::InterAgentCommunication(_) => HookRuntimeOutcome::default(),
     }
-}
-
-/// Returns the history sequence for an injected response item.
-pub(crate) async fn record_pending_input(
-    sess: &Arc<Session>,
-    turn_context: &Arc<TurnContext>,
-    model_info: &ModelInfo,
-    pending_input: TurnInput,
-    additional_contexts: Vec<codex_hooks::HookContext>,
-    persist_context: PersistContext,
-) -> std::io::Result<Option<u64>> {
-    let mut response_item_sequence = None;
-    match pending_input {
-        TurnInput::UserInput {
-            content,
-            client_id,
-            metadata,
-        } => {
-            sess.record_user_prompt_and_emit_turn_item(
-                turn_context.as_ref(),
-                model_info,
-                content.as_slice(),
-                client_id,
-                metadata,
-                persist_context,
-            )
-            .await?;
-        }
-        // Raw steers can imitate any context wrapper and have no verified source.
-        TurnInput::ResponseItem(item) => {
-            response_item_sequence = Some(
-                sess.record_input_item(turn_context, model_info, item, InputOrigin::UNKNOWN)
-                    .await?,
-            );
-        }
-        TurnInput::FunctionCallOutput {
-            item,
-            kind,
-            is_steer,
-        } => {
-            sess.record_input_item(turn_context, model_info, item.clone(), InputOrigin::UNKNOWN)
-                .await?;
-            if let ResponseItem::FunctionCallOutput {
-                id: Some(id),
-                name: Some(name),
-                namespace,
-                output,
-                ..
-            } = item.item
-            {
-                let item = TurnItem::FunctionCallOutput(FunctionCallOutputItem {
-                    id: id.to_string(),
-                    name,
-                    namespace,
-                    output: output.body,
-                    kind,
-                    is_steer,
-                });
-                sess.emit_turn_item_started(turn_context, &item).await;
-                sess.emit_turn_item_completed(turn_context, item).await;
-            }
-            sess.ensure_rollout_materialized(persist_context).await;
-        }
-        TurnInput::InterAgentCommunication(communication) => {
-            sess.record_inter_agent_communication(turn_context, model_info, communication)
-                .await;
-            sess.ensure_rollout_materialized(persist_context).await;
-        }
-    }
-    record_additional_contexts(sess, turn_context, additional_contexts).await;
-    Ok(response_item_sequence)
 }
 
 /// Processes finished async hook results at a safe turn boundary.

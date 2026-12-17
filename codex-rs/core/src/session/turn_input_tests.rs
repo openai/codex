@@ -1,13 +1,11 @@
 use super::*;
 use crate::config::Constrained;
 use crate::session::step_settings::StepSettingsUpdate;
+use crate::session::tests::NeverEndingTask;
 use crate::session::tests::make_session_and_context;
 use crate::session::tests::make_session_and_context_with_rx;
 use crate::session::tests::submit_steer_only;
-use crate::session::turn_context::TurnContext;
 use crate::state::TaskKind;
-use crate::tasks::SessionTask;
-use crate::tasks::SessionTaskResult;
 use codex_features::Feature;
 use codex_protocol::AgentPath;
 use codex_protocol::config_types::ApprovalsReviewer;
@@ -31,41 +29,7 @@ use codex_utils_absolute_path::AbsolutePathBuf;
 use core_test_support::test_codex::local_selections;
 use pretty_assertions::assert_eq;
 use test_case::test_case;
-use tokio::time::sleep;
-use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
-
-#[derive(Clone, Copy)]
-struct NeverEndingTask {
-    kind: TaskKind,
-    listen_to_cancellation_token: bool,
-}
-
-impl SessionTask for NeverEndingTask {
-    fn kind(&self) -> TaskKind {
-        self.kind
-    }
-
-    fn span_name(&self) -> &'static str {
-        "session_task.turn_input_test"
-    }
-
-    async fn run(
-        self: Arc<Self>,
-        _session: Arc<Session>,
-        _ctx: Arc<TurnContext>,
-        _input: Vec<TurnInput>,
-        cancellation_token: CancellationToken,
-    ) -> SessionTaskResult {
-        if self.listen_to_cancellation_token {
-            cancellation_token.cancelled().await;
-            return Ok(None);
-        }
-        loop {
-            sleep(std::time::Duration::from_secs(60)).await;
-        }
-    }
-}
 
 fn user_message(text: &str) -> ResponseItem {
     ResponseItem::Message {
@@ -109,10 +73,7 @@ async fn steering_does_not_wait_for_realtime_history() {
         .spawn_task(
             Arc::clone(&turn_context),
             Vec::new(),
-            NeverEndingTask {
-                kind: TaskKind::Regular,
-                listen_to_cancellation_token: true,
-            },
+            NeverEndingTask::regular(),
         )
         .await;
 
@@ -202,10 +163,7 @@ async fn start_only_rejects_active_turn_without_injecting() {
         .spawn_task(
             Arc::clone(&turn_context),
             Vec::new(),
-            NeverEndingTask {
-                kind: TaskKind::Regular,
-                listen_to_cancellation_token: true,
-            },
+            NeverEndingTask::regular(),
         )
         .await;
 
@@ -266,10 +224,7 @@ async fn recovery_rejects_active_turn_without_injecting_or_applying_settings() {
         .spawn_task(
             Arc::clone(&turn_context),
             Vec::new(),
-            NeverEndingTask {
-                kind: TaskKind::Regular,
-                listen_to_cancellation_token: true,
-            },
+            NeverEndingTask::regular(),
         )
         .await;
 
@@ -892,14 +847,7 @@ async fn suspension_prevents_a_wake_while_joining_the_worker() {
         .expect("enable agent-message wakes");
     crate::session::tests::attach_thread_persistence(setup).await;
     session
-        .spawn_task(
-            turn,
-            Vec::new(),
-            NeverEndingTask {
-                kind: TaskKind::Regular,
-                listen_to_cancellation_token: true,
-            },
-        )
+        .spawn_task(turn, Vec::new(), NeverEndingTask::regular())
         .await;
     let cancel = session
         .active_turn

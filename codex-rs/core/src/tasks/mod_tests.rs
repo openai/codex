@@ -200,7 +200,7 @@ impl SessionTask for PendingTask {
     }
 
     async fn run(
-        self: Arc<Self>,
+        self,
         _session: Arc<Session>,
         _turn_context: Arc<TurnContext>,
         _input: Vec<TurnInput>,
@@ -758,7 +758,7 @@ impl SessionTask for UncooperativeTimedTask {
         "session_task.uncooperative_timing"
     }
     async fn run(
-        self: Arc<Self>,
+        self,
         _session: Arc<Session>,
         context: Arc<TurnContext>,
         _input: Vec<TurnInput>,

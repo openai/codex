@@ -22,7 +22,6 @@ use tokio_util::sync::CancellationToken;
 
 use crate::codex_delegate::run_codex_thread_one_shot;
 use crate::config::Constrained;
-use crate::session::TurnInput;
 use crate::session::session::Session;
 use crate::session::turn::agent_message_text;
 use crate::session::turn_context::TurnContext;
@@ -34,13 +33,9 @@ use codex_user_input::ResolvedUserInput;
 use super::SessionTask;
 use super::SessionTaskResult;
 
-#[derive(Clone, Copy)]
-pub(crate) struct ReviewTask;
-
-impl ReviewTask {
-    pub(crate) fn new() -> Self {
-        Self
-    }
+/// The generated prompt belongs to the reviewer, never to the parent transcript.
+pub(crate) struct ReviewTask {
+    pub(crate) prompt: ResolvedUserInput,
 }
 
 impl SessionTask for ReviewTask {
@@ -53,10 +48,10 @@ impl SessionTask for ReviewTask {
     }
 
     async fn run(
-        self: Arc<Self>,
+        self,
         session: Arc<Session>,
         ctx: Arc<TurnContext>,
-        input: Vec<TurnInput>,
+        _input: Vec<crate::session::TurnInput>,
         cancellation_token: CancellationToken,
     ) -> SessionTaskResult {
         session
@@ -64,21 +59,11 @@ impl SessionTask for ReviewTask {
             .session_telemetry
             .counter("codex.task.review", /*inc*/ 1, &[]);
 
-        let mut user_input = Vec::new();
-        for item in input {
-            match item {
-                TurnInput::UserInput { mut content, .. } => user_input.append(&mut content),
-                TurnInput::ResponseItem(_)
-                | TurnInput::FunctionCallOutput { .. }
-                | TurnInput::InterAgentCommunication(_) => {}
-            }
-        }
-
         // Start sub-codex conversation and get the receiver for events.
         let output = match start_review_conversation(
             session.clone(),
             ctx.clone(),
-            user_input,
+            vec![self.prompt],
             cancellation_token.clone(),
         )
         .await
@@ -91,10 +76,10 @@ impl SessionTask for ReviewTask {
         }
         Ok(None)
     }
+}
 
-    async fn abort(&self, session: Arc<Session>, ctx: Arc<TurnContext>) {
-        exit_review_mode(session, /*reply*/ None, ctx).await;
-    }
+pub(super) async fn abort_review(session: Arc<Session>, ctx: Arc<TurnContext>) {
+    exit_review_mode(session, /*reply*/ None, ctx).await;
 }
 
 async fn start_review_conversation(

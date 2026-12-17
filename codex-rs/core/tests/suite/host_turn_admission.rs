@@ -175,7 +175,13 @@ async fn root_with_admission(
     mut builder: TestCodexBuilder,
     session_reader: Option<Arc<dyn AgentSessionReader>>,
 ) -> Result<(TestCodex, mpsc::UnboundedReceiver<Attempt>)> {
-    let mut test = builder.build_with_auto_env(server).await?;
+    install_host_admission(builder.build_with_auto_env(server).await?, session_reader).await
+}
+
+async fn install_host_admission(
+    mut test: TestCodex,
+    session_reader: Option<Arc<dyn AgentSessionReader>>,
+) -> Result<(TestCodex, mpsc::UnboundedReceiver<Attempt>)> {
     let mut options = test.start_thread_options().await;
     let (attempts, requests) = mpsc::unbounded_channel();
     let admission: Arc<dyn AgentTurnAdmission> = Arc::new(HostAdmission(attempts));
@@ -434,34 +440,72 @@ async fn controller_root_is_admitted_without_a_host_guard() -> Result<()> {
     Ok(())
 }
 
+const SUBMIT_HOOK_RAN: &str = "submit-hook-ran";
+
+#[test_case(false, Op::Interrupt; "blocking submit hook")]
+#[test_case(true, Op::Interrupt; "async submit hook")]
+#[test_case(false, Op::Compact; "replacement with a blocking submit hook")]
+#[test_case(true, Op::Compact; "replacement with an async submit hook")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn interrupt_before_admission_skips_submit_hook_and_uninspected_prompt() -> Result<()> {
+async fn settles_the_submit_hook_before_admission(asynchronous: bool, stop: Op) -> Result<()> {
     skip_if_no_network!(Ok(()));
     let server = responses::start_mock_server().await;
-    let builder = test_codex()
-        .with_pre_build_hook(|home| {
+    let mut builder = test_codex()
+        .with_pre_build_hook(move |home| {
+            let command = format!(r#"echo {{}} > "{}""#, home.join(SUBMIT_HOOK_RAN).display());
             let hooks = json!({"hooks": {"UserPromptSubmit": [{"hooks": [
-                {"type": "command", "command": "echo {}"}
+                {"type": "command", "command": command, "async": asynchronous}
             ]}]}});
-            std::fs::write(home.join("hooks.json"), hooks.to_string()).unwrap();
+            std::fs::write(home.join("hooks.json"), hooks.to_string())
+                .expect("write UserPromptSubmit hook");
         })
+        .with_config(trust_discovered_hooks)
         .with_config(|config| {
-            trust_discovered_hooks(config);
             config
                 .features
                 .enable(Feature::MultiAgentV2)
                 .expect("enable multi-agent V2");
         });
+    // The home hook runs on the app host and needs a working directory there.
     let (test, mut attempts) =
-        root_with_admission(&server, builder, /*session_reader*/ None).await?;
+        install_host_admission(builder.build(&server).await?, /*session_reader*/ None).await?;
     let interrupted = "Interrupted before inspection.";
     let (turn_id, _pending) = start(&test, &mut attempts, interrupted).await?;
-    test.codex.submit(Op::Interrupt).await?;
+    let replace = matches!(stop, Op::Compact);
+    let stop_id = test.codex.submit(stop).await?;
+    let mut inspected = Vec::new();
     wait_for_event(&test.codex, |event| {
-        assert!(!matches!(event, EventMsg::HookStarted(_)), "{event:?}");
+        if let EventMsg::HookStarted(start) = event {
+            inspected.push(start.turn_id.clone());
+        }
         matches!(event, EventMsg::TurnAborted(done) if done.turn_id.as_ref() == Some(&turn_id))
     })
     .await;
+    if replace && !asynchronous {
+        assert_eq!(inspected, [Some(turn_id)]);
+    } else {
+        assert!(inspected.is_empty(), "{inspected:?}");
+    }
+    if replace {
+        // Async handlers don't emit HookStarted. Observe the hook itself
+        // before submitting the follow-up that runs the same hook.
+        core_test_support::fs_wait::wait_for_path_exists(
+            test.codex_home_path().join(SUBMIT_HOOK_RAN),
+            Duration::from_secs(10),
+        )
+        .await?;
+        let (request, _pending_compaction) =
+            tokio::time::timeout(Duration::from_secs(10), attempts.recv())
+                .await
+                .context("timed out waiting for compact admission")?
+                .context("admission provider dropped")?;
+        assert_eq!(request.turn_id, stop_id);
+        test.codex.submit(Op::Interrupt).await?;
+        wait_for_event(&test.codex, |event| {
+            matches!(event, EventMsg::TurnAborted(done) if done.turn_id.as_ref() == Some(&stop_id))
+        })
+        .await;
+    }
 
     let model = responses::mount_sse_once(
         &server,
@@ -470,18 +514,23 @@ async fn interrupt_before_admission_skips_submit_hook_and_uninspected_prompt() -
     .await;
     let (turn_id, grant) = start(&test, &mut attempts, "Continue.").await?;
     assert!(grant.send(Ok(AgentExecutionGuard::new(()))).is_ok());
-    wait_for_event(&test.codex, |event| {
-        matches!(event, EventMsg::HookStarted(start) if start.turn_id.as_ref() == Some(&turn_id))
-    })
-    .await;
+    if !asynchronous {
+        wait_for_event(&test.codex, |event| {
+            matches!(event, EventMsg::HookStarted(start) if start.turn_id.as_ref() == Some(&turn_id))
+        })
+        .await;
+    }
     wait_for_successful_turn(&test.codex).await;
     assert_eq!(
         test.codex.multi_agent_version(),
         Some(MultiAgentVersion::V2)
     );
     let input = model.single_request().message_input_texts("user");
-    assert!(input.iter().any(|text| text == "Continue."));
-    assert!(input.iter().all(|text| text != interrupted));
+    assert_eq!(input.iter().filter(|text| *text == "Continue.").count(), 1);
+    assert_eq!(
+        input.iter().filter(|text| *text == interrupted).count(),
+        usize::from(replace)
+    );
     assert!(
         input
             .iter()
@@ -1076,15 +1125,17 @@ async fn denied_review_exits_review_mode() -> Result<()> {
         .await?
         .context("review admission provider dropped")?;
     deny(decision);
-    wait_for_event(&test.codex, |event| {
-        matches!(event, EventMsg::ItemCompleted(done)
-        if matches!(done.item, TurnItem::ExitedReviewMode(_)))
+    let mut exited = false;
+    let terminal = wait_for_event(&test.codex, |event| {
+        if let EventMsg::ItemCompleted(done) = event {
+            assert!(!matches!(done.item, TurnItem::UserMessage(_)), "{event:?}");
+            exited |= matches!(done.item, TurnItem::ExitedReviewMode(_));
+        }
+        is_terminal(event)
     })
     .await;
-    assert_denied(
-        &wait_for_event(&test.codex, is_terminal).await,
-        &review.turn_id,
-    );
+    assert!(exited);
+    assert_denied(&terminal, &review.turn_id);
     wait_for_idle(&test).await;
     assert!(
         responses::received_responses_requests(&server)

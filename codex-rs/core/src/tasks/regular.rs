@@ -10,14 +10,14 @@ use futures::future::BoxFuture;
 use tokio_util::sync::CancellationToken;
 
 use crate::client::ModelClientSession;
-use crate::session::SamplingInterrupt;
 use crate::session::TurnInput;
 use crate::session::session::Session;
 use crate::session::startup_prewarm::SessionStartupPrewarmResolution;
 use crate::session::turn::McpStartupRequirements;
-use crate::session::turn::run_hooks_and_record_input_entries;
 use crate::session::turn::run_turn;
 use crate::session::turn_context::TurnContext;
+use crate::session::turn_recording::Recording;
+use crate::session::turn_recording::run_hooks_and_record_input_entries;
 use crate::state::TaskKind;
 use codex_thread_store::PersistContext;
 use tracing::Instrument;
@@ -50,13 +50,7 @@ impl SessionTask for RegularTask {
         "session_task.turn"
     }
 
-    async fn run(
-        self: Arc<Self>,
-        sess: Arc<Session>,
-        ctx: Arc<TurnContext>,
-        input: Vec<TurnInput>,
-        cancellation_token: CancellationToken,
-    ) -> SessionTaskResult {
+    fn on_admitted(&self, ctx: &TurnContext) {
         if ctx
             .config
             .features
@@ -69,10 +63,16 @@ impl SessionTask for RegularTask {
         {
             ctx.turn_timing_state.enable_critical_path();
         }
-        // Regular turns emit `TurnStarted` inline so first-turn lifecycle does
-        // not wait on startup prewarm resolution.
+    }
+
+    async fn run(
+        self,
+        sess: Arc<Session>,
+        ctx: Arc<TurnContext>,
+        input: Vec<TurnInput>,
+        cancellation_token: CancellationToken,
+    ) -> SessionTaskResult {
         let prewarmed_client_session = async {
-            sess.emit_turn_started(&ctx, TaskKind::Regular).await;
             sess.start_deferred_mcp_reprojection();
             // Regular-start contributors run once, after the task is visible and interruptible.
             let preparation = sess
@@ -99,7 +99,7 @@ impl SessionTask for RegularTask {
                     &ctx.capture_current_model_info(),
                     Some(&input),
                     /*pending_input*/ &[],
-                    PersistContext::Standard,
+                    Recording::Live(PersistContext::Standard),
                 )
                 .await;
                 return Ok(None);
@@ -118,12 +118,12 @@ impl SessionTask for RegularTask {
                 &ctx.capture_current_model_info(),
                 Some(&input),
                 /*pending_input*/ &[],
-                PersistContext::Standard,
+                Recording::Live(PersistContext::Standard),
             )
             .await;
             return Err(error);
         }
-        Self::run_turns(
+        Self::sample(
             sess,
             ctx,
             input,
@@ -137,12 +137,12 @@ impl SessionTask for RegularTask {
 
 impl RegularTask {
     /// Runs model requests for a regular turn, retaining explicit MCP requirements across steers.
-    pub(super) fn run_turns(
+    pub(super) fn sample(
         sess: Arc<Session>,
         ctx: Arc<TurnContext>,
-        mut next_input: Vec<TurnInput>,
+        input: Vec<TurnInput>,
         mut mcp_startup_requirements: McpStartupRequirements,
-        mut prewarmed_client_session: Option<ModelClientSession>,
+        prewarmed_client_session: Option<ModelClientSession>,
         cancellation_token: CancellationToken,
     ) -> BoxFuture<'static, SessionTaskResult> {
         Box::pin(async move {
@@ -151,32 +151,20 @@ impl RegularTask {
                 conversation.id = %sess.thread_id,
                 turn.id = %ctx.sub_id,
             );
-            loop {
-                // Leave stack room for nested event persistence while the turn is polled.
-                let last_agent_message = Box::pin(run_turn(
-                    Arc::clone(&sess),
-                    Arc::clone(&ctx),
-                    next_input,
-                    &mut mcp_startup_requirements,
-                    prewarmed_client_session.take(),
-                    cancellation_token.child_token(),
-                ))
-                .instrument(run_turn_span.clone())
-                .await?;
-                // Preserve pending input for the next turn after an error, exhausted budget,
-                // or interrupt instead of reopening this turn.
-                if ctx.terminal_error.lock().await.is_some()
-                    || sess.work_budget().is_exhausted()
-                    || SamplingInterrupt::is_requested_for(&sess, &ctx).await
-                    || !sess.input_queue.has_pending_input(&sess.active_turn).await
-                {
-                    return Ok(Some(RegularTaskOutput {
-                        last_agent_message,
-                        mcp_startup_requirements,
-                    }));
-                }
-                next_input = Vec::new();
-            }
+            let last_agent_message = Box::pin(run_turn(
+                sess,
+                ctx,
+                input,
+                &mut mcp_startup_requirements,
+                prewarmed_client_session,
+                cancellation_token,
+            ))
+            .instrument(run_turn_span)
+            .await?;
+            Ok(Some(RegularTaskOutput {
+                last_agent_message,
+                mcp_startup_requirements,
+            }))
         })
     }
 }

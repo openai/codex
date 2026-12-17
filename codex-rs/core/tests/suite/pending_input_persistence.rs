@@ -776,6 +776,91 @@ async fn hosted_corrections_stay_in_order_between_turns(
     Ok(())
 }
 
+fn synchronous_store() -> Arc<GatedCheckpointStore> {
+    let (checkpoints, _checkpoint_requests) = mpsc::unbounded_channel();
+    Arc::new(GatedCheckpointStore {
+        inner: InMemoryThreadStore::default(),
+        policy: CheckpointPolicy::Synchronous,
+        armed: AtomicBool::new(false),
+        arm_on: None,
+        checkpoint_context: None,
+        checkpoints,
+        next_flush: Mutex::default(),
+    })
+}
+
+/// Without a final-answer item the mailbox is still open. A trigger that
+/// arrives during the last flush must start a new turn with the sender's root.
+#[tokio::test]
+async fn trigger_during_final_flush_keeps_its_own_lineage() -> anyhow::Result<()> {
+    let server = responses::start_mock_server().await;
+    let model = responses::mount_sse_sequence(
+        &server,
+        vec![
+            responses::sse(vec![responses::ev_completed("empty")]),
+            responses::sse(vec![
+                responses::ev_assistant_message("answer", "done"),
+                responses::ev_completed("reply"),
+            ]),
+        ],
+    )
+    .await;
+    let store = synchronous_store();
+    let test = test_codex()
+        .with_thread_store(store.clone())
+        .with_history_mode(ThreadHistoryMode::Legacy)
+        .build_with_auto_env(&server)
+        .await?;
+    let flush = Arc::new(Barrier::new(/*n*/ 2));
+    *store.next_flush.lock().await = Some(Arc::clone(&flush));
+    let TurnInputSubmission::Started { turn_id, .. } = test
+        .codex
+        .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
+            text: "start".into(),
+            text_elements: vec![],
+        }]))
+        .await?
+    else {
+        anyhow::bail!("expected a new turn");
+    };
+
+    timeout(Duration::from_secs(10), flush.wait()).await?;
+    let mail = InterAgentCommunication::new(
+        AgentPath::try_from("/root/worker").expect("valid agent path"),
+        AgentPath::root(),
+        vec![],
+        "follow up".into(),
+        /*trigger_turn*/ true,
+    );
+    let request = TurnInputRequest::new(TurnInput::InterAgentCommunication(mail)).on_start(
+        codex_protocol::turn_input::TurnStartOptions {
+            parent_turn_id: Some("sending-turn".into()),
+            root_turn_id: Some("sender-root".into()),
+            ..Default::default()
+        },
+    );
+    let submitted = timeout(
+        Duration::from_secs(10),
+        test.codex.start_or_steer_turn(request),
+    )
+    .await;
+    timeout(Duration::from_secs(10), flush.wait()).await?;
+    assert_eq!(submitted??, TurnInputSubmission::Accepted);
+    wait_for_successful_turn(&test.codex).await;
+    let EventMsg::TurnStarted(next) = wait_for_event(&test.codex, |event| {
+        matches!(event, EventMsg::TurnStarted(_))
+    })
+    .await
+    else {
+        unreachable!()
+    };
+    assert_ne!(next.turn_id, turn_id);
+    assert_eq!(next.root_turn_id.as_deref(), Some("sender-root"));
+    wait_for_successful_turn(&test.codex).await;
+    assert_eq!(model.requests().len(), 2);
+    Ok(())
+}
+
 #[test_case(false; "read_only_steer")]
 #[test_case(true; "steer_with_patch")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -813,16 +898,7 @@ async fn steer_during_final_flush_reaches_the_model_before_turn_completion(
     sequence.push(answer_response("second", "answer to the steer"));
     let expected_requests = sequence.len();
     let responses = responses::mount_sse_sequence(&server, sequence).await;
-    let (checkpoints, _checkpoint_requests) = mpsc::unbounded_channel();
-    let store = Arc::new(GatedCheckpointStore {
-        inner: InMemoryThreadStore::default(),
-        policy: CheckpointPolicy::Synchronous,
-        armed: AtomicBool::new(false),
-        arm_on: None,
-        checkpoint_context: None,
-        checkpoints,
-        next_flush: Mutex::default(),
-    });
+    let store = synchronous_store();
     let test = test_codex()
         .with_config(|config| {
             config

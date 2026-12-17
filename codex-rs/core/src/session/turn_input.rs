@@ -944,7 +944,7 @@ impl Session {
         // Tool-produced context belongs after tool results and before the next prompt.
         task.turn_context
             .extension_data
-            .get_or_init(super::turn::PendingToolContext::default)
+            .get_or_init(super::turn_recording::PendingToolContext::default)
             .lock()
             .await
             .push(section);
