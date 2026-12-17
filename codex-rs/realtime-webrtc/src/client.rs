@@ -163,12 +163,14 @@ impl VoiceHost {
     }
 
     /// Return only when the peer's ordered event channel has opened.
-    pub async fn apply_answer(mut self, sdp: crate::SessionDescription) -> Result<Self> {
+    pub async fn apply_answer(self, sdp: crate::SessionDescription) -> Result<Self> {
+        self.apply_answer_message(Message::ApplyAnswer { sdp })
+            .await
+    }
+
+    pub(crate) async fn apply_answer_message(mut self, answer: Message) -> Result<Self> {
         let response = self
-            .request(
-                Message::ApplyAnswer { sdp },
-                Duration::from_secs(/*secs*/ 20),
-            )
+            .request(answer, Duration::from_secs(/*secs*/ 20))
             .await?;
         if response == (Message::TransportTimedOut {}) {
             self.process.terminate();

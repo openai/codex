@@ -183,7 +183,7 @@ fn helper() -> Result<()> {
                         .map_err(anyhow::Error::msg)?,
                 }
             }
-            Message::ApplyAnswer { sdp } if stage == Stage::Answer => {
+            Message::ApplyAnswer { sdp, .. } if stage == Stage::Answer => {
                 ensure!(
                     sdp.into_sdp() == "synthetic-answer",
                     "unexpected fixture answer"

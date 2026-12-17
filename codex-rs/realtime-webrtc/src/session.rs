@@ -30,7 +30,7 @@ static RUNTIME: Mutex<Option<Arc<tokio::runtime::Runtime>>> = Mutex::new(None);
 
 enum Command {
     Answer(
-        SessionDescription,
+        crate::Message,
         blocking::SyncSender<std::result::Result<(), crate::ConnectionError>>,
     ),
     Controls(AudioControls),
@@ -226,8 +226,15 @@ impl RealtimeWebrtcSessionHandle {
     ) -> std::result::Result<(), crate::ConnectionError> {
         let sdp =
             SessionDescription::try_from(answer).map_err(|_| crate::ConnectionError::Failed)?;
+        self.submit_answer(crate::Message::ApplyAnswer { sdp })
+    }
+
+    fn submit_answer(
+        &self,
+        answer: crate::Message,
+    ) -> std::result::Result<(), crate::ConnectionError> {
         let (complete, result) = blocking::sync_channel(/*bound*/ 1);
-        self.send(Command::Answer(sdp, complete))
+        self.send(Command::Answer(answer, complete))
             .map_err(|_| crate::ConnectionError::Failed)?;
         match result.recv_timeout(ANSWER_WAIT) {
             Ok(result) => result,
@@ -290,9 +297,9 @@ async fn run(
         tokio::select! {
             biased;
             command = commands.recv() => match command {
-                Some(Command::Answer(sdp, complete)) if !connected => {
+                Some(Command::Answer(answer, complete)) if !connected => {
                     let startup = async {
-                        let mut host = report_failure(ConnectionError::Transport, host.apply_answer(sdp).await)?;
+                        let mut host = report_failure(ConnectionError::Transport, host.apply_answer_message(answer).await)?;
                         host = report_failure(ConnectionError::AudioDevices, host.open_devices(selection.clone()).await)?;
                         let applied = startup_controls(commands, controls, |initial| {
                             host.begin_audio_controls(initial)

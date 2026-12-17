@@ -100,25 +100,45 @@ pub const RUNTIME_ENVIRONMENT: [(&str, &str); 7] = [
     deny_unknown_fields
 )]
 pub enum Message {
-    Hello { protocol: u32, build_commit: String },
+    Hello {
+        protocol: u32,
+        build_commit: String,
+    },
     Ready {},
     InitializeRuntime {},
     RuntimeReady {},
-    ClaimVoice { lock_path: OsString },
+    ClaimVoice {
+        lock_path: OsString,
+    },
     VoiceClaimed {},
     StartTransport {},
-    Offer { sdp: SessionDescription },
-    ApplyAnswer { sdp: SessionDescription },
+    Offer {
+        sdp: SessionDescription,
+    },
+    ApplyAnswer {
+        /// The peer must apply this answer before opening either audio device.
+        sdp: SessionDescription,
+    },
     TransportReady {},
     TransportTimedOut {},
-    ListDevices { kind: AudioDeviceKind },
-    DeviceList { devices: Vec<AudioDevice> },
-    OpenDevices { selection: AudioDeviceSelection },
+    ListDevices {
+        kind: AudioDeviceKind,
+    },
+    DeviceList {
+        devices: Vec<AudioDevice>,
+    },
+    OpenDevices {
+        selection: AudioDeviceSelection,
+    },
     DevicesOpened {},
-    SetAudioControls { controls: AudioControls },
+    SetAudioControls {
+        controls: AudioControls,
+    },
     AudioControlsApplied {},
     InspectAudio {},
-    AudioState { state: AudioState },
+    AudioState {
+        state: AudioState,
+    },
     Close {},
     Closed {},
 }

@@ -132,7 +132,9 @@ fn controls_queued_during_negotiation_precede_first_device_enable() {
     let (complete, _) = blocking::sync_channel(/*bound*/ 1);
     handle
         .send(Command::Answer(
-            "synthetic-answer".to_owned().try_into().unwrap(),
+            crate::Message::ApplyAnswer {
+                sdp: "synthetic-answer".to_owned().try_into().unwrap(),
+            },
             complete,
         ))
         .unwrap();
