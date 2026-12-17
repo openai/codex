@@ -137,6 +137,7 @@ impl AgentMessageItem {
                 memory_citation: self.memory_citation.clone(),
                 delivery: self.delivery,
                 questions: self.questions.clone(),
+                file_environment: self.file_environment.clone(),
             })
         };
         if let Some(decision) = &self.moderation {

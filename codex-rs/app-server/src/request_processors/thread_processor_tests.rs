@@ -345,6 +345,7 @@ mod thread_processor_behavior_tests {
         );
 
         let empty_message = |id: &str| ThreadItemPayload::AgentMessage {
+            file_environment: None,
             id: id.to_string(),
             text: String::new(),
             phase: None,

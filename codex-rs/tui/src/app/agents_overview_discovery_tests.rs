@@ -349,6 +349,7 @@ async fn open_discovered_cloud_thread(scenario: CloudOpen) -> Result<()> {
         "saved-turn",
         codex_app_server_protocol::TurnStatus::Completed,
         vec![ThreadItemPayload::AgentMessage {
+            file_environment: None,
             moderation: None,
             id: "saved-reply".into(),
             text: saved_reply.into(),

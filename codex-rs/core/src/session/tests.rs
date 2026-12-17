@@ -2552,6 +2552,7 @@ async fn record_response_item_and_emit_turn_item_emits_hook_prompt_lifecycle() {
             &turn_context,
             turn_context.model_info(),
             response_item,
+            /*file_environment*/ None,
         )
         .await;
 

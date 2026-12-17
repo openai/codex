@@ -129,6 +129,7 @@ use codex_protocol::config_types::WebSearchMode;
 use codex_protocol::dynamic_tools::DynamicToolCallResult;
 use codex_protocol::dynamic_tools::DynamicToolSpec;
 use codex_protocol::items::EnteredReviewModeItem;
+use codex_protocol::items::MessageFileEnvironment;
 use codex_protocol::items::ModelInvocationContext;
 use codex_protocol::items::TurnItem;
 use codex_protocol::items::UserMessageItem;
@@ -6770,6 +6771,7 @@ impl Session {
         turn_context: &TurnContext,
         model_info: &ModelInfo,
         mut response_item: ResponseItem,
+        file_environment: Option<MessageFileEnvironment>,
     ) {
         self.assign_missing_response_item_id(&mut response_item);
         // Add to conversation history and persist response item to rollout.
@@ -6781,7 +6783,10 @@ impl Session {
         .await;
 
         // Derive a turn item and emit lifecycle events if applicable.
-        if let Some(item) = parse_turn_item(&response_item) {
+        if let Some(mut item) = parse_turn_item(&response_item) {
+            if let TurnItem::AgentMessage(message) = &mut item {
+                message.file_environment = file_environment;
+            }
             self.emit_turn_item_started(turn_context, &item).await;
             self.emit_turn_item_completed(turn_context, item).await;
         }

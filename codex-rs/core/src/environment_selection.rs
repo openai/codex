@@ -21,6 +21,7 @@ use codex_protocol::capabilities::EnvironmentCapabilityRoots;
 use codex_protocol::capabilities::SelectedCapabilityRoot;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::Result as CodexResult;
+use codex_protocol::items::MessageFileEnvironment;
 use codex_protocol::models::PermissionProfile;
 use codex_protocol::protocol::AskForApproval;
 use codex_protocol::protocol::EnvironmentConfig;
@@ -31,6 +32,7 @@ use codex_protocol::protocol::TurnEnvironmentSelection;
 use codex_skills_extension::EnvironmentSkillRequirements;
 use codex_state::SessionModelIdMapping;
 use codex_utils_absolute_path::AbsolutePathBuf;
+use codex_utils_path_uri::LegacyAppPathString;
 use codex_utils_path_uri::PathUri;
 use futures::FutureExt;
 use futures::StreamExt;
@@ -1561,6 +1563,12 @@ pub struct TurnEnvironmentSnapshot {
     pub(crate) environments: Vec<TurnEnvironmentState>,
 }
 
+/// A lossy native path could resolve a relative link in a different directory.
+fn message_file_path(path: &PathUri) -> Option<LegacyAppPathString> {
+    let native = LegacyAppPathString::from(path.clone());
+    (native.to_inferred_path_uri().as_ref() == Some(path)).then_some(native)
+}
+
 impl TurnEnvironmentSnapshot {
     pub(crate) fn registered_ids(&self) -> impl Iterator<Item = RegisteredEnvironmentId> + '_ {
         self.environments
@@ -1696,6 +1704,28 @@ impl TurnEnvironmentSnapshot {
                 ResolveEnvError::Unavailable(state.selection().environment_id.clone()),
             ),
         }
+    }
+
+    /// Resolve file links against the environment that produced this message.
+    /// The live selection may already have changed by the time the item completes.
+    pub(crate) fn message_file_environment(&self) -> Option<MessageFileEnvironment> {
+        let environment = self.resolve_env(/*target*/ None).ok()?;
+        if !environment.environment().is_remote() {
+            return None;
+        }
+        let cwd = message_file_path(environment.cwd())?;
+        let workspace_roots = match environment.workspace_roots() {
+            [] => vec![cwd.clone()],
+            roots => roots.iter().filter_map(message_file_path).collect(),
+        };
+        if workspace_roots.is_empty() {
+            return None;
+        }
+        Some(MessageFileEnvironment {
+            environment_id: environment.selection.environment_id.clone(),
+            cwd: Some(cwd),
+            workspace_roots,
+        })
     }
 
     pub(crate) fn default_workspace_root_uris(&self) -> &[PathUri] {

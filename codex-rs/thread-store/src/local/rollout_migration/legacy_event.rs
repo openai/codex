@@ -158,6 +158,7 @@ pub(super) fn completed_item(
     let result = match event {
         EventMsg::AgentMessage(event) if !event.message.is_empty() => Some((
             TurnItem::AgentMessage(AgentMessageItem {
+                file_environment: event.file_environment.clone(),
                 moderation: event.moderation.as_ref().map(|decision| {
                     codex_protocol::items::AgentMessageModeration {
                         prompt_wellbeing_results: decision.prompt_wellbeing_results.clone(),

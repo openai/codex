@@ -231,6 +231,7 @@ fn promotes_backing_agent_artifacts_once_without_a_client_request() {
     );
 
     let completed = completed_item(TurnItem::AgentMessage(AgentMessageItem {
+        file_environment: None,
         moderation: None,
         id: "message-1".to_string(),
         content: vec![AgentMessageContent::Text {
@@ -311,6 +312,7 @@ fn promotes_distinct_visualizations_once_and_ignores_markdown_fences() {
     );
 
     let completed = completed_item(TurnItem::AgentMessage(AgentMessageItem {
+        file_environment: None,
         moderation: None,
         id: "message-1".to_string(),
         content: vec![AgentMessageContent::Text {

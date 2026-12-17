@@ -364,6 +364,7 @@ fn unsupported_items_do_not_consume_synthetic_ids() {
             "thread-1".to_string(),
             "turn-1".to_string(),
             ThreadItemPayload::AgentMessage {
+                file_environment: None,
                 moderation: None,
                 id: "message-1".to_string(),
                 text: "hello".to_string(),
@@ -1119,6 +1120,7 @@ fn agent_message_item_preserves_phase_and_updates_final_message() {
                 "thread-1".to_string(),
                 "turn-1".to_string(),
                 ThreadItemPayload::AgentMessage {
+                    file_environment: None,
                     moderation: None,
                     id: "msg-1".to_string(),
                     text: "hello".to_string(),
@@ -1154,6 +1156,7 @@ fn agent_message_item_started_is_ignored() {
             "thread-1".to_string(),
             "turn-1".to_string(),
             ThreadItemPayload::AgentMessage {
+                file_environment: None,
                 moderation: None,
                 id: "msg-1".to_string(),
                 text: "hello".to_string(),
@@ -1542,6 +1545,7 @@ fn turn_completion_recovers_final_message_from_turn_items() {
                 root_turn_id: None,
                 items_view: codex_app_server_protocol::TurnItemsView::Full,
                 items: vec![ThreadItem::untimed(ThreadItemPayload::AgentMessage {
+                    file_environment: None,
                     moderation: None,
                     id: "msg-1".to_string(),
                     text: "final answer".to_string(),
@@ -1681,6 +1685,7 @@ fn turn_completion_overwrites_stale_final_message_from_turn_items() {
             "thread-1".to_string(),
             "turn-1".to_string(),
             ThreadItemPayload::AgentMessage {
+                file_environment: None,
                 moderation: None,
                 id: "msg-stale".to_string(),
                 text: "stale answer".to_string(),
@@ -1703,6 +1708,7 @@ fn turn_completion_overwrites_stale_final_message_from_turn_items() {
                 root_turn_id: None,
                 items_view: codex_app_server_protocol::TurnItemsView::Full,
                 items: vec![ThreadItem::untimed(ThreadItemPayload::AgentMessage {
+                    file_environment: None,
                     moderation: None,
                     id: "msg-1".to_string(),
                     text: "final answer".to_string(),
@@ -1748,6 +1754,7 @@ fn check_streamed_final_message(items: Vec<ThreadItem>) {
             "thread-1".to_string(),
             "turn-1".to_string(),
             ThreadItemPayload::AgentMessage {
+                file_environment: None,
                 moderation: None,
                 id: "msg-streamed".to_string(),
                 text: "streamed answer".to_string(),
@@ -1800,6 +1807,7 @@ fn failed_turn_clears_stale_final_message() {
             "thread-1".to_string(),
             "turn-1".to_string(),
             ThreadItemPayload::AgentMessage {
+                file_environment: None,
                 moderation: None,
                 id: "msg-1".to_string(),
                 text: "partial answer".to_string(),

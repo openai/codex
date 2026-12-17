@@ -2232,6 +2232,7 @@ env_key = "TEST_CATALOG_KEY""#
     assert_eq!(
         imported_items.next_back(),
         Some(&ThreadItemPayload::AgentMessage {
+            file_environment: None,
             moderation: None,
             id: "item-4".into(),
             text: "<EXTERNAL SESSION IMPORTED>".into(),

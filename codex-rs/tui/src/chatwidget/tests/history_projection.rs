@@ -43,6 +43,7 @@ async fn replay_resolves_visualizations_only_for_messages_that_can_use_them() ->
         ("reference", reference.as_str()),
     ]
     .map(|(id, text)| AppServerThreadItemPayload::AgentMessage {
+        file_environment: None,
         id: id.into(),
         text: text.into(),
         phase: Some(MessagePhase::FinalAnswer),

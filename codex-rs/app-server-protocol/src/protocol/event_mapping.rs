@@ -502,6 +502,7 @@ mod tests {
                 memory_citation: None,
                 delivery: None,
                 questions: None,
+                file_environment: None,
             },
         );
         let payload = ThreadItemPayload::from(item.clone());

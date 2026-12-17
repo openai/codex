@@ -2309,6 +2309,7 @@ dependencies = [
  "codex-protocol",
  "codex-uds",
  "codex-utils-absolute-path",
+ "codex-utils-path-uri",
  "color-eyre",
  "futures",
  "h2",

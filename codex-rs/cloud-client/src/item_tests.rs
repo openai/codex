@@ -31,12 +31,32 @@ fn lifecycle(tag: u32, item: &[u8]) -> Vec<u8> {
     )
 }
 
+fn agent_with_file_environment(location: &[u8]) -> Vec<u8> {
+    message(
+        /*tag*/ 3,
+        &[
+            message(/*tag*/ 2, b"i"),
+            message(/*tag*/ 4, b"\x10\x01"),
+            message(/*tag*/ 6, b"d"),
+            message(/*tag*/ 9, location),
+        ]
+        .concat(),
+    )
+}
+
 #[tokio::test]
-async fn item_lifecycle_keeps_identity_and_timestamps() {
+async fn item_lifecycle_keeps_identity_timestamps_and_file_environment() {
+    let location = [
+        message(/*tag*/ 1, b"remote"),
+        message(/*tag*/ 2, &message(/*tag*/ 1, b"/workspace")),
+        message(/*tag*/ 3, b"/workspace/src"),
+    ]
+    .concat();
+    let agent = agent_with_file_environment(&location);
     let payloads = [
-        lifecycle(/*tag*/ 27, AGENT),
+        lifecycle(/*tag*/ 27, &agent),
         notification(/*tag*/ 32, DELTA),
-        lifecycle(/*tag*/ 31, AGENT),
+        lifecycle(/*tag*/ 31, &agent),
     ];
     let fixture = fixture(response(
         payloads
@@ -55,6 +75,11 @@ async fn item_lifecycle_keeps_identity_and_timestamps() {
             text: "d".into(),
             phase: Some(AgentMessagePhase::FinalAnswer),
             questions: None,
+            file_environment: Some(MessageFileEnvironment {
+                environment_id: String::from("remote"),
+                workspace_roots: vec![String::from("/workspace")],
+                cwd: Some(String::from("/workspace/src")),
+            }),
         },
     };
     let expected = [
@@ -310,8 +335,18 @@ fn agent_messages_keep_questions_with_empty_text() {
                 text: String::new(),
                 phase: None,
                 questions: Some(expected),
+                file_environment: None,
             })
         );
+    }
+}
+
+#[test]
+fn incomplete_file_location_keeps_the_agent_message_readable() {
+    let expected = summary(AGENT).expect("legacy agent message");
+    for partial in [message(/*tag*/ 1, b"remote"), message(/*tag*/ 2, b"")] {
+        let item = agent_with_file_environment(&partial);
+        assert_eq!(summary(&item).as_ref(), Some(&expected));
     }
 }
 
@@ -400,6 +435,7 @@ fn item_decoder_rejects_malformed_items_and_foreign_owners() {
 #[test]
 fn item_summaries_redact_sensitive_fields() {
     let item = ItemSummary::AgentMessage {
+        file_environment: None,
         questions: None,
         id: "secret".into(),
         text: "secret".into(),

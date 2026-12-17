@@ -40,6 +40,7 @@ async fn split_links(remote: Option<PaneFocus>) -> Result<SplitLinks> {
     }
     let parent = main.session.thread_id;
     let reply = ThreadItemPayload::AgentMessage {
+        file_environment: None,
         id: "reply".into(),
         text: "- Earlier row\n- [First file](./first.md)\n- [Second file](./second.md)".into(),
         phase: None,

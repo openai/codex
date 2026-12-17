@@ -76,6 +76,7 @@ pub(super) async fn completed_history_app(
                 }],
             }),
             TurnItem::AgentMessage(AgentMessageItem {
+                file_environment: None,
                 moderation: None,
                 id: format!("answer-{index}"),
                 content: vec![AgentMessageContent::Text {

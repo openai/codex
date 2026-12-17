@@ -568,6 +568,7 @@ fn sidebar_files_respect_page_boundaries_for_typed_voice_and_review_items() {
     };
     let status = |id: &str| {
         entry(ThreadItemPayload::AgentMessage {
+            file_environment: None,
             id: id.into(),
             text: format!("[{id}](./{id}.md)"),
             phase: Some(MessagePhase::Commentary),

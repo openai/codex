@@ -62,11 +62,16 @@ fn receipt_preserves_submission_identity_image_and_app_mention() {
 }
 
 #[test]
-fn completed_reply_preserves_the_full_text_phase_questions_and_timestamp() -> Result<()> {
+fn completed_reply_preserves_message_metadata_and_executor_paths() -> Result<()> {
     let item = cloud::ItemSummary::AgentMessage {
         id: "reply".into(),
         text: "Choose one".into(),
         phase: Some(cloud::AgentMessagePhase::FinalAnswer),
+        file_environment: Some(cloud::MessageFileEnvironment {
+            environment_id: String::from("remote"),
+            workspace_roots: vec![String::from(r"C:\analysis"), String::from(r"D:\charts")],
+            cwd: Some(String::from(r"D:\charts\reports")),
+        }),
         questions: Some(vec![cloud::AgentQuestion {
             title: "Which?".into(),
             options: Some(vec!["One".into(), "Two".into()]),
@@ -88,6 +93,14 @@ fn completed_reply_preserves_the_full_text_phase_questions_and_timestamp() -> Re
             "thread".into(),
             "turn".into(),
             protocol::ThreadItemPayload::AgentMessage {
+                file_environment: Some(protocol::MessageFileEnvironment {
+                    environment_id: String::from("remote"),
+                    workspace_roots: vec![
+                        LegacyAppPathString::from_string(r"C:\analysis"),
+                        LegacyAppPathString::from_string(r"D:\charts"),
+                    ],
+                    cwd: Some(LegacyAppPathString::from_string(r"D:\charts\reports")),
+                }),
                 moderation: None,
                 id: "reply".into(),
                 text: "Choose one".into(),

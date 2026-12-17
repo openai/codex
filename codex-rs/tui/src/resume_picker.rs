@@ -7914,6 +7914,7 @@ session_picker_view = "dense"
                         }],
                     }),
                     ThreadItem::untimed(ThreadItemPayload::AgentMessage {
+                        file_environment: None,
                         moderation: None,
                         id: String::from("agent-1"),
                         text: String::from("hello from assistant"),

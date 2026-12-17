@@ -39,6 +39,7 @@ pub use codex_protocol::items::FunctionCallOutputKind;
 pub use codex_protocol::items::McpAppDisplayMode;
 pub use codex_protocol::items::McpAppUi;
 use codex_protocol::items::McpToolCallStatus as CoreMcpToolCallStatus;
+pub use codex_protocol::items::MessageFileEnvironment;
 pub use codex_protocol::items::PromptWellbeingResult;
 use codex_protocol::items::TurnItem as CoreTurnItem;
 use codex_protocol::memory_citation::MemoryCitation as CoreMemoryCitation;
@@ -351,6 +352,9 @@ pub enum ThreadItemPayload {
         delivery: Option<AgentMessageDelivery>,
         #[serde(default)]
         questions: Option<Vec<AsyncUserInputQuestion>>,
+        /// File location captured with this message. Older history may lack this information.
+        #[serde(default)]
+        file_environment: Option<MessageFileEnvironment>,
     },
     #[serde(rename_all = "camelCase")]
     #[ts(rename_all = "camelCase")]
@@ -1006,6 +1010,7 @@ impl From<CoreTurnItem> for ThreadItemPayload {
                     memory_citation: agent.memory_citation.map(Into::into),
                     delivery: agent.delivery,
                     questions: agent.questions,
+                    file_environment: agent.file_environment,
                 }
             }
             CoreTurnItem::FunctionCallOutput(output) => Self::FunctionCallOutput {

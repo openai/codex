@@ -354,6 +354,7 @@ export type { McpToolCallStatus } from "./McpToolCallStatus";
 export type { MemoryCitation } from "./MemoryCitation";
 export type { MemoryCitationEntry } from "./MemoryCitationEntry";
 export type { MergeStrategy } from "./MergeStrategy";
+export type { MessageFileEnvironment } from "./MessageFileEnvironment";
 export type { MigrationDetails } from "./MigrationDetails";
 export type { MisalignmentErrorDetails } from "./MisalignmentErrorDetails";
 export type { MisalignmentSteer } from "./MisalignmentSteer";

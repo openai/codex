@@ -472,6 +472,7 @@ fn agent_message(id: &str, text: &str) -> ThreadItemPayload {
         memory_citation: None,
         delivery: None,
         questions: None,
+        file_environment: None,
     }
 }
 

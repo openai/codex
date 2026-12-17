@@ -28,6 +28,7 @@ async fn cached_history_is_scrollable_and_back_discards_preparation() -> Result<
     let items: Vec<_> = (1..=80)
         .map(|i| {
             ThreadItem::untimed(ThreadItemPayload::AgentMessage {
+                file_environment: None,
                 id: i.to_string(),
                 text: format!("Saved reply {i}\n\n::codex-inline-vis{{}}"),
                 phase: None,

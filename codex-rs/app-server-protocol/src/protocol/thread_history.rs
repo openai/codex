@@ -573,6 +573,7 @@ impl ThreadHistoryBuilder {
             memory_citation: payload.memory_citation.clone().map(Into::into),
             delivery: payload.delivery,
             questions: payload.questions.clone(),
+            file_environment: payload.file_environment.clone(),
         });
     }
 

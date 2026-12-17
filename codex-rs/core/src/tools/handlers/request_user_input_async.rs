@@ -128,6 +128,7 @@ impl ToolExecutor<ToolInvocation> for RequestUserInputAsyncHandler {
             }
 
             let item = TurnItem::AgentMessage(AgentMessageItem {
+                file_environment: step_context.environments.message_file_environment(),
                 moderation: None,
                 id: call_id.into(),
                 content: vec![AgentMessageContent::Text {

@@ -1976,6 +1976,7 @@ async fn cloud_async_question_reply_uses_cloud_admission() -> Result<()> {
                 id.to_string(),
                 "active".into(),
                 ThreadItemPayload::AgentMessage {
+                    file_environment: None,
                     moderation: None,
                     id: "question".into(),
                     text: title.into(),
@@ -3276,6 +3277,7 @@ async fn cloud_resume_picker_case(prefix: Option<&'static str>) -> Result<()> {
             .expect_text()
     };
     let agent_item = |id: &str, text: &str, phase| ThreadItemPayload::AgentMessage {
+        file_environment: None,
         moderation: None,
         id: id.into(),
         text: text.into(),
@@ -7854,6 +7856,7 @@ async fn older_pagination_reconciles_review_prompts_across_page_boundaries() -> 
     ];
     items.extend((0..97).map(|index| {
         TurnItem::AgentMessage(AgentMessageItem {
+            file_environment: None,
             moderation: None,
             id: format!("review-output-{index}"),
             content: vec![AgentMessageContent::Text {
@@ -8057,6 +8060,7 @@ async fn transcript_alt_beginning_loads_every_older_history_page() -> Result<()>
             thread_id,
             turn_id: "multi-page-turn".to_string(),
             item: TurnItem::AgentMessage(AgentMessageItem {
+                file_environment: None,
                 moderation: None,
                 id: format!("history-item-{index}"),
                 content: vec![AgentMessageContent::Text {
@@ -8478,6 +8482,7 @@ async fn underfilled_scrollback_fetches_older_pages_without_opening_the_transcri
             thread_id,
             turn_id: "scrollback-pagination-turn".to_string(),
             item: TurnItem::AgentMessage(AgentMessageItem {
+                file_environment: None,
                 moderation: None,
                 id: format!("scrollback-item-{index}"),
                 content: vec![AgentMessageContent::Text {
@@ -11051,6 +11056,7 @@ async fn command_center_read_only_open_requests_and_failure_preservation() -> Re
                         thread_id,
                         turn_id: format!("saved-turn-{index}"),
                         item: TurnItem::AgentMessage(AgentMessageItem {
+                            file_environment: None,
                             moderation: None,
                             id: format!("saved-answer-{index}"),
                             content: vec![AgentMessageContent::Text {

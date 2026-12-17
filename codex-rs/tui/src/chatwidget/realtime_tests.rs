@@ -96,6 +96,7 @@ fn user_item(text: &str) -> ThreadItemPayload {
 
 fn agent_item(item_id: &str, text: &str, phase: Option<MessagePhase>) -> ThreadItemPayload {
     ThreadItemPayload::AgentMessage {
+        file_environment: None,
         moderation: None,
         id: item_id.to_string(),
         text: text.to_string(),

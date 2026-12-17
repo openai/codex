@@ -227,6 +227,7 @@ fn restore_visible_reply(
     } else {
         let mut row = started.cloned().unwrap_or_else(|| {
             ThreadItem::untimed(ThreadItemPayload::AgentMessage {
+                file_environment: None,
                 id: id.to_owned(),
                 text: String::new(),
                 moderation: None,

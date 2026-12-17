@@ -16995,6 +16995,38 @@
         ],
         "type": "string"
       },
+      "MessageFileEnvironment": {
+        "description": "Environment selected for resolving file links when an assistant message was written. These paths describe the originating computer and confer no access to its files.",
+        "properties": {
+          "cwd": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/v2/LegacyAppPathString"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Working directory of the originating step, used to resolve relative links. Earlier messages may contain only workspace roots."
+          },
+          "environmentId": {
+            "type": "string"
+          },
+          "workspaceRoots": {
+            "description": "Absolute workspace roots in the originating computer's native path format.",
+            "items": {
+              "$ref": "#/definitions/v2/LegacyAppPathString"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "environmentId",
+          "workspaceRoots"
+        ],
+        "type": "object"
+      },
       "MessagePhase": {
         "description": "Classifies assistant text as commentary, a partial answer, or a terminal answer.\n\nProviders do not emit this consistently, so callers must treat `None` as \"phase unknown\" and keep compatibility behavior for legacy models.",
         "oneOf": [
@@ -24871,6 +24903,18 @@
                   }
                 ],
                 "default": null
+              },
+              "fileEnvironment": {
+                "anyOf": [
+                  {
+                    "$ref": "#/definitions/v2/MessageFileEnvironment"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "File location captured with this message. Older history may lack this information."
               },
               "id": {
                 "type": "string"

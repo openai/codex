@@ -991,6 +991,7 @@ pub(crate) async fn run_turn(
                                 &turn_context,
                                 &step_context.settings.model_info,
                                 hook_prompt_message,
+                                /*file_environment*/ None,
                             )
                             .await;
                             sess.input_queue
@@ -2949,7 +2950,7 @@ async fn maybe_emit_pending_agent_message_start(
 }
 
 /// Agent messages are text-only today; concatenate all text entries.
-pub(super) fn agent_message_text(item: &codex_protocol::items::AgentMessageItem) -> String {
+pub(crate) fn agent_message_text(item: &codex_protocol::items::AgentMessageItem) -> String {
     item.content
         .iter()
         .map(|entry| match entry {
@@ -3287,6 +3288,7 @@ async fn emit_agent_message_in_plan_mode(
             .remove(&agent_message_id)
             .unwrap_or_else(|| {
                 TurnItem::AgentMessage(codex_protocol::items::AgentMessageItem {
+                    file_environment: agent_message.file_environment.clone(),
                     moderation: None,
                     id: agent_message_id.clone(),
                     content: Vec::new(),
@@ -3362,6 +3364,7 @@ async fn handle_assistant_item_done_in_plan_mode(
         let mut finalized_facts = None;
         if let Some(mut finalized_turn_item) = finalize_non_tool_response_item(
             sess,
+            &step_context.environments,
             TurnItemContributorPolicy::Run(turn_store),
             item,
             /*plan_mode*/ true,
@@ -4000,6 +4003,7 @@ async fn try_run_sampling_request(
                 }
                 if let Some(mut turn_item) = handle_non_tool_response_item(
                     sess.as_ref(),
+                    &step_context.environments,
                     TurnItemContributorPolicy::Skip,
                     &item,
                     plan_mode,

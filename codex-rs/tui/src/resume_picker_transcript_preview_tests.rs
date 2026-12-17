@@ -42,6 +42,7 @@ fn rollout_user_message(text: &str) -> RolloutItem {
 
 fn rollout_agent_message(text: &str) -> RolloutItem {
     RolloutItem::EventMsg(EventMsg::AgentMessage(AgentMessageEvent {
+        file_environment: None,
         moderation: None,
         message: text.to_string(),
         phase: None,
@@ -276,6 +277,7 @@ fn legacy_transcript_preview_falls_back_when_scan_budget_is_exhausted() {
 #[test]
 fn transcript_preview_reverse_scan_stops_before_older_items() {
     let newest = ThreadItemPayload::AgentMessage {
+        file_environment: None,
         moderation: None,
         id: String::from("final"),
         text: String::from("one\ntwo\nthree\nfour\nfive\nsix"),

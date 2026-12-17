@@ -4,6 +4,7 @@ use codex_app_server_protocol as protocol;
 use codex_cloud_client as cloud;
 use codex_protocol::models::ImageDetail;
 use codex_protocol::models::MessagePhase;
+use codex_utils_path_uri::LegacyAppPathString;
 use color_eyre::eyre::Result;
 use color_eyre::eyre::bail;
 
@@ -158,7 +159,17 @@ pub(super) fn item_summary(item: cloud::ItemSummary) -> Option<protocol::ThreadI
             text,
             phase,
             questions,
+            file_environment,
         } => protocol::ThreadItemPayload::AgentMessage {
+            file_environment: file_environment.map(|location| protocol::MessageFileEnvironment {
+                environment_id: location.environment_id,
+                workspace_roots: location
+                    .workspace_roots
+                    .into_iter()
+                    .map(LegacyAppPathString::from_string)
+                    .collect(),
+                cwd: location.cwd.map(LegacyAppPathString::from_string),
+            }),
             moderation: None,
             id,
             text,

@@ -78,6 +78,7 @@ async fn item_history_paginates_with_explicit_filters_and_preserves_rows() {
                 id: "i".into(),
                 text: "d".into(),
                 phase: None,
+                file_environment: None,
                 questions: Some(vec![AgentQuestion {
                     title: "Q".into(),
                     options: None
