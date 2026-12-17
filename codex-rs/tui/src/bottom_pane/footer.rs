@@ -560,8 +560,10 @@ pub(crate) fn goal_status_indicator_line(
     let indicator = indicator?;
     let label = match indicator {
         GoalStatusIndicator::Persistent { elapsed_secs } => match elapsed_secs {
+            // Keep the same layout budget on both sides of Page Down, but leave
+            // the prefix blank. A wide ∞ would shift the digits on a full paint.
             Some(seconds) => format!(
-                "∞ Persistent ({})",
+                "  Persistent ({})",
                 crate::status_indicator_widget::fmt_elapsed_compact(*seconds)
             ),
             None => "∞ Persistent".to_string(),

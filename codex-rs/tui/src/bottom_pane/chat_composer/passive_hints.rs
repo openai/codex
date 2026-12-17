@@ -74,6 +74,7 @@ impl Label {
 #[derive(Default)]
 pub(super) struct Hints {
     labels: Vec<Label>,
+    has_persistent_timer: bool,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -203,6 +204,14 @@ impl Hints {
         }
         let two = area.height > 1;
         let rows = self.fit(usize::from(area.width), two);
+        // Page Down returns here. Keep separators on the timer row one cell
+        // wide so the next tick updates the same columns as the full paint.
+        let timer_row = (self.has_persistent_timer
+            && self
+                .labels
+                .iter()
+                .any(|label| label.kind == Goal && label.selected.is_some()))
+        .then_some(Goal.row(two));
         self.labels.sort_by_key(|label| label.kind);
         let mut cursors = rows.map(|row| [area.x, area.right() - row.right as u16]);
         let mut warning = None;
@@ -229,7 +238,12 @@ impl Hints {
                 area.right()
             };
             if *x < end {
-                buf.set_string(*x, y, " · ", secondary_text_style());
+                let separator = if timer_row == Some(row) {
+                    " | "
+                } else {
+                    " · "
+                };
+                buf.set_string(*x, y, separator, secondary_text_style());
                 *x += 3;
             }
         }
@@ -287,6 +301,7 @@ impl ChatComposer {
                 .flatten(),
             );
         } else {
+            hints.has_persistent_timer = self.footer.has_persistent_timer();
             hints.add(
                 Goal,
                 goal_status_indicator_line(self.footer.goal_status_indicator.as_ref()),

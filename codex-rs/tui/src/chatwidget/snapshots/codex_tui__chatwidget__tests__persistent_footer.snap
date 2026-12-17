@@ -8,7 +8,7 @@ expression: "normalize_snapshot_paths([working, sleeping, idle].join(\"\\n\\n\")
 › Ask Codex to do anything
 
   GPT-5.5 persistent · /tmp/project
-  ? for shortcuts                                         ∞ Persistent (2m 15s)
+  ? for shortcuts                                           Persistent (2m 15s)
 
 • Working (2m 15s • esc to interrupt)
 

@@ -726,6 +726,38 @@ fn passive_activity_keeps_shortcuts_only_when_the_complete_hint_fits() {
 }
 
 #[test]
+fn paging_keeps_the_persistent_timer_on_one_row() {
+    let mut composer = composer();
+    composer.set_ide_context_active(/*active*/ true);
+    let footer = TranscriptFooter {
+        text: Line::from(vec!["New activity · ".dim(), "enter/esc latest".into()]).into(),
+        cursor_column: None,
+        is_interactive: false,
+    };
+    let width = 83;
+    for seconds in [292, 293] {
+        composer.set_goal_status_indicator(Some(GoalStatusIndicator::Persistent {
+            elapsed_secs: Some(seconds),
+        }));
+        let (text, _) = render(&composer, width, Some(&footer));
+        let row = text.lines().last().unwrap();
+        assert_eq!(
+            crate::width::AmbiguousWidth::Wide.measure(row),
+            usize::from(width)
+        );
+        if seconds == 292 {
+            insta::assert_snapshot!(row, @"  New activity | enter/esc latest | ? shortcuts   Persistent (4m 52s) | IDE context");
+        } else {
+            assert!(row.ends_with("Persistent (4m 53s) | IDE context"), "{row}");
+        }
+    }
+    let (latest, _) = render(&composer, width, /*footer*/ None);
+    let row = latest.lines().last().unwrap();
+    assert!(row.ends_with("Persistent (4m 53s) | IDE context"), "{row}");
+    assert_eq!(crate::width::AmbiguousWidth::Wide.measure(row), row.len());
+}
+
+#[test]
 fn fullscreen_plan_indicator_keeps_the_cycle_hint_when_it_fits() {
     let mut composer = composer();
     composer.set_collaboration_modes_enabled(/*enabled*/ true);

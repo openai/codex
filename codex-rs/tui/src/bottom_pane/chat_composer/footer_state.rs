@@ -401,14 +401,26 @@ impl super::ChatComposer {
             }
         }
         if self.footer.status_line_enabled
-            && let Some(mode) = self.mode_indicator_line(/*show_cycle_hint*/ false)
+            && let Some(mut mode) = self.mode_indicator_line(/*show_cycle_hint*/ false)
             && let Some(row) = text
                 .lines
-                .get(usize::from(hint_area.height.saturating_sub(1)))
+                .get_mut(usize::from(hint_area.height.saturating_sub(1)))
             && crate::line_truncation::line_width(row) + 1 + mode.width()
                 <= usize::from(hint_area.width)
             && let Some(bottom_row) = hint_area.rows().next_back()
         {
+            // Keep the usual fit decision. A wide separator before the scrolled
+            // timer can push its final character past the last column.
+            if !footer.is_interactive
+                && !self.footer.flash_visible()
+                && self.footer.has_persistent_timer()
+            {
+                for span in row.spans.iter_mut().chain(&mut mode.spans) {
+                    if span.content.ends_with(" · ") {
+                        span.content = span.content.replace(" · ", " | ").into();
+                    }
+                }
+            }
             mode.right_aligned().render(bottom_row, buf);
         }
         Paragraph::new(text).render(hint_area, buf);
@@ -471,6 +483,16 @@ pub(super) struct FooterFlash {
 }
 
 impl FooterState {
+    pub(super) fn has_persistent_timer(&self) -> bool {
+        self.collaboration_mode_indicator.is_none()
+            && matches!(
+                self.goal_status_indicator,
+                Some(GoalStatusIndicator::Persistent {
+                    elapsed_secs: Some(_)
+                })
+            )
+    }
+
     pub(super) fn flash_visible(&self) -> bool {
         self.flash
             .as_ref()
