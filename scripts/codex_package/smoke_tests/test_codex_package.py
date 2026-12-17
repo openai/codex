@@ -305,7 +305,10 @@ def test_packaged_executor_matches_subcommand_startup(
     temporary = tmp_path / "tmp"
     home.mkdir()
     temporary.mkdir()
-    (home / "config.toml").write_text("unknown_executor_option = true\n")
+    # Release builds can log timestamped Statsig failures before rejecting --listen.
+    (home / "config.toml").write_text(
+        "unknown_executor_option = true\nfeatures.statsig_gates = false\n"
+    )
     # Release builds require the helper directory to live outside their temp root.
     environment = {
         **package.environment,
