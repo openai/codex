@@ -1631,10 +1631,6 @@ async fn unchanged_explicit_reviewer_does_not_use_parent_policy() {
 }
 
 #[test_case(GuardianV2ModelConfig {
-    classifier_instructions: Some("Review the complete action.".into()),
-    ..Default::default()
-}; "classifier instructions")]
-#[test_case(GuardianV2ModelConfig {
     review_threshold_basis_points: Some(6_000),
     ..Default::default()
 }; "review threshold")]
@@ -1757,7 +1753,7 @@ async fn inactive_guardian_v2_does_not_restrict_model_defaults(
 #[test_case(None, Some(AsyncClassifierMode::Conversation); "legacy conversation")]
 #[test_case(Some(AsyncClassifierMode::Snapshot), Some(AsyncClassifierMode::Conversation); "change legacy mode")]
 #[tokio::test]
-async fn guardian_v2_empty_or_legacy_model_defaults_are_equivalent(
+async fn guardian_v2_allows_compatible_model_defaults(
     admitted_mode: Option<AsyncClassifierMode>,
     destination_mode: Option<AsyncClassifierMode>,
 ) {
@@ -1781,6 +1777,10 @@ async fn guardian_v2_empty_or_legacy_model_defaults_are_equivalent(
     destination.context_window = Some(123_456);
     for mut settings in [
         GuardianV2ModelConfig::default(),
+        GuardianV2ModelConfig {
+            classifier_instructions: Some("Review the complete action.".into()),
+            ..Default::default()
+        },
         GuardianV2ModelConfig {
             transcript: Some(GuardianV2TranscriptModelConfig::default()),
             ..Default::default()

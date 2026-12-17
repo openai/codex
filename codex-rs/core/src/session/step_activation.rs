@@ -153,10 +153,6 @@ fn check_legacy_model_safety(
     if (admitted_config.features.enabled(Feature::GuardianV2) || destination.guardian.is_some())
         && admitted_config.features.enabled(Feature::GuardianApproval)
     {
-        // GuardianV2Extension::on_tool_start reads the parent ModelInfo from
-        // thread_store. Its classifier settings are independent of the reviewer
-        // override. Local overrides may mask differences, but resolving those
-        // overrides remains the extension's responsibility.
         let classification_settings =
             |model: &ModelInfo| -> GuardianV2ModelConfig {
                 let mut settings = model
@@ -166,6 +162,8 @@ fn check_legacy_model_safety(
                     .unwrap_or_default();
                 // The legacy mode is accepted for compatibility but no longer selects behavior.
                 settings.async_classifier_mode = None;
+                // Guardian uses the classifier instructions from the step that issued the call.
+                settings.classifier_instructions = None;
                 // Missing and empty transcript records supply the same defaults.
                 if settings.transcript.as_ref().is_some_and(|transcript| {
                     *transcript == GuardianV2TranscriptModelConfig::default()
