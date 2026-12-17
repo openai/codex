@@ -1498,6 +1498,27 @@ async fn interrupted_turn_pending_steers_message_snapshot() {
     assert_chatwidget_snapshot!("interrupted_turn_pending_steers_message", info);
 }
 
+#[tokio::test]
+async fn last_steer_receipt_arrives_between_esc_and_interrupt() {
+    let (mut chat, mut rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+    chat.thread_id = Some(ThreadId::new());
+    handle_turn_started(&mut chat, "turn-1");
+    chat.apply_external_edit("correction".into());
+    chat.handle_key_event(KeyEvent::from(KeyCode::Enter));
+    next_submit_op(&mut op_rx);
+    chat.handle_key_event(KeyEvent::from(KeyCode::Esc));
+    next_interrupt_op(&mut op_rx);
+
+    complete_user_message(&mut chat, "user-1", "correction");
+    let _ = drain_insert_history(&mut rx);
+    handle_turn_interrupted(&mut chat, "turn-1");
+
+    assert_no_submit_op(&mut op_rx);
+    let cells = drain_insert_history(&mut rx);
+    assert_eq!(cells.len(), 1);
+    insta::assert_snapshot!(lines_to_single_string(&cells[0]), @"• Interrupted. Send a follow-up to continue.");
+}
+
 /// Opening custom prompt from the review popup, pressing Esc returns to the
 /// parent popup, pressing Esc again dismisses all panels (back to normal mode).
 #[tokio::test]
