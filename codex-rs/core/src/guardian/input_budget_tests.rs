@@ -614,8 +614,7 @@ async fn compacted_review_restores_originals_once_and_persists_the_request_prefi
     let mut prompt = build_prompt(
         vec![],
         &step,
-        session.get_prompt_base_instructions().await,
-        /*incremental_tools*/ false,
+        Some(session.get_prompt_base_instructions().await),
     );
     let metadata = session
         .responses_metadata(&step, CodexResponsesRequestKind::Turn)

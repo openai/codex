@@ -37,7 +37,6 @@ use codex_otel::SessionTelemetry;
 use codex_otel::SpanLink;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::Result as CodexResult;
-use codex_protocol::models::BaseInstructions;
 use futures::FutureExt;
 
 #[derive(Debug)]
@@ -412,7 +411,6 @@ async fn schedule_startup_prewarm_inner(
     if websocket_ready {
         return Ok(client_session);
     }
-    let base_instructions = session.get_prompt_base_instructions().await.text;
     let startup_turn_context = session
         .new_startup_prewarm_turn_with_sub_id(INITIAL_SUBMIT_ID.to_owned())
         .await;
@@ -532,17 +530,12 @@ async fn schedule_startup_prewarm_inner(
     } else {
         Vec::new()
     };
-    let startup_prompt = build_prompt(
+    let mut startup_prompt = build_prompt(
         prompt_input,
-        step_context.as_ref(),
-        BaseInstructions {
-            text: base_instructions,
-            provenance: None,
-        },
-        session
-            .current_window_uses_incremental_tools(&step_context)
-            .await,
+        &step_context,
+        session.top_level_instructions(&step_context).await,
     );
+    startup_prompt.base_instructions.provenance = None;
     startup_turn_context.session_telemetry.record_startup_phase(
         "startup_prewarm_build_prompt",
         build_prompt_started_at.elapsed(),

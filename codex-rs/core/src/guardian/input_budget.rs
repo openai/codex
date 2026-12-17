@@ -251,8 +251,7 @@ pub(crate) async fn finalize(
             .map(codex_history::ResponseItemEnvelope::into_item)
             .collect(),
         step,
-        session.get_prompt_base_instructions().await,
-        session.current_window_uses_incremental_tools(step).await,
+        session.top_level_instructions(step).await,
     );
     let metadata = session
         .responses_metadata(step, CodexResponsesRequestKind::Turn)

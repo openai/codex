@@ -55,8 +55,7 @@ async fn request_histogram_counts_admitted_steps_without_counting_retry_preparat
         let mut prompt = crate::session::turn::build_prompt(
             input.clone(),
             &step,
-            session.get_prompt_base_instructions().await,
-            /*incremental_tools*/ false,
+            Some(session.get_prompt_base_instructions().await),
         );
         let metadata = session
             .responses_metadata(
