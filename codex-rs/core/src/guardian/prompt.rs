@@ -142,7 +142,9 @@ pub(super) async fn collect_guardian_prompt_items_with_parent_turn(
     };
     super::permissions::check_environment_id(request.target_environment_id())?;
     let evidence_mode = parent_context
-        .map(|context| node_repl_review_evidence_mode(context.turn()))
+        .map(|context| {
+            node_repl_review_evidence_mode(&context.turn().config.features, &context.model_info)
+        })
         .unwrap_or(NodeReplReviewEvidenceMode::Disabled);
     let node_repl_transcripts_enabled = evidence_mode != NodeReplReviewEvidenceMode::Disabled;
     let node_repl_result_token_limit = if node_repl_transcripts_enabled {

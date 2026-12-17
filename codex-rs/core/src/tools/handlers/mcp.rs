@@ -471,7 +471,9 @@ impl CoreToolRuntime for McpHandler {
             .services
             .executed_tool_calls
             .record_accepted_result(&invocation.source, &invocation.call_id, result);
-        let evidence_mode = node_repl_review_evidence_mode(&invocation.step_context.turn);
+        let features = &invocation.step_context.turn.config.features;
+        let model_info = &invocation.step_context.settings.model_info;
+        let evidence_mode = node_repl_review_evidence_mode(features, model_info);
         let cell_id = match &invocation.source {
             ToolCallSource::CodeMode { cell_id, .. } => Some(cell_id.as_str()),
             ToolCallSource::Direct if evidence_mode == NodeReplReviewEvidenceMode::Multimodal => {
@@ -504,9 +506,7 @@ impl CoreToolRuntime for McpHandler {
                 if direct
                     && structured_content.is_some()
                     && output
-                        .as_function_call_output_payload(mcp_output_mode(
-                            &invocation.step_context.turn.config.features,
-                        ))
+                        .as_function_call_output_payload(mcp_output_mode(features))
                         .content_items()
                         .is_none()
                 {
@@ -540,11 +540,7 @@ impl CoreToolRuntime for McpHandler {
                 .and_then(Value::as_bool)
                 == Some(true)
         };
-        let model_info = &invocation.step_context.settings.model_info;
-        let mode = ImagePreparationMode::for_model(
-            &invocation.step_context.turn.config.features,
-            model_info,
-        );
+        let mode = ImagePreparationMode::for_model(features, model_info);
         let mut captured_image_bytes = 0_usize;
         let mut items = content
             .iter()

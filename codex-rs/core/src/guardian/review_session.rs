@@ -729,8 +729,7 @@ pub(super) async fn prepare_verdict_session(
             ..Default::default()
         })
         .await?;
-    if !context.turn().model_info().computer_use_review_required()
-        || category != GuardianScope::ComputerUse
+    if !context.model_info.computer_use_review_required() || category != GuardianScope::ComputerUse
     {
         return Ok(());
     }
