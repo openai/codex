@@ -33,11 +33,11 @@ fn elevated_non_write_temp_never_grants_write_access() {
             ]),
             NetworkSandboxPolicy::Restricted,
         );
-        let overrides = resolve_windows_elevated_filesystem_overrides(
+        let overrides = WindowsSandboxFilesystemOverrides::resolve(
             SandboxType::WindowsRestrictedToken,
             &profile,
             &cwd,
-            true,
+            WindowsSandboxLevel::Elevated,
             &env,
         )
         .unwrap();

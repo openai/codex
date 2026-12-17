@@ -48,12 +48,6 @@ use codex_sandboxing::SandboxTransformRequest;
 use codex_sandboxing::SandboxType;
 use codex_sandboxing::SandboxablePreference;
 use codex_sandboxing::WindowsSandboxFilesystemOverrides;
-#[cfg(test)]
-use codex_sandboxing::permission_profile_supports_windows_restricted_token_sandbox;
-#[cfg(test)]
-use codex_sandboxing::resolve_windows_elevated_filesystem_overrides;
-#[cfg(test)]
-use codex_sandboxing::resolve_windows_restricted_token_filesystem_overrides;
 #[cfg(any(test, target_os = "windows"))]
 use codex_sandboxing::windows_sandbox_uses_elevated_backend;
 use codex_utils_absolute_path::AbsolutePathBuf;

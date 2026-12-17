@@ -1349,11 +1349,12 @@ fn restricted_token_preserves_read_only_carveouts_at_a_volume_root() -> anyhow::
     ));
     let profile =
         PermissionProfile::from_runtime_permissions(&file_system, NetworkSandboxPolicy::Restricted);
-    let overrides = crate::resolve_windows_restricted_token_filesystem_overrides(
+    let overrides = crate::WindowsSandboxFilesystemOverrides::resolve(
         SandboxType::WindowsRestrictedToken,
         &profile,
         &root,
         WindowsSandboxLevel::RestrictedToken,
+        &HashMap::new(),
     )
     .expect("prepare volume-root workspace")
     .expect("read-only child");

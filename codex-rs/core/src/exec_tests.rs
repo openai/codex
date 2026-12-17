@@ -504,20 +504,20 @@ async fn process_exec_tool_call_preserves_full_buffer_capture_policy(
     Ok(())
 }
 
-#[test]
-fn windows_restricted_token_skips_external_sandbox_policies() {
+#[test_case(WindowsSandboxLevel::RestrictedToken; "restricted_token")]
+#[test_case(WindowsSandboxLevel::Elevated; "elevated")]
+fn windows_sandbox_rejects_external_profiles(level: WindowsSandboxLevel) {
     let permission_profile = PermissionProfile::External {
         network: NetworkSandboxPolicy::Restricted,
     };
 
-    assert!(!permission_profile_supports_windows_restricted_token_sandbox(&permission_profile));
-}
-
-#[test]
-fn windows_restricted_token_supports_read_only_profiles() {
-    let permission_profile = PermissionProfile::read_only();
-
-    assert!(permission_profile_supports_windows_restricted_token_sandbox(&permission_profile));
+    assert_eq!(
+        windows_overrides(level, &permission_profile, &AbsolutePathBuf::current_dir().expect("cwd")),
+        Err(
+            "windows sandbox backend cannot enforce file_system=ExternalSandbox, network=Restricted, permission_profile=External; refusing to run unsandboxed"
+                .to_string()
+        )
+    );
 }
 
 #[test]
@@ -530,20 +530,18 @@ fn windows_sandbox_backend_honors_unelevated_configuration() {
     ));
 }
 
-fn unsupported_windows_restricted_token_sandbox_reason(
-    sandbox: SandboxType,
-    permission_profile: &PermissionProfile,
-    sandbox_policy_cwd: &AbsolutePathBuf,
-    windows_sandbox_level: WindowsSandboxLevel,
-) -> Option<String> {
+fn windows_overrides(
+    level: WindowsSandboxLevel,
+    profile: &PermissionProfile,
+    cwd: &AbsolutePathBuf,
+) -> std::result::Result<Option<WindowsSandboxFilesystemOverrides>, String> {
     WindowsSandboxFilesystemOverrides::resolve(
-        sandbox,
-        permission_profile,
-        sandbox_policy_cwd,
-        windows_sandbox_level,
+        SandboxType::WindowsRestrictedToken,
+        profile,
+        cwd,
+        level,
         &HashMap::new(),
     )
-    .err()
 }
 
 #[test]
@@ -555,16 +553,11 @@ fn windows_restricted_token_rejects_network_only_restrictions() {
     let sandbox_policy_cwd = AbsolutePathBuf::current_dir().expect("cwd");
 
     assert_eq!(
-            unsupported_windows_restricted_token_sandbox_reason(
-                SandboxType::WindowsRestrictedToken,
-                &permission_profile,
-                &sandbox_policy_cwd,
-                WindowsSandboxLevel::RestrictedToken,
-            ),
-            Some(
-                "windows sandbox backend cannot enforce file_system=Unrestricted, network=Restricted, permission_profile=Managed; refusing to run unsandboxed".to_string()
-            )
-        );
+        windows_overrides(WindowsSandboxLevel::RestrictedToken, &permission_profile, &sandbox_policy_cwd),
+        Err(
+            "windows sandbox backend cannot enforce file_system=Unrestricted, network=Restricted, permission_profile=Managed; refusing to run unsandboxed".to_string()
+        )
+    );
 }
 
 #[test]
@@ -585,13 +578,8 @@ fn windows_restricted_token_rejects_managed_root_write_profiles() {
     let sandbox_policy_cwd = AbsolutePathBuf::current_dir().expect("cwd");
 
     assert_eq!(
-        unsupported_windows_restricted_token_sandbox_reason(
-            SandboxType::WindowsRestrictedToken,
-            &permission_profile,
-            &sandbox_policy_cwd,
-            WindowsSandboxLevel::RestrictedToken,
-        ),
-        Some(
+        windows_overrides(WindowsSandboxLevel::RestrictedToken, &permission_profile, &sandbox_policy_cwd),
+        Err(
             "windows sandbox backend cannot enforce file_system=Restricted, network=Restricted, permission_profile=Managed; refusing to run unsandboxed"
                 .to_string()
         )
@@ -599,70 +587,40 @@ fn windows_restricted_token_rejects_managed_root_write_profiles() {
 }
 
 #[test]
-fn windows_restricted_token_allows_read_only_profiles() {
+fn windows_restricted_token_needs_no_overrides_for_read_only_profiles() {
     let permission_profile = PermissionProfile::read_only();
     let sandbox_policy_cwd = AbsolutePathBuf::current_dir().expect("cwd");
 
     assert_eq!(
-        unsupported_windows_restricted_token_sandbox_reason(
-            SandboxType::WindowsRestrictedToken,
-            &permission_profile,
-            &sandbox_policy_cwd,
+        windows_overrides(
             WindowsSandboxLevel::RestrictedToken,
+            &permission_profile,
+            &sandbox_policy_cwd
         ),
-        None
+        Ok(None)
     );
 }
 
 #[test]
-fn windows_restricted_token_allows_workspace_write_profiles() {
+fn windows_restricted_token_needs_no_overrides_for_workspace_write_profiles() {
     let permission_profile = PermissionProfile::workspace_write_with(
         &[],
         NetworkSandboxPolicy::Restricted,
         /*exclude_tmpdir_env_var*/ true,
         /*exclude_slash_tmp*/ true,
     );
-    let sandbox_policy_cwd = AbsolutePathBuf::current_dir().expect("cwd");
+    let workspace = tempfile::tempdir().expect("workspace");
+    let cwd = dunce::canonicalize(workspace.path())
+        .expect("canonical workspace")
+        .abs();
 
     assert_eq!(
-        unsupported_windows_restricted_token_sandbox_reason(
-            SandboxType::WindowsRestrictedToken,
-            &permission_profile,
-            &sandbox_policy_cwd,
+        windows_overrides(
             WindowsSandboxLevel::RestrictedToken,
-        ),
-        None
-    );
-}
-
-#[test]
-fn windows_elevated_allows_split_restricted_read_policies() {
-    let temp_dir = tempfile::TempDir::new().expect("tempdir");
-    let docs = codex_utils_absolute_path::AbsolutePathBuf::from_absolute_path(
-        temp_dir.path().join("docs"),
-    )
-    .expect("absolute docs");
-    std::fs::create_dir_all(docs.as_path()).expect("create docs");
-    let file_system_policy = FileSystemSandboxPolicy::restricted(vec![
-        codex_protocol::permissions::FileSystemSandboxEntry {
-            path: docs.into(),
-            access: codex_protocol::permissions::FileSystemAccessMode::Read,
-            missing_path_behavior: None,
-        },
-    ]);
-    let permission_profile = PermissionProfile::from_runtime_permissions(
-        &file_system_policy,
-        NetworkSandboxPolicy::Restricted,
-    );
-
-    assert_eq!(
-        unsupported_windows_restricted_token_sandbox_reason(
-            SandboxType::WindowsRestrictedToken,
             &permission_profile,
-            &temp_dir.path().abs(),
-            WindowsSandboxLevel::Elevated,
+            &cwd
         ),
-        None
+        Ok(None)
     );
 }
 
@@ -695,13 +653,8 @@ fn windows_restricted_token_rejects_split_only_filesystem_policies() {
     );
 
     assert_eq!(
-        unsupported_windows_restricted_token_sandbox_reason(
-            SandboxType::WindowsRestrictedToken,
-            &permission_profile,
-            &temp_dir.path().abs(),
-            WindowsSandboxLevel::RestrictedToken,
-        ),
-        Some(
+        windows_overrides(WindowsSandboxLevel::RestrictedToken, &permission_profile, &temp_dir.path().abs()),
+        Err(
             "windows unelevated restricted-token sandbox cannot enforce split filesystem read restrictions directly; refusing to run unsandboxed"
                 .to_string()
         )
@@ -735,13 +688,8 @@ fn windows_restricted_token_rejects_root_write_read_only_carveouts() {
     );
 
     assert_eq!(
-        unsupported_windows_restricted_token_sandbox_reason(
-            SandboxType::WindowsRestrictedToken,
-            &permission_profile,
-            &temp_dir.path().abs(),
-            WindowsSandboxLevel::RestrictedToken,
-        ),
-        Some(
+        windows_overrides(WindowsSandboxLevel::RestrictedToken, &permission_profile, &temp_dir.path().abs()),
+        Err(
             "windows unelevated restricted-token sandbox cannot enforce split writable root sets directly; refusing to run unsandboxed"
                 .to_string()
         )
@@ -790,11 +738,10 @@ fn windows_restricted_token_supports_full_read_split_write_read_carveouts() {
     let expected_deny_write_paths = vec![docs];
 
     assert_eq!(
-        resolve_windows_restricted_token_filesystem_overrides(
-            SandboxType::WindowsRestrictedToken,
-            &permission_profile,
-            &cwd,
+        windows_overrides(
             WindowsSandboxLevel::RestrictedToken,
+            &permission_profile,
+            &cwd
         ),
         Ok(Some(WindowsSandboxFilesystemOverrides {
             read_roots_override: None,
@@ -843,12 +790,7 @@ fn windows_restricted_token_rejects_unreadable_split_carveouts() {
     );
 
     assert_eq!(
-        resolve_windows_restricted_token_filesystem_overrides(
-            SandboxType::WindowsRestrictedToken,
-            &permission_profile,
-            &cwd,
-            WindowsSandboxLevel::RestrictedToken,
-        ),
+        windows_overrides(WindowsSandboxLevel::RestrictedToken, &permission_profile, &cwd),
         Err(
             "windows unelevated restricted-token sandbox cannot enforce deny-read restrictions directly; refusing to run unsandboxed"
                 .to_string()
@@ -877,12 +819,10 @@ fn windows_elevated_supports_split_restricted_read_roots() {
     );
 
     assert_eq!(
-        resolve_windows_elevated_filesystem_overrides(
-            SandboxType::WindowsRestrictedToken,
+        windows_overrides(
+            WindowsSandboxLevel::Elevated,
             &permission_profile,
-            &temp_dir.path().abs(),
-            /*use_windows_elevated_backend*/ true,
-            &std::collections::HashMap::new(),
+            &temp_dir.path().abs()
         ),
         Ok(Some(WindowsSandboxFilesystemOverrides {
             read_roots_override: Some(vec![expected_docs]),
@@ -931,12 +871,10 @@ fn windows_elevated_supports_split_write_read_carveouts() {
     );
 
     assert_eq!(
-        resolve_windows_elevated_filesystem_overrides(
-            SandboxType::WindowsRestrictedToken,
+        windows_overrides(
+            WindowsSandboxLevel::Elevated,
             &permission_profile,
-            &temp_dir.path().abs(),
-            /*use_windows_elevated_backend*/ true,
-            &std::collections::HashMap::new(),
+            &temp_dir.path().abs()
         ),
         Ok(Some(WindowsSandboxFilesystemOverrides {
             read_roots_override: None,
@@ -958,14 +896,9 @@ fn windows_workspace_defaults_do_not_hide_explicit_metadata_carveouts() {
     let cwd = temp_dir.path().canonicalize().expect("canonical cwd").abs();
 
     let default_profile = PermissionProfile::workspace_write();
-    let default_overrides = resolve_windows_elevated_filesystem_overrides(
-        SandboxType::WindowsRestrictedToken,
-        &default_profile,
-        &cwd,
-        /*use_windows_elevated_backend*/ true,
-        &std::collections::HashMap::new(),
-    )
-    .expect("resolve workspace defaults");
+    let default_overrides =
+        windows_overrides(WindowsSandboxLevel::Elevated, &default_profile, &cwd)
+            .expect("resolve workspace defaults");
     assert!(
         default_overrides.is_none_or(|overrides| overrides.additional_deny_write_paths.is_empty())
     );
@@ -986,15 +919,9 @@ fn windows_workspace_defaults_do_not_hide_explicit_metadata_carveouts() {
         let explicit_profile =
             PermissionProfile::from_runtime_permissions(&explicit_policy, network_policy);
 
-        let overrides = resolve_windows_elevated_filesystem_overrides(
-            SandboxType::WindowsRestrictedToken,
-            &explicit_profile,
-            &cwd,
-            /*use_windows_elevated_backend*/ true,
-            &std::collections::HashMap::new(),
-        )
-        .expect("resolve explicit metadata carveout")
-        .expect("explicit metadata carveout needs an override");
+        let overrides = windows_overrides(WindowsSandboxLevel::Elevated, &explicit_profile, &cwd)
+            .expect("resolve explicit metadata carveout")
+            .expect("explicit metadata carveout needs an override");
         assert_eq!(overrides.additional_deny_write_paths, vec![cwd.join(name)]);
     }
 }
@@ -1036,12 +963,10 @@ fn windows_elevated_supports_unreadable_split_carveouts() {
     );
 
     assert_eq!(
-        resolve_windows_elevated_filesystem_overrides(
-            SandboxType::WindowsRestrictedToken,
+        windows_overrides(
+            WindowsSandboxLevel::Elevated,
             &permission_profile,
-            &temp_dir.path().abs(),
-            /*use_windows_elevated_backend*/ true,
-            &std::collections::HashMap::new(),
+            &temp_dir.path().abs()
         ),
         Ok(Some(WindowsSandboxFilesystemOverrides {
             read_roots_override: None,
@@ -1098,12 +1023,10 @@ fn windows_elevated_supports_unreadable_globs() {
     );
 
     assert_eq!(
-        resolve_windows_elevated_filesystem_overrides(
-            SandboxType::WindowsRestrictedToken,
+        windows_overrides(
+            WindowsSandboxLevel::Elevated,
             &permission_profile,
-            &temp_dir.path().abs(),
-            /*use_windows_elevated_backend*/ true,
-            &std::collections::HashMap::new(),
+            &temp_dir.path().abs()
         ),
         Ok(Some(WindowsSandboxFilesystemOverrides {
             read_roots_override: None,
@@ -1162,13 +1085,8 @@ fn windows_elevated_rejects_reopened_writable_descendants() {
     );
 
     assert_eq!(
-        unsupported_windows_restricted_token_sandbox_reason(
-            SandboxType::WindowsRestrictedToken,
-            &permission_profile,
-            &temp_dir.path().abs(),
-            WindowsSandboxLevel::Elevated,
-        ),
-        Some(
+        windows_overrides(WindowsSandboxLevel::Elevated, &permission_profile, &temp_dir.path().abs()),
+        Err(
             "windows elevated sandbox cannot reopen writable descendants under read-only carveouts directly; refusing to run unsandboxed"
                 .to_string()
         )
