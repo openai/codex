@@ -681,6 +681,7 @@ pub async fn run_main(mut cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Re
         review_model: None,
         approval_policy: dangerously_bypass_approvals_and_sandbox.then_some(AskForApproval::Never),
         approvals_reviewer: None,
+        reviewer_workspace_roots: None,
         sandbox_mode,
         permission_profile: None,
         default_permissions: None,

@@ -1517,6 +1517,15 @@ impl ThreadRequestProcessor {
         );
         typesafe_overrides.use_search_mcp = use_search_mcp;
         typesafe_overrides.ephemeral = ephemeral;
+        // Only a single implicit environment inherits the thread's roots for review.
+        typesafe_overrides.reviewer_workspace_roots = match environment_requests.as_deref() {
+            Some([only]) => Some(only.workspace_roots.clone()),
+            Some(_) => Some(Vec::new()),
+            None => {
+                let manager = self.thread_manager.environment_manager();
+                (manager.default_environment_ids().len() != 1).then(Vec::new)
+            }
+        };
         let listener_task_context = self.listener_task_context();
         let request_trace = request_context.request_trace();
         let config_manager = self.config_manager.clone();

@@ -59,7 +59,7 @@ async fn check_projectless_new(capabilities: HistoryCapabilities) -> Result<()> 
     assert_ne!(app.chat_widget.thread_id().expect("fresh thread"), previous);
     assert_eq!(
         app.chat_widget.config_ref().approvals_reviewer,
-        ApprovalsReviewer::User
+        ApprovalsReviewer::AutoReview
     );
     assert!(!recorded_params(&requests, "configRequirements/read").is_empty());
     let starts = recorded_params(&requests, "thread/start");

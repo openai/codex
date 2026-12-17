@@ -2899,6 +2899,9 @@ pub struct ConfigOverrides {
     pub cwd: Option<PathBuf>,
     pub approval_policy: Option<AskForApproval>,
     pub approvals_reviewer: Option<ApprovalsReviewer>,
+    /// Roots of the selected environment for choosing the default reviewer.
+    /// They do not replace the thread's workspace roots or grant project trust.
+    pub reviewer_workspace_roots: Option<Vec<PathUri>>,
     pub sandbox_mode: Option<SandboxMode>,
     pub permission_profile: Option<PermissionProfile>,
     pub default_permissions: Option<String>,
@@ -3738,6 +3741,7 @@ impl Config {
             cwd,
             approval_policy: approval_policy_override,
             approvals_reviewer: approvals_reviewer_override,
+            reviewer_workspace_roots,
             sandbox_mode,
             permission_profile,
             default_permissions: default_permissions_override,
@@ -4762,11 +4766,34 @@ impl Config {
                 &mut constrained_approvals_reviewer,
                 &mut startup_warnings,
             )?;
-        } else if let Err(err) = constrained_approvals_reviewer.set(ApprovalsReviewer::User) {
-            tracing::warn!(
-                error = %err,
-                "default approvals reviewer is disallowed by requirements; falling back to required default"
-            );
+        } else {
+            let use_guardian = model_provider_id == OPENAI_PROVIDER_ID
+                && model_provider.base_url.as_deref().is_none_or(codex_http_client::is_openai_api_url)
+                && features.enabled(Feature::GuardianApproval)
+                && crate::guardian::routes_approval_policy_to_guardian(
+                    constrained_approval_policy.value(),
+                    ApprovalsReviewer::AutoReview,
+                )
+                && {
+                    let profile = constrained_permission_profile.get().clone();
+                    let effective_profile = match reviewer_workspace_roots {
+                        Some(roots) => profile.materialize_project_roots_with_path_uris(&roots),
+                        None => profile.materialize_project_roots_with_workspace_roots(&workspace_roots),
+                    };
+                    sandbox_mode_requirement_for_permission_profile(&effective_profile)
+                        == SandboxModeRequirement::WorkspaceWrite
+                };
+            let reviewer = if use_guardian {
+                ApprovalsReviewer::AutoReview
+            } else {
+                ApprovalsReviewer::User
+            };
+            if let Err(err) = constrained_approvals_reviewer.set(reviewer) {
+                tracing::warn!(
+                    error = %err,
+                    "default approvals reviewer is disallowed by requirements; falling back to required default"
+                );
+            }
         }
         apply_requirement_constrained_value(
             "web_search_mode",
