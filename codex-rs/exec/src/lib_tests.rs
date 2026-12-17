@@ -292,6 +292,29 @@ fn goal_updates_take_effect_in_turn_completion_order() {
 }
 
 #[test]
+fn mcp_progress_is_filtered_to_the_primary_turn() {
+    let progress = ServerNotification::McpToolCallProgress(
+        codex_app_server_protocol::McpToolCallProgressNotification {
+            thread_id: "thread-1".to_string(),
+            turn_id: "turn-1".to_string(),
+            item_id: "call-1".to_string(),
+            message: "Queued".to_string(),
+        },
+    );
+    let outcomes = [
+        ("thread-1", "turn-1"),
+        ("thread-2", "turn-1"),
+        ("thread-1", "turn-2"),
+    ]
+    .map(|(thread_id, turn_id)| {
+        should_process_notification(
+            &progress, thread_id, turn_id, /*cloud_turn_started*/ None,
+        )
+    });
+    assert_eq!(outcomes, [true, false, false]);
+}
+
+#[test]
 fn runtime_warnings_are_filtered_to_the_primary_thread() {
     let primary_thread_id = "thread-1";
     let turn_id = "turn-1";

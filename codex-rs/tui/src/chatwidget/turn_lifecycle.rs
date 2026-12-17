@@ -25,6 +25,8 @@ pub(super) struct TurnLifecycleState {
     pub(super) running_from_history: bool,
     pub(super) elapsed_at_idle: Option<(String, std::time::Duration)>,
     pub(super) last_turn_id: Option<String>,
+    /// A delayed turn/completed can arrive after another turn has started.
+    pub(super) completing_turn_id: Option<String>,
     pub(super) steer_hint: SteerHint,
     /// A live or restored turn makes the parent available for side-chat creation.
     pub(super) has_turn_history: bool,
@@ -47,6 +49,7 @@ impl TurnLifecycleState {
             running_from_history: false,
             elapsed_at_idle: None,
             last_turn_id: None,
+            completing_turn_id: None,
             steer_hint: SteerHint::Hidden,
             has_turn_history: false,
             admitted_turn_id: None,

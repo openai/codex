@@ -5,6 +5,7 @@
 
 use super::*;
 use crate::thread_transcript::tools::McpHistory;
+use codex_app_server_protocol::McpToolCallProgressNotification;
 use codex_utils_path_uri::LegacyAppPathString;
 
 impl ChatWidget {
@@ -68,12 +69,39 @@ impl ChatWidget {
         );
     }
 
-    pub(super) fn on_mcp_tool_call_started(&mut self, item: ThreadItemPayload) {
+    pub(super) fn on_mcp_tool_call_started(&mut self, item: ThreadItemPayload, turn_id: String) {
+        let std::collections::hash_map::Entry::Vacant(entry) =
+            self.transcript.mcp_calls.entry(item.id().to_owned())
+        else {
+            return;
+        };
+        entry.insert(transcript::PendingMcpCall {
+            turn_id,
+            group: None,
+            deferred_progress: None,
+        });
         self.defer_or_handle(
             item,
             InterruptManager::push_item_started,
             Self::handle_mcp_tool_call_started_now,
         );
+    }
+
+    pub(super) fn completes_pending_mcp_call(
+        &self,
+        item: &ThreadItemPayload,
+        turn_id: &str,
+    ) -> bool {
+        let ThreadItemPayload::McpToolCall { id, status, .. } = item else {
+            return false;
+        };
+        *status != codex_app_server_protocol::McpToolCallStatus::InProgress
+            && self
+                .transcript
+                .mcp_calls
+                .get(id)
+                .is_some_and(|call| call.turn_id == turn_id)
+            && !self.interrupts.has_item_completion(id)
     }
 
     pub(super) fn on_mcp_tool_call_completed(&mut self, item: ThreadItemPayload) {
@@ -211,72 +239,132 @@ impl ChatWidget {
             tool,
             arguments: Some(arguments),
         };
-        if invocation.is_computer_activity() {
-            let call = history_cell::new_active_mcp_tool_call(
-                id,
-                invocation,
-                self.local_settings.tui.animations && self.local_settings.tui.effects.progress,
-            );
-            self.update_computer_activity(|cell| cell.start(call));
-            self.bump_active_cell_revision();
-            self.request_redraw();
-            return;
-        }
-        self.flush_active_cell();
-        self.transcript.active_cell = Some(Box::new(history_cell::new_active_mcp_tool_call(
+        let computer = invocation.is_computer_activity();
+        let mut call = history_cell::new_active_mcp_tool_call(
             id,
             invocation,
             self.local_settings.tui.animations && self.local_settings.tui.effects.progress,
-        )));
+        );
+        if self.read_only_history {
+            call.freeze_snapshot();
+        }
+        if let Some(pending) = self.transcript.mcp_calls.get_mut(call.call_id())
+            && let Some(progress) = pending.deferred_progress.take()
+        {
+            call.update_progress(progress);
+        }
+        if computer {
+            self.update_computer_activity(|cell| cell.start(call));
+        } else {
+            let calls = if let Some(active) = self
+                .transcript
+                .active_cell
+                .as_ref()
+                .and_then(|cell| cell.as_any().downcast_ref::<ActiveMcpCalls>())
+            {
+                active.clone()
+            } else {
+                self.flush_active_cell();
+                let calls = ActiveMcpCalls::default();
+                self.transcript.active_cell = Some(Box::new(calls.clone()));
+                calls
+            };
+            if let Some(pending) = self.transcript.mcp_calls.get_mut(call.call_id()) {
+                pending.group = Some(calls.clone());
+            }
+            calls.start(call);
+        }
         self.bump_active_cell_revision();
         self.request_redraw();
     }
 
-    pub(crate) fn handle_mcp_tool_call_completed_now(&mut self, item: ThreadItemPayload) {
-        self.flush_answer_stream_with_separator();
-
-        let Some(McpHistory {
-            id,
-            invocation,
-            duration,
-            result,
-        }) = McpHistory::from_item(item)
-        else {
-            return;
-        };
-
-        if invocation.is_computer_activity() {
-            let call = history_cell::new_active_mcp_tool_call(
-                id,
-                invocation,
-                self.local_settings.tui.animations && self.local_settings.tui.effects.progress,
-            );
-            self.update_computer_activity(|cell| cell.complete(call, duration, result));
-            self.bump_active_cell_revision();
-            self.request_redraw();
+    pub(super) fn handle_mcp_progress_now(&mut self, progress: McpToolCallProgressNotification) {
+        if self
+            .thread_id()
+            .is_some_and(|id| id.to_string() != progress.thread_id)
+        {
             return;
         }
-
-        match self
+        let Some(pending) = self.transcript.mcp_calls.get_mut(&progress.item_id) else {
+            return;
+        };
+        if pending.turn_id != progress.turn_id {
+            return;
+        }
+        let changed = if let Some(group) = &pending.group {
+            group.update_progress(&progress.item_id, progress.message)
+        } else if let Some(call) = self
             .transcript
             .active_cell
             .as_mut()
-            .and_then(|cell| cell.as_any_mut().downcast_mut::<McpToolCallCell>())
+            .and_then(|cell| {
+                cell.as_any_mut()
+                    .downcast_mut::<history_cell::ComputerActivityCell>()
+            })
+            .and_then(|computer| {
+                computer
+                    .group
+                    .calls
+                    .iter_mut()
+                    .find(|call| call.call_id() == progress.item_id)
+            })
         {
-            Some(cell) if cell.call_id() == id => cell.complete(duration, result),
-            _ => {
-                self.flush_active_cell();
-                let mut cell = history_cell::new_active_mcp_tool_call(
-                    id,
-                    invocation,
-                    self.local_settings.tui.animations && self.local_settings.tui.effects.progress,
-                );
-                cell.complete(duration, result);
-                self.transcript.active_cell = Some(Box::new(cell));
-            }
+            call.update_progress(progress.message)
+        } else {
+            // A queued start needs only the latest status when it becomes visible.
+            pending.deferred_progress = Some(progress.message);
+            return;
         };
+        if changed {
+            self.bump_active_cell_revision();
+            self.request_redraw();
+        }
+    }
 
-        self.flush_active_cell();
+    pub(crate) fn handle_mcp_tool_call_completed_now(&mut self, item: ThreadItemPayload) {
+        self.flush_answer_stream_with_separator();
+        let Some(history) = McpHistory::from_item(item) else {
+            return;
+        };
+        let pending = self.transcript.mcp_calls.remove(&history.id);
+        if history.invocation.is_computer_activity() {
+            let call = history_cell::new_active_mcp_tool_call(
+                history.id,
+                history.invocation,
+                self.local_settings.tui.animations && self.local_settings.tui.effects.progress,
+            );
+            self.update_computer_activity(|cell| {
+                cell.complete(call, history.duration, history.result)
+            });
+        } else if let Some(group) = pending.and_then(|call| call.group) {
+            group.complete(&history.id, history.duration, history.result);
+            // A displaced group already owns its position in history. Only the
+            // current live tail still needs to emit its completed rows.
+            if let Some(active) = self
+                .transcript
+                .active_cell
+                .as_ref()
+                .and_then(|cell| cell.as_any().downcast_ref::<ActiveMcpCalls>())
+            {
+                let ready = active.take_completed();
+                // Frozen replay rows can still be waiting for an earlier result.
+                if active.is_empty() {
+                    let _ = self.transcript.take_active_cell();
+                }
+                if !ready.is_empty() {
+                    for cell in ready {
+                        self.app_event_tx
+                            .send(AppEvent::InsertHistoryCell(Box::new(cell)));
+                    }
+                    self.request_pending_usage_output_insertion();
+                }
+            }
+        } else {
+            // Replay may deliver only the completed item.
+            self.add_to_history(history.into_cell());
+        }
+        self.bump_active_cell_revision();
+        self.request_redraw();
     }
 
     /// Preserve pending calls and timers, returning the revisions before and after hydration.

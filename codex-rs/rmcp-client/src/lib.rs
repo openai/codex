@@ -114,6 +114,8 @@ pub use rmcp_client::ListToolsWithConnectorIdResult;
 pub use rmcp_client::RmcpClient;
 pub use rmcp_client::SendElicitation;
 pub use rmcp_client::StreamableHttpBearerToken;
+pub use rmcp_client::TaskProgress;
+pub use rmcp_client::ToolCallOptions;
 pub use rmcp_client::ToolCallTimeout;
 pub use rmcp_client::ToolWithConnectorId;
 pub use service_error::mcp_error;

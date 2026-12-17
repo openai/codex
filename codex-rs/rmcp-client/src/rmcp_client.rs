@@ -329,6 +329,30 @@ impl From<Option<Duration>> for ToolCallTimeout {
     }
 }
 
+/// The caller awaits each update before the next task request or final result.
+pub type TaskProgress<'a> = dyn Fn(String) -> BoxFuture<'a, ()> + Send + Sync + 'a;
+
+/// Per-invocation settings, including on connections shared by multiple chats.
+pub struct ToolCallOptions<'a> {
+    pub timeout: ToolCallTimeout,
+    pub on_progress: Option<&'a TaskProgress<'a>>,
+}
+
+impl From<ToolCallTimeout> for ToolCallOptions<'_> {
+    fn from(timeout: ToolCallTimeout) -> Self {
+        Self {
+            timeout,
+            on_progress: None,
+        }
+    }
+}
+
+impl From<Option<Duration>> for ToolCallOptions<'_> {
+    fn from(timeout: Option<Duration>) -> Self {
+        ToolCallTimeout::from(timeout).into()
+    }
+}
+
 async fn active_time_timeout<T, Fut>(
     duration: Duration,
     mut pause_state: watch::Receiver<bool>,
@@ -1290,12 +1314,12 @@ impl RmcpClient {
     }
 
     /// Checks admission before handing each validated request to the negotiated peer.
-    pub async fn call_tool_with_admission<F>(
+    pub async fn call_tool_with_admission<'a, F>(
         &self,
         name: String,
         arguments: Option<Value>,
         meta_for_session: F,
-        timeout: ToolCallTimeout,
+        options: impl Into<ToolCallOptions<'a>>,
         send_elicitation: Option<Arc<SendElicitation>>,
         admit: impl Fn() -> Result<()> + Send + Sync,
     ) -> Result<CallToolResult>
@@ -1344,10 +1368,15 @@ impl RmcpClient {
         } else {
             self.elicitation_pause_state.clone()
         };
+        let ToolCallOptions {
+            timeout,
+            on_progress,
+        } = options.into();
         let (initial_timeout, follow_up_timeout) = match timeout {
             ToolCallTimeout::Overall(duration) => (duration, None),
             ToolCallTimeout::PerRequest { initial, follow_up } => (Some(initial), Some(follow_up)),
         };
+        let shutdown = &self.task_shutdown;
         let result = match self
             .run_service_operation_with_pause_state(
                 "tools/call",
@@ -1440,7 +1469,7 @@ impl RmcpClient {
                             return match (follow_up_timeout, response) {
                                 (None, ToolResponse::Pending(task)) => {
                                     Ok(task
-                                        .finish(/*timeout*/ None, &self.task_shutdown)
+                                        .finish(/*timeout*/ None, shutdown, on_progress)
                                         .await
                                         .map(ToolResponse::Complete))
                                 }
@@ -1469,7 +1498,7 @@ impl RmcpClient {
                 let result = match result {
                     ToolResponse::Complete(result) => Ok(result),
                     ToolResponse::Pending(task) => {
-                        task.finish(follow_up_timeout, &self.task_shutdown).await
+                        task.finish(follow_up_timeout, shutdown, on_progress).await
                     }
                 };
                 self.persist_oauth_tokens().await;

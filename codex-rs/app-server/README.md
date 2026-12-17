@@ -310,6 +310,15 @@ complies, `model/list` returns JSON-RPC error `-32600` asking the client to rest
 and background refreshes skip the old endpoint. Requirement load failures also block these
 operations. Checks apply even when the catalog is cached.
 
+# MCP task progress
+
+While a turn waits for an MCP task, `item/mcpToolCall/progress` carries the latest
+`message`. Match its `threadId`, `turnId`, and `itemId` to the thread, turn, and
+`item.id` in `item/started` and update that item's status in place. Codex skips
+repeated status messages. Clear the item's progress when its result arrives in
+`item/completed`. On `turn/completed`, clear any remaining progress for that
+turn. An interrupted turn can end before an MCP call emits `item/completed`.
+
 # MCP App UI
 
 `mcpToolCall.mcpAppUi` records the invoked descriptor's `resourceUri`

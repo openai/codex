@@ -7,6 +7,7 @@ use codex_rmcp_client::McpRequestHook;
 use codex_rmcp_client::McpRequestLike;
 use codex_rmcp_client::MetadataEdit;
 use codex_rmcp_client::RequestScope;
+use codex_rmcp_client::ToolCallOptions;
 use codex_rmcp_client::ToolCallTimeout;
 use codex_rmcp_client::request_error_code;
 use pretty_assertions::assert_eq;
@@ -180,6 +181,76 @@ async fn task_elicits_input_then_returns_the_original_tool_result() -> anyhow::R
 }
 
 #[tokio::test]
+async fn progress_tracks_status_changes_without_replaying_messages_or_terminal_results()
+-> anyhow::Result<()> {
+    let step = AtomicUsize::new(0);
+    let server =
+        server(
+            move |body| match (body["method"].as_str(), step.fetch_add(1, Ordering::SeqCst)) {
+                (Some("tasks/get"), 0 | 1) => {
+                    let mut status = task_status("working");
+                    status["statusMessage"] = json!("Scanning");
+                    status
+                }
+                (Some("tasks/get"), 2 | 6) => task_status("working"),
+                (Some("tasks/get"), 3) => {
+                    let mut status = task_status("input_required");
+                    status["inputRequests"] = json!({"confirm": elicitation_request("form")});
+                    status
+                }
+                (Some("tasks/update"), 4) => json!({"resultType":"complete"}),
+                (Some("tasks/get"), 5) => {
+                    let mut status = task_status("input_required");
+                    status["inputRequests"] = json!({"confirm": elicitation_request("form")});
+                    status["statusMessage"] = json!("Applying answer");
+                    status
+                }
+                (Some("tasks/get"), 7) => {
+                    let mut status = task_status("completed");
+                    status["statusMessage"] = json!("Finished");
+                    status["result"] = json!({"content":[],"structuredContent":{"answer":42}});
+                    status
+                }
+                other => panic!("unexpected task RPC or order: {other:?}"),
+            },
+        )
+        .await;
+    let inputs = Arc::new(Mutex::new(Vec::new()));
+    let client = create_client(&server, Arc::clone(&inputs)).await?;
+    let updates = Mutex::new(Vec::new());
+    let result = client
+        .call_tool_with_admission(
+            "research".into(),
+            /*arguments*/ None,
+            |_| Ok(Some(json!({"requestContext": "caller"}))),
+            ToolCallOptions {
+                timeout: ToolCallTimeout::Overall(Some(Duration::from_secs(/*secs*/ 5))),
+                on_progress: Some(&|message| {
+                    updates.lock().unwrap().push(message);
+                    Box::pin(async {})
+                }),
+            },
+            /*send_elicitation*/ None,
+            || Ok(()),
+        )
+        .await?;
+    assert_eq!(
+        *updates.lock().unwrap(),
+        [
+            "Working",
+            "Scanning",
+            "Waiting for input",
+            "Applying answer",
+            "Working"
+        ]
+    );
+    assert_eq!(*inputs.lock().unwrap(), vec!["form"]);
+    assert_eq!(result.structured_content, Some(json!({"answer":42})));
+    client.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn completed_tasks_preserve_tool_receipts() -> anyhow::Result<()> {
     for (reply, expected) in [
         (json!({}), Some(json!({"content": []}))),
@@ -276,13 +347,15 @@ async fn server_cancellation_dismisses_a_pending_task_prompt() -> anyhow::Result
         let notify = Arc::clone(&prompts_ready);
         let server = server(move |body| {
             assert_eq!(body["method"], "tasks/get");
-            if polls.fetch_add(1, Ordering::SeqCst) == 2 {
+            let poll = polls.fetch_add(1, Ordering::SeqCst);
+            if poll == 2 {
                 if answer_during_poll {
                     notify.notify_one();
                 }
                 return task_status("cancelled");
             }
             let mut status = task_status("input_required");
+            status["statusMessage"] = json!(format!("Confirm step {poll}"));
             status["inputRequests"] = json!({"confirm": elicitation_request("form")});
             status
         })
@@ -303,18 +376,30 @@ async fn server_cancellation_dismisses_a_pending_task_prompt() -> anyhow::Result
             }
             .boxed()
         });
+        let updates = Mutex::new(Vec::new());
         let result = tokio::time::timeout(
             Duration::from_secs(/*secs*/ 5),
-            client.call_tool_with_elicitation(
+            client.call_tool_with_admission(
                 "research".into(),
                 /*arguments*/ None,
                 |_| Ok(Some(json!({"requestContext": "caller"}))),
-                /*timeout*/ None,
-                Arc::new(elicit),
+                ToolCallOptions {
+                    timeout: ToolCallTimeout::Overall(None),
+                    on_progress: Some(&|message| {
+                        updates.lock().unwrap().push(message);
+                        Box::pin(async {})
+                    }),
+                },
+                Some(Arc::new(elicit)),
+                || Ok(()),
             ),
         )
         .await?;
         assert_eq!(result.unwrap_err().to_string(), "MCP task was cancelled");
+        assert_eq!(
+            *updates.lock().unwrap(),
+            ["Working", "Confirm step 0", "Confirm step 1"]
+        );
         assert!(prompts.try_recv()?.is_closed());
         assert!(prompts.is_empty(), "the same input must not prompt twice");
         client.shutdown().await;

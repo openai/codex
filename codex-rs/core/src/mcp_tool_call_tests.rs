@@ -1418,13 +1418,22 @@ fn sanitize_mcp_tool_result_for_model_preserves_supported_media() {
 }
 
 #[test]
+fn progress_uses_the_mcp_event_budget() {
+    assert_eq!(truncate_mcp_progress_for_event("Queued".into()), "Queued");
+    let message = truncate_mcp_progress_for_event("🔎".repeat(MCP_TOOL_CALL_EVENT_MAX_BYTES / 2));
+    assert!(message.len() <= MCP_TOOL_CALL_EVENT_MAX_BYTES);
+    assert!(message.contains("truncated"));
+    assert!(message.starts_with('🔎') && message.ends_with('🔎'));
+}
+
+#[test]
 fn truncate_mcp_tool_result_for_event_bounds_large_error() {
     let got = truncate_mcp_tool_result_for_event(&Err("error-message-".repeat(200_000)))
         .expect_err("large error should remain an error");
 
     // `truncate_text` includes its own marker, so allow a small amount of
     // overhead beyond the requested byte budget.
-    assert!(got.len() < MCP_TOOL_CALL_EVENT_RESULT_MAX_BYTES + 1024);
+    assert!(got.len() < MCP_TOOL_CALL_EVENT_MAX_BYTES + 1024);
     assert!(got.contains("truncated"));
 }
 

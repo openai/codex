@@ -1,7 +1,74 @@
-//! Task completion preserves a queued notification's budget alongside real user input.
+//! Session notifications, including transient MCP progress and queued turn input.
 
 use super::*;
+use codex_protocol::protocol::McpToolCallProgressEvent;
+use futures::FutureExt;
 use pretty_assertions::assert_eq;
+
+#[tokio::test]
+async fn stalled_consumer_limits_mcp_progress_but_still_receives_required_events() {
+    let (session, turn, rx) = make_session_and_context_with_rx().await;
+    for i in 0..MCP_PROGRESS_BACKLOG_LIMIT * 2 {
+        session
+            .send_event(
+                &turn,
+                EventMsg::McpToolCallProgress(McpToolCallProgressEvent {
+                    call_id: "query".into(),
+                    turn_id: turn.sub_id.clone(),
+                    message: i.to_string(),
+                }),
+            )
+            .await;
+    }
+    session.send_event(&turn, EventMsg::ShutdownComplete).await;
+
+    assert_eq!(rx.len(), MCP_PROGRESS_BACKLOG_LIMIT + 1);
+    for _ in 0..MCP_PROGRESS_BACKLOG_LIMIT {
+        assert!(matches!(
+            rx.try_recv().expect("queued progress").msg,
+            EventMsg::McpToolCallProgress(_)
+        ));
+    }
+    assert!(matches!(
+        rx.try_recv().expect("shutdown").msg,
+        EventMsg::ShutdownComplete
+    ));
+}
+
+#[tokio::test]
+async fn forwarded_mcp_progress_uses_the_parent_turn_while_history_is_busy() {
+    let (mut session, turn, rx) = make_session_and_context_with_rx().await;
+    Arc::get_mut(&mut session)
+        .expect("unique session")
+        .realtime_history = Some(tokio::sync::Mutex::new(Default::default()));
+    let _writing = session
+        .realtime_history
+        .as_ref()
+        .expect("history enabled")
+        .try_lock()
+        .expect("fresh history");
+    let progress = McpToolCallProgressEvent {
+        call_id: "query-1".into(),
+        turn_id: "review-delegate".into(),
+        message: "Scanning".into(),
+    };
+    session
+        .send_event(&turn, EventMsg::McpToolCallProgress(progress.clone()))
+        .now_or_never()
+        .expect("progress should bypass history");
+    let event = rx.try_recv().expect("forwarded progress");
+    assert_eq!(event.id, turn.sub_id);
+    let EventMsg::McpToolCallProgress(forwarded) = event.msg else {
+        panic!("expected MCP progress");
+    };
+    assert_eq!(
+        forwarded,
+        McpToolCallProgressEvent {
+            turn_id: turn.sub_id.clone(),
+            ..progress
+        }
+    );
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn task_finish_preserves_notification_budget_and_queued_user_input() {

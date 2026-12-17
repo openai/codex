@@ -1292,6 +1292,7 @@ impl App {
                 notification,
                 ServerNotification::TurnStarted(_)
                     | ServerNotification::TurnCompleted(_)
+                    | ServerNotification::ItemStarted(_)
                     | ServerNotification::ItemCompleted(_)
             )
             && (focused || retained)

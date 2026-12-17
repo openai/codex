@@ -10,7 +10,8 @@ async fn external_writer_snapshot_freezes_active_command_and_mcp_rows() {
             make_chatwidget_manual(/*model_override*/ None).await;
         chat.on_task_started();
         if active_mcp {
-            chat.transcript.active_cell = Some(Box::new(history_cell::new_active_mcp_tool_call(
+            let calls = ActiveMcpCalls::default();
+            calls.start(history_cell::new_active_mcp_tool_call(
                 "mcp-running".to_string(),
                 McpInvocation {
                     environment_id: None,
@@ -19,7 +20,8 @@ async fn external_writer_snapshot_freezes_active_command_and_mcp_rows() {
                     arguments: None,
                 },
                 /*animations_enabled*/ true,
-            )));
+            ));
+            chat.transcript.active_cell = Some(Box::new(calls));
         } else {
             begin_exec(&mut chat, "call-running", "sleep 5");
         }
@@ -35,6 +37,7 @@ async fn external_writer_snapshot_freezes_active_command_and_mcp_rows() {
         rendered.push(lines_to_single_string(&cell.display_lines(/*width*/ 80)));
         if active_mcp {
             assert!(cell.transcript_animation_tick().is_none());
+            assert!(!cell.is_pending_tool());
         } else {
             assert!(
                 !cell
@@ -143,7 +146,8 @@ async fn replayed_completion_preserves_unrelated_running_command() {
         chat.on_task_started();
         let mut completed = begin_exec(&mut chat, "call-running", "sleep 5");
         if active_mcp {
-            chat.transcript.active_cell = Some(Box::new(history_cell::new_active_mcp_tool_call(
+            let calls = ActiveMcpCalls::default();
+            calls.start(history_cell::new_active_mcp_tool_call(
                 "mcp-running".to_string(),
                 McpInvocation {
                     environment_id: None,
@@ -152,7 +156,8 @@ async fn replayed_completion_preserves_unrelated_running_command() {
                     arguments: None,
                 },
                 /*animations_enabled*/ false,
-            )));
+            ));
+            chat.transcript.active_cell = Some(Box::new(calls));
         }
         if let AppServerThreadItemPayload::CommandExecution {
             id,

@@ -178,7 +178,7 @@ impl ChatWidget {
         // If a stream is currently active, finalize it.
         self.flush_answer_and_plan_streams();
         self.flush_interrupt_activity();
-        self.finish_dynamic_activity();
+        self.finish_pending_tools();
         self.flush_unified_exec_wait_streak();
         self.flush_completed_tool_activity();
         if !from_replay {
@@ -371,7 +371,7 @@ impl ChatWidget {
     pub(super) fn finalize_turn(&mut self) {
         self.flush_answer_and_plan_streams();
         self.flush_interrupt_activity();
-        self.finish_dynamic_activity();
+        self.finish_pending_tools();
         if self.status_state.reasoning_resume_turn_id.is_some() {
             self.on_agent_reasoning_final();
         }

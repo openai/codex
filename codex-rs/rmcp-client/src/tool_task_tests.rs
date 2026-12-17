@@ -67,7 +67,11 @@ async fn task_waits_end_on_transport_eof_or_a_blocked_rpc() -> anyhow::Result<()
             cancellation: TaskCancellation::register(|| async {}),
         });
         let shutdown = CancellationToken::new();
-        let result = task.finish(Some(Duration::from_secs(/*secs*/ 1)), &shutdown);
+        let result = task.finish(
+            Some(Duration::from_secs(/*secs*/ 1)),
+            &shutdown,
+            /*on_progress*/ None,
+        );
         tokio::pin!(result);
         let expected = if eof {
             assert!(futures::poll!(&mut result).is_pending());

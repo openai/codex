@@ -2,6 +2,7 @@
 //! falls back to issuing a new tool call when a follow-up request fails.
 
 use crate::RmcpClient;
+use crate::TaskProgress;
 use crate::elicitation_client_service::ElicitationClientService;
 use crate::oauth::OAuthRuntime;
 use crate::request_cancellation::RequestCancellation;
@@ -26,6 +27,7 @@ use rmcp::model::ServerResult;
 use rmcp::model::TASKS_EXTENSION_ID;
 use rmcp::model::Task;
 use rmcp::model::TaskPayload;
+use rmcp::model::TaskStatus;
 use rmcp::model::UpdateTaskParams;
 use rmcp::model::UpdateTaskRequest;
 use rmcp::service::PeerRequestOptions;
@@ -165,6 +167,39 @@ impl PollSchedule {
     }
 }
 
+// Only show a fallback when the phase changes. Some servers omit an unchanged
+// statusMessage, so an empty poll should not erase the last useful update.
+struct Progress<'a> {
+    on_progress: Option<&'a TaskProgress<'a>>,
+    previous: Option<(TaskStatus, String)>,
+}
+
+impl Progress<'_> {
+    async fn report(&mut self, task: &Task) {
+        let Some(on_progress) = self.on_progress else {
+            return;
+        };
+        let fallback = match task.status {
+            TaskStatus::Working => "Working",
+            TaskStatus::InputRequired => "Waiting for input",
+            _ => return,
+        };
+        let message = task
+            .status_message
+            .as_deref()
+            .filter(|s| !s.trim().is_empty());
+        if let Some((status, previous)) = &self.previous
+            && *status == task.status
+            && message.is_none_or(|message| message == previous)
+        {
+            return;
+        }
+        let message = message.unwrap_or(fallback).to_owned();
+        self.previous = Some((task.status, message.clone()));
+        on_progress(message).await;
+    }
+}
+
 impl PendingTask {
     async fn send(
         &self,
@@ -221,29 +256,39 @@ impl PendingTask {
         }
     }
 
-    pub(crate) async fn finish(
+    pub(crate) async fn finish<'a>(
         mut self: Box<Self>,
         timeout: Option<Duration>,
         shutdown: &CancellationToken,
+        on_progress: Option<&'a TaskProgress<'a>>,
     ) -> anyhow::Result<CallToolResult> {
         let service = Arc::clone(&self.service);
         tokio::select! {
             biased;
             () = shutdown.cancelled() => {}
-            result = self.drive(timeout) => return result,
+            result = self.drive(timeout, on_progress) => return result,
             () = request_input::wait_for_close(&service) => {}
         }
         self.cancellation.disarm();
         Err(ClientOperationError::Service(ServiceError::TransportClosed).into())
     }
 
-    async fn drive(&mut self, timeout: Option<Duration>) -> anyhow::Result<CallToolResult> {
+    async fn drive<'a>(
+        &mut self,
+        timeout: Option<Duration>,
+        on_progress: Option<&'a TaskProgress<'a>>,
+    ) -> anyhow::Result<CallToolResult> {
         // Measure every TTL from the initial task response, even if the server
         // changes it on a later poll.
         let started = tokio::time::Instant::now();
         let mut schedule = PollSchedule::default();
         let mut answered = HashSet::new();
         let mut prompts = BTreeMap::<String, TryMaybeDone<_>>::new();
+        let mut progress = Progress {
+            on_progress,
+            previous: None,
+        };
+        progress.report(&self.task).await;
         loop {
             let interval = schedule.next_delay(&self.task, started.elapsed());
             let result = if prompts.is_empty() {
@@ -305,11 +350,13 @@ impl PendingTask {
             self.task = task.task;
             match task.payload {
                 TaskPayload::Working => {
+                    progress.report(&self.task).await;
                     answered.clear();
                     prompts.clear();
                 }
                 TaskPayload::InputRequired { input_requests } => {
                     anyhow::ensure!(!input_requests.is_empty(), "empty MCP task input round");
+                    progress.report(&self.task).await;
                     // A stale read can still include an acknowledged input. IDs
                     // are unique, so only keep those in the current snapshot.
                     answered.retain(|key| input_requests.contains_key(key));

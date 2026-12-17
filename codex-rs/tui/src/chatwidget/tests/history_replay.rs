@@ -1638,22 +1638,25 @@ async fn deferred_mcp_lifecycle_events_keep_fifo_after_stream_finishes() {
         chat.history_render_mode(),
     ));
 
-    chat.on_mcp_tool_call_started(AppServerThreadItemPayload::McpToolCall {
-        environment_id: None,
-        id: "mcp-deferred".to_string(),
-        server: "copilot-bridge".to_string(),
-        tool: "copilot".to_string(),
-        status: codex_app_server_protocol::McpToolCallStatus::InProgress,
-        arguments: json!({"action": "wait"}),
-        app_context: None,
-        mcp_app_resource_uri: None,
-        mcp_app_ui: None,
-        plugin_id: None,
-        read_only_hint: None,
-        result: None,
-        error: None,
-        duration_ms: None,
-    });
+    chat.on_mcp_tool_call_started(
+        AppServerThreadItemPayload::McpToolCall {
+            environment_id: None,
+            id: "mcp-deferred".to_string(),
+            server: "copilot-bridge".to_string(),
+            tool: "copilot".to_string(),
+            status: codex_app_server_protocol::McpToolCallStatus::InProgress,
+            arguments: json!({"action": "wait"}),
+            app_context: None,
+            mcp_app_resource_uri: None,
+            mcp_app_ui: None,
+            plugin_id: None,
+            read_only_hint: None,
+            result: None,
+            error: None,
+            duration_ms: None,
+        },
+        "turn".into(),
+    );
     assert!(!chat.interrupts.is_empty());
 
     chat.stream_controller = None;

@@ -17,7 +17,7 @@ use codex_connectors::ConnectorRuntimeContext;
 use codex_protocol::mcp::McpServerInfo;
 use codex_rmcp_client::RmcpClient;
 use codex_rmcp_client::SendElicitation;
-use codex_rmcp_client::ToolCallTimeout;
+use codex_rmcp_client::ToolCallOptions;
 use rmcp::model::ListResourceTemplatesResult;
 use rmcp::model::ListResourcesResult;
 use rmcp::model::PaginatedRequestParams;
@@ -72,12 +72,12 @@ impl ManagedClient {
         .await?
     }
 
-    pub(crate) async fn call_tool(
+    pub(crate) async fn call_tool<'a>(
         &self,
         name: String,
         arguments: Option<Value>,
         meta_for_session: impl Fn(&ServerCapabilities) -> Result<Option<Value>> + Send + Sync,
-        timeout: ToolCallTimeout,
+        options: impl Into<ToolCallOptions<'a>>,
         admit: impl Fn() -> Result<()> + Send + Sync,
     ) -> Result<rmcp::model::CallToolResult> {
         let meta_for_session = |caps: &ServerCapabilities| {
@@ -99,7 +99,7 @@ impl ManagedClient {
                     name,
                     arguments,
                     meta_for_session,
-                    timeout,
+                    options,
                     self.shared_elicitation.clone(),
                     admit,
                 )

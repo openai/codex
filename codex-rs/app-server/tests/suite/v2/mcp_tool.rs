@@ -90,6 +90,8 @@ use tokio_tungstenite::tungstenite::Message;
 use super::exec_server_test_support::accept_exec_server_environment;
 use super::exec_server_test_support::read_exec_server_json;
 
+mod task_progress;
+
 const DEFAULT_READ_TIMEOUT: Duration = Duration::from_secs(10);
 const AUTO_COMPACT_LIMIT: i64 = 1024;
 const LARGE_OUTPUT_AUTO_COMPACT_LIMIT: i64 = 1_000_000;

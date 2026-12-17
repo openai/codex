@@ -691,6 +691,8 @@ impl StepPreparationTiming {
 
 pub(crate) const INITIAL_SUBMIT_ID: &str = "";
 pub(crate) const SUBMISSION_CHANNEL_CAPACITY: usize = 512;
+// Allow short bursts, but avoid queuing a large status on every poll for a stalled client.
+const MCP_PROGRESS_BACKLOG_LIMIT: usize = 8;
 const CYBER_VERIFY_URL: &str = "https://chatgpt.com/cyber";
 const CYBER_SAFETY_URL: &str = "https://developers.openai.com/codex/concepts/cyber-safety";
 
@@ -2991,8 +2993,22 @@ impl Session {
             .await;
     }
 
-    /// Persist the event to rollout and send it to clients.
+    /// Persist durable events to rollout and send events to clients.
     pub(crate) async fn send_event(&self, turn_context: &TurnContext, msg: EventMsg) {
+        if let EventMsg::McpToolCallProgress(mut progress) = msg {
+            if self.tx_event.len() >= MCP_PROGRESS_BACKLOG_LIMIT {
+                return;
+            }
+            // Progress is transient. Polling must not wait on history writes.
+            // Inline review forwards the delegate's tool items under the parent turn.
+            progress.turn_id.clone_from(&turn_context.sub_id);
+            self.deliver_event_raw(Event {
+                id: turn_context.sub_id.clone(),
+                msg: EventMsg::McpToolCallProgress(progress),
+            })
+            .await;
+            return;
+        }
         crate::agent::turn_metrics::record_terminal_event(turn_context, &msg);
         if let Some((item_id, started_at_ms)) = msg.guardian_command_start() {
             // The client can see the command before execution. Keep its first start

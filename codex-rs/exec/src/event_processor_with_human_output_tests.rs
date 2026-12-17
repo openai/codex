@@ -1,3 +1,6 @@
+use codex_app_server_protocol::ItemStartedNotification;
+use codex_app_server_protocol::McpToolCallProgressNotification;
+use codex_app_server_protocol::McpToolCallStatus;
 use codex_app_server_protocol::ServerNotification;
 use codex_app_server_protocol::ThreadItem;
 use codex_app_server_protocol::ThreadItemPayload;
@@ -28,6 +31,74 @@ use super::reasoning_text;
 use super::should_print_final_message_to_stdout;
 use super::should_print_final_message_to_tty;
 use crate::event_processor::EventProcessor;
+
+#[test]
+fn mcp_progress_prints_changed_messages_for_active_calls() -> anyhow::Result<()> {
+    const CHILD: &str = "CODEX_EXEC_MCP_PROGRESS_TEST_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "event_processor_with_human_output::tests::mcp_progress_prints_changed_messages_for_active_calls",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .output()?;
+        assert!(output.status.success(), "{output:?}");
+        insta::assert_snapshot!(String::from_utf8(output.stderr)?, @r"
+        mcp: data/query started
+        mcp: data/query Queued
+        mcp: data/query Scanning 12 of 30 partitions
+        ");
+        return Ok(());
+    }
+
+    let mut processor = EventProcessorWithHumanOutput::create_with_ansi(
+        /*with_ansi*/ false, /*config*/ None, /*last_message_path*/ None,
+    );
+    processor.process_server_notification(ServerNotification::ItemStarted(
+        ItemStartedNotification::new(
+            "thread-1".to_string(),
+            "turn-1".to_string(),
+            ThreadItemPayload::McpToolCall {
+                id: "mcp-1".to_string(),
+                server: "data".to_string(),
+                environment_id: None,
+                tool: "query".to_string(),
+                status: McpToolCallStatus::InProgress,
+                arguments: serde_json::json!({}),
+                app_context: None,
+                mcp_app_resource_uri: None,
+                mcp_app_ui: None,
+                plugin_id: None,
+                read_only_hint: None,
+                result: None,
+                error: None,
+                duration_ms: None,
+            },
+            /*started_at_ms*/ 0,
+        ),
+    ));
+    for (item_id, message) in [
+        ("mcp-1", "\x1b[31mQueued\x1b[0m"),
+        ("mcp-1", "\x1b[2J"),
+        ("other", "Ignored"),
+        ("mcp-1", " "),
+        ("mcp-1", "Queued"),
+        ("mcp-1", "Scanning\n12 of 30 partitions"),
+        ("mcp-1", "Scanning 12 of 30 partitions"),
+    ] {
+        processor.process_server_notification(ServerNotification::McpToolCallProgress(
+            McpToolCallProgressNotification {
+                thread_id: "thread-1".to_string(),
+                turn_id: "turn-1".to_string(),
+                item_id: item_id.to_string(),
+                message: message.to_string(),
+            },
+        ));
+    }
+    Ok(())
+}
 
 #[test]
 fn turn_diff_notifications_render_only_changes() -> anyhow::Result<()> {
@@ -89,6 +160,7 @@ fn turn_diff_notifications_render_only_changes() -> anyhow::Result<()> {
         emit_final_message_on_shutdown: false,
         last_total_token_usage: None,
         last_turn_diff: String::new(),
+        running_mcp_calls: Default::default(),
     };
     let first = "@@ -1 +1 @@\n-value=1\n+value=2";
     let changed = "@@ -1 +1 @@\n-value=1\n+value=3";
@@ -432,6 +504,7 @@ fn turn_completed_recovers_final_message_from_turn_items() {
         emit_final_message_on_shutdown: false,
         last_total_token_usage: None,
         last_turn_diff: String::new(),
+        running_mcp_calls: Default::default(),
     };
 
     let status = processor.process_server_notification(ServerNotification::TurnCompleted(
@@ -488,6 +561,7 @@ fn turn_completed_overwrites_stale_final_message_from_turn_items() {
         emit_final_message_on_shutdown: false,
         last_total_token_usage: None,
         last_turn_diff: String::new(),
+        running_mcp_calls: Default::default(),
     };
 
     let status = processor.process_server_notification(ServerNotification::TurnCompleted(
@@ -545,6 +619,7 @@ fn turn_completed_preserves_streamed_final_message_when_turn_items_are_empty() {
         emit_final_message_on_shutdown: false,
         last_total_token_usage: None,
         last_turn_diff: String::new(),
+        running_mcp_calls: Default::default(),
     };
 
     let status = processor.process_server_notification(ServerNotification::TurnCompleted(
@@ -593,6 +668,7 @@ fn turn_failed_clears_stale_final_message() {
         emit_final_message_on_shutdown: true,
         last_total_token_usage: None,
         last_turn_diff: String::new(),
+        running_mcp_calls: Default::default(),
     };
 
     let status = processor.process_server_notification(ServerNotification::TurnCompleted(
@@ -642,6 +718,7 @@ fn turn_interrupted_clears_stale_final_message() {
         emit_final_message_on_shutdown: true,
         last_total_token_usage: None,
         last_turn_diff: String::new(),
+        running_mcp_calls: Default::default(),
     };
 
     let status = processor.process_server_notification(ServerNotification::TurnCompleted(

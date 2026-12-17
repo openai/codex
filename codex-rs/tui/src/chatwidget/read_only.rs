@@ -99,7 +99,7 @@ impl ChatWidget {
         if let Some(cell) = self.transcript.active_cell.as_mut() {
             if let Some(exec) = cell.as_any_mut().downcast_mut::<ExecCell>() {
                 exec.freeze_snapshot();
-            } else if let Some(tool) = cell.as_any_mut().downcast_mut::<McpToolCallCell>() {
+            } else if let Some(tool) = cell.as_any_mut().downcast_mut::<ActiveMcpCalls>() {
                 tool.freeze_snapshot();
             }
         }

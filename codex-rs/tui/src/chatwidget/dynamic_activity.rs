@@ -46,9 +46,23 @@ impl ChatWidget {
         self.request_redraw();
     }
 
-    pub(super) fn finish_dynamic_activity(&mut self) {
+    pub(super) fn finish_pending_tools(&mut self) {
         for (_, cell) in self.transcript.dynamic_calls.drain() {
             cell.mark_interrupted();
         }
+        self.finish_mcp_calls();
+    }
+
+    pub(super) fn finish_mcp_calls(&mut self) {
+        let turn = self.turn_lifecycle.completing_turn_id.as_deref();
+        self.transcript.mcp_calls.retain(|id, call| {
+            if turn.is_some_and(|turn| turn != call.turn_id) {
+                return true;
+            }
+            if let Some(group) = &call.group {
+                group.mark_failed(id);
+            }
+            false
+        });
     }
 }

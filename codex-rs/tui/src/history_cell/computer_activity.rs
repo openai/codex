@@ -233,6 +233,8 @@ impl HistoryCell for ComputerActivityCell {
                     }
                     None => format!("Failed: {title}"),
                 }
+            } else if let Some(progress) = &call.progress {
+                format!("{title} · {progress}")
             } else if has_image(call) {
                 format!("Captured screenshot · {title}")
             } else {

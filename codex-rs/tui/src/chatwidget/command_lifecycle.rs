@@ -454,7 +454,7 @@ impl ChatWidget {
                 Some(exec_cell) if exec_cell.is_active() => {
                     ExecEndTarget::OrphanHistoryWhileActiveExec
                 }
-                None if cell.as_any().is::<McpToolCallCell>()
+                None if cell.as_any().is::<ActiveMcpCalls>()
                     || cell
                         .as_any()
                         .downcast_ref::<history_cell::ComputerActivityCell>()

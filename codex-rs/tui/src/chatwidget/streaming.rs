@@ -985,6 +985,15 @@ impl ChatWidget {
             {
                 return false;
             }
+            // A tool may have started between plan deltas. Retain its row for completion.
+            if self
+                .transcript
+                .active_cell
+                .as_ref()
+                .is_some_and(|cell| cell.as_any().is::<ActiveMcpCalls>())
+            {
+                self.flush_active_cell();
+            }
             self.transcript.active_cell = Some(Box::new(cell));
             self.bump_active_cell_revision();
             return true;

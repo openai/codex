@@ -18,7 +18,7 @@ use ratatui::text::Span;
 use textwrap::WordSplitter;
 
 const PREVIEW_LINES: usize = 3;
-const MAX_PREVIEW_LINE_BYTES: usize = 16 * 1024;
+pub(crate) const MAX_PREVIEW_LINE_BYTES: usize = 16 * 1024;
 
 /// Render a bounded preview with source ranges retained for transcript selection and copying.
 pub(crate) fn tool_output_hyperlink_preview<'a>(

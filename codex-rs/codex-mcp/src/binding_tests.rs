@@ -417,6 +417,7 @@ async fn stale_prepared_call_does_not_run_preparation_or_admission() {
     prepared
         .call_with_admission(
             /*requested_timeout*/ None,
+            /*on_progress*/ None,
             || {
                 execution_started.store(true, Ordering::SeqCst);
                 Ok(())

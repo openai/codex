@@ -487,6 +487,7 @@ async fn run_turn(thread: &CodexThread, thread_id: &str, prompt: String) -> anyh
             | EventMsg::PatchApplyUpdated(_)
             | EventMsg::TerminalInteraction(_)
             | EventMsg::ExecCommandBegin(_)
+            | EventMsg::McpToolCallProgress(_)
             | EventMsg::ExecCommandOutputDelta(_)
             | EventMsg::ExecCommandEnd(_) => Some(item_event_to_server_notification(
                 event.msg.clone(),

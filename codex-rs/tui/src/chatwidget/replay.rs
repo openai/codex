@@ -600,11 +600,13 @@ impl ChatWidget {
                     let in_page = inside_rendered_page || (previous && prompt);
                     let gap = earlier && !known && in_page && (reply || prompt);
                     inside_rendered_page |= known;
+                    // The cloud cursor can include the start of a call whose result we missed.
                     if !update_reply
                         && !prior.corrected.local_fragments.contains_key(item.id())
                         && !prior.corrected.items.contains(item.id())
                         && !gap
                         && (earlier || known)
+                        && !self.completes_pending_mcp_call(&item, &turn_id)
                     {
                         continue;
                     }
@@ -911,8 +913,17 @@ impl ChatWidget {
             item @ ThreadItemPayload::McpToolCall {
                 status: codex_app_server_protocol::McpToolCallStatus::InProgress,
                 ..
-            } => self.on_mcp_tool_call_started(item),
-            item @ ThreadItemPayload::McpToolCall { .. } => self.on_mcp_tool_call_completed(item),
+            } => self.on_mcp_tool_call_started(item, turn_id.clone()),
+            item @ ThreadItemPayload::McpToolCall { .. } => {
+                if self
+                    .transcript
+                    .mcp_calls
+                    .get(item.id())
+                    .is_none_or(|pending| pending.turn_id == turn_id)
+                {
+                    self.on_mcp_tool_call_completed(item);
+                }
+            }
             ThreadItemPayload::WebSearch(item) => {
                 self.on_web_search_begin(item.id.clone());
                 self.on_web_search_end(

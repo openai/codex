@@ -97,6 +97,8 @@ export type McpToolCallItem = {
   tool: string;
   /** Arguments forwarded to the tool invocation. */
   arguments: unknown;
+  /** Latest task status message on `item.updated` events. */
+  progress?: string;
   /** Result payload returned by the MCP server for successful calls. */
   result?: {
     content: McpContentBlock[];

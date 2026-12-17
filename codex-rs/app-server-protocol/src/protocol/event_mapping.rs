@@ -12,6 +12,7 @@ use crate::protocol::v2::DynamicToolCallStatus;
 use crate::protocol::v2::FileChangePatchUpdatedNotification;
 use crate::protocol::v2::ItemCompletedNotification;
 use crate::protocol::v2::ItemStartedNotification;
+use crate::protocol::v2::McpToolCallProgressNotification;
 use crate::protocol::v2::PlanDeltaNotification;
 use crate::protocol::v2::ReasoningSummaryPartAddedNotification;
 use crate::protocol::v2::ReasoningSummaryTextDeltaNotification;
@@ -445,6 +446,14 @@ pub fn item_event_to_server_notification(
                 exec_command_begin_event.started_at_ms,
             ))
         }
+        EventMsg::McpToolCallProgress(progress) => {
+            ServerNotification::McpToolCallProgress(McpToolCallProgressNotification {
+                thread_id,
+                turn_id: progress.turn_id,
+                item_id: progress.call_id,
+                message: progress.message,
+            })
+        }
         EventMsg::ExecCommandOutputDelta(exec_command_output_delta_event) => {
             let item_id = exec_command_output_delta_event.call_id;
             let delta = String::from_utf8_lossy(&exec_command_output_delta_event.chunk).to_string();
@@ -487,6 +496,7 @@ mod tests {
     use codex_protocol::protocol::CollabResumeEndEvent;
     use codex_protocol::protocol::ExecCommandOutputDeltaEvent;
     use codex_protocol::protocol::ExecOutputStream;
+    use codex_protocol::protocol::McpToolCallProgressEvent;
     use pretty_assertions::assert_eq;
 
     #[test]
@@ -652,6 +662,31 @@ mod tests {
                 /*started_at_ms*/ None,
                 event.completed_at_ms,
             ),
+        );
+    }
+
+    #[test]
+    fn mcp_tool_call_progress_preserves_the_originating_turn_and_item() {
+        let notification = item_event_to_server_notification(
+            EventMsg::McpToolCallProgress(McpToolCallProgressEvent {
+                call_id: "call-1".to_string(),
+                turn_id: "turn-1".to_string(),
+                message: "Scanning 12 of 30 partitions".to_string(),
+            }),
+            "thread-1",
+            "newer-turn",
+        );
+        let ServerNotification::McpToolCallProgress(progress) = notification else {
+            panic!("expected MCP tool progress");
+        };
+        assert_eq!(
+            progress,
+            McpToolCallProgressNotification {
+                thread_id: "thread-1".to_string(),
+                turn_id: "turn-1".to_string(),
+                item_id: "call-1".to_string(),
+                message: "Scanning 12 of 30 partitions".to_string(),
+            }
         );
     }
 

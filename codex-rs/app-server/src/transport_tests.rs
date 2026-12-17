@@ -1,6 +1,7 @@
 use super::*;
 use codex_app_server_protocol::AuthRecoveryNotification;
 use codex_app_server_protocol::ConfigWarningNotification;
+use codex_app_server_protocol::McpToolCallProgressNotification;
 use codex_app_server_protocol::RequestId;
 use codex_app_server_protocol::ServerNotification;
 use codex_app_server_protocol::ServerNotificationEnvelope;
@@ -45,9 +46,9 @@ fn app_server_notification(notification: ServerNotification) -> OutgoingMessage 
 }
 
 #[tokio::test]
-async fn optional_search_progress_does_not_disconnect_a_slow_connection() {
+async fn optional_progress_leaves_room_for_required_messages_on_a_slow_connection() {
     let connection_id = ConnectionId(7);
-    let (writer_tx, mut writer_rx) = mpsc::channel(1);
+    let (writer_tx, mut writer_rx) = mpsc::channel(/*buffer*/ 2);
     let disconnect = CancellationToken::new();
     let mut connections = HashMap::from([(
         connection_id,
@@ -57,31 +58,33 @@ async fn optional_search_progress_does_not_disconnect_a_slow_connection() {
             Some(disconnect.clone()),
         ),
     )]);
-    route_outgoing_envelope(
-        &mut connections,
-        OutgoingEnvelope::ToConnection {
-            connection_id,
-            message: app_server_notification(ServerNotification::ThreadSearchPartial(
-                ThreadSearchPartialNotification {
-                    request_id: RequestId::Integer(4),
-                    data: Vec::new(),
-                },
-            )),
-            write_complete_tx: None,
-        },
-    )
-    .await;
-    route_outgoing_envelope(
-        &mut connections,
-        OutgoingEnvelope::ToConnection {
-            connection_id,
-            message: app_server_notification(thread_realtime_started_notification()),
-            write_complete_tx: None,
-        },
-    )
-    .await;
+    for notification in [
+        ServerNotification::McpToolCallProgress(McpToolCallProgressNotification {
+            thread_id: "thread-1".into(),
+            turn_id: "turn-1".into(),
+            item_id: "query-1".into(),
+            message: "Scanning".into(),
+        }),
+        thread_realtime_started_notification(),
+        ServerNotification::ThreadSearchPartial(ThreadSearchPartialNotification {
+            request_id: RequestId::Integer(4),
+            data: Vec::new(),
+        }),
+        thread_realtime_started_notification(),
+    ] {
+        route_outgoing_envelope(
+            &mut connections,
+            OutgoingEnvelope::ToConnection {
+                connection_id,
+                message: app_server_notification(notification),
+                write_complete_tx: None,
+            },
+        )
+        .await;
+    }
     assert!(!disconnect.is_cancelled());
     assert!(connections.contains_key(&connection_id));
+    assert!(writer_rx.try_recv().is_ok());
     assert!(writer_rx.try_recv().is_ok());
     assert!(writer_rx.try_recv().is_err());
 }

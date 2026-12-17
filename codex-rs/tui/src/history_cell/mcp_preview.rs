@@ -124,6 +124,8 @@ impl McpToolCallCell {
                     }
                 }
             }
+        } else if let Some(message) = &self.progress {
+            push_tail(&mut details, message);
         }
         for (index, detail) in details.into_iter().enumerate() {
             lines.push(clipped_line(

@@ -259,6 +259,12 @@ pub(crate) trait HistoryCell: std::fmt::Debug + Send + Sync + Any {
         }
     }
 
+    /// Pending rows can change after leaving the active tail. Native terminals
+    /// must wait for the final result before writing these rows to scrollback.
+    fn is_pending_tool(&self) -> bool {
+        false
+    }
+
     /// Output-free descriptions of individual tool invocations, in transcript order.
     fn tool_call_labels(&self) -> Vec<String> {
         Vec::new()

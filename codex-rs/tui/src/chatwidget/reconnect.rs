@@ -280,6 +280,12 @@ impl ChatWidget {
 
     pub(crate) fn pause_unavailable_thread(&mut self) {
         self.read_only_history = true;
+        // Displaced calls can still block native scrollback, including the disconnect error.
+        for call in self.transcript.mcp_calls.values() {
+            if let Some(group) = &call.group {
+                group.freeze_snapshot();
+            }
+        }
         self.sync_context_window_visibility();
         self.refresh_status_line();
         if let Some(questions) = &mut self.bottom_pane.questions {

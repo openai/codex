@@ -38,7 +38,10 @@ async fn computer_activity_live_and_replay_group_identically() {
             if replay {
                 chat.replay_thread_item(item, "turn-1".to_string(), ReplayKind::ThreadSnapshot);
             } else {
-                chat.on_mcp_tool_call_started(computer_item(id, McpToolCallStatus::InProgress));
+                chat.on_mcp_tool_call_started(
+                    computer_item(id, McpToolCallStatus::InProgress),
+                    "turn-1".into(),
+                );
                 chat.on_mcp_tool_call_completed(item);
             }
         }
@@ -75,7 +78,10 @@ async fn computer_activity_keeps_reasoning_in_order_live_and_replayed() {
                     ReplayKind::ThreadSnapshot,
                 );
             } else {
-                chat.on_mcp_tool_call_started(computer_item(id, McpToolCallStatus::InProgress));
+                chat.on_mcp_tool_call_started(
+                    computer_item(id, McpToolCallStatus::InProgress),
+                    "turn-1".into(),
+                );
                 if id == "1" {
                     chat.on_mcp_tool_call_completed(item.clone());
                 }
@@ -152,8 +158,14 @@ async fn computer_activity_preserves_boundaries_and_expanded_output() {
 async fn computer_activity_out_of_order_completion_and_interruption() {
     use codex_app_server_protocol::McpToolCallStatus;
     let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
-    chat.on_mcp_tool_call_started(computer_item("1", McpToolCallStatus::InProgress));
-    chat.on_mcp_tool_call_started(computer_item("2", McpToolCallStatus::InProgress));
+    chat.on_mcp_tool_call_started(
+        computer_item("1", McpToolCallStatus::InProgress),
+        "turn-1".into(),
+    );
+    chat.on_mcp_tool_call_started(
+        computer_item("2", McpToolCallStatus::InProgress),
+        "turn-1".into(),
+    );
     chat.on_mcp_tool_call_completed(computer_item("2", McpToolCallStatus::Completed));
     assert!(active_blob(&chat).contains("Using computer"));
     chat.finalize_turn();
@@ -163,4 +175,45 @@ async fn computer_activity_out_of_order_completion_and_interruption() {
         "computer_activity_partial_interruption",
         lines_to_single_string(&cells[0])
     );
+}
+
+#[tokio::test]
+async fn restored_computer_activity_stops_showing_progress_at_idle() {
+    use codex_app_server_protocol::McpToolCallProgressNotification;
+    use codex_app_server_protocol::McpToolCallStatus;
+    use codex_app_server_protocol::ThreadStatus;
+    use codex_app_server_protocol::ThreadStatusChangedNotification;
+
+    let (mut chat, mut rx, _ops) = make_chatwidget_manual(/*model_override*/ None).await;
+    let thread = ThreadId::new();
+    chat.thread_id = Some(thread);
+    chat.on_task_started();
+    chat.turn_lifecycle.running_from_history = true;
+    chat.replay_thread_item(
+        computer_item("1", McpToolCallStatus::InProgress),
+        "turn".into(),
+        ReplayKind::ThreadSnapshot,
+    );
+    chat.handle_mcp_progress_now(McpToolCallProgressNotification {
+        thread_id: thread.to_string(),
+        turn_id: "turn".into(),
+        item_id: "1".into(),
+        message: "Opening page".into(),
+    });
+    assert!(active_blob(&chat).contains("Opening page"));
+    drain_insert_history(&mut rx);
+    chat.handle_server_notification(
+        ServerNotification::ThreadStatusChanged(ThreadStatusChangedNotification {
+            thread_id: thread.to_string(),
+            status: ThreadStatus::Idle,
+        }),
+        /*replay_kind*/ None,
+    );
+    assert!(chat.transcript.active_cell.is_none());
+    let rows = drain_insert_history(&mut rx);
+    assert_eq!(rows.len(), 1);
+    insta::assert_snapshot!(lines_to_single_string(&rows[0]), @"
+    • Used computer · 1 action · 1 failed
+      └ Failed: Inspect page 1 — interrupted
+    ");
 }

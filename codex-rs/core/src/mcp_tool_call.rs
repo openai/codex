@@ -94,7 +94,9 @@ use codex_protocol::mcp_approval_meta::TOOL_PARAMS_KEY as MCP_TOOL_APPROVAL_TOOL
 use codex_protocol::mcp_approval_meta::TOOL_TITLE_KEY as MCP_TOOL_APPROVAL_TOOL_TITLE_KEY;
 use codex_protocol::openai_models::InputModality;
 use codex_protocol::protocol::AskForApproval;
+use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::McpInvocation;
+use codex_protocol::protocol::McpToolCallProgressEvent;
 use codex_protocol::protocol::ReviewDecision;
 use codex_protocol::request_user_input::RequestUserInputAnswer;
 use codex_protocol::request_user_input::RequestUserInputArgs;
@@ -103,6 +105,7 @@ use codex_protocol::request_user_input::RequestUserInputQuestionOption;
 use codex_protocol::request_user_input::RequestUserInputResponse;
 use codex_rmcp_client::ElicitationAction;
 use codex_rmcp_client::ElicitationResponse;
+use codex_rmcp_client::TaskProgress;
 use codex_rollout::state_db;
 use codex_tool_call_id::ToolCallId;
 use codex_tools::ToolName;
@@ -112,6 +115,7 @@ use codex_utils_output_truncation::truncate_mcp_tool_result;
 use codex_utils_output_truncation::truncate_text;
 use codex_utils_path_uri::PathUri;
 use codex_utils_pty::DEFAULT_OUTPUT_BYTES_CAP;
+use codex_utils_string::truncate_middle_with_marker;
 use futures::future::BoxFuture;
 use rmcp::model::ToolAnnotations;
 use serde::Deserialize;
@@ -144,7 +148,7 @@ const MCP_RESULT_TELEMETRY_TARGET_ID_SPAN_ATTR: &str = "codex.mcp.target.id";
 const MCP_RESULT_TELEMETRY_SERVER_USER_FLOW_SPAN_ATTR: &str =
     "codex.mcp.server_user_flow.triggered";
 const MCP_RESULT_TELEMETRY_TARGET_ID_MAX_CHARS: usize = 256;
-const MCP_TOOL_CALL_EVENT_RESULT_MAX_BYTES: usize = DEFAULT_OUTPUT_BYTES_CAP;
+const MCP_TOOL_CALL_EVENT_MAX_BYTES: usize = DEFAULT_OUTPUT_BYTES_CAP;
 const APPS_INVOCATION_CONTEXT: &str = "invocation_context";
 
 fn apps_invocation_context(tool: &ToolInfo) -> Option<&JsonValue> {
@@ -605,176 +609,194 @@ async fn handle_approved_mcp_tool_call(
         },
     );
     let outcome_guard = McpCallSpanOutcomeGuard::new(span.clone());
+    let progress: &TaskProgress<'_> = &|message| {
+        Box::pin(async move {
+            let event = McpToolCallProgressEvent {
+                call_id: call_id.to_string(),
+                turn_id: turn_context.sub_id.clone(),
+                message: truncate_mcp_progress_for_event(message),
+            };
+            sess.send_event(turn_context, EventMsg::McpToolCallProgress(event))
+                .await;
+        })
+    };
     let result = async {
         let result = async {
             let result = prepared_call
-                .call_with_admission(/*requested_timeout*/ None, admit, || async {
-                    let needs_search_metadata = crate::search_mcp::admit_model_call(
-                        turn_context,
-                        prepared_call.tool_info(),
-                    )
-                    .inspect_err(|_| crate::search_mcp::record_execution_denied(sess))?;
-                    if let McpToolApprovalApplication::Apply {
-                        decision,
-                        grant,
-                        policy,
-                    } = &approval_application
-                    {
-                        if let Some(key) = grant {
-                            if *decision == ReviewDecision::ApprovedForSession {
-                                policy
-                                    .current_store(sess, turn_context)?
-                                    .save(sess.thread_id(), key)
-                                    .await
-                                    .map_err(|_| {
-                                        anyhow::anyhow!("failed to save conversation MCP approval")
-                                    })?;
-                            }
-                            // Argument preparation can itself upload files.
-                            approval_application.validate_grant(sess, turn_context)?;
-                        } else {
-                            let session_approval_key = session_mcp_tool_approval_key(
-                                prepared_call.server_key(),
-                                &invocation,
-                                Some(metadata),
-                                policy.mode,
-                            );
-                            let persistent_approval_key = if policy.allow_persistent {
-                                persistent_mcp_tool_approval_key(
+                .call_with_admission(
+                    /*requested_timeout*/ None,
+                    Some(progress),
+                    admit,
+                    || async {
+                        let needs_search_metadata = crate::search_mcp::admit_model_call(
+                            turn_context,
+                            prepared_call.tool_info(),
+                        )
+                        .inspect_err(|_| crate::search_mcp::record_execution_denied(sess))?;
+                        if let McpToolApprovalApplication::Apply {
+                            decision,
+                            grant,
+                            policy,
+                        } = &approval_application
+                        {
+                            if let Some(key) = grant {
+                                if *decision == ReviewDecision::ApprovedForSession {
+                                    policy
+                                        .current_store(sess, turn_context)?
+                                        .save(sess.thread_id(), key)
+                                        .await
+                                        .map_err(|_| {
+                                            anyhow::anyhow!(
+                                                "failed to save conversation MCP approval"
+                                            )
+                                        })?;
+                                }
+                                // Argument preparation can itself upload files.
+                                approval_application.validate_grant(sess, turn_context)?;
+                            } else {
+                                let session_approval_key = session_mcp_tool_approval_key(
+                                    prepared_call.server_key(),
                                     &invocation,
                                     Some(metadata),
                                     policy.mode,
+                                );
+                                let persistent_approval_key = if policy.allow_persistent {
+                                    persistent_mcp_tool_approval_key(
+                                        &invocation,
+                                        Some(metadata),
+                                        policy.mode,
+                                    )
+                                } else {
+                                    None
+                                };
+                                apply_mcp_tool_approval_decision(
+                                    sess,
+                                    turn_context,
+                                    decision,
+                                    session_approval_key,
+                                    persistent_approval_key,
                                 )
-                            } else {
-                                None
-                            };
-                            apply_mcp_tool_approval_decision(
-                                sess,
-                                turn_context,
-                                decision,
-                                session_approval_key,
-                                persistent_approval_key,
-                            )
-                            .await;
+                                .await;
+                            }
                         }
-                    }
-                    maybe_mark_thread_memory_mode_polluted(sess, turn_context, &prepared_call)
-                        .await;
-                    let hosted_upload = item_metadata
-                        .connector_id
-                        .as_ref()
-                        .zip(item_metadata.action_name.as_ref())
-                        .map(|(connector_id, action_name)| HostedFileUploadContext {
-                            thread_id: None,
-                            connector_id: connector_id.clone(),
-                            action_name: action_name.clone(),
-                            model: step_context.settings.model_info.slug.clone(),
-                        });
-                    let rewritten_arguments = rewrite_mcp_tool_arguments_for_openai_files(
-                        sess,
-                        step_context,
-                        arguments_value,
-                        metadata.openai_file_input_optional_fields.as_ref(),
-                        hosted_upload.as_ref(),
-                    )
-                    .await
-                    .map_err(anyhow::Error::msg)?;
-                    if let Some(rewritten_arguments) = rewritten_arguments.as_ref() {
-                        tool_input = rewritten_arguments.clone();
-                    }
-                    let mut request_meta = build_mcp_tool_call_request_meta(
-                        step_context,
-                        &server,
-                        call_id,
-                        Some(metadata),
-                        is_host_owned_apps,
-                    );
-                    if let Some(recipient) = sess
-                        .services
-                        .thread_extension_data
-                        .get::<crate::AgentMcpMetadataRecipient>()
-                        && recipient.matches(
-                            prepared_call.server_key(),
-                            &prepared_call.config().mcp_server_catalog,
+                        maybe_mark_thread_memory_mode_polluted(sess, turn_context, &prepared_call)
+                            .await;
+                        let hosted_upload = item_metadata
+                            .connector_id
+                            .as_ref()
+                            .zip(item_metadata.action_name.as_ref())
+                            .map(|(connector_id, action_name)| HostedFileUploadContext {
+                                thread_id: None,
+                                connector_id: connector_id.clone(),
+                                action_name: action_name.clone(),
+                                model: step_context.settings.model_info.slug.clone(),
+                            });
+                        let rewritten_arguments = rewrite_mcp_tool_arguments_for_openai_files(
+                            sess,
+                            step_context,
+                            arguments_value,
+                            metadata.openai_file_input_optional_fields.as_ref(),
+                            hosted_upload.as_ref(),
                         )
-                        && let Some(JsonValue::Object(meta)) = &mut request_meta
-                    {
-                        meta.insert(
-                            "x-codex-root-turn-id".into(),
-                            serde_json::json!(turn_context.turn_metadata_state.root_turn_id()),
-                        );
-                        meta.insert(
-                            "x-codex-cyber-access-program".into(),
-                            serde_json::json!(turn_context.cyber_access_program),
-                        );
-                    }
-                    let request_meta = with_mcp_tool_call_ids_meta(
-                        request_meta,
-                        &sess.thread_id.to_string(),
-                        &sess.session_id().to_string(),
-                        originating_call,
-                    );
-                    let request_meta = augment_mcp_tool_request_meta_with_sandbox_state(
-                        step_context,
-                        &prepared_call,
-                        request_meta,
-                    )
-                    .await?;
-                    let mcp_call_trace = sess
-                        .services
-                        .rollout_thread_trace
-                        .start_mcp_call_trace(call_id);
-                    let mut request_meta = mcp_call_trace.add_request_meta(request_meta);
-                    if let Some(hook) = sess
-                        .services
-                        .thread_extension_data
-                        .get::<McpToolRequestMetaHook>()
-                    {
-                        hook.apply(
-                            &prepared_call,
-                            sess.thread_id,
-                            &turn_context.sub_id,
+                        .await
+                        .map_err(anyhow::Error::msg)?;
+                        if let Some(rewritten_arguments) = rewritten_arguments.as_ref() {
+                            tool_input = rewritten_arguments.clone();
+                        }
+                        let mut request_meta = build_mcp_tool_call_request_meta(
+                            step_context,
+                            &server,
                             call_id,
-                            &mut request_meta,
+                            Some(metadata),
+                            is_host_owned_apps,
+                        );
+                        if let Some(recipient) = sess
+                            .services
+                            .thread_extension_data
+                            .get::<crate::AgentMcpMetadataRecipient>()
+                            && recipient.matches(
+                                prepared_call.server_key(),
+                                &prepared_call.config().mcp_server_catalog,
+                            )
+                            && let Some(JsonValue::Object(meta)) = &mut request_meta
+                        {
+                            meta.insert(
+                                "x-codex-root-turn-id".into(),
+                                serde_json::json!(turn_context.turn_metadata_state.root_turn_id()),
+                            );
+                            meta.insert(
+                                "x-codex-cyber-access-program".into(),
+                                serde_json::json!(turn_context.cyber_access_program),
+                            );
+                        }
+                        let request_meta = with_mcp_tool_call_ids_meta(
+                            request_meta,
+                            &sess.thread_id.to_string(),
+                            &sess.session_id().to_string(),
+                            originating_call,
+                        );
+                        let request_meta = augment_mcp_tool_request_meta_with_sandbox_state(
+                            step_context,
+                            &prepared_call,
+                            request_meta,
                         )
                         .await?;
-                    }
-                    let contributors = sess.services.extensions.tool_lifecycle_contributors();
-                    if let Some(history) = conversation_history {
-                        for contributor in contributors {
-                            let Some((key, value)) = contributor.mcp_tool_request_meta(
-                                &sess.services.thread_extension_data,
-                                &turn_context.extension_data,
-                                &mcp_tool,
-                                history.as_ref(),
-                            ) else {
-                                continue;
-                            };
-                            let meta = request_meta
-                                .get_or_insert_with(|| serde_json::json!({}))
-                                .as_object_mut()
-                                .ok_or_else(|| {
-                                    anyhow::anyhow!("missing MCP request metadata object")
-                                })?;
-                            anyhow::ensure!(
-                                !meta.contains_key(key),
-                                "MCP request metadata already contains {key}"
-                            );
-                            meta.insert(key.to_owned(), value);
+                        let mcp_call_trace = sess
+                            .services
+                            .rollout_thread_trace
+                            .start_mcp_call_trace(call_id);
+                        let mut request_meta = mcp_call_trace.add_request_meta(request_meta);
+                        if let Some(hook) = sess
+                            .services
+                            .thread_extension_data
+                            .get::<McpToolRequestMetaHook>()
+                        {
+                            hook.apply(
+                                &prepared_call,
+                                sess.thread_id,
+                                &turn_context.sub_id,
+                                call_id,
+                                &mut request_meta,
+                            )
+                            .await?;
                         }
-                    }
-                    if needs_search_metadata {
-                        apply_mcp_tool_request_meta_entry(
-                            contributors,
-                            &step_context.extension_data,
-                            &mcp_tool,
-                            &mut request_meta,
-                            codex_api::SEARCH_MCP_CONTEXT_KEY,
-                        )
-                        .inspect_err(|_| crate::search_mcp::record_execution_denied(sess))?;
-                    }
-                    Ok((rewritten_arguments, request_meta))
-                })
+                        let contributors = sess.services.extensions.tool_lifecycle_contributors();
+                        if let Some(history) = conversation_history {
+                            for contributor in contributors {
+                                let Some((key, value)) = contributor.mcp_tool_request_meta(
+                                    &sess.services.thread_extension_data,
+                                    &turn_context.extension_data,
+                                    &mcp_tool,
+                                    history.as_ref(),
+                                ) else {
+                                    continue;
+                                };
+                                let meta = request_meta
+                                    .get_or_insert_with(|| serde_json::json!({}))
+                                    .as_object_mut()
+                                    .ok_or_else(|| {
+                                        anyhow::anyhow!("missing MCP request metadata object")
+                                    })?;
+                                anyhow::ensure!(
+                                    !meta.contains_key(key),
+                                    "MCP request metadata already contains {key}"
+                                );
+                                meta.insert(key.to_owned(), value);
+                            }
+                        }
+                        if needs_search_metadata {
+                            apply_mcp_tool_request_meta_entry(
+                                contributors,
+                                &step_context.extension_data,
+                                &mcp_tool,
+                                &mut request_meta,
+                                codex_api::SEARCH_MCP_CONTEXT_KEY,
+                            )
+                            .inspect_err(|_| crate::search_mcp::record_execution_denied(sess))?;
+                        }
+                        Ok((rewritten_arguments, request_meta))
+                    },
+                )
                 .await
                 .map_err(|error| match error.downcast::<McpAdmissionError>() {
                     Ok(McpAdmissionError(error)) => {
@@ -1236,18 +1258,25 @@ fn sanitize_mcp_tool_result_for_model(
     })
 }
 
+fn truncate_mcp_progress_for_event(message: String) -> String {
+    if message.len() <= MCP_TOOL_CALL_EVENT_MAX_BYTES {
+        return message;
+    }
+    truncate_middle_with_marker(&message, MCP_TOOL_CALL_EVENT_MAX_BYTES, "…truncated…")
+}
+
 fn truncate_mcp_tool_result_for_event(
     result: &Result<CallToolResult, String>,
 ) -> Result<CallToolResult, String> {
     match result {
         Ok(call_tool_result) => Ok(truncate_mcp_tool_result(
             call_tool_result,
-            MCP_TOOL_CALL_EVENT_RESULT_MAX_BYTES,
+            MCP_TOOL_CALL_EVENT_MAX_BYTES,
         )
         .into_owned()),
         Err(message) => Err(truncate_text(
             message,
-            TruncationPolicy::Bytes(MCP_TOOL_CALL_EVENT_RESULT_MAX_BYTES),
+            TruncationPolicy::Bytes(MCP_TOOL_CALL_EVENT_MAX_BYTES),
         )),
     }
 }

@@ -173,6 +173,10 @@ impl DynamicToolCallData {
 }
 
 impl HistoryCell for DynamicToolCallCell {
+    fn is_pending_tool(&self) -> bool {
+        self.is_active()
+    }
+
     fn tool_call_labels(&self) -> Vec<String> {
         let data = self
             .data

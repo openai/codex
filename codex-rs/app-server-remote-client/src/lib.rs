@@ -1,6 +1,7 @@
 //! Shared app-server wire client, event types and WebSocket codec, without a runtime dependency.
 //! Embedded clients and server transports re-export these types to preserve their existing APIs.
 
+pub mod event_queue;
 mod remote;
 mod remote_websocket;
 mod websocket_compression;

@@ -14,6 +14,8 @@ use codex_exec_server::FileSystemSandboxContext;
 use codex_protocol::auth::AuthMode;
 use codex_protocol::mcp::CallToolResult;
 use codex_protocol::models::PermissionProfile;
+use codex_rmcp_client::TaskProgress;
+use codex_rmcp_client::ToolCallOptions;
 use codex_rmcp_client::ToolCallTimeout;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use rmcp::model::ListResourceTemplatesResult;
@@ -475,15 +477,21 @@ impl PreparedMcpCall {
         F: FnOnce() -> Fut,
         Fut: Future<Output = Result<(Option<JsonValue>, Option<JsonValue>)>>,
     {
-        self.call_with_admission(requested_timeout, || Ok(()), prepare)
-            .await
+        self.call_with_admission(
+            requested_timeout,
+            /*on_progress*/ None,
+            || Ok(()),
+            prepare,
+        )
+        .await
     }
 
     /// Checks admission on the negotiated session immediately before handing a tool request
     /// to the peer. An in-flight request can complete even if new work is stopped.
-    pub async fn call_with_admission<F, Fut>(
+    pub async fn call_with_admission<'a, F, Fut>(
         &self,
         requested_timeout: Option<Duration>,
+        on_progress: Option<&'a TaskProgress<'a>>,
         admit: impl Fn() -> Result<()> + Send + Sync,
         prepare: F,
     ) -> Result<CallToolResult>
@@ -556,8 +564,12 @@ impl PreparedMcpCall {
                         let _catalog_permit = &permit;
                         admit()
                     };
+                    let options = ToolCallOptions {
+                        timeout,
+                        on_progress,
+                    };
                     self.client
-                        .call_tool(tool_name.clone(), arguments, policy_meta, timeout, admit)
+                        .call_tool(tool_name.clone(), arguments, policy_meta, options, admit)
                         .await
                         .with_context(|| {
                             format!("tool call failed for `{server_name}/{tool_name}`")

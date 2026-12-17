@@ -4,7 +4,6 @@
 use super::*;
 use crate::history_cell::AgentMarkdownCell;
 use crate::history_cell::AgentMessageCell;
-use crate::history_cell::DynamicToolCallCell;
 use crate::history_cell::FinalMessageSeparator;
 use crate::history_cell::ReasoningSummaryCell;
 use crate::history_cell::UserHistoryCell;
@@ -114,7 +113,7 @@ pub(super) struct TurnDetails {
     start: usize,
     source: Option<(usize, Option<EntryKey>)>,
     live: (Vec<String>, Vec<String>, bool),
-    pending: Vec<(usize, DynamicToolCallCell)>,
+    pending: Vec<(usize, Vec<String>)>,
     indexed_snapshot: bool,
     // Counts before the mutable tail, which is rebuilt whenever live activity changes.
     prior_activity_counts: std::collections::HashMap<String, usize>,
@@ -313,10 +312,8 @@ impl TurnDetails {
                     completion.get_or_insert(done);
                 }
             }
-            if let Some(tool) = any.downcast_ref::<DynamicToolCallCell>()
-                && tool.is_active()
-            {
-                self.pending.push((start + index, tool.clone()));
+            if cell.is_pending_tool() {
+                self.pending.push((start + index, calls.clone()));
             }
             // Keep the patch's inline diff disclosure available for approval.
             if calls.is_empty() || any.is::<crate::history_cell::PatchHistoryCell>() {
@@ -476,15 +473,19 @@ impl TranscriptView {
         let live = active
             .map(|cell| (cell.tool_call_labels(), summary_ids(cell), is_command(cell)))
             .unwrap_or_default();
-        let finished_tool = details.pending.iter().any(|(_, tool)| !tool.is_active());
-        if details.source == Some(source) && details.live == live && !finished_tool {
+        let changed_tool = details.pending.iter().any(|(index, labels)| {
+            cells
+                .get(*index)
+                .is_none_or(|cell| cell.tool_call_labels() != *labels)
+        });
+        if details.source == Some(source) && details.live == live && !changed_tool {
             return;
         }
         if replaced_history.is_none() {
             details.live = live;
         }
         let mut start = details.start;
-        if finished_tool
+        if changed_tool
             || cells.get(start).map(EntryKey::cell)
                 != details.rows.get(start).map(|entry| entry.key)
         {

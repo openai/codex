@@ -246,6 +246,7 @@ impl ChatWidget {
         self.as_renderable_with_options(
             crate::bottom_pane::ComposerRenderOptions::default(),
             /*backdrop_right_inset*/ 0,
+            std::iter::empty(),
         )
     }
 
@@ -253,8 +254,9 @@ impl ChatWidget {
         &'a self,
         options: crate::bottom_pane::ComposerRenderOptions<'a>,
         backdrop_right_inset: u16,
+        live_mcp_rows: impl Iterator<Item = &'a dyn HistoryCell>,
     ) -> RenderableItem<'a> {
-        let mut backdrop = self.as_backdrop_renderable(options);
+        let mut backdrop = self.as_backdrop_renderable(options, live_mcp_rows);
         if backdrop_right_inset > 0 {
             backdrop = backdrop.inset(Insets::tlbr(
                 /*top*/ 0,
@@ -312,6 +314,7 @@ impl ChatWidget {
     fn as_backdrop_renderable<'a>(
         &'a self,
         options: crate::bottom_pane::ComposerRenderOptions<'a>,
+        live_mcp_rows: impl Iterator<Item = &'a dyn HistoryCell>,
     ) -> RenderableItem<'a> {
         if self
             .bottom_pane
@@ -327,10 +330,11 @@ impl ChatWidget {
         }
 
         let active_cell_right_reserve = self.ambient_pet_wrap_reserved_cols();
-        let active_cell_renderable = match &self.transcript.active_cell {
-            Some(cell) => RenderableItem::Owned(Box::new(TranscriptAreaRenderable {
+        let mut flex = FlexRenderable::new();
+        for cell in live_mcp_rows.chain(self.transcript.active_cell.as_deref()) {
+            let row = TranscriptAreaRenderable {
                 bidi_layout: self.bidi_layout,
-                child: cell.as_ref(),
+                child: cell,
                 // The initial header becomes the first history cell, which has no leading separator.
                 top: if cell.as_any().is::<history_cell::SessionHeaderHistoryCell>() {
                     0
@@ -344,17 +348,14 @@ impl ChatWidget {
                 persistent_layout: cell.has_stable_transcript_height().then_some(
                     PersistentActiveCellLayout {
                         cache: &self.transcript.active_cell_layout,
-                        cell_identity: cell.as_ref() as *const dyn HistoryCell as *const ()
-                            as usize,
+                        cell_identity: cell as *const dyn HistoryCell as *const () as usize,
                         revision: self.transcript.active_cell_revision,
                         render_mode: self.history_render_mode(),
                     },
                 ),
-            })),
-            None => RenderableItem::Owned(Box::new(())),
-        };
-        let mut flex = FlexRenderable::new();
-        flex.push(/*flex*/ 1, active_cell_renderable);
+            };
+            flex.push(/*flex*/ 1, RenderableItem::Owned(Box::new(row)));
+        }
         for cell in self.live_auxiliary_cells() {
             flex.push(
                 /*flex*/ 1,

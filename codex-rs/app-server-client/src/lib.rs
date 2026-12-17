@@ -11,7 +11,7 @@
 //! - Typed caller-provided startup identity (`SessionSource` + client name).
 //! - Typed and raw request/notification dispatch.
 //! - Server request resolution and rejection.
-//! - Ordered, lossless event consumption that cannot block request processing.
+//! - Ordered transcript delivery that cannot block request processing.
 //! - Bounded graceful shutdown with abort fallback.
 //!
 //! The facade interposes a worker task between the caller and the underlying
@@ -19,6 +19,7 @@
 //! bridging async `mpsc` channels on both sides. Commands and the underlying
 //! runtime remain bounded; the local consumer event queue is unbounded so
 //! unread notifications cannot prevent request responses from being delivered.
+//! Optional MCP progress has a separate bound and coalesces per pending call.
 
 mod cloud;
 pub mod cloud_backend;
@@ -27,6 +28,7 @@ pub use codex_cloud_client::ProjectEnvironment;
 pub use codex_cloud_client::SavedEnvironment;
 mod path;
 use codex_app_server_remote_client as remote;
+use codex_app_server_remote_client::event_queue;
 mod remote_addr;
 pub use cloud::CLOUD_RECOVERY_NETWORK_BLOCKED;
 pub use cloud::CloudClient;
@@ -259,7 +261,7 @@ enum ClientCommand {
 pub struct InProcessAppServerClient {
     command_tx: mpsc::Sender<ClientCommand>,
     thread_permissions_reader: ThreadPermissionsReader,
-    event_rx: mpsc::UnboundedReceiver<InProcessServerEvent>,
+    event_rx: event_queue::Receiver<InProcessServerEvent>,
     worker_handle: tokio::task::JoinHandle<()>,
 }
 
@@ -328,11 +330,9 @@ impl InProcessAppServerClient {
         let request_sender = handle.sender();
         let thread_permissions_reader = handle.thread_permissions_reader();
         let (command_tx, mut command_rx) = mpsc::channel::<ClientCommand>(channel_capacity);
-        // e9996ec62a preserved transcript events by awaiting a bounded queue, but that can
-        // deadlock a foreground request whose response is behind unread notifications.
-        // Match the remote-client fix in 79ea57715636: only this local consumer queue is
-        // unbounded; commands and the embedded runtime stay bounded and events remain ordered.
-        let (event_tx, event_rx) = mpsc::unbounded_channel::<InProcessServerEvent>();
+        // As on the remote client, unread events cannot block request replies.
+        // Only optional MCP progress is coalesced and bounded.
+        let (event_tx, event_rx) = event_queue::channel(channel_capacity);
 
         let worker_handle = tokio::spawn(async move {
             let mut event_stream_enabled = true;
@@ -544,7 +544,7 @@ impl InProcessAppServerClient {
 
     /// Returns the next in-process event, or `None` when worker exits.
     ///
-    /// Events remain ordered and are retained while callers await requests.
+    /// Transcript events remain ordered. Unread MCP progress keeps only the latest status per call.
     pub async fn next_event(&mut self) -> Option<InProcessServerEvent> {
         self.event_rx.recv().await
     }
@@ -887,6 +887,7 @@ impl AppServerClient {
 #[cfg(test)]
 mod tests {
     mod cli_search_tests;
+    mod progress_tests;
     #[path = "reply_tests.rs"]
     mod replies;
     use super::*;
@@ -2187,7 +2188,7 @@ mod tests {
     #[tokio::test]
     async fn next_event_surfaces_lagged_markers() {
         let (command_tx, _) = mpsc::channel(1);
-        let (event_tx, event_rx) = mpsc::unbounded_channel();
+        let (event_tx, event_rx) = event_queue::channel(/*progress_capacity*/ 1);
         let worker_handle = tokio::spawn(async {});
         event_tx
             .send(InProcessServerEvent::Lagged { skipped: 3 })
@@ -2291,7 +2292,7 @@ mod tests {
         use std::sync::atomic::Ordering;
 
         let (command_tx, mut command_rx) = mpsc::channel(1);
-        let (_event_tx, event_rx) = mpsc::unbounded_channel();
+        let (_event_tx, event_rx) = event_queue::channel(/*progress_capacity*/ 1);
         let completed = Arc::new(AtomicBool::new(false));
         let worker_completed = Arc::clone(&completed);
         let worker_handle = tokio::spawn(async move {

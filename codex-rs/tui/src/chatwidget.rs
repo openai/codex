@@ -230,11 +230,11 @@ use crate::exec_cell::new_active_exec_command;
 use crate::exec_command::split_command_string;
 use crate::exec_command::strip_bash_lc_and_escape;
 use crate::history_cell;
+use crate::history_cell::ActiveMcpCalls;
 use crate::history_cell::HistoryCell;
 use crate::history_cell::HistoryRenderMode;
 use crate::history_cell::HookCell;
 use crate::history_cell::McpInvocation;
-use crate::history_cell::McpToolCallCell;
 use crate::history_cell::PlainHistoryCell;
 use crate::history_cell::WebSearchCell;
 use crate::key_hint;
@@ -1352,6 +1352,7 @@ impl ChatWidget {
             cell.as_any()
                 .downcast_ref::<ExecCell>()
                 .is_some_and(|cell| !cell.is_active())
+                || (cell.as_any().is::<ActiveMcpCalls>() && !cell.is_pending_tool())
                 || cell
                     .as_any()
                     .downcast_ref::<history_cell::ComputerActivityCell>()
@@ -1643,8 +1644,6 @@ impl ChatWidget {
             // Insert finalized cell into history and keep grouping consistent.
             if let Some(exec) = cell.as_any_mut().downcast_mut::<ExecCell>() {
                 exec.mark_failed();
-            } else if let Some(tool) = cell.as_any_mut().downcast_mut::<McpToolCallCell>() {
-                tool.mark_failed();
             } else if let Some(computer) = cell
                 .as_any_mut()
                 .downcast_mut::<history_cell::ComputerActivityCell>()

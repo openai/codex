@@ -46,6 +46,61 @@ async fn quota_warnings_are_emitted_once_and_survive_native_replay() -> Result<(
 }
 
 #[tokio::test]
+async fn mcp_tool_call_progress_stays_visible_above_the_active_command() -> Result<()> {
+    let mut app = crate::app::test_support::make_test_app().await;
+    let size = Size::new(/*width*/ 80, /*height*/ 24);
+    let mut tui = crate::tui::test_support::make_test_tui_with_size(size)?;
+    assert!(!tui.is_owned_screen());
+    app.chat_widget.local_settings.tui.animations = false;
+    let calls = history_cell::ActiveMcpCalls::default();
+    let call = |tool: &str| {
+        history_cell::new_active_mcp_tool_call(
+            tool.into(),
+            history_cell::McpInvocation {
+                server: "warehouse".into(),
+                environment_id: None,
+                tool: tool.into(),
+                arguments: Some(serde_json::json!({})),
+            },
+            /*animations_enabled*/ false,
+        )
+    };
+    calls.start(call("query"));
+    app.insert_history_cell(&mut tui, Box::new(calls.clone()));
+    crate::chatwidget::tests::helpers::begin_exec(&mut app.chat_widget, "command", "sleep 5");
+    calls.update_progress("query", "Scanning".into());
+    let frame = crate::app::test_support::side_frame(&mut app, &mut tui, size)?;
+    insta::assert_snapshot!(frame.trim_start().lines().take(4).collect::<Vec<_>>().join("\n"), @"
+    • Calling warehouse.query({})
+      └ Scanning
+
+    • Running sleep 5
+    ");
+    assert!(tui.pending_history_lines_for_test().is_empty());
+
+    // A standalone result should also be visible while the earlier call blocks scrollback.
+    let mut export = call("export");
+    export.complete(Duration::ZERO, Err("cancelled".into()));
+    app.insert_history_cell(&mut tui, Box::new(export));
+    let frame = crate::app::test_support::side_frame(&mut app, &mut tui, size)?;
+    assert!(frame.contains("warehouse.export"));
+    assert!(tui.pending_history_lines_for_test().is_empty());
+
+    calls.complete("query", Duration::ZERO, Err("cancelled".into()));
+    assert_eq!(app.native_history.live_mcp_rows().count(), 2);
+    app.flush_native_history(&mut tui);
+    let printed = tui.pending_history_lines_for_test();
+    assert_eq!(
+        printed,
+        app.render_transcript_lines_for_reflow(size.width).lines
+    );
+    let frame = crate::app::test_support::side_frame(&mut app, &mut tui, size)?;
+    assert!(!frame.contains("warehouse"));
+    assert!(frame.contains("Running sleep 5"));
+    Ok(())
+}
+
+#[tokio::test]
 async fn settled_tool_precedes_queued_output_and_is_not_emitted_twice() -> Result<()> {
     let mut app = crate::app::test_support::make_test_app().await;
     let mut tui = crate::tui::test_support::make_test_tui()?;

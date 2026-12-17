@@ -328,7 +328,11 @@ pub struct McpToolCallItem {
     pub tool: String,
     #[serde(default)]
     pub arguments: JsonValue,
-    pub result: Option<McpToolCallItemResult>,
+    /// Latest task status message on `item.updated` events.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub progress: Option<String>,
+    pub result: Option<Box<McpToolCallItemResult>>,
     pub error: Option<McpToolCallItemError>,
     pub status: McpToolCallStatus,
 }
