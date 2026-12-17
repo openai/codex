@@ -9,6 +9,8 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
+pub(crate) mod process_output;
+
 const MAX_FIELD_BYTES: usize = 1 << 20;
 const MAX_IDENTITIES: usize = 1024;
 const MAX_MATCHES: usize = 1024;
@@ -23,6 +25,27 @@ struct Identity<'a> {
 
 // None replaces the match with a non-redeemable marker.
 type Spans<'a> = BTreeMap<usize, (&'a str, Option<&'a str>)>;
+
+pub(super) fn free_of_registered_values(state: &CredentialBrokerState, text: &str) -> bool {
+    let identities = state.credentials.len() * 2 + state.credential_owners.len();
+    if identities > MAX_IDENTITIES
+        || text.len() > MAX_FIELD_BYTES
+        || identities.saturating_mul(text.len()) > SCAN_BUDGET_BYTES
+    {
+        return false;
+    }
+    !state
+        .credential_owners
+        .iter()
+        .map(|owner| &owner.real_value)
+        .chain(
+            state
+                .credentials
+                .iter()
+                .flat_map(|record| [&record.real_value, &record.dummy_value]),
+        )
+        .any(|value| text.contains(value.as_str()))
+}
 
 pub(super) fn mask<'a>(
     state: &CredentialBrokerState,
@@ -85,6 +108,34 @@ pub(super) fn mask_field<'a>(
     mask_run(state, text, &mut [text.len()], environment_id, substitution)
 }
 
+fn identities<'a>(
+    state: &'a CredentialBrokerState,
+    environment_id: Option<&str>,
+    substitution: Substitution,
+    budget: &mut usize,
+) -> Option<BTreeMap<&'a str, Identity<'a>>> {
+    let mut identities = BTreeMap::<&str, Identity>::new();
+    for owner in &state.credential_owners {
+        *budget = budget.checked_sub(owner.real_value.len())?;
+        identities.entry(&owner.real_value).or_default().is_real = true;
+    }
+    for record in &state.credentials {
+        *budget = budget
+            .checked_sub(record.real_value.len())?
+            .checked_sub(record.dummy_value.len())?;
+        identities.entry(&record.real_value).or_default().is_real = true;
+        for value in [&record.real_value, &record.dummy_value] {
+            let identity = identities.entry(value).or_default();
+            if record.belongs_to_environment(environment_id)
+                && (environment_id.is_some() || substitution == Substitution::RegisteredValues)
+            {
+                identity.scoped_aliases.insert(&record.dummy_value);
+            }
+        }
+    }
+    Some(identities)
+}
+
 fn mask_run<'a>(
     state: &CredentialBrokerState,
     text: &'a str,
@@ -100,26 +151,7 @@ fn mask_run<'a>(
     }
 
     let mut budget = SCAN_BUDGET_BYTES;
-    let mut identities = BTreeMap::<&str, Identity>::new();
-    for owner in &state.credential_owners {
-        budget = budget.checked_sub(owner.real_value.len())?;
-        identities.entry(&owner.real_value).or_default().is_real = true;
-    }
-    for record in &state.credentials {
-        budget = budget
-            .checked_sub(record.real_value.len())?
-            .checked_sub(record.dummy_value.len())?;
-        identities.entry(&record.real_value).or_default().is_real = true;
-        for value in [&record.real_value, &record.dummy_value] {
-            let identity = identities.entry(value).or_default();
-            if record.belongs_to_environment(environment_id)
-                && (environment_id.is_some() || substitution == Substitution::RegisteredValues)
-            {
-                identity.scoped_aliases.insert(&record.dummy_value);
-            }
-        }
-    }
-
+    let identities = identities(state, environment_id, substitution, &mut budget)?;
     let spans = scan(state, &identities, text, ends, substitution, &mut budget)?;
     if spans.values().all(|(value, alias)| Some(*value) == *alias) {
         return Some(Cow::Borrowed(text));
@@ -237,7 +269,7 @@ fn scan_field<'a>(
             previous_end = start + value.len();
             offset = start + value.chars().next()?.len_utf8();
             // A real value can select only one existing reference in the caller's scope.
-            // Shell capture withholds the stream when any match cannot be resolved.
+            // Strict callers withhold the field when a match cannot be resolved.
             let alias = identity.scoped_aliases.first().copied().filter(|alias| {
                 identity.scoped_aliases.len() == 1 && (!identity.is_real || *alias != value)
             });

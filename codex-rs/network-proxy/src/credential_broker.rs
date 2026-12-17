@@ -30,6 +30,8 @@ use url::Url;
 
 pub use codex_network_policy_types::CredentialAuthMethod;
 pub use codex_network_policy_types::CredentialProviderConfig;
+pub use context_text::process_output::ProcessOutputChunk;
+pub use context_text::process_output::UnmatchedCredential;
 pub use environment::CredentialBrokerContext;
 pub use environment::CredentialBrokerEnvironment;
 pub use environment::brokered_credential_binding_env_keys;
@@ -1209,6 +1211,24 @@ impl CredentialBroker {
     pub(crate) fn virtualize_text(&self, text: &mut String, env: &HashMap<String, String>) -> bool {
         let state = self.read_state();
         matching::virtualize_text(&state, text, env)
+    }
+
+    pub(crate) fn accepts_executor_output(&self, text: &str, launch_revision: u64) -> bool {
+        // Remote aliases belong to the other broker. Check only exact local identities.
+        let state = self.read_state();
+        state.enabled
+            && state.config_revision == launch_revision
+            && context_text::free_of_registered_values(&state, text)
+    }
+
+    pub(crate) fn mask_process_output<'a>(
+        &self,
+        chunks: impl IntoIterator<Item = ProcessOutputChunk<'a>>,
+        environment_id: &str,
+        unmatched: UnmatchedCredential,
+    ) -> Option<String> {
+        let output = context_text::process_output::CapturedOutput::from_iter(chunks);
+        output.mask(&self.read_state(), environment_id, unmatched)
     }
 
     pub(crate) fn mask_context_text<'a>(

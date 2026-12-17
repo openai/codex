@@ -5,6 +5,9 @@ use super::CredentialProviderConfig;
 use super::brokered_credential_marker_env_keys;
 use super::brokered_credential_value_env_keys;
 use crate::NetworkProxyConfig;
+use crate::ProcessOutputChunk::Stderr;
+use crate::ProcessOutputChunk::Stdout;
+use crate::UnmatchedCredential;
 use base64::Engine as _;
 use pretty_assertions::assert_eq;
 use rama_http::HeaderMap;
@@ -74,6 +77,21 @@ fn adjacent_credentials_keep_original_boundaries() {
     env.remove("SECOND_TOKEN");
     broker.virtualize_child_env_for_environment(&mut env, Some("child"));
     assert_eq!(env["BUNDLE"], expected);
+    // Replacing the trailing '-' with 'x' would erase the word boundary of
+    // the second token, which is only recognizable in the merged output.
+    let suffix = "z".repeat(20);
+    assert_eq!(
+        broker.mask_process_output(
+            [
+                Stdout(first.as_bytes()),
+                Stderr(b"second_"),
+                Stdout(suffix.as_bytes())
+            ],
+            "child",
+            UnmatchedCredential::Redact,
+        ),
+        Some(format!("{}[redacted]", &expected[..first.len()])),
+    );
     assert_eq!(
         brokered_credential_marker_env_keys(&env),
         vec!["BUNDLE", "FIRST_TOKEN", "SECOND_TOKEN"]

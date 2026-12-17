@@ -1539,6 +1539,32 @@ impl NetworkProxy {
         self.state.virtualize_brokered_text(text, env)
     }
 
+    /// Bind the controller check for remote output to this broker and its current revision.
+    pub fn remote_output_policy(&self) -> crate::RemoteOutputPolicy {
+        crate::RemoteOutputPolicy::new(self.state.credential_broker())
+    }
+
+    /// Check each captured pipe and replay its masked bytes in read order under one broker snapshot.
+    /// An unscoped proxy requires an explicit environment. A bound proxy rejects a different one.
+    pub fn mask_process_output<'a>(
+        &self,
+        chunks: impl IntoIterator<Item = crate::ProcessOutputChunk<'a>>,
+        environment_id: Option<&str>,
+        unmatched: crate::UnmatchedCredential,
+    ) -> Option<String> {
+        let scope = self.credential_environment_id();
+        if let (Some(scope), Some(requested)) = (scope, environment_id)
+            && scope != requested
+        {
+            return None;
+        }
+        self.state.credential_broker().mask_process_output(
+            chunks,
+            scope.or(environment_id)?,
+            unmatched,
+        )
+    }
+
     /// Masks one plaintext field using existing environment-scoped broker provider registrations.
     /// An unscoped controller supplies the environment that owns the field. A scoped proxy
     /// uses its own environment and refuses a conflicting caller-supplied identity.

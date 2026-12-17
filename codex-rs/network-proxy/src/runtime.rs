@@ -695,7 +695,7 @@ impl NetworkProxyState {
         &self.audit_metadata
     }
 
-    fn credential_broker(&self) -> CredentialBroker {
+    pub(crate) fn credential_broker(&self) -> CredentialBroker {
         self.credential_broker
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

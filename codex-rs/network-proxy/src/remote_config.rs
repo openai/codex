@@ -72,6 +72,28 @@ impl RemoteCredentialBrokerCache {
     }
 }
 
+/// Controller registrations and configuration revision for a protected remote command.
+#[derive(Clone)]
+pub struct RemoteOutputPolicy {
+    controller: CredentialBroker,
+    revision: u64,
+}
+
+impl RemoteOutputPolicy {
+    pub(crate) fn new(controller: CredentialBroker) -> Self {
+        let revision = controller.config_revision();
+        Self {
+            controller,
+            revision,
+        }
+    }
+
+    /// Checks the executor-brokered transcript against the controller's own identities.
+    pub fn accepts(&self, text: &str) -> bool {
+        self.controller.accepts_executor_output(text, self.revision)
+    }
+}
+
 /// Credential masking supported by an executor or requested for a remote launch.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum RemoteCredentialMasking {

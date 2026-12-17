@@ -1,6 +1,9 @@
 #![cfg(test)]
 
 use crate::NetworkProxyConfig;
+use crate::ProcessOutputChunk::Stderr;
+use crate::ProcessOutputChunk::Stdout;
+use crate::UnmatchedCredential;
 use crate::credential_broker::CredentialAuthMethod;
 use crate::credential_broker::CredentialBroker;
 use crate::credential_broker::CredentialProviderConfig;
@@ -31,7 +34,8 @@ fn context_reuses_the_issued_placeholder_and_its_existing_route() {
         )]),
         ..Default::default()
     });
-    let scope = Some("issuing-environment");
+    let environment_id = "issuing-environment";
+    let scope = Some(environment_id);
     let other = Some("other-environment");
     let real = "pin_abcdefgh";
     assert_eq!(
@@ -58,6 +62,60 @@ fn context_reuses_the_issued_placeholder_and_its_existing_route() {
         ),
         ("[redacted]", Some(""))
     );
+
+    // The token can cross pipes or be interrupted by a warning on the other pipe.
+    let (left, right) = real.as_bytes().split_at(4);
+    assert_eq!(
+        broker
+            .mask_process_output(
+                [Stdout(left), Stderr(right)],
+                environment_id,
+                UnmatchedCredential::WithholdOutput
+            )
+            .as_deref(),
+        Some(issued)
+    );
+    for split in 1..real.len() {
+        let (left, right) = real.as_bytes().split_at(split);
+        let (before, after) = issued.split_at(split.min(issued.len()));
+        assert_eq!(
+            broker.mask_process_output(
+                [Stdout(left), Stderr(b"!"), Stdout(right)],
+                environment_id,
+                UnmatchedCredential::WithholdOutput,
+            ),
+            Some(format!("{before}!{after}")),
+        );
+    }
+    assert_eq!(
+        broker.mask_process_output(
+            [
+                Stdout(b"pin"),
+                Stderr(b"!"),
+                Stdout(b"_abc"),
+                Stderr(b"?"),
+                Stdout(b"defgh"),
+            ],
+            environment_id,
+            UnmatchedCredential::WithholdOutput,
+        ),
+        Some("[re!dact?ed]".to_owned()),
+    );
+    assert_eq!(
+        broker.mask_process_output(
+            [
+                Stdout(b"start\n"),
+                Stderr(b"warning\n"),
+                Stdout(real.as_bytes())
+            ],
+            environment_id,
+            UnmatchedCredential::WithholdOutput,
+        ),
+        Some(format!("start\nwarning\n{issued}")),
+    );
+    let revision = broker.config_revision();
+    assert!(broker.accepts_executor_output("build passed", revision));
+    assert!(!broker.accepts_executor_output(issued, revision));
 
     let masked = broker.mask_context_text(real, scope).expect("known token");
     assert_eq!(masked.as_ref(), issued);
@@ -102,6 +160,21 @@ fn unregistered_context_credentials_withhold_the_field_without_enrollment() {
     let broker = CredentialBroker::new(/*enabled*/ true);
     let scope = Some("context");
     let unknown = format!("ghp_{}", "z".repeat(36));
+    let (prefix, suffix) = unknown.split_at(2);
+    assert_eq!(
+        broker
+            .mask_process_output(
+                [
+                    Stdout(prefix.as_bytes()),
+                    Stderr(b"!warning!"),
+                    Stdout(suffix.as_bytes())
+                ],
+                "context",
+                UnmatchedCredential::Redact,
+            )
+            .as_deref(),
+        Some("[redacted]!warning!")
+    );
     let ordinary = "command completed ✓";
     assert_eq!(
         broker.mask_context_text(ordinary, scope).as_deref(),
