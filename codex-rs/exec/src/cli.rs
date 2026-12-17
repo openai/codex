@@ -18,6 +18,9 @@ use std::path::PathBuf;
 )]
 pub struct Cli {
     #[command(flatten)]
+    pub(crate) new_conversation: crate::conversation_options::NewConversationOptions,
+
+    #[command(flatten)]
     pub(crate) launch_flags: ExecLaunchFlags,
 
     /// Action to perform. If omitted, runs a new non-interactive session.
@@ -222,6 +225,9 @@ pub enum Command {
 
 #[derive(Args, Debug)]
 pub struct ForkArgs {
+    #[command(flatten)]
+    pub(crate) new_conversation: crate::conversation_options::NewConversationOptions,
+
     /// Conversation/session id (UUID) or thread name to fork.
     #[arg(value_name = "SESSION_ID")]
     pub session_id: String,
@@ -340,6 +346,9 @@ impl FromArgMatches for ResumeArgs {
 
 #[derive(Args, Debug)]
 pub struct ReviewArgs {
+    #[command(flatten)]
+    pub(crate) new_conversation: crate::conversation_options::NewConversationOptions,
+
     /// Review staged, unstaged, and untracked changes.
     #[arg(
         long = "uncommitted",

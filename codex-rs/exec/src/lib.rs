@@ -314,6 +314,7 @@ pub async fn run_main(mut cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Re
     }
 
     let Cli {
+        new_conversation: _,
         launch_flags: _,
         conversation,
         mut command,

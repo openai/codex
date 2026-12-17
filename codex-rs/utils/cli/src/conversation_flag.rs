@@ -30,7 +30,7 @@ impl ConversationFlag {
         "model_reasoning_effort" => EFFORT("--effort <LEVEL>"),
         "model_reasoning_summary" => REASONING_SUMMARY("--reasoning-summary <VALUE>"),
         "model_verbosity" => VERBOSITY("--verbosity <VALUE>"),
-        "service_tier",
+        "service_tier" => SERVICE_TIER("--service-tier <TIER>"),
         "web_search",
     }
 

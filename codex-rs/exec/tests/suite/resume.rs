@@ -592,6 +592,7 @@ async fn exec_resume_accepts_global_flags_after_subcommand() -> anyhow::Result<(
     test.cmd_with_server(&server)
         .arg("--skip-git-repo-check")
         .args(["--model", "gpt-5.5"])
+        .args(["--service-tier", "flex"])
         .arg("echo seed-resume-session")
         .assert()
         .success();
@@ -616,6 +617,10 @@ async fn exec_resume_accepts_global_flags_after_subcommand() -> anyhow::Result<(
         .assert()
         .success();
 
+    assert_eq!(
+        response_mock.requests()[0].body_json()["service_tier"],
+        "flex"
+    );
     let resumed = response_mock.requests()[1].body_json();
     assert_eq!(resumed["reasoning"]["effort"], "high");
     assert_eq!(resumed["text"]["verbosity"], "high");

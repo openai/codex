@@ -20,6 +20,13 @@ pub struct ConversationOptions {
     pub(crate) effort: Option<ReasoningEffort>,
 }
 
+#[derive(clap::Args, Debug, Default)]
+pub(crate) struct NewConversationOptions {
+    /// Request a service tier for a new local prompt, fork, or review (e.g. fast or flex).
+    #[arg(long, value_name = "TIER", value_parser = clap::builder::NonEmptyStringValueParser::new())]
+    service_tier: Option<String>,
+}
+
 impl Cli {
     fn apply_local_value(
         &mut self,
@@ -53,6 +60,25 @@ impl Cli {
         Ok(())
     }
 
+    fn apply_new_conversation_options(&mut self) -> anyhow::Result<()> {
+        let child = match &self.command {
+            Some(crate::Command::Resume(_)) => {
+                anyhow::ensure!(
+                    self.new_conversation.service_tier.is_none(),
+                    "--service-tier requires a new local prompt, fork, or review"
+                );
+                return Ok(());
+            }
+            Some(crate::Command::Fork(args)) => Some(&args.new_conversation),
+            Some(crate::Command::Review(args)) => Some(&args.new_conversation),
+            None => None,
+        };
+        let tier = child
+            .and_then(|opts| opts.service_tier.clone())
+            .or_else(|| self.new_conversation.service_tier.clone());
+        self.apply_local_value(ConversationFlag::SERVICE_TIER, tier)
+    }
+
     pub(crate) fn apply_conversation_options(&mut self) -> anyhow::Result<()> {
         self.apply_local_value(
             ConversationFlag::VERBOSITY,
@@ -62,6 +88,7 @@ impl Cli {
             ConversationFlag::REASONING_SUMMARY,
             self.conversation.reasoning_summary.clone(),
         )?;
+        self.apply_new_conversation_options()?;
         if self.cloud.enabled {
             // Cloud drops unknown levels. `disabled` is the only custom level it recognizes.
             anyhow::ensure!(
