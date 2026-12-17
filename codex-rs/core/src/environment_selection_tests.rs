@@ -39,6 +39,33 @@ use tracing_test::internal::MockWriter;
 
 use super::*;
 
+impl ThreadEnvironments {
+    /// Test fixtures inherit the entire snapshot without overriding the initial selections.
+    pub(crate) fn new(
+        environment_manager: Arc<EnvironmentManager>,
+        local_shell: Shell,
+        thread_defaults: ThreadEnvironmentDefaults,
+        shell_snapshot: ShellSnapshot,
+        mut inherited: TurnEnvironmentSnapshot,
+        non_blocking_snapshots: bool,
+        executor_discovery: Option<Arc<ExecutorDiscovery>>,
+    ) -> Self {
+        inherited
+            .environments
+            .retain(|env| !matches!(env, TurnEnvironmentState::Failed { .. }));
+        Self::from_selections(
+            environment_manager,
+            local_shell,
+            thread_defaults,
+            shell_snapshot,
+            &inherited.all_selections(),
+            inherited,
+            non_blocking_snapshots,
+            executor_discovery,
+        )
+    }
+}
+
 pub(super) fn test_environment_config() -> EnvironmentConfig {
     EnvironmentConfig {
         environment_hooks: Default::default(),

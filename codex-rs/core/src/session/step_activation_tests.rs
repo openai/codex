@@ -262,12 +262,12 @@ async fn inherited_pending_configuration_survives_reselection(
     let child = Arc::new(ThreadEnvironments::for_test(
         &parent.environment_manager(),
         selected,
-        inherited.clone(),
+        inherited,
     ));
     let parent = std::mem::replace(&mut session.services.turn_environments, Arc::clone(&child));
     child.activate_configured(async_channel::unbounded().0);
     let session = Arc::new(session);
-    session.follow_inherited_environment_configurations(&inherited, selected);
+    session.follow_inherited_environment_configurations();
     let settings = |selections| SessionSettingsUpdate {
         environments: Some(TurnEnvironmentSelections::new(
             turn.config.cwd.clone(),

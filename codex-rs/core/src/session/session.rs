@@ -1699,14 +1699,11 @@ impl Session {
             } else {
                 ShellSnapshot::disabled()
             };
-            let mut inherited_environments = inherited_environments.unwrap_or_default();
-            inherited_environments.environments.retain(|env| {
-                environment_selections.iter().any(|s| s.environment_id == env.selection().environment_id)
-            });
+            let inherited_environments = inherited_environments.unwrap_or_default();
             let executor_discovery = (!skip_executor_capability_discovery
                 && config.features.enabled(Feature::ExecutorCapabilityDiscoveryV2))
             .then(|| thread_extension_data.get_or_init(super::ExecutorDiscovery::default));
-            let turn_environments = Arc::new(ThreadEnvironments::new(
+            let turn_environments = Arc::new(ThreadEnvironments::from_selections(
                 environment_manager,
                 default_shell.clone(),
                 ThreadEnvironmentDefaults::new(
@@ -1714,11 +1711,11 @@ impl Session {
                     session_configuration.windows_sandbox_type,
                 ),
                 shell_snapshot,
-                inherited_environments.clone(),
+                environment_selections,
+                inherited_environments,
                 config.features.enabled(Feature::DeferredExecutor),
                 executor_discovery,
             ));
-            turn_environments.update_configured_selections(environment_selections);
             let configured_environments = turn_environments.configured_snapshot_now();
             session_configuration.environments = configured_environments.all_selections();
             let resolved_environments = turn_environments
@@ -2363,10 +2360,7 @@ impl Session {
             ))
             .await?;
             sess.start_mcp_prewarm_worker(mcp_prewarm_rx, mcp_auth_changes);
-            sess.follow_inherited_environment_configurations(
-                &inherited_environments,
-                &session_configuration.environments,
-            );
+            sess.follow_inherited_environment_configurations();
             let (input, history_ready) = if sess.features().enabled(Feature::RestoredHistoryPrewarm)
                 && matches!(&initial_history, InitialHistory::Resumed(saved) if !saved.history.is_empty())
             {

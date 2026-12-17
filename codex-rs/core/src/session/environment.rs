@@ -329,21 +329,9 @@ impl Session {
     }
 
     /// Installs the original owner's first result through this session's usual configuration checks.
-    pub(super) fn follow_inherited_environment_configurations(
-        self: &Arc<Self>,
-        inherited: &TurnEnvironmentSnapshot,
-        selected: &[TurnEnvironmentSelection],
-    ) {
-        for starting in inherited.starting().filter(|starting| {
-            selected.iter().any(|selection| {
-                selection.has_same_workspace(&starting.selection)
-                    && matches!(selection.config, EnvironmentConfigState::Pending)
-            })
-        }) {
-            let Some(configuration) = starting.owner_configuration() else {
-                continue;
-            };
-            let selection = starting.selection.clone();
+    pub(super) fn follow_inherited_environment_configurations(self: &Arc<Self>) {
+        for (selection, configuration) in self.services.turn_environments.inherited_configurations()
+        {
             let session = Arc::downgrade(self);
             let mut status = self.agent_status.subscribe();
             drop(tokio::spawn(async move {

@@ -18,17 +18,16 @@ impl ThreadEnvironments {
         selections: &[TurnEnvironmentSelection],
         snapshot: TurnEnvironmentSnapshot,
     ) -> Self {
-        let bindings = Self::new(
+        Self::from_selections(
             Arc::clone(manager),
             crate::shell::default_user_shell(),
             ThreadEnvironmentDefaults::new(tests::test_environment_config(), SandboxType::None),
             ShellSnapshot::disabled(),
+            selections,
             snapshot,
             /*non_blocking_snapshots*/ false,
             /*executor_discovery*/ None,
-        );
-        bindings.update_configured_selections(selections);
-        bindings
+        )
     }
 }
 
@@ -67,6 +66,21 @@ fn remote_parent(
         ThreadEnvironments::for_test(manager, &selected, TurnEnvironmentSnapshot::default());
     parent.activate_configured(async_channel::unbounded().0);
     (parent, selected)
+}
+
+#[tokio::test]
+async fn workspace_override_uses_the_captured_executor() {
+    let manager = Arc::new(EnvironmentManager::default_for_tests());
+    let (parent, mut selected) = remote_parent(&manager, EnvironmentConfigState::Pending);
+    let original = manager.get_environment("remote").unwrap();
+    let snapshot = parent.configured_snapshot_now();
+    register_remote(&manager, "http://example.org");
+    selected[0].cwd = selected[0].cwd.join("child").unwrap();
+    let child = ThreadEnvironments::for_test(&manager, &selected, snapshot);
+    let configured = child.configured_snapshot_now();
+    let binding = configured.starting().next().unwrap();
+    assert!(Arc::ptr_eq(&binding.attachment.environment, &original));
+    assert!(child.inherited_configurations().is_empty());
 }
 
 #[test_case::test_matrix(

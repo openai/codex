@@ -482,108 +482,150 @@ impl StartupRetry<'_> {
     }
 }
 
+fn registered_environment(manager: &EnvironmentManager, id: &str) -> Option<Arc<Environment>> {
+    manager.get_environment(id).or_else(|| {
+        tracing::warn!("skipping unknown turn environment `{id}`");
+        None
+    })
+}
+
+impl TurnEnvironmentState {
+    /// Reuse completed startup without resolving a pending owner's configuration.
+    fn inherit_startup(
+        self,
+        requested: &TurnEnvironmentSelection,
+        executor: &Environment,
+        shell_snapshot: &ShellSnapshot,
+    ) -> (
+        Option<TurnEnvironmentResolution>,
+        Option<PendingConfiguration>,
+    ) {
+        let wants_ready = matches!(
+            requested.config,
+            EnvironmentConfigState::Ready(_) | EnvironmentConfigState::FromThread
+        );
+        let rebuild = !executor.is_remote() && shell_snapshot.should_rebuild_inherited();
+        let mut ready = match self {
+            Self::Ready(env) if wants_ready => ResolvedEnvironment {
+                shell: env.shell,
+                user_home_dir: env.user_home_dir,
+                executor_platform_os: env.executor_platform_os,
+                temporary_directories: env.temporary_directories,
+                shell_snapshot: env.shell_snapshot,
+                shell_snapshot_builder: shell_snapshot.clone(),
+                shell_snapshot_cache: Arc::default(),
+                shell_snapshot_v2_supported: env.shell_snapshot_v2_supported,
+                installed_config: None,
+            },
+            Self::Starting(starting)
+                if wants_ready
+                    && matches!(starting.selection.config, EnvironmentConfigState::Ready(_)) =>
+            {
+                let Some(Ok(mut ready)) = starting.resolution.now_or_never() else {
+                    return (None, None);
+                };
+                ready.shell_snapshot_builder = shell_snapshot.clone();
+                ready.shell_snapshot_cache = Arc::default();
+                ready.installed_config = None;
+                ready
+            }
+            Self::Starting(starting)
+                if matches!(requested.config, EnvironmentConfigState::Pending) =>
+            {
+                return (None, starting.owner_configuration());
+            }
+            _ => return (None, None),
+        };
+        if rebuild {
+            ready.shell_snapshot = futures::future::ready(None).boxed().shared();
+            ready.shell_snapshot_v2_supported = false;
+        }
+        (
+            Some(futures::future::ready(Ok(ready)).boxed().shared()),
+            None,
+        )
+    }
+}
+
 impl ThreadEnvironments {
-    pub(crate) fn new(
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn from_selections(
         environment_manager: Arc<EnvironmentManager>,
         local_shell: Shell,
         thread_defaults: ThreadEnvironmentDefaults,
         shell_snapshot: ShellSnapshot,
-        current: TurnEnvironmentSnapshot,
+        selections: &[TurnEnvironmentSelection],
+        inherited: TurnEnvironmentSnapshot,
         non_blocking_snapshots: bool,
         executor_discovery: Option<Arc<ExecutorDiscovery>>,
     ) -> Self {
         if let Some(discovery) = &executor_discovery {
-            discovery.ensure_capacity(current.environments.len());
+            discovery.ensure_capacity(selections.len());
         }
-        let environments: Vec<_> = current
+        let mut captured: HashMap<_, _> = inherited
             .environments
             .into_iter()
-            .filter_map(|inherited| {
-                // Reuse completed startup without resolving a Pending owner's configuration.
-                let inherited = if let TurnEnvironmentState::Starting(starting) = &inherited
-                    && let EnvironmentConfigState::Ready(_) = &starting.selection.config
-                    && let Some(Ok(resolved)) = starting.resolution.clone().now_or_never()
-                {
-                    TurnEnvironmentState::from_resolution(starting.clone(), Some(Ok(resolved)))
-                } else {
-                    inherited
-                };
-                let environment = match inherited {
-                    TurnEnvironmentState::Ready(environment) => environment,
-                    TurnEnvironmentState::Starting(inherited) => {
-                        let (selection, config_origin) = resolve_selection_config(
-                            inherited
-                                .config_origin
-                                .into_input_selection(inherited.selection.clone()),
-                            &thread_defaults,
-                        );
-                        let (attachment, detach_on_drop, _) = EnvironmentAttachment::new(
-                            &selection.environment_id,
-                            Arc::clone(&inherited.attachment.environment),
-                        );
-                        return Some(Self::start_environment(
-                            selection,
-                            config_origin,
-                            attachment,
-                            Arc::new(detach_on_drop),
-                            inherited.owner_configuration(),
-                            Some(Arc::new(())),
-                            /*pending_completion*/ None,
-                            &local_shell,
-                            &shell_snapshot,
-                            executor_discovery.as_ref(),
-                        ));
-                    }
+            .map(|env| (env.selection().environment_id.clone(), env))
+            .collect();
+        let mut delegated_ids = HashSet::new();
+        let mut seen = HashSet::with_capacity(selections.len());
+        let build = |requested: &TurnEnvironmentSelection| {
+            let id = &requested.environment_id;
+            let captured_binding = captured.remove(id).and_then(|env| {
+                let executor = match &env {
+                    TurnEnvironmentState::Ready(env) => &env.attachment.environment,
+                    TurnEnvironmentState::Starting(env) => &env.attachment.environment,
                     TurnEnvironmentState::Failed { .. } => return None,
                 };
-                let selection = environment.selection;
-                let config_origin = environment.config_origin;
-                let selected_environment = &environment.attachment.environment;
-                let inherited_snapshot = if !selected_environment.is_remote()
-                    && shell_snapshot.should_rebuild_inherited()
-                {
-                    futures::future::ready(None).boxed().shared()
-                } else {
-                    environment.shell_snapshot
-                };
-                let resolution: TurnEnvironmentResolution =
-                    futures::future::ready(Ok(ResolvedEnvironment {
-                        shell: environment.shell,
-                        user_home_dir: environment.user_home_dir,
-                        executor_platform_os: environment.executor_platform_os,
-                        temporary_directories: environment.temporary_directories,
-                        shell_snapshot: inherited_snapshot,
-                        shell_snapshot_builder: shell_snapshot.clone(),
-                        shell_snapshot_cache: Arc::default(),
-                        shell_snapshot_v2_supported: environment.shell_snapshot_v2_supported
-                            && (selected_environment.is_remote()
-                                || !shell_snapshot.should_rebuild_inherited()),
-                        installed_config: None,
-                    }))
-                    .boxed()
-                    .shared();
-                let (attachment, detach_on_drop, _) = EnvironmentAttachment::new(
-                    &selection.environment_id,
-                    Arc::clone(selected_environment),
-                );
-                let mut inherited_environment = SelectedTurnEnvironment {
+                Some((Arc::clone(executor), env))
+            });
+            let (executor, inherited) = match captured_binding {
+                Some((executor, env)) => {
+                    delegated_ids.insert(id.clone());
+                    (executor, Some(env))
+                }
+                None => (registered_environment(&environment_manager, id)?, None),
+            };
+            let binding_id = inherited.as_ref().map(|_| Arc::new(()));
+            let (selection, config_origin) =
+                resolve_selection_config(requested.clone(), &thread_defaults);
+            let (attachment, guard, _) = EnvironmentAttachment::new(id, executor);
+            let detach_on_drop = Arc::new(guard);
+            // A workspace override keeps the executor but needs its own startup.
+            let (resolution, owner) = inherited
+                .filter(|env| env.selection().has_same_workspace(requested))
+                .map(|env| env.inherit_startup(requested, &attachment.environment, &shell_snapshot))
+                .unwrap_or_default();
+            Some(if let Some(resolution) = resolution {
+                SelectedTurnEnvironment {
                     selection,
                     config_origin,
                     attachment,
-                    detach_on_drop: Arc::new(detach_on_drop),
+                    detach_on_drop,
                     resolution,
                     pending_completion: None,
-                    owner_config_result: None,
-                    binding_id: Some(Arc::new(())),
-                };
-                // Child threads re-infer thread-owned config while preserving owner config.
-                inherited_environment.refresh_thread_config(&thread_defaults);
-                Some(inherited_environment)
+                    owner_config_result: owner,
+                    binding_id,
+                }
+            } else {
+                Self::start_environment(
+                    selection,
+                    config_origin,
+                    attachment,
+                    detach_on_drop,
+                    owner,
+                    binding_id,
+                    /*pending_completion*/ None,
+                    &local_shell,
+                    &shell_snapshot,
+                    executor_discovery.as_ref(),
+                )
             })
-            .collect();
-        let delegated_ids = environments
+        };
+        let environments = selections
             .iter()
-            .map(|env| env.selection.environment_id.clone())
+            .filter(|env| seen.insert(&env.environment_id))
+            .filter_map(build)
             .collect();
         Self {
             environment_manager,
@@ -609,22 +651,15 @@ impl ThreadEnvironments {
     /// connection changes. Startup discovery uses the configured bindings until this point.
     pub(crate) fn activate_configured(&self, tx_event: Sender<Event>) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut configured = self
+        let configured = self
             .configured
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let connection_events = ConnectionEventStreams::new(tx_event);
         state.environments = configured
             .environments
-            .iter_mut()
+            .iter()
             .map(|environment| {
-                // Only an initially pending selection subscribes to its parent's reply.
-                if !matches!(
-                    environment.selection.config,
-                    EnvironmentConfigState::Pending
-                ) {
-                    environment.owner_config_result = None;
-                }
                 let (attachment, detach_on_drop, events) = EnvironmentAttachment::new(
                     &environment.selection.environment_id,
                     Arc::clone(&environment.attachment.environment),
@@ -898,7 +933,7 @@ impl ThreadEnvironments {
             let Some(environment) = previous
                 .filter(|_| delegated)
                 .map(|env| Arc::clone(&env.attachment.environment))
-                .or_else(|| self.environment_manager.get_environment(environment_id))
+                .or_else(|| registered_environment(&self.environment_manager, environment_id))
             else {
                 // Removal leaves existing children waiting for this owner's reply.
                 if let Some(sender) =
@@ -906,7 +941,6 @@ impl ThreadEnvironments {
                 {
                     drop(apply_config(sender));
                 }
-                tracing::warn!("skipping unknown turn environment `{environment_id}`");
                 continue;
             };
             let binding_id = delegated.then(|| {
@@ -1015,6 +1049,23 @@ impl ThreadEnvironments {
             owner_config_result,
             binding_id,
         }
+    }
+
+    /// Subscribe only to the owners of the bindings actually installed at startup.
+    pub(crate) fn inherited_configurations(
+        &self,
+    ) -> Vec<(TurnEnvironmentSelection, PendingConfiguration)> {
+        self.configured
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .environments
+            .iter()
+            .filter_map(|env| {
+                env.owner_config_result
+                    .clone()
+                    .map(|owner| (env.selection.clone(), owner))
+            })
+            .collect()
     }
 
     /// A turn-only config override must not consume the owner's reply. Retire it
