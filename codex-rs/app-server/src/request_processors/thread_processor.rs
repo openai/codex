@@ -7225,7 +7225,7 @@ fn preview_from_rollout_items(items: &[RolloutItem]) -> String {
                         ..
                     }),
                 ..
-            } => codex_state::delegated_output_preview(output),
+            } => codex_state::delivered_prompt_preview(output),
             _ => None,
         })
         .unwrap_or_default()

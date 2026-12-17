@@ -11,5 +11,11 @@ expression: rendered
 • Prompt
   Run tests & report.
 
+• Sent by scheduled task
+  Review the build log.
+
+• Sent by scheduled task
+  Check for changes.
+
 • Prompt
   Send the report.

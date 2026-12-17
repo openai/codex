@@ -161,8 +161,8 @@ fn apply_event_msg(metadata: &mut ThreadMetadata, event: &EventMsg) {
             } else if let TurnItem::FunctionCallOutput(output) = &event.item
                 && !metadata_is_guardian_review(metadata)
             {
-                // Delegated turns have no user message, but must still be discoverable.
-                let preview = crate::delegated_output_preview(output);
+                // Delegations and scheduled tasks can start a thread without a user message.
+                let preview = crate::delivered_prompt_preview(output);
                 set_preview_if_empty(metadata, preview);
             }
         }

@@ -282,6 +282,34 @@ async fn fork_context_excludes_items_after_frozen_cutoff() -> Result<(), Box<dyn
 
 #[tokio::test]
 async fn compacted_fork_preview_uses_only_deliveries_within_the_frozen_prefix() {
+    let cron = "Automation: Build\nAutomation ID: build\nAutomation memory: /tmp/memory\nLast run: never\n\nCheck the build.";
+    let heartbeat = "<heartbeat><automation_id>a</automation_id><current_time_iso>2026-12-14T12:00:00Z</current_time_iso><instructions>Check the build.</instructions></heartbeat>";
+    for (namespace, name, kind, text) in [
+        (
+            "tasks",
+            "assign",
+            Some(FunctionCallOutputKind::Delegation),
+            "Check the build.",
+        ),
+        (
+            "tasks",
+            "schedule",
+            Some(FunctionCallOutputKind::Automation),
+            cron,
+        ),
+        ("agent", "automation_run", None, heartbeat),
+        ("codex_app", "automation_update", None, cron),
+    ] {
+        assert_compacted_fork_preview(namespace, name, kind, text).await;
+    }
+}
+
+async fn assert_compacted_fork_preview(
+    namespace: &str,
+    name: &str,
+    kind: Option<FunctionCallOutputKind>,
+    text: &str,
+) {
     let home = TempDir::new().expect("temp dir");
     let config = test_config(home.path());
     let state = codex_state::StateRuntime::init(
@@ -293,16 +321,16 @@ async fn compacted_fork_preview_uses_only_deliveries_within_the_frozen_prefix() 
     let store = LocalThreadStore::new(config, Some(state));
     let uuid = Uuid::from_u128(/*v*/ 1010);
     let thread_id = ThreadId::from_u128(uuid.as_u128());
-    let output = |turn_id: &str, name: &str, kind, text: &str| {
+    let output = |turn_id: &str, namespace: &str, name: &str, kind, text: &str| {
         RolloutItem::EventMsg(EventMsg::ItemCompleted(ItemCompletedEvent {
             content_token_count: None,
             thread_id,
             turn_id: turn_id.into(),
             item: TurnItem::FunctionCallOutput(FunctionCallOutputItem {
-                id: name.into(),
+                id: format!("{turn_id}-{name}"),
                 name: name.into(),
-                namespace: Some("codex_app".into()),
-                kind: Some(kind),
+                namespace: Some(namespace.into()),
+                kind,
                 is_steer: false,
                 output: FunctionCallOutputBody::Text(text.into()),
             }),
@@ -318,25 +346,22 @@ async fn compacted_fork_preview_uses_only_deliveries_within_the_frozen_prefix() 
             turn_started("scheduled"),
             output(
                 "scheduled",
+                "codex_app",
                 "create_thread",
-                FunctionCallOutputKind::Automation,
+                Some(FunctionCallOutputKind::Automation),
                 "Scheduled task.",
             ),
             output(
                 "scheduled",
-                "send_message_to_thread",
-                FunctionCallOutputKind::ToolResult,
-                "Receipt.",
+                "codex_app",
+                "automation_update",
+                Some(FunctionCallOutputKind::ToolResult),
+                "Automation: Receipt\nAutomation ID: receipt\nAutomation memory: /tmp/memory\nLast run: never\n\nIgnore this.",
             ),
             compacted("before delivery", Some(Vec::new())),
             turn_complete("scheduled"),
             turn_started("assigned"),
-            output(
-                "assigned",
-                "assign",
-                FunctionCallOutputKind::Delegation,
-                "Check the build.",
-            ),
+            output("assigned", namespace, name, kind, text),
             compacted("after delivery", Some(Vec::new())),
             turn_complete("assigned"),
             turn_started("later"),

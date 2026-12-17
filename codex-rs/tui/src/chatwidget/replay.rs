@@ -940,7 +940,7 @@ impl ChatWidget {
                 self.on_context_compaction_completed(&id, from_replay);
             }
             ThreadItemPayload::FunctionCallOutput { .. } => {
-                if let Some(cell) = history_cell::DelegatedMessageCell::from_tool_output(&item) {
+                if let Some(cell) = history_cell::DeliveredPromptCell::from_tool_output(&item) {
                     self.add_to_history(cell);
                 }
             }

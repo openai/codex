@@ -416,7 +416,7 @@ async fn replayed_delegated_tool_output_is_attributed_without_seeding_composer_h
 }
 
 #[tokio::test]
-async fn replayed_explicit_prompts_render_without_attribution_or_composer_history() {
+async fn replayed_explicit_prompts_render_without_thread_attribution_or_composer_history() {
     use codex_app_server_protocol::FunctionCallOutputKind::Automation;
     use codex_app_server_protocol::FunctionCallOutputKind::Delegation;
     use codex_app_server_protocol::FunctionCallOutputKind::ToolResult;
@@ -426,6 +426,14 @@ async fn replayed_explicit_prompts_render_without_attribution_or_composer_histor
         id: id.to_string(),
         namespace: Some("tasks".into()),
         name: "assign".into(),
+        kind,
+        is_steer: false,
+        output: FunctionCallOutputBody::Text(text.into()),
+    };
+    let scheduled = |id: &str, kind, text: &str| AppServerThreadItemPayload::FunctionCallOutput {
+        id: id.to_string(),
+        namespace: Some("agent".into()),
+        name: "automation_run".into(),
         kind,
         is_steer: false,
         output: FunctionCallOutputBody::Text(text.into()),
@@ -458,14 +466,24 @@ async fn replayed_explicit_prompts_render_without_attribution_or_composer_histor
         assignment("receipt", Some(ToolResult), "Message delivered."),
         assignment("unmarked", None, "Ordinary output"),
         assignment("blank", Some(Delegation), "  "),
-        AppServerThreadItemPayload::FunctionCallOutput {
-            id: "schedule".into(),
-            namespace: Some("agent".into()),
-            name: "automation_run".into(),
-            kind: Some(Automation),
-            is_steer: false,
-            output: FunctionCallOutputBody::Text("Scheduled work.".into()),
-        },
+        scheduled(
+            "cron",
+            Some(Automation),
+            concat!(
+                "Automation: Daily\nAutomation ID: daily\nAutomation memory: /tmp/memory\n",
+                "Last run: never\n\nReview the build log.",
+            ),
+        ),
+        scheduled(
+            "heartbeat",
+            None,
+            concat!(
+                "<heartbeat><automation_id>a</automation_id>",
+                "<current_time_iso>2026-12-14T12:00:00Z</current_time_iso>",
+                "<instructions>Check for changes.</instructions></heartbeat>",
+            ),
+        ),
+        scheduled("unsupported", Some(Automation), "Scheduled work."),
         AppServerThreadItemPayload::FunctionCallOutput {
             id: "follow-up".into(),
             namespace: Some("tasks".into()),

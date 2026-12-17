@@ -1,4 +1,4 @@
-//! Delegated tasks are discoverable from SQLite and rollouts before any user message.
+//! Delegations and automations are discoverable from SQLite and rollouts before any user message.
 
 use super::*;
 use crate::SortDirection;
@@ -9,7 +9,7 @@ use codex_protocol::models::FunctionCallOutputBody;
 use pretty_assertions::assert_eq;
 
 #[tokio::test]
-async fn delegated_thread_is_listed_before_user_followup() {
+async fn delivered_prompt_is_listed_before_user_followup() {
     let preview = "Inspect <main> & report findings.";
     let legacy = FunctionCallOutputItem {
         kind: None,
@@ -29,11 +29,23 @@ async fn delegated_thread_is_listed_before_user_followup() {
         namespace: Some("tasks".into()),
         output: FunctionCallOutputBody::Text(preview.to_string()),
     };
+    let automation = FunctionCallOutputItem {
+        kind: Some(FunctionCallOutputKind::Automation),
+        is_steer: false,
+        id: "scheduled-output".into(),
+        name: "schedule".into(),
+        namespace: None,
+        output: FunctionCallOutputBody::Text(format!(
+            "Automation: Review\nAutomation ID: review\nAutomation memory: /tmp/memory\nLast run: never\n\n{preview}"
+        )),
+    };
     for (history_mode, output) in [
         (ThreadHistoryMode::Legacy, legacy.clone()),
         (ThreadHistoryMode::Paginated, legacy),
         (ThreadHistoryMode::Legacy, marked.clone()),
         (ThreadHistoryMode::Paginated, marked),
+        (ThreadHistoryMode::Legacy, automation.clone()),
+        (ThreadHistoryMode::Paginated, automation),
     ] {
         let home = TempDir::new().expect("temp dir");
         let config = test_config(home.path());
@@ -56,15 +68,15 @@ async fn delegated_thread_is_listed_before_user_followup() {
                 ItemCompletedEvent {
                     content_token_count: None,
                     thread_id,
-                    turn_id: "delegated-turn".to_string(),
+                    turn_id: "prompt-turn".to_string(),
                     item: TurnItem::FunctionCallOutput(output),
                     started_at_ms: Some(0),
                     completed_at_ms: 0,
                 },
             ))])
             .await
-            .expect("append delegated input");
-        live_thread.flush().await.expect("persist delegated input");
+            .expect("append delivered prompt");
+        live_thread.flush().await.expect("persist delivered prompt");
 
         // The default provider filter makes normal listing use the rollout scan even
         // when SQLite is available. Check it alongside the index and fallback paths.

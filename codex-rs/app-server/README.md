@@ -90,9 +90,11 @@ the server sets `isSteer: true` on the history item. A steer keeps its kind
 and cannot open the summary. Neither field changes the model's input or the
 authority of the output.
 
-Thread previews and the TUI display delegations and skip automation prompts,
-which can contain scheduling metadata. The full automation record remains
-available in history and turn summaries.
+Thread previews and the TUI show delegated prompts and the instructions from
+Desktop cron and heartbeat runs. The TUI labels these runs “Sent by scheduled
+task”. Both surfaces skip empty or unrecognized automation prompts to avoid
+showing scheduling metadata. History and turn summaries retain the original
+output.
 
 # Thread metadata pages (experimental)
 

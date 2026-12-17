@@ -9,7 +9,7 @@ use crate::app_server_session::AppServerSession;
 use crate::app_server_session::HistoryHydrationScope;
 use crate::git_action_directives::parse_assistant_markdown;
 use crate::history_cell::AgentMarkdownCell;
-use crate::history_cell::DelegatedMessageCell;
+use crate::history_cell::DeliveredPromptCell;
 use crate::history_cell::HistoryCell;
 use crate::history_cell::PlainHistoryCell;
 use crate::history_cell::ReasoningSummaryCell;
@@ -328,7 +328,7 @@ fn item_to_cells(
             }
         }
         ThreadItemPayload::FunctionCallOutput { .. } => {
-            if let Some(cell) = DelegatedMessageCell::from_tool_output(&item) {
+            if let Some(cell) = DeliveredPromptCell::from_tool_output(&item) {
                 cells.push(Arc::new(cell));
             }
         }

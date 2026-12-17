@@ -32,7 +32,7 @@ pub(in crate::local) async fn first_message_preview(
 ) -> ThreadStoreResult<Option<String>> {
     let pool = store.thread_history_db().await?;
     for segment in prefix.for_history_page().await?.segments() {
-        // Keep the legacy fallback in sync with delegated_output_preview so Rust
+        // Keep the legacy fallback in sync with delivered_prompt_preview so Rust
         // only loads tool outputs that can supply a preview.
         let mut messages = sqlx::query_scalar::<_, String>(
             r#"SELECT item_json FROM thread_items
@@ -41,9 +41,13 @@ pub(in crate::local) async fn first_message_preview(
                  AND CASE COALESCE(NULLIF(item_type, ''), json_extract(item_json, '$.type'))
                      WHEN 'userMessage' THEN 1
                      WHEN 'functionCallOutput' THEN COALESCE(
-                         json_extract(item_json, '$.kind') = 'delegation',
-                         json_extract(item_json, '$.namespace') IN ('codex_app', 'codex_tui')
-                         AND json_extract(item_json, '$.name') IN ('create_thread', 'send_message_to_thread')
+                         json_extract(item_json, '$.kind') IN ('delegation', 'automation'),
+                         (json_extract(item_json, '$.namespace') IN ('codex_app', 'codex_tui')
+                          AND json_extract(item_json, '$.name') IN ('create_thread', 'send_message_to_thread'))
+                         OR (json_extract(item_json, '$.namespace') = 'agent'
+                             AND json_extract(item_json, '$.name') = 'automation_run')
+                         OR (json_extract(item_json, '$.namespace') = 'codex_app'
+                             AND json_extract(item_json, '$.name') = 'automation_update')
                      )
                      ELSE 0
                  END
@@ -79,7 +83,7 @@ pub(in crate::local) async fn first_message_preview(
                     kind,
                     is_steer,
                     output,
-                } => codex_state::delegated_output_preview(&FunctionCallOutputItem {
+                } => codex_state::delivered_prompt_preview(&FunctionCallOutputItem {
                     id,
                     name,
                     namespace,

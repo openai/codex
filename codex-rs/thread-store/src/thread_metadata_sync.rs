@@ -315,7 +315,7 @@ impl ThreadMetadataSync {
                         );
                     } else if let TurnItem::FunctionCallOutput(output) = &event.item
                         && !self.preview_seen
-                        && let Some(preview) = codex_state::delegated_output_preview(output)
+                        && let Some(preview) = codex_state::delivered_prompt_preview(output)
                     {
                         self.preview_seen = true;
                         update.preview = Some(preview);

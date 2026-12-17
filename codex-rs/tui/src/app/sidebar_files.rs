@@ -375,7 +375,7 @@ impl App {
                     || cell.is::<crate::history_cell::UserHistoryCell>()
                     || cell.is::<crate::history_cell::ProposedPlanCell>()
                     || cell.is::<crate::history_cell::ProposedPlanStreamCell>()
-                    || cell.is::<crate::history_cell::DelegatedMessageCell>()
+                    || cell.is::<crate::history_cell::DeliveredPromptCell>()
             })
             .flat_map(|cell| cell.transcript_hyperlink_lines(LINK_SCAN_WIDTH))
             .flat_map(|line| line.hyperlinks)

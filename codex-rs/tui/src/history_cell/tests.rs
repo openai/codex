@@ -451,7 +451,7 @@ fn structured_tool_cell_renders_raw_plain_text_without_prefix_or_style() {
 
 #[test]
 fn delegated_message_list_spacing_in_scrollback_and_transcript() {
-    let cell = DelegatedMessageCell::new(
+    let cell = DeliveredPromptCell::new(
         "other",
         "- One\n- This item has enough words to wrap\n- Three".to_string(),
     );

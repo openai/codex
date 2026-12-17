@@ -622,12 +622,23 @@ async fn assert_thread_fork_preserves_persisted_approvals_reviewer(
     Ok(())
 }
 
-#[test_case(FunctionCallOutputKind::Delegation, Some("Check the build."); "delegation")]
-#[test_case(FunctionCallOutputKind::Automation, None; "automation")]
-#[test_case(FunctionCallOutputKind::ToolResult, None; "tool result")]
+const HEARTBEAT: &str = "<heartbeat>
+  <automation_id>daily</automation_id>
+  <current_time_iso>2026-12-14T12:00:00Z</current_time_iso>
+  <instructions>
+Check the build.
+  </instructions>
+</heartbeat>
+";
+
+#[test_case(FunctionCallOutputKind::Delegation, "Check the build.", Some("Check the build."); "delegation")]
+#[test_case(FunctionCallOutputKind::Automation, HEARTBEAT, Some("Check the build."); "heartbeat")]
+#[test_case(FunctionCallOutputKind::Automation, "Check the build.", None; "unrecognized automation")]
+#[test_case(FunctionCallOutputKind::ToolResult, HEARTBEAT, None; "tool result")]
 #[tokio::test]
-async fn paginated_thread_fork_previews_only_retained_delegations(
+async fn paginated_thread_fork_previews_only_retained_prompts(
     kind: FunctionCallOutputKind,
+    output: &str,
     expected_preview: Option<&str>,
 ) -> Result<()> {
     let server = create_mock_responses_server_repeating_assistant("Done").await;
@@ -684,7 +695,7 @@ async fn paginated_thread_fork_previews_only_retained_delegations(
             tool_output: Some(Box::new(TurnToolOutput {
                 name: "assign".to_string(),
                 namespace: Some("tasks".to_string()),
-                output: FunctionCallOutputBody::Text("Check the build.".to_string()),
+                output: FunctionCallOutputBody::Text(output.to_string()),
                 kind: Some(kind),
                 retain: true,
             })),
