@@ -271,39 +271,32 @@ describe("Codex", () => {
     }
   }, 15_000);
 
-  it.each(["high", "persistent"] as const)(
-    "passes %s modelReasoningEffort to exec",
-    async (effort) => {
-      const { url, close } = await startResponsesTestProxy({
-        statusCode: 200,
-        responseBodies: [
-          sse(
-            responseStarted("response_1"),
-            assistantMessage("Reasoning effort applied", "item_1"),
-            responseCompleted("response_1"),
-          ),
-        ],
+  it("applies modelReasoningEffort to the request", async () => {
+    const { url, close, requests } = await startResponsesTestProxy({
+      statusCode: 200,
+      responseBodies: [
+        sse(
+          responseStarted("response_1"),
+          assistantMessage("Reasoning effort applied", "item_1"),
+          responseCompleted("response_1"),
+        ),
+      ],
+    });
+
+    const { client, cleanup } = createMockClient(url);
+
+    try {
+      const thread = client.startThread({
+        modelReasoningEffort: "high",
       });
+      await thread.run("apply reasoning effort");
 
-      const { args: spawnArgs, restore } = codexExecSpy();
-      const { client, cleanup } = createMockClient(url);
-
-      try {
-        const thread = client.startThread({
-          modelReasoningEffort: effort,
-        });
-        await thread.run("apply reasoning effort");
-
-        const commandArgs = spawnArgs[0];
-        expect(commandArgs).toBeDefined();
-        expectPair(commandArgs, ["--config", `model_reasoning_effort="${effort}"`]);
-      } finally {
-        cleanup();
-        restore();
-        await close();
-      }
-    },
-  );
+      expect(requests[0]?.json).toMatchObject({ reasoning: { effort: "high" } });
+    } finally {
+      cleanup();
+      await close();
+    }
+  });
 
   it("passes networkAccessEnabled to exec", async () => {
     const { url, close } = await startResponsesTestProxy({

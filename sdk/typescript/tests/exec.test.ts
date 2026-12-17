@@ -1,5 +1,5 @@
 import * as child_process from "node:child_process";
-import { EventEmitter } from "node:events";
+import { EventEmitter, getEventListeners } from "node:events";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -11,12 +11,13 @@ import type { CodexConfigObject } from "../src/codexOptions";
 
 jest.mock("node:child_process", () => {
   const actual = jest.requireActual<typeof import("node:child_process")>("node:child_process");
-  return { ...actual, spawn: jest.fn() };
+  return { ...actual, execFile: jest.fn(), spawn: jest.fn() };
 });
 
 const _actualChildProcess =
   jest.requireActual<typeof import("node:child_process")>("node:child_process");
 const spawnMock = child_process.spawn as jest.MockedFunction<typeof _actualChildProcess.spawn>;
+const execFileMock = jest.mocked(child_process.execFile);
 
 class FakeChildProcess extends EventEmitter {
   stdin = new PassThrough();
@@ -190,6 +191,7 @@ describe("CodexExec", () => {
   it("passes the thread source when starting a new thread", async () => {
     const { CodexExec } = await import("../src/exec");
     spawnMock.mockClear();
+    execFileMock.mockClear();
     const child = new FakeChildProcess();
     spawnMock.mockReturnValue(child as unknown as child_process.ChildProcess);
 
@@ -210,6 +212,116 @@ describe("CodexExec", () => {
       "--thread-source",
       "automated_review",
     ]);
+    expect(execFileMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {
+      name: "an advertised effort flag",
+      help: "Options:\n      --effort <EFFORT>\n          Set reasoning effort",
+      expected: ["--effort", "persistent"],
+    },
+    {
+      name: "an effort flag in colored help",
+      help: "Options:\n      \x1b[1m--effort\x1b[0m \x1b[4m<EFFORT>\x1b[0m",
+      expected: ["--effort", "persistent"],
+    },
+    {
+      name: "a legacy config override",
+      help: "Options:\n      --model <MODEL>\n          Select a model",
+      expected: ["--config", 'model_reasoning_effort="persistent"'],
+    },
+  ])("uses $name for new and resumed turns", async ({ help, expected }) => {
+    const { CodexExec } = await import("../src/exec");
+    spawnMock.mockClear();
+    execFileMock.mockClear();
+    execFileMock.mockImplementation((_file, _args, _options, callback) => {
+      const child = new FakeChildProcess();
+      setImmediate(() => callback?.(null, help, ""));
+      return child as unknown as child_process.ChildProcess;
+    });
+    spawnMock.mockImplementation(
+      () => createEarlyExitChild(0) as unknown as child_process.ChildProcess,
+    );
+
+    const exec = new CodexExec("codex", undefined, { model_reasoning_effort: "low" }, [
+      'model_reasoning_effort="medium"',
+    ]);
+    for (const threadId of [undefined, "thread-id"]) {
+      for await (const _ of exec.run({
+        input: "hi",
+        modelReasoningEffort: "persistent",
+        threadId,
+      })) {
+        // no-op
+      }
+    }
+
+    expect(execFileMock).toHaveBeenCalledTimes(1);
+    expect(execFileMock.mock.calls[0]?.[1]).toEqual(["exec", "--help"]);
+    const common = [
+      "exec",
+      "--experimental-json",
+      "--config",
+      'model_reasoning_effort="low"',
+      "--config",
+      'model_reasoning_effort="medium"',
+      ...expected,
+    ];
+    expect(spawnMock.mock.calls.map((call) => call[1])).toEqual([
+      common,
+      [...common, "resume", "--", "thread-id"],
+    ]);
+  });
+
+  it("reports an already cancelled turn without starting the effort probe", async () => {
+    const { CodexExec } = await import("../src/exec");
+    spawnMock.mockClear();
+    execFileMock.mockClear();
+    const signal = AbortSignal.abort("stop");
+    const exec = new CodexExec("codex");
+
+    await expect(
+      exec.run({ input: "hi", modelReasoningEffort: "high", signal }).next(),
+    ).rejects.toMatchObject({ name: "AbortError", code: "ABORT_ERR", cause: "stop" });
+    expect(execFileMock).not.toHaveBeenCalled();
+    expect(spawnMock).not.toHaveBeenCalled();
+  });
+
+  it("cancels one turn's effort probe wait while another turn continues", async () => {
+    const { CodexExec } = await import("../src/exec");
+    const cancelled = new AbortController();
+    const continuing = new AbortController();
+    spawnMock.mockClear();
+    execFileMock.mockClear();
+    execFileMock.mockReturnValue(new FakeChildProcess() as unknown as child_process.ChildProcess);
+    spawnMock.mockImplementation(
+      () => createEarlyExitChild(0) as unknown as child_process.ChildProcess,
+    );
+
+    const exec = new CodexExec("codex");
+    const args = { input: "hi", modelReasoningEffort: "high" } as const;
+    const cancelledTurn = exec.run({ ...args, signal: cancelled.signal }).next();
+    const continuingTurn = exec.run({ ...args, signal: continuing.signal }).next();
+    const rejection = expect(cancelledTurn).rejects.toMatchObject({
+      name: "AbortError",
+      code: "ABORT_ERR",
+      cause: "stop",
+    });
+    cancelled.abort("stop");
+
+    await rejection;
+    expect(spawnMock).not.toHaveBeenCalled();
+    expect(getEventListeners(cancelled.signal, "abort")).toEqual([]);
+    expect(execFileMock).toHaveBeenCalledTimes(1);
+
+    const completeProbe = execFileMock.mock.calls[0]?.[3];
+    completeProbe?.(null, "Options:\n      --effort <EFFORT>", "");
+    await expect(continuingTurn).resolves.toEqual({ done: true, value: undefined });
+    expect(spawnMock.mock.calls.map((call) => call[1])).toEqual([
+      ["exec", "--experimental-json", "--effort", "high"],
+    ]);
+    expect(getEventListeners(continuing.signal, "abort")).toEqual([]);
   });
 
   it("lets SDK-managed and thread settings override raw configuration when resuming", async () => {

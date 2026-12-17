@@ -1,8 +1,9 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { statSync } from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
 import { createRequire } from "node:module";
+import { stripVTControlCharacters } from "node:util";
 
 import type { CodexConfigObject, CodexConfigValue } from "./codexOptions";
 import { SandboxMode, ModelReasoningEffort, ApprovalMode, WebSearchMode } from "./threadOptions";
@@ -31,7 +32,7 @@ export type CodexExecArgs = {
   outputSchemaFile?: string;
   // --cyber-access-program
   cyberAccessProgram?: CyberAccessProgram;
-  // --config model_reasoning_effort
+  // --effort (or --config model_reasoning_effort on older CLIs)
   modelReasoningEffort?: ModelReasoningEffort;
   // AbortSignal to cancel the execution
   signal?: AbortSignal;
@@ -71,6 +72,7 @@ export class CodexExec {
   private envOverride?: Record<string, string>;
   private configOverrides?: CodexConfigObject;
   private rawConfigOverrides?: string[];
+  private supportsEffort?: Promise<boolean>;
 
   constructor(
     executablePath: string | null = null,
@@ -147,10 +149,6 @@ export class CodexExec {
       commandArgs.push("--cyber-access-program", args.cyberAccessProgram);
     }
 
-    if (args.modelReasoningEffort) {
-      commandArgs.push("--config", `model_reasoning_effort="${args.modelReasoningEffort}"`);
-    }
-
     if (args.networkAccessEnabled !== undefined) {
       commandArgs.push(
         "--config",
@@ -168,21 +166,6 @@ export class CodexExec {
 
     if (args.approvalPolicy) {
       commandArgs.push("--config", `approval_policy="${args.approvalPolicy}"`);
-    }
-
-    if (args.threadId) {
-      commandArgs.push("resume");
-    }
-
-    if (args.images?.length) {
-      for (const image of args.images) {
-        commandArgs.push("--image", image);
-      }
-    }
-
-    if (args.threadId) {
-      // End option parsing so a thread ID starting with "-" stays positional.
-      commandArgs.push("--", args.threadId);
     }
 
     const env: Record<string, string> = {};
@@ -203,6 +186,46 @@ export class CodexExec {
     }
     if (this.pathDirs.length > 0) {
       prependPathDirs(env, this.pathDirs);
+    }
+
+    if (args.modelReasoningEffort) {
+      // Probe before starting a turn, so falling back never reruns the prompt.
+      if (args.signal?.aborted) {
+        throw abortError(args.signal);
+      }
+      this.supportsEffort ??= new Promise<boolean>((resolve) => {
+        execFile(
+          this.executablePath,
+          ["exec", "--help"],
+          { env, timeout: 5_000, killSignal: "SIGKILL", windowsHide: true },
+          (error, stdout) =>
+            resolve(!error && /^[ \t]+--effort[ \t]+</m.test(stripVTControlCharacters(stdout))),
+        );
+      });
+      const supportsEffort = await waitForEffortProbe(this.supportsEffort, args.signal);
+      if (args.signal?.aborted) {
+        throw abortError(args.signal);
+      }
+      if (supportsEffort) {
+        commandArgs.push("--effort", args.modelReasoningEffort);
+      } else {
+        commandArgs.push("--config", `model_reasoning_effort="${args.modelReasoningEffort}"`);
+      }
+    }
+
+    if (args.threadId) {
+      commandArgs.push("resume");
+    }
+
+    if (args.images?.length) {
+      for (const image of args.images) {
+        commandArgs.push("--image", image);
+      }
+    }
+
+    if (args.threadId) {
+      // End option parsing so a thread ID starting with "-" stays positional.
+      commandArgs.push("--", args.threadId);
     }
 
     const child = spawn(this.executablePath, commandArgs, {
@@ -268,6 +291,32 @@ export class CodexExec {
       }
     }
   }
+}
+
+// Match the error emitted by spawn when a turn is cancelled after launch.
+function abortError(signal: AbortSignal): Error {
+  return Object.assign(new Error("The operation was aborted", { cause: signal.reason }), {
+    name: "AbortError",
+    code: "ABORT_ERR",
+  });
+}
+
+function waitForEffortProbe(probe: Promise<boolean>, signal?: AbortSignal): Promise<boolean> {
+  if (!signal) {
+    return probe;
+  }
+  if (signal.aborted) {
+    throw abortError(signal);
+  }
+
+  let removeListener: (() => void) | undefined;
+  const cancelled = new Promise<never>((_, reject) => {
+    const onAbort = () => reject(abortError(signal));
+    signal.addEventListener("abort", onAbort, { once: true });
+    removeListener = () => signal.removeEventListener("abort", onAbort);
+  });
+
+  return Promise.race([probe, cancelled]).finally(() => removeListener?.());
 }
 
 function serializeConfigOverrides(configOverrides: CodexConfigObject): string[] {
