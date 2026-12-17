@@ -76,30 +76,9 @@ impl UserVerificationProvider for NativeProvider {
             .as_ref()
             .map(key_info)
             .transpose()?;
-        let unavailable = if credential.is_none() {
-            Some((
-                UserVerificationUnavailableReason::CredentialMissing,
-                "no user-verification credential has been created".to_string(),
-            ))
-        } else {
-            match check_biometrics(&context) {
-                Ok(()) => None,
-                Err(UserVerificationError::Unavailable { reason, message }) => {
-                    Some((reason, message))
-                }
-                Err(error) => return Err(error),
-            }
-        };
-        let (unavailable_reason, unavailable_message) = match unavailable {
-            Some((reason, message)) => (Some(reason), Some(message)),
-            None => (None, None),
-        };
+        let status = super::verification_status(credential, check_biometrics(&context));
         guard.check()?;
-        Ok(UserVerificationStatus {
-            credential,
-            unavailable_reason,
-            unavailable_message,
-        })
+        status
     }
 
     fn ensure_key(
