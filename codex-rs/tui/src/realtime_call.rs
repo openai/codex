@@ -56,9 +56,14 @@ impl Client {
             .chatgpt_base_url
             .trim_end_matches('/')
             .trim_end_matches("/backend-api");
+        self.provider_at(config, format!("{root}/backend-api/codex"))
+            .await
+    }
+
+    async fn provider_at(&self, config: &Config, base_url: String) -> Result<SharedModelProvider> {
         let info = ModelProviderInfo {
             env_http_headers: None,
-            ..ModelProviderInfo::create_openai_provider(Some(format!("{root}/backend-api/codex")))
+            ..ModelProviderInfo::create_openai_provider(Some(base_url))
         };
         let runtime_auth_mode = config
             .features
@@ -90,15 +95,14 @@ impl Client {
             "AVAS realtime calls require conversational realtime"
         );
         let mut cloud_config;
-        let config = match backend {
-            CallBackend::Cloud(_) => {
-                // Cloud thread identifiers and SDP must stay on the first-party destination.
-                cloud_config = config.clone();
-                cloud_config.chatgpt_base_url =
-                    codex_model_provider::DEFAULT_CHATGPT_BASE_URL.to_string();
-                &cloud_config
-            }
-            CallBackend::Local => config,
+        let config = if matches!(backend, CallBackend::Cloud(_)) {
+            // Cloud thread identifiers and SDP must stay on the first-party destination.
+            cloud_config = config.clone();
+            cloud_config.chatgpt_base_url =
+                codex_model_provider::DEFAULT_CHATGPT_BASE_URL.to_string();
+            &cloud_config
+        } else {
+            config
         };
         let provider = self.voice_provider(config).await?;
         let mut factory = config.http_client_factory();
@@ -131,20 +135,20 @@ impl Client {
             );
         }
         request.redirect_policy = ClientRedirectPolicy::Reject;
-        let transport = request.http_transport("realtime/calls")?;
         let voice_session_id = Uuid::new_v4();
         let mut headers = build_realtime_thread_headers(
             thread.session_id.clone(),
             thread.id.clone(),
             thread.thread_source.clone().map(Into::into),
         );
-        headers.insert("openai-alpha", HeaderValue::from_static("quicksilver=v2"));
         headers.insert("x-session-id", HeaderValue::from_str(&thread.id)?);
         headers.insert(
             "voice-session-id",
             HeaderValue::from_str(&voice_session_id.to_string())?,
         );
         add_originator_header(&mut headers, &originator().value);
+        let transport = request.http_transport("realtime/calls")?;
+        headers.insert("openai-alpha", HeaderValue::from_static("quicksilver=v2"));
         let session = RealtimeSessionConfig {
             instructions: prepare_realtime_backend_prompt(
                 /*prompt*/ None,
