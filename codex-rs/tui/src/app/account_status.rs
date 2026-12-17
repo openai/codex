@@ -49,6 +49,7 @@ impl App {
             .await;
             match result {
                 Ok(Ok(response)) => {
+                    let chatgpt_identity = crate::app_server_session::chatgpt_identity(&response);
                     if let Some(Account::Chatgpt {
                         email,
                         workspace_name,
@@ -56,6 +57,7 @@ impl App {
                     }) = response.account
                     {
                         app_event_tx.send(AppEvent::AccountEmailLoaded {
+                            chatgpt_identity,
                             request_id,
                             email,
                             plan_type,

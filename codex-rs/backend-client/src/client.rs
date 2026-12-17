@@ -601,6 +601,56 @@ impl Client {
         Ok(response)
     }
 
+    /// Send the report IDs to the same workspace as the model request.
+    pub async fn share_feedback(
+        request: codex_model_provider::ResolvedProviderRequest,
+        report_id: &str,
+        session_id: codex_protocol::SessionId,
+        thread_id: codex_protocol::ThreadId,
+        turn_ids: &[String],
+    ) -> Result<()> {
+        use codex_login::default_client::ClientRedirectPolicy;
+        use codex_login::default_client::RESIDENCY_HEADER_NAME;
+        use codex_model_provider::ACCOUNT_ROUTING_HEADER;
+
+        let model = url::Url::parse(request.api_provider.base_url.trim_end_matches('/'))?;
+        // For direct ChatGPT auth, Reject means the provider applied a workspace route.
+        // An independently configured regional endpoint can also pass the URL checks.
+        anyhow::ensure!(
+            request.redirect_policy == ClientRedirectPolicy::Reject
+                && codex_http_client::is_openai_api_url(model.as_str())
+                && model.path().ends_with("/backend-api/codex")
+                && model.query().is_none()
+                && model.fragment().is_none()
+        );
+        let url = model.join("wham/feedback/share")?;
+        let client =
+            Self::new_without_redirects(request.api_provider.base_url, request.http_client_factory)
+                .with_auth_provider(request.api_auth)?;
+        client
+            .auth
+            .validate_destination(&client.base_url, url.as_str())?;
+        let mut headers = HeaderMap::new();
+        for name in [ACCOUNT_ROUTING_HEADER, RESIDENCY_HEADER_NAME] {
+            if let Some(header) = request.api_provider.headers.get(name) {
+                headers.insert(name, header.clone());
+            }
+        }
+        let response = client
+            .request(Method::POST, url.as_str())
+            .headers(client.headers_with(headers).await?)
+            .json(&serde_json::json!({
+                "report_id": report_id,
+                "session_id": session_id,
+                "thread_id": thread_id,
+                "turn_ids": turn_ids,
+            }))
+            .send()
+            .await?;
+        anyhow::ensure!(response.status().is_success());
+        Ok(())
+    }
+
     pub async fn get_accounts_check(
         &self,
     ) -> std::result::Result<AccountsCheckResponse, RequestError> {

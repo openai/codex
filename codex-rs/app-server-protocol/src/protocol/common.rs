@@ -1583,6 +1583,7 @@ client_request_definitions! {
 
     FeedbackUpload => "feedback/upload" {
         params: v2::FeedbackUploadParams,
+        inspect_params: true,
         serialization: None,
         response: v2::FeedbackUploadResponse,
     },

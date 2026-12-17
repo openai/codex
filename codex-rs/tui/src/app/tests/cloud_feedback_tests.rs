@@ -82,12 +82,15 @@ async fn cloud_feedback_shares_only_the_consented_threads_history() -> Result<()
         /*reason*/ None,
         /*turn_id*/ None,
         FeedbackConsent::CloudHistory(ThreadId::new()),
-        FeedbackDestination::OpenAi,
+        FeedbackDestination::OpenAi(None),
     );
     assert!(next_history_message(&mut events).contains("Reopen /feedback"));
 
-    app.chat_widget
-        .open_feedback_consent(FeedbackCategory::Bug, crate::ThreadParamsMode::Cloud);
+    app.chat_widget.open_feedback_consent(
+        /*share*/ None,
+        FeedbackCategory::Bug,
+        crate::ThreadParamsMode::Cloud,
+    );
     render_bottom_popup(&app.chat_widget, /*width*/ 80);
     app.chat_widget.handle_key_event(KeyCode::Enter.into());
     drain_app_events(&mut app, &mut tui, &mut server, &mut events).await?;
@@ -101,10 +104,11 @@ async fn cloud_feedback_shares_only_the_consented_threads_history() -> Result<()
     let ClientRequest::FeedbackUpload { params, .. } = *request else {
         panic!("expected an upload without staging files")
     };
+    assert_eq!(params.model_request_share, None);
     let consent = ("internal_safety_share_consent".into(), "v1".into());
     assert_eq!(
-        params,
-        FeedbackUploadParams {
+        params.feedback,
+        FeedbackParams {
             classification: "bug".into(),
             reason: Some("Broken menu".into()),
             thread_id: Some(id.to_string()),

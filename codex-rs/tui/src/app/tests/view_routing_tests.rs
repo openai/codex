@@ -817,6 +817,7 @@ async fn parked_editors_revalidate_account_and_app_changes_on_their_backend() ->
     assert_ne!(generation, old_generation);
 
     let identity = AppEvent::AccountEmailLoaded {
+        chatgpt_identity: None,
         request_id: app.account_email_request_id.as_ref().unwrap().id,
         email: Some("account@example.test".into()),
         workspace: None,

@@ -11,6 +11,7 @@ use crate::app_event::ConnectorsSnapshot;
 use crate::app_event::FeedbackConsent;
 use crate::app_event::FeedbackDestination;
 use crate::app_event::FeedbackReceipt;
+use crate::app_event::FeedbackShareTarget;
 use crate::app_event::RateLimitReadError;
 use crate::app_info::app_info_from_api;
 use crate::chatwidget::ThreadUsageOutcome;
@@ -807,6 +808,42 @@ impl App {
         });
     }
 
+    pub(super) async fn feedback_share_target(
+        &self,
+        app_server: &AppServerSession,
+    ) -> Option<FeedbackShareTarget> {
+        let chat = &self.chat_widget;
+        let config = chat.config_ref();
+        if !config.feedback_enabled
+            || chat.has_pending_submission()
+            || !chat.has_chatgpt_account()
+            || config.model_provider_id != codex_model_provider_info::OPENAI_PROVIDER_ID
+            || !config.model_provider.supports_codex_backend_routes()
+            || config.features.enabled(Feature::RuntimeAgentInstances)
+            || app_server.thread_params_mode() == crate::ThreadParamsMode::Cloud
+        {
+            return None;
+        }
+        let thread_id = chat.thread_id()?;
+        let channel = self.threads.thread_event_channels.get(&thread_id)?;
+        let turn_id = channel
+            .store
+            .lock()
+            .await
+            .feedback_turn_id(chat.last_turn_id())?
+            .to_owned();
+        Uuid::parse_str(&turn_id).ok()?;
+        let (user_id, chatgpt_account_id) = app_server.chatgpt_identity.clone()?;
+        Some(FeedbackShareTarget {
+            thread_id,
+            turn_id,
+            share: codex_app_server_protocol::FeedbackModelRequestShare {
+                user_id,
+                chatgpt_account_id,
+            },
+        })
+    }
+
     pub(super) fn submit_feedback(
         &mut self,
         app_server: &AppServerSession,
@@ -825,7 +862,7 @@ impl App {
         }
         let origin_thread_id = self.chat_widget.thread_id();
         let cloud = app_server.thread_params_mode() == crate::ThreadParamsMode::Cloud;
-        let consent_matches = match consent {
+        let mut consent_matches = match consent {
             FeedbackConsent::CloudHistory(id) => {
                 cloud
                     && origin_thread_id == Some(id)
@@ -833,6 +870,13 @@ impl App {
             }
             FeedbackConsent::SessionLogs | FeedbackConsent::NoteOnly => !cloud,
         };
+        let mut turn_id = turn_id;
+        if let FeedbackDestination::OpenAi(Some(target)) = &destination {
+            consent_matches &= !cloud
+                && origin_thread_id == Some(target.thread_id)
+                && self.chat_widget.config_ref().feedback_enabled;
+            turn_id = Some(target.turn_id.clone());
+        }
         if !consent_matches {
             self.chat_widget.add_error_message(
                 "The thread or feedback settings changed. Reopen /feedback to send a report."
@@ -848,7 +892,7 @@ impl App {
             reason,
             turn_id,
             consent,
-            destination,
+            &destination,
         );
         let include_logs = params.include_logs;
         if let FeedbackConsent::CloudHistory(id) = consent {
@@ -857,7 +901,12 @@ impl App {
             let audience = self.feedback_audience;
             let tx = self.saved_openings.tx.clone();
             tokio::spawn(async move {
-                let result = super::feedback_upload::upload_feedback(&request_handle, params).await;
+                let result = super::feedback_upload::upload_feedback(
+                    &request_handle,
+                    params,
+                    /*share*/ None,
+                )
+                .await;
                 let cell: Box<dyn HistoryCell> = match result {
                     Ok(report) => Box::new(crate::bottom_pane::feedback_success_cell(
                         category,
@@ -1574,12 +1623,12 @@ pub(super) fn build_feedback_params(
     reason: Option<String>,
     turn_id: Option<String>,
     consent: FeedbackConsent,
-    destination: FeedbackDestination,
-) -> FeedbackUploadParams {
+    destination: &FeedbackDestination,
+) -> FeedbackParams {
     // The app-server `feedback/save` RPC handler selects persisted transcripts by thread ID.
     // The TUI can already know a future rollout path before the first turn writes it.
     let session_logs = consent == FeedbackConsent::SessionLogs;
-    let extra_log_files = if session_logs && destination == FeedbackDestination::OpenAi {
+    let extra_log_files = if session_logs && matches!(destination, FeedbackDestination::OpenAi(_)) {
         rollout_path.map(|rollout_path| vec![rollout_path])
     } else {
         None
@@ -1591,7 +1640,7 @@ pub(super) fn build_feedback_params(
         }
     };
     let tags = tag.map(|(key, value)| BTreeMap::from([(key.to_string(), value)]));
-    FeedbackUploadParams {
+    FeedbackParams {
         classification: crate::bottom_pane::feedback_classification(category).to_string(),
         reason,
         thread_id: origin_thread_id.map(|thread_id| thread_id.to_string()),
@@ -1881,7 +1930,7 @@ mod tests {
             Some("needs follow-up".to_string()),
             Some("turn-123".to_string()),
             FeedbackConsent::SessionLogs,
-            FeedbackDestination::OpenAi,
+            &FeedbackDestination::OpenAi(None),
         );
 
         assert_eq!(params.classification, "safety_check");
@@ -1908,7 +1957,7 @@ mod tests {
             /*reason*/ None,
             /*turn_id*/ None,
             FeedbackConsent::NoteOnly,
-            FeedbackDestination::OpenAi,
+            &FeedbackDestination::OpenAi(None),
         );
 
         assert_eq!(params.classification, "good_result");

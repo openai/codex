@@ -361,6 +361,7 @@ pub(crate) enum AppEvent {
     StatuslineRead(crate::chatwidget::StatuslineReadEvent),
     Dot(crate::dot::Event),
     AccountEmailLoaded {
+        chatgpt_identity: Option<(String, String)>,
         request_id: uuid::Uuid,
         email: Option<String>,
         workspace: Option<String>,
@@ -2053,12 +2054,14 @@ pub(crate) enum AppEvent {
 
     /// Open the feedback note entry overlay after the user selects a category.
     OpenFeedbackNote {
+        share: Option<FeedbackShareTarget>,
         category: FeedbackCategory,
         consent: FeedbackConsent,
     },
 
     /// Open the attachment consent popup for feedback after selecting a category.
     OpenFeedbackConsent {
+        share: Option<FeedbackShareTarget>,
         category: FeedbackCategory,
     },
 
@@ -2295,9 +2298,16 @@ pub(crate) enum FeedbackCategory {
     Other,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct FeedbackShareTarget {
+    pub(crate) thread_id: ThreadId,
+    pub(crate) turn_id: String,
+    pub(crate) share: codex_app_server_protocol::FeedbackModelRequestShare,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum FeedbackDestination {
-    OpenAi,
+    OpenAi(Option<FeedbackShareTarget>),
     LocalZip,
 }
 

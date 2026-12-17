@@ -132,6 +132,7 @@ async fn upload_test_feedback(
             &HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault),
             dsn,
             Instant::now() + UPLOAD_TIMEOUT,
+            |_| {},
         )
         .await
 }
@@ -204,6 +205,7 @@ async fn feedback_upload_deadline_stops_retries_and_later_attachments() {
             &HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault),
             &dsn,
             Instant::now() + Duration::from_secs(/*secs*/ 8),
+            |_| {},
         ),
     )
     .await
@@ -357,6 +359,7 @@ async fn feedback_upload_delivers_large_files_intact() {
             &HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault),
             &format!("http://public@{}/42", server.address()),
             Instant::now() + UPLOAD_TIMEOUT,
+            |_| {},
         )
         .await
         .unwrap();
@@ -447,6 +450,7 @@ async fn feedback_upload_reports_unreadable_or_oversized_attachments() {
                 &HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault),
                 &format!("http://public@{}/42", server.address()),
                 Instant::now() + UPLOAD_TIMEOUT,
+                |_| {},
             )
             .await;
         assert_eq!(

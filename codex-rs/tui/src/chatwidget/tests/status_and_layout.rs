@@ -245,11 +245,13 @@ async fn daybreak_refusal_offers_enable_for_the_next_turn() {
         std::iter::from_fn(|| events.try_recv().ok()).any(|event| matches!(
             event,
             AppEvent::OpenFeedbackConsent {
+                share: None,
                 category: crate::app_event::FeedbackCategory::SafetyCheck
             }
         ))
     );
     chat.open_feedback_consent(
+        /*share*/ None,
         crate::app_event::FeedbackCategory::SafetyCheck,
         crate::ThreadParamsMode::Embedded,
     );

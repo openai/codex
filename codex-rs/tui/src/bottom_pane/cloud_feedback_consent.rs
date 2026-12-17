@@ -48,6 +48,7 @@ impl CloudFeedbackConsentView {
                     name: "Share this and related threads".into(),
                     actions: vec![Box::new(move |tx| {
                         tx.send(AppEvent::OpenFeedbackNote {
+                            share: None,
                             category,
                             consent: FeedbackConsent::CloudHistory(thread_id),
                         });

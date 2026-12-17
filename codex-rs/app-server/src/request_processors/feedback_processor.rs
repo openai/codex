@@ -1,6 +1,7 @@
 use super::feedback_thread_index::FeedbackThreadIndex;
 use super::*;
 use crate::error_code::OVERLOADED_ERROR_CODE;
+use codex_app_server_protocol::FeedbackParams;
 use codex_app_server_protocol::FeedbackSaveParams;
 use codex_app_server_protocol::FeedbackSaveResponse;
 use codex_connectors::ConnectorDirectoryCacheContext;
@@ -14,6 +15,7 @@ use codex_feedback::GUARDIAN_MESSAGE_BOARD_ATTACHMENT_FILENAME;
 #[cfg(target_os = "windows")]
 use codex_feedback::WINDOWS_SANDBOX_LOG_ATTACHMENT_FILENAME;
 use codex_feedback::guardian_review_failures;
+use codex_otel::auth_storage::AuthStorageOriginator;
 use codex_rollout::RolloutRecorder;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_path_uri::LegacyAppPathString;
@@ -22,15 +24,22 @@ use sha2::Sha256;
 use std::path::Path;
 use tokio::sync::Semaphore;
 
+mod model_request_share;
+use model_request_share::ModelRequestShare;
+
+const MAX_CONCURRENT_UPLOADS: usize = 3;
+
 #[derive(Clone)]
 pub(crate) struct FeedbackRequestProcessor {
     auth_manager: Arc<AuthManager>,
     thread_manager: Arc<ThreadManager>,
     config: Arc<Config>,
+    config_manager: ConfigManager,
     feedback: CodexFeedback,
     log_db: Option<LogDbLayer>,
     state_db: Option<StateDbHandle>,
     uploads: Arc<Semaphore>,
+    share_setups: Arc<Semaphore>,
 }
 
 impl FeedbackRequestProcessor {
@@ -38,6 +47,7 @@ impl FeedbackRequestProcessor {
         auth_manager: Arc<AuthManager>,
         thread_manager: Arc<ThreadManager>,
         config: Arc<Config>,
+        config_manager: ConfigManager,
         feedback: CodexFeedback,
         log_db: Option<LogDbLayer>,
         state_db: Option<StateDbHandle>,
@@ -46,10 +56,12 @@ impl FeedbackRequestProcessor {
             auth_manager,
             thread_manager,
             config,
+            config_manager,
             feedback,
             log_db,
             state_db,
-            uploads: Arc::new(Semaphore::new(/*permits*/ 3)),
+            uploads: Arc::new(Semaphore::new(MAX_CONCURRENT_UPLOADS)),
+            share_setups: Arc::new(Semaphore::new(MAX_CONCURRENT_UPLOADS)),
         }
     }
 
@@ -79,9 +91,11 @@ impl FeedbackRequestProcessor {
         let save_path = AbsolutePathBuf::try_from(params.save_path)
             .map_err(|error| invalid_request(format!("invalid feedback savePath: {error}")))?;
         let saved_path = LegacyAppPathString::from_abs_path(&save_path);
-        let response = self
-            .feedback_response(params.feedback, Some(save_path))
-            .await?;
+        let params = FeedbackUploadParams {
+            feedback: params.feedback,
+            model_request_share: None,
+        };
+        let response = self.feedback_response(params, Some(save_path)).await?;
         Ok(Some(
             FeedbackSaveResponse {
                 saved_path,
@@ -109,14 +123,14 @@ impl FeedbackRequestProcessor {
                 data: None,
             })?;
 
-        let FeedbackUploadParams {
+        let FeedbackParams {
             classification,
             reason,
             thread_id,
             include_logs,
             extra_log_files,
             tags,
-        } = params;
+        } = params.feedback;
         let mut upload_tags = tags.unwrap_or_default();
 
         let conversation_id = match thread_id.as_deref() {
@@ -136,19 +150,45 @@ impl FeedbackRequestProcessor {
         {
             upload_tags.insert("cot_removed".to_string(), removed.to_string());
         }
-        let turn_metadata = if let Some(conversation_id) = conversation_id
+        let (mut items, _, parse_errors) = if let Some(conversation_id) = conversation_id
             && let Some(rollout_path) = self
                 .resolve_rollout_path(conversation_id, self.state_db.as_ref(), save_path.as_ref())
                 .await?
         {
-            feedback_turn_metadata_from_rollout(
-                &rollout_path,
-                upload_tags.get("turn_id").map(String::as_str),
-            )
-            .await
+            RolloutRecorder::load_rollout_items(&rollout_path)
+                .await
+                .unwrap_or_default()
         } else {
-            None
+            Default::default()
         };
+        let (share, turn_metadata) = if include_logs
+            && let (Some(account), Some(id), Some(turn_id)) = (
+                &params.model_request_share,
+                conversation_id,
+                upload_tags.get_mut("turn_id"),
+            )
+            && let Ok(selected) = uuid::Uuid::parse_str(turn_id)
+        {
+            *turn_id = selected.to_string();
+            let metadata = feedback_turn_metadata(&items, Some(turn_id));
+            // An unreadable rollout item may be a rollback boundary.
+            if parse_errors != 0 {
+                items = Vec::new();
+            }
+            let share =
+                ModelRequestShare::prepare(self, auth.as_ref(), account, id, turn_id, items).await;
+            (share, metadata)
+        } else {
+            let metadata =
+                feedback_turn_metadata(&items, upload_tags.get("turn_id").map(String::as_str));
+            drop(items);
+            (None, metadata)
+        };
+        if let Some(share) = &share
+            && Some(ThreadId::from(share.session_id)) != conversation_id
+        {
+            upload_tags.insert("root_session_id".into(), share.session_id.to_string());
+        }
         apply_feedback_turn_metadata(&mut upload_tags, turn_metadata);
         let prompt_hash = upload_tags.get("prompt_hash").cloned();
 
@@ -341,6 +381,7 @@ impl FeedbackRequestProcessor {
 
         let session_source = self.thread_manager.session_source();
         let runtime_handle = tokio::runtime::Handle::current();
+        let origin = AuthStorageOriginator::current();
         let codex_home = self.config.codex_home.clone();
 
         let operation = if save_path.is_some() {
@@ -348,8 +389,9 @@ impl FeedbackRequestProcessor {
         } else {
             "upload"
         };
+        let share_setups = Arc::clone(&self.share_setups);
         let upload_result = tokio::task::spawn_blocking(move || {
-            // Cancelling the RPC waiter must not release a still-running upload's slot.
+            // Both uploads can outlive the RPC waiter. Hold the slot until both finish.
             let _permit = permit;
             if include_logs {
                 extra_attachments
@@ -366,23 +408,26 @@ impl FeedbackRequestProcessor {
                 session_source: Some(session_source),
                 logs_override: sqlite_feedback_logs,
             };
-            match save_path {
+            let mut publication = None;
+            let result = match save_path {
                 Some(path) => snapshot.save_feedback(options, path.as_path()),
-                None => {
-                    runtime_handle.block_on(snapshot.upload_feedback(options, &http_client_factory))
-                }
+                None => runtime_handle.block_on(snapshot.upload_feedback(
+                    options,
+                    &http_client_factory,
+                    |report_id| {
+                        publication = share.map(|share| {
+                            tokio::spawn(origin.scope(share.publish(report_id, share_setups)))
+                        });
+                    },
+                )),
+            };
+            if let Some(job) = publication {
+                let _ = runtime_handle.block_on(job);
             }
+            result
         })
-        .await;
-
-        let upload_result = match upload_result {
-            Ok(result) => result,
-            Err(join_err) => {
-                return Err(internal_error(format!(
-                    "failed to {operation} feedback: {join_err}"
-                )));
-            }
-        };
+        .await
+        .map_err(|err| internal_error(format!("failed to {operation} feedback: {err}")))?;
 
         upload_result
             .map_err(|err| internal_error(format!("failed to {operation} feedback: {err:#}")))?;
@@ -481,13 +526,10 @@ fn apply_feedback_turn_metadata(
     }
 }
 
-async fn feedback_turn_metadata_from_rollout(
-    rollout_path: &Path,
+fn feedback_turn_metadata(
+    items: &[RolloutItem],
     turn_id: Option<&str>,
 ) -> Option<FeedbackTurnMetadata> {
-    let (items, _, _) = RolloutRecorder::load_rollout_items(rollout_path)
-        .await
-        .ok()?;
     let prompt_hash = items.iter().find_map(|item| match item {
         RolloutItem::SessionMeta(meta) => meta
             .meta
@@ -497,13 +539,13 @@ async fn feedback_turn_metadata_from_rollout(
         _ => None,
     });
 
-    items.into_iter().rev().find_map(|item| match item {
+    items.iter().rev().find_map(|item| match item {
         RolloutItem::TurnContext(context)
             if turn_id.is_none() || context.turn_id.as_deref() == turn_id =>
         {
             Some(FeedbackTurnMetadata {
-                model: context.model,
-                effort: context.effort,
+                model: context.model.clone(),
+                effort: context.effort.clone(),
                 prompt_hash: prompt_hash.clone(),
             })
         }
@@ -646,6 +688,14 @@ mod tests {
     use core_test_support::test_codex::test_codex;
     use http::HeaderMap;
     use pretty_assertions::assert_eq;
+
+    async fn feedback_turn_metadata_from_rollout(
+        path: &Path,
+        turn_id: Option<&str>,
+    ) -> Option<FeedbackTurnMetadata> {
+        let (items, _, _) = RolloutRecorder::load_rollout_items(path).await.ok()?;
+        feedback_turn_metadata(&items, turn_id)
+    }
 
     #[tokio::test]
     async fn doctor_uses_loaded_feedback_thread_cwd() -> anyhow::Result<()> {

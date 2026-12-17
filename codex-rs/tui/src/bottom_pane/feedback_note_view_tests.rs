@@ -253,7 +253,7 @@ fn feedback_paste_burst_preserves_multiline_note_until_submit() {
                 reason,
                 turn_id,
                 consent: submitted_consent,
-                destination: FeedbackDestination::OpenAi,
+                destination: FeedbackDestination::OpenAi(None),
             } = rx.try_recv().expect("submit feedback event")
             else {
                 panic!("expected feedback submission");
@@ -334,7 +334,7 @@ fn remote_save_shortcut_keeps_the_note_for_explicit_upload() {
             reason: Some(reason),
             turn_id: Some(turn_id),
             consent: FeedbackConsent::SessionLogs,
-            destination: FeedbackDestination::OpenAi,
+            destination: FeedbackDestination::OpenAi(None),
         } if reason == "something broke" && turn_id == "turn-123"
     ));
     assert_eq!(view.is_complete(), true);
@@ -363,7 +363,7 @@ fn submit_feedback_omits_empty_note() {
             reason: None,
             turn_id: None,
             consent: FeedbackConsent::NoteOnly,
-            destination: FeedbackDestination::OpenAi,
+            destination: FeedbackDestination::OpenAi(None),
         }
     ));
 }

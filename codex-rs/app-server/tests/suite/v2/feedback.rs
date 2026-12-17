@@ -12,6 +12,125 @@ use tokio::net::TcpListener;
 use tokio::time::timeout;
 
 #[tokio::test]
+async fn feedback_shares_the_reported_turn_and_context_for_the_selected_workspace() -> Result<()> {
+    use core_test_support::responses;
+    use core_test_support::runtime_auth;
+    use serde_json::Value;
+    use wiremock::Mock;
+    use wiremock::ResponseTemplate;
+
+    if std::env::var_os(runtime_auth::PROBE_SERVER).is_some() {
+        let home = tempfile::tempdir()?;
+        std::fs::write(
+            home.path().join("config.toml"),
+            r#"chatgpt_base_url = "https://chatgpt.com/backend-api"
+model_provider = "other"
+model_providers.other.name = "Other"
+"#,
+        )?;
+        app_test_support::write_chatgpt_auth(
+            home.path(),
+            app_test_support::ChatGptAuthFixture::new("customer-token")
+                .account_id("account-123")
+                .chatgpt_user_id("user-123")
+                .plan_type("plus"),
+            codex_config::types::AuthCredentialsStoreMode::File,
+        )?;
+        let mut app = TestAppServer::builder()
+            .with_codex_home(home.path())
+            .with_env_overrides(app_test_support::CLEARED_OPENAI_AUTH_ENV)
+            .build_initialized()
+            .await?;
+        let params = serde_json::from_value(json!({"modelProvider": "openai"}))?;
+        let thread = app.start_thread(params).await?.thread;
+        let mut turns = Vec::new();
+        for text in ["First", "Second", "Third"] {
+            let params = serde_json::from_value(json!({
+                "threadId": thread.id, "input": [{"type": "text", "text": text}]
+            }))?;
+            turns.push(
+                app.start_turn_and_wait_for_completion(params)
+                    .await?
+                    .turn
+                    .id,
+            );
+        }
+        let selected = turns[1].replace('-', "").to_ascii_uppercase();
+        let id = app
+            .send_raw_request(
+                "thread/fork",
+                Some(json!({
+                    "threadId": thread.id, "modelProvider": "openai"
+                })),
+            )
+            .await?;
+        let fork: codex_app_server_protocol::ThreadForkResponse = app.read_response(id).await?;
+        let absent = uuid::Uuid::new_v4().to_string();
+        let workspace = Some("account-123");
+        for (thread_id, pin, workspace, include_logs) in [
+            (&thread.id, &turns[2], None, true),
+            (&thread.id, &turns[2], workspace, false),
+            (&thread.id, &turns[2], Some("other-account"), true),
+            (&fork.thread.id, &selected, workspace, true),
+            (&thread.id, &absent, workspace, true),
+            (&thread.id, &selected, workspace, true),
+        ] {
+            let mut upload = json!({
+                "classification": "bug", "includeLogs": include_logs, "reason": "Second reply",
+                "threadId": thread_id, "tags": {"turn_id": pin},
+            });
+            if let Some(workspace) = workspace {
+                upload["modelRequestShare"] = json!({
+                    "userId": "user-123", "chatgptAccountId": workspace
+                });
+            }
+            let id = app
+                .send_raw_request("feedback/upload", Some(upload))
+                .await?;
+            app.read_response::<Value>(id).await?;
+        }
+        return Ok(());
+    }
+
+    let server = responses::start_sse_server().await;
+    app_test_support::mount_workspace_routing(&server).await;
+    let reply = app_test_support::create_final_assistant_message_sse_response("Done")?;
+    let model = responses::mount_sse_sequence(&server, vec![reply; 3]).await;
+    Mock::given(wiremock::matchers::path_regex("^/api/[0-9]+/envelope/$"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+    let grant = Mock::given(wiremock::matchers::path("/backend-api/wham/feedback/share"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount_as_scoped(&server)
+        .await;
+    runtime_auth::run_harness_through_proxy(
+        &server,
+        "suite::v2::feedback::feedback_shares_the_reported_turn_and_context_for_the_selected_workspace",
+        /*realtime_target*/ None,
+    )
+    .await?;
+
+    let mut turn_ids = Vec::new();
+    let request = &grant.received_requests().await[0];
+    assert_eq!(request.headers["chatgpt-account-id"], "account-123");
+    let posted: Value = request.body_json()?;
+    for request in model.requests() {
+        let metadata: Value =
+            serde_json::from_str(&request.header("x-codex-turn-metadata").unwrap())?;
+        assert_eq!(posted["thread_id"], metadata["thread_id"]);
+        turn_ids.push(metadata["turn_id"].clone());
+    }
+    assert_eq!(posted.as_object().unwrap().len(), 4);
+    assert!(posted["report_id"].is_string());
+    assert_eq!(posted["session_id"], posted["thread_id"]);
+    assert_eq!(turn_ids.len(), 3);
+    assert_eq!(posted["turn_ids"], json!(turn_ids[..2]));
+    Ok(())
+}
+
+#[tokio::test]
 async fn feedback_reports_cot_removal_from_latest_completed_sampling_request() -> Result<()> {
     use core_test_support::responses;
 

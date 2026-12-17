@@ -4,6 +4,7 @@
 
 use crossterm::event::KeyCode;
 use crossterm::event::KeyEvent;
+use crossterm::event::KeyEventKind;
 use crossterm::event::KeyModifiers;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -52,6 +53,7 @@ pub(crate) struct FeedbackNoteView {
     category: FeedbackCategory,
     turn_id: Option<String>,
     app_event_tx: AppEventSender,
+    pub(crate) share: Option<crate::app_event::FeedbackShareTarget>,
     consent: FeedbackConsent,
     upload_audience: Option<FeedbackAudience>,
     can_save: bool,
@@ -78,6 +80,7 @@ impl FeedbackNoteView {
             category,
             turn_id,
             app_event_tx,
+            share: None,
             consent,
             upload_audience,
             can_save,
@@ -146,7 +149,11 @@ impl FeedbackNoteView {
                 } else if modifiers != KeyModifiers::NONE {
                     self.textarea.input(key_event);
                 } else if self.upload_audience.is_some() {
-                    self.submit(FeedbackDestination::OpenAi);
+                    let share = self
+                        .share
+                        .take()
+                        .filter(|_| key_event.kind == KeyEventKind::Press);
+                    self.submit(FeedbackDestination::OpenAi(share));
                 }
             }
             KeyEvent {

@@ -1057,7 +1057,11 @@ impl ChatWidget {
         }
     }
 
-    pub(crate) fn open_feedback(&mut self, mode: crate::ThreadParamsMode) {
+    pub(crate) fn open_feedback(
+        &mut self,
+        mode: crate::ThreadParamsMode,
+        share: Option<crate::app_event::FeedbackShareTarget>,
+    ) {
         use crate::ThreadParamsMode;
         let unavailable = match mode {
             ThreadParamsMode::Remote | ThreadParamsMode::Cloud if !self.config.feedback_enabled => {
@@ -1067,9 +1071,8 @@ impl ChatWidget {
                 "Open a Cloud thread to send feedback."
             }
             _ => {
-                return self.show_selection_view(crate::bottom_pane::feedback_selection_params(
-                    self.app_event_tx.clone(),
-                ));
+                return self
+                    .show_selection_view(crate::bottom_pane::feedback_selection_params(share));
             }
         };
         self.add_info_message(unavailable.to_string(), /*hint*/ None);
@@ -1079,10 +1082,11 @@ impl ChatWidget {
         &mut self,
         category: crate::app_event::FeedbackCategory,
         consent: crate::app_event::FeedbackConsent,
+        share: Option<crate::app_event::FeedbackShareTarget>,
         feedback_audience: crate::bottom_pane::FeedbackAudience,
         can_save: bool,
     ) {
-        let view = crate::bottom_pane::FeedbackNoteView::new(
+        let mut view = crate::bottom_pane::FeedbackNoteView::new(
             category,
             self.turn_lifecycle.last_turn_id.clone(),
             self.app_event_tx.clone(),
@@ -1090,6 +1094,7 @@ impl ChatWidget {
             self.config.feedback_enabled.then_some(feedback_audience),
             can_save,
         );
+        view.share = share;
         self.bottom_pane.show_view(Box::new(view));
         self.request_redraw();
     }
@@ -1132,6 +1137,7 @@ impl ChatWidget {
 
     pub(crate) fn open_feedback_consent(
         &mut self,
+        share: Option<crate::app_event::FeedbackShareTarget>,
         category: crate::app_event::FeedbackCategory,
         mode: crate::ThreadParamsMode,
     ) {
@@ -1147,7 +1153,7 @@ impl ChatWidget {
                 );
                 self.show_bottom_pane_view(Box::new(view));
             } else {
-                self.open_feedback(mode);
+                self.open_feedback(mode, /*share*/ None);
             }
             return;
         }
@@ -1161,7 +1167,7 @@ impl ChatWidget {
         #[cfg(not(target_os = "windows"))]
         let include_windows_sandbox_log = false;
         let params = crate::bottom_pane::feedback_consent_params(
-            self.app_event_tx.clone(),
+            share,
             category,
             self.current_rollout_path.clone(),
             self.thread_id

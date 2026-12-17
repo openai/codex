@@ -625,6 +625,7 @@ impl FeedbackSnapshot {
     }
 
     /// Submit feedback to Sentry with whole attachments within a shared deadline.
+    /// Calls `on_accepted` with the report ID once the event is accepted, before sending attachments.
     /// Success means HTTP acceptance, not durable attachment storage. Callers must
     /// retain their source files; errors can occur after part of a report is accepted.
     /// https://github.com/getsentry/relay/blob/master/relay-server/src/endpoints/common.rs
@@ -632,12 +633,14 @@ impl FeedbackSnapshot {
         &self,
         options: FeedbackUploadOptions<'_>,
         http_client_factory: &HttpClientFactory,
+        on_accepted: impl FnOnce(String),
     ) -> Result<()> {
         self.upload_feedback_with_dsn(
             options,
             http_client_factory,
             SENTRY_DSN,
             Instant::now() + UPLOAD_TIMEOUT,
+            on_accepted,
         )
         .await
     }
@@ -688,6 +691,7 @@ impl FeedbackSnapshot {
         http_client_factory: &HttpClientFactory,
         dsn: &str,
         deadline: Instant,
+        on_accepted: impl FnOnce(String),
     ) -> Result<()> {
         use std::str::FromStr;
 
@@ -704,6 +708,7 @@ impl FeedbackSnapshot {
             options.tags,
             options.session_source.as_ref(),
         );
+        let report_id = event.event_id.to_string();
         let mut envelope = Envelope::new();
         envelope.add_item(EnvelopeItem::Event(event));
         let (event_body, event_bytes) =
@@ -733,6 +738,7 @@ impl FeedbackSnapshot {
             status.is_success(),
             "Sentry rejected feedback upload with HTTP status {status}"
         );
+        on_accepted(report_id);
 
         let mut attachments = self.feedback_attachments(
             &headers,

@@ -171,6 +171,7 @@ async fn security_setup_fetch_with_default_features_uses_authenticated_codex_end
             &mut tui,
             &mut server,
             AppEvent::AccountEmailLoaded {
+                chatgpt_identity: None,
                 request_id: uuid::Uuid::new_v4(),
                 email: Some("stale@example.com".into()),
                 workspace: Some("stale-account".into()),

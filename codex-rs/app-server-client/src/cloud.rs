@@ -882,6 +882,7 @@ impl CloudRequestHandle {
         if let (Some(client), ClientRequest::FeedbackUpload { params, .. }) =
             (&self.native, &request)
         {
+            let params = &params.feedback;
             let consent = params
                 .tags
                 .as_ref()

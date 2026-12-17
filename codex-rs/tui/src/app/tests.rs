@@ -10537,7 +10537,7 @@ async fn feedback_submission_stages_logs_cleans_up_and_emits_error_history_cell(
             /*reason*/ None,
             /*turn_id*/ None,
             if include_logs { SessionLogs } else { NoteOnly },
-            crate::app_event::FeedbackDestination::OpenAi,
+            &crate::app_event::FeedbackDestination::OpenAi(None),
         );
         // Reject before network upload, after the client has staged its diagnostics.
         params.thread_id = Some("invalid-thread-id".into());
@@ -10549,7 +10549,7 @@ async fn feedback_submission_stages_logs_cleans_up_and_emits_error_history_cell(
             params,
             app.feedback.clone(),
             Arc::new(home.path().to_owned().into()),
-            crate::app_event::FeedbackDestination::OpenAi,
+            crate::app_event::FeedbackDestination::OpenAi(None),
         )
         .await
         .unwrap_err();
@@ -10560,7 +10560,10 @@ async fn feedback_submission_stages_logs_cleans_up_and_emits_error_history_cell(
             .iter()
             .find(|r| r.method == "feedback/upload")
             .unwrap();
-        let upload: FeedbackUploadParams = serde_json::from_value(upload.params.clone().unwrap())?;
+        let upload: codex_app_server_protocol::FeedbackUploadParams =
+            serde_json::from_value(upload.params.clone().unwrap())?;
+        assert_eq!(upload.model_request_share, None);
+        let upload = upload.feedback;
         if include_logs && !staging_fails {
             let data = |i: usize| STANDARD.decode(writes[i]["dataBase64"].as_str().unwrap());
             assert_eq!(data(0)?, expected_logs.as_bytes());
@@ -10640,7 +10643,7 @@ async fn local_feedback_saves_a_zip_with_only_consented_logs_and_never_uploads()
             Some("Review before sharing".into()),
             /*turn_id*/ None,
             if include_logs { SessionLogs } else { NoteOnly },
-            FeedbackDestination::LocalZip,
+            &FeedbackDestination::LocalZip,
         );
         feedback_upload::deliver_feedback(
             server.request_handle(),

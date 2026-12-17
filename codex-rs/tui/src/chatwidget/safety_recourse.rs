@@ -123,6 +123,7 @@ pub(super) fn render_failure(
             name: "Give feedback".into(),
             actions: vec![Box::new(move |tx| {
                 tx.send(AppEvent::OpenFeedbackConsent {
+                    share: None,
                     category: crate::app_event::FeedbackCategory::SafetyCheck,
                 })
             })],

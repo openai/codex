@@ -51,6 +51,7 @@ const EXPERIMENTAL_CLIENT_METHOD_DEPENDENCY_TYPES: &[&str] = &[
     "BedrockEnvironmentCredential",
     "EnvironmentShellInfo",
     "EnvironmentStatusKind",
+    "FeedbackModelRequestShare",
     "GuardianAssessmentOutcome",
     "GuardianRootEvidenceMessage",
     "GuardianRootEvidence",

@@ -8,6 +8,7 @@ use codex_app_server_client::AppServerPath;
 use codex_app_server_client::AppServerRequestHandle;
 use codex_app_server_client::TypedRequestError;
 use codex_app_server_protocol::ClientRequest;
+use codex_app_server_protocol::FeedbackParams;
 use codex_app_server_protocol::FeedbackSaveParams;
 use codex_app_server_protocol::FeedbackSaveResponse;
 use codex_app_server_protocol::FeedbackUploadParams;
@@ -27,12 +28,16 @@ const FEEDBACK_DIR: &str = "feedback";
 
 pub(super) async fn upload_feedback(
     handle: &AppServerRequestHandle,
-    params: FeedbackUploadParams,
+    feedback: FeedbackParams,
+    share: Option<codex_app_server_protocol::FeedbackModelRequestShare>,
 ) -> Result<String> {
     handle
         .request_typed::<FeedbackUploadResponse>(ClientRequest::FeedbackUpload {
             request_id: RequestId::String(format!("feedback-upload-{}", Uuid::new_v4())),
-            params,
+            params: FeedbackUploadParams {
+                feedback,
+                model_request_share: share,
+            },
         })
         .await
         .map(|response| response.thread_id)
@@ -42,7 +47,7 @@ pub(super) async fn upload_feedback(
 pub(super) async fn deliver_feedback(
     request_handle: AppServerRequestHandle,
     codex_home: Option<AppServerPath>,
-    mut params: FeedbackUploadParams,
+    mut params: FeedbackParams,
     feedback: CodexFeedback,
     tui_log_dir: crate::session_logs::LogSource,
     destination: FeedbackDestination,
@@ -98,9 +103,11 @@ pub(super) async fn deliver_feedback(
         }
     }
     let result = match destination {
-        FeedbackDestination::OpenAi => upload_feedback(&fs.request_handle, params)
-            .await
-            .map(|thread_id| FeedbackReceipt::Uploaded { thread_id }),
+        FeedbackDestination::OpenAi(share) => {
+            upload_feedback(&fs.request_handle, params, share.map(|target| target.share))
+                .await
+                .map(|thread_id| FeedbackReceipt::Uploaded { thread_id })
+        }
         FeedbackDestination::LocalZip => save_feedback_zip(&fs, codex_home.as_ref(), params)
             .await
             .wrap_err("Failed to save feedback ZIP"),
@@ -117,7 +124,7 @@ pub(super) async fn deliver_feedback(
 async fn save_feedback_zip(
     fs: &AppServerFileSystem,
     codex_home: Option<&AppServerPath>,
-    params: FeedbackUploadParams,
+    params: FeedbackParams,
 ) -> Result<FeedbackReceipt> {
     let home = codex_home
         .ok_or_else(|| eyre!("The app server did not report its Codex home directory"))?;

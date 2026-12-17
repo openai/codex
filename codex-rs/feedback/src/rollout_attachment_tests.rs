@@ -93,6 +93,7 @@ async fn feedback_upload_archives_readable_rollouts_and_undecodable_sources() ->
             &HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault),
             &dsn,
             Instant::now() + UPLOAD_TIMEOUT,
+            |_| {},
         )
         .await?;
 
