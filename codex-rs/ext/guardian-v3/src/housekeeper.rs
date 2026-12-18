@@ -414,7 +414,7 @@ pub(super) fn routing_schema() -> serde_json::Value {
             "descriptions":{"type":"array","description":"New or changed cumulative summaries for channels used in routes.",
                 "items":{"type":"object","additionalProperties":false,"required":["channel","description"],
                     "properties":{"channel":{"type":"string"},
-                        "description":{"type":"string","description":format!("Cumulative summary of user intent, authorization, scope and relevant activity. {SUMMARY_LENGTH_GUIDANCE}")}}}}
+                        "description":{"type":"string","description":format!("Cumulative summary of the user's request, authorizations and restrictions. {SUMMARY_LENGTH_GUIDANCE}")}}}}
         }
     })
 }

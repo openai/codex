@@ -40,7 +40,7 @@ use tokio::sync::Notify;
 mod board_host;
 
 #[tokio::test]
-async fn skips_partial_deliveries_and_advances_past_their_ordinals() -> anyhow::Result<()> {
+async fn advances_past_assistant_deliveries_without_routing_them() -> anyhow::Result<()> {
     core_test_support::skip_if_no_network!(Ok(()));
     let server = start_mock_server().await;
     let test = test_codex()
@@ -90,13 +90,8 @@ async fn skips_partial_deliveries_and_advances_past_their_ordinals() -> anyhow::
         .await?;
     history.flush_thread(root).await?;
     let routed = cursor.capture(history.as_ref()).await?;
-    let [next] = routed.records() else {
-        anyhow::bail!("expected only the complete delivery")
-    };
-    let skipped = first.cutoff().end_ordinal_exclusive;
-    assert_eq!(routed.skipped_incomplete_deliveries, [skipped]);
-    assert_eq!(next.id.ordinal, skipped + 1);
-    cursor.acknowledge(&routed, /*count*/ 1)?;
+    assert!(routed.records().is_empty());
+    cursor.acknowledge(&routed, /*count*/ 0)?;
     assert!(!cursor.capture(history.as_ref()).await?.source_advanced());
     test.codex.shutdown_and_wait().await?;
     Ok(())

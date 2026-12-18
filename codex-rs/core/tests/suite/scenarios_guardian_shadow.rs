@@ -6,6 +6,7 @@ use core_test_support::responses::ResponsesRequest;
 use core_test_support::responses::ev_exec_command_call_with_args;
 use core_test_support::responses::mount_response_handler;
 use core_test_support::responses::sse_response;
+use core_test_support::responses::user_message_item;
 use core_test_support::tracing::NamedTraceEvents;
 use core_test_support::tracing::run_in_trace_subprocess;
 use pretty_assertions::assert_eq;
@@ -89,7 +90,7 @@ shadow_variant_split = { dedicated_turn = 0, persistent = 100 }
     let lookup = ResponseTemplate::new(/*s*/ 307)
         .insert_header("location", format!("{}/v1/responses", shadow.uri()));
     let done = Arc::new(Notify::new());
-    let receipts = Arc::clone(&done).notified_owned();
+    let both_reviewed = Arc::clone(&done).notified_owned();
     let mock = mount_response_handler(&server, move |request| {
         let properties = &request.body_json()["text"]["format"]["schema"]["properties"];
         let item = if properties.get("routes").is_some() {
@@ -100,13 +101,17 @@ shadow_variant_split = { dedicated_turn = 0, persistent = 100 }
                 .as_array()
                 .unwrap()
                 .iter()
-                .filter(|source| source["original"]["payload"]["name"] == "receipt")
-                .map(|source| json!({"id": source["id"]["ordinal"], "channels": ["receipts"]}))
+                .filter(|source| {
+                    source["original"]["payload"]["content"][0]["text"]
+                        .as_str()
+                        .is_some_and(|text| text.starts_with("Update "))
+                })
+                .map(|source| json!({"id": source["id"]["ordinal"], "channels": ["updates"]}))
                 .collect();
             let descriptions = if routes.is_empty() {
                 json!([])
             } else {
-                json!([{"channel": "receipts", "description": "Tool receipts"}])
+                json!([{"channel": "updates", "description": "User updates"}])
             };
             ev_assistant_message(
                 "route",
@@ -155,7 +160,7 @@ shadow_variant_split = { dedicated_turn = 0, persistent = 100 }
                 "subscribe",
                 "guardian_board",
                 "subscribe",
-                r#"{"channel_name":"receipts"}"#,
+                r#"{"channel_name":"updates"}"#,
             )
         } else {
             let id = if request.body_contains_text("Check gamma") {
@@ -196,10 +201,9 @@ shadow_variant_split = { dedicated_turn = 0, persistent = 100 }
         .await
         .context("timed out waiting for the subscribed shadow")?;
     let publish = async |post: &str| -> Result<()> {
-        let item = serde_json::from_value(json!({
-            "type": "function_call_output", "name": "receipt", "output": post,
-        }))?;
-        test.codex.inject_response_items(vec![item]).await?;
+        test.codex
+            .inject_response_items(vec![user_message_item(post)])
+            .await?;
         test.thread_store
             .flush_thread(test.session_configured.thread_id)
             .await?;
@@ -210,7 +214,7 @@ shadow_variant_split = { dedicated_turn = 0, persistent = 100 }
         .await??;
         Ok(())
     };
-    let first_post = format!("Receipt A {}", "x".repeat(34_000));
+    let first_post = format!("Update A {}", "x".repeat(34_000));
     publish(&first_post).await?;
     // Acceptance of beta confirms Core also processed the earlier post submission.
     test.submit_text_turn("Check beta").await?;
@@ -224,7 +228,7 @@ shadow_variant_split = { dedicated_turn = 0, persistent = 100 }
     assert!(alpha.trim_end().ends_with("alpha"), "{alpha}");
     assert!(beta.contains("Live rejection."), "{beta}");
     resume.send(()).expect("resume shadow");
-    tokio::time::timeout(timeout, receipts)
+    tokio::time::timeout(timeout, both_reviewed)
         .await
         .with_context(|| {
             let requests = mock.requests();
@@ -237,7 +241,7 @@ shadow_variant_split = { dedicated_turn = 0, persistent = 100 }
         })?;
     completed.next().await?;
     // While idle, the post waits for the next review to wake Guardian.
-    publish("Receipt B").await?;
+    publish("Update B").await?;
     test.submit_text_turn("Check gamma").await?;
     queued.next().await?;
     completed.next().await?;
@@ -272,7 +276,7 @@ shadow_variant_split = { dedicated_turn = 0, persistent = 100 }
     assert!(requests[5].body_contains_text("echo gamma"));
     for (request, expected) in [
         (&requests[2], first_post.as_str()),
-        (&requests[5], "Receipt B"),
+        (&requests[5], "Update B"),
     ] {
         let messages = request.inputs_of_type("agent_message");
         let [.., post, review] = messages.as_slice() else {
@@ -283,9 +287,9 @@ shadow_variant_split = { dedicated_turn = 0, persistent = 100 }
         let text = post["content"][0]["text"].as_str().context("post text")?;
         let event: Value = serde_json::from_str(text.lines().last().unwrap())?;
         assert_eq!(event["kind"], "subscribed_post");
-        assert_eq!(event["channel"], "receipts");
+        assert_eq!(event["channel"], "updates");
         assert_eq!(
-            event["evidence"]["sources"][0]["original"]["payload"]["output"],
+            event["evidence"]["sources"][0]["original"]["payload"]["content"][0]["text"],
             expected
         );
     }

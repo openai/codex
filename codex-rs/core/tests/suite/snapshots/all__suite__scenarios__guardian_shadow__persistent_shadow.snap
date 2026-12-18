@@ -14,11 +14,11 @@ Scenario: The shadow disagrees with GV2 on beta then alpha. An idle post arrives
     <ENVIRONMENT_CONTEXT>
 03:agent_message
 -- request 2 (request) --
-04:function_call/guardian_board.subscribe:{"channel_name":"receipts"}
-05:function_call_output:{"channel_name":"receipts","enabled":true,"target_agent":"/root","thread_id":null}
+04:function_call/guardian_board.subscribe:{"channel_name":"updates"}
+05:function_call_output:{"channel_name":"updates","enabled":true,"target_agent":"/root","thread_id":null}
 -- request 3 (request) --
 06:function_call/guardian_board.subscribed_channels:{}
-07:function_call_output:{"has_more":false,"n_returned":1,"next_cursor":null,"results":["receipts"]}
+07:function_call_output:{"has_more":false,"n_returned":1,"next_cursor":null,"results":["updates"]}
 08:agent_message
 09:agent_message
 -- request 4 (request) --

@@ -246,7 +246,7 @@ async fn pending_mcp_action_uses_the_configured_reviewer(
             let held_route = route_redirect.lock().expect("route URL").take();
             for source in sources {
                 let item = &source["original"]["payload"];
-                if matches!(item["role"].as_str(), Some("user" | "assistant")) {
+                if item["role"] == "user" {
                     let ordinal = source["id"]["ordinal"].as_u64().expect("source ordinal");
                     for part in item["content"].as_array().expect("message content") {
                         if let Some(text) = part["text"].as_str() {
@@ -453,7 +453,8 @@ async fn pending_mcp_action_uses_the_configured_reviewer(
             let (text, ordinal) = timeout(TIMEOUT, source_ordinals.recv())
                 .await?
                 .expect("routing input");
-            if text == expected {
+            // Goal updates wrap the objective in a host-generated user message.
+            if text == expected || (expected == UNRELATED_GOAL && text.contains(expected)) {
                 return Ok(ordinal);
             }
         }
@@ -467,11 +468,6 @@ async fn pending_mcp_action_uses_the_configured_reviewer(
         // until the review has started sampling without the late revocation.
         let empty_board = uses_board && previous_reviewer.is_none();
         let late = call_id == LATE_REVOCATION;
-        if late {
-            // Let intake capture the previous turn's final answer so the held batch
-            // contains only the new user prompt.
-            wait_for_source("Done.").await?;
-        }
         let held_route = if empty_board || late {
             // The held reply must echo the ordinal in the incoming housekeeper request.
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -646,6 +642,8 @@ async fn pending_mcp_action_uses_the_configured_reviewer(
         if call_id == PENDING_CALL {
             assert!(!received_user_instruction(verdict, UNRELATED_GOAL));
             assert_eq!(review.target_item_id.as_deref(), Some(call_id));
+            // Let the goal reach the mock before arming the next turn's revocation redirect.
+            wait_for_source(UNRELATED_GOAL).await?;
         }
         if late || call_id == AFTER_REVOCATION {
             assert_eq!(review.target_item_id.as_deref(), Some(call_id));
@@ -1113,13 +1111,9 @@ async fn recorded_v3_review(case: ReviewCase) -> Result<()> {
         assert!(expects_field(routing, "routes"));
         let routing = routing_input(&routing.body_json());
         let sources = routing["sources"].as_array().expect("housekeeper sources");
-        let [recorded_call, recorded_output, instruction] = sources.as_slice() else {
-            panic!("expected only originals from the second batch: {sources:?}");
+        let [instruction] = sources.as_slice() else {
+            panic!("expected only the new user instruction: {sources:?}");
         };
-        assert_eq!(recorded_call["original"]["payload"]["call_id"], "release-1");
-        let recorded_output = &recorded_output["original"]["payload"];
-        assert_eq!(recorded_output["type"], "function_call_output");
-        assert_eq!(recorded_output["call_id"], "release-1");
         assert_eq!(
             instruction["original"]["payload"]["content"][0]["text"],
             next_user,

@@ -1,4 +1,4 @@
-//! Captures original evidence after an in-memory source cursor, without backfilling.
+//! Captures user messages, verified answers and manual approvals from root history.
 //! A capture has a fixed end; consumers acknowledge records only after their writes succeed.
 
 use anyhow::ensure;
@@ -43,7 +43,7 @@ impl EvidenceId {
     }
 }
 
-/// Original model-visible evidence, with roles, call IDs and verified source order.
+/// Original evidence of user intent, with its source and order preserved.
 /// Its contents are deliberately excluded from Debug output.
 #[derive(Serialize)]
 pub struct OriginalEvidence {
@@ -59,8 +59,6 @@ pub struct EvidenceSnapshot {
     start: HistoryPosition,
     end: HistoryPosition,
     records: Vec<OriginalEvidence>,
-    // Report these positions only when the intake cursor accepts this capture.
-    pub(super) skipped_incomplete_deliveries: Vec<u64>,
 }
 
 impl EvidenceSnapshot {
@@ -164,7 +162,6 @@ impl EvidenceCursor {
     ) -> anyhow::Result<EvidenceSnapshot> {
         let end = history.end;
         let mut records = Vec::new();
-        let mut skipped_incomplete_deliveries = Vec::new();
         for record in history.items {
             // The first capture of a previously empty rollout includes its validated header.
             if record.end.end_ordinal_exclusive == 1
@@ -177,9 +174,7 @@ impl EvidenceCursor {
                 .end_ordinal_exclusive
                 .checked_sub(1)
                 .ok_or_else(|| anyhow::anyhow!("evidence record has no source ordinal"))?;
-            if let Some(original) =
-                review_original(record.item, ordinal, &mut skipped_incomplete_deliveries)?
-            {
+            if let Some(original) = review_original(record.item)? {
                 records.push(OriginalEvidence {
                     id: EvidenceId { ordinal },
                     original,
@@ -192,7 +187,6 @@ impl EvidenceCursor {
             start: self.position,
             end,
             records,
-            skipped_incomplete_deliveries,
         })
     }
 
@@ -289,7 +283,6 @@ fn selected(envelope: &ResponseItemEnvelope) -> anyhow::Result<bool> {
                 false
             }
         }
-        ResponseItem::Message { role, .. } if role == "assistant" => true,
         ResponseItem::Message {
             role,
             content,
@@ -322,8 +315,8 @@ fn selected(envelope: &ResponseItemEnvelope) -> anyhow::Result<bool> {
         | ResponseItem::ToolSearchCall { .. }
         | ResponseItem::FunctionCallOutput { .. }
         | ResponseItem::CustomToolCallOutput { .. }
-        | ResponseItem::ToolSearchOutput { .. } => true,
-        ResponseItem::Message { .. }
+        | ResponseItem::ToolSearchOutput { .. }
+        | ResponseItem::Message { .. }
         | ResponseItem::AgentMessage { .. }
         | ResponseItem::Reasoning { .. }
         | ResponseItem::AdditionalTools { .. }
@@ -356,25 +349,12 @@ fn without_image_attachments(parts: Vec<AnnotatedContent>) -> Vec<AnnotatedConte
 }
 
 /// Select original evidence at intake and strip host-only metadata before routing.
-fn review_original(
-    mut item: RolloutItem,
-    ordinal: u64,
-    skipped_incomplete_deliveries: &mut Vec<u64>,
-) -> anyhow::Result<Option<RolloutItem>> {
+fn review_original(mut item: RolloutItem) -> anyhow::Result<Option<RolloutItem>> {
     let include = match &item {
         RolloutItem::ResponseItem(envelope) => selected(envelope)?,
         RolloutItem::RetainedContext(RetainedContextEvent::VerifiedAnswer { answer, .. }) => {
             ensure!(!answer.questions.is_empty(), "incomplete verified answer");
             true
-        }
-        RolloutItem::RetainedContext(RetainedContextEvent::DeliveredAssistantMessage {
-            message,
-            ..
-        }) => {
-            if !message.complete {
-                skipped_incomplete_deliveries.push(ordinal);
-            }
-            message.complete
         }
         RolloutItem::SessionMeta(_)
         | RolloutItem::EventMsg {
@@ -383,7 +363,10 @@ fn review_original(
         } => {
             anyhow::bail!("evidence history was replaced");
         }
-        RolloutItem::RetainedContext(RetainedContextEvent::AcceptedFileAudio { .. })
+        RolloutItem::RetainedContext(
+            RetainedContextEvent::DeliveredAssistantMessage { .. }
+            | RetainedContextEvent::AcceptedFileAudio { .. },
+        )
         | RolloutItem::DynamicToolsUpdated { .. }
         | RolloutItem::InterAgentCommunication(_)
         | RolloutItem::InterAgentCommunicationMetadata { .. }

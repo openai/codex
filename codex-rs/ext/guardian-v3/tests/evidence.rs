@@ -155,32 +155,14 @@ Approved action: {"action":{"command":"write /workspace/report.txt"},"outcome":"
         },
         acceptance_order: 3,
     });
-    let response =
-        |item: &ResponseItemEnvelope| json!({"type":"response_item","payload":item.item});
     let expected = [
         json!({
             "type":"response_item",
             "payload":user.item,
             "metadata":{"client_authored":false,"user_input_order":1}
         }),
-        response(&assistant),
-        response(&call),
-        response(&result),
         serde_json::to_value(&answer)?,
-        response(&approval),
-        json!({
-            "type":"response_item",
-            "payload":{
-                "type":"message","id":"delivered-1","role":"assistant",
-                "content":[{"type":"output_text","text":"I will write the draft only."}],
-                "internal_chat_message_metadata_passthrough":{"turn_id":"turn-1"}
-            },
-            "metadata":{
-                "client_authored":false,
-                "delivered_assistant_message":"codex:code-mode-delivery:v1:complete",
-                "user_input_order":3
-            }
-        }),
+        json!({"type":"response_item","payload":approval.item}),
     ];
     let mut items = vec![
         RolloutItem::ResponseItem(user.clone()),

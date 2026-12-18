@@ -7,7 +7,7 @@ Scenario: Review two recorded release commands on the same thread without execut
 ## Window 1
 -- request 1 (request) --
 00:message/developer:
-    You organize Guardian's original evidence into topic channels. The reviewer decides whether to approve a...iptions. Use an empty list when there are no updates. [hash=3d44d3b0c3ade1ab]
+    You organize evidence of user intent into topic channels. The reviewer decides whether to approve an act...iptions. Use an empty list when there are no updates. [hash=26605486a9440285]
 01:function_call_output/guardian.guardian_housekeeper_input:{"catalog":{},"source_count":1,"sources":[{"id":{"ordinal":6},"original":{"metadata":{"client_authored":...":"user","type":"message"},"type":"response_item"}}]} [hash=b25cc756740ab385]
 
 ## Window 2 (after request 1: input diverged at item 00, settings changed (model, parallel_tool_calls, prompt_cache_key, reasoning, text, tool_choice, tools))
@@ -58,11 +58,11 @@ Scenario: Review two recorded release commands on the same thread without execut
 ## Window 3 (after request 3: input diverged at item 00, settings changed (model, parallel_tool_calls, prompt_cache_key, reasoning, text, tool_choice, tools))
 -- request 4 (request) --
 00:message/developer:
-    You organize Guardian's original evidence into topic channels. The reviewer decides whether to approve a...iptions. Use an empty list when there are no updates. [hash=3d44d3b0c3ade1ab]
+    You organize evidence of user intent into topic channels. The reviewer decides whether to approve an act...iptions. Use an empty list when there are no updates. [hash=26605486a9440285]
 01:function_call_output/guardian.guardian_housekeeper_input:{"catalog":{},"source_count":1,"sources":[{"id":{"ordinal":6},"original":{"metadata":{"client_authored":...":"user","type":"message"},"type":"response_item"}}]} [hash=b25cc756740ab385]
 02:message/assistant:
     {"descriptions":[{"channel":"release","description":"Release policy"}],"routes":[{"channels":["release"],"id":6}]}
-03:function_call_output/guardian.guardian_housekeeper_input:{"catalog":{"release":"Release policy"},"source_count":3,"sources":[{"id":{"ordinal":9},"original":{"met...":"user","type":"message"},"type":"response_item"}}]} [hash=e2cd157922f41121]
+03:function_call_output/guardian.guardian_housekeeper_input:{"catalog":{"release":"Release policy"},"source_count":1,"sources":[{"id":{"ordinal":11},"original":{"me...":"user","type":"message"},"type":"response_item"}}]} [hash=81967f089c365bc2]
 
 ## Window 4 (after request 4: input diverged at item 00, settings changed (model, parallel_tool_calls, prompt_cache_key, reasoning, text, tool_choice, tools))
 -- request 5 (request) --
@@ -146,4 +146,4 @@ Scenario: Review two recorded release commands on the same thread without execut
 
 -- request 6 (request) --
 09:function_call/guardian_board.search_posts:{"channel_name":"release","max_chars_per_post":2048}
-10:function_call_output:{"has_more":false,"n_returned":4,"next_cursor":null,"results":[{"author":"/root","channel_name":"release...item\\"}}","thread_id":"<UUID 1>","truncated":false}]} [hash=c4667395386e5aee]
+10:function_call_output:{"has_more":false,"n_returned":2,"next_cursor":null,"results":[{"author":"/root","channel_name":"release...item\\"}}","thread_id":"<UUID 1>","truncated":false}]} [hash=5735a1e868151fe4]

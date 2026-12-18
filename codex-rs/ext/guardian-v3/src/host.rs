@@ -368,15 +368,6 @@ impl Host {
                         finish();
                         continue;
                     }
-                    for &source_ordinal in &snapshot.skipped_incomplete_deliveries {
-                        tracing::warn!(
-                            name: "guardian_v3.evidence_skipped",
-                            root_thread_id = %root,
-                            source_ordinal,
-                            reason = "incomplete_delivered_message",
-                            "Skipped incomplete Guardian evidence"
-                        );
-                    }
                     if snapshot.records().is_empty() {
                         delivery.acknowledge(&snapshot, /*count*/ 0)?;
                         finish();
