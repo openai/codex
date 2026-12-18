@@ -105,7 +105,7 @@ async fn websocket_rejection_preserves_status_and_sends_correlation_id() {
         Ok(_) => panic!("expected the websocket upgrade to be rejected"),
     };
     assert_eq!(
-        ConnectionFailure::from(&error),
+        error,
         ConnectionFailure {
             error_kind: "http",
             io_error_kind: None,

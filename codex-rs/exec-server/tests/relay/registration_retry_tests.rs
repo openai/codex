@@ -237,6 +237,40 @@ async fn registration_retries_preserve_noise_identity_and_initialized_session(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn expired_url_is_renewed_even_when_the_upgrade_ends_without_an_http_response() -> Result<()>
+{
+    let fixture = RegistryFixture::with_initial_expiry(vec![200], Duration::ZERO, "&exp=1").await?;
+    let (shutdown, remote) = fixture.start()?;
+
+    // A broken transport never delivers the 401 that normally forces renewal.
+    let (mut socket, _) = timeout(TEST_TIMEOUT, fixture.listener.accept()).await??;
+    let mut request = [0; 1024];
+    assert!(timeout(TEST_TIMEOUT, socket.read(&mut request)).await?? > 0);
+    drop(socket);
+
+    let identity = NoiseChannelIdentity::generate()?;
+    let (client, _relay) = fixture
+        .connect(
+            "role=environment&registration=2",
+            &identity,
+            /*resume_session_id*/ None,
+        )
+        .await?;
+    client.force_environment_info().await?;
+    let initial = serde_json::json!({
+        "security_profile": "noise_hybrid_ik_v1",
+        "executor_public_key": registered_executor_public_key(&fixture.registry).await?,
+    });
+    let mut renewal = initial.clone();
+    renewal["executor_registration_id"] = EXECUTOR_REGISTRATION_ID.into();
+    assert_eq!(fixture.registrations().await?, vec![initial, renewal]);
+
+    assert!(shutdown.send(()).is_ok(), "remote task exited");
+    timeout(TEST_TIMEOUT, remote).await???;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn shutdown_interrupts_in_flight_registration() -> Result<()> {
     let mut fixture = RegistryFixture::new(vec![503], Duration::from_secs(60)).await?;
     let (shutdown, remote) = fixture.start()?;

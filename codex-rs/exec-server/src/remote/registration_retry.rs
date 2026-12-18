@@ -1,5 +1,5 @@
-//! Retry registration only when ERS could not have committed the write.
-//! Ambiguous failures must not be replayed: a timed-out request can still replace a newer registration.
+//! Initial registration can replace an executor, so retry only confirmed pre-write failures.
+//! Renewal checks the current registration ID and public key, even after a lost response.
 //! The enclosing remote-transport future owns cancellation; retries spawn no background work.
 
 use http::StatusCode;
@@ -8,12 +8,47 @@ use tracing::warn;
 
 use super::CONCURRENCY_LIMIT;
 use super::EnvironmentRegistryClient;
+use super::reconnect_backoff::ReconnectBackoff;
 use crate::EnvironmentRegistryRegistrationRequest;
 use crate::EnvironmentRegistryRegistrationResponse;
 use crate::ExecServerError;
 use crate::client::registry_recovery_retry_delay;
 
 impl EnvironmentRegistryClient {
+    // The request deadline can expire during TCP connect or after ERS replied.
+    // Only conditional renewal is safe to repeat in both cases.
+    pub(super) async fn refresh_rendezvous_url(
+        &self,
+        environment_id: &str,
+        registration: &EnvironmentRegistryRegistrationRequest,
+        backoff: &mut ReconnectBackoff,
+    ) -> Result<EnvironmentRegistryRegistrationResponse, ExecServerError> {
+        loop {
+            match self
+                .register_environment_with_retry(environment_id, registration)
+                .await
+            {
+                Err(ExecServerError::EnvironmentRegistryRequest(error))
+                    if registration.executor_registration_id.is_some()
+                        && (error.is_connect() || error.is_timeout()) =>
+                {
+                    warn!(
+                        noise_event = "registration",
+                        noise_outcome = "retry",
+                        noise_reason = if error.is_timeout() {
+                            "timeout"
+                        } else {
+                            "connect_failed"
+                        },
+                        "Retrying conditional rendezvous URL renewal"
+                    );
+                    backoff.wait().await;
+                }
+                result => return result,
+            }
+        }
+    }
+
     pub(super) async fn register_environment_with_retry(
         &self,
         environment_id: &str,

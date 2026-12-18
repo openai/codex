@@ -24,7 +24,11 @@ impl ReconnectBackoff {
         }
     }
 
-    pub(super) fn next_delay(&mut self, random_sample: u64) -> Duration {
+    pub(super) async fn wait(&mut self) {
+        tokio::time::sleep(self.next_delay(uuid::Uuid::new_v4().as_u64_pair().1)).await;
+    }
+
+    fn next_delay(&mut self, random_sample: u64) -> Duration {
         let delay = reconnect_delay(self.delay, random_sample);
         self.delay = (self.delay * 2).min(MAX_BACKOFF);
         delay

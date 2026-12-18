@@ -20,7 +20,6 @@ use http::Method;
 use http::StatusCode;
 use http::header::AUTHORIZATION;
 use serde::Deserialize;
-use tokio::time::sleep;
 use tokio::time::timeout_at;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tracing::debug;
@@ -965,12 +964,7 @@ async fn run_remote_environment_connections<H: NoiseStreamHandler>(
             &config.http_client_factory,
         )
         .await;
-        let registration_rejected = matches!(
-            &connection,
-            Err(tokio_tungstenite::tungstenite::Error::Http(response))
-                if response.status().is_client_error()
-        );
-        match connection {
+        let registration_rejected = match connection {
             Ok(websocket) => {
                 let connected_at = tokio::time::Instant::now();
                 let executor_registration_id = response.executor_registration_id.clone();
@@ -1007,9 +1001,9 @@ async fn run_remote_environment_connections<H: NoiseStreamHandler>(
                 config
                     .telemetry
                     .remote_reconnect(disconnect_reason.as_str());
+                false
             }
-            Err(error) => {
-                let failure = connection_diagnostics::ConnectionFailure::from(&error);
+            Err(failure) => {
                 warn!(
                     noise_event = "rendezvous_connection",
                     noise_outcome = "error",
@@ -1022,19 +1016,21 @@ async fn run_remote_environment_connections<H: NoiseStreamHandler>(
                     rejection_reason = failure.rejection_reason,
                     "Noise executor failed to connect to rendezvous"
                 );
+                let registration_rejected = matches!(failure.http_status, Some(400..=499));
                 config.telemetry.remote_reconnect(if registration_rejected {
                     "registration_rejected"
                 } else {
                     "connect_failed"
                 });
+                registration_rejected
             }
-        }
+        };
 
         // Spread both reconnects and renewals. A URL can expire while we wait.
-        sleep(backoff.next_delay(uuid::Uuid::new_v4().as_u64_pair().1)).await;
+        backoff.wait().await;
         if registration_rejected || rendezvous_url_expired(&response.url, SystemTime::now()) {
             response = client
-                .register_environment_with_retry(&config.environment_id, &request)
+                .refresh_rendezvous_url(&config.environment_id, &request, &mut backoff)
                 .await?;
         }
     }
@@ -1048,6 +1044,10 @@ async fn run_remote_environment_connections<H: NoiseStreamHandler>(
         otel.name = "codex.exec_server.remote.rendezvous.connect",
         request_id = request_id,
         result = tracing::field::Empty,
+        error_kind = tracing::field::Empty,
+        io_error_kind = tracing::field::Empty,
+        http_status = tracing::field::Empty,
+        rejection_reason = tracing::field::Empty,
     )
 )]
 async fn connect_rendezvous(
@@ -1055,7 +1055,7 @@ async fn connect_rendezvous(
     request_id: &str,
     telemetry: &ExecServerTelemetry,
     http_client_factory: &HttpClientFactory,
-) -> Result<WebSocketConnection, tokio_tungstenite::tungstenite::Error> {
+) -> Result<WebSocketConnection, connection_diagnostics::ConnectionFailure> {
     let started_at = Instant::now();
     let result = tokio::time::timeout(DEFAULT_REMOTE_EXEC_SERVER_CONNECT_TIMEOUT, async {
         let mut request = url.into_client_request()?;
@@ -1086,7 +1086,15 @@ async fn connect_rendezvous(
     let result_name = if result.is_ok() { "success" } else { "error" };
     tracing::Span::current().record("result", result_name);
     telemetry.remote_rendezvous_completed(result_name, started_at.elapsed());
-    result
+    result.map_err(|error| {
+        let failure = connection_diagnostics::ConnectionFailure::from(&error);
+        tracing::Span::current()
+            .record("error_kind", failure.error_kind)
+            .record("io_error_kind", failure.io_error_kind)
+            .record("http_status", failure.http_status)
+            .record("rejection_reason", failure.rejection_reason);
+        failure
+    })
 }
 
 fn normalize_environment_id(environment_id: String) -> Result<String, ExecServerError> {
@@ -1861,7 +1869,7 @@ mod tests {
                 )
                 .await
                 .expect("registry response headers should write");
-            sleep(Duration::from_secs(1)).await;
+            tokio::time::sleep(Duration::from_secs(1)).await;
         });
         let mut client =
             EnvironmentRegistryClient::new(registry_url, static_registry_auth_provider())

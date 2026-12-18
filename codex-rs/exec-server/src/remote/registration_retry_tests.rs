@@ -1,4 +1,4 @@
-//! Registration and URL refresh retry only confirmed pre-write failures.
+//! Initial registration needs proof of non-commit; renewal is conditional on the current owner.
 
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
@@ -15,6 +15,7 @@ use tokio::io::AsyncReadExt;
 use tokio::io::AsyncWriteExt;
 use tokio::io::BufReader;
 use tokio::net::TcpListener;
+use tokio::net::TcpSocket;
 use tokio::sync::Notify;
 use tokio::time::advance;
 use tokio::time::sleep;
@@ -32,6 +33,7 @@ use super::ExecServerError;
 use crate::EnvironmentRegistryRegistrationRequest;
 use crate::NoiseChannelIdentity;
 use crate::remote::RegistryAuthMode;
+use crate::remote::reconnect_backoff::ReconnectBackoff;
 use crate::remote::rendezvous_url_expired;
 use crate::remote::tests::ScopedExecutorAuth;
 
@@ -121,6 +123,13 @@ async fn transient_credential_failure_retries_before_sending_registration() -> a
     Ok(())
 }
 
+fn renewal_request() -> anyhow::Result<EnvironmentRegistryRegistrationRequest> {
+    let mut request =
+        EnvironmentRegistryRegistrationRequest::new(NoiseChannelIdentity::generate()?.public_key());
+    request.executor_registration_id = Some("committed-registration".into());
+    Ok(request)
+}
+
 #[test_case::test_case(503, r#"{"error":"Too many concurrent requests"}"#; "legacy_concurrency_limit")]
 #[test_case::test_case(503, r#"{"detail":{"code":"throttled","source":"concurrency_limit"}}"#; "concurrency_limit")]
 #[test_case::test_case(409, r#"{"detail":{"code":"environment_conflict"}}"#; "route_conflict")]
@@ -148,13 +157,10 @@ async fn refresh_retries_confirmed_rejections(
         let mut client =
             EnvironmentRegistryClient::new(server.uri(), Arc::new(ScopedExecutorAuth))?;
         client.auth_mode = mode;
-        let mut request = EnvironmentRegistryRegistrationRequest::new(
-            NoiseChannelIdentity::generate()?.public_key(),
-        );
-        request.executor_registration_id = Some("committed-registration".into());
+        let request = renewal_request()?;
         timeout(
             Duration::from_secs(5),
-            client.register_environment_with_retry(ENVIRONMENT_ID, &request),
+            client.refresh_rendezvous_url(ENVIRONMENT_ID, &request, &mut ReconnectBackoff::new()),
         )
         .await??;
         server.verify().await;
@@ -188,7 +194,7 @@ async fn refresh_stops_on_lost_ownership_or_ambiguous_failure(
     request.executor_registration_id = Some("original-registration".into());
     let result = timeout(
         Duration::from_secs(2),
-        client.register_environment_with_retry(ENVIRONMENT_ID, &request),
+        client.refresh_rendezvous_url(ENVIRONMENT_ID, &request, &mut ReconnectBackoff::new()),
     )
     .await?;
     match result.expect_err("refresh must stop") {
@@ -202,12 +208,125 @@ async fn refresh_stops_on_lost_ownership_or_ambiguous_failure(
     Ok(())
 }
 
+#[tokio::test]
+async fn renewal_survives_a_refused_registry_connection() -> anyhow::Result<()> {
+    // Reserve the port without listening until the first connection is refused.
+    let socket = TcpSocket::new_v4()?;
+    socket.bind("127.0.0.1:0".parse()?)?;
+    let auth = Arc::new(RegistrationAuthProvider::default());
+    let client =
+        EnvironmentRegistryClient::new(format!("http://{}", socket.local_addr()?), auth.clone())?;
+    let request = renewal_request()?;
+    let mut backoff = ReconnectBackoff::new();
+    let retry = Arc::new(Notify::new());
+    let subscriber = tracing_subscriber::registry().with(RetryObserved(retry.clone()));
+    let mut refresh = Box::pin(
+        client
+            .refresh_rendezvous_url(ENVIRONMENT_ID, &request, &mut backoff)
+            .with_subscriber(subscriber),
+    );
+    // Windows can take more than two seconds to report a refused loopback connection.
+    tokio::select! {
+        notified = timeout(client.connect_timeout, retry.notified()) => notified?,
+        result = &mut refresh => anyhow::bail!("renewal terminated before the registry recovered: {result:?}"),
+    }
+    let server = MockServer::builder()
+        .listener(socket.listen(1)?.into_std()?)
+        .start()
+        .await;
+    Mock::given(wiremock::matchers::body_json(&request))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(SUCCESS_BODY, "application/json"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let renewed = timeout(Duration::from_secs(3), refresh).await??;
+    assert_eq!(renewed, serde_json::from_str(SUCCESS_BODY)?);
+    assert_eq!(auth.calls.load(Ordering::Relaxed), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn renewal_retries_when_the_registry_handshake_stalls() -> anyhow::Result<()> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let client = EnvironmentRegistryClient::new(
+        format!("https://{}", listener.local_addr()?),
+        Arc::new(RegistrationAuthProvider::default()),
+    )?;
+    let request = renewal_request()?;
+    let mut backoff = ReconnectBackoff::new();
+    let stall = async {
+        // Hold the TLS handshake open. The request deadline, not the connector, fails first.
+        let (mut socket, _) = listener.accept().await?;
+        socket.read_u8().await?;
+        tokio::time::pause();
+        advance(client.connect_timeout).await;
+        tokio::time::resume();
+        listener.accept().await?;
+        anyhow::Ok(())
+    };
+    tokio::select! {
+        result = client.refresh_rendezvous_url(ENVIRONMENT_ID, &request, &mut backoff) =>
+            anyhow::bail!("renewal exited while the handshake was stalled: {result:?}"),
+        result = timeout(client.connect_timeout + Duration::from_secs(5), stall) => result?,
+    }
+}
+
+#[test_case::test_case(200, SUCCESS_BODY; "same_owner")]
+#[test_case::test_case(409, r#"{"detail":{"code":"executor_registration_changed"}}"#; "new_owner")]
+#[tokio::test]
+async fn lost_renewal_response_preserves_the_ownership_check(
+    status: u16,
+    body: &'static str,
+) -> anyhow::Result<()> {
+    let server = MockServer::start().await;
+    let client = EnvironmentRegistryClient::new(
+        server.uri(),
+        Arc::new(RegistrationAuthProvider::default()),
+    )?;
+    let request = renewal_request()?;
+    let first = Mock::given(wiremock::matchers::body_json(&request))
+        .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(60)))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount_as_scoped(&server)
+        .await;
+    Mock::given(wiremock::matchers::body_json(&request))
+        .respond_with(ResponseTemplate::new(status).set_body_raw(body, "application/json"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let mut backoff = ReconnectBackoff::new();
+    let mut refresh =
+        Box::pin(client.refresh_rendezvous_url(ENVIRONMENT_ID, &request, &mut backoff));
+    tokio::select! {
+        result = timeout(Duration::from_secs(5), first.wait_until_satisfied()) => result?,
+        result = &mut refresh => anyhow::bail!("renewal ended before the request arrived: {result:?}"),
+    }
+    tokio::time::pause();
+    advance(client.connect_timeout).await;
+    tokio::time::resume();
+    let result = timeout(Duration::from_secs(5), refresh).await?;
+    if status == 200 {
+        assert_eq!(result?, serde_json::from_str(SUCCESS_BODY)?);
+    } else {
+        assert!(matches!(
+            result,
+            Err(ExecServerError::EnvironmentRegistryHttp {
+                status: http::StatusCode::CONFLICT,
+                ..
+            })
+        ));
+    }
+    server.verify().await;
+    Ok(())
+}
+
 struct RetryObserved(Arc<Notify>);
 
 impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for RetryObserved {
     fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
         if event.metadata().target() == "codex_exec_server::remote::registration_retry"
-            && event.metadata().fields().field("retry_attempt").is_some()
+            && event.metadata().fields().field("noise_outcome").is_some()
         {
             self.0.notify_one();
         }
