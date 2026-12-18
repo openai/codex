@@ -76,11 +76,15 @@ impl<H> ConversationState<H> {
 
     /// Pairs host-supplied history with the current progress for subsequent forks.
     pub fn commit_snapshot(&mut self, history: H) {
-        self.checkpoint = Some(ConversationCheckpoint {
+        self.checkpoint = Some(self.checkpoint_with(history));
+    }
+
+    pub(crate) fn checkpoint_with(&self, history: H) -> ConversationCheckpoint<H> {
+        ConversationCheckpoint {
             history,
             cursor: self.cursor,
             completed_review_count: self.completed_review_count,
-        });
+        }
     }
 
     pub fn snapshot(&self) -> Option<&ConversationCheckpoint<H>> {

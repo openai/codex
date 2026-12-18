@@ -16,9 +16,9 @@ use codex_core::guardian_review::PreparedGuardianContext;
 use codex_core::guardian_review::ReviewPreparationError;
 use codex_core::guardian_review::ReviewRetrieval;
 use codex_core::guardian_review::prepare_review_prewarm;
+use codex_guardian_reviewer::GuardianReviewForkSnapshot;
 use codex_guardian_reviewer::ReviewerTasks;
 use codex_guardian_reviewer::SessionDisposition;
-use codex_history::InitialHistory;
 use codex_message_board::AgentMessageBoard;
 use codex_protocol::AgentPath;
 use codex_protocol::ThreadId;
@@ -53,8 +53,7 @@ pub struct ActorReviewer {
 #[derive(Clone)]
 struct ForkPoint {
     runtime: Arc<GuardianReviewSession>,
-    history: Arc<InitialHistory>,
-    has_prior_review_context: bool,
+    snapshot: Option<Arc<GuardianReviewForkSnapshot>>,
     // Number of posts already included in this history.
     delivered: usize,
 }
@@ -241,9 +240,9 @@ impl ActorReviewer {
             setup,
             self,
             self.binding(worker.reader.clone())?,
-            self.lifetime.cancellation.child_token(),
             worker.shadow,
-            /*fork_history*/ None,
+            GuardianReviewSessionKind::TrunkNew,
+            /*snapshot*/ None,
         )
         .await
         .map_err(|_| ReviewPreparationError::ReviewerUnavailable)
@@ -294,29 +293,29 @@ impl ActorReviewer {
         manager: &Arc<ThreadManager>,
         setup: &PreparedGuardianContext,
         worker: &RootWorker,
-        point: ForkPoint,
+        mut point: ForkPoint,
     ) -> Result<PreparedReviewer, ReviewPreparationError> {
         let (binding, through) = self
             .binding(worker.reader.clone())?
             .for_fork()
             .map_err(|_| ReviewPreparationError::EvidenceUnavailable)?;
         let compatible = setup.matches_session_configuration(&point.runtime);
-        let has_prior_review_context = compatible && point.has_prior_review_context;
-        let (history, delivered) = if compatible {
-            ((*point.history).clone(), point.delivered)
+        let (snapshot, delivered) = if compatible {
+            (point.snapshot.take(), point.delivered)
         } else {
             // A fresh conversation replays the actor's inbox just like a replacement reviewer.
-            (InitialHistory::New, 0)
+            (None, 0)
         };
         drop(point);
+        let has_prior_review_context = snapshot.is_some();
         let mut conversation = Conversation::start(
             manager,
             setup,
             self,
             binding,
-            self.lifetime.cancellation.child_token(),
             worker.shadow,
-            Some(history),
+            GuardianReviewSessionKind::EphemeralForked,
+            snapshot.map(Arc::unwrap_or_clone),
         )
         .await
         .map_err(|_| ReviewPreparationError::ReviewerUnavailable)?;
@@ -370,15 +369,14 @@ impl ActorReviewer {
                 .map_err(|_| ReviewPreparationError::DeliveryFailed)?;
             let has_prior_review_context =
                 matches!(conversation.kind, GuardianReviewSessionKind::TrunkReused);
-            let history = if !has_prior_review_context {
-                InitialHistory::New
+            let snapshot = if has_prior_review_context {
+                Some(Arc::new(conversation.runtime.fork_snapshot().await))
             } else {
-                conversation.runtime.fork_history().await
+                None
             };
             let checkpoint = Arc::new(ForkPoint {
                 runtime: Arc::clone(&conversation.runtime),
-                history: Arc::new(history),
-                has_prior_review_context,
+                snapshot,
                 delivered: conversation.delivered,
             });
             *active = Arc::downgrade(&checkpoint);

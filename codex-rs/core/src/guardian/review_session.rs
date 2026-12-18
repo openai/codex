@@ -797,9 +797,10 @@ pub(super) struct PreparedVerdictTurn {
 }
 
 impl GuardianReviewSession {
-    /// Capture the idle reviewer's model window before admitting a new action.
-    pub async fn fork_history(&self) -> InitialHistory {
-        InitialHistory::Forked(self.session.guardian_fork_history().await)
+    /// Pair the idle reviewer's window with its cursor before the next review starts.
+    pub async fn fork_snapshot(&self) -> GuardianReviewForkSnapshot {
+        let items = self.session.guardian_fork_history().await;
+        self.state.lock().await.fork_snapshot(items)
     }
 
     /// Returns the included optional input count, or None if finalization never admitted the request.

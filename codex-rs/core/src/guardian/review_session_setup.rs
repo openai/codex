@@ -54,7 +54,11 @@ impl PreparedGuardianContext {
         } else {
             None
         };
-        let parent_compaction = context_policy.parent_compaction(history.annotated_items())?;
+        // Board-backed reviewers may inherit reviewer history, never the agent's
+        // compaction summary as a fallback when a fork has no transcript cursor.
+        let parent_compaction = context_policy
+            .parent_compaction(history.annotated_items())?
+            .filter(|_| uses_root_evidence);
         let mut instructions = parent.inherited_instructions().await;
         context.capture_project_instructions(&parent).await;
         instructions.project_snapshot = context.project_instructions.clone();

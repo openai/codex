@@ -160,14 +160,21 @@ impl GuardianReviewState {
             self.transcript_source = None;
             self.last_admitted_node_repl_response_sequence = 0;
         }
-        let last_admitted_node_repl_response_sequence =
-            self.last_admitted_node_repl_response_sequence;
-        let transcript_source = self.transcript_source;
-        self.conversation.commit_snapshot(GuardianReviewHistory {
+        self.conversation.commit_snapshot(self.fork_history(items));
+    }
+
+    /// Capture a fork without replacing the live reviewer's committed checkpoint.
+    pub fn fork_snapshot(&self, items: Vec<RolloutItem>) -> GuardianReviewForkSnapshot {
+        self.conversation.checkpoint_with(self.fork_history(items))
+    }
+
+    fn fork_history(&self, items: Vec<RolloutItem>) -> GuardianReviewHistory {
+        GuardianReviewHistory {
             initial_history: InitialHistory::Forked(items),
-            transcript_source,
-            last_admitted_node_repl_response_sequence,
-        });
+            transcript_source: self.transcript_source,
+            last_admitted_node_repl_response_sequence: self
+                .last_admitted_node_repl_response_sequence,
+        }
     }
 }
 

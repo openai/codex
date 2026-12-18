@@ -38,9 +38,11 @@ async fn only_fresh_reviews_start_a_nonblocking_shadow(
     let replies = stop_gates
         .into_iter()
         .chain([gate, fork_gate, second_gate])
+        .map(Some)
+        .chain([None])
         .map(|gate| {
             vec![StreamingSseChunk {
-                gate: Some(gate),
+                gate,
                 body: denial.clone(),
             }]
         });
@@ -249,11 +251,14 @@ async fn only_fresh_reviews_start_a_nonblocking_shadow(
             .requests()
             .into_iter()
             .rev()
-            .map(|request| request.body_json())
-            .find(|body| body["tools"].to_string().contains("guardian_board"))
+            .find(|request| {
+                request.body_json()["tools"]
+                    .to_string()
+                    .contains("guardian_board")
+            })
             .expect("shadow reviewer request")
     };
-    let shadow = latest_shadow();
+    let shadow = latest_shadow().body_json();
     let metadata = &shadow["client_metadata"];
     let turn_metadata: Value = serde_json::from_str(
         metadata["x-codex-turn-metadata"]
@@ -265,7 +270,7 @@ async fn only_fresh_reviews_start_a_nonblocking_shadow(
     // Both the live action and its temporary shadow can finish before the held verdict.
     let overlapping = check(&mut app, "overlap", "Check while the reviewer is busy.").await?;
     timeout(TIMEOUT, stream.wait_for_request_count(/*count*/ 6)).await?;
-    let fork = latest_shadow();
+    let fork = latest_shadow().body_json();
     let fork_id = fork["client_metadata"]["thread_id"]
         .as_str()
         .expect("fork ID");
@@ -288,10 +293,24 @@ async fn only_fresh_reviews_start_a_nonblocking_shadow(
         assert_eq!(verdict["fields"]["outcome"], "Deny");
     }
 
-    // Fail intake only after the next shadow has started.
+    // This time the busy reviewer has a completed verdict for the fork to inherit.
     let in_flight = check(&mut app, "in-flight", "Check before intake stops.").await?;
     timeout(TIMEOUT, stream.wait_for_request_count(/*count*/ 7)).await?;
-    assert_eq!(latest_shadow()["client_metadata"]["thread_id"], shadow_id);
+    assert_eq!(
+        latest_shadow().body_json()["client_metadata"]["thread_id"],
+        shadow_id
+    );
+    check(&mut app, "after", "Check while the reviewer is busy again.").await?;
+    timeout(TIMEOUT, stream.wait_for_request_count(/*count*/ 8)).await?;
+    let fork = latest_shadow();
+    assert_ne!(fork.body_json()["client_metadata"]["thread_id"], shadow_id);
+    let input = fork.message_input_texts("user").join("\n");
+    // The first result was in the completed review. The others arrived after its snapshot.
+    for id in [STOP_AFTER_APPROVAL, "check", "overlap", "in-flight"] {
+        let result = format!(r#""echoed":"{id}""#);
+        assert_eq!(input.matches(&result).count(), 1, "{result}");
+    }
+
     app.start_turn_and_wait_for_completion(turn(STOP_INTAKE))
         .await?;
     app.wait_for_stderr_line("Guardian housekeeping stopped", TIMEOUT)
@@ -311,7 +330,7 @@ async fn only_fresh_reviews_start_a_nonblocking_shadow(
     drop(hold);
     check(&mut app, "next", "Check again.").await?;
     app.shutdown_gracefully().await?;
-    assert_eq!(stream.requests().await.len(), 7);
+    assert_eq!(stream.requests().await.len(), 8);
     assert!(
         codex_core::find_thread_path_by_id_str(home.path(), shadow_id, /*state_db_ctx*/ None)
             .await?
