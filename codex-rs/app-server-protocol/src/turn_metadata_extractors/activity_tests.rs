@@ -46,3 +46,12 @@ fn commentary_is_distinct_from_reasoning_and_visible_messages() {
     assert_eq!(message("I checked 【/repo/brief.pdf†L1】"), None);
     assert_eq!(message(":codex-file-citation{path=brief.pdf}"), None);
 }
+
+#[test]
+fn viewed_image_requires_the_full_turn_even_when_the_owner_is_known() {
+    let image = from_value(json!({
+        "type": "imageView", "id": "view", "path": "/a.png", "pathUri": "env://build/a.png"
+    }))
+    .unwrap();
+    assert_eq!(extract(image, /*in_summary*/ true), None);
+}

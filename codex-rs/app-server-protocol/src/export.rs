@@ -2451,7 +2451,12 @@ mod tests {
                     || (path == Path::new("v2/ThreadUsage.ts")
                         && field_prefix.trim() == "nativeUsageUsdMicros?")
                     || (path == Path::new("v2/ThreadItem.ts")
-                        && matches!(field_prefix.trim(), "startedAtMs?" | "completedAtMs?"))
+                        && matches!(field_prefix.trim(), "startedAtMs?" | "completedAtMs?" | "pathUri?"))
+                    || ((path == Path::new("ImageGenerationItem.ts")
+                        || path == Path::new("v2/ThreadTurnMetadataGeneratedImage.ts"))
+                        && field_prefix.trim() == "savedPathUri?")
+                    || (path == Path::new("ImageGenerationInputImage.ts")
+                        && field_prefix.trim() == "pathUri?")
                     // Clients pass history items to TurnToolOutput helpers. Older servers omit
                     // the kind and current servers return null for unclassified outputs.
                     || ((path == Path::new("v2/ThreadItem.ts")

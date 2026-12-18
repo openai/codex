@@ -212,6 +212,7 @@ impl ViewImageHandler {
         }
 
         let item = TurnItem::ImageView(ImageViewItem {
+            environment_id: None,
             id: call_id.into(),
             path: path_uri,
         });

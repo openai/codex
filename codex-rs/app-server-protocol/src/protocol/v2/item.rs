@@ -60,6 +60,8 @@ use codex_protocol::protocol::SubAgentActivityKind as CoreSubAgentActivityKind;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_path_uri::EnvironmentPathUri;
 use codex_utils_path_uri::LegacyAppPathString;
+use codex_utils_path_uri::PathConvention;
+use codex_utils_path_uri::PathUri;
 use serde::Deserialize;
 use serde::Serialize;
 use serde_json::Value as JsonValue;
@@ -277,13 +279,35 @@ pub struct ThreadItem<Payload = ThreadItemPayload> {
 }
 
 impl ThreadItem {
-    /// Creates an item with no recorded start or completion time.
-    pub fn untimed(payload: ThreadItemPayload) -> Self {
+    /// Prepares the payload for clients without changing recorded timestamps.
+    pub fn new(
+        mut payload: ThreadItemPayload,
+        started_at_ms: Option<i64>,
+        completed_at_ms: Option<i64>,
+    ) -> Self {
+        // Older readers require a native savedPath. Keep a foreign name for
+        // display only when the file URI doesn't already identify it.
+        if let ThreadItemPayload::ImageGeneration(image) = &mut payload {
+            let foreign = image.saved_path.take_if(|path| {
+                !path.as_path().is_absolute()
+                    || path.infer_absolute_path_convention() != Some(PathConvention::native())
+            });
+            if let (Some(path), None) = (foreign, &image.saved_path_uri) {
+                image.saved_path_display = Some(path.into_string().into_boxed_str());
+            }
+        }
         Self {
             payload,
-            started_at_ms: None,
-            completed_at_ms: None,
+            started_at_ms,
+            completed_at_ms,
         }
+    }
+
+    /// Creates an item with no recorded start or completion time.
+    pub fn untimed(payload: ThreadItemPayload) -> Self {
+        Self::new(
+            payload, /*started_at_ms*/ None, /*completed_at_ms*/ None,
+        )
     }
 
     fn completed(
@@ -291,12 +315,12 @@ impl ThreadItem {
         started_at_ms: Option<i64>,
         completed_at_ms: i64,
     ) -> Self {
-        Self {
+        // Older rollout events default a missing completion time to zero.
+        Self::new(
             payload,
             started_at_ms,
-            // Older rollout events default a missing completion time to zero.
-            completed_at_ms: (completed_at_ms != 0).then_some(completed_at_ms),
-        }
+            (completed_at_ms != 0).then_some(completed_at_ms),
+        )
     }
 
     pub fn id(&self) -> &str {
@@ -519,6 +543,8 @@ pub enum ThreadItemPayload {
     ImageView {
         id: String,
         path: LegacyAppPathString,
+        #[ts(optional, as = "Option<Option<EnvironmentPathUri>>")]
+        path_uri: Option<EnvironmentPathUri>,
     },
     Sleep(SleepItem),
     ImageGeneration(ImageGenerationItem),
@@ -561,6 +587,11 @@ pub struct HookPromptFragment {
 }
 
 impl ThreadItemPayload {
+    pub(crate) fn image_view(id: String, path: &PathUri, environment_id: Option<String>) -> Self {
+        let (path, path_uri) = LegacyAppPathString::with_file_reference(path, environment_id);
+        Self::ImageView { id, path, path_uri }
+    }
+
     pub fn id(&self) -> &str {
         match self {
             Self::UserMessage { id, .. }
@@ -1106,10 +1137,9 @@ impl From<CoreTurnItem> for ThreadItemPayload {
                 action: Some(web_search_action_from_core(search.action)),
                 results: search.results,
             }),
-            CoreTurnItem::ImageView(image) => Self::ImageView {
-                id: image.id,
-                path: image.path.into(),
-            },
+            CoreTurnItem::ImageView(image) => {
+                Self::image_view(image.id, &image.path, image.environment_id)
+            }
             CoreTurnItem::Extension(extension) => match extension {
                 ExtensionItem::ImageGeneration(item) => Self::ImageGeneration(item),
                 ExtensionItem::Sleep(item) => Self::Sleep(item),
@@ -1124,7 +1154,9 @@ impl From<CoreTurnItem> for ThreadItemPayload {
                 },
                 transparent_background: None,
                 failure: None,
-                saved_path: image.saved_path,
+                saved_path: image.saved_path.map(Into::into),
+                saved_path_display: None,
+                saved_path_uri: None,
                 input_images: Vec::new(),
                 imagegen_request_id: None,
                 generation_id: None,
@@ -1488,11 +1520,7 @@ impl ItemStartedNotification {
             thread_id,
             turn_id,
             started_at_ms,
-            item: ThreadItem {
-                payload,
-                started_at_ms: Some(started_at_ms),
-                completed_at_ms: None,
-            },
+            item: ThreadItem::new(payload, Some(started_at_ms), /*completed_at_ms*/ None),
         }
     }
 }

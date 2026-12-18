@@ -218,6 +218,9 @@ async fn standalone_image_generation_returns_saved_path_hint_to_model(
         }
     );
     assert_eq!(transparent_background, Some(false));
+    let saved_path = saved_path
+        .to_inferred_abs_path()
+        .context("expected local output")?;
     let expected_codex_home = AbsolutePathBuf::try_from(codex_home.path().canonicalize()?)?;
     assert!(
         saved_path
@@ -365,6 +368,7 @@ async fn transparent_image_preserves_output_metadata_and_persisted_history(
             arguments["referenced_image_paths"] = json!([path]);
             mount_image_edit_response(&server).await;
             vec![ImageGenerationInputImage {
+                path_uri: None,
                 path: path.into(),
                 sha256: format!("{:x}", Sha256::digest(TINY_PNG_BYTES)),
             }]
@@ -507,7 +511,7 @@ async fn workspace_image_can_be_edited_at_the_reported_path(sandbox: SandboxMode
 
     start_image_generation_turn(&mut app, workspace_image_params(sandbox)).await?;
     let original = completed_image(&mut app).await?;
-    assert_eq!(original.saved_path.as_ref(), Some(&path));
+    assert_eq!(original.saved_path, Some(path.clone().into()));
     let edit = completed_image(&mut app).await?;
     timeout(
         DEFAULT_READ_TIMEOUT,
@@ -524,6 +528,7 @@ async fn workspace_image_can_be_edited_at_the_reported_path(sandbox: SandboxMode
     assert_eq!(
         edit.input_images,
         vec![ImageGenerationInputImage {
+            path_uri: None,
             path: path.into(),
             sha256: format!("{:x}", Sha256::digest(TINY_PNG_BYTES)),
         }]
@@ -850,6 +855,8 @@ async fn standalone_image_generation_failure_emits_terminal_item(
     assert_eq!(
         completed.item.payload,
         ThreadItemPayload::ImageGeneration(ImageGenerationItem {
+            saved_path_display: None,
+            saved_path_uri: None,
             id: call_id.to_string(),
             status: "failed".to_string(),
             revised_prompt: Some("paint a blue whale".to_string()),
@@ -1077,6 +1084,7 @@ async fn standalone_image_edit_uses_attached_model_visible_image(
     assert_eq!(
         completed_image.input_images,
         vec![ImageGenerationInputImage {
+            path_uri: None,
             path: expected_input_path.expect("input path").into(),
             sha256: format!("{:x}", Sha256::digest(TINY_PNG_BYTES)),
         }]
@@ -1385,7 +1393,11 @@ text(imagegen.description);
     let ThreadItemPayload::ImageGeneration(image) = completed.item.payload else {
         panic!("expected a completed image generation item");
     };
-    let saved_path = image.saved_path.clone().context("GIF should be saved")?;
+    let saved_path = image
+        .saved_path
+        .as_ref()
+        .and_then(codex_utils_path_uri::LegacyAppPathString::to_inferred_abs_path)
+        .context("GIF should be saved")?;
     assert_eq!(
         image,
         ImageGenerationItem {
@@ -1397,7 +1409,9 @@ text(imagegen.description);
             },
             transparent_background: Some(false),
             failure: None,
-            saved_path: Some(saved_path.clone()),
+            saved_path_display: None,
+            saved_path_uri: None,
+            saved_path: Some(saved_path.clone().into()),
             input_images: Vec::new(),
             imagegen_request_id: None,
             generation_id: None,

@@ -115,6 +115,8 @@ mod tests {
                 duration_ms: Some(8),
             },
             ThreadItemPayload::ImageGeneration(ImageGenerationItem {
+                saved_path_display: None,
+                saved_path_uri: None,
                 id: "ig-1".to_string(),
                 status: "completed".to_string(),
                 revised_prompt: Some("revised".to_string()),
@@ -123,7 +125,7 @@ mod tests {
                 },
                 transparent_background: None,
                 failure: None,
-                saved_path: Some(test_path_buf("/tmp/ig-1.png").abs()),
+                saved_path: Some(test_path_buf("/tmp/ig-1.png").abs().into()),
                 input_images: Vec::new(),
                 imagegen_request_id: None,
                 generation_id: None,

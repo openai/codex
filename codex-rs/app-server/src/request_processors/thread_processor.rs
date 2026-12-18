@@ -6820,11 +6820,7 @@ fn paginated_history_list_error(err: ThreadStoreError) -> JSONRPCErrorError {
 }
 
 fn stored_thread_item_to_api_item(stored: codex_thread_store::StoredThreadItem) -> ThreadItem {
-    ThreadItem {
-        payload: stored.payload,
-        started_at_ms: stored.started_at_ms,
-        completed_at_ms: stored.completed_at_ms,
-    }
+    ThreadItem::new(stored.payload, stored.started_at_ms, stored.completed_at_ms)
 }
 
 fn defer_item_output(item: &mut ThreadItemPayload, options: &ThreadItemOutputDeferral) -> bool {

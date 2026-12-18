@@ -486,7 +486,8 @@ impl ImageGenerationItem {
             },
             transparent_background: None,
             failure: None,
-            saved_path: self.saved_path.clone(),
+            saved_path: self.saved_path.clone().map(Into::into),
+            saved_path_uri: None,
             input_images: Vec::new(),
             generation_id: None,
             image_metadata: Default::default(),
@@ -586,6 +587,7 @@ impl TurnItem {
             TurnItem::WebSearch(item) => vec![item.as_legacy_event()],
             TurnItem::ImageView(item) => {
                 vec![EventMsg::ViewImageToolCall(ViewImageToolCallEvent {
+                    environment_id: item.environment_id.clone(),
                     call_id: item.id.clone(),
                     path: item.path.clone(),
                 })]

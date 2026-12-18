@@ -3434,6 +3434,7 @@ fn append_resume_redaction_history(
             }),
         }),
         EventMsg::ImageGenerationEnd(ImageGenerationEndEvent {
+            saved_path_uri: None,
             call_id: "ig-1".to_string(),
             status: "completed".to_string(),
             revised_prompt: Some("secret revised prompt".to_string()),
@@ -3442,7 +3443,7 @@ fn append_resume_redaction_history(
             },
             transparent_background: None,
             failure: None,
-            saved_path: Some(test_absolute_path("/tmp/ig-1.png")),
+            saved_path: Some(test_absolute_path("/tmp/ig-1.png").into()),
             input_images: Vec::new(),
             generation_id: None,
             image_metadata: Default::default(),

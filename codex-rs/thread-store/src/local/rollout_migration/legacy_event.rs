@@ -251,6 +251,8 @@ pub(super) fn completed_item(
                 transparent_background: event.transparent_background,
                 failure: event.failure.clone(),
                 saved_path: event.saved_path.clone(),
+                saved_path_display: None,
+                saved_path_uri: event.saved_path_uri.clone(),
                 input_images: event.input_images.clone(),
                 imagegen_request_id: None,
                 generation_id: event.generation_id.clone(),

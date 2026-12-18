@@ -1,4 +1,5 @@
 use codex_utils_absolute_path::AbsolutePathBuf;
+use codex_utils_path_uri::EnvironmentPathUri;
 use codex_utils_path_uri::LegacyAppPathString;
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -30,6 +31,8 @@ pub enum ImageGenerationFailure {
 #[ts(rename_all = "camelCase")]
 pub struct ImageGenerationInputImage {
     pub path: LegacyAppPathString,
+    #[ts(optional, as = "Option<Option<EnvironmentPathUri>>")]
+    pub path_uri: Option<EnvironmentPathUri>,
     /// Lowercase SHA-256 of the file bytes read before image normalization.
     pub sha256: String,
 }
@@ -52,9 +55,22 @@ pub struct ImageGenerationItem {
     pub transparent_background: Option<bool>,
     #[serde(default)]
     pub failure: Option<ImageGenerationFailure>,
+    /// Absolute spelling on the producing machine, which can run another OS.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_saved_image_path",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "Option<AbsolutePathBuf>")]
+    #[ts(as = "Option<AbsolutePathBuf>", optional)]
+    pub saved_path: Option<LegacyAppPathString>,
+    #[ts(optional, as = "Option<Option<EnvironmentPathUri>>")]
+    pub saved_path_uri: Option<Box<EnvironmentPathUri>>,
+    /// Original spelling for display only when the file's machine is unknown
+    /// and the legacy savedPath field cannot represent the path on this OS.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
-    pub saved_path: Option<AbsolutePathBuf>,
+    pub saved_path_display: Option<Box<str>>,
     /// Observed file inputs for a completed generation, absent on older items.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(as = "Option<_>", optional)]
@@ -75,6 +91,24 @@ pub struct ImageGenerationItem {
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     #[ts(as = "Option<_>", optional)]
     pub image_metadata: Map<String, Value>,
+}
+
+/// Keep the producer's absolute path on the wire. A Windows reader must be
+/// able to replay a POSIX receipt and vice versa. Never resolve a relative
+/// spelling against a deserializer's working directory.
+pub fn deserialize_saved_image_path<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<LegacyAppPathString>, D::Error> {
+    let path = Option::<LegacyAppPathString>::deserialize(deserializer)?;
+    if let Some(path) = &path
+        && (path.as_str().contains('\0')
+            || (!path.as_str().starts_with('/') && path.to_inferred_path_uri().is_none()))
+    {
+        return Err(serde::de::Error::custom(
+            "expected an absolute saved image path",
+        ));
+    }
+    Ok(path)
 }
 
 /// Either inline generated-image data or its durable attachment-store identity.

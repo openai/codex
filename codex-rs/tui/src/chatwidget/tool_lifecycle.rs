@@ -36,7 +36,9 @@ impl ChatWidget {
             item.id,
             &item.status,
             item.revised_prompt,
-            item.saved_path,
+            item.saved_path
+                .as_ref()
+                .and_then(LegacyAppPathString::to_inferred_abs_path),
         );
         if self.local_settings.transcript_mode.is_owned()
             && !turn_id.is_empty()

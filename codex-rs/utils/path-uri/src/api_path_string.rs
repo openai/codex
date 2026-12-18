@@ -1,3 +1,4 @@
+use crate::EnvironmentPathUri;
 use crate::PathConvention;
 use crate::PathUri;
 use crate::PathUriParseError;
@@ -84,6 +85,40 @@ impl LegacyAppPathString {
             PathConvention::Windows => render_windows_path(path),
         }
         .map(Self)
+    }
+
+    /// Return native text only if it still names the same file. Comparing
+    /// path components allows equivalent URL escapes, such as `(` and `%28`.
+    pub fn from_path_uri_exact(path: &PathUri, convention: PathConvention) -> Option<Self> {
+        let native = Self::from_path_uri(path, convention).ok()?;
+        let parsed = native.to_path_uri(convention).ok()?;
+        parsed
+            .relative_path_from(path)?
+            .is_empty()
+            .then_some(native)
+    }
+
+    /// Render exact native text using the path convention encoded by the URI.
+    pub fn from_inferred_path_uri_exact(path: &PathUri) -> Option<Self> {
+        Self::from_path_uri_exact(path, path.infer_path_convention()?)
+    }
+
+    /// Keep a successful image read visible even if there is no safe link.
+    /// A remote filename alone could open a different file on this computer.
+    pub fn with_file_reference(
+        path: &PathUri,
+        owner: Option<String>,
+    ) -> (Self, Option<EnvironmentPathUri>) {
+        let remote = owner.as_deref().is_some_and(|id| id != "local");
+        let link = owner
+            .and_then(|id| EnvironmentPathUri::new(id, path.clone()).ok())
+            .filter(|uri| uri.path().check_file_link_target().is_ok());
+        let label = Self::from_inferred_path_uri_exact(path)
+            .unwrap_or_else(|| Self::from_string(path.to_string()));
+        if remote && link.is_none() {
+            return (Self::from_string(format!("[remote] {label}")), None);
+        }
+        (label, link)
     }
 
     /// Parses this API string as an absolute path using the requested native

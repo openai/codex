@@ -6,7 +6,7 @@ use codex_protocol::items::CollabAgentTool;
 use codex_protocol::items::TurnItem;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::protocol::ExecCommandSource;
-use codex_utils_absolute_path::AbsolutePathBuf;
+use codex_utils_path_uri::LegacyAppPathString;
 use std::collections::HashSet;
 
 // Some older completions kept "generating" even after returning and saving the image.
@@ -14,7 +14,7 @@ use std::collections::HashSet;
 pub(super) fn image_succeeded(
     status: &str,
     image: &GeneratedImageRef,
-    saved_path: Option<&AbsolutePathBuf>,
+    saved_path: Option<&LegacyAppPathString>,
 ) -> bool {
     status == "completed"
         || (status == "generating"

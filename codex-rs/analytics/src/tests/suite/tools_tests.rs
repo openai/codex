@@ -993,6 +993,8 @@ async fn image_generation_events_preserve_transparent_background_metadata() {
         .await;
 
         let item = ThreadItemPayload::ImageGeneration(ImageGenerationItem {
+            saved_path_display: None,
+            saved_path_uri: None,
             id: "image-1".to_string(),
             status: status.to_string(),
             revised_prompt: None,

@@ -2,6 +2,7 @@
 
 use crate::JsonSchema;
 use crate::TS;
+use codex_utils_path_uri::EnvironmentPathUri;
 use codex_utils_path_uri::LegacyAppPathString;
 use serde::Deserialize;
 use serde::Serialize;
@@ -386,6 +387,8 @@ pub struct ThreadTurnMetadataGeneratedImage {
     pub status: String,
     pub file_id: Option<String>,
     pub saved_path: Option<LegacyAppPathString>,
+    #[ts(optional, as = "Option<Option<EnvironmentPathUri>>")]
+    pub saved_path_uri: Option<Box<EnvironmentPathUri>>,
     pub has_panorama_prompt: Option<bool>,
     pub failure: Option<super::ImageGenerationFailure>,
     pub transparent_background: Option<bool>,

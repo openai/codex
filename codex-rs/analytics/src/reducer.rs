@@ -3499,7 +3499,8 @@ fn tool_item_event(input: ToolItemEventInput<'_>) -> Option<TrackEventRequest> {
                     event_params: CodexImageGenerationEventParams {
                         base,
                         revised_prompt_present: item.revised_prompt.is_some(),
-                        saved_path_present: item.saved_path.is_some(),
+                        saved_path_present: item.saved_path.is_some()
+                            || item.saved_path_uri.is_some(),
                         transparent_background: item.transparent_background,
                         imagegen_request_id: item.imagegen_request_id.clone(),
                         generation_id: item.generation_id.clone(),

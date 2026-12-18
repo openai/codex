@@ -137,6 +137,8 @@ fn tool_and_notice_projection_uses_normal_transcript_presentation() {
         transparent_background: None,
         failure: None,
         saved_path: None,
+        saved_path_display: None,
+        saved_path_uri: None,
         input_images: Vec::new(),
         imagegen_request_id: None,
         generation_id: None,
@@ -157,6 +159,7 @@ fn tool_and_notice_projection_uses_normal_transcript_presentation() {
             results: None,
         }),
         ThreadItemPayload::ImageView {
+            path_uri: None,
             id: "view-1".to_string(),
             path: LegacyAppPathString::from_string("diagram.png".to_string()),
         },

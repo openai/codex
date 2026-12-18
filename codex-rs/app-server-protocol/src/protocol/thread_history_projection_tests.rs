@@ -199,6 +199,39 @@ fn projects_completed_canonical_turn_items() {
 }
 
 #[test]
+fn foreign_saved_image_keeps_its_location_in_shared_history() {
+    let cases: &[(&str, &str)] = if cfg!(windows) {
+        &[("/work/a.png", "env://build/work/a.png")]
+    } else {
+        &[
+            (r"C:\work\a.png", "env://build/C:/work/a.png"),
+            ("//server/share/a.png", "env://build//server/share/a.png"),
+        ]
+    };
+    for &(path, uri) in cases {
+        for (owner, display) in [(Some(uri), None), (None, Some(path))] {
+            let item: TurnItem = serde_json::from_value(serde_json::json!({
+                "type": "Extension", "kind": "image_gen.generation",
+                "id": "image", "status": "completed", "result": "",
+                "savedPath": path, "savedPathUri": owner,
+            }))
+            .unwrap();
+            let changes = project(item_completed(ThreadId::default(), "turn", item.clone()));
+            let payload = ThreadItemPayload::from(item);
+            assert_eq!(serde_json::to_value(&payload).unwrap()["savedPath"], path);
+            assert_eq!(
+                changes.changed_items[0].item.payload,
+                ThreadItem::untimed(payload).payload
+            );
+            let cached = serde_json::to_value(&changes.changed_items[0].item.payload).unwrap();
+            assert!(cached.get("savedPath").is_none());
+            assert_eq!(cached["savedPathUri"], serde_json::json!(owner));
+            assert_eq!(cached["savedPathDisplay"], serde_json::json!(display));
+        }
+    }
+}
+
+#[test]
 fn projects_optional_completed_item_lifecycle_timestamps() {
     let item = TurnItem::UserMessage(UserMessageItem {
         id: "user-1".to_string(),

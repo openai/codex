@@ -876,6 +876,7 @@ pub(super) fn handle_view_image_tool_call(
             thread_id(chat),
             "turn-1".to_string(),
             AppServerThreadItemPayload::ImageView {
+                path_uri: None,
                 id: call_id.into(),
                 path: path.into(),
             },
@@ -906,7 +907,9 @@ pub(super) fn handle_image_generation_end(
                 },
                 transparent_background: None,
                 failure: None,
-                saved_path,
+                saved_path: saved_path.map(Into::into),
+                saved_path_display: None,
+                saved_path_uri: None,
                 input_images: Vec::new(),
                 imagegen_request_id: None,
                 generation_id: None,

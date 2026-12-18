@@ -268,9 +268,13 @@ fn item_entries(cwd: Option<&PathUri>, item: &ThreadItemPayload, entries: &mut V
             }
         }
         ThreadItemPayload::ImageGeneration(image) if image.status == "completed" => {
-            for path in image.saved_path.iter().filter_map(|path| path.to_str()) {
+            if let Some(path) = &image.saved_path
+                && cwd.is_none_or(|dir| {
+                    dir.infer_path_convention() == path.infer_absolute_path_convention()
+                })
+            {
                 found(FileLink {
-                    path: path.to_owned(),
+                    path: path.as_str().to_owned(),
                     location: None,
                 });
             }

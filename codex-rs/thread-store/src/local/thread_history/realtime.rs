@@ -177,11 +177,11 @@ LIMIT ?7
                 1 => ThreadTimelineEntry::Item {
                     position,
                     turn_id: turn_id.ok_or_else(|| thread_history_error("missing turn ID"))?,
-                    item: Box::new(ThreadItem {
-                        payload: serde_json::from_str(&item_json).map_err(thread_history_error)?,
+                    item: Box::new(ThreadItem::new(
+                        serde_json::from_str(&item_json).map_err(thread_history_error)?,
                         started_at_ms,
                         completed_at_ms,
-                    }),
+                    )),
                 },
                 2 => ThreadTimelineEntry::Realtime {
                     position,

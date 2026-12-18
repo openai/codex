@@ -15,14 +15,16 @@ fn generated_image_preserves_prompt_presence_without_prompt_or_pixels() {
     ] {
         let image = from_value(json!({
             "type": "imageGeneration", "id": "image", "status": "completed",
-            "result": "private pixels", "generationId": "gen", "revisedPrompt": prompt
+            "result": "private pixels", "generationId": "gen", "revisedPrompt": prompt,
+            "savedPathUri": "env://build/work/image.png"
         }))
         .unwrap();
         assert_eq!(
             to_value(extract(image, /*in_summary*/ false)).unwrap(),
             json!([{
                 "type": "generatedImage", "status": "completed", "fileId": null,
-                "savedPath": null, "hasPanoramaPrompt": panorama, "failure": null,
+                "savedPath": null, "savedPathUri": "env://build/work/image.png",
+                "hasPanoramaPrompt": panorama, "failure": null,
                 "transparentBackground": null
             }])
         );

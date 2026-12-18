@@ -15,7 +15,8 @@ pub(super) fn collect(image: ImageGenerationItem, records: &mut Records) {
         ThreadTurnMetadataGeneratedImage {
             file_id,
             status: image.status,
-            saved_path: image.saved_path.map(Into::into),
+            saved_path: image.saved_path,
+            saved_path_uri: image.saved_path_uri,
             has_panorama_prompt: image.revised_prompt.map(|mut prompt| {
                 prompt.make_ascii_lowercase();
                 prompt.contains("360")

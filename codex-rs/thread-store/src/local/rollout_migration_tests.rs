@@ -55,7 +55,7 @@ use codex_rollout::RetainedContextEvent;
 use codex_rollout::RolloutConfig;
 use codex_rollout::RolloutItem;
 use codex_rollout::RolloutLine;
-use codex_utils_absolute_path::AbsolutePathBuf;
+use codex_utils_path_uri::LegacyAppPathString;
 use pretty_assertions::assert_eq;
 use serde_json::json;
 use tempfile::TempDir;
@@ -586,6 +586,8 @@ async fn migration_preserves_image_generation_failure_metadata() {
             resets_at: Some(1_786_150_800),
         }),
         saved_path: None,
+        saved_path_display: None,
+        saved_path_uri: None,
         input_images: Vec::new(),
         imagegen_request_id: None,
         generation_id: None,
@@ -600,6 +602,7 @@ async fn migration_preserves_image_generation_failure_metadata() {
             transparent_background: expected_item.transparent_background,
             failure: expected_item.failure.clone(),
             saved_path: expected_item.saved_path.clone(),
+            saved_path_uri: expected_item.saved_path_uri.clone(),
             input_images: Vec::new(),
             generation_id: expected_item.generation_id.clone(),
             image_metadata: expected_item.image_metadata.clone(),
@@ -650,11 +653,19 @@ async fn migration_preserves_image_generation_input_observations() {
         },
         transparent_background: None,
         failure: None,
-        saved_path: None,
+        saved_path: Some(LegacyAppPathString::from_string("/work/out.png")),
+        saved_path_display: None,
+        saved_path_uri: Some(Box::new(
+            "env://build/work/out.png".to_owned().try_into().unwrap(),
+        )),
         input_images: vec![ImageGenerationInputImage {
-            path: AbsolutePathBuf::from_absolute_path(home.path().join("reference.png"))
-                .expect("absolute input path")
-                .into(),
+            path: LegacyAppPathString::from_string("/work/reference.png"),
+            path_uri: Some(
+                "env://build/work/reference.png"
+                    .to_owned()
+                    .try_into()
+                    .unwrap(),
+            ),
             sha256: "ab".repeat(32),
         }],
         imagegen_request_id: None,
@@ -673,6 +684,7 @@ async fn migration_preserves_image_generation_input_observations() {
             transparent_background: expected_item.transparent_background,
             failure: expected_item.failure.clone(),
             saved_path: expected_item.saved_path.clone(),
+            saved_path_uri: expected_item.saved_path_uri.clone(),
             input_images: expected_item.input_images.clone(),
             generation_id: expected_item.generation_id.clone(),
             image_metadata: expected_item.image_metadata.clone(),

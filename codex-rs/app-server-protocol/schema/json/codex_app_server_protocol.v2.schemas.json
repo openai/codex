@@ -11131,6 +11131,16 @@
         "path": {
           "$ref": "#/definitions/LegacyAppPathString"
         },
+        "pathUri": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/EnvironmentPathUri"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "sha256": {
           "description": "Lowercase SHA-256 of the file bytes read before image normalization.",
           "type": "string"
@@ -23308,6 +23318,16 @@
             "path": {
               "$ref": "#/definitions/LegacyAppPathString"
             },
+            "pathUri": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/EnvironmentPathUri"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "type": {
               "enum": [
                 "imageView"
@@ -23424,6 +23444,24 @@
               "anyOf": [
                 {
                   "$ref": "#/definitions/AbsolutePathBuf"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Absolute spelling on the producing machine, which can run another OS."
+            },
+            "savedPathDisplay": {
+              "description": "Original spelling for display only when the file's machine is unknown and the legacy savedPath field cannot represent the path on this OS.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "savedPathUri": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/EnvironmentPathUri"
                 },
                 {
                   "type": "null"
@@ -26839,6 +26877,16 @@
               "anyOf": [
                 {
                   "$ref": "#/definitions/LegacyAppPathString"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "savedPathUri": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/EnvironmentPathUri"
                 },
                 {
                   "type": "null"

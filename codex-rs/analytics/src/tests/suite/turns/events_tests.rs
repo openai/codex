@@ -596,6 +596,10 @@ async fn turn_event_counts_completed_tool_items() {
             transparent_background: None,
             failure: None,
             saved_path: None,
+            saved_path_display: None,
+            saved_path_uri: Some(Box::new(
+                "env://build/work/image.png".to_owned().try_into().unwrap(),
+            )),
             input_images: Vec::new(),
             imagegen_request_id: Some("req-imagegen-123".to_string()),
             generation_id: Some("gen-image-123".to_string()),
@@ -705,6 +709,7 @@ async fn turn_event_counts_completed_tool_items() {
         .expect("image generation event should be emitted");
     let payload =
         serde_json::to_value(image_generation_event).expect("serialize image generation event");
+    assert_eq!(payload["event_params"]["saved_path_present"], json!(true));
     assert_eq!(
         payload["event_params"]["imagegen_request_id"],
         json!("req-imagegen-123")

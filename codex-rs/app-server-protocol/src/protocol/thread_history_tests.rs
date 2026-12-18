@@ -632,11 +632,18 @@ fn indexed_items_stay_with_their_turn_after_rollback() {
 
 #[test]
 fn rebuilds_extension_image_generation_item_from_persisted_completion() {
+    use codex_utils_path_uri::EnvironmentPathUri;
+    use codex_utils_path_uri::PathUri;
+
     let turn_id = "turn-1";
     let thread_id = ThreadId::new();
     let saved_path = test_path_buf("/tmp/image-1.png").abs();
+    let saved_path_uri = Box::new(
+        EnvironmentPathUri::new("output".into(), PathUri::from_abs_path(&saved_path)).unwrap(),
+    );
     let input_images = vec![ImageGenerationInputImage {
         path: test_path_buf("/tmp/reference.png").abs().into(),
+        path_uri: None,
         sha256: "ab".repeat(32),
     }];
     let events = vec![
@@ -655,7 +662,9 @@ fn rebuilds_extension_image_generation_item_from_persisted_completion() {
                     },
                     transparent_background: Some(true),
                     failure: None,
-                    saved_path: Some(saved_path.clone()),
+                    saved_path: Some(saved_path.clone().into()),
+                    saved_path_display: None,
+                    saved_path_uri: Some(saved_path_uri.clone()),
                     input_images: input_images.clone(),
                     imagegen_request_id: None,
                     generation_id: None,
@@ -689,7 +698,9 @@ fn rebuilds_extension_image_generation_item_from_persisted_completion() {
             },
             transparent_background: Some(true),
             failure: None,
-            saved_path: Some(saved_path),
+            saved_path: Some(saved_path.into()),
+            saved_path_display: None,
+            saved_path_uri: Some(saved_path_uri),
             input_images,
             imagegen_request_id: None,
             generation_id: None,
@@ -963,8 +974,10 @@ fn replays_file_backed_image_generation_end_events_into_turn_history() {
                         resets_at: Some(1_786_150_800),
                     },
                 ),
-                saved_path: Some(test_path_buf("/tmp/ig_123.png").abs()),
+                saved_path: Some(test_path_buf("/tmp/ig_123.png").abs().into()),
+                saved_path_uri: None,
                 input_images: vec![ImageGenerationInputImage {
+                    path_uri: None,
                     path: test_path_buf("/tmp/reference.png").abs().into(),
                     sha256: "ab".repeat(32),
                 }],
@@ -1011,11 +1024,14 @@ fn replays_file_backed_image_generation_end_events_into_turn_history() {
                                 resets_at: Some(1_786_150_800),
                             },
                         ),
-                        saved_path: Some(test_path_buf("/tmp/ig_123.png").abs()),
+                        saved_path: Some(test_path_buf("/tmp/ig_123.png").abs().into()),
+                        saved_path_display: None,
+                        saved_path_uri: None,
                         input_images: vec![ImageGenerationInputImage {
-                    path: test_path_buf("/tmp/reference.png").abs().into(),
-                    sha256: "ab".repeat(32),
-                }],
+                            path_uri: None,
+                            path: test_path_buf("/tmp/reference.png").abs().into(),
+                            sha256: "ab".repeat(32),
+                        }],
                         imagegen_request_id: None,
                         generation_id: None,
                         image_metadata,
@@ -3287,4 +3303,41 @@ fn changed_rollout_items_drop_prior_changes_for_removed_turns() {
             removed_turn_ids: vec!["turn-a".into()],
         }
     );
+}
+
+#[test]
+fn viewed_image_never_substitutes_a_different_native_filename() {
+    use codex_protocol::items::ImageViewItem;
+    use codex_utils_path_uri::EnvironmentPathUri;
+    use codex_utils_path_uri::PathUri;
+
+    for (id, file, expected) in [
+        ("build", "file:///D:/repo/chart.png", r"D:\repo\chart.png"),
+        ("build", "file:///D:/NUL.png", r"[remote] D:\NUL.png"),
+        ("build", "file:///tmp/%FE/a.png", "file:///tmp/%FE/a.png"),
+        ("build", "file:///tmp/%EF%BF%BD/a.png", "/tmp/�/a.png"),
+        ("Build_1", "file:///tmp/a.png", "[remote] /tmp/a.png"),
+    ] {
+        let path = PathUri::parse(file).expect("image path");
+        let owner = (!expected.starts_with("[remote] "))
+            .then(|| EnvironmentPathUri::new(id.into(), path.clone()).unwrap());
+        let image = CoreTurnItem::ImageView(ImageViewItem {
+            id: "image".into(),
+            path,
+            environment_id: Some(id.into()),
+        });
+        let mut history = ThreadHistoryBuilder::new();
+        history.handle_event(&turn_started("turn"));
+        for event in image.as_legacy_events(/*show_raw_agent_reasoning*/ false) {
+            history.handle_event(&event);
+        }
+        let live = ThreadItemPayload::from(image);
+        let turn = history.turn_snapshot("turn").expect("replayed turn");
+        assert_eq!(turn.item_payloads().next(), Some(&live));
+        let ThreadItemPayload::ImageView { path, path_uri, .. } = live else {
+            panic!("expected an image");
+        };
+        assert_eq!(path.as_str(), expected);
+        assert_eq!(path_uri, owner);
+    }
 }

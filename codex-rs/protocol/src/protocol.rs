@@ -3290,6 +3290,9 @@ pub struct ImageGenerationBeginEvent {
 #[serde_as]
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema, TS)]
 pub struct ImageGenerationEndEvent {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub saved_path_uri: Option<Box<codex_utils_path_uri::EnvironmentPathUri>>,
     pub call_id: String,
     pub status: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -3303,9 +3306,14 @@ pub struct ImageGenerationEndEvent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub failure: Option<ImageGenerationFailure>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub saved_path: Option<AbsolutePathBuf>,
+    #[serde(
+        default,
+        deserialize_with = "codex_extension_items::image_generation::deserialize_saved_image_path",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "Option<AbsolutePathBuf>")]
+    #[ts(as = "Option<AbsolutePathBuf>", optional)]
+    pub saved_path: Option<LegacyAppPathString>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(as = "Option<_>", optional)]
     pub input_images: Vec<ImageGenerationInputImage>,
@@ -4199,6 +4207,9 @@ pub struct ExecCommandEndEvent {
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema, TS)]
 pub struct ViewImageToolCallEvent {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub environment_id: Option<String>,
     /// Identifier for the originating tool call.
     pub call_id: String,
     /// Filesystem path resolved for the selected environment.
@@ -6074,7 +6085,7 @@ mod tests {
                     }
                 );
                 assert_eq!(
-                    event.saved_path.as_ref().map(AbsolutePathBuf::as_path),
+                    event.saved_path.as_ref().map(LegacyAppPathString::as_path),
                     Some(test_path_buf("/tmp/ig-1.png").as_path())
                 );
             }

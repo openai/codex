@@ -54,7 +54,7 @@ pub(super) fn cells(item: ThreadItemPayload, cwd: &Path) -> TranscriptCells {
                 item.action.unwrap_or(WebSearchAction::Other),
             )))
         }
-        ThreadItemPayload::ImageView { id, path } => {
+        ThreadItemPayload::ImageView { id, path, .. } => {
             cells.push(Arc::new(history_cell::new_view_image_tool_call(id, path)))
         }
         ThreadItemPayload::ImageGeneration(item)
@@ -75,7 +75,9 @@ pub(super) fn cells(item: ThreadItemPayload, cwd: &Path) -> TranscriptCells {
                 item.id,
                 &item.status,
                 item.revised_prompt,
-                item.saved_path,
+                item.saved_path
+                    .as_ref()
+                    .and_then(codex_utils_path_uri::LegacyAppPathString::to_inferred_abs_path),
             )));
         }
         item @ ThreadItemPayload::CollabAgentToolCall { .. } => {
