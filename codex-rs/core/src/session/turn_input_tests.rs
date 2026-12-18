@@ -98,6 +98,75 @@ async fn new_context_request_belongs_to_one_turn_and_window() {
 }
 
 #[tokio::test]
+async fn aborting_a_reservation_keeps_its_input_out_of_the_replacement() {
+    let (session, first, _events) = make_session_and_context_with_rx().await;
+    let reservation = {
+        let mut active = session.active_turn.lock().await;
+        let turn = active.insert(ActiveTurn::default());
+        Arc::clone(&turn.turn_state)
+    };
+    session
+        .inject_if_running(vec![user_message("only for the reservation")])
+        .await
+        .unwrap();
+    session.abort_all_tasks(TurnAbortReason::Replaced).await;
+    assert!(session.active_turn.lock().await.is_none());
+
+    let next = session
+        .new_turn_with_default_settings(first.sub_id.clone(), Default::default())
+        .await;
+    session
+        .spawn_task(Arc::clone(&next), Vec::new(), NeverEndingTask::regular())
+        .await;
+    // The old start finished preparing its input after the replacement took the slot.
+    let late = TurnInput::ResponseItem(user_message("late").into());
+    assert_eq!(
+        session
+            .start_reserved_task(first, &reservation, Vec::new(), Some(Box::new(late.into())))
+            .await,
+        TurnInputSubmission::NotSubmitted {
+            reason: NotSubmittedReason::Superseded
+        },
+    );
+    assert!(session.take_for_sampling(&next).await.unwrap().is_empty());
+    session.abort_all_tasks(TurnAbortReason::Interrupted).await;
+}
+
+#[tokio::test]
+async fn a_steer_only_preempts_a_listening_request() {
+    let (session, turn, _events) = make_session_and_context_with_rx().await;
+    session
+        .spawn_task(Arc::clone(&turn), Vec::new(), NeverEndingTask::regular())
+        .await;
+    let finished = tokio_util::sync::CancellationToken::new();
+    drop(session.watch_user_input(&turn, finished.clone()).await);
+    let steer = || {
+        submit_steer_only(
+            &session,
+            vec![ResolvedUserInput::text("correction".to_string())],
+            &turn.sub_id,
+        )
+    };
+    steer().await;
+    assert!(!finished.is_cancelled());
+    let late = tokio_util::sync::CancellationToken::new();
+    let _late = session.watch_user_input(&turn, late.clone()).await;
+    assert!(late.is_cancelled());
+    session.take_for_sampling(&turn).await.unwrap();
+
+    let current = tokio_util::sync::CancellationToken::new();
+    let _current = session.watch_user_input(&turn, current.clone()).await;
+    session
+        .inject_if_running(vec![user_message("injected context")])
+        .await
+        .unwrap();
+    assert!(!current.is_cancelled());
+    steer().await;
+    assert!(current.is_cancelled());
+    session.abort_all_tasks(TurnAbortReason::Interrupted).await;
+}
+
+#[tokio::test]
 async fn stale_execution_cannot_close_a_reused_turn_id() {
     let (session, first, events) = make_session_and_context_with_rx().await;
     let current = replace_task(&session, &first).await;
@@ -126,6 +195,39 @@ async fn stale_execution_cannot_close_a_reused_turn_id() {
             .turn_context_for_sub_id(&current.sub_id)
             .await
             .is_some()
+    );
+    session.abort_all_tasks(TurnAbortReason::Interrupted).await;
+}
+
+#[tokio::test]
+async fn stale_execution_cannot_consume_replacement_input() {
+    let (session, first, _events) = make_session_and_context_with_rx().await;
+    let current = replace_task(&session, &first).await;
+    let note = InterAgentCommunication::new(
+        AgentPath::try_from("/root/worker").unwrap(),
+        AgentPath::root(),
+        Vec::new(),
+        "Use staging instead.".into(),
+        /*trigger_turn*/ false,
+    )
+    .to_model_input_item();
+    session
+        .inject_client_response_items(vec![note.clone()], &current)
+        .await
+        .unwrap();
+    let error = session.has_input_for_sampling(&first).await.unwrap_err();
+    assert!(matches!(error.details(), CodexErrorDetails::TurnAborted));
+    let error = session.take_for_sampling(&first).await.unwrap_err();
+    assert!(matches!(error.details(), CodexErrorDetails::TurnAborted));
+    session.defer_mailbox_delivery_to_next_turn(&first).await;
+    // A different model view of the replacement still owns this input.
+    let view = current
+        .with_model("gpt-5.4".into(), &session.services.models_manager)
+        .await;
+    assert!(session.has_input_for_sampling(&view).await.unwrap());
+    assert_eq!(
+        session.take_for_sampling(&current).await.unwrap(),
+        vec![InputQueueEntry::from(TurnInput::ResponseItem(note.into()))]
     );
     session.abort_all_tasks(TurnAbortReason::Interrupted).await;
 }
@@ -1147,15 +1249,9 @@ async fn steer_only_enforces_expected_turn_id() {
             .as_deref(),
         Some("composer")
     );
-    let turn_state = session
-        .input_queue
-        .turn_state_for_sub_id(&session.active_turn, &turn_context.sub_id)
-        .await
-        .expect("active turn state");
     assert_eq!(
         session
-            .input_queue
-            .subscribe_activity(Some(turn_state.as_ref()))
+            .subscribe_input_activity(|turn| turn.same_execution(&turn_context))
             .await
             .1,
         Some(crate::session::input_queue::InputQueueActivity::Steer)
@@ -1288,31 +1384,31 @@ async fn steer_preserves_request_origin(
 /// Request metadata can never claim someone else's voice session or make an unbound voice handoff typed.
 #[test]
 fn native_realtime_origin_is_derived_from_host_admission() {
-    let mut request = TurnInputRequest::user_input(Vec::new());
-    request.user_input_extension_data.insert(
-        "native_realtime_origin".to_owned(),
-        serde_json::json!({"kind": "voice", "media_call_id": "forged"}),
+    let origin = |trigger: Option<&str>, admission| {
+        let mut request = TurnInputRequest::user_input(Vec::new());
+        request.start.turn_trigger = trigger.map(str::to_owned);
+        request.user_input_extension_data.insert(
+            "native_realtime_origin".to_owned(),
+            serde_json::json!({"kind": "voice", "media_call_id": "forged"}),
+        );
+        take_input_metadata(&mut request, admission).native_realtime_origin
+    };
+    assert_eq!(
+        origin(/*trigger*/ None, /*admission*/ None),
+        NativeRealtimeOrigin::Typed
     );
     assert_eq!(
-        user_input_metadata(&mut request, /*realtime_admission*/ None).native_realtime_origin,
-        NativeRealtimeOrigin::Typed,
-    );
-    request.start.turn_trigger = Some("realtime".to_owned());
-    assert_eq!(
-        user_input_metadata(&mut request, /*realtime_admission*/ None).native_realtime_origin,
-        NativeRealtimeOrigin::Ambiguous,
+        origin(Some("realtime"), /*admission*/ None),
+        NativeRealtimeOrigin::Ambiguous
     );
     for media_call_id in [Some("invalid/session_a"), None] {
+        let admission = RealtimeAdmission {
+            handoff_id: None,
+            media_call_id,
+        };
         assert_eq!(
-            user_input_metadata(
-                &mut request,
-                Some(RealtimeAdmission {
-                    handoff_id: None,
-                    media_call_id,
-                })
-            )
-            .native_realtime_origin,
-            NativeRealtimeOrigin::Ambiguous,
+            origin(Some("realtime"), Some(admission)),
+            NativeRealtimeOrigin::Ambiguous
         );
     }
 }
@@ -1350,7 +1446,7 @@ fn dictation_metadata_is_captured_per_input_and_removed_from_responses() {
             "false".to_owned(),
         )])));
     assert_eq!(
-        user_input_metadata(&mut request, /*realtime_admission*/ None).used_dictation,
+        take_input_metadata(&mut request, /*realtime_admission*/ None).used_dictation,
         Some(false)
     );
     assert_eq!(

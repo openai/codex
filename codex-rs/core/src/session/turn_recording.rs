@@ -8,6 +8,7 @@ use crate::session::InputOrigin;
 use crate::session::InputQueueEntry;
 use crate::session::SubmittedAdditionalContext;
 use crate::session::TurnInput;
+use crate::session::TurnInputQueue;
 use crate::session::session::Session;
 use crate::session::turn_context::TurnContext;
 use codex_features::Feature;
@@ -21,6 +22,7 @@ use codex_protocol::models::ResponseItem;
 use codex_protocol::openai_models::InputModality;
 use codex_protocol::openai_models::ModelInfo;
 use codex_protocol::protocol::AdditionalContextKind;
+use codex_protocol::protocol::TurnAbortReason;
 use codex_thread_store::PersistContext;
 use codex_user_input::ResolvedUserInput;
 use std::borrow::Cow;
@@ -38,6 +40,70 @@ pub(crate) struct RecordedInputs {
 pub(crate) enum Recording {
     Live(PersistContext),
     Interrupted,
+}
+
+impl TurnInputQueue {
+    /// If the worker left its opening prompt, record it with the pending batch.
+    /// Otherwise the finalizer still owns the queue, including any unread mail.
+    pub(crate) async fn record_parked_input(
+        &mut self,
+        session: &Arc<Session>,
+        context: &Arc<TurnContext>,
+        abort_reason: Option<&TurnAbortReason>,
+    ) -> CodexResult<()> {
+        let Some(input) = context.take_initial_input() else {
+            return Ok(());
+        };
+        run_hooks_and_record_input_entries(
+            session,
+            context,
+            &context.capture_current_model_info(),
+            Some(&input),
+            &self.take(),
+            if abort_reason == Some(&TurnAbortReason::Interrupted) {
+                Recording::Interrupted
+            } else {
+                Recording::Live(PersistContext::Standard)
+            },
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Injection acknowledges queueing. After the task stops, save its mail
+    /// before interruption or suspension discards the remaining input.
+    pub(crate) async fn record_agent_mail(
+        &mut self,
+        session: &Arc<Session>,
+        context: &TurnContext,
+    ) {
+        let model_info = context.capture_current_model_info();
+        // Native deliveries can return to the mailbox after the turn ends.
+        self.queued_steer = None;
+        let local = self.items.extract_if(.., |entry| {
+            !matches!(entry.input, TurnInput::InterAgentCommunication(_))
+        });
+        for entry in local {
+            let TurnInput::ResponseItem(item) = entry.input else {
+                continue;
+            };
+            if !matches!(item.item, ResponseItem::AgentMessage { .. }) {
+                continue;
+            }
+            if let Some(additional_context) = entry.additional_context {
+                record_delivered_additional_context(
+                    session,
+                    context,
+                    &model_info,
+                    &additional_context,
+                )
+                .await;
+            }
+            session
+                .record_annotated_conversation_items(context, &model_info, vec![item])
+                .await;
+        }
+    }
 }
 
 #[instrument(name = "run_hooks_and_record_inputs", level = "trace", skip_all)]

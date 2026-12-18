@@ -1175,12 +1175,7 @@ async fn send_inter_agent_communication_without_turn_queues_message_without_trig
 
     timeout(Duration::from_secs(5), async {
         loop {
-            if thread
-                .session
-                .input_queue
-                .has_pending_input(&thread.session.active_turn)
-                .await
-            {
+            if thread.session.input_queue.has_pending_mailbox_items().await {
                 break;
             }
             sleep(Duration::from_millis(10)).await;

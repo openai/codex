@@ -1,4 +1,4 @@
-//! Turn-scoped queues, request waiters and accounting shared by one execution.
+//! Request waiters and accounting shared by one execution.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -13,7 +13,6 @@ use tokio::sync::oneshot;
 
 use super::TurnTokenUsage;
 use crate::elicitation::PauseGuard;
-use crate::session::TurnInputQueue;
 use crate::session::command_approval::CommandApproval;
 use crate::session::step_context::StepContext;
 use crate::session::turn_context::TurnContext;
@@ -22,34 +21,12 @@ use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::ReviewDecision;
 use codex_protocol::protocol::TokenUsage;
 
-/// Whether mailbox deliveries should still be folded into the current turn.
-///
-/// State machine:
-/// - A turn starts in `CurrentTurn`, so queued child mail can join the next
-///   model request for that turn.
-/// - After a terminal answer is recorded, even an empty one, we switch to
-///   `NextTurn` to leave late child mail queued instead of extending the answer.
-/// - If the same task later gets explicit same-turn work again (a steered user
-///   prompt or a tool call after an untagged preamble), we reopen `CurrentTurn`
-///   so that pending child mail is drained into that follow-up request.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) enum MailboxDeliveryPhase {
-    /// Incoming mailbox messages can still be consumed by the current turn.
-    #[default]
-    CurrentTurn,
-    /// The current turn already emitted a terminal answer; mailbox
-    /// messages should remain queued for a later turn.
-    NextTurn,
-}
-
 /// Mutable state for a single turn.
 #[derive(Default)]
 pub(crate) struct TurnState {
     pending_approvals: Arc<PendingApprovals>,
     pending_elicitations: HashMap<(String, RequestId), oneshot::Sender<ElicitationResponse>>,
     pending_dynamic_tools: HashMap<String, oneshot::Sender<DynamicToolCallResult>>,
-    pub(crate) pending_input: TurnInputQueue,
-    mailbox_delivery_phase: MailboxDeliveryPhase,
     pub(crate) tool_calls: u64,
     pub(crate) has_memory_citation: bool,
     pub(crate) token_usage_at_turn_start: TokenUsage,
@@ -227,17 +204,5 @@ impl TurnState {
         key: &str,
     ) -> Option<oneshot::Sender<DynamicToolCallResult>> {
         self.pending_dynamic_tools.remove(key)
-    }
-
-    pub(crate) fn accept_mailbox_delivery_for_current_turn(&mut self) {
-        self.set_mailbox_delivery_phase(MailboxDeliveryPhase::CurrentTurn);
-    }
-
-    pub(crate) fn accepts_mailbox_delivery_for_current_turn(&self) -> bool {
-        self.mailbox_delivery_phase == MailboxDeliveryPhase::CurrentTurn
-    }
-
-    pub(crate) fn set_mailbox_delivery_phase(&mut self, phase: MailboxDeliveryPhase) {
-        self.mailbox_delivery_phase = phase;
     }
 }

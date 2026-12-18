@@ -12905,43 +12905,6 @@ async fn thread_idle_lifecycle_waits_for_trigger_turn_mailbox_work() {
     assert_eq!(0, calls.load(std::sync::atomic::Ordering::SeqCst));
 }
 
-#[tokio::test]
-async fn abort_empty_active_turn_preserves_pending_input() {
-    let (sess, _tc, _rx) = make_session_and_context_with_rx().await;
-    let pending_item = ResponseItem::Message {
-        status: None,
-        encrypted_content: None,
-        id: None,
-        role: "user".to_string(),
-        content: vec![ContentItem::InputText {
-            text: "late pending input".to_string(),
-        }],
-        phase: None,
-        internal_chat_message_metadata_passthrough: None,
-    };
-    let turn_state = {
-        let mut active = sess.active_turn.lock().await;
-        let active_turn = active.get_or_insert_with(ActiveTurn::default);
-        Arc::clone(&active_turn.turn_state)
-    };
-    sess.input_queue
-        .extend_pending_input_for_turn_state(
-            turn_state.as_ref(),
-            vec![TurnInput::ResponseItem(pending_item.clone().into())],
-        )
-        .await;
-
-    sess.abort_all_tasks(TurnAbortReason::Replaced).await;
-
-    assert!(sess.active_turn.lock().await.is_none());
-    assert_eq!(
-        sess.input_queue
-            .take_pending_input_for_turn_state(turn_state.as_ref())
-            .await,
-        vec![TurnInput::ResponseItem(pending_item.into()).into()]
-    );
-}
-
 async fn set_total_token_usage(sess: &Session, total_token_usage: TokenUsage) {
     let mut state = sess.state.lock().await;
     state.set_token_info(Some(TokenUsageInfo {
@@ -12972,15 +12935,13 @@ async fn queue_only_mailbox_mail_waits_for_next_turn_after_answer_boundary() {
     )
     .await;
 
-    sess.input_queue
-        .defer_mailbox_delivery_to_next_turn(&sess.active_turn, &tc.sub_id)
-        .await;
+    sess.defer_mailbox_delivery_to_next_turn(&tc).await;
     sess.input_queue
         .enqueue_mailbox_communication(communication.clone().into(), Default::default())
         .await;
 
     assert!(
-        !sess.input_queue.has_pending_input(&sess.active_turn).await,
+        !sess.has_input_for_sampling(&tc).await.unwrap(),
         "queue-only mailbox mail should stay buffered once the current turn emitted its answer"
     );
     assert_eq!(
@@ -13009,9 +12970,7 @@ async fn trigger_turn_mailbox_mail_waits_for_next_turn_after_answer_boundary() {
     )
     .await;
 
-    sess.input_queue
-        .defer_mailbox_delivery_to_next_turn(&sess.active_turn, &tc.sub_id)
-        .await;
+    sess.defer_mailbox_delivery_to_next_turn(&tc).await;
     sess.input_queue
         .enqueue_mailbox_communication(
             InterAgentCommunication::new(
@@ -13027,7 +12986,7 @@ async fn trigger_turn_mailbox_mail_waits_for_next_turn_after_answer_boundary() {
         .await;
 
     assert!(
-        !sess.input_queue.has_pending_input(&sess.active_turn).await,
+        !sess.has_input_for_sampling(&tc).await.unwrap(),
         "trigger-turn mailbox mail should not extend the current turn after its answer boundary"
     );
 
@@ -13126,9 +13085,7 @@ async fn steered_input_reopens_mailbox_delivery_for_current_turn() {
     )
     .await;
 
-    sess.input_queue
-        .defer_mailbox_delivery_to_next_turn(&sess.active_turn, &tc.sub_id)
-        .await;
+    sess.defer_mailbox_delivery_to_next_turn(&tc).await;
     sess.input_queue
         .enqueue_mailbox_communication(communication.clone().into(), Default::default())
         .await;
@@ -13178,9 +13135,7 @@ async fn stale_defer_mailbox_delivery_does_not_override_steered_input() {
     )
     .await;
 
-    sess.input_queue
-        .defer_mailbox_delivery_to_next_turn(&sess.active_turn, &tc.sub_id)
-        .await;
+    sess.defer_mailbox_delivery_to_next_turn(&tc).await;
     sess.input_queue
         .enqueue_mailbox_communication(communication.clone().into(), Default::default())
         .await;
@@ -13192,9 +13147,7 @@ async fn stale_defer_mailbox_delivery_does_not_override_steered_input() {
     .await;
     assert!(matches!(submission, TurnInputSubmission::Steered { .. }));
 
-    sess.input_queue
-        .defer_mailbox_delivery_to_next_turn(&sess.active_turn, &tc.sub_id)
-        .await;
+    sess.defer_mailbox_delivery_to_next_turn(&tc).await;
 
     assert_eq!(
         sess.input_queue.get_pending_input(&sess.active_turn).await,
@@ -13234,9 +13187,7 @@ async fn tool_calls_reopen_mailbox_delivery_for_current_turn() {
     )
     .await;
 
-    sess.input_queue
-        .defer_mailbox_delivery_to_next_turn(&sess.active_turn, &tc.sub_id)
-        .await;
+    sess.defer_mailbox_delivery_to_next_turn(&tc).await;
     sess.input_queue
         .enqueue_mailbox_communication(communication.clone().into(), Default::default())
         .await;

@@ -4,7 +4,7 @@
 use super::*;
 
 pub(crate) fn leave_finishing(turn: &mut ActiveTurn, context: &TurnContext) {
-    assert!(matches!(turn.phase, Phase::Reserved));
+    assert!(matches!(turn.phase, Phase::Preparing { turn_id: None, .. }));
     // The fixture has no writer. Only terminal publication is pending.
     let recorded = CancellationToken::new();
     recorded.cancel();

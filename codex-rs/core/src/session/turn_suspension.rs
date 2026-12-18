@@ -92,16 +92,16 @@ pub(super) async fn suspend_turn_and_shutdown(
     let recorded = closing
         .settle_cancelled(session, /*abort_reason*/ None)
         .await;
-    let task = closing.task;
+    let mut task = closing.task;
     drop(task.handle);
     if let Some(context) = hosted_context {
-        session
-            .record_pending_agent_mail(&context, &closing.state)
+        task.pending_input
+            .record_agent_mail(session, &context)
             .await;
     }
     session
         .input_queue
-        .clear_pending(&closing.state, &closing.prompts)
+        .clear_pending(&closing.state, &closing.prompts, task.pending_input)
         .await;
 
     // The root task has stopped without a terminal event. Stop the rest of the tree

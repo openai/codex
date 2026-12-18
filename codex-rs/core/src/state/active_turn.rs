@@ -7,6 +7,7 @@ use super::TurnState;
 use crate::agent::types::AgentExecutionGuard;
 use crate::codex_thread::TurnAdmissionState;
 use crate::session::SamplingInterrupt;
+use crate::session::TurnInputQueue;
 use crate::session::prompts::Prompts;
 use crate::session::turn_context::TurnContext;
 use codex_diagnostics::GaugeGuard;
@@ -30,17 +31,26 @@ pub(crate) struct ActiveTurn {
     pub(crate) turn_state: Arc<Mutex<TurnState>>,
 }
 
-#[derive(Default)]
 enum Phase {
-    #[default]
-    Reserved,
-    Bound(String),
+    Preparing {
+        turn_id: Option<String>,
+        pending_input: TurnInputQueue,
+    },
     Running(Box<RunningTask>),
     Finishing {
         admission: TurnAdmissionState,
         /// Waiters writing history can proceed after the final batch.
         recorded: CancellationToken,
     },
+}
+
+impl Default for Phase {
+    fn default() -> Self {
+        Self::Preparing {
+            turn_id: None,
+            pending_input: TurnInputQueue::default(),
+        }
+    }
 }
 
 impl Phase {
@@ -67,9 +77,8 @@ pub(crate) struct FinishingTask {
 impl ActiveTurn {
     pub(crate) fn admission(&self) -> TurnAdmissionState {
         match &self.phase {
-            Phase::Reserved => TurnAdmissionState::Pending { turn_id: None },
-            Phase::Bound(id) => TurnAdmissionState::Pending {
-                turn_id: Some(id.clone()),
+            Phase::Preparing { turn_id, .. } => TurnAdmissionState::Pending {
+                turn_id: turn_id.clone(),
             },
             Phase::Running(task) => {
                 let turn_id = task.turn_context.sub_id.clone();
@@ -88,27 +97,55 @@ impl ActiveTurn {
     pub(crate) fn task(&self) -> Option<&RunningTask> {
         match &self.phase {
             Phase::Running(task) => Some(task),
-            Phase::Reserved | Phase::Bound(_) | Phase::Finishing { .. } => None,
+            Phase::Preparing { .. } | Phase::Finishing { .. } => None,
+        }
+    }
+
+    pub(crate) fn task_mut(&mut self) -> Option<&mut RunningTask> {
+        match &mut self.phase {
+            Phase::Running(task) => Some(task),
+            Phase::Preparing { .. } | Phase::Finishing { .. } => None,
+        }
+    }
+
+    /// Injections can join a reservation before the worker starts.
+    pub(crate) fn input_mut(&mut self) -> Option<&mut TurnInputQueue> {
+        match &mut self.phase {
+            Phase::Preparing { pending_input, .. } => Some(pending_input),
+            Phase::Running(task) => Some(&mut task.pending_input),
+            Phase::Finishing { .. } => None,
         }
     }
 
     pub(crate) fn try_bind(&mut self, id: &str) -> bool {
-        if !matches!(self.phase, Phase::Reserved) {
+        let Phase::Preparing {
+            turn_id: turn_id @ None,
+            ..
+        } = &mut self.phase
+        else {
             return false;
-        }
-        self.phase = Phase::Bound(id.to_owned());
+        };
+        *turn_id = Some(id.to_owned());
         true
     }
 
-    pub(crate) fn install(&mut self, task: RunningTask) {
-        debug_assert!(matches!(&self.phase, Phase::Bound(id) if *id == task.turn_context.sub_id));
+    pub(crate) fn install(&mut self, build: impl FnOnce(TurnInputQueue) -> RunningTask) {
+        let Phase::Preparing {
+            turn_id,
+            pending_input,
+        } = &mut self.phase
+        else {
+            unreachable!("bound the reservation before installing its task")
+        };
+        let task = build(std::mem::take(pending_input));
+        debug_assert_eq!(turn_id.as_ref(), Some(&task.turn_context.sub_id));
         self.phase = Phase::Running(Box::new(task));
     }
 
     pub(crate) fn input_barrier(&self) -> Option<CancellationToken> {
         match &self.phase {
             Phase::Finishing { recorded, .. } => Some(recorded.clone()),
-            Phase::Reserved | Phase::Bound(_) | Phase::Running(_) => None,
+            Phase::Preparing { .. } | Phase::Running(_) => None,
         }
     }
 
@@ -152,11 +189,9 @@ impl ActiveTurn {
         })
     }
 
-    pub(crate) fn task_mut(&mut self, context: &Arc<TurnContext>) -> Option<&mut RunningTask> {
-        let Phase::Running(task) = &mut self.phase else {
-            return None;
-        };
-        Arc::ptr_eq(&task.turn_context, context).then_some(task)
+    pub(crate) fn task_for_mut(&mut self, context: &TurnContext) -> Option<&mut RunningTask> {
+        self.task_mut()
+            .filter(|task| task.turn_context.same_execution(context))
     }
 
     pub(crate) fn task_for(&self, expected: &TurnContext) -> Option<&RunningTask> {
@@ -190,6 +225,7 @@ pub(crate) enum TaskAdmission {
 }
 
 pub(crate) struct RunningTask {
+    pub(crate) pending_input: TurnInputQueue,
     pub(crate) span_link: Option<codex_otel::SpanLink>,
     pub(crate) kind: TaskKind,
     pub(crate) cancellation_token: CancellationToken,

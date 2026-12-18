@@ -83,7 +83,7 @@ impl Session {
                     if !task_cancellation_token.is_cancelled()
                         && self.may_continue_sampling(&ctx).await
                         && !SamplingInterrupt::is_requested_for(self, &ctx).await
-                        && self.input_queue.has_pending_input(&self.active_turn).await =>
+                        && matches!(self.has_input_for_sampling(&ctx).await, Ok(true)) =>
                 {
                     output.mcp_startup_requirements
                 }

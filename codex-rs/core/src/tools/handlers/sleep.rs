@@ -104,13 +104,8 @@ impl ToolExecutor<ToolInvocation> for SleepHandler {
                 duration_ms: args.duration_ms,
             }));
             session.emit_turn_item_started(turn.as_ref(), &item).await;
-            let turn_state = session
-                .input_queue
-                .turn_state_for_sub_id(&session.active_turn, &turn.sub_id)
-                .await;
             let (mut activity_rx, pending_activity) = session
-                .input_queue
-                .subscribe_activity(turn_state.as_deref())
+                .subscribe_input_activity(|current| current.same_execution(&turn))
                 .await;
             let sleep_result = if pending_activity.is_some() {
                 Ok(true)

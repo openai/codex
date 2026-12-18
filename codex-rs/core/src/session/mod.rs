@@ -4787,15 +4787,7 @@ impl Session {
         immediate: Option<(Uuid, &StepPreparationTiming)>,
     ) {
         let selected = Instant::now();
-        let turn_state = {
-            let active_turn = self.active_turn.lock().await;
-            active_turn.as_ref().and_then(|active_turn| {
-                active_turn
-                    .task()
-                    .filter(|task| task.turn_context.sub_id == step_context.turn.sub_id)
-                    .map(|_| Arc::clone(&active_turn.turn_state))
-            })
-        };
+        let turn_state = self.turn_state_for(&step_context.turn).await;
         let retained = turn_state.is_some();
         if let Some(turn_state) = turn_state {
             turn_state.lock().await.last_known_step_context = Some(Arc::clone(step_context));
@@ -6637,10 +6629,7 @@ impl Session {
                     }
                 }
             };
-            let turn_state = self
-                .input_queue
-                .turn_state_for_sub_id(&self.active_turn, &turn_context.sub_id)
-                .await;
+            let turn_state = self.turn_state_for(turn_context).await;
             if let Some(turn_state) = turn_state {
                 turn_state.lock().await.token_usage_by_model.record(
                     settings.selected_collaboration_mode().model(),
@@ -6895,17 +6884,6 @@ impl Session {
             additional_details: Some(additional_details),
         });
         self.send_event(turn_context, event).await;
-    }
-
-    pub(crate) async fn record_memory_citation_for_turn(&self, sub_id: &str) {
-        let turn_state = self
-            .input_queue
-            .turn_state_for_sub_id(&self.active_turn, sub_id)
-            .await;
-        let Some(turn_state) = turn_state else {
-            return;
-        };
-        turn_state.lock().await.has_memory_citation = true;
     }
 
     pub(crate) fn hooks(&self) -> Arc<Hooks> {

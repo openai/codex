@@ -92,6 +92,93 @@ async fn record_inter_agent_communication_sets_turn_id_in_rollout_and_resume() {
 }
 
 #[tokio::test]
+async fn replacement_keeps_its_mail_while_waiting_for_admission() -> anyhow::Result<()> {
+    use crate::tasks::RegularTask;
+
+    core_test_support::skip_if_no_network!(Ok(()));
+    let limit = Duration::from_secs(10);
+    let (release, wait) = tokio::sync::oneshot::channel();
+    let (server, _) = start_streaming_sse_server(vec![
+        vec![StreamingSseChunk {
+            gate: Some(wait),
+            body: responses::sse_completed("old"),
+        }],
+        vec![StreamingSseChunk {
+            gate: None,
+            body: responses::sse_completed("replacement"),
+        }],
+    ])
+    .await;
+    let (mut session, first, events) = make_session_and_context_with_auth_and_config_and_rx(
+        CodexAuth::from_api_key("Test API Key"),
+        Vec::new(),
+        |config| {
+            config.model_provider.base_url = Some(format!("{}/v1", server.uri()));
+            config.model_provider.supports_websockets = false;
+            config.multi_agent_v2.disable_native_tools = true;
+        },
+    )
+    .await;
+    let attempts = gate_host_admission(&mut session);
+
+    session
+        .spawn_task(first, Vec::new(), RegularTask::new())
+        .await;
+    let first_grant = timeout(limit, attempts.recv()).await??;
+    first_grant.send(()).expect("admit first worker");
+    timeout(limit, server.wait_for_request_count(/*count*/ 1)).await?;
+
+    // Replacement releases the slot before signalling cancellation. Pause it there.
+    let slot = session.active_turn.lock().await.take();
+    let old = slot.expect("first turn").detach().expect("running task");
+    let next = session.new_default_turn().await;
+    session
+        .spawn_task(Arc::clone(&next), Vec::new(), RegularTask::new())
+        .await;
+    let grant = timeout(limit, attempts.recv()).await??;
+    let mail = ["stable", "staging"].map(|target| ResponseItem::AgentMessage {
+        id: Some(ResponseItemId::with_suffix("amsg", target)),
+        author: "/root/worker".into(),
+        recipient: "/root".into(),
+        content: vec![AgentMessageInputContent::InputText {
+            text: format!("Use {target}."),
+        }],
+        internal_chat_message_metadata_passthrough: None,
+    });
+    session
+        .inject_client_response_items(mail.to_vec(), &next)
+        .await?;
+
+    release.send(()).expect("finish the old response");
+    timeout(limit, old.task.handle).await??;
+
+    let messages = |items: Vec<ResponseItem>| {
+        items
+            .into_iter()
+            .filter(|item| matches!(item, ResponseItem::AgentMessage { .. }))
+            .map(responses::strip_metadata)
+            .collect::<Vec<_>>()
+    };
+    let recorded = async || messages(raw_history_items(&session.clone_history().await));
+    assert!(
+        recorded().await.is_empty(),
+        "old worker recorded replacement mail"
+    );
+
+    grant.send(()).expect("admit replacement");
+    timeout(limit, server.wait_for_request_count(/*count*/ 2)).await?;
+    recv_terminal_event(&events, TerminalEventKind::TurnComplete).await;
+    assert_eq!(recorded().await, mail);
+    let requests = server.requests().await;
+    server.shutdown().await;
+    assert_eq!(requests.len(), 2);
+    let mut request: serde_json::Value = serde_json::from_slice(&requests[1])?;
+    let input = serde_json::from_value(request["input"].take())?;
+    assert_eq!(messages(input), mail);
+    Ok(())
+}
+
+#[tokio::test]
 async fn incomplete_sample_keeps_reports_pending_for_the_next_prompt() -> anyhow::Result<()> {
     use crate::agent_communication::AgentCommunicationContext;
     use crate::agent_communication::AgentCommunicationKind;

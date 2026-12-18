@@ -532,7 +532,7 @@ async fn invalid_permission_paths_preserve_the_turn_reservation(withdrawn: bool)
         assert!(futures::poll!(&mut request).is_pending());
         session
             .input_queue
-            .clear_pending(&old.turn_state, &old.prompts)
+            .clear_pending(&old.turn_state, &old.prompts, Default::default())
             .await;
     } else {
         let event = events.try_recv().expect("live permission warning");

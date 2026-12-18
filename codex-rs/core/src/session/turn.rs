@@ -599,7 +599,7 @@ pub(crate) async fn run_turn(
                 .work_budget()
                 .can_receive_turn_input(sess.thread_id(), &turn_context.sub_id)
         {
-            sess.input_queue.get_pending_input(&sess.active_turn).await
+            sess.take_for_sampling(&turn_context).await?
         } else {
             Vec::new()
         };
@@ -767,11 +767,7 @@ pub(crate) async fn run_turn(
                     stop_ran: false,
                 };
                 if model_needs_follow_up {
-                    sess.input_queue
-                        .accept_mailbox_delivery_for_current_turn(
-                            &sess.active_turn,
-                            &turn_context.sub_id,
-                        )
+                    sess.accept_mailbox_delivery_for_current_turn(&turn_context)
                         .await;
                 }
                 can_drain_pending_input = true;
@@ -798,17 +794,16 @@ pub(crate) async fn run_turn(
                     // Tool output can add audio without a queued user input. Resolve its
                     // duration before checking the continuation's compaction threshold.
                     super::file_audio::resolve_pending(&sess).await;
-                    let has_pending_input =
-                        sess.input_queue.has_pending_input(&sess.active_turn).await;
+                    let has_pending_input = sess.has_input_for_sampling(&turn_context).await?;
                     let token_status = super::context_window::context_window_token_status(
                         sess.as_ref(),
                         turn_context.as_ref(),
                     )
                     .await;
-                    (has_pending_input, token_status)
+                    Ok::<_, CodexErr>((has_pending_input, token_status))
                 }
                 .instrument(trace_span!("run_turn.collect_post_sampling_state"))
-                .await;
+                .await?;
                 // Self-stop suppresses the tool follow-up. Fresh input still runs after compaction.
                 let model_needs_follow_up = model_needs_follow_up && !worker_self_stop;
                 let needs_follow_up = model_needs_follow_up || has_pending_input || resume_prompt;
@@ -920,13 +915,7 @@ pub(crate) async fn run_turn(
                                 || match &step_context.preempt {
                                     Some(preempt) => {
                                         preempt.is_cancelled()
-                                            || sess
-                                                .input_queue
-                                                .has_pending_user_input(
-                                                    &sess.active_turn,
-                                                    &turn_context.sub_id,
-                                                )
-                                                .await
+                                            || sess.has_pending_user_input(&turn_context).await
                                     }
                                     None => false,
                                 };
@@ -984,11 +973,7 @@ pub(crate) async fn run_turn(
                                 /*file_environment*/ None,
                             )
                             .await;
-                            sess.input_queue
-                                .accept_mailbox_delivery_for_current_turn(
-                                    &sess.active_turn,
-                                    &turn_context.sub_id,
-                                )
+                            sess.accept_mailbox_delivery_for_current_turn(&turn_context)
                                 .await;
                             stop_hook_active = true;
                             continue;
@@ -1013,7 +998,7 @@ pub(crate) async fn run_turn(
                     let config = &turn_context.config;
                     if auto_summarization_enabled
                         && config.model_post_turn_compact_threshold_percent > 0
-                        && !sess.input_queue.has_pending_input(&sess.active_turn).await
+                        && !sess.has_input_for_sampling(&turn_context).await?
                         && !cancellation_token.is_cancelled()
                     {
                         let token_status = super::context_window::context_window_token_status(
@@ -1190,15 +1175,12 @@ async fn wait_for_retained_prompt(
         return Ok(false);
     };
     let mut pending = hold.subscribe();
-    let (mut activity, _) = sess
-        .input_queue
-        .subscribe_activity(/*turn_state*/ None)
-        .await;
+    let mut activity = sess.input_queue.subscribe_activity();
     // A prompt resolved during sampling still gets one follow-up. The next step
     // starts with a clear hold, so a second text-only reply won't repeat it.
     let resume = pending_before_sampling || *pending.borrow();
     while *pending.borrow_and_update() {
-        if sess.input_queue.has_pending_input(&sess.active_turn).await {
+        if sess.has_input_for_sampling(turn_context).await? {
             break;
         }
         tokio::select! {
@@ -2101,9 +2083,7 @@ async fn run_sampling_request(
     let turn_context = Arc::clone(&step_context.turn);
     let preempt = step_context.preempt.clone().unwrap_or_default();
     let _input_watch = if let Some(preempt) = &step_context.preempt {
-        sess.input_queue
-            .watch_user_input(&sess.active_turn, &turn_context.sub_id, preempt.clone())
-            .await
+        sess.watch_user_input(&turn_context, preempt.clone()).await
     } else {
         None
     };
@@ -3384,11 +3364,8 @@ async fn try_run_sampling_request(
             }
             // A completed final retained during the drain can defer queue-only mail.
             // Recheck that boundary instead of reopening it solely because we interrupted.
-            let mailbox_preempted = *draining_for_mailbox
-                && sess
-                    .input_queue
-                    .should_preempt_sampling_for_mail(&sess.active_turn, &turn_context.sub_id)
-                    .await;
+            let mailbox_preempted =
+                *draining_for_mailbox && sess.should_preempt_sampling_for_mail(&turn_context).await;
             let needs_follow_up = needs_follow_up || mailbox_preempted;
             let lineage = match terminal_response {
                 Some((id, false)) => Some(SampleResult::Completed(id, reports)),
@@ -3706,10 +3683,7 @@ async fn try_run_sampling_request(
                         .config
                         .features
                         .enabled(Feature::DeferMailboxPreemption)
-                    && sess
-                        .input_queue
-                        .should_preempt_sampling_for_mail(&sess.active_turn, &turn_context.sub_id)
-                        .await
+                    && sess.should_preempt_sampling_for_mail(&turn_context).await
                 {
                     tracing::event!(
                         name: "codex.mailbox_preemption",

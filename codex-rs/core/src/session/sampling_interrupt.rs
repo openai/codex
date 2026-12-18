@@ -122,9 +122,7 @@ fn matching_turn<'a>(
     active: &'a mut Option<ActiveTurn>,
     turn: &TurnContext,
 ) -> Option<&'a mut ActiveTurn> {
-    active.as_mut().filter(|active| {
-        active
-            .task()
-            .is_some_and(|task| task.turn_context.sub_id == turn.sub_id)
-    })
+    active
+        .as_mut()
+        .filter(|active| active.task_for(turn).is_some())
 }

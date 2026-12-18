@@ -120,9 +120,8 @@ async fn teardown_records_accepted_siblings_without_starting_asr(reason: TurnAbo
         user_input(ResolvedUserInput::text("After".into())),
     ]);
     task.cancel();
-    let state = tokio::sync::Mutex::new(crate::state::TurnState::default());
-    session
-        .record_pending_initial_input(&turn, &state, Some(&reason))
+    crate::session::TurnInputQueue::default()
+        .record_parked_input(&session, &turn, Some(&reason))
         .await
         .unwrap();
     let history = session.clone_history().await;

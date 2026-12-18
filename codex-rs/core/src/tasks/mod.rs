@@ -39,7 +39,6 @@ use crate::session::turn::McpStartupRequirements;
 use crate::session::turn_context::NewTurnContextOptions;
 use crate::session::turn_context::TurnContext;
 use crate::session::turn_recording::Recording;
-use crate::session::turn_recording::record_delivered_additional_context;
 use crate::session::turn_recording::run_hooks_and_record_input_entries;
 use crate::state::ActiveTurn;
 use crate::state::FinishingTask;
@@ -252,11 +251,39 @@ impl Session {
             .await
     }
 
+    pub(crate) async fn start_reserved_task(
+        self: &Arc<Self>,
+        turn_context: Arc<TurnContext>,
+        reservation: &Arc<Mutex<TurnState>>,
+        input: Vec<TurnInput>,
+        queued: Option<Box<InputQueueEntry>>,
+    ) -> TurnInputSubmission {
+        // Context construction can outlive the reservation. Check before adding
+        // its input or starting plugin setup. Check again after setup.
+        {
+            let mut active = self.active_turn.lock().await;
+            let Some(queue) = active
+                .as_mut()
+                .filter(|turn| Arc::ptr_eq(&turn.turn_state, reservation))
+                .and_then(ActiveTurn::input_mut)
+            else {
+                return TurnInputSubmission::NotSubmitted {
+                    reason: NotSubmittedReason::Superseded,
+                };
+            };
+            if let Some(entry) = queued {
+                queue.extend([*entry]);
+            }
+        }
+        self.register_task(turn_context, input, RegularTask::new(), Some(reservation))
+            .await
+    }
+
     #[expect(
         clippy::await_holding_invalid_type,
         reason = "register the turn and its pending input atomically with the suspension fence"
     )]
-    pub(crate) async fn register_task<T: SessionTask>(
+    async fn register_task<T: SessionTask>(
         self: &Arc<Self>,
         turn_context: Arc<TurnContext>,
         input: Vec<TurnInput>,
@@ -268,13 +295,6 @@ impl Session {
                 active.is_none_or(|turn| !Arc::ptr_eq(&turn.turn_state, state))
             })
         };
-        // Context construction can outlive the wake. Don't apply its plugin selection
-        // to a replacement turn. Setup can also yield, so check again at registration.
-        if reservation.is_some() && superseded(self.active_turn.lock().await.as_ref()) {
-            return TurnInputSubmission::NotSubmitted {
-                reason: NotSubmittedReason::Superseded,
-            };
-        }
         self.end_cloud_plugin_prewarm_idle();
         self.activate_plugin_selection(&turn_context).await;
         // Inherited or recovered roots are applied before task start. Otherwise this
@@ -355,6 +375,15 @@ impl Session {
                 reason: NotSubmittedReason::Superseded,
             };
         };
+        // Record lineage only when the task starts: settings changes can invalidate a reservation.
+        crate::cyber_access_program::record_prediction_source(self, &turn_context);
+        self.record_started_turn(
+            &turn_context.sub_id,
+            (task_kind == TaskKind::Regular).then(|| turn_context.attribution()),
+        )
+        .await;
+        self.bind_realtime_handoffs_to_turn(&input, &turn_context.sub_id)
+            .await;
         // Keep mail in its queue until a task owns it. Suspension can save it if it wins this lock.
         let pending_items = self.input_queue.drain_mailbox_input_items().await;
         // A follow-up can carry injections from a previous turn. Claim their IDs before admission.
@@ -365,18 +394,6 @@ impl Session {
                 turn.injected_mail_ids.insert(id.clone());
             }
         }
-        self.input_queue
-            .extend_pending_input_for_turn_state(&turn_state, pending_items)
-            .await;
-        // Record lineage only when the task starts: settings changes can invalidate a reservation.
-        crate::cyber_access_program::record_prediction_source(self, &turn_context);
-        self.record_started_turn(
-            &turn_context.sub_id,
-            (task_kind == TaskKind::Regular).then(|| turn_context.attribution()),
-        )
-        .await;
-        self.bind_realtime_handoffs_to_turn(&input, &turn_context.sub_id)
-            .await;
         if task_kind == TaskKind::Regular
             && let Some(watches) = turn_context.extension_data.get::<TurnMilestoneWatches>()
         {
@@ -448,24 +465,27 @@ impl Session {
             .session_telemetry
             .start_timer(TURN_E2E_DURATION_METRIC, &[])
             .ok();
-        let running_task = RunningTask {
-            span_link,
-            handle: AbortOnDropHandle::new(handle),
-            kind: task_kind,
-            mcp_elicitation_cancellation: if SamplingInterrupt::enabled(&turn_context) {
-                cancellation_token.child_token()
-            } else {
-                cancellation_token.clone()
-            },
-            cancellation_token,
-            turn_context: Arc::clone(&turn_context),
-            admission,
-            slot_released: self.track_worker_slot(),
-            outcome_handoff,
-            _diagnostics_guard: ACTIVE_TURNS.track(),
-            _timer: timer,
-        };
-        turn.install(running_task);
+        turn.install(|mut pending_input| {
+            pending_input.extend(pending_items);
+            RunningTask {
+                pending_input,
+                span_link,
+                handle: AbortOnDropHandle::new(handle),
+                kind: task_kind,
+                mcp_elicitation_cancellation: if SamplingInterrupt::enabled(&turn_context) {
+                    cancellation_token.child_token()
+                } else {
+                    cancellation_token.clone()
+                },
+                cancellation_token,
+                turn_context: Arc::clone(&turn_context),
+                admission,
+                slot_released: self.track_worker_slot(),
+                outcome_handoff,
+                _diagnostics_guard: ACTIVE_TURNS.track(),
+                _timer: timer,
+            }
+        });
         TurnInputSubmission::Started {
             turn_id: turn_context.sub_id.clone(),
             root_turn_id: turn_context.root_turn_id(),
@@ -558,13 +578,8 @@ impl Session {
             );
         self.maybe_emit_model_warnings_for_turn(turn_context.as_ref())
             .await;
-        self.register_task(
-            turn_context,
-            Vec::new(),
-            RegularTask::new(),
-            Some(&turn_state),
-        )
-        .await;
+        self.start_reserved_task(turn_context, &turn_state, Vec::new(), /*queued*/ None)
+            .await;
     }
 
     pub(crate) fn interrupt_task(
@@ -649,10 +664,6 @@ impl Session {
     }
 
     /// Closes admission, or returns the regular turn's sampling state if a steer won the race.
-    #[expect(
-        clippy::await_holding_invalid_type,
-        reason = "the final input check and task removal must be atomic with steer admission"
-    )]
     pub(crate) async fn on_task_finished(
         self: &Arc<Self>,
         turn_context: Arc<TurnContext>,
@@ -672,52 +683,37 @@ impl Session {
         // A late steer cannot reopen the stopped rollout after the turn loop has finished.
         let can_continue =
             regular_output.is_some() && self.may_continue_sampling(&turn_context).await;
-        let (
-            finish_recording,
-            turn_state,
-            unadmitted_review,
-            initial_input,
-            outcome_handoff,
-            slot_released,
-            sampling_interrupted,
-        ) = {
+        let (sampling_interrupted, unadmitted_review);
+        let (turn_state, finish_recording);
+        let (pending_input, outcome_handoff, slot_released) = {
             let mut active = self.active_turn.lock().await;
             let active_turn = active.as_mut()?;
-            active_turn.task_for(&turn_context)?;
-            let sampling_interrupted = active_turn
+            let task = active_turn.task_for(&turn_context)?;
+            sampling_interrupted = active_turn
                 .sampling_interrupt
                 .as_ref()
                 .is_some_and(SamplingInterrupt::is_requested);
-            if can_continue && !sampling_interrupted {
-                let state = active_turn.turn_state.lock().await;
-                if state.accepts_mailbox_delivery_for_current_turn()
-                    && !state.pending_input.is_empty()
-                {
-                    return regular_output.map(|output| output.mcp_startup_requirements);
-                }
+            if can_continue && !sampling_interrupted && task.pending_input.has_follow_up() {
+                return regular_output.map(|output| output.mcp_startup_requirements);
             }
-            let closing = active_turn.finish()?;
-            let task = closing.task;
+            unadmitted_review =
+                matches!(task.admission, TaskAdmission::Pending) && task.kind == TaskKind::Review;
+            let FinishingTask {
+                task,
+                state,
+                recorded,
+                ..
+            } = active_turn.finish()?;
+            (turn_state, finish_recording) = (state, recorded);
             task.handle.detach();
-            let initial_input = turn_context.take_initial_input();
-            (
-                closing.recorded,
-                closing.state,
-                matches!(task.admission, TaskAdmission::Pending) && task.kind == TaskKind::Review,
-                initial_input,
-                task.outcome_handoff,
-                task.slot_released,
-                sampling_interrupted,
-            )
+            (task.pending_input, task.outcome_handoff, task.slot_released)
         };
+        let initial_input = turn_context.take_initial_input();
+        let pending_input = pending_input.into_items();
         turn_context
             .turn_metadata_state
             .cancel_git_enrichment_task();
         let last_agent_message = regular_output.and_then(|output| output.last_agent_message);
-        let pending_input = self
-            .input_queue
-            .take_pending_input_for_turn_state(turn_state.as_ref())
-            .await;
         let (
             turn_had_memory_citation,
             turn_tool_calls,
@@ -1084,46 +1080,6 @@ impl Session {
         }
     }
 
-    /// Injection acknowledges queueing. After the task stops, save its mail
-    /// before interruption or suspension discards the remaining input.
-    pub(crate) async fn record_pending_agent_mail(
-        &self,
-        context: &TurnContext,
-        state: &Mutex<TurnState>,
-    ) {
-        let model_info = context.capture_current_model_info();
-        let mut remaining_input = Vec::new();
-        for entry in self
-            .input_queue
-            .take_pending_input_for_turn_state(state)
-            .await
-        {
-            match entry {
-                InputQueueEntry {
-                    input: TurnInput::ResponseItem(item),
-                    additional_context,
-                } if matches!(item.item, ResponseItem::AgentMessage { .. }) => {
-                    if let Some(additional_context) = additional_context {
-                        record_delivered_additional_context(
-                            self,
-                            context,
-                            &model_info,
-                            &additional_context,
-                        )
-                        .await;
-                    }
-                    self.record_annotated_conversation_items(context, &model_info, vec![item])
-                        .await;
-                }
-                entry => remaining_input.push(entry),
-            }
-        }
-        // Existing cleanup requeues native terminal results from this input.
-        self.input_queue
-            .extend_pending_input_for_turn_state(state, remaining_input)
-            .await;
-    }
-
     pub(crate) async fn finish_abort(
         self: &Arc<Self>,
         mut closing: FinishingTask,
@@ -1158,7 +1114,7 @@ impl Session {
         let result = closing.settle_cancelled(self, Some(&reason)).await;
         let FinishingTask {
             waiters,
-            task,
+            mut task,
             state,
             prompts,
             recorded,
@@ -1180,7 +1136,8 @@ impl Session {
 
         let interrupted = reason == TurnAbortReason::Interrupted;
         if interrupted {
-            self.record_pending_agent_mail(&task.turn_context, &state)
+            task.pending_input
+                .record_agent_mail(self, &task.turn_context)
                 .await;
             if scope != AbortScope::IfNoPendingInput {
                 self.record_interrupted_turn_history(
@@ -1236,9 +1193,12 @@ impl Session {
         if let Err(err) = self.flush_rollout().await {
             warn!("failed to flush rollout after emitting terminal turn event: {err}");
         }
+        let pending = std::mem::take(&mut task.pending_input);
         drop(task);
         // Clearing approvals before cancellation can look like a rejection to the model.
-        self.input_queue.clear_pending(&state, &prompts).await;
+        self.input_queue
+            .clear_pending(&state, &prompts, pending)
+            .await;
         if scope == AbortScope::IfNoPendingInput {
             self.clear_taskless_turn(&state).await;
         }
@@ -1287,8 +1247,8 @@ impl FinishingTask {
                 .turn_timing_state
                 .invalidate_critical_path(&[reason]);
         }
-        session
-            .record_pending_initial_input(&task.turn_context, &self.state, abort_reason)
+        task.pending_input
+            .record_parked_input(session, &task.turn_context, abort_reason)
             .await
     }
 }

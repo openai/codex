@@ -69,16 +69,14 @@ impl Session {
     ) {
         let closing = {
             let mut active = self.active_turn.lock().await;
-            let Some(turn) = active.as_mut().filter(|turn| {
-                turn.task()
-                    .is_some_and(|task| task.turn_context.sub_id == turn_id)
-            }) else {
+            let Some(turn) = active.as_mut() else {
                 let _ = reply.send(false);
                 return;
             };
-            if !turn.turn_state.lock().await.pending_input.is_empty()
-                || self.input_queue.has_pending_mailbox_items().await
-                || reply.is_closed()
+            let eligible = turn.task().is_some_and(|task| {
+                task.turn_context.sub_id == turn_id && task.pending_input.is_empty()
+            });
+            if !eligible || self.input_queue.has_pending_mailbox_items().await || reply.is_closed()
             {
                 let _ = reply.send(false);
                 return;

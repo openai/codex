@@ -36,13 +36,9 @@ pub(crate) async fn subscribe_input_activity(
     watch::Receiver<InputQueueActivity>,
     Option<InputQueueActivity>,
 ) {
-    let turn_state = session
-        .input_queue
-        .turn_state_for_sub_id(&session.active_turn, turn_id)
-        .await;
+    // These subscriptions are addressed by public turn ID.
     session
-        .input_queue
-        .subscribe_activity(turn_state.as_deref())
+        .subscribe_input_activity(|turn| turn.sub_id == turn_id)
         .await
 }
 

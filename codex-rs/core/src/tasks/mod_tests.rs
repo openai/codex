@@ -218,39 +218,32 @@ async fn task_finish_rejects_uploaded_audio_without_losing_other_pending_input()
         .await;
     while receiver.try_recv().is_ok() {}
 
-    let turn_state = {
-        let active_turn = session.active_turn.lock().await;
-        Arc::clone(
-            &active_turn
-                .as_ref()
-                .expect("active pending task")
-                .turn_state,
-        )
-    };
     session
-        .input_queue
-        .extend_pending_input_for_turn_state(
-            turn_state.as_ref(),
-            vec![TurnInput::UserInput {
-                content: vec![
-                    UserInput::Text {
-                        text: "preserve pending text".to_string(),
-                        text_elements: Vec::new(),
+        .active_turn
+        .lock()
+        .await
+        .as_mut()
+        .and_then(crate::state::ActiveTurn::task_mut)
+        .expect("active pending task")
+        .pending_input
+        .extend([TurnInput::UserInput {
+            content: vec![
+                UserInput::Text {
+                    text: "preserve pending text".to_string(),
+                    text_elements: Vec::new(),
+                },
+                UserInput::Audio {
+                    audio: AudioReference::File {
+                        file_id: "file_disabled_at_finish".to_string(),
                     },
-                    UserInput::Audio {
-                        audio: AudioReference::File {
-                            file_id: "file_disabled_at_finish".to_string(),
-                        },
-                    },
-                ]
-                .into_iter()
-                .map(codex_user_input::ResolvedUserInput::from_client)
-                .collect(),
-                client_id: None,
-                metadata: Default::default(),
-            }],
-        )
-        .await;
+                },
+            ]
+            .into_iter()
+            .map(codex_user_input::ResolvedUserInput::from_client)
+            .collect(),
+            client_id: None,
+            metadata: Default::default(),
+        }]);
 
     session
         .on_task_finished(Arc::clone(&turn_context), /*task_result*/ Ok(None))

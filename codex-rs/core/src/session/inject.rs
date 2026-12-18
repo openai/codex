@@ -193,59 +193,40 @@ impl Session {
     }
 
     /// Returns the input if there is no active turn to inject into.
-    #[expect(
-        clippy::await_holding_invalid_type,
-        reason = "active turn checks and turn state updates must remain atomic"
-    )]
     pub(crate) async fn inject_if_running<T: Into<ResponseItemEnvelope>>(
         &self,
         input: Vec<T>,
     ) -> Result<(), Vec<T>> {
         let mut active = self.active_turn.lock().await;
-        match active.as_mut().filter(|turn| !turn.is_finishing()) {
-            Some(active_turn) => {
-                self.input_queue
-                    .extend_pending_input_and_notify_for_turn_state(
-                        active_turn.turn_state.as_ref(),
-                        input
-                            .into_iter()
-                            .map(Into::into)
-                            .map(PendingTurnInput::ResponseItem)
-                            .collect(),
-                    )
-                    .await;
-                Ok(())
-            }
-            None => Err(input),
-        }
+        let Some(queue) = active.as_mut().and_then(ActiveTurn::input_mut) else {
+            return Err(input);
+        };
+        self.input_queue.enqueue_and_notify(
+            queue,
+            input
+                .into_iter()
+                .map(Into::into)
+                .map(PendingTurnInput::ResponseItem),
+        );
+        Ok(())
     }
 
     /// Injects hook context into the running turn atomically.
-    #[expect(
-        clippy::await_holding_invalid_type,
-        reason = "active turn provenance and turn state updates must remain atomic"
-    )]
     pub(crate) async fn inject_hook_context_if_running(
         &self,
         input: Vec<ResponseItem>,
     ) -> Result<(), Vec<ResponseItem>> {
         let mut active = self.active_turn.lock().await;
-        let Some(active_turn) = active.as_mut() else {
+        let Some(task) = active.as_mut().and_then(ActiveTurn::task_mut) else {
             return Err(input);
         };
-        if active_turn.task().is_none() {
-            return Err(input);
-        }
-        self.input_queue
-            .extend_pending_input_and_notify_for_turn_state(
-                active_turn.turn_state.as_ref(),
-                input
-                    .into_iter()
-                    .map(ResponseItemEnvelope::new)
-                    .map(PendingTurnInput::ResponseItem)
-                    .collect(),
-            )
-            .await;
+        self.input_queue.enqueue_and_notify(
+            &mut task.pending_input,
+            input
+                .into_iter()
+                .map(ResponseItemEnvelope::new)
+                .map(PendingTurnInput::ResponseItem),
+        );
         Ok(())
     }
 
@@ -253,7 +234,7 @@ impl Session {
     /// Returns the recorded history sequence, or zero for queued input.
     #[expect(
         clippy::await_holding_invalid_type,
-        reason = "active turn checks and turn state updates must remain atomic"
+        reason = "check queued and recorded mail and enqueue under the same turn slot lock"
     )]
     pub(crate) async fn inject_client_response_items(
         &self,
@@ -307,17 +288,11 @@ impl Session {
                 .as_ref()
                 .is_some_and(|turn| turn.from_recorded_mail && turn.task().is_none());
         if !waking_for_mail
-            && let Some(active_turn) = active.as_mut().filter(|turn| !turn.is_finishing())
+            && let Some(active_turn) = active.as_mut()
+            && let Some(queue) = active_turn.input_mut()
         {
             self.input_queue
-                .extend_pending_input_and_notify_for_turn_state(
-                    active_turn.turn_state.as_ref(),
-                    items
-                        .into_iter()
-                        .map(PendingTurnInput::ResponseItem)
-                        .collect(),
-                )
-                .await;
+                .enqueue_and_notify(queue, items.into_iter().map(PendingTurnInput::ResponseItem));
             // Publish the IDs under the same lock, only after enqueue succeeds.
             active_turn.injected_mail_ids.extend(mail_ids);
             return Ok(0);
