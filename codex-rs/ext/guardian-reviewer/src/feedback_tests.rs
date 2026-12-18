@@ -2,6 +2,7 @@ use super::*;
 use crate::ReviewResponseSelection;
 use crate::ReviewTurnResult;
 use crate::SessionDisposition;
+use codex_analytics::GuardianReviewAnalyticsResult;
 use codex_guardian_context::ElasticSection;
 use codex_guardian_context::TruncatedBytes;
 use pretty_assertions::assert_eq;
@@ -38,6 +39,7 @@ fn capture_honors_privacy_and_keeps_oversized_context_action_and_decision(
     } else {
         decision
     };
+    let mut analytics = GuardianReviewAnalyticsResult::without_session();
     let result = selection.finish(
         ReviewTurnResult {
             outcome: GuardianReviewSessionOutcome::Completed(Ok(Some(
@@ -50,6 +52,11 @@ fn capture_honors_privacy_and_keeps_oversized_context_action_and_decision(
             turn_completed: true,
         },
         /*telemetry*/ None,
+        &mut analytics,
+    );
+    assert_eq!(
+        analytics.guardian_response_id.as_deref(),
+        Some("resp-review")
     );
     let outcome = result.outcome;
     for settings in [

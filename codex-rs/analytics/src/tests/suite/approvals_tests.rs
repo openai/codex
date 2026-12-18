@@ -314,6 +314,7 @@ async fn guardian_review_event_ingests_custom_fact_with_optional_target_item() {
                     risk_level: None,
                     user_authorization: None,
                     outcome: None,
+                    guardian_response_id: None,
                     guardian_thread_id: None,
                     guardian_session_kind: None,
                     guardian_model: None,

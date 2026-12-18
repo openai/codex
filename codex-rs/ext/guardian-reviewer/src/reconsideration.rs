@@ -6,6 +6,7 @@ use crate::GuardianReviewSessionOutcome;
 use crate::ReviewTurnResult;
 use crate::SessionDisposition;
 use crate::outcome::ReviewInference;
+use codex_analytics::GuardianReviewAnalyticsResult;
 use codex_guardian_context::TruncatedBytes;
 use codex_otel::SessionTelemetry;
 use codex_protocol::protocol::GuardianAssessmentOutcome;
@@ -95,6 +96,7 @@ impl ReviewResponseSelection {
         &self,
         mut result: ReviewTurnResult,
         telemetry: Option<&SessionTelemetry>,
+        analytics: &mut GuardianReviewAnalyticsResult,
     ) -> ReviewTurnResult {
         let selection = std::mem::take(
             &mut *self
@@ -110,6 +112,10 @@ impl ReviewResponseSelection {
         }
         if let GuardianReviewSessionOutcome::Completed(Ok(Some(response))) = &mut result.outcome {
             response.truncated = selection.truncated;
+            analytics.guardian_response_id = response
+                .inference
+                .as_ref()
+                .map(|ids| ids.response_id.clone());
         }
         result
     }

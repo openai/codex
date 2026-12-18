@@ -882,7 +882,7 @@ impl GuardianReviewSession {
                 .get::<crate::guardian_review::ShadowReviewSession>()
                 .is_none()
                 .then_some(&context.turn().session_telemetry);
-            (selection.finish(turn, telemetry), admitted)
+            (selection.finish(turn, telemetry, analytics), admitted)
         })
     }
 
