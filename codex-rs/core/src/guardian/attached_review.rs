@@ -248,6 +248,7 @@ impl AttachedApproval {
                         optional,
                         elastic: config.spawn_config.guardian_sync_elastic_budget.clone(),
                     },
+                    transcript: None,
                     node_repl_evidence_sequence: None,
                 };
                 // Let the runner interrupt and drain the turn before it finalizes a provisional denial.

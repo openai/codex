@@ -312,6 +312,15 @@ pub(super) fn review_turn(
     }
 }
 
+pub(super) fn has_full_transcript(history: &ContextManager) -> bool {
+    history.raw_items().any(|item| {
+        matches!(item, ResponseItem::Message { role, content, .. }
+        if role == "user" && content.iter().any(|content| {
+            matches!(content, ContentItem::InputText { text } if text == GUARDIAN_TRANSCRIPT_START)
+        }))
+    })
+}
+
 async fn run_review_on_session(
     review_session: &GuardianReviewSession,
     params: &GuardianReviewSessionParams,
@@ -472,13 +481,7 @@ async fn run_review_on_session(
 
     let reviewer_history = review_session.session.clone_history().await;
     let reviewer_history_version = reviewer_history.history_version();
-    let reviewer_has_full_transcript = reviewer_history.raw_items().any(|item| {
-        matches!(item, ResponseItem::Message { role, content, .. }
-        if role == "user" && content.iter().any(|content| {
-            matches!(content, ContentItem::InputText { text }
-                if text == GUARDIAN_TRANSCRIPT_START)
-        }))
-    });
+    let reviewer_has_full_transcript = has_full_transcript(&reviewer_history);
     let (prompt_mode, last_admitted_node_repl_response_sequence, previous_transcript_source) = {
         let mut state = review_session.state.lock().await;
         state.pending_node_repl_evidence_admission = None;
@@ -498,18 +501,7 @@ async fn run_review_on_session(
                 analytics: analytics_result,
             };
         }
-        if !reviewer_has_full_transcript {
-            state.conversation.reset_transcript();
-            state.transcript_source = None;
-            state.last_admitted_node_repl_response_sequence = 0;
-        }
-
-        let prompt_mode = state
-            .conversation
-            .cursor()
-            .map_or(GuardianPromptMode::Full, |cursor| {
-                GuardianPromptMode::Delta { cursor }
-            });
+        let prompt_mode = state.transcript_mode(reviewer_has_full_transcript);
         (
             prompt_mode,
             state.last_admitted_node_repl_response_sequence,
@@ -578,7 +570,7 @@ async fn run_review_on_session(
                     // Final admission replaces this turn-start marker with the complete,
                     // budgeted context, including native encrypted messages and tool calls.
                     vec![codex_protocol::user_input::UserInput::Text {
-                        text: super::prompt::GUARDIAN_TRANSCRIPT_START.to_owned(),
+                        text: GUARDIAN_TRANSCRIPT_START.to_owned(),
                         text_elements: Vec::new(),
                     }]
                 }
@@ -611,7 +603,6 @@ async fn run_review_on_session(
             };
         }
     };
-    let transcript_cursor = prompt_items.transcript_cursor;
     let node_repl_evidence_admission = (prompt_items.node_repl_evidence_sequence
         > last_admitted_node_repl_response_sequence)
         .then_some(prompt_items.node_repl_evidence_sequence);
@@ -634,6 +625,11 @@ async fn run_review_on_session(
                     optional: Default::default(),
                     elastic: params.spawn_config.guardian_sync_elastic_budget.clone(),
                 },
+                transcript: Some(ReviewTranscript {
+                    cursor: prompt_items.transcript_cursor,
+                    reviewer_version: reviewer_history_version,
+                    source: Some(transcript_source),
+                }),
                 node_repl_evidence_sequence: node_repl_evidence_admission,
             },
             deadline,
@@ -641,7 +637,7 @@ async fn run_review_on_session(
             &mut analytics_result,
         )
         .await;
-    let (turn_result, admitted) = match result {
+    let (turn_result, _) = match result {
         Ok(completed) => completed,
         Err(outcome) => {
             return ReviewSessionResult {
@@ -651,29 +647,9 @@ async fn run_review_on_session(
             };
         }
     };
-    let completed_review = matches!(
-        turn_result.outcome,
-        GuardianReviewSessionOutcome::Completed(_)
-    );
     review_session
         .record_verdict_usage(&token_usage_at_review_start, &mut analytics_result)
         .await;
-    if completed_review
-        || (admitted.is_some()
-            && turn_result.turn_completed
-            && turn_result.disposition == SessionDisposition::Reusable)
-    {
-        let mut state = review_session.state.lock().await;
-        if completed_review {
-            state.conversation.complete_review(transcript_cursor);
-        } else {
-            // A failed inference still retains its input. Keep admission progress
-            // in sync without counting the failure as a completed review.
-            state.conversation.admit_transcript(transcript_cursor);
-        }
-        state.transcript_history_version = reviewer_history_version;
-        state.transcript_source = Some(transcript_source);
-    }
     ReviewSessionResult {
         outcome: turn_result.outcome,
         disposition: turn_result.disposition,
@@ -803,10 +779,18 @@ fn finish_budgeted_verdict(
     turn
 }
 
+/// Transcript progress to record with the admitted review.
+pub(super) struct ReviewTranscript {
+    pub(super) cursor: codex_guardian_context::TranscriptCursor,
+    pub(super) reviewer_version: u64,
+    pub(super) source: Option<GuardianTranscriptSource>,
+}
+
 /// Input for one verdict, with the evidence that replaces the prompt marker at admission.
 pub(super) struct PreparedVerdictTurn {
     pub(super) request: codex_guardian_reviewer::ReviewerTurn,
     pub(super) evidence: PendingReviewContext,
+    pub(super) transcript: Option<ReviewTranscript>,
     pub(super) node_repl_evidence_sequence: Option<u64>,
 }
 
@@ -842,7 +826,7 @@ impl GuardianReviewSession {
                 Arc::clone(&self.session),
                 context.review_execution.clone(),
             );
-        let result = async {
+        let result: Result<_, GuardianReviewSessionOutcome> = async {
             let id = codex_guardian_reviewer::start_review_turn(
                 self,
                 turn.request.into_request(),
@@ -877,13 +861,26 @@ impl GuardianReviewSession {
         let admitted = store
             .remove::<super::AdmittedReviewInputs>()
             .map(|accepted| accepted.0);
-        result.map(|turn| {
-            let telemetry = store
-                .get::<crate::guardian_review::ShadowReviewSession>()
-                .is_none()
-                .then_some(&context.turn().session_telemetry);
-            (selection.finish(turn, telemetry, analytics), admitted)
-        })
+        let telemetry = store
+            .get::<crate::guardian_review::ShadowReviewSession>()
+            .is_none()
+            .then_some(&context.turn().session_telemetry);
+        let result = selection.finish(result?, telemetry, analytics);
+        let completed = matches!(result.outcome, GuardianReviewSessionOutcome::Completed(_));
+        if let Some(transcript) = turn.transcript
+            && (completed
+                || (admitted.is_some()
+                    && result.turn_completed
+                    && result.disposition == SessionDisposition::Reusable))
+        {
+            self.state.lock().await.record_transcript(
+                transcript.cursor,
+                transcript.reviewer_version,
+                transcript.source,
+                completed,
+            );
+        }
+        Ok((result, admitted))
     }
 
     pub(super) fn analytics(

@@ -6,6 +6,8 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use codex_analytics::GuardianReviewSessionKind;
+use codex_guardian_context::TranscriptCursor;
+use codex_guardian_context::TranscriptMode;
 use codex_history::InitialHistory;
 use codex_history::RolloutItem;
 use codex_protocol::models::ContentItem;
@@ -68,6 +70,38 @@ pub struct CheckpointRecovery {
 }
 
 impl GuardianReviewState {
+    /// Resume only while the reviewer still has the original transcript.
+    pub fn transcript_mode(&mut self, reviewer_has_full_transcript: bool) -> TranscriptMode {
+        if !reviewer_has_full_transcript {
+            self.conversation.reset_transcript();
+            self.transcript_source = None;
+            self.last_admitted_node_repl_response_sequence = 0;
+        }
+
+        self.conversation
+            .cursor()
+            .map_or(TranscriptMode::Full, |cursor| TranscriptMode::Delta {
+                cursor,
+            })
+    }
+
+    pub fn record_transcript(
+        &mut self,
+        cursor: TranscriptCursor,
+        reviewer_version: u64,
+        source: Option<GuardianTranscriptSource>,
+        completed: bool,
+    ) {
+        if completed {
+            self.conversation.complete_review(cursor);
+        } else {
+            // A reusable session can retain input even if inference fails.
+            self.conversation.admit_transcript(cursor);
+        }
+        self.transcript_history_version = reviewer_version;
+        self.transcript_source = source;
+    }
+
     /// Restores fork progress or starts from the captured parent checkpoint.
     pub fn for_session(
         kind: GuardianReviewSessionKind,
