@@ -48,7 +48,6 @@ impl PluginRequestProcessor {
             .changed_plugins
             .iter()
             .any(|plugin| plugin.capabilities.has_hooks);
-        // Preserve materialization-owned trust: unchanged background passes cannot recover it.
         // Serialize hook updates with config writes, after releasing the bundle writer gate.
         // Changes without hooks or eligible materializations still skip this queue.
         if hooks_changed

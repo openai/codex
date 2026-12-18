@@ -9,6 +9,7 @@ use crate::store::PLUGINS_CACHE_DIR;
 use crate::store::PluginStoreError;
 use crate::store::RemoteCacheGate;
 use crate::store::RemoteCacheWriter;
+use codex_config::types::PluginsConfigToml;
 use codex_login::CodexAuth;
 use codex_plugin::PluginId;
 use codex_plugin_materialization::reconcile::BundleSelection;
@@ -31,13 +32,15 @@ static REMOTE_PLUGIN_CACHE_MUTATIONS_IN_FLIGHT: OnceLock<
     Mutex<HashMap<RemotePluginCacheMutationKey, usize>>,
 > = OnceLock::new();
 
-/// A remote plugin bundle newly installed or updated from an authenticated snapshot.
+/// A newly installed bundle or an executor install checked against a fresh download.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemotePluginMaterialization {
     pub plugin_id: PluginId,
     pub scope: RemotePluginScope,
     pub discoverability: Option<RemotePluginShareDiscoverability>,
     pub authenticated_account_id: Option<String>,
+    /// None means verification was incomplete. An empty map means no hooks need trust.
+    pub staged_hook_hashes: Option<BTreeMap<String, String>>,
 }
 
 /// A local plugin and the runtime categories affected by its bundle or installed-state change.
@@ -115,22 +118,54 @@ pub async fn sync_remote_installed_plugin_bundles_once(
         .acquire()
         .await?;
     let result = sync_remote_installed_plugin_bundles_once_with_snapshot(
-        writer, config, auth, /*previous_enabled*/ None,
+        writer, config, auth, /*hook_config*/ None, /*previous_enabled*/ None,
     )
     .await?;
     Ok(result.outcome)
+}
+
+fn staged_hook_hashes(plan: &PreparedReconcile) -> HashMap<PluginId, BTreeMap<String, String>> {
+    let mut hashes = HashMap::new();
+    for (id, root) in plan.staged_hook_bundles() {
+        let Some(loaded) = crate::manifest::load_plugin_manifest_with_format(root.as_path()) else {
+            continue;
+        };
+        let (sources, _) = crate::loader::load_plugin_hooks(
+            root,
+            id,
+            &plan.store().plugin_data_root_for_format(id, loaded.format),
+            &loaded.manifest.paths,
+            loaded.format,
+        );
+        let hooks = codex_hooks::list_hooks(codex_hooks::HooksConfig {
+            feature_enabled: true,
+            plugin_hook_sources: sources,
+            ..Default::default()
+        });
+        hashes.insert(
+            id.clone(),
+            hooks
+                .hooks
+                .into_iter()
+                .map(|hook| (hook.key, hook.current_hash))
+                .collect(),
+        );
+    }
+    hashes
 }
 
 pub(crate) async fn sync_remote_installed_plugin_bundles_once_with_snapshot(
     writer: RemoteCacheWriter,
     config: &RemotePluginServiceConfig,
     auth: Option<&CodexAuth>,
+    hook_config: Option<&PluginsConfigToml>,
     previous_enabled: Option<&HashMap<PluginId, bool>>,
 ) -> Result<RemoteInstalledPluginBundleSyncResult, RemoteInstalledPluginBundleSyncError> {
     let auth = ensure_chatgpt_auth(auth)?;
     let codex_home = writer.codex_home().to_owned();
     let authenticated_account_id = auth.get_account_id();
-    let plan = PreparedReconcile::prepare(writer, config, auth, BundleSelection::All)
+    let hook_config = hook_config.filter(|_| authenticated_account_id.is_some());
+    let plan = PreparedReconcile::prepare(writer, config, auth, BundleSelection::All(hook_config))
         .await
         .map_err(|err| match err {
             PrepareError::Catalog(e) => RemoteInstalledPluginBundleSyncError::Catalog(e),
@@ -176,6 +211,19 @@ pub(crate) async fn sync_remote_installed_plugin_bundles_once_with_snapshot(
             previous.insert(id.clone(), capabilities);
         }
     }
+    let (plan, mut staged_hashes) =
+        if hook_config.is_some() && plan.staged_hook_bundles().next().is_some() {
+            tokio::task::spawn_blocking(move || {
+                let hashes = staged_hook_hashes(&plan);
+                (plan, hashes)
+            })
+            .await
+            .map_err(|err| {
+                PluginStoreError::Invalid(format!("failed to inspect staged hooks: {err}"))
+            })?
+        } else {
+            (plan, HashMap::new())
+        };
     let changes = plan
         .commit(move |id| {
             is_remote_plugin_cache_mutation_in_flight(
@@ -207,9 +255,14 @@ pub(crate) async fn sync_remote_installed_plugin_bundles_once_with_snapshot(
     }
 
     let mut materialized_remote_plugins = Vec::new();
-    for id in changes.materialized_plugins {
+    for id in changes
+        .materialized_plugins
+        .into_iter()
+        .chain(changes.hook_checks)
+    {
         let (scope, discoverability) = installed_metadata_by_id[&id];
         materialized_remote_plugins.push(RemotePluginMaterialization {
+            staged_hook_hashes: staged_hashes.remove(&id),
             plugin_id: id,
             scope,
             discoverability,

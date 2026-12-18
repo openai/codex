@@ -1,7 +1,9 @@
 use crate::error_subtype::http_status_sub_error_type;
+use crate::manifest::PluginManifestFormat;
 use crate::plugin_bundle_archive::PluginBundleUnpackError;
 use crate::plugin_bundle_archive::unpack_plugin_bundle_tar_gz;
 use crate::remote::REMOTE_GLOBAL_MARKETPLACE_NAME;
+use crate::remote::REMOTE_WORKSPACE_MARKETPLACE_NAME;
 use crate::remote::RemotePluginScope;
 use crate::remote::RemotePluginServiceConfig;
 use crate::remote::prepare_signing_key_request;
@@ -16,8 +18,8 @@ use crate::store::cleanup_backup;
 use crate::store::error_context_sub_error_type;
 use crate::store::migrate_staged_commands;
 use crate::store::replace_remote_plugin_root;
-use crate::store::validate_install_name;
 use crate::store::validate_plugin_version_segment;
+use crate::store::validated_install_manifest;
 use codex_core_plugin_common::installed::MAX_REMOTE_PLUGIN_ID_BYTES;
 use codex_core_plugin_common::plugin_id::PluginId;
 use codex_core_plugin_common::plugin_id::PluginIdError;
@@ -593,11 +595,21 @@ fn stage_remote_plugin_bundle(
     extract_plugin_bundle_tar_gz(&bundle_bytes, &version)?;
     let root = find_extracted_plugin_root(&version)?;
     prepare_extracted_remote_plugin_root(&root, &bundle)?;
-    validate_install_name(&root, InstallManifest::OnDisk, &bundle.plugin_id)?;
+    let loaded = validated_install_manifest(&root, InstallManifest::OnDisk, &bundle.plugin_id)?;
     migrate_staged_commands(&root);
+    let has_workspace_hooks = bundle.plugin_id.marketplace_name
+        == REMOTE_WORKSPACE_MARKETPLACE_NAME
+        && (loaded.manifest.paths.hooks.is_some()
+            || (loaded.format == PluginManifestFormat::Legacy
+                && root.join("hooks/hooks.json").is_file()));
     PluginStore::write_remote_plugin_install_metadata(&entry, &bundle.remote_plugin_id)?;
 
+    let hook_root = has_workspace_hooks
+        .then(|| AbsolutePathBuf::from_absolute_path_checked(root))
+        .transpose()
+        .map_err(|err| RemotePluginBundleInstallError::io("invalid staged hook root", err))?;
     Ok(StagedBundle {
+        hook_root,
         directory,
         id: bundle.plugin_id,
         remote_id: bundle.remote_plugin_id,

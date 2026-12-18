@@ -4,9 +4,11 @@
 use super::*;
 use codex_core_plugin_common::installed::MAX_REMOTE_PLUGIN_ID_BYTES;
 use codex_core_plugin_common::installed::REMOTE_PLUGIN_INSTALL_METADATA_FILE;
+use codex_utils_plugins::AGENT_PLUGIN_SCHEMA_URI;
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use pretty_assertions::assert_eq;
+use serde_json::json;
 use tempfile::tempdir;
 
 const BUNDLE_URL: &str = "https://example.com/linear.tar.gz";
@@ -132,6 +134,31 @@ fn install_rejects_staging_redirected_into_the_cache() {
             PluginStoreError::Invalid(_)
         ))
     ));
+}
+
+#[test]
+fn staged_workspace_hooks_respect_manifest_format() {
+    let home = tempdir().unwrap();
+    let store = PluginStore::new(home.path().to_owned());
+    let mut bundle = valid_remote_plugin_bundle();
+    bundle.scope = RemotePluginScope::Workspace;
+    bundle.plugin_id.marketplace_name = REMOTE_WORKSPACE_MARKETPLACE_NAME.into();
+    let agent = json!({"$schema": AGENT_PLUGIN_SCHEMA_URI, "name": "linear"});
+    let mut declared = agent.clone();
+    declared["extensions"] = json!({"com.openai": {"hooks": "./hooks/hooks.json"}});
+
+    for (path, manifest, expected) in [
+        (".codex-plugin/plugin.json", json!({"name": "linear"}), true),
+        ("plugin.json", declared, true),
+        ("plugin.json", agent, false),
+    ] {
+        let bytes = tar_gz_bytes(&[
+            (path, manifest.to_string().as_bytes(), /*mode*/ 0o644),
+            ("hooks/hooks.json", br#"{"hooks":{}}"#, /*mode*/ 0o644),
+        ]);
+        let staged = stage_remote_plugin_bundle(&store, bundle.clone(), bytes).unwrap();
+        assert_eq!(staged.hook_root.is_some(), expected, "{manifest}");
+    }
 }
 
 #[test]

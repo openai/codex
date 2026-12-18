@@ -259,7 +259,7 @@ async fn turn_hook_runs(
         .count())
 }
 
-async fn reconcile(app_server: &mut TestAppServer) -> Result<PluginReconcileResponse> {
+pub(super) async fn reconcile(app_server: &mut TestAppServer) -> Result<PluginReconcileResponse> {
     let request = app_server
         .send_raw_request(
             "plugin/reconcile",

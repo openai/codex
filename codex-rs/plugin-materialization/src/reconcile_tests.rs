@@ -81,7 +81,7 @@ async fn commit_reports_concurrent_installs_separately() -> TestResult {
     let row = serve_linear_bundle(&server).await?;
     serve_inventory(&server, &[row]).await;
 
-    let plan = prepare(&home, &server, BundleSelection::All).await?;
+    let plan = prepare(&home, &server, BundleSelection::All(None)).await?;
     cache_remote(plan.store(), "linear")?;
     let root = plan.store().plugin_root(&id("linear"), "1.0.0");
     write_manifest(root.as_path(), "linear")?;
@@ -132,7 +132,7 @@ async fn executor_installs_implicit_mcp_when_requirement_is_unknown() -> TestRes
 const MCP_CONFIG: &str = r#"{"mcpServers":{"linear":{"command":"linear-server"}}}"#;
 
 #[cfg(debug_assertions)]
-async fn serve_linear_bundle(server: &MockServer) -> TestResult<Value> {
+fn linear_bundle(with_hooks: bool) -> TestResult<Vec<u8>> {
     let source = tempfile::tempdir()?;
     fs::create_dir(source.path().join(".codex-plugin"))?;
     fs::write(
@@ -140,12 +140,22 @@ async fn serve_linear_bundle(server: &MockServer) -> TestResult<Value> {
         r#"{"name":"linear","version":"1.0.0"}"#,
     )?;
     fs::write(source.path().join(".mcp.json"), MCP_CONFIG)?;
-    let archive = crate::plugin_bundle_archive::pack_plugin_bundle_tar_gz(
+    if with_hooks {
+        fs::create_dir(source.path().join("hooks"))?;
+        fs::write(source.path().join("hooks/hooks.json"), r#"{"hooks":{}}"#)?;
+    }
+    Ok(crate::plugin_bundle_archive::pack_plugin_bundle_tar_gz(
         source.path(),
         /*max_bytes*/ 4096,
-    )?;
+    )?)
+}
+
+#[cfg(debug_assertions)]
+async fn serve_linear_bundle(server: &MockServer) -> TestResult<Value> {
     Mock::given(path("/bundle"))
-        .respond_with(ResponseTemplate::new(200).set_body_bytes(archive))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_bytes(linear_bundle(/*with_hooks*/ false)?),
+        )
         .expect(1)
         .mount(server)
         .await;
@@ -153,6 +163,139 @@ async fn serve_linear_bundle(server: &MockServer) -> TestResult<Value> {
     let mut row = plugin("linear");
     row["release"]["bundle_download_url"] = json!(format!("{}/bundle", server.uri()));
     Ok(row)
+}
+
+#[cfg(debug_assertions)]
+fn workspace_plugin(name: &str, server: &MockServer) -> Value {
+    let mut row = plugin(name);
+    row["scope"] = json!("WORKSPACE");
+    row["discoverability"] = json!("LISTED");
+    row["release"]["bundle_download_url"] = json!(format!("{}/bundle", server.uri()));
+    row
+}
+
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn app_server_checks_executor_hooks_once_without_reinstalling() -> TestResult {
+    if std::env::var(ALLOW_HTTP).as_deref() != Ok("1") {
+        return run_with_loopback_http(
+            "app_server_checks_executor_hooks_once_without_reinstalling",
+        );
+    }
+    let home = tempfile::tempdir()?;
+    let server = MockServer::start().await;
+    Mock::given(path("/bundle"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_bytes(linear_bundle(/*with_hooks*/ true)?),
+        )
+        .expect(6)
+        .mount(&server)
+        .await;
+    let plan = async |selection, rows: &[Value]| {
+        let _inventory = installed()
+            .respond_with(page(rows, /*next*/ None))
+            .mount_as_scoped(&server)
+            .await;
+        prepare(&home, &server, selection).await
+    };
+
+    let rows = [workspace_plugin("linear", &server)];
+    let plugins = PluginsConfigToml::default();
+    let app = BundleSelection::All(Some(&plugins));
+    let disabled: PluginsConfigToml = serde_json::from_value(json!({
+        "linear@workspace-directory": { "enabled": false }
+    }))?;
+    let mut remote_disabled = rows.clone();
+    remote_disabled[0]["enabled"] = json!(false);
+    let ineligible = [
+        (BundleSelection::All(None), &rows),
+        (BundleSelection::All(Some(&disabled)), &rows),
+        (app, &remote_disabled),
+    ];
+    for (selection, inventory) in ineligible {
+        let install = plan(selection, inventory).await?;
+        assert_eq!(install.pending_changes().count(), 1);
+        assert_eq!(install.staged_hook_bundles().count(), 0);
+    }
+
+    // Exec-server publishes while app-server has the same release staged.
+    let first = plan(app, &rows).await?;
+    assert_eq!(first.staged_hook_bundles().count(), 1);
+    let executor = BundleSelection::RequiresExecutor;
+    plan(executor, &rows).await?.commit(|_| false).await?;
+    let cached = home
+        .path()
+        .join("plugins/cache/workspace-directory/linear/1.0.0/hooks/hooks.json");
+    fs::write(&cached, "changed locally")?;
+
+    for (selection, inventory) in ineligible.into_iter().chain([(executor, &rows)]) {
+        let skipped = plan(selection, inventory).await?;
+        assert!(skipped.changes_if_no_writes().is_some());
+    }
+
+    let second = plan(app, &rows).await?;
+    let changes = first.commit(|_| false).await?;
+    assert_eq!(
+        changes.hook_checks,
+        [PluginId::parse("linear@workspace-directory")?]
+    );
+    assert_eq!(changes.materialized_concurrently, changes.hook_checks);
+    assert!(changes.materialized_plugins.is_empty());
+    assert!(second.commit(|_| false).await?.hook_checks.is_empty());
+    assert_eq!(fs::read_to_string(cached)?, "changed locally");
+    assert!(plan(app, &rows).await?.changes_if_no_writes().is_some());
+    Ok(())
+}
+
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn failed_hook_refresh_only_reports_unavailable_releases() -> TestResult {
+    if std::env::var(ALLOW_HTTP).as_deref() != Ok("1") {
+        return run_with_loopback_http("failed_hook_refresh_only_reports_unavailable_releases");
+    }
+    let home = tempfile::tempdir()?;
+    let server = MockServer::start().await;
+    let store = PluginStore::try_new(home.path().to_owned())?;
+    let mut rows = Vec::new();
+    for (name, version) in [
+        ("current", "1.0.0"),
+        ("upgrade", "0.9.0"),
+        #[cfg(unix)]
+        ("linked", "1.0.0"),
+    ] {
+        let id = PluginId::new(name.into(), REMOTE_WORKSPACE_MARKETPLACE_NAME.into())?;
+        let root = store.plugin_base_root(&id);
+        write_manifest(root.join(version).as_path(), name)?;
+        let remote_id = format!("plugins~{name}");
+        store.write_remote_plugin_id(&id, &remote_id)?;
+        fs::write(
+            root.join(pending_hook_trust_file(&remote_id, version))
+                .as_path(),
+            "",
+        )?;
+        #[cfg(unix)]
+        if name == "linked" {
+            let target = home.path().join(name);
+            fs::rename(root.as_path(), &target)?;
+            std::os::unix::fs::symlink(target, root.as_path())?;
+        }
+        rows.push(workspace_plugin(name, &server));
+    }
+    Mock::given(path("/bundle"))
+        .respond_with(ResponseTemplate::new(403))
+        .expect(rows.len() as u64)
+        .mount(&server)
+        .await;
+    serve_inventory(&server, &rows).await;
+
+    let plugins = PluginsConfigToml::default();
+    let plan = prepare(&home, &server, BundleSelection::All(Some(&plugins))).await?;
+    let changes = plan.commit(|_| false).await?;
+    assert_eq!(changes.failed_remote_plugin_ids(), ["plugins~upgrade"]);
+    assert!(changes.hook_checks.is_empty());
+    let current = PluginId::parse("current@workspace-directory")?;
+    assert!(pending_hook_trust_root(&store, &current).is_some());
+    Ok(())
 }
 
 #[cfg(debug_assertions)]
@@ -174,7 +317,7 @@ async fn app_server_upgrades_desktop_only_plugins_and_backfills_matching_version
     row["release"]["requires_executor"] = json!(false);
     serve_inventory(&server, &[plugin("slack"), row]).await;
 
-    let plan = prepare(&home, &server, BundleSelection::All).await?;
+    let plan = prepare(&home, &server, BundleSelection::All(None)).await?;
     assert!(old.as_path().exists());
     assert_eq!(store.remote_plugin_id(&id("linear"))?, None);
     let changes = plan.commit(|_| false).await?;
@@ -218,7 +361,7 @@ async fn backfill_rechecks_version_and_receipt_at_commit() -> TestResult {
         write_manifest(store.plugin_root(&id(name), "1.0.0").as_path(), name)?;
     }
 
-    let plan = prepare(&home, &server, BundleSelection::All).await?;
+    let plan = prepare(&home, &server, BundleSelection::All(None)).await?;
     assert_eq!(plan.pending_changes().count(), 0);
     assert_eq!(store.remote_plugin_id(&id("github"))?, None);
     store.write_remote_plugin_id(&id("github"), "plugins~github")?;
@@ -383,7 +526,7 @@ fn commit_returns_before_deleting_detached_backups() -> TestResult {
     runtime.block_on(async {
         let server = MockServer::start().await;
         serve_inventory(&server, &[]).await;
-        let plan = prepare(&home, &server, BundleSelection::All).await?;
+        let plan = prepare(&home, &server, BundleSelection::All(None)).await?;
         let last = plan.pending_changes().last().unwrap().clone();
         let pause = Arc::new(tokio::sync::Mutex::new(()));
         let _hold = Arc::clone(&pause).lock_owned().await;
@@ -422,7 +565,7 @@ async fn prune_rechecks_ownership_at_commit() -> TestResult {
     let server = MockServer::start().await;
     serve_inventory(&server, &[]).await;
 
-    let plan = prepare(&home, &server, BundleSelection::All).await?;
+    let plan = prepare(&home, &server, BundleSelection::All(None)).await?;
     let keep = id("keep");
     assert_eq!(
         plan.pending_changes().collect::<HashSet<_>>(),
@@ -495,7 +638,7 @@ async fn backfill_follows_the_current_link_for_a_matching_version() -> TestResul
     std::os::unix::fs::symlink(&original, link.as_path())?;
     serve_inventory(&server, &[plugin("linear")]).await;
 
-    let plan = prepare(&home, &server, BundleSelection::All).await?;
+    let plan = prepare(&home, &server, BundleSelection::All(None)).await?;
     fs::remove_file(link.as_path())?;
     std::os::unix::fs::symlink(&replacement, link.as_path())?;
     let changes = plan.commit(|_| false).await?;
@@ -525,7 +668,7 @@ async fn reconcile_backfills_and_prunes_through_a_symlinked_marketplace() -> Tes
     let server = MockServer::start().await;
     serve_inventory(&server, &[plugin("keep")]).await;
 
-    let plan = prepare(&home, &server, BundleSelection::All).await?;
+    let plan = prepare(&home, &server, BundleSelection::All(None)).await?;
     let changes = plan.commit(|_| false).await?;
     assert_eq!(changes.removed, [id("stale")]);
     assert!(!remote.plugin_base_root(&id("stale")).as_path().exists());
@@ -611,7 +754,7 @@ async fn executor_pages(server: &MockServer, first: &[Value], last: ResponseTemp
 async fn prepare(
     home: &TempDir,
     server: &MockServer,
-    selection: BundleSelection,
+    selection: BundleSelection<'_>,
 ) -> Result<PreparedReconcile, PrepareError> {
     let config = RemotePluginServiceConfig::new(
         format!("{}/backend-api", server.uri()),

@@ -3,6 +3,7 @@
 
 use crate::remote::InstalledPluginDisplayAssets;
 use crate::remote::REMOTE_INSTALLED_MARKETPLACE_DISPLAY_ORDER;
+use crate::remote::REMOTE_WORKSPACE_MARKETPLACE_NAME;
 use crate::remote::RemoteInstalledPluginScope;
 use crate::remote::RemotePluginCatalogError;
 use crate::remote::RemotePluginInstalledItem;
@@ -21,18 +22,24 @@ use crate::store::RemoteReplacement;
 use crate::store::StagedBundle;
 use crate::store::cleanup_backup;
 use crate::store::replace_remote_plugin_root;
-use crate::store::validate_install_name;
+use crate::store::validated_install_manifest;
+use codex_config::types::PluginsConfigToml;
 use codex_core_plugin_common::installed::MAX_REMOTE_PLUGIN_ID_BYTES;
 use codex_core_plugin_common::plugin_id::PluginId;
 use codex_login::CodexAuth;
+use codex_utils_absolute_path::AbsolutePathBuf;
+use sha2::Digest;
+use sha2::Sha256;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::io;
+use std::path::Path;
 
-#[derive(Clone, Copy, PartialEq)]
-pub enum BundleSelection {
-    All,
+#[derive(Clone, Copy)]
+pub enum BundleSelection<'a> {
+    /// App-server supplies plugin settings when it can claim executor-installed hooks.
+    All(Option<&'a PluginsConfigToml>),
     /// Include unknown requirements because release metadata can omit an implicit `.mcp.json`.
     RequiresExecutor,
 }
@@ -50,6 +57,7 @@ enum PendingUpdate {
         bundle: StagedBundle,
         before: PluginStoreEntryState,
     },
+    VerifyHooks(StagedBundle),
     BackfillReceipt {
         remote_id: String,
         version: String,
@@ -66,8 +74,9 @@ pub struct PreparedReconcile {
 
 pub struct BundleChanges {
     _writer: RemoteCacheWriter,
+    pub hook_checks: Vec<PluginId>,
     pub materialized_plugins: Vec<PluginId>,
-    /// Another writer published these releases. Refresh runtimes without granting hook trust.
+    /// Another writer published these releases. Refresh runtimes even if no hooks need verification.
     pub materialized_concurrently: Vec<PluginId>,
     pub removed: Vec<PluginId>,
     pub receipts_changed: bool,
@@ -77,7 +86,44 @@ pub struct BundleChanges {
     pub cleanup_error: Option<PluginStoreError>,
 }
 
+// A claim must not change the receipt or consume a concurrent upgrade's marker.
+fn pending_hook_trust_file(remote_id: &str, version: &str) -> String {
+    let release = Sha256::digest(format!("{remote_id}\0{version}"));
+    format!(".codex-pending-hook-trust-{release:x}")
+}
+
+pub fn pending_hook_trust_root(store: &PluginStore, plugin: &PluginId) -> Option<AbsolutePathBuf> {
+    if plugin.marketplace_name != REMOTE_WORKSPACE_MARKETPLACE_NAME {
+        return None;
+    }
+    let root = store.plugin_base_root(plugin);
+    let (entry, linked) = read_entry_and_link_target(root.as_path()).ok()?;
+    let PluginStoreEntryState::Remote {
+        id,
+        version: Some(version),
+    } = linked.unwrap_or(entry)
+    else {
+        return None;
+    };
+    root.join(pending_hook_trust_file(&id, &version))
+        .as_path()
+        .is_file()
+        .then(|| root.join(version))
+}
+
 impl BundleChanges {
+    fn claim_pending_hook_trust(&mut self, store: &PluginStore, bundle: &StagedBundle) {
+        let root = store.plugin_base_root(&bundle.id);
+        let marker = root.join(pending_hook_trust_file(&bundle.remote_id, &bundle.version));
+        match std::fs::remove_file(marker.as_path()) {
+            Ok(()) => self.hook_checks.push(bundle.id.clone()),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => {
+                tracing::warn!(kind = ?err.kind(), "failed to claim pending hook trust");
+            }
+        }
+    }
+
     pub fn failed_remote_plugin_ids(&self) -> Vec<String> {
         self.failed_ids
             .union(&self.failed_backfill_ids)
@@ -86,17 +132,54 @@ impl BundleChanges {
     }
 }
 
+// Inspect linked installations for cache hits, but replace only the link on upgrade.
+fn read_entry_and_link_target(
+    root: &Path,
+) -> Result<(PluginStoreEntryState, Option<PluginStoreEntryState>), PluginStoreError> {
+    let entry = PluginStoreEntryState::read(root)?;
+    let linked = if matches!(entry, PluginStoreEntryState::Symlink { .. })
+        && let Ok(target) = root.canonicalize()
+    {
+        Some(PluginStoreEntryState::read(&target)?)
+    } else {
+        None
+    };
+    Ok((entry, linked))
+}
+
+fn has_matching_workspace_release(
+    store: &PluginStore,
+    id: &PluginId,
+    remote_id: &str,
+    version: Option<&str>,
+) -> bool {
+    if id.marketplace_name != REMOTE_WORKSPACE_MARKETPLACE_NAME {
+        return false;
+    }
+    let Some(version) = version else {
+        return false;
+    };
+    let root = store.plugin_base_root(id);
+    let Ok((entry, linked)) = read_entry_and_link_target(root.as_path()) else {
+        return false;
+    };
+    linked
+        .unwrap_or(entry)
+        .matches_remote_release(root.as_path(), id, remote_id, version)
+        .unwrap_or(false)
+}
+
 impl PreparedReconcile {
     pub async fn prepare(
         writer: RemoteCacheWriter,
         config: &RemotePluginServiceConfig,
         auth: &CodexAuth,
-        selection: BundleSelection,
+        selection: BundleSelection<'_>,
     ) -> Result<Self, PrepareError> {
         let store = PluginStore::try_new(writer.codex_home().to_owned())?;
         let config = &config.for_current_account();
         let assets = match selection {
-            BundleSelection::All => InstalledPluginDisplayAssets::Include,
+            BundleSelection::All(_) => InstalledPluginDisplayAssets::Include,
             BundleSelection::RequiresExecutor => InstalledPluginDisplayAssets::Skip,
         };
         let raw = fetch_installed_plugins(
@@ -118,6 +201,7 @@ impl PreparedReconcile {
             pending_removals: Vec::new(),
             changes: BundleChanges {
                 _writer: writer,
+                hook_checks: Vec::new(),
                 materialized_plugins: Vec::new(),
                 materialized_concurrently: Vec::new(),
                 removed: Vec::new(),
@@ -129,7 +213,8 @@ impl PreparedReconcile {
             },
         };
         let selected = plan.rows.iter().filter(|(_, row)| {
-            selection == BundleSelection::All || row.plugin.release.requires_executor != Some(false)
+            matches!(selection, BundleSelection::All(_))
+                || row.plugin.release.requires_executor != Some(false)
         });
         let mut failed_releases = Vec::new();
         for (id, row) in selected {
@@ -143,7 +228,7 @@ impl PreparedReconcile {
             if plan.is_staged(id, row) {
                 continue;
             }
-            match plan.stage(config, auth, id, row).await {
+            match plan.stage(config, auth, id, row, selection).await {
                 Ok(Some(staged)) => {
                     plan.pending_updates.insert(id.clone(), staged);
                 }
@@ -169,7 +254,14 @@ impl PreparedReconcile {
         }
         // A later page can retry the same release. Commit reports any publication failure.
         for (id, row) in failed_releases {
-            if !plan.is_staged(id, row) {
+            if !plan.is_staged(id, row)
+                && !has_matching_workspace_release(
+                    &plan.store,
+                    id,
+                    &row.plugin.id,
+                    row.plugin.release.version.as_deref().map(str::trim),
+                )
+            {
                 plan.changes.failed_ids.insert(row.plugin.id.clone());
             }
         }
@@ -185,7 +277,9 @@ impl PreparedReconcile {
     fn is_staged(&self, id: &PluginId, row: &RemotePluginInstalledItem) -> bool {
         self.pending_updates.get(id).is_some_and(|update| {
             let (remote_id, version) = match update {
-                PendingUpdate::Install { bundle, .. } => (&bundle.remote_id, &bundle.version),
+                PendingUpdate::Install { bundle, .. } | PendingUpdate::VerifyHooks(bundle) => {
+                    (&bundle.remote_id, &bundle.version)
+                }
                 PendingUpdate::BackfillReceipt { remote_id, version } => (remote_id, version),
             };
             *remote_id == row.plugin.id
@@ -199,30 +293,34 @@ impl PreparedReconcile {
         auth: &CodexAuth,
         id: &PluginId,
         row: &RemotePluginInstalledItem,
+        selection: BundleSelection<'_>,
     ) -> Result<Option<PendingUpdate>, RemotePluginBundleInstallError> {
         let plugin = &row.plugin;
         let version = plugin.release.version.as_deref().map(str::trim);
+        let check_hooks = matches!(selection, BundleSelection::All(Some(plugins))
+            if id.marketplace_name == REMOTE_WORKSPACE_MARKETPLACE_NAME
+                && row.enabled
+                && plugins.allows_plugin(&id.as_key()));
         let root = self.store.plugin_base_root(id);
-        let before = PluginStoreEntryState::read(root.as_path())?;
-        // Inspect the linked installation for cache hits, but replace only the link on upgrade.
-        let linked = if matches!(before, PluginStoreEntryState::Symlink { .. })
-            && let Ok(target) = root.as_path().canonicalize()
-        {
-            Some(PluginStoreEntryState::read(&target)?)
-        } else {
-            None
-        };
-        match linked.as_ref().unwrap_or(&before) {
+        let (before, linked) = read_entry_and_link_target(root.as_path())?;
+        let verify_hooks = match linked.as_ref().unwrap_or(&before) {
             PluginStoreEntryState::Remote {
-                id,
+                id: remote_id,
                 version: Some(local),
-            } if *id == plugin.id && Some(local.as_str()) == version => {
-                return Ok(None);
+            } if *remote_id == plugin.id && Some(local.as_str()) == version => {
+                if !check_hooks {
+                    return Ok(None);
+                }
+                let marker = root.join(pending_hook_trust_file(remote_id, local));
+                if !marker.as_path().is_file() {
+                    return Ok(None);
+                }
+                true
             }
             // Local plugins must not share a marketplace and name with a remote plugin.
             PluginStoreEntryState::MissingReceipt { version: local }
                 if Some(local.as_str()) == version
-                    && validate_install_name(
+                    && validated_install_manifest(
                         root.join(local).as_path(),
                         InstallManifest::OnDisk,
                         id,
@@ -238,8 +336,8 @@ impl PreparedReconcile {
             | PluginStoreEntryState::Symlink { .. }
             | PluginStoreEntryState::MissingReceipt { .. }
             | PluginStoreEntryState::Replaceable { .. }
-            | PluginStoreEntryState::Absent => {}
-        }
+            | PluginStoreEntryState::Absent => false,
+        };
         let bundle = validate_remote_plugin_bundle(
             &plugin.id,
             &id.marketplace_name,
@@ -251,10 +349,28 @@ impl PreparedReconcile {
         )?;
         let download = download_remote_plugin_bundle(config, Some(auth), bundle).await?;
         let store = self.store.clone();
-        tokio::task::spawn_blocking(move || download.stage(&store))
-            .await
-            .map_err(|_| PluginStoreError::Invalid("plugin staging task failed".into()))?
-            .map(|bundle| Some(PendingUpdate::Install { bundle, before }))
+        let executor = matches!(selection, BundleSelection::RequiresExecutor);
+        let bundle = tokio::task::spawn_blocking(move || {
+            let mut bundle = download.stage(&store)?;
+            if executor && bundle.hook_root.is_some() {
+                let marker = pending_hook_trust_file(&bundle.remote_id, &bundle.version);
+                std::fs::File::create_new(bundle.directory.path().join("entry").join(marker))
+                    .map_err(|err| {
+                        PluginStoreError::io("failed to stage pending hook trust", err)
+                    })?;
+            }
+            if !check_hooks {
+                bundle.hook_root = None;
+            }
+            Ok::<_, RemotePluginBundleInstallError>(bundle)
+        })
+        .await
+        .map_err(|_| PluginStoreError::Invalid("plugin staging task failed".into()))??;
+        Ok(Some(if verify_hooks {
+            PendingUpdate::VerifyHooks(bundle)
+        } else {
+            PendingUpdate::Install { bundle, before }
+        }))
     }
 
     async fn find_removals(&mut self) -> io::Result<()> {
@@ -305,12 +421,25 @@ impl PreparedReconcile {
             .then_some(&self.changes)
     }
 
+    /// Inspect the freshly downloaded hook sources before publishing the bundles.
+    pub fn staged_hook_bundles(&self) -> impl Iterator<Item = (&PluginId, &AbsolutePathBuf)> {
+        self.pending_updates.iter().filter_map(|(id, update)| {
+            let bundle = match update {
+                PendingUpdate::Install { bundle, .. } | PendingUpdate::VerifyHooks(bundle) => {
+                    bundle
+                }
+                PendingUpdate::BackfillReceipt { .. } => return None,
+            };
+            Some((id, bundle.hook_root.as_ref()?))
+        })
+    }
+
     pub fn pending_changes(&self) -> impl Iterator<Item = &PluginId> {
         self.pending_updates
             .iter()
             .filter_map(|(id, update)| match update {
                 PendingUpdate::Install { .. } => Some(id),
-                PendingUpdate::BackfillReceipt { .. } => None,
+                PendingUpdate::BackfillReceipt { .. } | PendingUpdate::VerifyHooks(_) => None,
             })
             .chain(self.pending_removals.iter().map(|(id, _)| id))
     }
@@ -327,6 +456,17 @@ impl PreparedReconcile {
             for (id, update) in self.pending_updates {
                 let (update, before) = match update {
                     PendingUpdate::Install { bundle, before } => (bundle, before),
+                    PendingUpdate::VerifyHooks(bundle) => {
+                        if has_matching_workspace_release(
+                            &self.store,
+                            &id,
+                            &bundle.remote_id,
+                            Some(&bundle.version),
+                        ) {
+                            changes.claim_pending_hook_trust(&self.store, &bundle);
+                        }
+                        continue;
+                    }
                     PendingUpdate::BackfillReceipt { remote_id, version } => {
                         if let Err(err) = self.store.backfill_remote_plugin_id(&id, &version, &remote_id) {
                             tracing::warn!(category = ?err.sub_error_type(), "failed to backfill remote plugin receipt");
@@ -349,6 +489,9 @@ impl PreparedReconcile {
                         changes.materialized_plugins.push(update.id);
                     }
                     Ok(RemoteReplacement::SameReleaseInstalled) => {
+                        if update.hook_root.is_some() {
+                            changes.claim_pending_hook_trust(&self.store, &update);
+                        }
                         changes.materialized_concurrently.push(update.id);
                         changes.cache_write_failed = true;
                     }

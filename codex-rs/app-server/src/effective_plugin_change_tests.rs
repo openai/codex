@@ -14,6 +14,7 @@ fn only_workspace_listed_materializations_are_eligible() {
                 scope,
                 discoverability,
                 authenticated_account_id: Some("account-123".to_string()),
+                staged_hook_hashes: Default::default(),
             }
         };
 
@@ -45,9 +46,9 @@ fn only_workspace_listed_materializations_are_eligible() {
     wrong_account.authenticated_account_id = Some("account-456".to_string());
     materializations.push(wrong_account);
 
-    let plugin_ids = workspace_listed_plugin_ids(materializations, "account-123");
+    let plugins = workspace_listed_plugins(materializations, "account-123");
 
-    assert_eq!(plugin_ids, BTreeSet::from(["eligible@test".to_string()]));
+    assert_eq!(plugins.into_keys().collect::<Vec<_>>(), ["eligible@test"]);
 }
 
 #[test]
@@ -60,4 +61,17 @@ fn hook_trusted_hash_edit_targets_only_escaped_leaf() {
             merge_strategy: MergeStrategy::Replace,
         }
     );
+}
+
+#[test]
+fn changed_or_missing_hooks_prevent_trust_for_the_entire_bundle() {
+    let staged = BTreeMap::from([
+        ("start".into(), "sha256:original".into()),
+        ("stop".into(), "sha256:unchanged".into()),
+    ]);
+    let mut live = staged.clone();
+    live.insert("start".into(), "sha256:replacement".into());
+    assert_eq!(verified_hook_edits(&staged, &live), None);
+    live.remove("start");
+    assert_eq!(verified_hook_edits(&staged, &live), None);
 }

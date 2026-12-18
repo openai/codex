@@ -13,6 +13,7 @@ use super::plugin_test_support::write_remote_plugin_catalog_config;
 use anyhow::Result;
 use anyhow::bail;
 use app_test_support::TestAppServer;
+use app_test_support::TestAppServerBuilder;
 use app_test_support::to_response;
 use chrono::Duration as ChronoDuration;
 use chrono::Utc;
@@ -37,6 +38,7 @@ use codex_app_server_protocol::PluginShareDiscoverability;
 use codex_app_server_protocol::PluginSource;
 use codex_app_server_protocol::PluginSummary;
 use codex_app_server_protocol::RequestId;
+use codex_app_server_protocol::ThreadStartParams;
 use codex_config::types::AuthCredentialsStoreMode;
 use codex_core::config::set_project_trust_level;
 use codex_login::AuthKeyringBackendKind;
@@ -46,6 +48,8 @@ use codex_utils_absolute_path::AbsolutePathBuf;
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use pretty_assertions::assert_eq;
+use sha2::Digest;
+use sha2::Sha256;
 use tempfile::TempDir;
 use test_case::test_case;
 use tokio::time::sleep;
@@ -3139,17 +3143,7 @@ async fn plugin_list_does_not_append_global_remote_when_marketplace_kinds_are_ex
         .build_initialized_with_timeout(DEFAULT_TIMEOUT)
         .await?;
 
-    let request_id = mcp
-        .send_plugin_list_request(PluginListParams {
-            cwds: None,
-            marketplace_kinds: Some(vec![PluginListMarketplaceKind::Local]),
-            force_refetch: false,
-        })
-        .await?;
-
-    let response: PluginListResponse =
-        timeout(DEFAULT_TIMEOUT, mcp.read_response(request_id)).await??;
-
+    let response = list_local_plugins(&mut mcp).await?;
     assert!(
         response
             .marketplaces
@@ -3451,8 +3445,12 @@ trusted_hash = "sha256:unrelated"
     let default_bundle_url = mount_remote_plugin_bundle_with_hooks(
         &server,
         "default-hooks",
+        // Trust the runnable hook even when discovery skips a command and warns about the timeout.
         Some(
-            r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo default"}]}]}}"#,
+            r#"{"hooks":{"SessionEnd":[{"hooks":[
+            {"type":"command","command":""},
+            {"type":"command","command":"echo default","timeout":10}
+        ]}]}}"#,
         ),
     )
     .await?;
@@ -3468,9 +3466,7 @@ trusted_hash = "sha256:unrelated"
     )
     .await;
 
-    let mut mcp = TestAppServer::builder()
-        .with_codex_home(codex_home.path())
-        .with_env_overrides(&[(TEST_ALLOW_HTTP_REMOTE_PLUGIN_BUNDLE_DOWNLOADS, Some("1"))])
+    let mut mcp = plugin_hook_server(codex_home.path())
         .build_initialized_with_timeout(DEFAULT_TIMEOUT)
         .await?;
 
@@ -3538,6 +3534,123 @@ trusted_hash = "sha256:unrelated"
     Ok(())
 }
 
+async fn install_executor_plugin_with_hooks(
+    home: &std::path::Path,
+    server: &MockServer,
+) -> Result<std::path::PathBuf> {
+    write_remote_plugin_hook_config(home, &format!("{}/backend-api/", server.uri()), "")?;
+    write_chatgpt_test_auth(home)?;
+    let bytes = remote_plugin_bundle_tar_gz_bytes(
+        "linear",
+        Some(
+            r#"{"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"echo linear","onFailure":"block"}]}]}}"#,
+        ),
+    )?;
+    let root = home.join("plugins/cache/workspace-directory/linear");
+    tar::Archive::new(flate2::read::GzDecoder::new(bytes.as_slice())).unpack(root.join("1.2.3"))?;
+    std::fs::write(
+        root.join(".codex-remote-plugin-install.json"),
+        r#"{"schema_version":1,"remote_plugin_id":"plugins~Plugin_linear"}"#,
+    )?;
+    let release = Sha256::digest(b"plugins~Plugin_linear\x001.2.3");
+    let url = mount_remote_plugin_bundle(server, "linear", bytes).await;
+    mount_workspace_bundle_sync(server, &[("linear", "AVAILABLE", &url)]).await;
+    Ok(root.join(format!(".codex-pending-hook-trust-{release:x}")))
+}
+
+#[tokio::test]
+async fn thread_lists_modified_hooks_during_pending_verification() -> Result<()> {
+    let home = TempDir::new()?;
+    let server = MockServer::start().await;
+    let marker = install_executor_plugin_with_hooks(home.path(), &server).await?;
+    write_remote_plugin_hook_config(
+        home.path(),
+        &format!("{}/backend-api/", server.uri()),
+        r#"
+[hooks.state."linear@workspace-directory:hooks/hooks.json:user_prompt_submit:0:0"]
+trusted_hash = "sha256:previous"
+"#,
+    )?;
+    let mut mcp = plugin_hook_server(home.path())
+        .build_initialized_with_timeout(DEFAULT_TIMEOUT)
+        .await?;
+    super::plugin_reconcile::reconcile(&mut mcp).await?;
+    std::fs::write(&marker, "")?;
+    assert!(list_hooks(&mut mcp, home.path()).await?.is_empty());
+
+    let thread = mcp.start_thread(ThreadStartParams::default()).await?.thread;
+    let request = mcp
+        .send_hooks_list_request(HooksListParams {
+            thread_id: Some(thread.id),
+            ..Default::default()
+        })
+        .await?;
+    let HooksListResponse { data } = timeout(DEFAULT_TIMEOUT, mcp.read_response(request)).await??;
+    assert_eq!(data[0].hooks.len(), 1);
+    assert_eq!(data[0].hooks[0].trust_status, HookTrustStatus::Modified);
+    assert!(marker.exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn startup_verifies_pending_executor_hooks() -> Result<()> {
+    let home = TempDir::new()?;
+    let server = MockServer::start().await;
+    let marker = install_executor_plugin_with_hooks(home.path(), &server).await?;
+    std::fs::write(&marker, "")?;
+    let mut mcp = plugin_hook_server(home.path())
+        .with_plugin_startup_tasks()
+        .build_initialized_with_timeout(DEFAULT_TIMEOUT)
+        .await?;
+    let ids = ["linear@workspace-directory"];
+    wait_for_plugin_hooks(&mut mcp, home.path(), &ids, HookTrustStatus::Trusted).await?;
+    assert!(!marker.exists());
+    Ok(())
+}
+
+#[test_case("plugin/list")]
+#[test_case("plugin/installed")]
+#[test_case("plugin/reconcile")]
+#[tokio::test]
+async fn plugin_sync_trusts_pending_hooks_without_plugin_changes(method: &str) -> Result<()> {
+    let home = TempDir::new()?;
+    let server = MockServer::start().await;
+    let marker = install_executor_plugin_with_hooks(home.path(), &server).await?;
+    let mut mcp = plugin_hook_server(home.path())
+        .build_initialized_with_timeout(DEFAULT_TIMEOUT)
+        .await?;
+
+    let ids = ["linear@workspace-directory"];
+    // Prime the inventory so only hook trust changes on the next sync.
+    super::plugin_reconcile::reconcile(&mut mcp).await?;
+    timeout(
+        DEFAULT_TIMEOUT,
+        mcp.read_stream_until_notification_message("skills/changed"),
+    )
+    .await??;
+    wait_for_plugin_hooks(&mut mcp, home.path(), &ids, HookTrustStatus::Untrusted).await?;
+    std::fs::write(&marker, "")?;
+    assert!(list_hooks(&mut mcp, home.path()).await?.is_empty());
+    assert!(marker.exists());
+
+    match method {
+        "plugin/list" => {
+            list_local_plugins(&mut mcp).await?;
+        }
+        "plugin/installed" => trigger_plugin_installed_sync(&mut mcp).await?,
+        "plugin/reconcile" => {
+            let response = super::plugin_reconcile::reconcile(&mut mcp).await?;
+            assert!(response.changed_plugins.is_empty());
+        }
+        _ => bail!("unexpected sync method {method}"),
+    }
+    wait_for_plugin_hooks(&mut mcp, home.path(), &ids, HookTrustStatus::Trusted).await?;
+    assert!(!marker.exists());
+    mcp.assert_no_notification("skills/changed", Duration::from_millis(100))
+        .await?;
+    Ok(())
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn plugin_installed_hook_trust_write_failure_stays_untrusted() -> Result<()> {
@@ -3566,14 +3679,13 @@ async fn plugin_installed_hook_trust_write_failure_stays_untrusted() -> Result<(
     .await?;
     mount_workspace_bundle_sync(&server, &[("failed-trust", "AVAILABLE", &bundle_url)]).await;
 
-    let mut mcp = TestAppServer::builder()
-        .with_codex_home(codex_home.path())
-        .with_env_overrides(&[(TEST_ALLOW_HTTP_REMOTE_PLUGIN_BUNDLE_DOWNLOADS, Some("1"))])
+    let mut mcp = plugin_hook_server(codex_home.path())
+        .with_json_logging("codex_app_server=warn")
         .build_initialized_with_timeout(DEFAULT_TIMEOUT)
         .await?;
 
     let original_permissions = std::fs::metadata(config_target_dir.path())?.permissions();
-    let _permission_guard = RestorePermissions(
+    let permission_guard = RestorePermissions(
         config_target_dir.path().to_path_buf(),
         original_permissions.clone(),
     );
@@ -3582,24 +3694,17 @@ async fn plugin_installed_hook_trust_write_failure_stays_untrusted() -> Result<(
     std::fs::set_permissions(config_target_dir.path(), read_only_permissions)?;
 
     trigger_plugin_installed_sync(&mut mcp).await?;
-    let plugin_ids = ["failed-trust@workspace-directory"];
-    let before = wait_for_plugin_hooks(
+    mcp.wait_for_stderr_line("failed to trust materialized plugin hooks", DEFAULT_TIMEOUT)
+        .await?;
+    drop(permission_guard);
+    super::plugin_reconcile::reconcile(&mut mcp).await?;
+    wait_for_plugin_hooks(
         &mut mcp,
         codex_home.path(),
-        &plugin_ids,
+        &["failed-trust@workspace-directory"],
         HookTrustStatus::Untrusted,
     )
     .await?;
-    sleep(Duration::from_millis(300)).await;
-    let after = wait_for_plugin_hooks(
-        &mut mcp,
-        codex_home.path(),
-        &plugin_ids,
-        HookTrustStatus::Untrusted,
-    )
-    .await?;
-
-    assert_eq!(after[0].current_hash, before[0].current_hash);
     assert!(!std::fs::read_to_string(config_target)?.contains("trusted_hash"));
     Ok(())
 }
@@ -4700,6 +4805,23 @@ async fn wait_for_path_exists(path: &std::path::Path) -> Result<()> {
     Ok(())
 }
 
+fn plugin_hook_server(home: &std::path::Path) -> TestAppServerBuilder {
+    TestAppServer::builder()
+        .with_codex_home(home)
+        .with_env_overrides(&[(TEST_ALLOW_HTTP_REMOTE_PLUGIN_BUNDLE_DOWNLOADS, Some("1"))])
+}
+
+async fn list_local_plugins(mcp: &mut TestAppServer) -> Result<PluginListResponse> {
+    let request = mcp
+        .send_plugin_list_request(PluginListParams {
+            cwds: None,
+            marketplace_kinds: Some(vec![PluginListMarketplaceKind::Local]),
+            force_refetch: false,
+        })
+        .await?;
+    timeout(DEFAULT_TIMEOUT, mcp.read_response(request)).await?
+}
+
 async fn trigger_plugin_installed_sync(mcp: &mut TestAppServer) -> Result<()> {
     let request_id = mcp
         .send_plugin_installed_request(PluginInstalledParams {
@@ -4712,6 +4834,18 @@ async fn trigger_plugin_installed_sync(mcp: &mut TestAppServer) -> Result<()> {
     Ok(())
 }
 
+async fn list_hooks(mcp: &mut TestAppServer, cwd: &std::path::Path) -> Result<Vec<HookMetadata>> {
+    let request = mcp
+        .send_hooks_list_request(HooksListParams {
+            cwds: vec![cwd.to_path_buf()],
+            ..Default::default()
+        })
+        .await?;
+    let HooksListResponse { mut data } =
+        timeout(DEFAULT_TIMEOUT, mcp.read_response(request)).await??;
+    Ok(data.pop().expect("hooks/list entry for cwd").hooks)
+}
+
 async fn wait_for_plugin_hooks(
     mcp: &mut TestAppServer,
     cwd: &std::path::Path,
@@ -4720,16 +4854,9 @@ async fn wait_for_plugin_hooks(
 ) -> Result<Vec<HookMetadata>> {
     timeout(DEFAULT_TIMEOUT, async {
         loop {
-            let request_id = mcp
-                .send_hooks_list_request(HooksListParams {
-                    cwds: vec![cwd.to_path_buf()],
-                    ..Default::default()
-                })
-                .await?;
-            let HooksListResponse { data } = mcp.read_response(request_id).await?;
-            let hooks = data
+            let hooks = list_hooks(mcp, cwd)
+                .await?
                 .into_iter()
-                .flat_map(|entry| entry.hooks)
                 .filter(|hook| {
                     hook.plugin_id
                         .as_deref()

@@ -33,10 +33,11 @@ fn remote_installed_plugins_cache_refresh_coalesces_materializations() {
         scope: crate::remote::RemotePluginScope::Workspace,
         discoverability: Some(crate::remote::RemotePluginShareDiscoverability::Listed),
         authenticated_account_id: Some("account-123".to_string()),
+        staged_hook_hashes: Default::default(),
     };
     let change = |name: &str| EffectivePluginsChange {
-        metadata_change_id: None,
         materialized_remote_plugins: vec![materialization(name)],
+        ..Default::default()
     };
     let callback = |count: std::sync::Arc<std::sync::atomic::AtomicUsize>| {
         let callback: EffectivePluginsChangedCallback = std::sync::Arc::new(move |_change| {
@@ -78,8 +79,8 @@ fn remote_installed_plugins_cache_refresh_coalesces_materializations() {
     assert_eq!(
         request.change,
         EffectivePluginsChange {
-            metadata_change_id: None,
             materialized_remote_plugins: vec![materialization("alpha"), materialization("beta"),],
+            ..Default::default()
         }
     );
     request

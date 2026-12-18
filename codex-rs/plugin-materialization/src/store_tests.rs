@@ -807,6 +807,7 @@ fn write_remote_entry(path: &Path, version: &str, id: &str) -> PluginStoreEntryS
 
 fn staged_bundle() -> StagedBundle {
     StagedBundle {
+        hook_root: None,
         directory: tempdir().unwrap(),
         id: PluginId::new("plugin".into(), "marketplace".into()).unwrap(),
         remote_id: "slack".into(),

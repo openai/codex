@@ -1,5 +1,5 @@
 use codex_core::McpRefreshReason;
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use codex_app_server_protocol::ConfigBatchWriteParams;
@@ -33,30 +33,32 @@ pub(crate) fn effective_plugins_changed_callback(
     request_serialization_queues: RequestSerializationQueues,
 ) -> Arc<dyn Fn(EffectivePluginsChange) + Send + Sync> {
     Arc::new(move |change| {
-        thread_manager.plugins_manager().clear_cache();
-        thread_manager.skills_service().clear_cache();
+        if !change.hook_trust_only {
+            thread_manager.plugins_manager().clear_cache();
+            thread_manager.skills_service().clear_cache();
 
-        // Plugin roots aren't watched, and installed metadata alone can make cached skills visible.
-        let outgoing = Arc::clone(&outgoing);
-        tokio::spawn(async move {
-            outgoing
-                .send_server_notification(ServerNotification::SkillsChanged(
-                    SkillsChangedNotification {},
-                ))
-                .await;
-        });
+            // Plugin roots aren't watched, and installed metadata alone can make cached skills visible.
+            let outgoing = Arc::clone(&outgoing);
+            tokio::spawn(async move {
+                outgoing
+                    .send_server_notification(ServerNotification::SkillsChanged(
+                        SkillsChangedNotification {},
+                    ))
+                    .await;
+            });
 
-        let refresh_thread_manager = Arc::clone(&thread_manager);
-        let reason = change.metadata_change_id.map_or(
-            McpRefreshReason::EffectivePluginsChanged,
-            McpRefreshReason::InstalledPluginMetadata,
-        );
-        tokio::spawn(async move {
-            refresh_thread_manager
-                .invalidate_mcp_runtimes_for(reason)
-                .await;
-            refresh_thread_manager.refresh_hook_runtimes().await;
-        });
+            let refresh_thread_manager = Arc::clone(&thread_manager);
+            let reason = change.metadata_change_id.map_or(
+                McpRefreshReason::EffectivePluginsChanged,
+                McpRefreshReason::InstalledPluginMetadata,
+            );
+            tokio::spawn(async move {
+                refresh_thread_manager
+                    .invalidate_mcp_runtimes_for(reason)
+                    .await;
+                refresh_thread_manager.refresh_hook_runtimes().await;
+            });
+        }
 
         if change.materialized_remote_plugins.is_empty() {
             return;
@@ -91,10 +93,10 @@ pub(crate) fn effective_plugins_changed_callback(
     })
 }
 
-fn workspace_listed_plugin_ids(
+fn workspace_listed_plugins(
     materializations: Vec<RemotePluginMaterialization>,
     current_account_id: &str,
-) -> BTreeSet<String> {
+) -> BTreeMap<String, RemotePluginMaterialization> {
     materializations
         .into_iter()
         .filter(|plugin| {
@@ -102,7 +104,7 @@ fn workspace_listed_plugin_ids(
                 && plugin.discoverability == Some(RemotePluginShareDiscoverability::Listed)
                 && plugin.authenticated_account_id.as_deref() == Some(current_account_id)
         })
-        .map(|plugin| plugin.plugin_id.as_key())
+        .map(|plugin| (plugin.plugin_id.as_key(), plugin))
         .collect()
 }
 
@@ -113,6 +115,22 @@ fn hook_trusted_hash_edit(hook_key: &str, current_hash: &str) -> ConfigEdit {
         value: json!(current_hash),
         merge_strategy: MergeStrategy::Replace,
     }
+}
+
+fn verified_hook_edits(
+    staged: &BTreeMap<String, String>,
+    live: &BTreeMap<String, String>,
+) -> Option<Vec<ConfigEdit>> {
+    // A different writer may have changed the live bundle since publication.
+    if staged != live {
+        return None;
+    }
+    Some(
+        staged
+            .iter()
+            .map(|(key, hash)| hook_trusted_hash_edit(key, hash))
+            .collect(),
+    )
 }
 
 pub(crate) async fn trust_materialized_plugin_hooks(
@@ -128,8 +146,11 @@ pub(crate) async fn trust_materialized_plugin_hooks(
     else {
         return Ok(());
     };
-    let plugin_ids = workspace_listed_plugin_ids(materializations, &current_account_id);
-    if plugin_ids.is_empty() {
+    let plugins = workspace_listed_plugins(materializations, &current_account_id);
+    if plugins
+        .values()
+        .all(|plugin| plugin.staged_hook_hashes.is_none())
+    {
         return Ok(());
     }
     let config = config_manager
@@ -157,16 +178,25 @@ pub(crate) async fn trust_materialized_plugin_hooks(
             "hook discovery reported warnings while trusting materialized plugins"
         );
     }
-    let edits = hooks
-        .hooks
-        .into_iter()
-        .filter(|hook| {
-            hook.plugin_id
-                .as_ref()
-                .is_some_and(|plugin_id| plugin_ids.contains(plugin_id))
-        })
-        .map(|hook| hook_trusted_hash_edit(&hook.key, &hook.current_hash))
-        .collect::<Vec<_>>();
+    let mut live_hashes: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+    for hook in hooks.hooks {
+        if let Some(id) = hook.plugin_id
+            && plugins.contains_key(&id)
+        {
+            live_hashes
+                .entry(id)
+                .or_default()
+                .insert(hook.key, hook.current_hash);
+        }
+    }
+    let mut edits = Vec::new();
+    for (id, plugin) in plugins {
+        if let Some(staged) = plugin.staged_hook_hashes
+            && let Some(verified) = verified_hook_edits(&staged, live_hashes.entry(id).or_default())
+        {
+            edits.extend(verified);
+        }
+    }
     if edits.is_empty() {
         return Ok(());
     }

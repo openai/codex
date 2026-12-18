@@ -3,10 +3,10 @@ pub use writer::RemoteCacheGate;
 pub use writer::RemoteCacheWriter;
 
 use crate::command_migration::migrate_plugin_commands;
+use crate::manifest::LoadedPluginManifest;
 use crate::manifest::ManifestCache;
-use crate::manifest::PluginManifest;
 use crate::manifest::PluginManifestFormat;
-use crate::manifest::load_plugin_manifest;
+use crate::manifest::load_plugin_manifest_with_format;
 use crate::manifest::parse_plugin_manifest;
 use crate::remote::is_valid_remote_plugin_id;
 use codex_core_plugin_common::installed::active_plugin_version;
@@ -236,13 +236,13 @@ impl PluginStore {
         if current.matches_remote_release(&root, id, remote_id, version)? {
             return Ok(());
         }
-        if !matches!(current, PluginStoreEntryState::MissingReceipt { version: local } if local == version)
+        if !matches!(&current, PluginStoreEntryState::MissingReceipt { version: local } if local == version)
         {
             return Err(PluginStoreError::Invalid(
                 "plugin changed before receipt backfill".into(),
             ));
         }
-        validate_install_name(&root.join(version), InstallManifest::OnDisk, id)?;
+        validated_install_manifest(&root.join(version), InstallManifest::OnDisk, id)?;
         let temporary = Self::stage_remote_plugin_install_metadata(root.as_path(), remote_id)?;
         let receipt = root.join(REMOTE_PLUGIN_INSTALL_METADATA_FILE);
         let Err(err) = temporary.persist_noclobber(receipt) else {
@@ -376,7 +376,7 @@ impl PluginStore {
         }
 
         let manifest = resolve_install_manifest(source_path.as_path(), manifest);
-        validate_install_name(source_path.as_path(), manifest, &plugin_id)?;
+        validated_install_manifest(source_path.as_path(), manifest, &plugin_id)?;
         validate_plugin_version_segment(&plugin_version).map_err(PluginStoreError::Invalid)?;
         let installed_path = self.plugin_root(&plugin_id, &plugin_version);
         replace_local_plugin_root(
@@ -526,15 +526,19 @@ pub fn validate_plugin_version_segment(plugin_version: &str) -> Result<(), Strin
 fn plugin_manifest_for_source(
     source_path: &Path,
     manifest: InstallManifest<'_>,
-) -> Result<PluginManifest, PluginStoreError> {
+) -> Result<LoadedPluginManifest, PluginStoreError> {
     match manifest {
-        InstallManifest::OnDisk => load_plugin_manifest(source_path)
+        InstallManifest::OnDisk => load_plugin_manifest_with_format(source_path)
             .ok_or_else(|| PluginStoreError::Invalid("missing or invalid plugin.json".to_string())),
         InstallManifest::Fallback(contents) => parse_plugin_manifest(
             source_path,
             &source_path.join(".codex-plugin/plugin.json"),
             contents,
         )
+        .map(|manifest| LoadedPluginManifest {
+            manifest,
+            format: PluginManifestFormat::Legacy,
+        })
         .map_err(|err| PluginStoreError::Invalid(format!("failed to parse plugin.json: {err}"))),
     }
 }
@@ -584,20 +588,21 @@ fn plugin_manifest_version_for_source(
     Ok((Some(version.to_string()), false))
 }
 
-pub(crate) fn validate_install_name(
+pub(crate) fn validated_install_manifest(
     source: &Path,
     manifest: InstallManifest<'_>,
     plugin_id: &PluginId,
-) -> Result<(), PluginStoreError> {
-    let name = plugin_manifest_for_source(source, manifest)?.name;
-    validate_plugin_segment(&name, "plugin name").map_err(PluginStoreError::Invalid)?;
-    if name != plugin_id.plugin_name {
+) -> Result<LoadedPluginManifest, PluginStoreError> {
+    let loaded = plugin_manifest_for_source(source, manifest)?;
+    let name = &loaded.manifest.name;
+    validate_plugin_segment(name, "plugin name").map_err(PluginStoreError::Invalid)?;
+    if name != &plugin_id.plugin_name {
         return Err(PluginStoreError::Invalid(format!(
             "plugin.json name `{name}` does not match marketplace plugin name `{}`",
             plugin_id.plugin_name
         )));
     }
-    Ok(())
+    Ok(loaded)
 }
 
 pub(crate) fn migrate_staged_commands(staged_version_root: &Path) {
@@ -728,6 +733,7 @@ fn replace_local_plugin_root(
 
 /// A complete bundle and receipt ready to move into the cache.
 pub(crate) struct StagedBundle {
+    pub(crate) hook_root: Option<AbsolutePathBuf>,
     pub(crate) directory: TempDir,
     pub(crate) id: PluginId,
     pub(crate) remote_id: String,
@@ -950,7 +956,7 @@ pub(crate) enum PluginStoreEntryState {
 }
 
 impl PluginStoreEntryState {
-    fn matches_remote_release(
+    pub(super) fn matches_remote_release(
         &self,
         root: &Path,
         plugin_id: &PluginId,
@@ -963,7 +969,7 @@ impl PluginStoreEntryState {
         ) {
             return Ok(false);
         }
-        validate_install_name(&root.join(version), InstallManifest::OnDisk, plugin_id)?;
+        validated_install_manifest(&root.join(version), InstallManifest::OnDisk, plugin_id)?;
         Ok(true)
     }
 
