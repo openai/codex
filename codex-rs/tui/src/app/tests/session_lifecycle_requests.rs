@@ -8163,8 +8163,7 @@ async fn transcript_alt_beginning_loads_every_older_history_page() -> Result<()>
         &mut tui,
         &mut app_server,
         TuiEvent::Key(KeyEvent::new(KeyCode::Char('<'), KeyModifiers::ALT)),
-    )
-    .await?;
+    )?;
     while app_server.has_older_history(thread_id) {
         let event = tokio::time::timeout(Duration::from_secs(5), app_event_rx.recv())
             .await?

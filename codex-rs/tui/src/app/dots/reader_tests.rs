@@ -169,8 +169,11 @@ async fn dot_reader_searches_and_jumps_to_a_reply_outside_room_history() -> Resu
         &app.thread_views.current().transcript_cells,
         /*index*/ 0,
     );
-    app.handle_backtrack_overlay_event(&mut tui, &mut server, TuiEvent::Key(KeyCode::Enter.into()))
-        .await?;
+    app.handle_backtrack_overlay_event(
+        &mut tui,
+        &mut server,
+        TuiEvent::Key(KeyCode::Enter.into()),
+    )?;
     let id = app.threads.dots.room.as_ref().unwrap().reply_histories[0].generation;
     let page = |items: &serde_json::Value, before: Option<&str>| {
         Event::Replies(
@@ -190,8 +193,7 @@ async fn dot_reader_searches_and_jumps_to_a_reply_outside_room_history() -> Resu
     reader.begin_search();
     reader.handle_event(&mut tui, TuiEvent::Paste("not-loaded".into()))?;
     for _ in 0..5 {
-        app.handle_backtrack_overlay_event(&mut tui, &mut server, TuiEvent::Draw)
-            .await?;
+        app.handle_backtrack_overlay_event(&mut tui, &mut server, TuiEvent::Draw)?;
         if state(&app) == TranscriptHistoryState::LoadingOlder {
             break;
         }
@@ -203,11 +205,13 @@ async fn dot_reader_searches_and_jumps_to_a_reply_outside_room_history() -> Resu
     assert!(matches!(&app.overlay, Some(Overlay::Transcript(o)) if !o.is_dot_exchange()));
 
     // Jump while the first page refreshes. A room history response must not complete the jump.
-    app.handle_backtrack_overlay_event(&mut tui, &mut server, TuiEvent::Key(KeyCode::Enter.into()))
-        .await?;
+    app.handle_backtrack_overlay_event(
+        &mut tui,
+        &mut server,
+        TuiEvent::Key(KeyCode::Enter.into()),
+    )?;
     let key = |c| TuiEvent::Key(KeyCode::Char(c).into());
-    app.handle_backtrack_overlay_event(&mut tui, &mut server, key('g'))
-        .await?;
+    app.handle_backtrack_overlay_event(&mut tui, &mut server, key('g'))?;
     let history = serde_json::from_value(json!({"items":[{
         "id":"other","role":"user","account_user_id":"viewer","created_at":"2026-10-23T00:00:00Z",
         "content":{"text":"Another exchange"}
@@ -224,8 +228,7 @@ async fn dot_reader_searches_and_jumps_to_a_reply_outside_room_history() -> Resu
     let room = app.threads.dots.room.as_ref().unwrap();
     let tasks = room.linked_messages().flat_map(|m| m.content.thread_ids());
     assert_eq!(tasks.collect::<Vec<_>>(), [task]);
-    app.handle_backtrack_overlay_event(&mut tui, &mut server, key('r'))
-        .await?;
+    app.handle_backtrack_overlay_event(&mut tui, &mut server, key('r'))?;
     assert_eq!(
         app.chat_widget.dot_reply.as_ref().unwrap().message_id,
         "older"
@@ -329,8 +332,7 @@ async fn dot_reply_read_login_change_forgets_visible_and_parked_rooms() -> Resul
             &mut tui,
             &mut server,
             TuiEvent::Key(KeyCode::Enter.into()),
-        )
-        .await?;
+        )?;
         let generation = app.threads.dots.room.as_ref().unwrap().reply_histories[0].generation;
         let event = tokio::time::timeout(Duration::from_secs(10), async {
             loop {
@@ -457,8 +459,7 @@ async fn dot_reply_history_404_rechecks_room_access_before_revoking() -> Result<
             &mut tui,
             &mut server,
             TuiEvent::Key(KeyCode::Enter.into()),
-        )
-        .await?;
+        )?;
         let mut rechecked = false;
         tokio::time::timeout(Duration::from_secs(10), async {
             while let Some(event) = events.recv().await {

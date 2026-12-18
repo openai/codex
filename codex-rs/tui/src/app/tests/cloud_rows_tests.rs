@@ -9,6 +9,7 @@ use crate::backend_id::BackendId;
 use codex_app_server_client::CloudCommand;
 use codex_app_server_client::CloudOperation;
 use codex_app_server_protocol::ThreadStatus::Idle;
+use futures::FutureExt;
 use pretty_assertions::assert_eq;
 use serde_json::json;
 
@@ -74,7 +75,14 @@ async fn exercise_cloud_navigation(archived: bool) -> Result<()> {
     let ok = async |_: &codex_app_server_client::CloudRequestHandle| true;
     app.ensure_thread_channel(id); // A notification can arrive before the session.
     app.threads.overview.threads.insert(id, Some(row.clone()));
-    let view = app.agents_overview_view(vec![row.clone()], Some(id));
+    let mut older = overview_thread(
+        ThreadId::new(),
+        /*parent_thread_id*/ None,
+        "Older",
+        Idle,
+    );
+    older.updated_at -= 1;
+    let view = app.agents_overview_view(vec![row.clone(), older], Some(id));
     app.agents_overview.workspace.replace_view(view.clone());
     app.agents_overview.workspace.focus_center();
 
@@ -96,6 +104,14 @@ async fn exercise_cloud_navigation(archived: bool) -> Result<()> {
     tui.set_owned_screen(/*owned*/ true)?;
     crate::app::test_support::enable_side_retention(&mut app)?;
     app.local_settings.tui.close_command_center_on_chat_switch = true;
+    // One poll per input, with no opportunity for the held history request to complete.
+    for (key, selected) in [('j', 1), ('k', 0)] {
+        let event = TuiEvent::Key(KeyCode::Char(key).into());
+        crate::boxed_future!(app.handle_tui_event(tui, server, event))
+            .now_or_never()
+            .expect("navigation should finish in the current poll")?;
+        assert_eq!(app.overview_selected_index(), Some(selected));
+    }
     app.handle_workspace_key(tui, server, KeyCode::Enter.into())
         .await;
     let target = loop {
@@ -125,8 +141,15 @@ async fn exercise_cloud_navigation(archived: bool) -> Result<()> {
     assert!(!app.ready_for_migration_hint());
     assert!(!app.agents_overview.workspace.is_open());
     let widget = app.chat_widget.view_id().clone();
-    app.chat_widget.handle_paste("abc".into());
-    app.chat_widget.handle_key_event(KeyCode::Left.into());
+    for event in [
+        TuiEvent::Paste("abc".into()),
+        TuiEvent::Key(KeyCode::Left.into()),
+        TuiEvent::Draw,
+    ] {
+        crate::boxed_future!(app.handle_tui_event(tui, hosts.session_at_mut(slot), event))
+            .now_or_never()
+            .expect("editing and drawing should finish in the current poll")?;
+    }
     let draft = app.chat_widget.composer_draft_snapshot();
     assert_eq!((draft.text.as_str(), draft.cursor), ("abc", 2));
     app.agents_overview.cloud_rows.preview(key).unwrap().preview = None;

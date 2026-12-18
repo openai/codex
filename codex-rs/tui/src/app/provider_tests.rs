@@ -74,8 +74,7 @@ async fn loading_survives_initial_attachment_and_refreshes_under_an_overlay() ->
         &mut tui,
         &mut server,
         TuiEvent::Key(KeyCode::Char('q').into()),
-    )
-    .await?;
+    )?;
     assert!(app.overlay.is_none());
     assert!(app.chat_widget.active_view_is(LIST_VIEW));
 
@@ -460,8 +459,11 @@ async fn adding_a_custom_provider_saves_to_the_server_and_preserves_the_default(
     let mut terminal = Terminal::new(TestBackend::new(/*width*/ 72, /*height*/ 12))?;
     terminal.draw(|frame| pager.render(frame.area(), frame.buffer_mut()))?;
     insta::assert_snapshot!("editable_provider_details", terminal.backend());
-    app.handle_backtrack_overlay_event(&mut tui, &mut server, TuiEvent::Key(KeyCode::Enter.into()))
-        .await?;
+    app.handle_backtrack_overlay_event(
+        &mut tui,
+        &mut server,
+        TuiEvent::Key(KeyCode::Enter.into()),
+    )?;
     handle(
         &mut app,
         &mut tui,

@@ -128,7 +128,7 @@ impl App {
     /// If browsing is active, Left/Right steps selection, Esc cancels, and Enter
     /// confirms. Otherwise, Esc begins preview mode and all other events are forwarded to the
     /// overlay.
-    pub(crate) async fn handle_backtrack_overlay_event(
+    pub(crate) fn handle_backtrack_overlay_event(
         &mut self,
         tui: &mut tui::Tui,
         app_server: &mut AppServerSession,
