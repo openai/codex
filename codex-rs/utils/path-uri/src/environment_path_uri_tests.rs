@@ -40,6 +40,41 @@ fn registrations_and_chat_names_are_distinct() {
         );
     }
     assert!(EnvironmentPathUri::try_from("env://env731/a".to_owned()).is_err());
+    assert!(matches!(
+        parse_environment_path("env://ENV731/a").unwrap().0,
+        EnvironmentFileOwner::Alias(_)
+    ));
+    assert!(parse_environment_path("env://env0731/a").is_err());
+}
+
+#[test]
+fn file_readers_check_the_target_not_the_routing_host() {
+    let cwd = RegisteredPath::new("build".into(), PathUri::parse("file:///C:/work").unwrap());
+    assert_eq!(cwd.resolve_uri("log:notes"), None);
+    for suffix in [
+        "/C:/%4EUL.txt",
+        "/C:/log%3Anotes",
+        "//server/PiPe/a",
+        "//server/IPC$/a",
+    ] {
+        let link = format!("env://local{suffix}");
+        let saved = EnvironmentPathUri::try_from(link.clone()).unwrap();
+        assert!(saved.path().check_file_link_target().is_err(), "{link}");
+        assert!(parse_environment_path(&link).is_err(), "{link}");
+        assert!(
+            parse_environment_path(&format!("env://env731{suffix}")).is_err(),
+            "{link}"
+        );
+    }
+    for suffix in [
+        "/work/log:notes",
+        "/C:/NUL/report",
+        "//server/share/NUL.txt",
+    ] {
+        let link = format!("env://build{suffix}");
+        let saved = EnvironmentPathUri::try_from(link.clone()).unwrap();
+        assert_eq!(saved.path(), &parse_environment_path(&link).unwrap().1);
+    }
 }
 
 #[test]

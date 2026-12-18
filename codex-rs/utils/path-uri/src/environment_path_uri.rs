@@ -5,6 +5,7 @@ use crate::PathUriParseError;
 use crate::PathUriParseError::InvalidReference;
 use crate::RegisteredPath;
 use codex_utils_model_facing_id::ModelEnvironmentId;
+use codex_utils_model_facing_id::RegisteredEnvironmentId;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde::Serialize;
@@ -19,6 +20,14 @@ use ts_rs::TS;
 #[ts(type = "string")]
 #[serde(try_from = "String")]
 pub struct EnvironmentPathUri(#[schemars(with = "String")] RegisteredPath);
+
+/// A file reader can receive a registered URI or a link copied from a model
+/// reply. Only the originating chat can resolve an alias.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EnvironmentFileOwner {
+    Registered(RegisteredEnvironmentId),
+    Alias(ModelEnvironmentId),
+}
 
 impl EnvironmentPathUri {
     /// Registrations are case-sensitive. Never lowercase a registration to
@@ -64,25 +73,70 @@ impl TryFrom<String> for EnvironmentPathUri {
     type Error = PathUriParseError;
 
     fn try_from(value: String) -> Result<Self, Self::Error> {
-        let (_, rest) = value
-            .split_once("://")
-            .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("env"))
-            .ok_or(InvalidReference("expected env://"))?;
-        let (owner, path) = rest
-            .split_once('/')
-            .ok_or(InvalidReference("missing absolute path"))?;
-        // Fold URI host case only. Registration keys themselves are case sensitive.
-        Self::new(owner.to_ascii_lowercase(), PathUri::parse_link_path(path)?)
+        let (EnvironmentFileOwner::Registered(environment_id), path) = parse_reference(&value)?
+        else {
+            return Err(InvalidReference("expected a registered file owner"));
+        };
+        Ok(Self(RegisteredPath {
+            environment_id,
+            path,
+        }))
     }
+}
+
+// A registered file can retain arbitrary Unix bytes. Tool arguments are text.
+fn require_model_path(path: &PathUri) -> Result<(), PathUriParseError> {
+    std::str::from_utf8(&path.decoded_path_bytes())
+        .map(|_| ())
+        .map_err(|_| InvalidReference("Model file references require a UTF-8 path"))
+}
+
+/// Check a registered or chat link before handing it to a file reader.
+/// The caller still has to resolve the owner and authorize access.
+pub fn parse_environment_path(
+    value: &str,
+) -> Result<(EnvironmentFileOwner, PathUri), PathUriParseError> {
+    let (owner, path) = parse_reference(value)?;
+    path.check_file_link_target()?;
+    Ok((owner, path))
+}
+
+fn parse_reference(value: &str) -> Result<(EnvironmentFileOwner, PathUri), PathUriParseError> {
+    let (_, rest) = value
+        .split_once("://")
+        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("env"))
+        .ok_or(InvalidReference("expected env://"))?;
+    let (owner, path) = rest
+        .split_once('/')
+        .ok_or(InvalidReference("missing absolute path"))?;
+    let uri = PathUri::parse_link_path(path)?.into_file_link()?;
+    // Fold URI host case only. Registration keys themselves are case sensitive.
+    let owner = owner.to_ascii_lowercase();
+    let id = if EnvironmentPathUri::supports_owner(&owner) {
+        EnvironmentFileOwner::Registered(RegisteredEnvironmentId::new(owner))
+    } else {
+        let alias = owner.parse().map_err(InvalidReference)?;
+        require_model_path(&uri)?;
+        EnvironmentFileOwner::Alias(alias)
+    };
+    Ok((id, uri))
+}
+
+fn write_reference(
+    f: &mut fmt::Formatter<'_>,
+    owner: impl fmt::Display,
+    path: &PathUri,
+) -> fmt::Result {
+    write!(f, "env://{owner}")?;
+    if let Some(server) = path.0.host_str() {
+        write!(f, "//{server}")?;
+    }
+    f.write_str(path.encoded_path())
 }
 
 impl fmt::Display for EnvironmentPathUri {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "env://{}", self.environment_id())?;
-        if let Some(server) = self.path().0.host_str() {
-            write!(f, "//{server}")?;
-        }
-        f.write_str(self.path().encoded_path())
+        write_reference(f, self.environment_id(), self.path())
     }
 }
 

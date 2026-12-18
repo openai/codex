@@ -31,6 +31,8 @@ impl RegisteredPath {
             return None;
         }
         let path = self.path.join(path).ok()?;
+        // Keep the filename and diff even when the target isn't safe to open.
+        path.check_file_link_target().ok()?;
         EnvironmentPathUri::new(self.environment_id.to_string(), path).ok()
     }
 }

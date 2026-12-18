@@ -30,6 +30,7 @@ mod environment_path_uri;
 mod native_path_bytes;
 mod platform;
 mod registered_path;
+mod windows;
 
 use absolute_path_normalization::append_segment;
 use absolute_path_normalization::normalize_segments;
@@ -37,9 +38,12 @@ use absolute_path_normalization::path_uri_from_segments;
 
 pub use api_path_string::LegacyAppPathString;
 pub use api_path_string::LegacyAppPathStringError;
+pub use environment_path_uri::EnvironmentFileOwner;
 pub use environment_path_uri::EnvironmentPathUri;
+pub use environment_path_uri::parse_environment_path;
 pub use platform::Platform;
 pub use registered_path::RegisteredPath;
+pub use windows::is_windows_device_name;
 
 pub const FILE_SCHEME: &str = "file";
 const BAD_PATH_URI_PREFIX: &str = "file:///%00/bad/path/";
@@ -142,6 +146,15 @@ impl PathUri {
             return Err(InvalidReference("file URL would change the UNC server"));
         }
         Ok(uri)
+    }
+
+    /// Reject Windows device, stream and IPC targets before offering or following
+    /// a file link. This does not authorize access to the file.
+    pub fn check_file_link_target(&self) -> Result<(), PathUriParseError> {
+        if self.infer_path_convention() == Some(PathConvention::Windows) {
+            windows::check_file_access(self)?;
+        }
+        Ok(())
     }
 
     /// Give equivalent file references one key without changing the file they name.

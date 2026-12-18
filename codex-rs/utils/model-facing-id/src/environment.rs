@@ -43,6 +43,20 @@ impl fmt::Display for ModelEnvironmentId {
     }
 }
 
+impl std::str::FromStr for ModelEnvironmentId {
+    type Err = &'static str;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        let invalid = "expected a model environment name such as env731";
+        let digits = value.get(Self::PREFIX.len()..).ok_or(invalid)?;
+        let id = Self(digits.parse().map_err(|_| invalid)?);
+        if !value.eq_ignore_ascii_case(&id.to_string()) {
+            return Err(invalid);
+        }
+        Ok(id)
+    }
+}
+
 impl From<ModelFacingId> for ModelEnvironmentId {
     fn from(id: ModelFacingId) -> Self {
         Self(id.value)

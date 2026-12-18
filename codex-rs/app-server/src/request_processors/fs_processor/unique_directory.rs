@@ -9,6 +9,8 @@ use codex_exec_server::CreateDirectoryOptions;
 use codex_exec_server::ExecutorFileSystem;
 use codex_exec_server::GetMetadataOptions;
 use codex_utils_path_uri::PathUri;
+#[cfg(windows)]
+use codex_utils_path_uri::is_windows_device_name;
 use std::io;
 use std::path::Path;
 use std::path::PathBuf;
@@ -225,24 +227,7 @@ fn valid_name(name: &str) -> bool {
         if name.ends_with([' ', '.'])
             || name.contains(['<', '>', '"', '|', '?', '*'])
             || name.bytes().any(|b| b < 32)
-        {
-            return false;
-        }
-        let stem = name
-            .split('.')
-            .next()
-            .unwrap_or_default()
-            .trim_end_matches(' ')
-            .to_ascii_uppercase();
-        if matches!(
-            stem.as_str(),
-            "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
-        ) || stem
-            .strip_prefix("COM")
-            .or_else(|| stem.strip_prefix("LPT"))
-            .is_some_and(|port| {
-                matches!(port.as_bytes(), [b'1'..=b'9']) || matches!(port, "¹" | "²" | "³")
-            })
+            || is_windows_device_name(name)
         {
             return false;
         }
