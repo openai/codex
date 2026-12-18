@@ -8,9 +8,11 @@ use ratatui::text::Span;
 use ratatui::widgets::Paragraph;
 use ratatui::widgets::Widget;
 
+use crate::bottom_pane::questions::panel_hint;
+use crate::bottom_pane::questions::question_accent;
+use crate::bottom_pane::questions::question_surface;
 use crate::bottom_pane::selection_popup_common::menu_surface_inset;
 use crate::bottom_pane::selection_popup_common::menu_surface_padding_height;
-use crate::bottom_pane::selection_popup_common::render_menu_surface;
 use crate::render::renderable::Renderable;
 use crate::terminal_hyperlinks::HyperlinkParagraph;
 
@@ -28,7 +30,6 @@ impl Renderable for AsyncQuestions {
         let width = menu_surface_inset(Rect::new(/*x*/ 0, /*y*/ 0, width, u16::MAX)).width;
         let answer_height = self.answer_height(width, &self.option_rows(width));
         let chrome = 2
-            + u16::from(!self.has_options() && self.unanswered_count() > 1)
             + self.footer_lines(width, /*option_tip*/ None).len() as u16
             + u16::from(self.unanswered_count() > 1)
             + menu_surface_padding_height();
@@ -40,18 +41,18 @@ impl Renderable for AsyncQuestions {
 
     fn render(&self, area: Rect, buf: &mut Buffer) {
         ratatui::widgets::Clear.render(area, buf);
-        let content_area = render_menu_surface(area, buf);
+        let surface = question_surface();
+        buf.set_style(area, surface);
+        let content_area = menu_surface_inset(area);
         if content_area.is_empty() {
             self.option_viewport.take();
             return;
         }
         let sections = self.layout_sections(content_area);
-        Paragraph::new(self.progress_prefix_text().dim()).render(sections.progress_area, buf);
-        HyperlinkParagraph::new(
-            &sections.question_lines,
-            crate::style::accent_style().not_bold(),
-        )
-        .render(sections.question_area, buf);
+        Paragraph::new(self.progress(usize::from(content_area.width)))
+            .render(sections.progress_area, buf);
+        HyperlinkParagraph::new(&sections.question_lines, question_accent(surface))
+            .render(sections.question_area, buf);
 
         if self.other_selected() {
             self.render_inline_options(sections.options_area, buf, &sections.option_lines);
@@ -93,6 +94,7 @@ impl Renderable for AsyncQuestions {
             .footer_lines(footer_area.width, option_tip)
             .into_iter()
             .map(|line| truncate_line_word_boundary_with_ellipsis(line, footer_area.width as usize))
+            .map(|line| panel_hint(line, surface))
             .collect::<Vec<_>>();
         Paragraph::new(lines).render(footer_area, buf);
         // A short terminal may fit the question and answer but no footer.

@@ -628,6 +628,19 @@ fn named_choices_share_selection_while_other_keeps_its_inline_cursor() {
         },
         || {
             let mut editor = editor();
+            let buffer = render_editor(&editor, /*width*/ 40, /*height*/ 16);
+            let cursor = editor.cursor_pos(buffer.area).unwrap();
+            assert_eq!(buffer[cursor].bg, buffer[(0, 0)].bg);
+            let row = buffer_text(&buffer)
+                .lines()
+                .position(|row| row.contains("enter next"))
+                .unwrap();
+            let key = &buffer[(2, row as u16)];
+            let hint = crate::footer_hint::shortcut("enter", "next");
+            assert_eq!(
+                key.fg,
+                crate::style::readable_color_on(hint.spans[0].style.fg.unwrap(), Some(key.bg))
+            );
             editor.navigate(/*forward*/ true);
             editor.state.pending[1].question.options =
                 Some(vec!["*Named* [guide](https://example.com)".into()]);
@@ -647,6 +660,7 @@ fn named_choices_share_selection_while_other_keeps_its_inline_cursor() {
                 let buffer = render_editor(&editor, width, /*height*/ 16);
                 let cursor = editor.cursor_pos(buffer.area).unwrap();
                 assert_eq!(buffer[cursor].symbol(), "O");
+                assert_eq!(buffer[cursor].bg, buffer[(0, 0)].bg);
                 assert_ne!(
                     buffer[cursor].bg,
                     crate::bottom_pane::selection_style().bg.unwrap()

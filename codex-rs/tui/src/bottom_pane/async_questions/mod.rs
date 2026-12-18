@@ -23,9 +23,9 @@ use codex_protocol::items::AsyncUserInputQuestion;
 use crossterm::event::KeyCode;
 use crossterm::event::KeyEvent;
 use crossterm::event::KeyEventKind;
+use ratatui::text::Line;
 use std::collections::HashSet;
 use std::time::Duration;
-use std::time::Instant;
 use unicode_width::UnicodeWidthStr;
 
 mod input;
@@ -57,7 +57,6 @@ struct PendingQuestion {
     answer: DraftAnswer,
     queue_answer: bool,
     draft: ComposerDraft,
-    expires_at: Option<Instant>,
 }
 
 /// Locally retained async questions; replayed message IDs cannot resurrect handled answers.
@@ -135,7 +134,7 @@ impl AsyncQuestions {
         }
     }
 
-    fn current_question(&self) -> Option<&AsyncUserInputQuestion> {
+    pub(super) fn current_question(&self) -> Option<&AsyncUserInputQuestion> {
         self.current_answer().map(|answer| &answer.question)
     }
 
@@ -151,6 +150,15 @@ impl AsyncQuestions {
         let current = self.state.current_idx + 1;
         let total = self.unanswered_count();
         format!("{current} of {total}")
+    }
+
+    pub(super) fn progress(&self, width: usize) -> Line<'static> {
+        use ratatui::style::Stylize;
+        let count = self.progress_prefix_text();
+        if width < "Questions · ".width() + count.width() {
+            return count.dim().into();
+        }
+        Line::from(vec!["Questions".bold(), format!(" · {count}").dim()])
     }
 
     fn options(&self) -> &[String] {

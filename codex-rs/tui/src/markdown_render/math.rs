@@ -26,6 +26,15 @@ pub(super) struct MathMarkdown<'a> {
 
 impl<'a> MathMarkdown<'a> {
     pub(super) fn new(input: &'a str, options: Options, width: Option<usize>) -> Self {
+        Self::parse(input, options, width, super::preferences::current().math)
+    }
+
+    pub(super) fn parse(
+        input: &'a str,
+        options: Options,
+        width: Option<usize>,
+        render_math: bool,
+    ) -> Self {
         let mut result = Self {
             markdown: Cow::Borrowed(input),
             pending_start: None,
@@ -223,7 +232,7 @@ impl<'a> MathMarkdown<'a> {
                     continue;
                 }
             }
-            let rendered = if super::preferences::current().math && formula.len() < MAX_MATH_BYTES {
+            let rendered = if render_math && formula.len() < MAX_MATH_BYTES {
                 let mode = if !display {
                     MathMode::Inline
                 } else if containers

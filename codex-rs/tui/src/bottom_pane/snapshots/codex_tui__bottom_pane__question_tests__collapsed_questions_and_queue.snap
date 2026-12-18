@@ -1,0 +1,27 @@
+---
+source: tui/src/bottom_pane/questions_tests.rs
+expression: "format!(\"{single}\\n\\n{batch_queued}\\n\\n{narrow}\")"
+---
+
+  Questions · 1 of 1
+  Which release should we use for testing?
+
+  ⇧← to answer
+
+› Ask Codex to do anything
+
+• Queued follow-up inputs
+  ↳ Run the tests
+
+
+  Questions · 1 of 3
+  Which release should we use for testing?
+
+  ⇧← to answer
+
+› Look at [Image #1]
+
+Questions · 2 of 3
+Why?
+
+⌃x ↑ to answer

@@ -1,0 +1,12 @@
+---
+source: tui/src/bottom_pane/questions_tests.rs
+expression: "summary.lines(48, usize::MAX).iter().join(\"\\n\")"
+---
+Questions · 1 of 1
+Which release?
+
+  1. Stable
+  2. Beta
+     … 3 more options
+
+⇧← to answer

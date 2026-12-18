@@ -48,7 +48,6 @@ impl AsyncQuestions {
         question_lines.truncate(usize::from(question_height));
         let mut remaining = available.saturating_sub(question_height);
         let mut options_height = 0;
-        let mut spacer_before_question = 0;
         let spacer_after_question;
         let mut spacer_after_options = 0;
         let mut spacer_after_input = 0;
@@ -89,11 +88,8 @@ impl AsyncQuestions {
             spacer_after_input = u16::from(remaining > 0);
             remaining -= spacer_after_input;
             // Drop padding before input or prompt content in a constrained viewport.
-            spacer_before_question = u16::from(remaining >= 2 && self.unanswered_count() > 1);
             spacer_after_question = u16::from(remaining >= 1);
-            notes_height = min_notes + preferred_notes + remaining
-                - spacer_before_question
-                - spacer_after_question;
+            notes_height = min_notes + preferred_notes + remaining - spacer_after_question;
         }
 
         let mut y = area.y;
@@ -103,7 +99,6 @@ impl AsyncQuestions {
             rows
         };
         let progress_area = take_rows(progress_height);
-        take_rows(spacer_before_question);
         let question_area = take_rows(question_height);
         take_rows(spacer_after_question);
         let options_area = take_rows(options_height);

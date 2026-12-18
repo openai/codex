@@ -54,6 +54,9 @@ impl ChatWidget {
         rejected_message_id: Option<&str>,
     ) {
         self.provider_error = Some(error);
+        if let Some(questions) = &mut self.bottom_pane.questions {
+            questions.set_expanded(/*expanded*/ false);
+        }
         self.blocks_direct_input = true;
         self.input_queue.suppress_queue_autosend = true;
         self.input_queue.recovered_queue = true;

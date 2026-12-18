@@ -12,6 +12,13 @@ enum RecoveredAnswers {
 }
 
 impl ChatWidget {
+    pub(super) fn can_show_question_editor(&self) -> bool {
+        !self.blocks_direct_input
+            && !self.fork_in_progress
+            && self.blocked_thread_view().is_none()
+            && self.bottom_pane.question_input_enabled()
+    }
+
     pub(crate) fn mouse_capture(&self, owned_screen: bool) -> MouseCapture {
         if owned_screen
             && !self.bottom_pane.has_active_modal()
@@ -62,11 +69,7 @@ impl ChatWidget {
     }
 
     pub(crate) fn needs_question_answer_history(&self) -> bool {
-        self.bottom_pane
-            .questions
-            .as_ref()
-            .is_some_and(|questions| questions.unanswered_count() > 0)
-            || self.has_queued_question_answer()
+        self.bottom_pane.has_pending_questions() || self.has_queued_question_answer()
     }
 
     pub(super) fn has_queued_question_answer(&self) -> bool {
@@ -285,11 +288,16 @@ impl ChatWidget {
         if let Some(turn) = completed {
             self.finish_async_questions(&turn);
         }
+        if !self.can_show_question_editor() {
+            self.bottom_pane
+                .question_editor()
+                .set_expanded(/*expanded*/ false);
+        }
         self.refresh_pending_input_preview();
     }
 
     pub(super) fn handle_question_key(&mut self, key: KeyEvent) -> bool {
-        if self.bottom_pane.has_active_view() {
+        if self.bottom_pane.has_active_view() || !self.bottom_pane.has_pending_questions() {
             return false;
         }
         if key.kind == KeyEventKind::Release {
@@ -313,6 +321,11 @@ impl ChatWidget {
         let forward = self.chat_keymap.edit_queued_message.is_pressed(key);
         let backward = self.chat_keymap.prompt_stack_back.is_pressed(key);
         if key.kind == KeyEventKind::Press && !editing && (forward || backward) {
+            // The answer binding doubles as queue recall. A blocked question
+            // still owns the key; recalling here would overwrite the hidden draft.
+            if forward && !self.can_show_question_editor() {
+                return true;
+            }
             if let Some(questions) = self.bottom_pane.questions.as_mut().filter(|q| q.expanded) {
                 if questions.navigate(forward) {
                     self.request_redraw();
@@ -325,11 +338,7 @@ impl ChatWidget {
                 }
             } else if forward
                 && self.bottom_pane.no_modal_or_popup_active()
-                && let Some(questions) = self
-                    .bottom_pane
-                    .questions
-                    .as_mut()
-                    .filter(|q| q.unanswered_count() > 0)
+                && let Some(questions) = self.bottom_pane.questions.as_mut()
             {
                 questions.set_expanded(/*expanded*/ true);
                 self.request_redraw();

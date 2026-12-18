@@ -91,6 +91,8 @@ pub(crate) use local_links::SourceLocation;
 pub(crate) use local_links::is_markdown_file;
 pub(crate) use local_links::sidebar_file_link;
 mod math;
+mod question_preview;
+pub(crate) use question_preview::question_preview;
 mod mermaid;
 pub(crate) mod preferences;
 mod source_tables;

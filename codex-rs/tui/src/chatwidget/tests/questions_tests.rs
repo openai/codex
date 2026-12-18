@@ -724,7 +724,11 @@ async fn question_editor_keeps_working_status_and_queued_messages_visible() {
     chat.add_async_questions("message", &questions());
     chat.handle_key_event(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT));
     let open = normalize_working_snapshot(render_bottom_popup(&chat, /*width*/ 80));
-    let open = open.split("\n  1 of 2").next().unwrap().trim_end();
+    let open = open
+        .split("\n  Questions · 1 of 2")
+        .next()
+        .unwrap()
+        .trim_end();
     chat.bottom_pane.set_task_running(/*running*/ false);
     assert!(chat.bottom_pane.questions.as_ref().unwrap().expanded);
     chat.input_queue.queued_user_messages.clear();
@@ -1055,7 +1059,7 @@ async fn single_question_spacing_with_working_status() {
         .iter()
         .position(|line| line.trim() == "Only question?")
         .unwrap();
-    assert!(rows[question - 2].contains("Queued follow-up inputs"));
+    assert!(rows[question - 2].contains("Working"));
     assert!(rows[question - 1].is_empty());
     assert_eq!(rows[question + 2].trim(), "A typed answer");
     assert!(rows[question + 3].is_empty());
@@ -1418,6 +1422,51 @@ async fn retried_question_answers_keep_separate_envelopes_and_order() {
             retried.push(message.text.clone());
         }
         assert_eq!(retried, original);
+    }
+}
+
+#[tokio::test]
+async fn blocked_questions_never_recall_over_a_draft() {
+    use crate::terminal_program_status::ProgramStatus;
+    use crate::terminal_program_status::ProgramStatusKind;
+    let answer = KeyEvent::new(KeyCode::Left, KeyModifiers::SHIFT);
+    let blocked = ProgramStatus::Blocked(ProgramStatusKind::Question);
+    for block in [
+        ChatWidget::set_parent_owned_thread as fn(&mut ChatWidget),
+        |chat| chat.show_read_only_thread(ReadOnlyThread::Archived),
+        |chat| chat.fork_in_progress = true,
+        |chat| {
+            chat.bottom_pane
+                .set_composer_input_enabled(/*enabled*/ false, /*placeholder*/ None)
+        },
+        |chat| {
+            chat.show_provider_error(
+                codex_app_server_protocol::ModelProviderError::ModelProviderNotConfigured {
+                    model_provider: "old-provider".into(),
+                },
+                /*rejected_message_id*/ None,
+            )
+        },
+    ] {
+        let (mut chat, _events, _ops) = make_chatwidget_manual(/*model_override*/ None).await;
+        chat.add_async_questions("message", &questions());
+        assert_eq!(chat.desired_program_status(), blocked);
+        chat.handle_key_event(answer);
+        chat.bottom_pane.handle_paste("answer".into());
+        let saved = chat.capture_questions();
+        block(&mut chat);
+        chat.restore_replayed_questions(saved);
+        chat.bottom_pane
+            .set_composer_text("draft".into(), vec![], vec![]);
+        chat.input_queue
+            .queued_user_messages
+            .push_back(UserMessage::from("follow-up").into());
+        chat.handle_key_event(answer);
+        assert_eq!(chat.bottom_pane.composer_text(), "draft");
+        assert_eq!(chat.queued_user_message_texts(), ["follow-up"]);
+        assert!(!render_bottom_popup(&chat, /*width*/ 80).contains("Which way?"));
+        assert!(!chat.terminal_title_shows_action_required());
+        assert_ne!(chat.desired_program_status(), blocked);
     }
 }
 

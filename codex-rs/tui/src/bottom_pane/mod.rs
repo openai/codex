@@ -19,8 +19,8 @@
 //! Inline banners sit above the composer. Number shortcuts apply only to an empty, idle composer;
 //! drafts, paste bursts, and active dialogs keep their normal input routing.
 //! Owned transcripts separate activity from the transcript and reserve their shared hint row
-//! below activity and previews, above the composer. Disabling composer input dismisses transient
-//! searches and restores the draft they temporarily replaced.
+//! below activity and queued messages, above the question panel or composer. Disabling composer
+//! input dismisses transient searches and restores the draft they temporarily replaced.
 pub(crate) use chat_composer::CommandPopupPlacement;
 pub(crate) use chat_composer::ComposerRenderOptions;
 pub(crate) use chat_composer::TranscriptFooter;
@@ -76,7 +76,6 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Stylize;
 use ratatui::text::Line;
-use ratatui::text::Span;
 use ratatui::widgets::Paragraph;
 use std::time::Duration;
 use std::time::Instant;
@@ -763,6 +762,9 @@ impl BottomPane {
 
     pub(crate) fn set_parent_owned_thread(&mut self) {
         self.composer.set_parent_owned_thread();
+        if let Some(questions) = &mut self.questions {
+            questions.set_expanded(/*expanded*/ false);
+        }
         self.request_redraw();
     }
 
@@ -2039,16 +2041,11 @@ impl BottomPane {
     }
 
     pub(crate) fn terminal_title_requires_action(&self) -> bool {
-        self.questions
-            .as_ref()
-            .is_some_and(|q| q.unanswered_count() > 0)
-            || self
-                .active_view()
-                .is_some_and(bottom_pane_view::BottomPaneView::terminal_title_requires_action)
+        self.active_view()
+            .is_some_and(bottom_pane_view::BottomPaneView::terminal_title_requires_action)
     }
 
     /// Include requests behind a picker or delayed while the user is typing.
-    /// Async questions only block once the agent is no longer running.
     pub(crate) fn program_status_blocked_kind(&self) -> Option<ProgramStatusKind> {
         self.view_stack
             .iter()
@@ -2064,14 +2061,6 @@ impl BottomPane {
                 self.delayed_approval_requests
                     .front()
                     .map(|delayed| delayed.request.program_status_blocked_kind())
-            })
-            .or_else(|| {
-                (!self.is_task_running()
-                    && self
-                        .questions
-                        .as_ref()
-                        .is_some_and(|questions| questions.unanswered_count() > 0))
-                .then_some(ProgramStatusKind::Question)
             })
     }
 
@@ -2827,37 +2816,44 @@ impl BottomPane {
                 );
             }
             let has_pending_thread_approvals = !self.pending_thread_approvals.is_empty();
-            let has_questions = self
-                .questions
-                .as_ref()
-                .is_some_and(|q| q.unanswered_count() > 0);
-            let has_pending_input = has_questions
-                || !self.pending_input_preview.queued_messages.is_empty()
+            let question_editor = self.questions.as_ref().filter(|q| q.expanded);
+            let question_summary = self.question_summary(options);
+            options.question_preview = question_summary.is_some();
+            let has_outgoing = !self.pending_input_preview.queued_messages.is_empty()
                 || !self.pending_input_preview.pending_steers.is_empty()
                 || !self.pending_input_preview.rejected_steers.is_empty();
+            let needs_question_gap = options.question_preview && options.composer_gap.is_none();
+            let has_pending_input = has_outgoing || needs_question_gap;
             let has_status_or_footer = self.status_widget().is_some()
                 || self.hook_status_message.is_some()
                 || !self.unified_exec_footer.is_empty();
-            let has_inline_previews = has_pending_thread_approvals || has_pending_input;
+            let has_inline_previews =
+                has_pending_thread_approvals || has_outgoing || options.question_preview;
             if !has_inline_previews
+                && question_editor.is_none()
                 && self.status_widget().is_some()
                 && let Some(tip) = options.working_tip
             {
                 flex.push(/*flex*/ 1, RenderableItem::Borrowed(tip));
             }
-            if has_inline_previews && has_status_or_footer {
-                flex.push(/*flex*/ 0, RenderableItem::Owned("".into()));
+            // Reserve activity and approval rows before the question; let spacing yield first.
+            let separator_flex = i32::from(options.question_preview);
+            let content_flex = i32::from(!options.question_preview);
+            if has_status_or_footer && (has_pending_thread_approvals || has_pending_input) {
+                flex.push(separator_flex, RenderableItem::Owned("".into()));
             }
             flex.push(
-                /*flex*/ 1,
+                content_flex,
                 RenderableItem::Borrowed(&self.pending_thread_approvals),
             );
             if has_pending_thread_approvals && has_pending_input {
-                flex.push(/*flex*/ 0, RenderableItem::Owned("".into()));
+                flex.push(separator_flex, RenderableItem::Owned("".into()));
             }
             flex.push(
-                /*flex*/ 1,
-                if has_questions {
+                content_flex,
+                if let Some(summary) = question_summary {
+                    RenderableItem::Owned(Box::new(summary))
+                } else if self.has_pending_questions() {
                     RenderableItem::Owned(Box::new(
                         pending_input_preview::PendingInputPreviewContent(
                             &self.pending_input_preview,
@@ -2867,30 +2863,19 @@ impl BottomPane {
                     RenderableItem::Borrowed(&self.pending_input_preview)
                 },
             );
-            let question_editor = self.questions.as_ref().filter(|q| q.expanded);
             // An empty shared gap already separates activity from the composer.
             if !has_inline_previews
                 && has_status_or_footer
                 && options.composer_gap.is_none_or(|gap| gap.needs_separator)
-                && question_editor.is_none_or(|q| q.unanswered_count() > 1)
+                && question_editor.is_none()
             {
                 flex.push(/*flex*/ 0, RenderableItem::Owned("".into()));
             }
-            let question_summary = self.question_summary(Instant::now());
             // History overlays must not clear the status and previews above this composer.
             if options.command_popup_placement == CommandPopupPlacement::Overlay
-                && (has_status_or_footer
-                    || has_inline_previews
-                    || self.inline_banner.is_some()
-                    || question_summary.is_some())
+                && (has_status_or_footer || has_inline_previews || self.inline_banner.is_some())
             {
                 options.command_popup_placement = CommandPopupPlacement::AboveComposer;
-            }
-            if let Some(summary) = question_summary {
-                flex.push(
-                    /*flex*/ 0,
-                    RenderableItem::Owned(Box::new(Paragraph::new(summary))),
-                );
             }
             let mut flex2 = FlexRenderable::new();
             // Clip spacing and hints before activity and previews when the composer is tall.
@@ -2900,7 +2885,9 @@ impl BottomPane {
                     column.push(/*flex*/ 1, RenderableItem::Owned("".into()));
                 }
                 column.push(/*flex*/ 0, RenderableItem::Owned(flex.into()));
-                column.push(/*flex*/ 1, RenderableItem::Borrowed(gap));
+                if !options.question_preview {
+                    column.push(/*flex*/ 1, RenderableItem::Borrowed(gap));
+                }
                 column.into()
             } else {
                 flex.into()
@@ -2908,7 +2895,9 @@ impl BottomPane {
             flex2.push(/*flex*/ 1, RenderableItem::Owned(above_composer));
             let composer: RenderableItem<'_> = if let Some(questions) = question_editor {
                 RenderableItem::Borrowed(questions.as_ref())
-            } else if options.max_height.is_none()
+            } else if !options.question_preview
+                && !options.unfocused
+                && options.max_height.is_none()
                 && options.stream_interrupt_key.is_none()
                 && options.image_previews.is_none()
                 && options.textarea_right_reserve == 0
@@ -3059,7 +3048,7 @@ mod tests {
         lines.join("\n")
     }
 
-    fn render_snapshot(pane: &impl Renderable, area: Rect) -> String {
+    pub(super) fn render_snapshot(pane: &impl Renderable, area: Rect) -> String {
         let mut buf = Buffer::empty(area);
         pane.render(area, &mut buf);
         snapshot_buffer(&buf)

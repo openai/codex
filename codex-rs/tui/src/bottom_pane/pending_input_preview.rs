@@ -88,8 +88,7 @@ impl PendingInputPreview {
         let has_questions = matches!(questions, QuestionPresence::Present);
         if (self.pending_steers.is_empty()
             && self.rejected_steers.is_empty()
-            && self.queued_messages.is_empty()
-            && !has_questions)
+            && self.queued_messages.is_empty())
             || width < 4
         {
             return (HyperlinkRows::from(Vec::new()), None);
@@ -147,7 +146,7 @@ impl PendingInputPreview {
             }
         }
 
-        if !self.queued_messages.is_empty() || has_questions {
+        if !self.queued_messages.is_empty() {
             if !lines.is_empty() {
                 lines.push(HyperlinkLine::new(Line::from("")));
             }
@@ -242,7 +241,7 @@ impl Renderable for PendingInputPreview {
     }
 }
 
-/// Pending questions keep the follow-up group visible and provide its navigation hint.
+/// Pending questions take over the shortcut for editing queued messages.
 pub(super) struct PendingInputPreviewContent<'a>(pub(super) &'a PendingInputPreview);
 
 impl Renderable for PendingInputPreviewContent<'_> {

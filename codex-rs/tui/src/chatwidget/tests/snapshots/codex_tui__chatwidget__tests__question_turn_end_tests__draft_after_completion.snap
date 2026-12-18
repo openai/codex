@@ -2,10 +2,7 @@
 source: tui/src/chatwidget/tests/question_turn_end_tests.rs
 expression: "render_bottom_popup(&chat, 80)"
 ---
-• Queued follow-up inputs
-
-  1 of 2
-
+  Questions · 1 of 2
   Which way?
 
   North

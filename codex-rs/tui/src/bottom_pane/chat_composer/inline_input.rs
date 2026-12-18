@@ -168,10 +168,8 @@ impl ChatComposer {
         if area.is_empty() {
             return;
         }
-        ratatui::widgets::Clear.render(area, buf);
-        Block::default()
-            .style(Style::reset().patch(draft_prompt_style()))
-            .render(area, buf);
+        // The question editor already cleared and painted the whole panel.
+        // Keep that surface behind the freeform answer and the Other row.
         let mut area = area;
         if self.footer.flash_visible()
             && let Some(flash) = &self.footer.flash

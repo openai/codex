@@ -22,7 +22,6 @@ impl AsyncQuestions {
             return;
         }
         let was_empty = self.state.pending.is_empty();
-        let expires_at = (!self.expanded).then(|| Instant::now() + Duration::from_secs(30));
         for (index, question) in questions.iter().enumerate() {
             // Match the desktop's JSON.stringify([tool name, item id, question index]).
             let question_id =
@@ -58,7 +57,6 @@ impl AsyncQuestions {
                 answer: DraftAnswer::Empty,
                 queue_answer: false,
                 draft: ComposerDraft::default(),
-                expires_at,
             });
         }
         if was_empty {
@@ -74,9 +72,6 @@ impl AsyncQuestions {
             self.option_viewport.take();
         }
         self.expanded = expanded && !self.state.pending.is_empty();
-        if self.expanded {
-            self.snooze_auto_resolution();
-        }
     }
 
     pub(crate) fn navigate(&mut self, forward: bool) -> bool {
@@ -94,27 +89,6 @@ impl AsyncQuestions {
         self.needs_redraw.set(next + 1 == self.state.pending.len());
         self.restore_current_draft();
         true
-    }
-
-    pub(super) fn snooze_auto_resolution(&mut self) {
-        for question in &mut self.state.pending {
-            question.expires_at = None;
-        }
-    }
-
-    pub(super) fn timer_remaining(&self, now: Instant) -> Option<Duration> {
-        self.state
-            .pending
-            .iter()
-            .filter_map(|question| question.expires_at?.checked_duration_since(now))
-            .filter(|remaining| !remaining.is_zero())
-            .min()
-    }
-
-    pub(crate) fn countdown(&self, now: Instant) -> Option<String> {
-        self.timer_remaining(now)
-            .filter(|remaining| *remaining <= Duration::from_secs(20))
-            .map(|remaining| format!("{}s", remaining.as_secs_f64().ceil() as u64))
     }
 
     /// Result of skipping this page. None closes an empty batch.
@@ -304,7 +278,6 @@ impl AsyncQuestions {
     /// Unrelated questions from the same turn must still expire.
     pub(crate) fn turn_completed(&mut self, turn_id: &str) -> bool {
         self.state.completed_turn = Some(turn_id.to_owned());
-        self.snooze_auto_resolution();
         self.reconcile_pages(&[])
     }
 
@@ -371,9 +344,6 @@ impl AsyncQuestions {
         );
         self.state.seen_ids.extend(incoming.seen_ids);
         self.expanded = self.state.expanded && !self.state.pending.is_empty();
-        if self.expanded {
-            self.snooze_auto_resolution();
-        }
         self.restore_current_draft();
         self.resolve_answers(&answered_ids.into_iter().collect::<Vec<_>>());
     }
