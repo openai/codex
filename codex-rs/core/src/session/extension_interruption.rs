@@ -58,10 +58,6 @@ impl CodexThread {
 }
 
 impl Session {
-    #[expect(
-        clippy::await_holding_invalid_type,
-        reason = "the turn identity and pending input check must be atomic with taking the task"
-    )]
     pub(crate) async fn interrupt_turn_if_no_pending_input(
         self: &Arc<Self>,
         turn_id: &str,
@@ -76,8 +72,7 @@ impl Session {
             let eligible = turn.task().is_some_and(|task| {
                 task.turn_context.sub_id == turn_id && task.pending_input.is_empty()
             });
-            if !eligible || self.input_queue.has_pending_mailbox_items().await || reply.is_closed()
-            {
+            if !eligible || self.input_queue.has_pending_mailbox_items() || reply.is_closed() {
                 let _ = reply.send(false);
                 return;
             }

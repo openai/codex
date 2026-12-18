@@ -1175,7 +1175,7 @@ async fn send_inter_agent_communication_without_turn_queues_message_without_trig
 
     timeout(Duration::from_secs(5), async {
         loop {
-            if thread.session.input_queue.has_pending_mailbox_items().await {
+            if thread.session.input_queue.has_pending_mailbox_items() {
                 break;
             }
             sleep(Duration::from_millis(10)).await;
@@ -1539,8 +1539,7 @@ async fn check_v2_agent_reload(route: V2ReloadRoute) {
             let _ = parent_thread
                 .session
                 .input_queue
-                .drain_mailbox_input_items()
-                .await;
+                .drain_mailbox_input_items();
             // Unloading the child freed its slot. Reserve it so reloading the
             // child must evict its parent, exercising the authority handoff.
             let state = control.runtime.upgrade().unwrap();

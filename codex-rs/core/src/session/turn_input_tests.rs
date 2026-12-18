@@ -1029,20 +1029,17 @@ async fn start_only_rejects_pending_trigger_turn_without_injecting() {
             .collaboration_mode
             .mode = ModeKind::Plan;
     }
-    session
-        .input_queue
-        .enqueue_mailbox_communication(
-            InterAgentCommunication::new(
-                AgentPath::root(),
-                AgentPath::root(),
-                Vec::new(),
-                "pending trigger".to_string(),
-                /*trigger_turn*/ true,
-            )
-            .into(),
-            Default::default(),
+    session.input_queue.enqueue_mailbox_communication(
+        InterAgentCommunication::new(
+            AgentPath::root(),
+            AgentPath::root(),
+            Vec::new(),
+            "pending trigger".to_string(),
+            /*trigger_turn*/ true,
         )
-        .await;
+        .into(),
+        Default::default(),
+    );
 
     let submission = submit_start_only(
         &session,
@@ -1057,7 +1054,7 @@ async fn start_only_rejects_pending_trigger_turn_without_injecting() {
         submission
     );
     assert!(session.active_turn.lock().await.is_none());
-    assert!(session.input_queue.has_trigger_turn_mailbox_items().await);
+    assert!(session.input_queue.has_trigger_turn_mailbox_items());
     assert_eq!(session.collaboration_mode().await.mode, ModeKind::Plan);
 }
 
@@ -1147,13 +1144,12 @@ async fn assert_leaves_worker_mail_queued(session: &Arc<Session>) {
     );
     session
         .input_queue
-        .enqueue_mailbox_communication(communication.clone().into(), Default::default())
-        .await;
+        .enqueue_mailbox_communication(communication.clone().into(), Default::default());
 
     assert!(session.reserve_pending_work_turn().await.is_none());
     assert!(session.active_turn.lock().await.is_none());
     assert_eq!(
-        session.input_queue.drain_mailbox_input_items().await,
+        session.input_queue.drain_mailbox_input_items(),
         vec![TurnInput::InterAgentCommunication(communication.into())]
     );
 }

@@ -270,12 +270,7 @@ impl Session {
                 return Ok(0);
             }
         }
-        if hosted
-            && self
-                .input_queue
-                .try_enqueue_after_followup(&mut items)
-                .await
-        {
+        if hosted && self.input_queue.try_enqueue_after_followup(&mut items) {
             if let Some(turn) = active.as_mut() {
                 turn.injected_mail_ids.extend(mail_ids);
             }

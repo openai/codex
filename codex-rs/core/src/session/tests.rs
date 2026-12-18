@@ -12883,20 +12883,17 @@ async fn thread_idle_lifecycle_waits_for_trigger_turn_mailbox_work() {
         calls: Arc::clone(&calls),
     }));
     session.services.extensions = Arc::new(builder.build());
-    session
-        .input_queue
-        .enqueue_mailbox_communication(
-            InterAgentCommunication::new(
-                AgentPath::root(),
-                AgentPath::root(),
-                Vec::new(),
-                "pending trigger".to_string(),
-                /*trigger_turn*/ true,
-            )
-            .into(),
-            Default::default(),
+    session.input_queue.enqueue_mailbox_communication(
+        InterAgentCommunication::new(
+            AgentPath::root(),
+            AgentPath::root(),
+            Vec::new(),
+            "pending trigger".to_string(),
+            /*trigger_turn*/ true,
         )
-        .await;
+        .into(),
+        Default::default(),
+    );
 
     session
         .emit_thread_idle_lifecycle_if_idle(codex_extension_api::ThreadIdleCause::Completed)
@@ -12937,8 +12934,7 @@ async fn queue_only_mailbox_mail_waits_for_next_turn_after_answer_boundary() {
 
     sess.defer_mailbox_delivery_to_next_turn(&tc).await;
     sess.input_queue
-        .enqueue_mailbox_communication(communication.clone().into(), Default::default())
-        .await;
+        .enqueue_mailbox_communication(communication.clone().into(), Default::default());
 
     assert!(
         !sess.has_input_for_sampling(&tc).await.unwrap(),
@@ -12971,19 +12967,17 @@ async fn trigger_turn_mailbox_mail_waits_for_next_turn_after_answer_boundary() {
     .await;
 
     sess.defer_mailbox_delivery_to_next_turn(&tc).await;
-    sess.input_queue
-        .enqueue_mailbox_communication(
-            InterAgentCommunication::new(
-                AgentPath::try_from("/root/worker").expect("worker path should parse"),
-                AgentPath::root(),
-                Vec::new(),
-                "late trigger update".to_string(),
-                /*trigger_turn*/ true,
-            )
-            .into(),
-            Default::default(),
+    sess.input_queue.enqueue_mailbox_communication(
+        InterAgentCommunication::new(
+            AgentPath::try_from("/root/worker").expect("worker path should parse"),
+            AgentPath::root(),
+            Vec::new(),
+            "late trigger update".to_string(),
+            /*trigger_turn*/ true,
         )
-        .await;
+        .into(),
+        Default::default(),
+    );
 
     assert!(
         !sess.has_input_for_sampling(&tc).await.unwrap(),
@@ -12992,7 +12986,7 @@ async fn trigger_turn_mailbox_mail_waits_for_next_turn_after_answer_boundary() {
 
     sess.abort_all_tasks(TurnAbortReason::Replaced).await;
 
-    assert!(sess.input_queue.has_trigger_turn_mailbox_items().await);
+    assert!(sess.input_queue.has_trigger_turn_mailbox_items());
 }
 
 #[test_case(None; "independent root")]
@@ -13024,16 +13018,14 @@ async fn active_turn_keeps_first_root_when_mail_coalesces(inherited_root: Option
     .into_iter()
     .enumerate()
     {
-        sess.input_queue
-            .enqueue_mailbox_communication(
-                communication.into(),
-                codex_protocol::turn_input::TurnStartOptions {
-                    parent_turn_id: Some(parent_turn_id.to_string()),
-                    root_turn_id: Some(root_turn_id.to_string()),
-                    ..Default::default()
-                },
-            )
-            .await;
+        sess.input_queue.enqueue_mailbox_communication(
+            communication.into(),
+            codex_protocol::turn_input::TurnStartOptions {
+                parent_turn_id: Some(parent_turn_id.to_string()),
+                root_turn_id: Some(root_turn_id.to_string()),
+                ..Default::default()
+            },
+        );
         if index == 0 {
             // The first message is already queued when this independent task
             // starts; the second arrives after its root is established.
@@ -13060,7 +13052,7 @@ async fn active_turn_keeps_first_root_when_mail_coalesces(inherited_root: Option
         tc.turn_metadata_state.root_turn_id().as_deref(),
         Some(inherited_root.unwrap_or(&tc.sub_id))
     );
-    assert!(!sess.input_queue.has_pending_mailbox_items().await);
+    assert!(!sess.input_queue.has_pending_mailbox_items());
 
     sess.abort_all_tasks(TurnAbortReason::Replaced).await;
 }
@@ -13087,8 +13079,7 @@ async fn steered_input_reopens_mailbox_delivery_for_current_turn() {
 
     sess.defer_mailbox_delivery_to_next_turn(&tc).await;
     sess.input_queue
-        .enqueue_mailbox_communication(communication.clone().into(), Default::default())
-        .await;
+        .enqueue_mailbox_communication(communication.clone().into(), Default::default());
     let submission = submit_steer_only(
         &sess,
         vec![ResolvedUserInput::text("follow up".to_string())],
@@ -13137,8 +13128,7 @@ async fn stale_defer_mailbox_delivery_does_not_override_steered_input() {
 
     sess.defer_mailbox_delivery_to_next_turn(&tc).await;
     sess.input_queue
-        .enqueue_mailbox_communication(communication.clone().into(), Default::default())
-        .await;
+        .enqueue_mailbox_communication(communication.clone().into(), Default::default());
     let submission = submit_steer_only(
         &sess,
         vec![ResolvedUserInput::text("follow up".to_string())],
@@ -13189,8 +13179,7 @@ async fn tool_calls_reopen_mailbox_delivery_for_current_turn() {
 
     sess.defer_mailbox_delivery_to_next_turn(&tc).await;
     sess.input_queue
-        .enqueue_mailbox_communication(communication.clone().into(), Default::default())
-        .await;
+        .enqueue_mailbox_communication(communication.clone().into(), Default::default());
 
     let item = ResponseItem::FunctionCall {
         status: None,

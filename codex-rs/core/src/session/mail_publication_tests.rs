@@ -219,8 +219,7 @@ async fn incomplete_sample_keeps_reports_pending_for_the_next_prompt() -> anyhow
     // CompletingTask leaves the queued report for on_task_finished to save without sampling.
     session
         .input_queue
-        .enqueue_mailbox_communication(report(FIRST, "Report A"), Default::default())
-        .await;
+        .enqueue_mailbox_communication(report(FIRST, "Report A"), Default::default());
     session.spawn_task(turn, Vec::new(), CompletingTask).await;
     recv_terminal_event(&events, TerminalEventKind::TurnComplete).await;
 
