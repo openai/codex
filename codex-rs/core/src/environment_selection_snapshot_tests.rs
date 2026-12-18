@@ -4,6 +4,7 @@ use super::*;
 use codex_exec_server::LOCAL_ENVIRONMENT_ID;
 use codex_otel::SessionTelemetry;
 use codex_protocol::ThreadId;
+use codex_protocol::capabilities::EnvironmentCapabilityRoots;
 use codex_protocol::protocol::SessionSource;
 use codex_protocol::sandbox::SandboxType;
 use pretty_assertions::assert_eq;

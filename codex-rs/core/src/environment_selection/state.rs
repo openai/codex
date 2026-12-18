@@ -16,6 +16,9 @@ use super::TurnEnvironmentResult;
 use crate::session::turn_context::TurnEnvironment;
 use crate::shell_snapshot::ShellSnapshot;
 
+mod snapshot;
+pub use snapshot::TurnEnvironmentSnapshot;
+
 /// Model-visible status. An admitted environment stays selected during a transport outage.
 #[derive(Clone, Copy, Debug, serde::Deserialize, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -84,7 +87,7 @@ impl TurnEnvironmentState {
         }
     }
 
-    pub(super) fn from_resolution(
+    fn from_resolution(
         starting: StartingTurnEnvironment,
         resolved: Option<TurnEnvironmentResult>,
     ) -> Self {
