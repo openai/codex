@@ -168,7 +168,8 @@ fn windows_case_aliases_render_once_in_display_order() {
     let mut tracker = TurnDiffTracker::new();
     let root = PathUri::parse("file:///C:/workspace").expect("valid Windows display root");
     tracker.update_environment_display_roots([("windows".to_string(), root.clone())]);
-    let path = |name: &str| TrackedPath::new("windows", &root.join(name).expect("valid path"));
+    let path =
+        |name: &str| RegisteredPath::new("windows".into(), root.join(name).expect("valid path"));
     tracker.apply_delete(path("a.txt"), "before\n");
     tracker.apply_add(path("A.txt"), "after\n", /*overwritten_content*/ None);
     tracker.apply_add(path("B.txt"), "other\n", /*overwritten_content*/ None);
@@ -190,9 +191,9 @@ fn displays_foreign_paths_relative_to_their_environment_root() {
         "windows".to_string(),
         PathUri::parse("file:///C:/workspace/project").expect("valid Windows display root"),
     )]);
-    let path = TrackedPath::new(
-        "windows",
-        &PathUri::parse("file:///C:/workspace/project/src/main.rs")
+    let path = RegisteredPath::new(
+        "windows".into(),
+        PathUri::parse("file:///C:/workspace/project/src/main.rs")
             .expect("valid Windows file path"),
     );
 
@@ -529,7 +530,7 @@ fn large_rewrite_returns_promptly_and_preserves_exact_content() {
     );
     let tracker = tracker_with_root(dir.path());
     let path_uri = PathUri::from_host_native_path(&path).expect("absolute tracked path");
-    let tracked_path = TrackedPath::new("", &path_uri);
+    let tracked_path = RegisteredPath::new(String::new(), path_uri);
 
     let started = Instant::now();
     let diff = tracker
