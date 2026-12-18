@@ -112,6 +112,8 @@ fn login_with_api_key_reads_stdin_and_writes_auth_json() -> Result<()> {
     let codex_home = TempDir::new()?;
     write_file_auth_config(codex_home.path())?;
 
+    // The eight-byte preview would split the first non-ASCII character.
+    let key = "sk-testé123456";
     let mut cmd = codex_command(codex_home.path())?;
     let login = cmd
         .args([
@@ -120,7 +122,7 @@ fn login_with_api_key_reads_stdin_and_writes_auth_json() -> Result<()> {
             "login",
             "--with-api-key",
         ])
-        .write_stdin("sk-test\n")
+        .write_stdin(format!("{key}\n"))
         .assert()
         .success();
     insta::assert_snapshot!(String::from_utf8_lossy(&login.get_output().stderr), @r"
@@ -129,7 +131,7 @@ fn login_with_api_key_reads_stdin_and_writes_auth_json() -> Result<()> {
     ");
 
     let auth = read_auth_json(codex_home.path())?;
-    assert_eq!(auth["OPENAI_API_KEY"], "sk-test");
+    assert_eq!(auth["OPENAI_API_KEY"], key);
     assert!(auth.get("tokens").is_none());
     assert!(auth.get("agent_identity").is_none());
 

@@ -787,7 +787,7 @@ async fn load_config_or_exit(cli_config_overrides: CliConfigOverrides) -> Config
 }
 
 fn safe_format_key(key: &str) -> String {
-    if key.len() <= 13 {
+    if key.len() <= 13 || !key.is_ascii() {
         return "***".to_string();
     }
     let prefix = &key[..8];
