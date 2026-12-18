@@ -4,6 +4,7 @@ use super::DurableRecord;
 use super::HistorySource;
 use super::InputOrigin;
 use super::TurnInput as PendingTurnInput;
+use super::cyber_fallback;
 use super::session::Session;
 use super::step_context::StepContext;
 use super::turn_context::TurnContext;
@@ -25,6 +26,14 @@ use codex_thread_store::PersistContext;
 use std::collections::HashSet;
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
+
+enum ClientDelivery {
+    Queued,
+    Record {
+        items: Vec<ResponseItemEnvelope>,
+        finishing: Option<CancellationToken>,
+    },
+}
 
 /// Native queue-only delivery accepts only ordinary plaintext agent messages.
 pub(crate) fn plaintext_agent_messages<'a>(
@@ -232,28 +241,44 @@ impl Session {
 
     /// Applies client developer-message retention before queueing or recording items.
     /// Returns the recorded history sequence, or zero for queued input.
-    #[expect(
-        clippy::await_holding_invalid_type,
-        reason = "check queued and recorded mail and enqueue under the same turn slot lock"
-    )]
     pub(crate) async fn inject_client_response_items(
         &self,
         items: Vec<impl Into<ResponseItemEnvelope>>,
         turn_context: &TurnContext,
-    ) -> std::io::Result<u64> {
-        let mut items = items
+    ) -> CodexResult<u64> {
+        let items = items
             .into_iter()
             .map(Into::into)
             .map(|item| self.annotate_client_response_item(item))
             .collect::<Vec<_>>();
-        let mut active = self.active_turn.lock().await;
+        let ClientDelivery::Record { items, finishing } =
+            self.route_client_items(turn_context, items).await?
+        else {
+            return Ok(0);
+        };
+        if let Some(finishing) = finishing {
+            finishing.cancelled().await;
+        }
+        Ok(self.record_idle_client_items(turn_context, items).await?)
+    }
+
+    async fn route_client_items(
+        &self,
+        turn_context: &TurnContext,
+        mut items: Vec<ResponseItemEnvelope>,
+    ) -> CodexResult<ClientDelivery> {
         let hosted = turn_context.config.multi_agent_v2.disable_native_tools;
+        let (mut active, state) = if hosted {
+            let (active, state) = self.lock_active_with(&self.state).await;
+            (active, Some(state))
+        } else {
+            (self.active_turn.lock().await, None)
+        };
         let mut mail_ids = HashSet::new();
-        if hosted {
+        if let Some(state) = state {
             // Completion can move mail into history after the host's retry check.
             // Check both owners while the active turn cannot change.
             let turn = active.as_ref();
-            let state = self.state.lock().await;
             let history = &state.history;
             items.retain(|item| match &item.item {
                 ResponseItem::AgentMessage { id: Some(id), .. } => {
@@ -267,14 +292,19 @@ impl Session {
                 _ => true,
             });
             if items.is_empty() {
-                return Ok(0);
+                return Ok(ClientDelivery::Queued);
             }
+        }
+        // The recording context can differ from the task that will consume these items.
+        if let Some(task) = active.as_ref().and_then(ActiveTurn::task) {
+            cyber_fallback::before_steer(&task.turn_context)
+                .map_err(|_| cyber_fallback::steer_error())?;
         }
         if hosted && self.input_queue.try_enqueue_after_followup(&mut items) {
             if let Some(turn) = active.as_mut() {
                 turn.injected_mail_ids.extend(mail_ids);
             }
-            return Ok(0);
+            return Ok(ClientDelivery::Queued);
         }
         // Keep hosted input with the mail that triggered this wake until a task
         // owns it. Other reservations can already have earlier input queued.
@@ -290,14 +320,12 @@ impl Session {
                 .enqueue_and_notify(queue, items.into_iter().map(PendingTurnInput::ResponseItem));
             // Publish the IDs under the same lock, only after enqueue succeeds.
             active_turn.injected_mail_ids.extend(mail_ids);
-            return Ok(0);
+            return Ok(ClientDelivery::Queued);
         }
-        let finishing = active.as_ref().and_then(ActiveTurn::input_barrier);
-        drop(active);
-        if let Some(finishing) = finishing {
-            finishing.cancelled().await;
-        }
-        self.record_idle_client_items(turn_context, items).await
+        Ok(ClientDelivery::Record {
+            items,
+            finishing: active.as_ref().and_then(ActiveTurn::input_barrier),
+        })
     }
 
     #[tracing::instrument(

@@ -278,7 +278,7 @@ fn map_api_error_maps_cyber_policy_from_400_body() {
         body: Some(body),
     }));
 
-    let CodexErrorDetails::CyberPolicy { message } = err.details() else {
+    let CodexErrorDetails::CyberPolicy { message, .. } = err.details() else {
         panic!("expected CodexErrorDetails::CyberPolicy, got {err:?}");
     };
     assert_eq!(
@@ -307,7 +307,7 @@ fn map_api_error_maps_wrapped_websocket_cyber_policy_from_400_body() {
         body: Some(body),
     }));
 
-    let CodexErrorDetails::CyberPolicy { message } = err.details() else {
+    let CodexErrorDetails::CyberPolicy { message, .. } = err.details() else {
         panic!("expected CodexErrorDetails::CyberPolicy, got {err:?}");
     };
     assert_eq!(message, "This websocket request was flagged.");
@@ -329,7 +329,7 @@ fn map_api_error_uses_cyber_policy_fallback_for_missing_message() {
         body: Some(body),
     }));
 
-    let CodexErrorDetails::CyberPolicy { message } = err.details() else {
+    let CodexErrorDetails::CyberPolicy { message, .. } = err.details() else {
         panic!("expected CodexErrorDetails::CyberPolicy, got {err:?}");
     };
     assert_eq!(

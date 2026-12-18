@@ -393,6 +393,7 @@ type ThreadContext<'a> = (
 
 enum MissingAnalyticsContext {
     ThreadConnection,
+    TurnConnection,
     Connection { connection_id: u64 },
     ThreadMetadata,
 }
@@ -500,6 +501,7 @@ enum TurnDictation {
 #[derive(Default)]
 struct TurnState {
     connection_id: Option<u64>,
+    initiating_connection_id: Option<u64>,
     thread_id: Option<String>,
     voice_session_id: Option<String>,
     num_input_images: Option<usize>,
@@ -761,6 +763,48 @@ impl AnalyticsReducer {
                 }
                 CustomAnalyticsFact::Goal(input) => {
                     self.ingest_goal(*input, out);
+                }
+                CustomAnalyticsFact::ModelFallback {
+                    event,
+                    occurred_at_ms,
+                } => {
+                    let turn_connection_id = self
+                        .turns
+                        .get(&event.turn_id)
+                        .filter(|turn| turn.thread_id.as_ref() == Some(&event.thread_id))
+                        .and_then(|turn| turn.initiating_connection_id);
+                    let drop_site = AnalyticsDropSite {
+                        event_name: crate::model_fallback::EVENT_TYPE,
+                        ..AnalyticsDropSite::turn(&event.thread_id, &event.turn_id)
+                    };
+                    // A skipped decision can precede the start response. Retry phases always
+                    // follow it. After eviction, never attribute them to a resumed client.
+                    if turn_connection_id.is_none()
+                        && !matches!(event.phase, crate::ModelFallbackPhase::Evaluated { .. })
+                    {
+                        warn_missing_analytics_context(
+                            &drop_site,
+                            MissingAnalyticsContext::TurnConnection,
+                        );
+                        return;
+                    }
+                    if let Some((connection, thread, metadata)) =
+                        self.context_or_warn(drop_site, turn_connection_id)
+                    {
+                        out.push(TrackEventRequest::ModelFallback(Box::new(
+                            crate::model_fallback::ModelFallbackEventRequest {
+                                event_type: crate::model_fallback::EVENT_TYPE,
+                                event_params: crate::model_fallback::ModelFallbackEventParams {
+                                    schema_version: 1,
+                                    occurred_at_ms,
+                                    session_id: metadata.session_id.clone(),
+                                    app_server_client: thread.app_server_client(connection),
+                                    runtime: connection.runtime.clone(),
+                                    event: *event,
+                                },
+                            },
+                        )));
+                    }
                 }
                 CustomAnalyticsFact::ThreadHintStatus(input) => {
                     if let Some((connection, thread, metadata)) =
@@ -1388,7 +1432,9 @@ impl AnalyticsReducer {
         &self,
         input: &McpRuntimeRefreshEvent,
     ) -> Option<TrackEventRequest> {
-        let (connection, thread, metadata) = self.thread_context(&input.thread_id).ok()?;
+        let (connection, thread, metadata) = self
+            .thread_context(&input.thread_id, /*turn_connection_id*/ None)
+            .ok()?;
         Some(TrackEventRequest::McpRuntimeRefresh(Box::new(
             McpRuntimeRefreshEventRequest {
                 event_type: "codex_mcp_runtime_refresh_event",
@@ -1801,6 +1847,10 @@ impl AnalyticsReducer {
                     return;
                 };
                 let turn_state = self.turn_state(turn_id.clone());
+                // A second turn/start can steer the same turn without owning its fallback.
+                turn_state
+                    .initiating_connection_id
+                    .get_or_insert(connection_id);
                 turn_state.connection_id = Some(connection_id);
                 turn_state.thread_id = Some(pending_request.thread_id);
                 turn_state.num_input_images = Some(pending_request.num_input_images);
@@ -2892,26 +2942,9 @@ impl AnalyticsReducer {
             return;
         };
         let drop_site = AnalyticsDropSite::turn(thread_id, turn_id);
-        let connection_id = turn_state
-            .connection_id
-            .or_else(|| self.thread_connection_id(drop_site.thread_id));
-        let Some(connection_id) = connection_id else {
-            warn_missing_analytics_context(&drop_site, MissingAnalyticsContext::ThreadConnection);
-            return;
-        };
-        let Some(connection_state) = self.connections.get(&connection_id) else {
-            warn_missing_analytics_context(
-                &drop_site,
-                MissingAnalyticsContext::Connection { connection_id },
-            );
-            return;
-        };
-        let Some(thread_state) = self.threads.get(drop_site.thread_id) else {
-            warn_missing_analytics_context(&drop_site, MissingAnalyticsContext::ThreadMetadata);
-            return;
-        };
-        let Some(thread_metadata) = thread_state.metadata.as_ref() else {
-            warn_missing_analytics_context(&drop_site, MissingAnalyticsContext::ThreadMetadata);
+        let Some((connection_state, thread_state, thread_metadata)) =
+            self.context_or_warn(drop_site, turn_state.connection_id)
+        else {
             return;
         };
         let turn_event = TrackEventRequest::TurnEvent(Box::new(CodexTurnEventRequest {
@@ -2963,7 +2996,15 @@ impl AnalyticsReducer {
         &self,
         drop_site: AnalyticsDropSite<'_>,
     ) -> Option<ThreadContext<'_>> {
-        match self.thread_context(drop_site.thread_id) {
+        self.context_or_warn(drop_site, /*turn_connection_id*/ None)
+    }
+
+    fn context_or_warn(
+        &self,
+        drop_site: AnalyticsDropSite<'_>,
+        turn_connection_id: Option<u64>,
+    ) -> Option<ThreadContext<'_>> {
+        match self.thread_context(drop_site.thread_id, turn_connection_id) {
             Ok(context) => Some(context),
             Err(missing) => {
                 warn_missing_analytics_context(&drop_site, missing);
@@ -2975,9 +3016,10 @@ impl AnalyticsReducer {
     fn thread_context(
         &self,
         thread_id: &str,
+        turn_connection_id: Option<u64>,
     ) -> Result<ThreadContext<'_>, MissingAnalyticsContext> {
-        let connection_id = self
-            .thread_connection_id(thread_id)
+        let connection_id = turn_connection_id
+            .or_else(|| self.thread_connection_id(thread_id))
             .ok_or(MissingAnalyticsContext::ThreadConnection)?;
         let connection = self
             .connections
@@ -2986,7 +3028,7 @@ impl AnalyticsReducer {
         let thread = self
             .threads
             .get(thread_id)
-            .ok_or(MissingAnalyticsContext::ThreadConnection)?;
+            .ok_or(MissingAnalyticsContext::ThreadMetadata)?;
         let metadata = thread
             .metadata
             .as_ref()
@@ -3001,6 +3043,7 @@ fn warn_missing_analytics_context(
 ) {
     let (missing_context, connection_id) = match missing {
         MissingAnalyticsContext::ThreadConnection => ("thread_connection", None),
+        MissingAnalyticsContext::TurnConnection => ("turn_connection", None),
         MissingAnalyticsContext::Connection { connection_id } => {
             ("connection", Some(connection_id))
         }

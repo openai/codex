@@ -625,6 +625,10 @@ pub(crate) enum CustomAnalyticsFact {
     SubAgentThreadStarted(SubAgentThreadStartedInput),
     Compaction(Box<CodexCompactionEvent>),
     Goal(Box<CodexGoalEvent>),
+    ModelFallback {
+        event: Box<crate::CodexModelFallbackEvent>,
+        occurred_at_ms: u64,
+    },
     ThreadHintStatus(Box<crate::thread_hint::ThreadHintStatusEvent>),
     McpRuntimeRefresh(Box<crate::mcp_runtime_refresh::McpRuntimeRefreshEvent>),
     GuardianReview(Box<GuardianReviewEventParams>),

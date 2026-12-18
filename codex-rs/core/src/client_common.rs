@@ -50,6 +50,10 @@ pub struct Prompt {
     /// Bind each request, including retries and compaction, to the saved choice's owner.
     #[serde(skip)]
     pub(crate) saved_program: Option<Arc<SavedProgramResolution>>,
+
+    /// Owned by this live attempt, never included in model context or trace replay.
+    #[serde(skip)]
+    pub(crate) retry_route: Option<Arc<crate::session::cyber_fallback::RetryRoute>>,
 }
 
 impl Default for Prompt {
@@ -64,6 +68,7 @@ impl Default for Prompt {
             prompt_cache_ttl: None,
             cyber_access_program: None,
             saved_program: None,
+            retry_route: None,
         }
     }
 }

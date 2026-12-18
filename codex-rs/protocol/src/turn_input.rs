@@ -16,6 +16,9 @@ use serde::Serialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
+use std::fmt::Debug;
+use std::pin::Pin;
+use std::sync::Arc;
 use ts_rs::TS;
 
 /// Result of stopping an unfinished root turn so another worker can recover it.
@@ -282,6 +285,53 @@ pub enum CyberAccessProgram {
     DaybreakRed,
 }
 
+/// One fresh turn's intent. Neither the target nor access is client-selected.
+#[derive(Clone, Debug)]
+pub struct CyberFallbackRequest {
+    pub mode: CyberFallbackMode,
+    pub progress: Arc<dyn CyberFallbackProgressSink>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CyberFallbackMode {
+    Offer,
+    Auto,
+}
+
+/// Bound to the submitting listener. Resolve only after delivery is ordered
+/// before the terminal event. A lost listener returns false to prevent dispatch.
+pub trait CyberFallbackProgressSink: Debug + Send + Sync {
+    fn send(
+        &self,
+        progress: CyberFallbackProgress,
+    ) -> Pin<Box<dyn Future<Output = bool> + Send + '_>>;
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CyberFallbackProgress {
+    pub turn_id: String,
+    pub recovery_id: String,
+    pub from_model: String,
+    pub to_model: String,
+    pub to_program: CyberAccessProgram,
+    pub phase: CyberFallbackPhase,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CyberFallbackPhase {
+    Offer,
+    Started,
+    Finished { outcome: CyberFallbackOutcome },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CyberFallbackOutcome {
+    Answered,
+    Refused,
+    Failed,
+    Cancelled,
+}
+
 /// Minimum lifetime requested for new prompt cache entries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum PromptCacheTtl {
@@ -325,6 +375,8 @@ pub struct TurnStartOptions {
     /// Explicit cyber treatment for this turn. Omission preserves the backend's
     /// automatic behavior.
     pub cyber_access_program: Option<CyberAccessProgram>,
+    /// A live listener and its opt-in for this submission only. Never restored or inherited.
+    pub cyber_fallback: Option<CyberFallbackRequest>,
     /// Client attribution copied when spawning a child. Applied only to its initial
     /// turn; later parent updates do not change this snapshot.
     pub inherited_client_metadata: HashMap<String, String>,

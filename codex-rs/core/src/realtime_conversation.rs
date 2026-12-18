@@ -713,6 +713,13 @@ impl RealtimeConversationManager {
         }
     }
 
+    /// Exclude realtime startup while publishing a model switch. The caller
+    /// already holds the turn locks, so a busy conversation must fail closed.
+    pub(crate) fn try_hold_inactive(&self) -> Option<impl Drop + '_> {
+        let state = self.state.try_lock().ok()?;
+        (state.conversation.is_none() && !state.context_active).then_some(state)
+    }
+
     #[tracing::instrument(
         name = "realtime_conversation.running_state",
         level = "trace",

@@ -31,6 +31,7 @@ use codex_protocol::protocol::TurnAbortReason;
 use codex_user_input::ResolvedUserInput;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use core_test_support::test_codex::local_selections;
+use futures::FutureExt;
 use pretty_assertions::assert_eq;
 use std::time::Duration;
 use test_case::test_case;
@@ -317,10 +318,6 @@ async fn stale_execution_approvals_follow_the_requester_or_the_serving_task() {
 }
 
 #[tokio::test]
-#[expect(
-    clippy::await_holding_invalid_type,
-    reason = "simulate an in-flight realtime append while checking input admission"
-)]
 async fn steering_does_not_wait_for_realtime_history() {
     let (mut session, turn_context) = make_session_and_context().await;
     session.realtime_history = Some(tokio::sync::Mutex::new(Default::default()));
@@ -334,12 +331,16 @@ async fn steering_does_not_wait_for_realtime_history() {
         )
         .await;
 
-    let history = session
-        .realtime_history
-        .as_ref()
-        .expect("realtime history")
-        .lock()
-        .await;
+    let history = session.realtime_history.as_ref().expect("realtime history");
+    // Pause a handoff while it waits for the realtime recorder. The queued
+    // handoff has the next lock, but ordinary text must still be accepted.
+    let handoff = session.lock_active_with(history);
+    tokio::pin!(handoff);
+    {
+        let _recorder = history.lock().await;
+        assert!(handoff.as_mut().now_or_never().is_none());
+    }
+    assert!(history.try_lock().is_err());
     for mode in [
         TurnInputMode::StartOrSteer,
         TurnInputMode::Steer {
@@ -368,7 +369,7 @@ async fn steering_does_not_wait_for_realtime_history() {
             }
         );
     }
-    drop(history);
+    drop(handoff.await);
     session.abort_all_tasks(TurnAbortReason::Interrupted).await;
 }
 

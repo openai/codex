@@ -1,5 +1,6 @@
 use crate::RESPONSES_PATH;
 use crate::auth::SharedAuthProvider;
+use crate::common::CYBER_FALLBACK_CLIENT_METADATA_KEY;
 use crate::common::ResponseEvent;
 use crate::common::ResponseInterrupt;
 use crate::common::ResponseStream;
@@ -13,12 +14,14 @@ use crate::endpoint::responses_websocket_probe::ResponsesWebsocketProbeError;
 use crate::endpoint::responses_websocket_probe::ResponsesWebsocketProbeFailureStage;
 use crate::engine_timing::ResponseEngineTimingTracker;
 use crate::error::ApiError;
+use crate::error::parse_http_provider_error;
 use crate::provider::Provider;
 use crate::rate_limits::parse_rate_limit_event;
 use crate::responses_headers::json_headers_to_http_headers;
 use crate::safety_buffering::treatment_from_headers;
 use crate::sse::ResponsesStreamEvent;
 use crate::sse::process_responses_event;
+use crate::sse::responses::CyberRefusal;
 use crate::telemetry::WebsocketTelemetry;
 use bytes::Bytes;
 use codex_client::TransportError;
@@ -40,12 +43,14 @@ use serde_json::map::Map as JsonMap;
 use std::future::Future;
 use std::future::poll_fn;
 use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::MutexGuard;
 use std::sync::OnceLock;
 use std::task::Context;
 use std::task::Poll;
 use std::task::ready;
 use std::time::Duration;
-use tokio::sync::Mutex;
+use tokio::sync::Semaphore;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
 use tokio::time::Instant;
@@ -463,9 +468,24 @@ struct ResponsesWebsocketTimingLogContext {
     connection_reused: bool,
 }
 
+// Both requests and connection checks wait for the current response. The permit
+// spans I/O, but the mutex only protects moving the idle socket in and out.
+struct WsStreamSlot {
+    turn: Semaphore,
+    idle: Mutex<Option<WsStream>>,
+}
+
+impl WsStreamSlot {
+    fn idle(&self) -> MutexGuard<'_, Option<WsStream>> {
+        self.idle
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
 pub struct ResponsesWebsocketConnection {
     routing_affinity: Option<codex_http_client::ChatGptRoutingAffinity>,
-    stream: Arc<Mutex<Option<WsStream>>>,
+    stream: Arc<WsStreamSlot>,
     // TODO (pakrym): is this the right place for timeout?
     idle_timeout: Duration,
     server_reasoning_included: bool,
@@ -497,7 +517,10 @@ impl ResponsesWebsocketConnection {
     ) -> Self {
         let routing_affinity = stream.routing_affinity.take();
         Self {
-            stream: Arc::new(Mutex::new(Some(stream))),
+            stream: Arc::new(WsStreamSlot {
+                turn: Semaphore::new(1),
+                idle: Mutex::new(Some(stream)),
+            }),
             idle_timeout,
             server_reasoning_included,
             server_model,
@@ -513,9 +536,11 @@ impl ResponsesWebsocketConnection {
     }
 
     pub async fn is_closed(&self) -> bool {
+        let Ok(_permit) = self.stream.turn.acquire().await else {
+            return true;
+        };
         self.stream
-            .lock()
-            .await
+            .idle()
             .as_ref()
             .is_none_or(|stream| stream.pump_task.is_finished())
     }
@@ -550,11 +575,19 @@ impl ResponsesWebsocketConnection {
         let stream = Arc::clone(&self.stream);
         let idle_timeout = self.idle_timeout;
         let server_reasoning_included = self.server_reasoning_included;
-        let server_model = self.server_model.clone();
         let telemetry = self.telemetry.clone();
         let request_text = serialize_websocket_request(&request)?;
         let ResponsesWsRequest::ResponseCreate(ws_request) = &request;
         let client_metadata = ws_request.client_metadata.as_ref();
+        // An upgrade header predates response.create. A marked retry must get
+        // its own model confirmation, even on a freshly connected socket.
+        let server_model = if client_metadata
+            .is_some_and(|fields| fields.contains_key(CYBER_FALLBACK_CLIENT_METADATA_KEY))
+        {
+            None
+        } else {
+            self.server_model.clone()
+        };
         let timing_log_context = ResponsesWebsocketTimingLogContext {
             model: ws_request.model.to_string(),
             session_id: client_metadata
@@ -589,10 +622,6 @@ impl ResponsesWebsocketConnection {
 
         let current_span = Span::current();
         tokio::spawn(
-            #[expect(
-                clippy::await_holding_invalid_type,
-                reason = "the guard serializes exclusive use of the websocket stream for the lifetime of the response stream"
-            )]
             async move {
                 if let Some(model) = server_model {
                     let _ = tx_event.send(Ok(ResponseEvent::ServerModel(model))).await;
@@ -619,7 +648,7 @@ impl ResponsesWebsocketConnection {
                     }
                 };
                 tokio::pin!(interrupt_timeout);
-                let mut guard = tokio::select! {
+                let permit = tokio::select! {
                     biased;
                     _ = tx_event.closed() => return,
                     () = &mut interrupt_timeout => {
@@ -628,12 +657,17 @@ impl ResponsesWebsocketConnection {
                         ))).await;
                         return;
                     }
-                    guard = stream.lock() => guard,
+                    permit = stream.turn.acquire() => match permit {
+                        Ok(permit) => permit,
+                        Err(_) => return,
+                    },
                 };
                 if tx_event.is_closed() {
                     return;
                 }
-                let Some(mut ws_stream) = guard.take() else {
+                let idle = stream.idle().take();
+                let Some(mut ws_stream) = idle else {
+                    drop(permit);
                     let _ = tx_event
                         .send(Err(ApiError::Stream(
                             "websocket connection is closed".to_string(),
@@ -671,9 +705,9 @@ impl ResponsesWebsocketConnection {
                             "timed out draining interrupted response".into(),
                         )),
                         () = tx_event.closed() => {
-                            // Release the lock so later requests can open a new connection
+                            // Release the permit so later requests can open a new connection
                             // while this task finishes cleanup on the detached socket.
-                            drop(guard);
+                            drop(permit);
                             if matches!(
                                 interrupt.clone().now_or_never(),
                                 Some(ResponseInterrupt::Cancel { .. })
@@ -691,18 +725,18 @@ impl ResponsesWebsocketConnection {
                 if let Err(err) = result {
                     // A terminal stream error should reach the caller immediately. Waiting for a
                     // graceful close handshake here can stall indefinitely and mask the error.
-                    drop(guard);
+                    drop(permit);
                     drop(ws_stream);
                     // Failed cancellation retires the socket while preserving any received
                     // completion and its usage for the abandoned classifier's cleanup.
                     let event = completion.map_or_else(|| Err(err), Ok);
                     let _ = tx_event.send(event).await;
                 } else {
-                    *guard = Some(ws_stream);
+                    *stream.idle() = Some(ws_stream);
+                    drop(permit);
                     if let Some(completed) = completion {
                         // The handshake is finished. Consumer backpressure must not let the
                         // interruption deadline discard completion or its usage accounting.
-                        drop(guard);
                         let _ = tx_event.send(Ok(completed)).await;
                     }
                 }
@@ -1068,6 +1102,31 @@ fn map_wrapped_websocket_error_event(
     }))
 }
 
+/// On a reused socket only an ID bound by this create can authorize recovery.
+/// Keep a stale or anonymous error as an ordinary terminal refusal.
+fn bind_websocket_error(mut error: ApiError, active: Option<&str>, reused: bool) -> ApiError {
+    if let ApiError::Transport(TransportError::Http {
+        status: StatusCode::BAD_REQUEST,
+        body: Some(body),
+        ..
+    }) = &error
+        && let Ok(body) = serde_json::from_str::<Value>(body)
+        && let Some(cyber @ ApiError::CyberPolicy { .. }) =
+            parse_http_provider_error(&body, StatusCode::BAD_REQUEST)
+    {
+        error = cyber;
+    }
+    if reused
+        && let ApiError::CyberPolicy { context, .. } = &mut error
+        && (active.is_none() || context.response_id.as_deref() != active)
+    {
+        context.fallback = None;
+        context.resolved_program = None;
+        context.token_usage = None;
+    }
+    error
+}
+
 #[derive(Deserialize)]
 struct InterruptAcknowledgement {
     response_id: String,
@@ -1120,12 +1179,13 @@ async fn run_websocket_response_stream(
     let mut interruption = None;
     let mut response_id = None;
     let mut engine_timing_tracker = ResponseEngineTimingTracker::default();
+    let mut refusal = CyberRefusal::default();
     let mut received_text = false;
     let mut awaiting_interrupt_ack = false;
     loop {
         let poll_start = Instant::now();
         let response = tokio::select! {
-            response = tokio::time::timeout(idle_timeout, ws_stream.next()) => {
+            response = tokio::time::timeout(refusal.poll_timeout(idle_timeout), ws_stream.next()) => {
                 response.map_err(|_| ApiError::Stream("idle timeout waiting for websocket".into()))
             }
             request = &mut interrupt_request, if response_id.is_some() && matches!(send_outcome, WsSendOutcome::Flushed) => {
@@ -1146,6 +1206,11 @@ async fn run_websocket_response_stream(
                 continue;
             }
         };
+        if !matches!(response, Ok(Some(Ok(Message::Text(_)))))
+            && let Some(error) = refusal.take_pending()
+        {
+            return Err(error);
+        }
         // A failed send retires the pump. Process replies until its queue runs dry.
         if matches!(response, Ok(None))
             && let WsSendOutcome::NotStarted(error) | WsSendOutcome::Interrupted(error) =
@@ -1177,18 +1242,26 @@ async fn run_websocket_response_stream(
         match message {
             Message::Text(text) => {
                 received_text = true;
-                let event = serde_json::from_str::<ResponsesStreamEvent>(&text);
+                let mut event = serde_json::from_str::<ResponsesStreamEvent>(&text);
                 let kind = event.as_ref().ok().map(ResponsesStreamEvent::kind);
                 if let Some(t) = telemetry.as_ref() {
                     t.on_ws_text_event(&text, kind, poll_duration);
                 }
+                let may_be_wrapped_error = matches!(kind, Some("error") | None);
+                refusal.observe(event.as_mut().ok())?;
                 // A wrapped error can still be valid when an unrelated stream field is malformed.
-                if matches!(kind, Some("error") | None)
+                if may_be_wrapped_error
                     && let Some(wrapped_error) = parse_wrapped_websocket_error_event(&text)
                     && let Some(error) =
                         map_wrapped_websocket_error_event(wrapped_error, text.to_string())
                 {
-                    return Err(error);
+                    let error = bind_websocket_error(
+                        error,
+                        response_id.as_deref(),
+                        timing_log_context.connection_reused,
+                    );
+                    refusal.handle_error(error, /*advisory*/ true)?;
+                    continue;
                 }
 
                 let event = match event {
@@ -1264,6 +1337,7 @@ async fn run_websocket_response_stream(
                     engine_timing_tracker.record_timing(timing);
                 }
                 let model = event.response_model();
+                let advisory = event.kind() == "error";
                 // Preserve terminal usage before any accompanying notification can block.
                 let event = match process_responses_event(event) {
                     Ok(Some(mut event)) => {
@@ -1295,7 +1369,10 @@ async fn run_websocket_response_stream(
                 }
                 match event {
                     Ok(Some(event)) => {
-                        if let ResponseEvent::Created { response_id: id } = &event {
+                        if let ResponseEvent::Created {
+                            response_id: id, ..
+                        } = &event
+                        {
                             response_id.clone_from(id);
                             engine_timing_tracker.record_response();
                         }
@@ -1303,7 +1380,12 @@ async fn run_websocket_response_stream(
                     }
                     Ok(None) => {}
                     Err(error) => {
-                        return Err(error.into_api_error());
+                        let error = bind_websocket_error(
+                            error.into_api_error(),
+                            response_id.as_deref(),
+                            timing_log_context.connection_reused,
+                        );
+                        refusal.handle_error(error, advisory)?;
                     }
                 }
                 if completion.is_some() && !awaiting_interrupt_ack {
@@ -1409,6 +1491,28 @@ mod tests {
     use serde_json::value::to_raw_value;
     use std::collections::HashMap;
     use std::sync::Arc;
+
+    #[test]
+    fn cyber_fallback_rejects_unbound_wrapped_errors_on_reused_sockets() {
+        for (id, expected) in [
+            (json!("a"), true),
+            (json!("b"), false),
+            (Value::Null, false),
+        ] {
+            let payload = json!({"type":"error","status":400,"response_id":id,
+                "error":{"code":"cyber_policy","codex_cyber_fallback":"daybreak_blue_v1"}})
+            .to_string();
+            let wrapped = parse_wrapped_websocket_error_event(&payload).unwrap();
+            let error = map_wrapped_websocket_error_event(wrapped, payload).unwrap();
+            let ApiError::CyberPolicy { context, .. } =
+                bind_websocket_error(error, Some("a"), /*reused*/ true)
+            else {
+                panic!("expected the original refusal");
+            };
+            assert_eq!(context.fallback.is_some(), expected);
+            assert_eq!(context.response_id.as_deref(), id.as_str());
+        }
+    }
 
     #[test]
     fn direct_serialization_preserves_websocket_request_payload() {

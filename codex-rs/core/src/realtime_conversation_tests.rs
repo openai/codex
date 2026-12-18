@@ -69,6 +69,22 @@ fn websocket_start_params() -> ConversationStartParams {
 }
 
 #[tokio::test]
+async fn cyber_fallback_and_realtime_start_cannot_publish_together() {
+    let conversation = super::RealtimeConversationManager::new();
+    let switch = conversation.try_hold_inactive().expect("idle conversation");
+    assert!(conversation.state.try_lock().is_err());
+    drop(switch);
+
+    // The sampling step captured the inactive state before the progress write.
+    assert!(!conversation.snapshot().await.active);
+    let mut starting = conversation.state.lock().await;
+    assert!(conversation.try_hold_inactive().is_none());
+    starting.context_active = true;
+    drop(starting);
+    assert!(conversation.try_hold_inactive().is_none());
+}
+
+#[tokio::test]
 async fn prepared_realtime_routing_follows_selected_api_key_and_explicit_overrides() {
     for (api_key, base_url, realtime_base_url, expected_url, expected_fedramp_header) in [
         ("legacy-key", None, None, "https://api.openai.com/v1", None),

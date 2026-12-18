@@ -15,6 +15,7 @@
 
 use super::TurnInput;
 use super::UserInputMetadata;
+use super::cyber_fallback;
 use super::input_queue::InputQueueEntry;
 use super::input_queue::SubmittedAdditionalContext;
 use super::session::Session;
@@ -29,7 +30,9 @@ use crate::agent::helper_daybreak::turn::SavedProgramResolution;
 use crate::context::ContextualUserFragment;
 use crate::context::GuardianSenderMessages;
 use crate::context::world_state::AdditionalContextState;
+use crate::realtime_history::RealtimeHistoryState;
 use crate::state::ActiveTurn;
+use crate::state::RunningTask;
 use crate::state::TurnState;
 use crate::tasks::RegularTask;
 use codex_extension_api::NativeRealtimeOrigin;
@@ -59,6 +62,8 @@ use codex_protocol::turn_input::TurnStartOptions;
 use codex_user_input::ResolvedUserInput;
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::Weak;
+use tokio::sync::Mutex;
 
 #[path = "turn_input_agent.rs"]
 mod agent;
@@ -165,6 +170,8 @@ impl PreparedTurnInputSettings {
             initiating_agent_path,
             root_turn_id,
             cyber_access_program,
+            // Only a live user offer can carry a retry request into a new turn.
+            cyber_fallback: _,
             inherited_client_metadata,
         } = self.start_options;
         // Children inherit the queue trigger for attribution. Only the original
@@ -495,6 +502,7 @@ fn take_input_metadata(
 
 /// Keep the input with its settings and metadata until we decide where to send it.
 struct TurnOffer {
+    fallback: Option<cyber_fallback::Admission>,
     settings: PreparedTurnInputSettings,
     input: SubmittedTurnInput,
     sender: Option<GuardianSenderMessages>,
@@ -513,6 +521,7 @@ impl TurnOffer {
             mut request,
             turn_extension_init,
         } = request;
+        let fallback = cyber_fallback::Admission::capture(session, &mut request);
         let metadata = take_input_metadata(&mut request, realtime);
         let settings = PreparedTurnInputSettings::prepare(
             session,
@@ -525,6 +534,7 @@ impl TurnOffer {
         .await?;
         let sender = capture_sender_user_messages(session, &mut request.input).await;
         Ok(Self {
+            fallback,
             settings,
             input: request.input,
             sender,
@@ -534,12 +544,78 @@ impl TurnOffer {
         })
     }
 
+    fn check_steer(
+        &self,
+        active_task: &RunningTask,
+        expected_turn_id: Option<&str>,
+    ) -> Result<(), NotSubmittedReason> {
+        let active_turn_id = &active_task.turn_context.sub_id;
+
+        if let Some(expected_turn_id) = expected_turn_id
+            && expected_turn_id != active_turn_id
+        {
+            return Err(NotSubmittedReason::ExpectedTurnMismatch {
+                expected: expected_turn_id.to_string(),
+                actual: active_turn_id.clone(),
+            });
+        }
+
+        match active_task.kind {
+            crate::state::TaskKind::Regular => {}
+            crate::state::TaskKind::Review => {
+                return Err(NotSubmittedReason::ActiveTurnNotSteerable {
+                    turn_kind: NonSteerableTurnKind::Review,
+                });
+            }
+            crate::state::TaskKind::Compact => {
+                return Err(NotSubmittedReason::ActiveTurnNotSteerable {
+                    turn_kind: NonSteerableTurnKind::Compact,
+                });
+            }
+        }
+
+        if matches!(&self.input, SubmittedTurnInput::UserInput { content, .. } if content.is_empty())
+        {
+            return Err(NotSubmittedReason::EmptyInput);
+        }
+        // Compare JSON values directly instead of serialized schema text.
+        // Value equality ignores object key order while preserving array and
+        // scalar distinctions; broader JSON Schema equivalence is out of scope.
+        if let Some(required_schema) = &self.settings.start_options.final_output_json_schema
+            && active_task.turn_context.final_output_json_schema.as_ref() != Some(required_schema)
+        {
+            return Err(NotSubmittedReason::ActiveTurnOutputSchemaMismatch);
+        }
+        Ok(())
+    }
+
     async fn start(
         self,
         session: &Arc<Session>,
-        is_delegated_input: bool,
         submission_id: String,
     ) -> CodexResult<TurnInputSubmission> {
+        // MAv1 sends explicit input to spawned agents as part of an existing
+        // parent's work. Client RPCs are gated separately by the host.
+        let is_delegated_input = self.settings.start_options.parent_turn_id.is_some()
+            && matches!(
+                session
+                    .state
+                    .lock()
+                    .await
+                    .session_configuration
+                    .session_source,
+                SessionSource::SubAgent(SubAgentSource::ThreadSpawn { .. })
+            );
+        let _admission = if is_delegated_input {
+            None
+        } else {
+            let Some(admission) = session.services.extensions.admit_turn_start() else {
+                return Ok(TurnInputSubmission::NotSubmitted {
+                    reason: NotSubmittedReason::ServerDraining,
+                });
+            };
+            Some(admission)
+        };
         let Some(turn_context) = self
             .settings
             .apply_started(session, submission_id, TurnStartKind::User)
@@ -557,6 +633,9 @@ impl TurnOffer {
         session
             .maybe_emit_model_warnings_for_turn(turn_context.as_ref())
             .await;
+        if let Some(fallback) = self.fallback {
+            turn_context.extension_data.insert(fallback);
+        }
         if let Some(context) = self.additional_context {
             turn_context.extension_data.insert(context);
         }
@@ -1018,117 +1097,151 @@ impl Session {
         }
     }
 
-    #[expect(
-        clippy::await_holding_invalid_type,
-        reason = "active turn checks and turn state updates must remain atomic"
-    )]
     async fn admit_offer(
         self: &Arc<Self>,
-        offer: TurnOffer,
+        mut offer: TurnOffer,
         dispatch_span: &tracing::Span,
         expected_turn_id: Option<&str>,
         submission_id: String,
     ) -> CodexResult<TurnInputSubmission> {
         let reject = |reason| Ok(TurnInputSubmission::NotSubmitted { reason });
-        let mut active = loop {
-            let active = self.active_turn.lock().await;
-            let Some(interrupt) = active
-                .as_ref()
-                .and_then(|turn| turn.sampling_interrupt.as_ref())
-                .filter(|interrupt| interrupt.is_requested())
-            else {
-                break active;
-            };
-            if expected_turn_id.is_some() {
-                return reject(NotSubmittedReason::NoActiveTurn);
-            }
-            // Start-or-steer can open a new turn once the old terminal event is published.
-            let finished = interrupt.finished.clone();
-            drop(active);
-            tokio::select! {
-                () = finished.cancelled() => {}
-                () = self.services.local_agent_runtime.shutdown.cancelled() => return reject(NotSubmittedReason::ServerDraining),
-            }
-        };
-        let Some(active_task) = active.as_mut().and_then(ActiveTurn::task_mut) else {
-            if expected_turn_id.is_some() {
-                return reject(NotSubmittedReason::NoActiveTurn);
-            }
-            drop(active);
-            // MAv1 sends explicit input to spawned agents as part of an existing
-            // parent's work. Client RPCs are gated separately by the host.
-            let is_delegated_input = offer.settings.start_options.parent_turn_id.is_some()
-                && matches!(
-                    self.state.lock().await.session_configuration.session_source,
-                    SessionSource::SubAgent(SubAgentSource::ThreadSpawn { .. })
-                );
-            let _admission = if is_delegated_input {
-                None
-            } else {
-                let Some(admission) = self.services.extensions.admit_turn_start() else {
-                    return reject(NotSubmittedReason::ServerDraining);
+        enum Pending {
+            Start,
+            Interrupt(tokio_util::sync::CancellationToken),
+            Prepare {
+                turn_id: String,
+                slot: Weak<Mutex<TurnState>>,
+            },
+        }
+
+        // Input ordering can wait for persistence. Keep the offer intact until
+        // we can commit to the same running task, even if its turn ID is reused.
+        let mut prepared = None;
+        let (settings, accepted) = loop {
+            let next = {
+                // Only a realtime handoff needs a second lock at commit. Ordinary
+                // submissions should never wait for an unrelated publisher.
+                let (mut active, mut realtime) = if let Some(history) = &self.realtime_history
+                    && prepared.is_some()
+                    && offer.metadata.realtime_handoff_id.is_some()
+                {
+                    let (active, history) = self.lock_active_with(history).await;
+                    (active, Some(history))
+                } else {
+                    (self.active_turn.lock().await, None)
                 };
-                Some(admission)
+                let slot = active.as_ref().map(|turn| Arc::downgrade(&turn.turn_state));
+                if let Some(interrupt) = active
+                    .as_ref()
+                    .and_then(|turn| turn.sampling_interrupt.as_ref())
+                    .filter(|interrupt| interrupt.is_requested())
+                {
+                    if expected_turn_id.is_some() {
+                        return reject(NotSubmittedReason::NoActiveTurn);
+                    }
+                    Pending::Interrupt(interrupt.finished.clone())
+                } else if let Some(slot) = slot
+                    && let Some(task) = active.as_mut().and_then(ActiveTurn::task_mut)
+                {
+                    if let Err(reason) = offer.check_steer(task, expected_turn_id) {
+                        return reject(reason);
+                    }
+                    if let Some((_, input)) = prepared
+                        .take()
+                        .filter(|(target, _)| Weak::ptr_eq(target, &slot))
+                    {
+                        break self.commit_steer(
+                            task,
+                            offer,
+                            input,
+                            realtime.as_deref_mut(),
+                            dispatch_span,
+                        )?;
+                    }
+                    if cyber_fallback::is_retrying(&task.turn_context) {
+                        return Err(cyber_fallback::steer_error());
+                    }
+                    Pending::Prepare {
+                        turn_id: task.turn_context.sub_id.clone(),
+                        slot,
+                    }
+                } else if expected_turn_id.is_some() {
+                    return reject(NotSubmittedReason::NoActiveTurn);
+                } else {
+                    Pending::Start
+                }
             };
-            return offer.start(self, is_delegated_input, submission_id).await;
+            match next {
+                Pending::Start => return offer.start(self, submission_id).await,
+                Pending::Interrupt(finished) => {
+                    // Start a new turn only after the old terminal event is published.
+                    tokio::select! {
+                        () = finished.cancelled() => {}
+                        () = self.services.local_agent_runtime.shutdown.cancelled() => return reject(NotSubmittedReason::ServerDraining),
+                    }
+                }
+                Pending::Prepare { turn_id, slot } => {
+                    let input = if matches!(offer.input, SubmittedTurnInput::UserInput { .. }) {
+                        offer.metadata.acceptance_order =
+                            Some(self.reserve_user_input_order().await);
+                        None
+                    } else {
+                        Some(
+                            pending_turn_input(
+                                self,
+                                offer.input.clone(),
+                                offer.sender.as_ref(),
+                                &turn_id,
+                                offer.metadata.clone(),
+                            )
+                            .await,
+                        )
+                    };
+                    prepared = Some((slot, input));
+                }
+            }
         };
+        settings.apply_steered(self, submission_id).await?;
+        Ok(accepted)
+    }
+
+    /// Publish the input, metadata and handoff together while the task is locked.
+    fn commit_steer(
+        &self,
+        active_task: &mut RunningTask,
+        offer: TurnOffer,
+        pending: Option<TurnInput>,
+        realtime: Option<&mut RealtimeHistoryState>,
+        dispatch_span: &tracing::Span,
+    ) -> CodexResult<(PreparedTurnInputSettings, TurnInputSubmission)> {
         let active_turn_id = &active_task.turn_context.sub_id;
-
-        if let Some(expected_turn_id) = expected_turn_id
-            && expected_turn_id != active_turn_id
-        {
-            return reject(NotSubmittedReason::ExpectedTurnMismatch {
-                expected: expected_turn_id.to_string(),
-                actual: active_turn_id.clone(),
-            });
-        }
-
-        match active_task.kind {
-            crate::state::TaskKind::Regular => {}
-            crate::state::TaskKind::Review => {
-                return reject(NotSubmittedReason::ActiveTurnNotSteerable {
-                    turn_kind: NonSteerableTurnKind::Review,
-                });
-            }
-            crate::state::TaskKind::Compact => {
-                return reject(NotSubmittedReason::ActiveTurnNotSteerable {
-                    turn_kind: NonSteerableTurnKind::Compact,
-                });
-            }
-        }
-
-        if matches!(&offer.input, SubmittedTurnInput::UserInput { content, .. } if content.is_empty())
-        {
-            return reject(NotSubmittedReason::EmptyInput);
-        }
-        // Compare JSON values directly instead of serialized schema text.
-        // Value equality ignores object key order while preserving array and
-        // scalar distinctions; broader JSON Schema equivalence is out of scope.
-        if let Some(required_schema) = &offer.settings.start_options.final_output_json_schema
-            && active_task.turn_context.final_output_json_schema.as_ref() != Some(required_schema)
-        {
-            return reject(NotSubmittedReason::ActiveTurnOutputSchemaMismatch);
-        }
+        // Disarm recovery only when the steer and its metadata can commit.
+        cyber_fallback::before_steer(&active_task.turn_context)
+            .map_err(|_| cyber_fallback::steer_error())?;
         active_task
             .turn_context
             .turn_metadata_state
             .update_responsesapi_client_metadata(offer.client);
-
-        let mut input = pending_turn_input(
-            self,
-            offer.input,
-            offer.sender.as_ref(),
-            active_turn_id,
-            offer.metadata,
-        )
-        .await;
+        let mut input = match offer.input {
+            SubmittedTurnInput::UserInput { content, client_id } => TurnInput::UserInput {
+                content,
+                client_id,
+                metadata: offer.metadata,
+            },
+            _ => pending
+                .unwrap_or_else(|| unreachable!("non-user steers are prepared before publication")),
+        };
         // The first visible item can be a steer when a turn starts with context alone.
         // Keep the sender's output kind but never promote this delivery to the opener.
         if let TurnInput::FunctionCallOutput { is_steer, .. } = &mut input {
             *is_steer = true;
         }
-        self.bind_realtime_handoffs_to_turn(std::slice::from_ref(&input), active_turn_id)
-            .await;
+        if let Some(realtime) = realtime
+            && let TurnInput::UserInput { metadata, .. } = &input
+            && let Some(id) = metadata.realtime_handoff_id
+        {
+            realtime.bind_handoff_to_turn(id, active_turn_id);
+        }
         let user_steer =
             matches!(&input, TurnInput::UserInput { metadata, .. } if metadata.origin.is_user());
         let queue = &mut active_task.pending_input;
@@ -1155,9 +1268,7 @@ impl Session {
             turn_id: active_turn_id.clone(),
             root_turn_id: active_task.turn_context.root_turn_id(),
         };
-        drop(active);
-        offer.settings.apply_steered(self, submission_id).await?;
-        Ok(accepted)
+        Ok((offer.settings, accepted))
     }
 }
 

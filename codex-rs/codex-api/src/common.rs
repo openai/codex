@@ -30,6 +30,7 @@ use tokio::sync::oneshot;
 #[path = "common_tests.rs"]
 mod tests;
 
+pub const CYBER_FALLBACK_CLIENT_METADATA_KEY: &str = "x-codex-cyber-fallback";
 pub const WS_REQUEST_HEADER_TRACEPARENT_CLIENT_METADATA_KEY: &str = "ws_request_header_traceparent";
 pub const WS_REQUEST_HEADER_TRACESTATE_CLIENT_METADATA_KEY: &str = "ws_request_header_tracestate";
 
@@ -201,6 +202,8 @@ pub enum ResponseEvent {
     Created {
         /// Existing server response ID, when supplied by the stream.
         response_id: Option<String>,
+        /// Actual access reported by the service. Missing or unrecognized metadata is unknown.
+        cyber_access_program: Option<CyberAccessProgram>,
     },
     SafetyBuffering(SafetyBuffering),
     OutputItemDone(ResponseItem),
@@ -222,6 +225,8 @@ pub enum ResponseEvent {
         /// The provider reported `response.incomplete` with reason `interrupted`.
         interrupted: bool,
         response_id: String,
+        /// Effective program reported for the completed response.
+        cyber_access_program: Option<CyberAccessProgram>,
         /// Engine measurements matched to this response by the stream reader.
         engine_timing: Option<crate::ResponseEngineTiming>,
         token_usage: Option<TokenUsage>,

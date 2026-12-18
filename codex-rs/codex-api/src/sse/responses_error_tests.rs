@@ -8,8 +8,12 @@ use bytes::Bytes;
 use codex_client::StreamResponse;
 use codex_http_client::RetryAfter;
 use codex_protocol::error::AudioInputErrorKind;
+use codex_protocol::error::CodexErrorDetails;
+use codex_protocol::error::CyberFallbackPolicy;
+use codex_protocol::error::CyberPolicyContext;
 use codex_protocol::error::SpendLimitScope;
 use codex_protocol::protocol::CodexErrorInfo;
+use codex_protocol::turn_input::CyberAccessProgram;
 use futures::StreamExt;
 use futures::stream;
 use http::HeaderMap;
@@ -17,6 +21,210 @@ use http::StatusCode;
 use pretty_assertions::assert_eq;
 use serde_json::json;
 use std::time::Duration;
+
+fn cyber_context(error: crate::error::ApiError) -> CyberPolicyContext {
+    let error = map_api_error(error);
+    assert_eq!(error.retry_delay(/*retry_count*/ 1), None);
+    let CodexErrorDetails::CyberPolicy { context, .. } = error.details() else {
+        panic!("expected cyber policy, got {error:?}");
+    };
+    context.as_ref().clone()
+}
+
+fn stream_cyber_context(event: serde_json::Value) -> CyberPolicyContext {
+    let event = serde_json::from_value(event).unwrap();
+    cyber_context(process_responses_event(event).unwrap_err().into_api_error())
+}
+
+#[test]
+fn cyber_fallback_requires_an_exact_provider_hint_across_transports() {
+    for (hint, expected) in [
+        (json!({}), None),
+        (json!({"codex_cyber_fallback":"future"}), None),
+        (
+            json!({"codex_cyber_fallback":"daybreak_blue_v1","daybreak_recovery":{}}),
+            None,
+        ),
+        (
+            json!({"codex_cyber_fallback":"daybreak_blue_v1"}),
+            Some(CyberFallbackPolicy::DaybreakBlueV1),
+        ),
+    ] {
+        let mut error = hint;
+        error["code"] = json!("cyber_policy");
+        error["message"] = json!("daybreak_blue_v1");
+        let http = cyber_context(crate::error::ApiError::Transport(
+            crate::TransportError::Http {
+                status: StatusCode::BAD_REQUEST,
+                url: None,
+                headers: None,
+                body: Some(json!({"error":error}).to_string()),
+                retry_after: None,
+            },
+        ));
+        let standalone = stream_cyber_context(json!({"type":"error","error":error}));
+        let failed = stream_cyber_context(json!({
+            "type":"response.failed",
+            "response":{"id":"resp-a","status":"failed","error":error,"access_programs":null,"output":[],
+                "usage":{"input_tokens":8,"output_tokens":1,"total_tokens":9}}
+        }));
+        assert_eq!(http.fallback, expected);
+        assert_eq!(standalone, http);
+        assert_eq!(failed.fallback, expected);
+        assert_eq!(failed.response_id.as_deref(), Some("resp-a"));
+        assert_eq!(failed.resolved_program, Some(CyberAccessProgram::Standard));
+        assert_eq!(failed.token_usage.unwrap().total_tokens, 9);
+    }
+}
+
+#[test]
+fn cyber_fallback_rejects_ambiguous_or_partially_executed_failures() {
+    for mut response in [
+        json!({"status":"failed","access_programs":null,"output":[]}),
+        json!({"id":"resp-a","access_programs":null,"output":[]}),
+        json!({"id":"resp-a","status":"failed","access_programs":null}),
+        json!({"id":"resp-a","status":"failed","output":[]}),
+        json!({"id":"resp-a","status":"failed","access_programs":{},"output":[]}),
+        json!({"id":"resp-a","status":"failed","access_programs":{"cyber":"daybreak_blue"},"output":[]}),
+        json!({"id":"resp-a","status":"failed","access_programs":null,"output":[{"type":"function_call"}]}),
+        json!({"id":"resp-a","status":"failed","access_programs":null,"output":[],"daybreak_recovery":{}}),
+    ] {
+        response["error"] =
+            json!({"code":"cyber_policy","codex_cyber_fallback":"daybreak_blue_v1"});
+        let failed = stream_cyber_context(json!({"type":"response.failed","response":response}));
+        assert_eq!(failed.fallback, None);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn cyber_fallback_requires_the_matching_terminal_and_accounts_for_its_usage_once() {
+    let error = json!({"code":"cyber_policy","codex_cyber_fallback":"daybreak_blue_v1"});
+    let first = json!({"type":"error","response_id":"a","error":error});
+    let failed = json!({"type":"response.failed","response":{
+        "id":"a","status":"failed","access_programs":null,"output":[],"error":error,
+        "usage":{"input_tokens":18,"output_tokens":0,"total_tokens":18}
+    }});
+    let expected = stream_cyber_context(failed.clone());
+    assert_eq!(expected.fallback, Some(CyberFallbackPolicy::DaybreakBlueV1));
+    assert_eq!(expected.token_usage.as_ref().unwrap().total_tokens, 18);
+    let created = json!({"type":"response.created","response":{"id":"a","access_programs":null}});
+    let timing =
+        json!({"type":"responsesapi.websocket_timing","timing_metrics":{"response_id":"a"}});
+    let progress = json!({"type":"response.in_progress","response":{
+        "id":"a","access_programs":{"cyber":"standard"},"output":[]
+    }});
+    for events in [
+        vec![
+            created.clone(),
+            progress.clone(),
+            first.clone(),
+            failed.clone(),
+        ],
+        vec![progress.clone(), first.clone(), failed.clone()],
+        vec![first.clone(), timing, failed.clone()],
+        vec![json!({"type":"error","error":error}), failed.clone()],
+    ] {
+        let result = keep_open_stream_error(events).await;
+        assert_eq!(cyber_context(result), expected);
+    }
+
+    let foreign = json!({"type":"response.created","response":{"id":"b","access_programs":null}});
+    for events in [
+        vec![foreign.clone(), first.clone(), failed.clone()],
+        vec![foreign.clone(), failed.clone()],
+        vec![foreign, progress, first.clone(), failed.clone()],
+        vec![
+            json!({"type":"response.in_progress","response":{"id":"b","access_programs":null}}),
+            first.clone(),
+            failed.clone(),
+        ],
+        vec![
+            created,
+            json!({"type":"error","error":error,"response":null}),
+            failed.clone(),
+        ],
+    ] {
+        let context = cyber_context(keep_open_stream_error(events).await);
+        assert_eq!(context.fallback, None);
+        assert_eq!(context.token_usage, None);
+        assert_eq!(context.resolved_program, None);
+    }
+
+    let mut original = first.clone();
+    original["error"]["message"] = json!("original refusal");
+    for (field, conflict) in [
+        ("id", json!("other")),
+        ("status", json!("completed")),
+        ("access_programs", json!({"cyber":"daybreak_blue"})),
+        ("output", json!([{"type":"function_call"}])),
+        ("error", json!({"code":"cyber_policy"})),
+    ] {
+        let mut terminal = failed.clone();
+        terminal["response"][field] = conflict;
+        let result = keep_open_stream_error(vec![original.clone(), terminal]).await;
+        if matches!(field, "id" | "status") {
+            assert!(
+                matches!(&result, crate::ApiError::CyberPolicy { message, .. } if message == "original refusal")
+            );
+        }
+        let context = cyber_context(result);
+        assert_eq!(context.fallback, None, "{field}");
+        if matches!(field, "id" | "status") {
+            assert_eq!(context.token_usage, None);
+            assert_eq!(context.resolved_program, None);
+        }
+    }
+
+    for output in [
+        json!({"type":"response.in_progress","response":{"id":"a","access_programs":{"cyber":"daybreak_blue"}}}),
+        json!({"type":"response.function_call_arguments.delta","delta":"{"}),
+        json!({"type":"response.output_text.delta","delta":17}),
+        json!({"type":"response.output_item.added","item":{}}),
+        json!({"type":"response.future_action.done"}),
+    ] {
+        let result = keep_open_stream_error(vec![output, first.clone(), failed.clone()]).await;
+        let mut withheld = expected.clone();
+        withheld.fallback = None;
+        assert_eq!(cyber_context(result), withheld);
+    }
+
+    let start = tokio::time::Instant::now();
+    let result = keep_open_stream_error(vec![first]).await;
+    assert_eq!(cyber_context(result).fallback, None);
+    let elapsed = start.elapsed();
+    let window = Duration::from_secs(3);
+    // Tokio may round the deadline up by one timer tick.
+    assert!(
+        (window..=window + Duration::from_millis(1)).contains(&elapsed),
+        "{elapsed:?}"
+    );
+}
+
+#[test]
+fn cyber_fallback_distinguishes_resolved_access_from_unknown_access() {
+    for (response, expected) in [
+        (json!({}), None),
+        (
+            json!({"access_programs":null}),
+            Some(CyberAccessProgram::Standard),
+        ),
+        (
+            json!({"access_programs":{"cyber":"daybreak_blue"}}),
+            Some(CyberAccessProgram::DaybreakBlue),
+        ),
+    ] {
+        let event =
+            serde_json::from_value(json!({"type":"response.created","response":response})).unwrap();
+        let Some(ResponseEvent::Created {
+            cyber_access_program,
+            ..
+        }) = process_responses_event(event).unwrap()
+        else {
+            panic!("expected response.created");
+        };
+        assert_eq!(cyber_access_program, expected);
+    }
+}
 
 #[test]
 fn audio_validation_codes_map_to_non_retryable_audio_input_errors_on_all_transports() {
@@ -340,8 +548,19 @@ async fn retry_header_does_not_override_terminal_errors() {
 
 /// Exercise the SSE delivery path while the provider leaves its connection open.
 async fn keep_open_error(event: serde_json::Value) -> crate::ApiError {
-    let bytes =
-        stream::iter([Ok(Bytes::from(format!("data: {event}\n\n")))]).chain(stream::pending());
+    let started = tokio::time::Instant::now();
+    let error = keep_open_stream_error(vec![event]).await;
+    assert_eq!(started.elapsed(), Duration::ZERO);
+    error
+}
+
+async fn keep_open_stream_error(events: Vec<serde_json::Value>) -> crate::ApiError {
+    let bytes = stream::iter(
+        events
+            .into_iter()
+            .map(|event| Ok(Bytes::from(format!("data: {event}\n\n")))),
+    )
+    .chain(stream::pending());
     let mut response = spawn_response_stream(
         StreamResponse {
             status: StatusCode::OK,
@@ -352,15 +571,13 @@ async fn keep_open_error(event: serde_json::Value) -> crate::ApiError {
         /*telemetry*/ None,
         /*turn_state*/ None,
     );
-    let started = tokio::time::Instant::now();
     let error = loop {
         match response.next().await {
-            Some(Ok(ResponseEvent::RateLimits(_))) => {}
+            Some(Ok(ResponseEvent::RateLimits(_) | ResponseEvent::Created { .. })) => {}
             Some(Err(error)) => break error,
             other => panic!("expected an error, got {other:?}"),
         }
     };
-    assert_eq!(started.elapsed(), Duration::ZERO, "{event}");
     assert!(response.next().await.is_none());
     error
 }

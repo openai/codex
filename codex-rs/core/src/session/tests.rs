@@ -12037,6 +12037,17 @@ pub(super) struct HeldStepTask {
     pub(super) finish: Arc<Notify>,
 }
 
+pub(super) async fn finish_active_task(session: &Session, finish: &Notify) {
+    finish.notify_one();
+    timeout(Duration::from_secs(/*secs*/ 10), async {
+        while session.active_turn.lock().await.is_some() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("original task completed");
+}
+
 impl SessionTask for HeldStepTask {
     fn kind(&self) -> TaskKind {
         self.kind

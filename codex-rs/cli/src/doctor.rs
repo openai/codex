@@ -3413,7 +3413,10 @@ mod tests {
             },
             ApiError::AccessProgramNotEnabled { message: message() },
             ApiError::StrongSessionRequired { message: message() },
-            ApiError::CyberPolicy { message: message() },
+            ApiError::CyberPolicy {
+                message: message(),
+                context: Box::default(),
+            },
             ApiError::BioPolicy { message: message() },
             ApiError::MisalignmentPolicyViolation {
                 message: message(),

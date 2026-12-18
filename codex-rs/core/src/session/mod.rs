@@ -283,6 +283,11 @@ pub(crate) use reasoning_effort::RequestEffortUsage;
 pub(crate) use submission::Submission;
 use submission::SubmissionOp;
 mod cloud_plugins;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the sampling loop lands separately")
+)]
+pub(crate) mod cyber_fallback;
 mod input_origin;
 mod input_queue;
 mod mcp;

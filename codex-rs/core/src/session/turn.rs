@@ -2089,6 +2089,7 @@ pub(crate) fn build_prompt(
         prompt_cache_ttl: turn_context.prompt_cache_ttl,
         cyber_access_program: turn_context.cyber_access_program,
         saved_program: turn_context.extension_data.get(),
+        retry_route: turn_context.extension_data.get(),
     }
 }
 
@@ -3563,7 +3564,7 @@ async fn try_run_sampling_request(
             .record_responses(&handle_responses, &event);
 
         match event {
-            ResponseEvent::Created { response_id } => {
+            ResponseEvent::Created { response_id, .. } => {
                 answer_moderation = None;
                 pending_assessment = None;
                 response_id_for_assessment.clone_from(&response_id);
@@ -3918,6 +3919,7 @@ async fn try_run_sampling_request(
             ResponseEvent::Completed {
                 interrupted,
                 response_id,
+                cyber_access_program: _,
                 token_usage,
                 usage_metadata,
                 reasoning_removals,

@@ -71,6 +71,7 @@ pub(crate) const CLIENT_SESSION_VIRTUAL_HEADER: &str = "ws_request_header_oai_cl
 // App-server clients can specify additional metadata in the `responsesapi_client_metadata` param
 // when submitting a turn, but they must not override fields owned by core.
 const RESERVED_METADATA_KEYS: &[&str] = &[
+    crate::session::cyber_fallback::RETRY_MARKER,
     CLIENT_SESSION_VIRTUAL_HEADER,
     "guardian_credits_requested",
     "guardian_recorded_items",

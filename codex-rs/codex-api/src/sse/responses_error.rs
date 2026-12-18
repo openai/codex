@@ -52,8 +52,8 @@ pub(super) fn parse_error_event(
     }
 }
 
-pub(super) fn parse_failed_response(response: Option<Value>) -> ApiError {
-    let error = response.as_ref().and_then(|response| response.get("error"));
+pub(super) fn parse_failed_response(response: Option<&Value>) -> ApiError {
+    let error = response.and_then(|response| response.get("error"));
     let retry_after_header = retry_after_header(error.and_then(|error| error.get("headers")));
     if let Some(error) = parse_terminal_provider_error(error, /*status*/ None) {
         return error;

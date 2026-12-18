@@ -2,7 +2,7 @@ use crate::TransportError;
 use crate::error::ApiError;
 use crate::error::STRONG_SESSION_GUIDANCE;
 use crate::error::STRONG_SESSION_REQUIRED;
-use crate::error::parse_terminal_provider_error;
+use crate::error::parse_http_provider_error;
 use crate::rate_limits::parse_promo_message;
 use crate::rate_limits::parse_rate_limit_for_limit;
 use crate::rate_limits::parse_rate_limit_reached_type;
@@ -126,8 +126,8 @@ fn map_api_error_details(err: ApiError) -> CodexErr {
         ApiError::ContentPolicyViolation { message, status } => {
             CodexErrorDetails::ContentPolicyViolation { message, status }.into()
         }
-        ApiError::CyberPolicy { message } => {
-            CodexErr::new(CodexErrorDetails::CyberPolicy { message })
+        ApiError::CyberPolicy { message, context } => {
+            CodexErr::new(CodexErrorDetails::CyberPolicy { message, context })
         }
         ApiError::BioPolicy { message } => CodexErr::new(CodexErrorDetails::BioPolicy { message }),
         ApiError::MisalignmentPolicyViolation {
@@ -149,7 +149,10 @@ fn map_api_error_details(err: ApiError) -> CodexErr {
                 let body_text = body.unwrap_or_default();
                 let parsed_body = serde_json::from_str::<Value>(&body_text).ok();
                 let provider_error = parsed_body.as_ref().and_then(|body| body.get("error"));
-                if let Some(error) = parse_terminal_provider_error(provider_error, Some(status)) {
+                if let Some(error) = parsed_body
+                    .as_ref()
+                    .and_then(|body| parse_http_provider_error(body, status))
+                {
                     return map_api_error_details(error);
                 }
 
@@ -198,18 +201,13 @@ fn map_api_error_details(err: ApiError) -> CodexErr {
 
                 if status == http::StatusCode::BAD_REQUEST {
                     if let Some(error) = provider_error
-                        && let Some(
-                            code @ (CYBER_POLICY_ERROR_CODE
-                            | BIO_POLICY_ERROR_CODE
-                            | INVALID_PROMPT_ERROR_CODE),
-                        ) = error.get("code").and_then(Value::as_str)
+                        && let Some(code @ (BIO_POLICY_ERROR_CODE | INVALID_PROMPT_ERROR_CODE)) =
+                            error.get("code").and_then(Value::as_str)
                     {
                         let fallback_message = if code == BIO_POLICY_ERROR_CODE {
                             BIO_POLICY_FALLBACK_MESSAGE
-                        } else if code == INVALID_PROMPT_ERROR_CODE {
-                            INVALID_PROMPT_FALLBACK_MESSAGE
                         } else {
-                            CYBER_POLICY_FALLBACK_MESSAGE
+                            INVALID_PROMPT_FALLBACK_MESSAGE
                         };
                         let message = error
                             .get("message")
@@ -219,10 +217,8 @@ fn map_api_error_details(err: ApiError) -> CodexErr {
                             .unwrap_or_else(|| fallback_message.to_string());
                         if code == BIO_POLICY_ERROR_CODE {
                             CodexErr::new(CodexErrorDetails::BioPolicy { message })
-                        } else if code == INVALID_PROMPT_ERROR_CODE {
-                            CodexErr::new(CodexErrorDetails::InvalidPrompt { message })
                         } else {
-                            CodexErr::new(CodexErrorDetails::CyberPolicy { message })
+                            CodexErr::new(CodexErrorDetails::InvalidPrompt { message })
                         }
                     } else if body_text
                         .contains("The image data you provided does not represent a valid image")
@@ -390,9 +386,6 @@ fn map_api_error_details(err: ApiError) -> CodexErr {
 
 const INVALID_PROMPT_ERROR_CODE: &str = "invalid_prompt";
 const INVALID_PROMPT_FALLBACK_MESSAGE: &str = "Invalid request.";
-const CYBER_POLICY_ERROR_CODE: &str = "cyber_policy";
-const CYBER_POLICY_FALLBACK_MESSAGE: &str =
-    "This request has been flagged for possible cybersecurity risk.";
 const BIO_POLICY_ERROR_CODE: &str = "bio_policy";
 const BIO_POLICY_FALLBACK_MESSAGE: &str = "This content was flagged for possible biological risk.";
 const MISALIGNMENT_POLICY_VIOLATION_ERROR_CODE: &str = "misalignment_policy_violation";

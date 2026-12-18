@@ -1492,6 +1492,7 @@ fn turn_metadata_state_overlays_compaction_only_on_compaction_requests(
 #[test]
 fn responses_api_metadata_rejects_reserved_keys() {
     for reserved_key in [
+        "x-codex-cyber-fallback",
         "thread_source",
         TURN_TRIGGER_KEY,
         WINDOW_ID_KEY,

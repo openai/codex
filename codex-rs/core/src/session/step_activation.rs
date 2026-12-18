@@ -40,7 +40,7 @@ pub(crate) use confirmed::SettingsOutcome;
 /// Temporary restrictions while approvals and Guardian still read the admitted
 /// `TurnContext`. Ordinary live authorization is validated separately. Remove
 /// these restrictions as their consumers migrate to captured step settings.
-fn check_legacy_turn_safety(
+pub(super) fn check_legacy_turn_safety(
     turn_context: &TurnContext,
     current: &ResolvedStepSettings,
     destination: &ResolvedStepSettings,
@@ -282,10 +282,6 @@ impl Session {
 
     /// Only the captured task receives this update. Later spawns can inherit
     /// its new settings. Existing children and future root turns are unchanged.
-    #[expect(
-        clippy::await_holding_invalid_type,
-        reason = "the final managed-policy check and active settings publication must remain atomic"
-    )]
     pub(super) async fn apply_turn_settings(
         &self,
         turn_id: &str,
@@ -311,6 +307,11 @@ impl Session {
         };
         let turn_context = &target.turn;
         let current = &target.current;
+        if updates_model_settings && super::cyber_fallback::is_retrying(turn_context) {
+            return TurnSettingsUpdateOutcome::Rejected {
+                reason: "Wait for the retry to finish before changing models.".into(),
+            };
+        }
         if update.service_tier.is_some()
             && let Some(reason) = crate::agent::host::service_tier_override_rejection(self)
         {
@@ -378,7 +379,7 @@ impl Session {
         });
 
         // Confirm the task we originally targeted is still running.
-        let active = self.active_turn.lock().await;
+        let (active, state) = self.lock_active_with(&self.state).await;
         let Some(task) = active.as_ref().and_then(|active| target.task(active)) else {
             return TurnSettingsUpdateOutcome::TargetUnavailable;
         };
@@ -399,7 +400,6 @@ impl Session {
         // Managed requirements can change during model lookup. Keep the live authorization and
         // safety checks together with applying the update under state and active_turn; no model
         // lookup or other preparation runs under these locks.
-        let state = self.state.lock().await;
         // Environment configuration can arrive before its executor connects. If this update
         // omits environments, use what the running turn's manager knows now.
         let current_environments = self.services.turn_environments.selections();

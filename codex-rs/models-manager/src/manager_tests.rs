@@ -1045,6 +1045,39 @@ async fn get_model_info_rejects_multi_segment_namespace_suffix_matching() {
 }
 
 #[tokio::test]
+async fn fresh_provider_models_requires_a_current_unexpired_provider_snapshot() {
+    let catalog = vec![remote_model_with_visibility(
+        "provider-only",
+        "Provider only",
+        /*priority*/ 1,
+        "hide",
+    )];
+    let home = tempdir().expect("temp dir");
+    let endpoint = TestModelsEndpoint::new(vec![catalog.clone()]);
+    let manager = openai_manager_for_tests(home.path().to_path_buf(), endpoint.clone());
+    assert_eq!(manager.fresh_provider_models(), None);
+
+    manager
+        .refresh_available_models(RefreshStrategy::Online, &DEFAULT_HTTP_CLIENT_FACTORY)
+        .await
+        .expect("refresh");
+    // The ordinary picker merges this hidden-only catalog with bundled models.
+    assert_eq!(manager.fresh_provider_models(), Some(catalog));
+    manager.catalog_updates.send_modify(|catalog| {
+        let update = Arc::get_mut(catalog.as_mut().unwrap()).unwrap();
+        update.identity = "another-account".into();
+    });
+    assert_eq!(manager.fresh_provider_models(), None);
+    manager.catalog_updates.send_modify(|catalog| {
+        let update = Arc::get_mut(catalog.as_mut().unwrap()).unwrap();
+        update.identity = endpoint.identity().unwrap();
+        update.fetched_at = Utc::now() - chrono::Duration::hours(1);
+    });
+    assert_eq!(manager.fresh_provider_models(), None);
+    assert_eq!(endpoint.fetch_count(), 1);
+}
+
+#[tokio::test]
 async fn refresh_available_models_sorts_by_priority() {
     let remote_models = vec![
         remote_model("priority-low", "Low", /*priority*/ 1),
@@ -1554,13 +1587,22 @@ async fn online_refresh_updates_access_programs_with_unchanged_etag() {
                 .await,
             vec![expected.clone()]
         );
+        assert_eq!(manager.fresh_provider_models(), Some(vec![model.clone()]));
         assert_eq!(manager.get_remote_models().await, vec![model]);
         assert_eq!(
             manager.remote_models.read().await.entry.etag.as_deref(),
             Some("stable-catalog-etag")
         );
 
-        // A new manager must read the latest access metadata from the disk cache.
+        // An ETag can renew the picker cache, but cannot establish fresh access
+        // for an automatic retry in a new process.
+        mutate_file_cache_for_test(codex_home.path(), |entry| {
+            entry.fetched_at = Utc::now() - chrono::Duration::hours(1);
+        })
+        .await;
+        manager
+            .refresh_if_new_etag("stable-catalog-etag".into(), DEFAULT_HTTP_CLIENT_FACTORY)
+            .await;
         let cache_endpoint = TestModelsEndpoint::new(Vec::new());
         let cache_manager =
             openai_manager_for_tests(codex_home.path().to_path_buf(), cache_endpoint.clone());
@@ -1574,6 +1616,7 @@ async fn online_refresh_updates_access_programs_with_unchanged_etag() {
             vec![expected]
         );
         assert_eq!(cache_endpoint.fetch_count(), 0);
+        assert_eq!(cache_manager.fresh_provider_models(), None);
         assert_eq!(
             cache_manager
                 .remote_models

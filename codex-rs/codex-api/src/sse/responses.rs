@@ -19,6 +19,7 @@ use codex_protocol::models::ResponseItem;
 use codex_protocol::protocol::ModelVerification;
 use codex_protocol::protocol::TokenUsage;
 use codex_protocol::protocol::TurnModerationMetadataEvent;
+use codex_protocol::turn_input::CyberAccessProgram;
 use eventsource_stream::Eventsource;
 use futures::StreamExt;
 use http::header::TRANSFER_ENCODING;
@@ -33,6 +34,10 @@ use tokio::time::Instant;
 use tokio::time::timeout;
 use tracing::debug;
 use tracing::trace;
+
+#[path = "cyber_refusal.rs"]
+mod cyber_refusal;
+pub(crate) use cyber_refusal::CyberRefusal;
 
 const X_REASONING_INCLUDED_HEADER: &str = "x-reasoning-included";
 const X_CODEX_TURN_STATE_HEADER: &str = "x-codex-turn-state";
@@ -173,8 +178,12 @@ pub struct ResponsesStreamEvent {
     pub(crate) headers: Option<Value>,
     metadata: Option<Value>,
     timing_metrics: Option<Value>,
+    #[serde(default, deserialize_with = "deserialize_present_value")]
     response: Option<Value>,
+    #[serde(default, deserialize_with = "deserialize_present_value")]
     response_id: Option<Value>,
+    #[serde(default, deserialize_with = "deserialize_present_value")]
+    daybreak_recovery: Option<Value>,
     error: Option<Value>,
     item: Option<Value>,
     item_id: Option<String>,
@@ -419,12 +428,30 @@ fn reasoning_removals(response: &Value) -> Option<BTreeMap<ReasoningRemovalReaso
     Some(counts)
 }
 
+fn resolved_cyber_program(
+    response: &Value,
+    envelope_id: Option<&Value>,
+) -> Option<CyberAccessProgram> {
+    if envelope_id.is_some_and(|id| Some(id) != response.get("id")) {
+        return None;
+    }
+    match response.get("access_programs")? {
+        Value::Null => Some(CyberAccessProgram::Standard),
+        programs => CyberAccessProgram::deserialize(programs.get("cyber")?).ok(),
+    }
+}
+
 pub fn process_responses_event(
     event: ResponsesStreamEvent,
 ) -> std::result::Result<Option<ResponseEvent>, ResponsesEventError> {
     match event.kind.as_str() {
         "error" => {
-            if let Some(error) = parse_error_event(event.error.as_ref(), event.headers.as_ref()) {
+            if let Some(mut error) = parse_error_event(event.error.as_ref(), event.headers.as_ref())
+            {
+                error.bind_cyber_failure(
+                    event.response_id.as_ref(),
+                    event.daybreak_recovery.is_some() || event.response.is_some(),
+                );
                 return Err(ResponsesEventError::Api(error));
             }
         }
@@ -480,18 +507,61 @@ pub fn process_responses_event(
             }
         }
         "response.created" => {
-            if let Some(response) = event.response {
+            if let Some(response) = event.response.filter(|value| !value.is_null()) {
                 let response_id = response
                     .get("id")
                     .and_then(Value::as_str)
                     .map(str::to_owned);
-                return Ok(Some(ResponseEvent::Created { response_id }));
+                return Ok(Some(ResponseEvent::Created {
+                    response_id,
+                    cyber_access_program: resolved_cyber_program(
+                        &response,
+                        event.response_id.as_ref(),
+                    ),
+                }));
             }
         }
         "response.failed" => {
-            return Err(ResponsesEventError::Api(parse_failed_response(
-                event.response,
-            )));
+            let mut error = parse_failed_response(event.response.as_ref());
+            if let ApiError::CyberPolicy { context, .. } = &mut error
+                && let Some(response) = event.response
+            {
+                let response_id = response
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .filter(|id| !id.trim().is_empty())
+                    .map(str::to_owned);
+                if response_id.is_none()
+                    || response.get("status").and_then(Value::as_str) != Some("failed")
+                    || event
+                        .response_id
+                        .as_ref()
+                        .is_some_and(|id| Some(id) != response.get("id"))
+                {
+                    context.fallback = None;
+                    return Err(ResponsesEventError::Api(error));
+                }
+                context.response_id = response_id;
+                context.token_usage = response
+                    .get("usage")
+                    .and_then(|usage| {
+                        serde_json::from_value::<ResponseCompletedUsage>(usage.clone()).ok()
+                    })
+                    .map(Into::into);
+                context.resolved_program =
+                    resolved_cyber_program(&response, event.response_id.as_ref());
+                if event.daybreak_recovery.is_some()
+                    || context.resolved_program != Some(CyberAccessProgram::Standard)
+                    || response.get("daybreak_recovery").is_some()
+                    || !response
+                        .get("output")
+                        .and_then(Value::as_array)
+                        .is_some_and(Vec::is_empty)
+                {
+                    context.fallback = None;
+                }
+            }
+            return Err(ResponsesEventError::Api(error));
         }
         "response.completed" | "response.incomplete" => {
             let interrupted = event.kind == "response.incomplete";
@@ -536,7 +606,9 @@ pub fn process_responses_event(
                     )));
                 }
             }
-            if let Some(resp_val) = event.response {
+            if let Some(resp_val) = event.response.filter(|value| !value.is_null()) {
+                let cyber_access_program =
+                    resolved_cyber_program(&resp_val, event.response_id.as_ref());
                 let reasoning_removals = reasoning_removals(&resp_val);
                 let metadata = resp_val
                     .get("usage")
@@ -550,6 +622,7 @@ pub fn process_responses_event(
                         return Ok(Some(ResponseEvent::Completed {
                             interrupted,
                             response_id: resp.id,
+                            cyber_access_program,
                             engine_timing: None,
                             token_usage: resp.usage.map(Into::into),
                             usage_metadata: resp.usage_metadata,
@@ -639,16 +712,23 @@ async fn process_sse_with_treatment(
 ) {
     let mut stream = (&mut body).eventsource();
     let mut last_server_model: Option<String> = None;
+    let mut refusal = CyberRefusal::default();
 
     loop {
         let start = Instant::now();
         let response = tokio::select! {
             biased;
             _ = tx_event.closed() => return,
-            response = timeout(idle_timeout, stream.next()) => response,
+            response = timeout(refusal.poll_timeout(idle_timeout), stream.next()) => response,
         };
         if let Some(t) = telemetry.as_ref() {
             t.on_sse_poll(&response, start.elapsed());
+        }
+        if !matches!(response, Ok(Some(Ok(_))))
+            && let Some(error) = refusal.take_pending()
+        {
+            let _ = tx_event.send(Err(error)).await;
+            return;
         }
         let sse = match response {
             Ok(Some(Ok(sse))) => sse,
@@ -678,7 +758,12 @@ async fn process_sse_with_treatment(
 
         trace!("SSE event: {}", &sse.data);
 
-        let event: ResponsesStreamEvent = match serde_json::from_str(&sse.data) {
+        let mut event = serde_json::from_str::<ResponsesStreamEvent>(&sse.data);
+        if let Err(error) = refusal.observe(event.as_mut().ok()) {
+            let _ = tx_event.send(Err(error)).await;
+            return;
+        }
+        let event = match event {
             Ok(event) => event,
             Err(e) => {
                 debug!(
@@ -712,6 +797,7 @@ async fn process_sse_with_treatment(
             }
         }
 
+        let advisory = event.kind() == "error";
         match process_responses_event(event) {
             Ok(Some(event)) => {
                 let is_completed = matches!(event, ResponseEvent::Completed { .. });
@@ -724,8 +810,10 @@ async fn process_sse_with_treatment(
             }
             Ok(None) => {}
             Err(error) => {
-                let _ = tx_event.send(Err(error.into_api_error())).await;
-                return;
+                if let Err(error) = refusal.handle_error(error.into_api_error(), advisory) {
+                    let _ = tx_event.send(Err(error)).await;
+                    return;
+                }
             }
         };
     }
@@ -937,6 +1025,7 @@ mod tests {
             Ok(ResponseEvent::Completed {
                 interrupted: false,
                 response_id,
+                cyber_access_program: None,
                 engine_timing,
                 token_usage,
                 usage_metadata,
@@ -1139,6 +1228,7 @@ mod tests {
             Ok(ResponseEvent::Completed {
                 interrupted: false,
                 response_id,
+                cyber_access_program: None,
                 engine_timing,
                 token_usage,
                 usage_metadata,
@@ -1302,7 +1392,7 @@ mod tests {
             let events = collect_events(&[sse.as_bytes()]).await;
             match (code, events.as_slice()) {
                 ("bio_policy", [Err(ApiError::BioPolicy { message })])
-                | ("cyber_policy", [Err(ApiError::CyberPolicy { message })]) => {
+                | ("cyber_policy", [Err(ApiError::CyberPolicy { message, .. })]) => {
                     assert_eq!(message, "policy rejection");
                 }
                 other => panic!("unexpected policy error event: {other:?}"),
@@ -1331,7 +1421,7 @@ mod tests {
             let result = rx.recv().await.expect("expected a policy error");
             match (code, result) {
                 ("bio_policy", Err(ApiError::BioPolicy { message }))
-                | ("cyber_policy", Err(ApiError::CyberPolicy { message })) => {
+                | ("cyber_policy", Err(ApiError::CyberPolicy { message, .. })) => {
                     assert_eq!(message, "policy rejection");
                 }
                 other => panic!("unexpected policy error: {other:?}"),
@@ -1351,7 +1441,7 @@ mod tests {
         assert_eq!(events.len(), 1);
 
         match &events[0] {
-            Err(ApiError::CyberPolicy { message }) => {
+            Err(ApiError::CyberPolicy { message, .. }) => {
                 assert_eq!(message, "This request was flagged for cyber policy.");
             }
             other => panic!("unexpected event: {other:?}"),
@@ -1369,7 +1459,7 @@ mod tests {
         assert_eq!(events.len(), 1);
 
         match &events[0] {
-            Err(ApiError::CyberPolicy { message }) => {
+            Err(ApiError::CyberPolicy { message, .. }) => {
                 assert_eq!(
                     message,
                     "This request has been flagged for possible cybersecurity risk."
@@ -1793,6 +1883,7 @@ mod tests {
             ResponseEvent::Completed {
                 interrupted: false,
                 response_id,
+                cyber_access_program: None,
                 engine_timing: None,
                 token_usage: None,
                 usage_metadata: None,
@@ -1830,13 +1921,14 @@ mod tests {
         );
         assert_matches!(
             &events[1],
-            ResponseEvent::Created { response_id: Some(id) } if id == "resp-1"
+            ResponseEvent::Created { response_id: Some(id), .. } if id == "resp-1"
         );
         assert_matches!(
             &events[2],
             ResponseEvent::Completed {
                 interrupted: false,
                 response_id,
+                cyber_access_program: None,
                 engine_timing: None,
                 token_usage: None,
                 usage_metadata: None,
@@ -1876,6 +1968,7 @@ mod tests {
             ResponseEvent::Completed {
                 interrupted: false,
                 response_id,
+                cyber_access_program: None,
                 engine_timing: None,
                 token_usage: None,
                 usage_metadata: None,
@@ -1915,6 +2008,7 @@ mod tests {
             ResponseEvent::Completed {
                 interrupted: false,
                 response_id,
+                cyber_access_program: None,
                 engine_timing: None,
                 token_usage: None,
                 usage_metadata: None,

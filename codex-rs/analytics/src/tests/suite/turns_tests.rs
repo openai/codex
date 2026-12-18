@@ -4,5 +4,7 @@ mod accepted_lines;
 mod compaction;
 #[path = "turns/events_tests.rs"]
 mod events;
+#[path = "turns/model_fallback_tests.rs"]
+mod model_fallback;
 #[path = "turns/requests_tests.rs"]
 mod requests;

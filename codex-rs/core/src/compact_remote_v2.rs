@@ -1650,6 +1650,7 @@ mod tests {
             Ok(ResponseEvent::Completed {
                 interrupted: false,
                 response_id: "compact".into(),
+                cyber_access_program: None,
                 token_usage: Some(usage.clone()),
                 usage_metadata: None,
                 reasoning_removals: None,
@@ -1798,6 +1799,7 @@ mod tests {
             event: Ok(ResponseEvent::Completed {
                 interrupted: false,
                 response_id: "resp-compact".into(),
+                cyber_access_program: None,
                 token_usage: provider_usage.clone(),
                 usage_metadata: None,
                 reasoning_removals: None,
@@ -1868,6 +1870,7 @@ mod tests {
             Ok(ResponseEvent::Completed {
                 interrupted: false,
                 response_id: "resp-compact".to_string(),
+                cyber_access_program: None,
                 token_usage: Some(TokenUsage {
                     input_tokens: 123_456,
                     cached_input_tokens: 7_890,

@@ -81,6 +81,7 @@ fn event_thread_id(event: &TrackEventRequest) -> Option<&str> {
         TrackEventRequest::HookRun(event) => event.event_params.thread_id.as_deref(),
         TrackEventRequest::Compaction(event) => Some(&event.event_params.thread_id),
         TrackEventRequest::Goal(event) => Some(&event.event_params.thread_id),
+        TrackEventRequest::ModelFallback(event) => Some(&event.event_params.event.thread_id),
         TrackEventRequest::ThreadHintStatus(event) => Some(&event.event_params.thread_id),
         TrackEventRequest::McpRuntimeRefresh(event) => Some(&event.event_params.thread_id),
         TrackEventRequest::TurnEvent(event) => Some(&event.event_params.thread_id),

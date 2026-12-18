@@ -73,6 +73,8 @@ pub use codex_thread::TurnAdmissionState;
 pub use guardian::GuardianInferenceContext;
 pub use guardian::ScoreAuthorization as GuardianScoreAuthorization;
 pub use guardian::guardian_policy_model;
+pub use session::cyber_fallback::cyber_fallback_enabled;
+pub use session::cyber_fallback::cyber_fallback_supported_provider;
 pub use session::prompts::ReplyTo;
 pub use session::turn_context::TurnContext;
 pub use thread_startup_metadata::ThreadStartupMetadata;

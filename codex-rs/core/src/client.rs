@@ -143,6 +143,7 @@ use crate::responses_metadata::CLIENT_SESSION_VIRTUAL_HEADER;
 use crate::responses_metadata::CodexResponsesMetadata;
 use crate::responses_metadata::CodexResponsesRequestKind;
 use crate::responses_metadata::subagent_header_value;
+use crate::session::cyber_fallback;
 use crate::session::turn_context::TurnContext;
 use crate::util::emit_feedback_auth_recovery_tags;
 use codex_feedback::FeedbackRequestTags;
@@ -827,7 +828,11 @@ impl ModelClient {
         }
         let programs = cyber_access_program::for_auth(
             setup.auth.as_ref(),
-            prompt.cyber_access_program,
+            prompt
+                .retry_route
+                .as_ref()
+                .map(|_| cyber_fallback::TARGET_PROGRAM)
+                .or(prompt.cyber_access_program),
             self.api_key_cyber_access_programs,
         )?;
         self.validate_required_cyber_access_program(programs)?;
@@ -1912,6 +1917,17 @@ impl ModelClientSession {
         self.websocket_session.continuation_reset_reason = Some(reason);
     }
 
+    /// A new route cannot continue the original server response or reuse its
+    /// sticky routing token. Keep this session's auth and transport policy.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "used by the sampling loop in the next PR")
+    )]
+    pub(crate) fn begin_model_fallback(&mut self) {
+        self.websocket_session.reset(Some("model_change"));
+        self.turn_state = ResponsesTurnState::new(self.client.auth_owner(), /*token*/ None);
+    }
+
     pub(crate) fn inference_tools_changed(&self, tools: &Arc<[ToolSpec]>) -> bool {
         let previous = self
             .client
@@ -2438,6 +2454,13 @@ impl ResponsesHttpExecutor<'_> {
                 kind,
                 &mut request.client_metadata,
             );
+            cyber_fallback::mark_request(
+                prompt.retry_route.as_deref(),
+                client_setup.auth_owner.as_ref(),
+                &request.model,
+                request.access_programs,
+                &mut request.client_metadata,
+            )?;
             let inference_trace_attempt = inference_trace.start_attempt();
             inference_trace_attempt.add_request_headers(&mut options.extra_headers);
             if let Some(input) = tool_metadata::bounded_input(&request, &request.input) {
@@ -2813,6 +2836,13 @@ impl ModelClientSession {
                 kind,
                 &mut ws_payload.client_metadata,
             );
+            cyber_fallback::mark_request(
+                prompt.retry_route.as_deref(),
+                self.websocket_session.auth_owner.as_ref(),
+                ws_payload.model,
+                ws_payload.access_programs,
+                &mut ws_payload.client_metadata,
+            )?;
             let mut ws_request = ResponsesWsRequest::ResponseCreate(ws_payload);
             stamp_ws_stream_request_start_ms(&mut ws_request);
             let ResponsesWsRequest::ResponseCreate(payload) = &ws_request;
@@ -3456,6 +3486,7 @@ where
                 Ok(ResponseEvent::Completed {
                     interrupted,
                     response_id,
+                    cyber_access_program,
                     token_usage,
                     usage_metadata,
                     reasoning_removals,
@@ -3482,6 +3513,7 @@ where
                     Ok(ResponseEvent::Completed {
                         interrupted,
                         response_id,
+                        cyber_access_program,
                         token_usage,
                         usage_metadata,
                         reasoning_removals,

@@ -26,7 +26,9 @@ use std::sync::MutexGuard;
 use std::sync::PoisonError;
 use std::sync::Weak;
 use tokio::sync::Mutex;
+use tokio::sync::MutexGuard as AsyncMutexGuard;
 use tokio::sync::Notify;
+use tokio::sync::Semaphore;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
@@ -194,6 +196,7 @@ pub(crate) struct InputQueue {
     activity_tx: watch::Sender<InputQueueActivity>,
     controller: Option<(ThreadId, Arc<dyn AgentControl>, watch::Receiver<bool>)>,
     mailbox_pending_mails: StdMutex<VecDeque<PendingMailboxCommunication>>,
+    publication: Semaphore,
     pub(super) pending_work_wake: Notify,
 }
 
@@ -215,6 +218,35 @@ impl PendingMailboxCommunication {
     }
 }
 
+impl Session {
+    /// Check and publish against one live turn. Never wait for the second lock
+    /// with the turn locked, so cancellation and teardown can still proceed.
+    pub(super) async fn lock_active_with<'a, T>(
+        &'a self,
+        other: &'a Mutex<T>,
+    ) -> (
+        AsyncMutexGuard<'a, Option<ActiveTurn>>,
+        AsyncMutexGuard<'a, T>,
+    ) {
+        // Keep competing publishers from repeatedly queuing behind each other.
+        let _permit = self
+            .input_queue
+            .publication
+            .acquire()
+            .await
+            .unwrap_or_else(|_| unreachable!("input publication remains open"));
+        loop {
+            {
+                let active = self.active_turn.lock().await;
+                if let Ok(guard) = other.try_lock() {
+                    return (active, guard);
+                }
+            }
+            drop(other.lock().await);
+        }
+    }
+}
+
 impl InputQueue {
     pub(crate) fn new() -> Self {
         let (activity_tx, _) = watch::channel(InputQueueActivity::Mailbox);
@@ -222,6 +254,7 @@ impl InputQueue {
             activity_tx,
             controller: None,
             mailbox_pending_mails: StdMutex::new(VecDeque::new()),
+            publication: Semaphore::new(/*permits*/ 1),
             pending_work_wake: Notify::new(),
         }
     }

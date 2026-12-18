@@ -12,6 +12,7 @@ use crate::protocol::RateLimitReachedType;
 use crate::protocol::RateLimitSnapshot;
 use crate::protocol::TokenUsage;
 use crate::protocol::TruncationPolicy;
+use crate::turn_input::CyberAccessProgram;
 use chrono::DateTime;
 use chrono::Datelike;
 use chrono::Local;
@@ -129,6 +130,30 @@ pub struct ResponseIncompleteError {
     pub token_usage: Option<TokenUsage>,
 }
 
+/// The serving policy may invite evaluation. Access still requires a fresh
+/// catalog, live host checks, and authorization of the actual target request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CyberFallbackPolicy {
+    DaybreakBlueV1,
+}
+
+impl CyberFallbackPolicy {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::DaybreakBlueV1 => "daybreak_blue_v1",
+        }
+    }
+}
+
+/// Provider evidence on a cyber failure. Never derive eligibility from its message.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CyberPolicyContext {
+    pub fallback: Option<CyberFallbackPolicy>,
+    pub response_id: Option<String>,
+    pub resolved_program: Option<CyberAccessProgram>,
+    pub token_usage: Option<TokenUsage>,
+}
+
 /// The semantic category and diagnostic payload for a [`CodexErr`].
 #[derive(Error, Debug, EnumDiscriminants)]
 #[strum_discriminants(name(CodexErrKind))]
@@ -238,7 +263,10 @@ pub enum CodexErrorDetails {
     #[error("Flex capacity unavailable.")]
     FlexUnavailable,
     #[error("{message}")]
-    CyberPolicy { message: String },
+    CyberPolicy {
+        message: String,
+        context: Box<CyberPolicyContext>,
+    },
     #[error("{message}")]
     BioPolicy { message: String },
     #[error("{message}")]

@@ -1,7 +1,8 @@
 #![cfg(test)]
-//! Verify heartbeat delivery and peer responses on backpressured WebSockets.
+//! Verify WebSocket request serialization, cancellation, and backpressured uploads.
 
 use super::FRAGMENT_SIZE;
+use super::ResponsesWebsocketConnection;
 use super::ResponsesWebsocketTimingLogContext;
 use super::UPLOAD_READ_AHEAD_BYTES;
 use super::WsPump;
@@ -14,6 +15,8 @@ use crate::ResponseEngineDurations;
 use crate::ResponseEngineTiming;
 use crate::common::ResponseEvent;
 use crate::common::ResponseInterrupt;
+use crate::common::ResponsesApiRequest;
+use crate::common::ResponsesWsRequest;
 use crate::error::ApiError;
 use crate::telemetry::WebsocketTelemetry;
 use assert_matches::assert_matches;
@@ -25,6 +28,7 @@ use futures::SinkExt;
 use futures::StreamExt;
 use http::StatusCode;
 use pretty_assertions::assert_eq;
+use serde_json::json;
 use std::io;
 use std::sync::Arc;
 use std::sync::OnceLock;
@@ -252,6 +256,146 @@ async fn large_request_answers_ping_before_upload_completes() {
     .await
     .expect("peer should receive the Pong and complete the upload before the deadline");
     assert_matches!(result, Ok(ResponseEvent::Completed { response_id, .. }) if response_id == "resp_test");
+}
+
+#[tokio::test(start_paused = true)]
+async fn websocket_waiters_observe_reuse_or_retirement_after_the_active_request() {
+    let (client, mut server) = backpressured_websockets(/*capacity*/ 4096).await;
+    let connection = ResponsesWebsocketConnection::new(
+        client,
+        /*idle_timeout*/ TIMEOUT * 2,
+        /*server_reasoning_included*/ false,
+        /*server_model*/ None,
+        /*uses_url_host*/ true,
+        /*telemetry*/ None,
+    );
+    let request = ResponsesApiRequest {
+        model: "test".into(),
+        input: Vec::new(),
+        tools: None,
+        tool_choice: "auto".into(),
+        parallel_tool_calls: false,
+        reasoning: None,
+        store: false,
+        stream: true,
+        stream_options: None,
+        include: Vec::new(),
+        service_tier: None,
+        prompt_cache_key: None,
+        prompt_cache_options: None,
+        text: None,
+        client_metadata: None,
+        access_programs: None,
+        request_country: Default::default(),
+    };
+    let start = |reused| {
+        connection.stream_request(
+            ResponsesWsRequest::ResponseCreate((&request).into()),
+            reused,
+            /*turn_state*/ None,
+        )
+    };
+    let cancel = |response: &mut crate::ResponseStream, deadline| {
+        let tx = response.interrupt.take().unwrap();
+        assert!(tx.send(ResponseInterrupt::Cancel { deadline }).is_ok());
+    };
+    let mut first = start(/*reused*/ false).await.unwrap();
+    assert_matches!(server.next().await, Some(Ok(Message::Text(_))));
+    let probe = connection.is_closed();
+    tokio::pin!(probe);
+    assert!(probe.as_mut().now_or_never().is_none());
+
+    // A queued request can time out independently, without retiring the active socket.
+    let mut queued = start(/*reused*/ true).await.unwrap();
+    cancel(&mut queued, Instant::now() + Duration::from_millis(10));
+    assert_matches!(
+        queued.next().await,
+        Some(Err(ApiError::Stream(message))) if message == "timed out draining interrupted response"
+    );
+    assert!(server.next().now_or_never().is_none());
+
+    server
+        .send(Message::text(COMPLETED_WITH_USAGE))
+        .await
+        .unwrap();
+    assert_matches!(
+        first.next().await,
+        Some(Ok(ResponseEvent::Completed { .. }))
+    );
+    assert!(!probe.await);
+    let mut next = start(/*reused*/ true).await.unwrap();
+    assert_matches!(server.next().await, Some(Ok(Message::Text(_))));
+
+    // An abandoned in-flight request detaches the socket before its cleanup deadline.
+    let deadline = Instant::now() + TIMEOUT;
+    cancel(&mut next, deadline);
+    drop(next);
+    assert!(connection.is_closed().await);
+    assert!(Instant::now() < deadline);
+}
+
+#[tokio::test(start_paused = true)]
+async fn cyber_fallback_requires_the_matching_failure_on_fresh_and_reused_sockets() {
+    for (reused, wrapped, advisory_id, terminal_id, eligible) in [
+        (true, false, "a", "a", true),
+        (true, true, "a", "a", true),
+        (true, true, "a", "b", false),
+        (false, false, "a", "a", true),
+        (false, false, "b", "b", false),
+        (false, true, "b", "b", false),
+    ] {
+        let (mut client, mut server) = backpressured_websockets(/*capacity*/ 4096).await;
+        let serve = async {
+            assert_matches!(server.next().await, Some(Ok(Message::Text(_))));
+            let error = json!({"code":"cyber_policy","codex_cyber_fallback":"daybreak_blue_v1"});
+            let mut first = json!({"type":"error","response_id":advisory_id,"error":error});
+            if wrapped {
+                first["status"] = json!(400);
+            }
+            for event in [
+                json!({"type":"response.created","response":{"id":"a","access_programs":null}}),
+                first,
+                json!({"type":"responsesapi.websocket_timing","timing_metrics":{"response_id":"a"}}),
+                json!({"type":"response.failed","response":{
+                    "id":terminal_id,"status":"failed","access_programs":null,"output":[],
+                    "error":error,"usage":{"input_tokens":18,"output_tokens":0,"total_tokens":18}
+                }}),
+            ] {
+                server.send(Message::text(event.to_string())).await.unwrap();
+            }
+        };
+        let (tx, mut events) = mpsc::channel(8);
+        let mut completion = None;
+        let timing = ResponsesWebsocketTimingLogContext {
+            connection_reused: reused,
+            ..Default::default()
+        };
+        let stream = run_websocket_response_stream(
+            &mut client,
+            tx,
+            WsRequestText {
+                text: r#"{"type":"response.create"}"#.into(),
+                private: false,
+            },
+            TIMEOUT,
+            /*telemetry*/ None,
+            /*turn_state*/ None,
+            &timing,
+            std::future::pending(),
+            &mut completion,
+        );
+        let (result, ()) = tokio::join!(stream, serve);
+        assert_matches!(events.try_recv(), Ok(Ok(ResponseEvent::Created { response_id: Some(id), .. })) if id == "a");
+        assert!(events.try_recv().is_err());
+        let Err(ApiError::CyberPolicy { context, .. }) = result else {
+            panic!("expected cyber refusal");
+        };
+        assert_eq!(context.fallback.is_some(), eligible);
+        assert_eq!(
+            context.token_usage.map(|usage| usage.total_tokens),
+            eligible.then_some(18)
+        );
+    }
 }
 
 #[tokio::test(start_paused = true)]

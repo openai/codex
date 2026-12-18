@@ -759,6 +759,13 @@ impl AnalyticsEventsClient {
         ))));
     }
 
+    pub fn track_model_fallback(&self, event: crate::CodexModelFallbackEvent) {
+        self.record_fact(AnalyticsFact::Custom(CustomAnalyticsFact::ModelFallback {
+            event: Box::new(event),
+            occurred_at_ms: crate::now_unix_millis(),
+        }));
+    }
+
     pub fn track_thread_hint_status(&self, event: crate::thread_hint::ThreadHintStatusEvent) {
         self.record_fact(AnalyticsFact::Custom(
             CustomAnalyticsFact::ThreadHintStatus(Box::new(event)),

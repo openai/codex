@@ -178,6 +178,7 @@ type SharedModelsEndpointClient = Arc<dyn ModelsEndpointClient>;
 pub struct RefreshedModelCatalog {
     identity: String,
     models: Arc<[ModelInfo]>,
+    fetched_at: DateTime<Utc>,
 }
 
 /// Coordinates model discovery plus cached metadata on disk.
@@ -203,6 +204,12 @@ pub trait ModelsManager: fmt::Debug + Send + Sync {
 
     /// Latest successful provider response, only while its credentials are still current.
     fn refreshed_model_catalog(&self) -> Option<Arc<[ModelInfo]>> {
+        None
+    }
+
+    /// Only a recent provider fetch can establish access for an automatic switch.
+    /// A matching ETag can renew the disk cache without confirming access.
+    fn fresh_provider_models(&self) -> Option<Vec<ModelInfo>> {
         None
     }
 
@@ -606,14 +613,15 @@ impl ModelsManager for OpenAiModelsManager {
     }
 
     fn refreshed_model_catalog(&self) -> Option<Arc<[ModelInfo]>> {
-        let catalog = self.catalog_updates.borrow();
-        let catalog = catalog.as_ref()?;
-        if self.api_key_discovery_disabled()
-            || self.endpoint_client.identity().as_ref() != Some(&catalog.identity)
-        {
+        Some(Arc::clone(&self.current_provider_catalog()?.models))
+    }
+
+    fn fresh_provider_models(&self) -> Option<Vec<ModelInfo>> {
+        let catalog = self.current_provider_catalog()?;
+        if (Utc::now() - catalog.fetched_at).to_std().ok()? > DEFAULT_MODEL_CACHE_TTL {
             return None;
         }
-        Some(Arc::clone(&catalog.models))
+        Some(catalog.models.to_vec())
     }
 
     fn refresh_originator_catalogs(
@@ -845,6 +853,16 @@ impl OpenAiModelsManager {
             && catalog.entry.identity == self.endpoint_client.identity()
     }
 
+    fn current_provider_catalog(&self) -> Option<Arc<RefreshedModelCatalog>> {
+        let catalog = self.catalog_updates.borrow().clone()?;
+        if self.api_key_discovery_disabled()
+            || self.endpoint_client.identity().as_ref() != Some(&catalog.identity)
+        {
+            return None;
+        }
+        Some(catalog)
+    }
+
     /// Selects the catalog available under the current provider and auth identity.
     fn models_for_entry<'a>(&self, entry: &'a ModelsCacheEntry) -> SelectedCatalog<'a> {
         let selection = if self.api_key_discovery_disabled() {
@@ -1069,12 +1087,14 @@ impl OpenAiModelsManager {
         {
             return Ok(Resolution::Fetched(None));
         }
+        let fetched_at = Utc::now();
         let refreshed = Arc::new(RefreshedModelCatalog {
             identity: identity.clone(),
             models: models.clone().into(),
+            fetched_at,
         });
         let entry = ModelsCacheEntry {
-            fetched_at: Utc::now(),
+            fetched_at,
             etag,
             client_version: Some(client_version),
             identity: Some(identity),
