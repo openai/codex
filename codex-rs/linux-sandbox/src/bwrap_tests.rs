@@ -278,7 +278,7 @@ fn full_disk_write_with_unreadable_glob_still_wraps_and_masks_match() {
 
 #[cfg(unix)]
 #[test]
-fn restricted_policy_chdirs_to_canonical_command_cwd() {
+fn only_restricted_filesystems_chdir_to_canonical_command_cwd() {
     let temp_dir = TempDir::new().expect("temp dir");
     let real_root = temp_dir.path().join("real");
     let real_subdir = real_root.join("subdir");
@@ -310,14 +310,25 @@ fn restricted_policy_chdirs_to_canonical_command_cwd() {
         },
     ]);
 
-    let args = create_bwrap_command_args(
-        vec!["/bin/true".to_string()],
-        &policy,
-        sandbox_policy_cwd.as_path(),
-        &command_cwd,
-        BwrapOptions::default(),
-    )
-    .expect("create bwrap args");
+    let wrap = |policy: &FileSystemSandboxPolicy| {
+        create_bwrap_command_args(
+            vec!["/bin/true".to_string()],
+            policy,
+            sandbox_policy_cwd.as_path(),
+            &command_cwd,
+            BwrapOptions {
+                // Managed networking needs bubblewrap even with full disk access.
+                network_mode: BwrapNetworkMode::ProxyOnly,
+                ..Default::default()
+            },
+        )
+        .expect("create bwrap args")
+    };
+    let full = wrap(&FileSystemSandboxPolicy::unrestricted());
+    assert!(full.args.iter().any(|arg| arg == "--unshare-net"));
+    assert!(!full.args.iter().any(|arg| arg == "--chdir"));
+
+    let args = wrap(&policy);
     let canonical_sandbox_cwd = path_to_string(
         &real_root
             .canonicalize()

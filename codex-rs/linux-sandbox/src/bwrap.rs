@@ -262,13 +262,11 @@ impl SyntheticMountTarget {
     }
 }
 
-/// Wrap a command with bubblewrap so the filesystem is read-only by default,
-/// with explicit writable roots and read-only subpaths layered afterward.
+/// Build a bubblewrap command from the filesystem's ordered mounts and the
+/// namespace and capability flags shared by both filesystem modes.
 ///
-/// When the policy grants full disk write access and full network access, this
-/// returns `command` unchanged so we avoid unnecessary sandboxing overhead.
-/// If network isolation is requested, we still wrap with bubblewrap so network
-/// namespace restrictions apply while preserving full filesystem access.
+/// Return `command` unchanged when both the filesystem and network are
+/// unrestricted. Network isolation alone still needs bubblewrap.
 pub(crate) fn create_bwrap_command_args(
     command: Vec<String>,
     file_system_sandbox_policy: &FileSystemSandboxPolicy,
@@ -278,43 +276,53 @@ pub(crate) fn create_bwrap_command_args(
 ) -> Result<BwrapArgs> {
     // Full disk write normally skips bwrap, but unreadable glob patterns still
     // need concrete bwrap masks for the matches expanded below.
-    if file_system_sandbox_policy.has_full_disk_write_access()
+    let full_filesystem = file_system_sandbox_policy.has_full_disk_write_access()
         && file_system_sandbox_policy
             .get_unreadable_globs_with_cwd(sandbox_policy_cwd)
-            .is_empty()
-    {
-        return if options.network_mode == BwrapNetworkMode::FullAccess {
-            Ok(BwrapArgs {
-                args: command,
-                mounts: Vec::new(),
-                proc_self_fd_access: ProcAccess::Inherited,
-                preserved_files: Vec::new(),
-                registry: None,
-                synthetic_mount_targets: Vec::new(),
-            })
-        } else {
-            Ok(create_bwrap_flags_full_filesystem(command, options))
-        };
+            .is_empty();
+    if full_filesystem && options.network_mode == BwrapNetworkMode::FullAccess {
+        return Ok(BwrapArgs {
+            args: command,
+            mounts: Vec::new(),
+            proc_self_fd_access: ProcAccess::Inherited,
+            preserved_files: Vec::new(),
+            registry: None,
+            synthetic_mount_targets: Vec::new(),
+        });
     }
 
-    create_bwrap_flags(
-        command,
-        file_system_sandbox_policy,
-        sandbox_policy_cwd,
-        command_cwd,
-        options,
-    )
-}
+    let filesystem = if full_filesystem {
+        create_full_filesystem_args(options)
+    } else {
+        if options.mask_wslg_distro {
+            let granted_paths = file_system_sandbox_policy.entries.iter().flat_map(|entry| {
+                FileSystemSandboxPolicy::restricted(vec![entry.clone()])
+                    .get_readable_roots_with_cwd(sandbox_policy_cwd)
+            });
+            let executable = command
+                .first()
+                .filter(|executable| executable.contains('/'))
+                .map(|executable| {
+                    AbsolutePathBuf::resolve_path_against_base(executable, command_cwd)
+                });
+            for path in granted_paths
+                .map(AbsolutePathBuf::into_path_buf)
+                .chain([sandbox_policy_cwd.to_path_buf(), command_cwd.to_path_buf()])
+                .chain(executable.map(AbsolutePathBuf::into_path_buf))
+            {
+                crate::wslg::ensure_supported_path(&path)?;
+            }
+        }
+        create_filesystem_args(file_system_sandbox_policy, sandbox_policy_cwd, options)?
+    };
 
-fn create_bwrap_flags_full_filesystem(
-    command: Vec<String>,
-    options: BwrapOptions<'_>,
-) -> BwrapArgs {
     let mut args = vec![
         "--new-session".to_string(),
         "--die-with-parent".to_string(),
-        // Always enter a fresh user namespace so root inside a container does
-        // not need ambient CAP_SYS_ADMIN to create the remaining namespaces.
+        // Explicitly request a user namespace so even uid 0 in a container
+        // can create the other namespaces without ambient CAP_SYS_ADMIN.
+        // Ptrace checks also block host procfs root/cwd/fd links when we
+        // have to retain the host procfs.
         "--unshare-user".to_string(),
         "--unshare-ipc".to_string(),
     ];
@@ -324,6 +332,32 @@ fn create_bwrap_flags_full_filesystem(
     if options.network_mode.should_unshare_network() {
         args.push("--unshare-net".to_string());
     }
+
+    // Restricted mounts can hide a symlink alias for the command cwd. Enter
+    // the canonical path unless the helper requires the exact cwd it checked.
+    let chdir = if full_filesystem {
+        None
+    } else if options.require_command_cwd {
+        Some(path_to_string(command_cwd))
+    } else {
+        command_cwd
+            .canonicalize()
+            .ok()
+            .filter(|cwd| cwd.as_path() != command_cwd)
+            .map(|cwd| path_to_string(&cwd))
+    };
+    if let Some(cwd) = chdir {
+        args.push("--chdir".to_string());
+        args.push(cwd);
+    }
+    args.push("--cap-drop".to_string());
+    args.push("ALL".to_string());
+    args.push("--".to_string());
+    args.extend(command);
+    Ok(BwrapArgs { args, ..filesystem })
+}
+
+fn create_full_filesystem_args(options: BwrapOptions<'_>) -> BwrapArgs {
     let mut mounts = vec![
         Op::Write(Source::Path("/".into())).at("/"),
         Op::Dev.at("/dev"),
@@ -335,80 +369,14 @@ fn create_bwrap_flags_full_filesystem(
     } else {
         ProcAccess::Inherited
     };
-    args.push("--cap-drop".to_string());
-    args.push("ALL".to_string());
-    args.push("--".to_string());
-    args.extend(command);
     BwrapArgs {
-        args,
+        args: Vec::new(),
         mounts,
         proc_self_fd_access,
         preserved_files: Vec::new(),
         registry: None,
         synthetic_mount_targets: Vec::new(),
     }
-}
-
-/// Build the bubblewrap flags (everything after `argv[0]`).
-fn create_bwrap_flags(
-    command: Vec<String>,
-    file_system_sandbox_policy: &FileSystemSandboxPolicy,
-    sandbox_policy_cwd: &Path,
-    command_cwd: &Path,
-    options: BwrapOptions<'_>,
-) -> Result<BwrapArgs> {
-    if options.mask_wslg_distro {
-        let granted_paths = file_system_sandbox_policy.entries.iter().flat_map(|entry| {
-            FileSystemSandboxPolicy::restricted(vec![entry.clone()])
-                .get_readable_roots_with_cwd(sandbox_policy_cwd)
-        });
-        let executable = command
-            .first()
-            .filter(|executable| executable.contains('/'))
-            .map(|executable| AbsolutePathBuf::resolve_path_against_base(executable, command_cwd));
-        for path in granted_paths
-            .map(AbsolutePathBuf::into_path_buf)
-            .chain([sandbox_policy_cwd.to_path_buf(), command_cwd.to_path_buf()])
-            .chain(executable.map(AbsolutePathBuf::into_path_buf))
-        {
-            crate::wslg::ensure_supported_path(&path)?;
-        }
-    }
-    let filesystem =
-        create_filesystem_args(file_system_sandbox_policy, sandbox_policy_cwd, options)?;
-    let mut args = Vec::new();
-    args.push("--new-session".to_string());
-    args.push("--die-with-parent".to_string());
-    // Request a user namespace explicitly rather than relying on bubblewrap's
-    // auto-enable behavior, which is skipped when the caller runs as uid 0.
-    // This also blocks host procfs root/cwd/fd links through ptrace permission
-    // checks, including when a container requires retaining the host procfs.
-    args.push("--unshare-user".to_string());
-    if !options.inherit_pid_namespace {
-        args.push("--unshare-pid".to_string());
-    }
-    args.push("--unshare-ipc".to_string());
-    if options.network_mode.should_unshare_network() {
-        args.push("--unshare-net".to_string());
-    }
-    let normalized_command_cwd = if options.require_command_cwd {
-        command_cwd.to_path_buf()
-    } else {
-        normalize_command_cwd_for_bwrap(command_cwd)
-    };
-    if options.require_command_cwd || normalized_command_cwd.as_path() != command_cwd {
-        // Bubblewrap otherwise inherits the helper's logical cwd, which can be
-        // a symlink alias that disappears once the sandbox only mounts
-        // canonical roots. Enter the canonical command cwd explicitly so
-        // relative paths stay aligned with the mounted filesystem view.
-        args.push("--chdir".to_string());
-        args.push(path_to_string(normalized_command_cwd.as_path()));
-    }
-    args.push("--cap-drop".to_string());
-    args.push("ALL".to_string());
-    args.push("--".to_string());
-    args.extend(command);
-    Ok(BwrapArgs { args, ..filesystem })
 }
 
 /// Build the bubblewrap filesystem mounts for a given filesystem policy.
@@ -1566,12 +1534,6 @@ fn canonical_target_if_symlinked_path(path: &Path) -> Option<PathBuf> {
         }
     }
     None
-}
-
-fn normalize_command_cwd_for_bwrap(command_cwd: &Path) -> PathBuf {
-    command_cwd
-        .canonicalize()
-        .unwrap_or_else(|_| command_cwd.to_path_buf())
 }
 
 fn append_mount_target_parent_dir_args(args: &mut Vec<Mount>, mount_target: &Path, anchor: &Path) {
