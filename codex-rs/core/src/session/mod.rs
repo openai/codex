@@ -5068,6 +5068,7 @@ impl Session {
                 session_telemetry.clone(),
             ));
             extension_data.insert_arc(Arc::clone(&settings.model_info.model));
+            extension_data.insert_arc(Arc::clone(&turn_context.config));
             extension_data.insert(Arc::clone(&dynamic_tools));
             // Standalone and hosted search must use the same turn-scoped permission mode.
             extension_data.insert(turn_context.config.web_search_mode.value());
@@ -5950,11 +5951,7 @@ impl Session {
         {
             // Keep the legacy bridge hint when native Notes is disabled. A failed
             // native request must not fall back to the bridge.
-            if !turn_context
-                .config
-                .token_budget
-                .as_ref()
-                .is_some_and(|config| config.use_history_notes_extension)
+            if !turn_context.config.history_notes_enabled()
                 && let Some((text, source_tool_namespace)) = self
                     .services
                     .mcp_runtime

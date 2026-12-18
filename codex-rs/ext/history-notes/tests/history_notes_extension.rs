@@ -7,7 +7,6 @@ use codex_core::config::TokenBudgetConfig;
 use codex_extension_api::ContentItemKind;
 use codex_extension_api::ConversationHistory;
 use codex_extension_api::ExtensionData;
-use codex_extension_api::ExtensionRegistry;
 use codex_extension_api::ExtensionRegistryBuilder;
 use codex_extension_api::NoopTurnItemEmitter;
 use codex_extension_api::PromptFragment;
@@ -15,7 +14,6 @@ use codex_extension_api::PromptSlot;
 use codex_extension_api::ThreadStartInput;
 use codex_extension_api::ToolCall;
 use codex_extension_api::ToolCallSource;
-use codex_extension_api::ToolExecutor;
 use codex_extension_api::ToolName;
 use codex_extension_api::ToolPayload;
 use codex_history_notes_extension::install;
@@ -119,7 +117,31 @@ async fn installed_extension_exposes_and_invokes_history_notes_tools() -> TestRe
             .await;
     }
 
-    let tools = exposed_tools(&registry, &session_store, &thread_store);
+    let tools_for_step = |step: &ExtensionData| {
+        registry.tool_contributors()[0].tools_for_step(&session_store, &thread_store, step)
+    };
+    let mut disabled_config = config.clone();
+    disabled_config.token_budget = None;
+    let disabled_step = ExtensionData::new("disabled-step");
+    disabled_step.insert(disabled_config.clone());
+    let unconfigured_step = ExtensionData::new("unconfigured-step");
+    for step in [&disabled_step, &unconfigured_step] {
+        assert!(tools_for_step(step).is_empty());
+        assert!(
+            registry.context_contributors()[0]
+                .contribute_thread_context(&session_store, &thread_store, step)
+                .await
+                .is_empty()
+        );
+    }
+
+    // A later thread config change must not disable an already captured step.
+    let step_store = ExtensionData::new("step-1");
+    step_store.insert(config.clone());
+    for contributor in registry.config_contributors() {
+        contributor.on_config_changed(&session_store, &thread_store, &config, &disabled_config);
+    }
+    let tools = tools_for_step(&step_store);
     assert_eq!(
         tools
             .iter()
@@ -139,7 +161,6 @@ async fn installed_extension_exposes_and_invokes_history_notes_tools() -> TestRe
     );
 
     // Existing executors retain the catalog snapshot selected for their step.
-    let step_store = ExtensionData::new("step-1");
     let mut messages = NotesToolMessages {
         read_file: Some(ToolMessage {
             description: Some("Catalog read instructions".into()),
@@ -148,8 +169,7 @@ async fn installed_extension_exposes_and_invokes_history_notes_tools() -> TestRe
         ..Default::default()
     };
     step_store.insert(messages.clone());
-    let catalog_tools =
-        registry.tool_contributors()[0].tools_for_step(&session_store, &thread_store, &step_store);
+    let catalog_tools = tools_for_step(&step_store);
     let captured_tool = catalog_tools
         .iter()
         .find(|tool| tool.tool_name() == ToolName::namespaced("notes", "read_file"))
@@ -157,8 +177,7 @@ async fn installed_extension_exposes_and_invokes_history_notes_tools() -> TestRe
     let captured_spec = captured_tool.spec();
     messages.read_file.as_mut().expect("read_file").description = Some("".into());
     step_store.insert(messages);
-    let next_tools =
-        registry.tool_contributors()[0].tools_for_step(&session_store, &thread_store, &step_store);
+    let next_tools = tools_for_step(&step_store);
     assert_ne!(
         next_tools
             .iter()
@@ -409,19 +428,6 @@ async fn installed_extension_exposes_and_invokes_history_notes_tools() -> TestRe
             .is_empty()
     );
 
-    let mut disabled_config = config.clone();
-    disabled_config.token_budget = None;
-    for contributor in registry.config_contributors() {
-        contributor.on_config_changed(&session_store, &thread_store, &config, &disabled_config);
-    }
-    assert!(exposed_tools(&registry, &session_store, &thread_store).is_empty());
-    assert!(
-        registry.context_contributors()[0]
-            .contribute_thread_context(&session_store, &thread_store, &step_store)
-            .await
-            .is_empty()
-    );
-
     Ok(())
 }
 
@@ -470,22 +476,16 @@ async fn history_notes_require_an_openai_provider_and_codex_backend_auth() -> Te
                 .await;
         }
 
-        assert!(exposed_tools(&registry, &session_store, &thread_store).is_empty());
+        let step = ExtensionData::new("enabled-step");
+        step.insert(config.clone());
+        assert!(
+            registry.tool_contributors()[0]
+                .tools_for_step(&session_store, &thread_store, &step)
+                .is_empty()
+        );
     }
 
     Ok(())
-}
-
-fn exposed_tools(
-    registry: &ExtensionRegistry<Config>,
-    session_store: &ExtensionData,
-    thread_store: &ExtensionData,
-) -> Vec<Arc<dyn ToolExecutor>> {
-    registry
-        .tool_contributors()
-        .iter()
-        .flat_map(|contributor| contributor.tools(session_store, thread_store))
-        .collect()
 }
 
 fn tool_call(tool_name: ToolName, arguments: serde_json::Value) -> ToolCall<'static> {

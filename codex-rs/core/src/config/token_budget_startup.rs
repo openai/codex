@@ -15,6 +15,12 @@ pub struct TokenBudgetStartupConfig {
 }
 
 impl Config {
+    pub fn history_notes_enabled(&self) -> bool {
+        self.token_budget
+            .as_ref()
+            .is_some_and(|budget| budget.use_history_notes_extension)
+    }
+
     /// Captures configured preferences, removing any inherited startup activation first.
     pub(crate) fn prepare_token_budget_for_startup(&mut self) -> ConstraintResult<()> {
         if let Some(snapshot) = self.token_budget_startup_config.as_ref() {

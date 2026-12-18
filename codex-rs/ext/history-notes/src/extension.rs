@@ -44,11 +44,7 @@ impl HistoryNotesExtension {
                     runtime_auth: None,
                 })
             });
-        if config
-            .token_budget
-            .as_ref()
-            .is_some_and(|token_budget| token_budget.use_history_notes_extension)
-            && config.model_provider.is_openai()
+        if config.model_provider.is_openai()
             && auth.credentials.current_auth_uses_codex_backend()
             && let Some(context) = thread_store.get::<HttpContext>()
         {
@@ -61,6 +57,13 @@ impl HistoryNotesExtension {
             thread_store.remove::<HttpBackend>();
         }
     }
+}
+
+fn backend_if_enabled(thread: &ExtensionData, step: &ExtensionData) -> Option<Arc<HttpBackend>> {
+    if !step.get::<Config>()?.history_notes_enabled() {
+        return None;
+    }
+    thread.get::<HttpBackend>()
 }
 
 impl ThreadLifecycleContributor<Config> for HistoryNotesExtension {
@@ -99,10 +102,10 @@ impl ContextContributor for HistoryNotesExtension {
         &'a self,
         session_store: &'a ExtensionData,
         thread_store: &'a ExtensionData,
-        _step_store: &'a ExtensionData,
+        step_store: &'a ExtensionData,
     ) -> ExtensionFuture<'a, Vec<PromptFragment>> {
         Box::pin(async move {
-            let Some(backend) = thread_store.get::<HttpBackend>() else {
+            let Some(backend) = backend_if_enabled(thread_store, step_store) else {
                 return Vec::new();
             };
             let track_status = |status| {
@@ -148,17 +151,14 @@ impl ContextContributor for HistoryNotesExtension {
 }
 
 impl ToolContributor for HistoryNotesExtension {
-    fn tools(&self, _session: &ExtensionData, thread: &ExtensionData) -> Vec<Executor> {
-        history_notes_tools(thread.get::<HttpBackend>().as_deref(), /*step*/ None)
-    }
-
     fn tools_for_step(
         &self,
         _session: &ExtensionData,
         thread: &ExtensionData,
         step: &ExtensionData,
     ) -> Vec<Executor> {
-        history_notes_tools(thread.get::<HttpBackend>().as_deref(), Some(step))
+        let backend = backend_if_enabled(thread, step);
+        history_notes_tools(backend.as_deref(), Some(step))
     }
 }
 
