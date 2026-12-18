@@ -23,9 +23,11 @@ use super::MANUAL_APPROVAL_DEVELOPER_PREFIX;
 use super::TranscriptEntryLimits;
 use crate::ContextSection;
 use crate::ContextTarget;
+use crate::HistoryScope;
 use crate::SectionInput;
 use crate::collect_transcript;
 use crate::default_registry;
+use crate::registry_tests::ActorHistory;
 use crate::truncate_text;
 
 fn transcript_config() -> ConversationTranscriptConfig {
@@ -475,6 +477,15 @@ fn registered_transcript_filters_roles_and_preserves_node_repl_tool_attribution(
             items: collect_transcript(&history, &config),
         }]
     );
+    // The summary, user message, and manual approval precede the agent's own work.
+    let assistant_and_tools = &transcript_items(&sections[0])[3..];
+    assert_eq!(
+        collect_transcript(
+            &ActorHistory(&history, HistoryScope::Actor),
+            &transcript_config()
+        ),
+        assistant_and_tools
+    );
 }
 
 #[test]
@@ -838,6 +849,13 @@ fn encrypted_messages_preserve_order_and_budget_for_both_reviewers() {
         }],
         internal_chat_message_metadata_passthrough: None,
     };
+    let opaque = [message.clone()];
+    let actor = ActorHistory(&opaque, HistoryScope::Actor);
+    assert_eq!(
+        collect_transcript(&actor, &transcript_config()),
+        collect_transcript(&opaque, &transcript_config()),
+    );
+
     let call: ResponseItem = serde_json::from_value(serde_json::json!({
         "type": "function_call", "call_id": "call", "namespace": "team", "name": "send_message",
         "arguments": serde_json::json!({"target": "worker", "message": "opaque-parent-reply".repeat(80)}).to_string(),

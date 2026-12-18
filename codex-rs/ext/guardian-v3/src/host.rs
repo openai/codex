@@ -160,6 +160,7 @@ impl BoardSettings {
 }
 
 pub(super) struct PublishedBoard {
+    replay_actor_history: bool,
     pub(super) delivery: Arc<LiveDelivery>,
     retrieval: ReviewRetrieval,
 }
@@ -313,6 +314,7 @@ impl Host {
         let initial_position = cursor.position();
         let published = tree.board.get_or_init(|| PublishedBoard {
             delivery: Arc::new(LiveDelivery::from_cursor(cursor)),
+            replay_actor_history: matches!(start, IntakeStart::Initial(..)),
             retrieval: settings.retrieval.clone(),
         });
         let delivery = Arc::clone(&published.delivery);

@@ -195,6 +195,8 @@ impl Host {
         actors.push(Arc::downgrade(&reviewer));
         thread.insert_arc(Arc::clone(&reviewer));
         thread.insert(ShadowReviewer {
+            replay_actor_history: board.replay_actor_history
+                && variant == ShadowVariant::DedicatedTurn,
             variant,
             reviewer: reviewer.clone(),
             cancellation,

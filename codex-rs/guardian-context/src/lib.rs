@@ -230,6 +230,14 @@ pub struct SectionInput<'a> {
     pub node_repl: Option<&'a NodeReplContext<'a>>,
 }
 
+/// Selects evidence by its source, independently of the review target.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HistoryScope {
+    Conversation,
+    /// Actor evidence and its pending action. User authorization comes from the board.
+    Actor,
+}
+
 /// One response item with its retained provenance and host-owned metadata.
 pub type SectionHistoryItem<'a> = (
     &'a ResponseItem,
@@ -243,6 +251,11 @@ pub type SectionHistoryItem<'a> = (
 /// registered contributors can inspect the same history without cloning its
 /// response items or taking ownership away from the host.
 pub trait SectionHistory: Send + Sync {
+    /// Limits which sections and records may supply evidence from this snapshot.
+    fn scope(&self) -> HistoryScope {
+        HistoryScope::Conversation
+    }
+
     /// Returns borrowed response items in their original conversation order.
     fn items(&self) -> Box<dyn Iterator<Item = &ResponseItem> + Send + '_>;
 
@@ -365,7 +378,7 @@ impl std::error::Error for SectionError {}
 /// Ordered collection of independently scoped Guardian section contributors.
 #[derive(Clone, Default)]
 pub struct SectionRegistry {
-    contributors: Vec<Arc<dyn SectionContributor>>,
+    contributors: Vec<(&'static [HistoryScope], Arc<dyn SectionContributor>)>,
 }
 
 /// Shared, process-lifetime registry of built-in Guardian sections.
@@ -375,36 +388,52 @@ pub struct SectionRegistry {
 /// can reuse this registry across threads, model changes, and review targets.
 pub fn default_registry() -> &'static SectionRegistry {
     static REGISTRY: LazyLock<SectionRegistry> = LazyLock::new(|| {
+        use HistoryScope::Actor;
+        use HistoryScope::Conversation;
+        let request = &[Conversation, Actor];
         let mut registry = SectionRegistry::default();
         registry.register(reviews::PreviousReviewsSection);
         registry.register(trusted_tool::TrustedToolSection);
         registry.register(trusted_skills::TrustedSkillsSection);
         registry.register(RootConversationSection);
         registry.register(SenderUserMessagesSection);
-        registry.register(RetainedUserInstructionsSection);
+        registry.register_for(request, RetainedUserInstructionsSection);
         registry.register(TrustedUserAnswersSection);
-        registry.register(ConversationTranscriptSection);
+        registry.register_for(request, ConversationTranscriptSection);
         registry.register(images::TranscriptImagesSection);
         registry.register(node_repl::NodeReplEvidenceSection);
-        registry.register(permissions::PermissionContextSection);
-        registry.register(action::PlannedActionSection(SectionScope::Shared));
-        registry.register(action::PlannedActionSection(SectionScope::SyncOnly));
+        registry.register_for(request, permissions::PermissionContextSection);
+        registry.register_for(request, action::PlannedActionSection(SectionScope::Shared));
+        registry.register_for(
+            request,
+            action::PlannedActionSection(SectionScope::SyncOnly),
+        );
         registry
     });
     &REGISTRY
 }
 
 impl SectionRegistry {
-    /// Adds a contributor to the end of the section collection order.
+    /// Appends a contributor for conversation history.
     pub fn register(&mut self, contributor: impl SectionContributor + 'static) {
-        self.contributors.push(Arc::new(contributor));
+        self.register_for(&[HistoryScope::Conversation], contributor);
+    }
+
+    fn register_for(
+        &mut self,
+        sources: &'static [HistoryScope],
+        contributor: impl SectionContributor + 'static,
+    ) {
+        self.contributors.push((sources, Arc::new(contributor)));
     }
 
     /// Collects evidence for host transcript selection and shared composition.
     pub fn prepare(&self, input: &SectionInput<'_>) -> Result<CollectedContext, SectionError> {
-        Ok(CollectedContext {
-            sections: self.collect(input)?,
-        })
+        let mut sections = self.collect(input)?;
+        if input.history.scope() == HistoryScope::Actor && input.planned_action.is_some() {
+            sections.insert(/*index*/ 0, ContextSection::PendingActionIntro);
+        }
+        Ok(CollectedContext { sections })
     }
 
     /// Collects applicable sections in their original registration order.
@@ -412,10 +441,13 @@ impl SectionRegistry {
     /// Stops at the first error without returning any partial context. The host
     /// decides whether to fall back to synchronous review or deny approval.
     pub fn collect(&self, input: &SectionInput<'_>) -> Result<Vec<ContextSection>, SectionError> {
+        let source = input.history.scope();
         self.contributors
             .iter()
-            .filter(|contributor| contributor.scope().includes(input.target))
-            .filter_map(|contributor| contributor.contribute(input).transpose())
+            .filter(|(sources, contributor)| {
+                sources.contains(&source) && contributor.scope().includes(input.target)
+            })
+            .filter_map(|(_, contributor)| contributor.contribute(input).transpose())
             .collect()
     }
 }

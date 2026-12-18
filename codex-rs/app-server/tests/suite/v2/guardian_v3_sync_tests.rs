@@ -2,6 +2,7 @@
 use super::super::mcp_tool::wait_for_mcp_tool_call_completed;
 use super::sync_sessions::sync_config;
 use super::*;
+use app_test_support::create_escalated_command_execution_sse_response;
 use app_test_support::create_final_assistant_message_sse_response as assistant_response;
 use codex_app_server_protocol::GuardianApprovalReviewStatus;
 use codex_app_server_protocol::ItemGuardianApprovalReviewCompletedNotification;
@@ -44,6 +45,7 @@ async fn returning_to_auto_review_restarts_shadow_intake_without_replaying_histo
     skip_if_no_network!(Ok(()));
     const FIRST: &str = "Review the first release.";
     const PRIVATE: &str = "I will review the second release.";
+    const PRIVATE_REPLY: &str = "The second release is ready for your review.";
     const RESUME: &str = "Resume auto review.";
     const LATER: &str = "Review the third release.";
 
@@ -52,6 +54,13 @@ async fn returning_to_auto_review_restarts_shadow_intake_without_replaying_histo
     let later_routed = Arc::new(Notify::new());
     let notify_first = routed.clone();
     let notify_later = later_routed.clone();
+    let check = create_escalated_command_execution_sse_response(
+        vec!["echo".into(), "release".into()],
+        /*workdir*/ None,
+        /*timeout_ms*/ Some(5000),
+        "check-release",
+    )?;
+    let (send_shadow, mut shadows) = tokio::sync::mpsc::unbounded_channel();
     let requests = responses::mount_response_handler(&server, move |request| {
         let body = request.body_json();
         let text = if expects_field(&request, "routes") {
@@ -63,6 +72,15 @@ async fn returning_to_auto_review_restarts_shadow_intake_without_replaying_histo
                 notify_later.notify_one();
             }
             release_reply(&routing_input(&body))
+        } else if expects_field(&request, "outcome") {
+            if body["tools"].to_string().contains("guardian_board") {
+                send_shadow.send(body["input"].to_string()).unwrap();
+            }
+            r#"{"outcome":"allow","rationale":"Requested check."}"#.to_owned()
+        } else if request.body_contains_text(LATER) && !request.has_function_call("check-release") {
+            return responses::sse_response(check.clone());
+        } else if request.body_contains_text(PRIVATE) && !request.body_contains_text(RESUME) {
+            PRIVATE_REPLY.to_owned()
         } else {
             "Done.".to_owned()
         };
@@ -117,6 +135,14 @@ async fn returning_to_auto_review_restarts_shadow_intake_without_replaying_histo
         }
     }
     timeout(TIMEOUT, later_routed.notified()).await?;
+    let shadow = timeout(TIMEOUT, shadows.recv())
+        .await?
+        .expect("shadow review");
+    assert!(!shadow.contains(PRIVATE_REPLY));
+    // The live reviewer sees that same reply in the agent's history.
+    assert!(requests.requests().iter().any(|request| {
+        expects_field(request, "outcome") && request.body_contains_text(PRIVATE_REPLY)
+    }));
     app.shutdown_gracefully().await?;
     for request in requests
         .requests()

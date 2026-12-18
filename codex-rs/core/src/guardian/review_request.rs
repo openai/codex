@@ -338,7 +338,14 @@ impl ReviewHost for ReviewRuntime {
             && (store.is_none() || extensions.get::<Arc<dyn AttachedReviewer>>().is_none())
         {
             let (outcome, analytics) = attached
-                .attempt(session, prepared, &self.reasons, deadline, cancellation)
+                .attempt(
+                    session,
+                    prepared,
+                    &self.reasons,
+                    self.captured_actor_history.clone(),
+                    deadline,
+                    cancellation,
+                )
                 .await;
             return (outcome, analytics, None);
         }
@@ -377,7 +384,14 @@ impl ReviewHost for ReviewRuntime {
         drop(history);
         let (outcome, analytics) = if let Some(attached) = &prepared.attached {
             attached
-                .attempt(session, prepared, &self.reasons, deadline, cancellation)
+                .attempt(
+                    session,
+                    prepared,
+                    &self.reasons,
+                    self.captured_actor_history.clone(),
+                    deadline,
+                    cancellation,
+                )
                 .await
         } else {
             let authorization = ReviewAuthorization {

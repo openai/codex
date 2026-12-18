@@ -394,6 +394,7 @@ async fn prepare_attached_reviewer(
     }
     let runtime = ReviewRuntime {
         attached_reviewer: Some(reviewer),
+        captured_actor_history: Some(input.history.conversation_history_snapshot()),
         session: input.session,
         history_reset,
         context: input.context,

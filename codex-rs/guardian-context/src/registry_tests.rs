@@ -11,12 +11,25 @@ use super::ConversationTranscriptConfig;
 use super::ConversationTranscriptEntry;
 use super::ConversationTranscriptEntryKind;
 use super::ConversationTranscriptOptions;
+use super::HistoryScope;
 use super::SectionContributor;
 use super::SectionError;
 use super::SectionInput;
 use super::SectionRegistry;
 use super::SectionScope;
 use super::TranscriptEntryLimits;
+
+pub(super) struct ActorHistory<'a>(pub &'a [ResponseItem], pub HistoryScope);
+
+impl crate::SectionHistory for ActorHistory<'_> {
+    fn items(&self) -> Box<dyn Iterator<Item = &ResponseItem> + Send + '_> {
+        Box::new(self.0.iter())
+    }
+
+    fn scope(&self) -> HistoryScope {
+        self.1
+    }
+}
 
 struct TestContributor {
     outcome: Result<Option<&'static str>, SectionError>,
@@ -273,6 +286,18 @@ fn reused_registry_preserves_section_identity_and_source_roles() {
             images: None,
             node_repl: Some(&repl),
         };
+        // The same fully populated input supplies no authorization through actor history.
+        assert_eq!(
+            super::default_registry().collect(&SectionInput {
+                history: &ActorHistory(&history, HistoryScope::Actor),
+                ..input
+            }),
+            Ok(vec![
+                ContextSection::ConversationTranscript { items: Vec::new() },
+                permissions.section(target).unwrap().unwrap(),
+                ContextSection::PlannedAction(action.clone()),
+            ]),
+        );
         let context = super::default_registry().collect(&input).unwrap();
         assert!(!format!("{context:?}").contains("debug-secret"));
         let mut expected = vec![ContextSection::RootConversation {

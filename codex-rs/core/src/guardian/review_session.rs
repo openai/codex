@@ -13,6 +13,8 @@ pub(crate) use setup::run_guardian_review_session;
 
 #[path = "review_session_prompt.rs"]
 mod prompt_builder;
+pub(super) use prompt_builder::collect_prompt;
+pub(super) use prompt_builder::compose_prompt;
 
 #[path = "review_session_context.rs"]
 mod context_policy;
@@ -129,11 +131,11 @@ pub(crate) type GuardianReviewSessionManager =
 
 /// Opaque host session handle. Its state belongs to the existing context builder.
 pub struct GuardianReviewSession {
-    session: Arc<Session>,
+    pub(super) session: Arc<Session>,
     io: SessionIo,
     cancel_token: CancellationToken,
     reuse_key: GuardianReviewSessionReuseKey,
-    state: Mutex<GuardianReviewState>,
+    pub(super) state: Mutex<GuardianReviewState>,
 }
 
 fn had_prior_review_context(prompt_mode: &GuardianPromptMode) -> bool {

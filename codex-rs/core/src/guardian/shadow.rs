@@ -46,6 +46,7 @@ pub(in crate::guardian) fn start(
     let turn = live.context.turn();
     let config = &turn.config;
     if live.attached_reviewer.is_some()
+        || (observer.replay_actor_history && live.captured_actor_history.is_none())
         || !config.features.enabled(Feature::GuardianV3Shadow)
         || !config.features.enabled(Feature::GuardianV2)
         || !routes_approval_policy_to_guardian(
@@ -78,6 +79,9 @@ pub(in crate::guardian) fn start(
     );
     let deadline = ReviewDeadline::from_timeout(config.guardian_review_timeout);
     let mut shadow = live.clone();
+    if !observer.replay_actor_history {
+        shadow.captured_actor_history = None;
+    }
     shadow.attached_reviewer = Some(Arc::clone(&observer.reviewer));
     shadow.context.review_execution = None;
     let review_id = approval_id.to_owned();
@@ -109,13 +113,26 @@ pub(in crate::guardian) fn start(
                 return;
             }
         };
-        let Some(attached) = &mut prepared.attached else {
+        let Some(mut attached) = prepared.attached.take() else {
             return;
         };
         attached.config.spawn_config.feedback_enabled = false;
         // Drive a single attempt to completion, including cancellation and draining the session.
         // A retry could observe instructions that arrived after the live decision.
-        let (outcome, analytics, _evidence) = shadow.attempt(&prepared, deadline, &cancel).await;
+        if shadow.history_reset.is_cancelled() || cancel.is_cancelled() {
+            return;
+        }
+        let (outcome, analytics) = attached
+            .attempt(
+                &shadow.session,
+                &prepared,
+                &shadow.reasons,
+                shadow.captured_actor_history,
+                deadline,
+                &cancel,
+            )
+            .await;
+        drop(attached);
         drop(prepared);
         // Retirement can surface as a transport error or arrive during usage recording
         // after the verdict was validated. Keep completed verdicts in the comparison.

@@ -33,6 +33,8 @@ pub enum ContextSection<T = ConversationTranscriptEntry> {
     SenderUserMessages {
         items: Vec<String>,
     },
+    /// Starts a separate user message for the exact pending request and its permissions.
+    PendingActionIntro,
     PlannedAction(PlannedAction),
     PreviousReviews(PreviousReviews),
     TrustedTool(TrustedTool),

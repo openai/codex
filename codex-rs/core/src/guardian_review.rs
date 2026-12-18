@@ -123,6 +123,8 @@ impl ShadowVariant {
 
 /// Kept out of the authoritative reviewer slot so routing and prewarming stay unchanged.
 pub struct ShadowReviewer {
+    /// A restarted shadow excludes activity from when Auto Review was off.
+    pub replay_actor_history: bool,
     pub variant: ShadowVariant,
     pub reviewer: std::sync::Arc<dyn AttachedReviewer>,
     /// Cancels in-flight shadows on intake failure, shutdown or leaving Auto Review.

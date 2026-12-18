@@ -154,7 +154,7 @@ pub(crate) fn allocation_section(
         "retained_user_instructions" => ElasticSection::RetainedUserInstructions,
         "trusted_user_answers" => ElasticSection::TrustedUserAnswers,
         "sender_user_messages" => ElasticSection::SenderUserMessages,
-        "planned_action" => ElasticSection::PlannedAction,
+        "pending_action_intro" | "planned_action" => ElasticSection::PlannedAction,
         "previous_reviews" => ElasticSection::PreviousReviews,
         "trusted_tool" => ElasticSection::TrustedTools,
         "trusted_skills" => ElasticSection::TrustedSkills,

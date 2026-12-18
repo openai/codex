@@ -22,6 +22,7 @@ use codex_guardian_reviewer::run_before_review_deadline;
 #[cfg(test)]
 use codex_guardian_reviewer::run_with_retry;
 use codex_prompts::ResolvedModelMessages;
+use codex_protocol::openai_models::CatalogModel;
 use codex_protocol::openai_models::GuardianScope;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::ReviewDecision;
@@ -108,7 +109,7 @@ pub(super) struct GuardianReviewSessionConfig {
     pub(super) node_repl_policy: GuardianNodeReplPolicy,
     review_model: ReviewModel,
     deny_threshold_basis_points: Option<u16>,
-    default_reasoning_effort: Option<codex_protocol::openai_models::ReasoningEffort>,
+    pub(super) model_info: Arc<CatalogModel>,
 }
 
 /// Selects the thread's reviewer and leaves configuration resolution under the caller's deadline.
@@ -208,7 +209,7 @@ pub(super) async fn guardian_review_session_config(
             .map(|reviewer| reviewer.slug),
         deny_threshold_basis_points,
         review_model,
-        default_reasoning_effort: guardian_model_info.default_reasoning_level.clone(),
+        model_info: guardian_model_info,
     })
 }
 

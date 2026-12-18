@@ -204,12 +204,25 @@ pub(crate) fn decide_approval(
         }
         let retried = reasons.retry.is_some();
         let request = Arc::new(request);
+        // Capture the actor before the live verdict releases the pending call.
+        let capture = attached_reviewer.is_some()
+            || session
+                .services
+                .thread_extension_data
+                .get::<crate::guardian_review::ShadowReviewer>()
+                .is_some_and(|shadow| shadow.replay_actor_history);
+        let captured_actor_history = if capture {
+            Some(session.conversation_history_snapshot().await)
+        } else {
+            None
+        };
         let decision = codex_guardian_reviewer::ReviewRequest {
             model: Arc::clone(&context.model_info),
             turn_id: &turn.sub_id,
             serving_assessment: context.serving_assessment.as_ref().map(|value| value.requires_review),
             host: ReviewRuntime {
                 attached_reviewer,
+                captured_actor_history,
                 session: Arc::clone(&session),
                 history_reset: history_reset.clone(),
                 context: context.clone(),
