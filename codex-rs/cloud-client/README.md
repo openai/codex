@@ -13,10 +13,15 @@ custom CA and network policy handling; redirects are rejected. Tonic supplies
 gRPC framing, protobuf encoding, message bounds (64 MiB) and status/trailer handling.
 Bind factory policy before loading credentials; rebuild on login/account changes.
 
-`ResumeRequest.wait = false` acknowledges admission, not readiness. Requests are
-never retried by this crate: a timeout or disconnect can leave work admitted.
-`Attach` has no history snapshot or replay guarantee. Dropping it detaches without
-stopping the thread or answering approvals. Streams end after their first error.
+`ResumeRequest.wait = false` acknowledges admission, not readiness. A timeout or
+disconnect can leave work admitted, so this crate never retries mutations or Resume.
+If a malformed gRPC status retires the connection pool, `ReadThread`, `ListThreads`,
+`ListTurns`, `ListItems` and initial `Attach` setup retry once within the original deadline.
+`Attach` checks for buffered trailers without waiting for the first event. Once
+`attach()` returns, the caller can send a message even if the stream is still quiet.
+A later error ends the stream so the caller can reconnect and reload history.
+A new `Attach` only delivers live events and could miss the turn's completion.
+Dropping the stream detaches without stopping the thread or answering approvals.
 Resume and Attach setup have a 150-second local deadline; live streams have no idle
 deadline. Setup does not send a gRPC deadline that would expire a healthy stream.
 
@@ -48,7 +53,7 @@ History reads use native `ListTurns` (stored turn metadata) and `ListItems` (one
 turn or the whole thread). Calls return one page with forward/backward opaque
 cursors, preserve server order and retain raw responses and rows. Reuse a cursor
 with the same account, thread and filters. Keep the sort order for `next_cursor`
-and reverse it for `backwards_cursor`. Calls never paginate or retry automatically.
+and reverse it for `backwards_cursor`. Calls never paginate automatically.
 Items with an unknown variant or command source remain in the page with no typed summary.
 
 History pages and Attach have no shared revision or replay cursor. A page is not

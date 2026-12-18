@@ -98,7 +98,7 @@ impl Client {
         Ok(Some((thread, unread)))
     }
 
-    /// Returns one bounded native page. Read failures are not retried automatically.
+    /// Returns one bounded native page.
     pub async fn list_threads(&self, query: &ThreadListQuery) -> Result<ThreadPage, Error> {
         let (sort_key, section_id) = match &query.sort_key {
             ThreadSortKey::CreatedAt => (1, None),
@@ -107,7 +107,7 @@ impl Client {
             ThreadSortKey::SectionPosition(id) => (4, Some(id)),
         };
         let bytes = self
-            .raw_unary(
+            .read_unary(
                 wire::ListThreadsRequest {
                     cursor: query.cursor.clone(),
                     limit: query.limit,

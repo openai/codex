@@ -1,8 +1,8 @@
 //! Native client for Codex Cloud threads, using shared transport policy for gRPC and voice signaling.
 //!
-//! Credentials and account selection belong to the caller. Requests are never retried:
-//! a timeout or disconnect can leave Resume admitted. Attach delivers live events only;
-//! dropping its stream detaches without interrupting the thread or answering approvals.
+//! Credentials and account selection belong to the caller. Only reads and initial Attach
+//! setup may retry a malformed status. Resume and mutations may already have been admitted.
+//! Dropping a live stream detaches without interrupting the thread or answering approvals.
 
 mod activation;
 mod activation_wire;
@@ -95,9 +95,11 @@ pub use types::RpcStatus;
 use bytes::Bytes;
 use bytes::BytesMut;
 use codex_http_client::HttpClientFactory;
+use futures::FutureExt;
 use futures::StreamExt;
 use futures::stream::BoxStream;
 use prost::Message;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 use tonic::client::Grpc;
@@ -123,27 +125,22 @@ pub struct Client {
 }
 
 impl Client {
-    async fn raw_unary<T: prost::Message + Send + 'static>(
+    async fn read_unary<T: prost::Message + Clone + Send + 'static>(
         &self,
         value: T,
         path: &'static str,
     ) -> Result<bytes::Bytes, Error> {
-        let mut grpc = self.grpc.clone();
-        let mut request = tonic::Request::new(value);
-        *request.metadata_mut() =
-            tonic::metadata::MetadataMap::from_headers(self.credentials.headers.clone());
-        let response = tokio::time::timeout(
-            REQUEST_TIMEOUT,
-            grpc.unary(
-                request,
-                http::uri::PathAndQuery::from_static(path),
-                wire::RawResponseCodec::<T>(std::marker::PhantomData),
-            ),
-        )
+        transport::read_with_retry(&self.credentials, value, |request| async move {
+            self.grpc
+                .clone()
+                .unary(
+                    request,
+                    http::uri::PathAndQuery::from_static(path),
+                    wire::RawResponseCodec::<T>(std::marker::PhantomData),
+                )
+                .await
+        })
         .await
-        .map_err(|_| Error::Timeout)?
-        .map_err(Error::from)?;
-        Ok(response.into_inner())
     }
 
     pub fn new(
@@ -283,7 +280,7 @@ impl Client {
     }
 
     async fn read_thread_payload(&self, thread_id: &str) -> Result<Bytes, Error> {
-        self.raw_unary(
+        self.read_unary(
             wire::ThreadIdRequest {
                 thread_id: thread_id.to_owned(),
             },
@@ -410,30 +407,33 @@ impl Client {
         &self,
         thread_id: &str,
     ) -> Result<BoxStream<'static, Result<Event, Error>>, Error> {
-        let mut grpc = self.grpc.clone();
-        let mut request = tonic::Request::new(wire::ThreadIdRequest {
+        let request = wire::ThreadIdRequest {
             thread_id: thread_id.to_owned(),
-        });
-        *request.metadata_mut() =
-            tonic::metadata::MetadataMap::from_headers(self.credentials.headers.clone());
-        let response = tokio::time::timeout(
-            REQUEST_TIMEOUT,
-            grpc.server_streaming(
-                request,
-                http::uri::PathAndQuery::from_static(
-                    "/oaiproto.codex_app_server_backend.ThreadService/Attach",
-                ),
-                ProstCodec::<wire::ThreadIdRequest, wire::AttachResponse>::default(),
-            ),
-        )
-        .await
-        .map_err(|_| Error::Timeout)?
-        .map_err(Error::from)?;
-        let mut stream = response.into_inner();
+        };
+        let mut stream =
+            transport::read_with_retry(&self.credentials, request, |request| async move {
+                let mut response = self
+                    .grpc
+                    .clone()
+                    .server_streaming(
+                        request,
+                        http::uri::PathAndQuery::from_static(
+                            "/oaiproto.codex_app_server_backend.ThreadService/Attach",
+                        ),
+                        ProstCodec::<wire::ThreadIdRequest, wire::AttachResponse>::default(),
+                    )
+                    .await?
+                    .map(StreamExt::peekable);
+                // Check for trailers already available at setup without waiting for
+                // an idle thread or consuming its first event. Never retry after handoff.
+                let _ = Pin::new(response.get_mut()).peek().now_or_never();
+                Ok(response)
+            })
+            .await?;
         let thread_id = thread_id.to_owned();
         Ok(async_stream::try_stream! {
-            while let Some(message) = stream.message().await.map_err(Error::from)? {
-                yield match message.event.ok_or(Error::InvalidResponse)? {
+            while let Some(message) = stream.next().await {
+                yield match message?.event.ok_or(Error::InvalidResponse)? {
                     wire::Payload::Notification(bytes) => {
                         match TranscriptEvent::decode(&thread_id, &bytes)? {
                             Some(event) => Event::Transcript(Box::new(event)),

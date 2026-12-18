@@ -15,6 +15,7 @@ use std::convert::Infallible;
 use std::net::SocketAddr;
 use tokio::sync::mpsc;
 use tonic::body::Body;
+use tower::ServiceExt;
 
 struct Fixture {
     client: Client,
@@ -752,8 +753,16 @@ async fn matching_initial_and_final_ok_preserve_the_read_and_connection() {
     assert_request(&mut server, "ReadThread", b"\x0a\x01t").await;
 }
 
+fn malformed_header() -> http::Response<Body> {
+    http::Response::builder()
+        .header("content-type", "application/grpc")
+        .header("grpc-status", "invalid")
+        .body(Body::empty())
+        .unwrap()
+}
+
 #[tokio::test]
-async fn only_malformed_initial_status_retires_the_connection() {
+async fn only_malformed_status_retries_a_read_once_on_a_new_connection() {
     let header = |status| {
         http::Response::builder()
             .header("content-type", "application/grpc")
@@ -762,17 +771,20 @@ async fn only_malformed_initial_status_retires_the_connection() {
     let payload = frame(b"\x0a\x03\x72\x01t");
     let body = || Body::new(http_body_util::Full::new(payload.clone()));
     let denied = response(vec![payload.clone()], tonic::Status::permission_denied(""));
+    let bad_unknown = header("2")
+        .header("grpc-message", "%FF")
+        .body(Body::empty())
+        .unwrap();
+    let bad_trailers = bad_unknown.headers().clone();
     let mut server = fixture_responses(vec![
         header("0").body(body()).unwrap(),
         header("2")
             .header("grpc-message", "known%20error")
             .body(Body::empty())
             .unwrap(),
-        header("2")
-            .header("grpc-message", "%FF")
-            .body(Body::empty())
-            .unwrap(),
-        header("invalid").body(Body::empty()).unwrap(),
+        bad_unknown,
+        response_with_trailers(vec![], bad_trailers),
+        malformed_header(),
         header("0")
             .header("grpc-status-details-bin", "!!!")
             .body(Body::empty())
@@ -787,17 +799,117 @@ async fn only_malformed_initial_status_retires_the_connection() {
     .await;
     assert_eq!(server.client.read_thread_name("t").await.unwrap(), None);
     let first = assert_request(&mut server, "ReadThread", b"\x0a\x01t").await;
+    // A real UNKNOWN uses the original connection. Each pair of corrupt replies
+    // exhausts one read. The final denial must remain available for the next call.
     let mut peers = Vec::new();
-    for expected in [2, 2, 2, 2, 2, 2, 7] {
+    for (expected, attempts) in [(2, 1), (2, 2), (2, 2), (2, 2), (7, 1)] {
         let Error::Rpc(status) = server.client.read_thread_name("t").await.unwrap_err() else {
             panic!("expected RPC error");
         };
         assert_eq!(status.code, expected);
-        peers.push(assert_request(&mut server, "ReadThread", b"\x0a\x01t").await);
+        for _ in 0..attempts {
+            peers.push(assert_request(&mut server, "ReadThread", b"\x0a\x01t").await);
+        }
     }
     assert_eq!(first, peers[0]);
     assert_eq!(peers[0], peers[1]);
     assert!(peers[1..].windows(2).all(|p| p[0] != p[1]));
+}
+
+#[tokio::test]
+async fn malformed_attach_status_retries_before_delivering_events() {
+    let trailers = malformed_header().into_parts().0.headers;
+    for failure in [malformed_header(), response_with_trailers(vec![], trailers)] {
+        let expect_trailer = !failure.headers().contains_key("grpc-status");
+        let ok = response(vec![frame(b"\x0a\x03\x0a\x01n")], tonic::Status::ok(""));
+        let mut server = fixture_responses(vec![failure, ok]).await;
+        // Buffer trailers before tonic sees the headers, independent of TCP framing.
+        let (tx, mut polled) = mpsc::unbounded_channel();
+        let transport = server.client.http.transport();
+        let ready = transport.and_then(move |reply: http::Response<Body>| {
+            let tx = tx.clone();
+            async move {
+                let (parts, body) = reply.into_parts();
+                let frames = body.collect().await.unwrap().map_frame(move |frame| {
+                    tx.send(frame.is_trailers()).unwrap();
+                    frame
+                });
+                Ok(http::Response::from_parts(parts, Body::new(frames)))
+            }
+        });
+        let origin = server.client.model_catalog_url.join("/").unwrap();
+        server.client.grpc =
+            Grpc::with_origin(Transport::new(ready), origin.as_str().parse().unwrap());
+        let mut stream = server.client.attach("t").await.unwrap();
+        assert_eq!(polled.try_recv().unwrap(), expect_trailer);
+        let first = assert_request(&mut server, "Attach", b"\x0a\x01t").await;
+        let retry = assert_request(&mut server, "Attach", b"\x0a\x01t").await;
+        assert_ne!(first, retry);
+        assert!(matches!(
+            stream.next().await,
+            Some(Ok(Event::Notification(bytes))) if bytes == b"\x0a\x01n"[..]
+        ));
+        assert!(stream.next().await.is_none());
+    }
+}
+
+#[tokio::test]
+async fn malformed_status_does_not_repeat_thread_creation_or_activation() {
+    // One spare response makes even a fourth request observable by the fixture.
+    let mut server = fixture_responses((0..4).map(|_| malformed_header()).collect()).await;
+    let client = &server.client;
+    let request = ResumeRequest {
+        thread_id: "t".into(),
+        ..Default::default()
+    };
+    let prepared = client
+        .prewarm_default_thread(/*model*/ None, /*model_provider*/ None)
+        .await;
+    let resumed = client.resume(&request).await;
+    let Err(MutationError::OutcomeUnknown(activated)) = client.activate("t").await else {
+        panic!("expected an unconfirmed activation");
+    };
+    for error in [prepared.unwrap_err(), resumed.unwrap_err(), activated] {
+        assert!(matches!(error, Error::Rpc(RpcStatus { code: 2, .. })));
+    }
+    let prewarm = [
+        b"\x52\x04\x0a\x02\x0a\x00".as_slice(),
+        PREWARM_CODEX_PLUGINS,
+    ]
+    .concat();
+    assert_request(&mut server, "Prewarm", &prewarm).await;
+    assert_request(&mut server, "Resume", b"\x0a\x01t").await;
+    assert_request(&mut server, "UpdateConfig", &[56, 1, 0x92, 1, 1, b't']).await;
+    assert!(server.requests.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn dropping_a_retried_read_cancels_the_replacement_request() {
+    let (sender, dropped) = tokio::sync::oneshot::channel::<()>();
+    let stream = async_stream::stream! {
+        let _sender = sender;
+        yield Ok::<_, Infallible>(Frame::data(frame(b"\x0a\x03\x72\x01t")));
+        std::future::pending::<()>().await;
+    };
+    let mut server = fixture_responses(vec![
+        malformed_header(),
+        http::Response::builder()
+            .header("content-type", "application/grpc")
+            .body(Body::new(StreamBody::new(stream)))
+            .unwrap(),
+    ])
+    .await;
+    let client = server.client.clone();
+    tokio::select! {
+        result = client.read_thread_name("t") => panic!("completed before trailers: {result:?}"),
+        _ = async {
+            assert_request(&mut server, "ReadThread", b"\x0a\x01t").await;
+            assert_request(&mut server, "ReadThread", b"\x0a\x01t").await;
+        } => {}
+    }
+    let cancelled = tokio::time::timeout(Duration::from_secs(5), dropped).await;
+    assert!(cancelled.unwrap().is_err());
+    assert!(server.requests.try_recv().is_err());
 }
 
 #[tokio::test]

@@ -42,7 +42,7 @@ pub struct ListItemsRequest {
     pub turn_id: Option<String>,
     pub page: HistoryQuery,
 }
-/// One server page in server order. No automatic pagination, deduplication or retries.
+/// One server page in server order. No automatic pagination or deduplication.
 pub struct HistoryPage<T> {
     pub thread_id: String,
     pub data: Vec<T>,
@@ -117,7 +117,7 @@ impl Client {
         request: &ListTurnsRequest,
     ) -> Result<HistoryPage<HistoryTurn>, Error> {
         let payload = self
-            .raw_unary(
+            .read_unary(
                 wire::TurnsRequest {
                     thread_id: request.thread_id.clone(),
                     cursor: request.page.cursor.clone(),
@@ -144,7 +144,7 @@ impl Client {
         request: &ListItemsRequest,
     ) -> Result<HistoryPage<HistoryItem>, Error> {
         let payload = self
-            .raw_unary(
+            .read_unary(
                 wire::ItemsRequest {
                     thread_id: request.thread_id.clone(),
                     turn_id: request.turn_id.clone(),

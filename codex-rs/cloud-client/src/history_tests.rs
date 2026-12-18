@@ -201,6 +201,34 @@ async fn history_distinguishes_empty_pages_from_missing_wrappers_and_bad_rows() 
     }
 }
 #[tokio::test]
+async fn malformed_trailers_retry_the_same_history_page_and_discard_the_first_payload() {
+    let mut trailers = http::HeaderMap::new();
+    trailers.insert("grpc-status", http::HeaderValue::from_static("invalid"));
+    let mut fixture = fixture_responses(vec![
+        response_with_trailers(vec![frame(b"\x0a\x00\x12\x03old")], trailers),
+        response(vec![frame(b"\x0a\x00\x12\x03new")], tonic::Status::ok("")),
+    ])
+    .await;
+    let page = fixture
+        .client
+        .list_items(&ListItemsRequest {
+            thread_id: "t".into(),
+            turn_id: Some("u".into()),
+            page: HistoryQuery {
+                cursor: Some("c".into()),
+                ..Default::default()
+            },
+        })
+        .await
+        .unwrap();
+    assert_eq!(page.next_cursor.as_deref(), Some("new"));
+    let request = b"\x0a\x01t\x12\x01u\x1a\x01c\x28\x02";
+    let first = assert_request(&mut fixture, "ListItems", request).await;
+    let retry = assert_request(&mut fixture, "ListItems", request).await;
+    assert_ne!(first, retry);
+}
+
+#[tokio::test]
 async fn history_errors_preserve_status_without_retrying() {
     let mut fixture = fixture(response(
         vec![],

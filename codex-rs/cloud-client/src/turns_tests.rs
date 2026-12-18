@@ -618,6 +618,68 @@ async fn malformed_send_status_retires_the_connection_without_replaying_the_mess
 }
 
 #[tokio::test]
+async fn delayed_attach_error_after_a_send_requires_history_reload() {
+    let (release, wait) = tokio::sync::oneshot::channel();
+    let body = async_stream::stream! {
+        wait.await.unwrap();
+        let trailers = malformed_header().into_parts().0.headers;
+        yield Ok::<_, Infallible>(Frame::trailers(trailers));
+    };
+    let attach = http::Response::builder()
+        .header("content-type", "application/grpc")
+        .body(Body::new(StreamBody::new(body)))
+        .unwrap();
+    // ListTurns knows that the admitted turn "u" has already finished.
+    let completed = message(/*tag*/ 1, &message(/*tag*/ 1, b"\x22\x01u\x40\x01"));
+    let mut server = fixture_responses(vec![
+        attach,
+        response(vec![frame(&admitted(/*outcome*/ 1))], tonic::Status::ok("")),
+        response(vec![frame(&completed)], tonic::Status::ok("")),
+    ])
+    .await;
+
+    let mut events = tokio::time::timeout(Duration::from_secs(5), server.client.attach("t"))
+        .await
+        .expect("a quiet stream must open before the first event")
+        .unwrap();
+    let initial = assert_request(&mut server, "Attach", b"\x0a\x01t").await;
+    assert!(events.next().now_or_never().is_none());
+    let admission = server.client.add_user_message(&request()).await.unwrap();
+    let AdmissionOutcome::Started(turn) = admission.outcome else {
+        panic!("expected a started turn");
+    };
+    let (send, _) = server.requests.recv().await.unwrap();
+    assert!(send.uri.path().ends_with("/AddUserMessage"));
+
+    // A silent reattach could miss completion even before the first live event.
+    release.send(()).unwrap();
+    assert!(matches!(
+        events.next().await,
+        Some(Err(Error::Rpc(RpcStatus { code: 2, .. })))
+    ));
+    assert!(events.next().await.is_none());
+
+    let history = server
+        .client
+        .list_turns(&ListTurnsRequest {
+            thread_id: "t".into(),
+            page: HistoryQuery::default(),
+        })
+        .await
+        .unwrap();
+    let fresh = assert_request(&mut server, "ListTurns", b"\x0a\x01t\x20\x02").await;
+    assert_ne!(fresh, initial);
+    assert_eq!(
+        history.data[0].summary,
+        TurnSummary {
+            status: TurnStatus::Completed,
+            ..turn
+        }
+    );
+    assert!(server.requests.try_recv().is_err());
+}
+
+#[tokio::test]
 async fn late_missing_status_does_not_retire_the_replacement() {
     let (finish, wait) = tokio::sync::oneshot::channel();
     let delayed = async_stream::stream! {
