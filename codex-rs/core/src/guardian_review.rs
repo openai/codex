@@ -213,6 +213,7 @@ pub trait ShadowMail: Send + Sync {
         start: codex_protocol::turn_input::TurnStartOptions,
         deny_threshold_basis_points: Option<u16>,
         action: Vec<codex_protocol::models::ResponseItem>,
+        transcript: Option<Arc<ShadowTranscript>>,
     ) -> codex_extension_api::ExtensionFuture<
         'a,
         codex_guardian_reviewer::GuardianReviewSessionOutcome,

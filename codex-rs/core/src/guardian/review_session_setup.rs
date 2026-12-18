@@ -292,7 +292,7 @@ impl PreparedGuardianContext {
             io,
             cancel_token: cancellation,
             reuse_key: context,
-            state: Mutex::new(state),
+            state: Arc::new(Mutex::new(state)),
         }
     }
 }

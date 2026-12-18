@@ -22,7 +22,9 @@ use codex_guardian_reviewer::GuardianReviewState;
 use codex_guardian_reviewer::GuardianTranscriptSource;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::Result as CodexResult;
+use codex_protocol::protocol::InterAgentCommunication;
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
@@ -33,8 +35,36 @@ pub struct ShadowTranscript {
 }
 
 impl ShadowTranscript {
+    /// Confirmed assistant delivery can advance the revision without adding a transcript entry.
+    /// Use mailbox order only when both the transcript position and evidence revision tie.
+    pub fn latest_for_mail<'a>(
+        mail: &[&InterAgentCommunication],
+        review_author: &str,
+        pending: impl Iterator<Item = (&'a str, &'a Arc<Self>)>,
+    ) -> Option<Arc<Self>> {
+        let delivered: HashMap<_, _> = mail
+            .iter()
+            .filter(|message| message.author.as_str() == review_author)
+            .filter_map(|message| message.id.as_deref())
+            .zip(0usize..)
+            .collect();
+        if delivered.is_empty() {
+            return None;
+        }
+        pending
+            .filter_map(|(id, transcript)| Some((transcript, *delivered.get(id)?)))
+            .max_by_key(|(transcript, order)| {
+                (
+                    transcript.position(),
+                    transcript.capture.review_context_revision,
+                    *order,
+                )
+            })
+            .map(|(transcript, _)| Arc::clone(transcript))
+    }
+
     /// Overlapping requests advance through the same agent's history.
-    pub fn position(&self) -> (u64, usize) {
+    pub(super) fn position(&self) -> (u64, usize) {
         (
             self.capture.history_version,
             self.capture.sections.transcript_entries().len(),

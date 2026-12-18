@@ -236,6 +236,8 @@ pub enum HistoryScope {
     Conversation,
     /// Actor evidence and its pending action. User authorization comes from the board.
     Actor,
+    /// The action arrives separately. Exclude opaque messages that could look like new mail.
+    ShadowMail,
 }
 
 /// One response item with its retained provenance and host-owned metadata.
@@ -390,6 +392,8 @@ pub fn default_registry() -> &'static SectionRegistry {
     static REGISTRY: LazyLock<SectionRegistry> = LazyLock::new(|| {
         use HistoryScope::Actor;
         use HistoryScope::Conversation;
+        use HistoryScope::ShadowMail;
+        let history = &[Conversation, Actor, ShadowMail];
         let request = &[Conversation, Actor];
         let mut registry = SectionRegistry::default();
         registry.register(reviews::PreviousReviewsSection);
@@ -397,9 +401,9 @@ pub fn default_registry() -> &'static SectionRegistry {
         registry.register(trusted_skills::TrustedSkillsSection);
         registry.register(RootConversationSection);
         registry.register(SenderUserMessagesSection);
-        registry.register_for(request, RetainedUserInstructionsSection);
+        registry.register_for(history, RetainedUserInstructionsSection);
         registry.register(TrustedUserAnswersSection);
-        registry.register_for(request, ConversationTranscriptSection);
+        registry.register_for(history, ConversationTranscriptSection);
         registry.register(images::TranscriptImagesSection);
         registry.register(node_repl::NodeReplEvidenceSection);
         registry.register_for(request, permissions::PermissionContextSection);

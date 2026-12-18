@@ -135,7 +135,7 @@ pub struct GuardianReviewSession {
     io: SessionIo,
     cancel_token: CancellationToken,
     reuse_key: GuardianReviewSessionReuseKey,
-    pub(super) state: Mutex<GuardianReviewState>,
+    pub(super) state: Arc<Mutex<GuardianReviewState>>,
 }
 
 fn had_prior_review_context(prompt_mode: &GuardianPromptMode) -> bool {

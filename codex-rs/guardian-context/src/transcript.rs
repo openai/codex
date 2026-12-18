@@ -282,12 +282,15 @@ fn collect_transcript_for_review(
                     .iter()
                     .any(|part| matches!(part, AgentMessageInputContent::EncryptedContent { .. }))
                 {
-                    // Preserve ciphertext whole; preparation charges serialized bytes
-                    // and decides whether it fits the request's entry limits.
+                    let content = if scope == HistoryScope::ShadowMail {
+                        TranscriptContent::Text(TRANSCRIPT_OMISSION_NOTICE.to_owned())
+                    } else {
+                        TranscriptContent::NativeMessage(Box::new(item.clone()))
+                    };
                     let bytes = crate::budget::ByteCount::item(item);
                     entries.push(ConversationTranscriptEntry {
                         kind: ConversationTranscriptEntryKind::Assistant,
-                        content: TranscriptContent::NativeMessage(Box::new(item.clone())),
+                        content,
                         original_bytes: bytes,
                         retained_source: None,
                     });

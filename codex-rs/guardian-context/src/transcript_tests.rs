@@ -481,7 +481,7 @@ fn registered_transcript_filters_roles_and_preserves_node_repl_tool_attribution(
     let assistant_and_tools = &transcript_items(&sections[0])[3..];
     assert_eq!(
         collect_transcript(
-            &ActorHistory(&history, HistoryScope::Actor),
+            &ActorHistory(&history, HistoryScope::ShadowMail),
             &transcript_config()
         ),
         assistant_and_tools
@@ -850,10 +850,15 @@ fn encrypted_messages_preserve_order_and_budget_for_both_reviewers() {
         internal_chat_message_metadata_passthrough: None,
     };
     let opaque = [message.clone()];
-    let actor = ActorHistory(&opaque, HistoryScope::Actor);
+    let project = |scope| collect_transcript(&ActorHistory(&opaque, scope), &transcript_config());
     assert_eq!(
-        collect_transcript(&actor, &transcript_config()),
+        project(HistoryScope::Actor),
         collect_transcript(&opaque, &transcript_config()),
+    );
+    let omitted = project(HistoryScope::ShadowMail);
+    assert_eq!(
+        omitted[0].content,
+        crate::TranscriptContent::Text(super::TRANSCRIPT_OMISSION_NOTICE.to_owned())
     );
 
     let call: ResponseItem = serde_json::from_value(serde_json::json!({

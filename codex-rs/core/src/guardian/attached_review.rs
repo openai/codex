@@ -2,6 +2,7 @@
 //! Native retries take a new reservation under the original verdict deadline.
 use super::super::*;
 use super::PreparedApproval;
+use crate::guardian::ShadowTranscript;
 use crate::guardian::input_budget::PendingReviewContext;
 use crate::guardian::prompt::GuardianTranscriptHistory;
 use crate::guardian::review_session::PreparedVerdictTurn;
@@ -179,21 +180,34 @@ impl AttachedApproval {
                 )
                 .await
                 .map_err(GuardianReviewSessionOutcome::PromptBuildFailed)?;
-                if let Some(history) = actor_history {
-                    let collected = collect_prompt(
-                        parent,
-                        &approval.context,
-                        reasons,
-                        &approval.request,
-                        &config.spawn_config,
-                        GuardianTranscriptHistory::Actor(history.as_ref(), HistoryScope::Actor),
-                        /*reviewed_sequence*/ 0,
-                    )
-                    .await
-                    .map_err(GuardianReviewSessionOutcome::PromptBuildFailed)?;
-                    // Once the transcript owns the evidence, the shadow can stop
-                    // pinning the agent's history window while it waits for a verdict.
-                    drop(history);
+            }
+            let mut shadow = None;
+            if let Some(history) = actor_history {
+                let scope = if mail.is_some() {
+                    HistoryScope::ShadowMail
+                } else {
+                    HistoryScope::Actor
+                };
+                let collected = collect_prompt(
+                    parent,
+                    &approval.context,
+                    reasons,
+                    &approval.request,
+                    &config.spawn_config,
+                    GuardianTranscriptHistory::Actor(history.as_ref(), scope),
+                    /*reviewed_sequence*/ 0,
+                )
+                .await
+                .map_err(GuardianReviewSessionOutcome::PromptBuildFailed)?;
+                // Once the transcript owns the evidence, the shadow can stop
+                // pinning the agent's history window while it waits for a verdict.
+                drop(history);
+                if mail.is_some() {
+                    shadow = Some(Arc::new(ShadowTranscript {
+                        capture: collected,
+                        state: Arc::clone(&runtime.state),
+                    }));
+                } else {
                     let window = runtime.session.clone_history().await;
                     let reviewer_has_full_transcript = has_full_transcript(&window);
                     let mode = runtime
@@ -216,7 +230,14 @@ impl AttachedApproval {
                         reviewer_version: window.history_version(),
                         source: None,
                     };
-                    return Ok((runtime, mail, prompt.context, optional, Some(transcript)));
+                    return Ok((
+                        runtime,
+                        mail,
+                        prompt.context,
+                        optional,
+                        Some(transcript),
+                        None,
+                    ));
                 }
             }
             let action = crate::guardian::prompt::planned_action(
@@ -238,11 +259,11 @@ impl AttachedApproval {
                 approval.context.native_agent_history_enabled(),
             )
             .map_err(|err| GuardianReviewSessionOutcome::PromptBuildFailed(err.into()))?;
-            Ok((runtime, mail, action_context, optional, None))
+            Ok((runtime, mail, action_context, optional, None, shadow))
         };
         let prepared = run_before_review_deadline(deadline, Some(cancel), prepare).await;
         let result = async {
-            let (runtime, mail, action_context, optional, transcript) = prepared??;
+            let (runtime, mail, action_context, optional, transcript, shadow) = prepared??;
             let (outcome, disposition, included) = if let Some(mail) = mail {
                 let review_id = approval.context.review_id.as_deref().ok_or_else(|| {
                     GuardianReviewSessionOutcome::PromptBuildFailed(anyhow::anyhow!(
@@ -271,6 +292,7 @@ impl AttachedApproval {
                         review_turn_start(parent, &approval.context),
                         config.deny_threshold_basis_points,
                         action.into_messages(),
+                        shadow,
                     ),
                 )
                 .await?;

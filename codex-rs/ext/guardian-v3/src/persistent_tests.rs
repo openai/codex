@@ -24,6 +24,17 @@ fn replies() -> anyhow::Result<Replies> {
     Replies::new(&AgentPath::root(), CancellationToken::new())
 }
 
+impl Replies {
+    fn register<'a>(
+        &'a self,
+        review_id: &'a str,
+        message_id: &str,
+        threshold: Option<u16>,
+    ) -> (Pending<'a>, oneshot::Receiver<Outcome>) {
+        self.register_mail(review_id, message_id, threshold, /*transcript*/ None)
+    }
+}
+
 #[test]
 fn first_review_selects_the_verdict_schema_after_prewarm() -> anyhow::Result<()> {
     for (threshold, required) in [(None, "outcome"), (Some(7_000), "p_deny")] {
@@ -116,6 +127,7 @@ async fn pending_review_resolves_without_a_shutdown_event(crash: bool) -> anyhow
         TurnStartOptions::default(),
         /*deny_threshold_basis_points*/ None,
         Vec::new(),
+        /*transcript*/ None,
     );
     tokio::select! {
         _ = &mut review => panic!("review resolved before session exit"),

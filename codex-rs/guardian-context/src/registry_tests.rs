@@ -298,6 +298,15 @@ fn reused_registry_preserves_section_identity_and_source_roles() {
                 ContextSection::PlannedAction(action.clone()),
             ]),
         );
+        assert_eq!(
+            super::default_registry().collect(&SectionInput {
+                history: &ActorHistory(&history, HistoryScope::ShadowMail),
+                ..input
+            }),
+            Ok(vec![ContextSection::ConversationTranscript {
+                items: Vec::new()
+            }]),
+        );
         let context = super::default_registry().collect(&input).unwrap();
         assert!(!format!("{context:?}").contains("debug-secret"));
         let mut expected = vec![ContextSection::RootConversation {

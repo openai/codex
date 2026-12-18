@@ -365,6 +365,86 @@ fn optional_evidence(text: String) -> ResponseItem {
 }
 
 #[tokio::test]
+async fn one_mail_batch_keeps_confirmed_assistant_delivery_even_if_older_mail_arrives_last() {
+    let (session, turn) = crate::session::tests::make_session_and_context().await;
+    let session = Arc::new(session);
+    let turn_id = turn.sub_id.clone();
+    let context = crate::guardian::GuardianReviewContext::from(Arc::new(turn));
+    let (state, _) = GuardianReviewState::for_session(
+        GuardianReviewSessionKind::TrunkNew,
+        /*snapshot*/ None,
+        ReviewerSelection::ReuseIfAvailable,
+        /*parent_compaction*/ None,
+    );
+    let state = Arc::new(tokio::sync::Mutex::new(state));
+    let review = async |id: &str| {
+        let history = session.conversation_history_snapshot().await;
+        let capture = crate::guardian::prompt::collect_guardian_prompt_items_with_parent_turn(
+            &session,
+            crate::guardian::prompt::GuardianTranscriptHistory::Actor(
+                history.as_ref(),
+                codex_guardian_context::HistoryScope::ShadowMail,
+            ),
+            Some(&context),
+            Default::default(),
+            crate::guardian::GuardianApprovalRequest::RequestPermissions {
+                id: id.to_owned(),
+                environment_id: codex_exec_server::LOCAL_ENVIRONMENT_ID.to_owned(),
+                turn_id: turn_id.clone(),
+                reason: None,
+                permissions: Default::default(),
+            },
+            /*is_selected_exec_output*/ None,
+            /*reviewed_node_repl_evidence_sequence*/ 0,
+        )
+        .await
+        .unwrap();
+        let transcript = Arc::new(ShadowTranscript {
+            capture,
+            state: Arc::clone(&state),
+        });
+        let mut mail = codex_protocol::protocol::InterAgentCommunication::new(
+            codex_protocol::AgentPath::try_from("/root/review").unwrap(),
+            codex_protocol::AgentPath::root(),
+            Vec::new(),
+            "Review this action.".to_owned(),
+            /*trigger_turn*/ true,
+        );
+        mail.id = Some(session.context_ids.next_item("amsg"));
+        (mail, transcript)
+    };
+    let (first, older) = review("first").await;
+    let (recording, _) =
+        session.record_delivered_assistant_message(codex_history::RetainedUserMessage {
+            origin: codex_history::UserInputOrigin::User,
+            turn_id: turn_id.clone(),
+            message_id: Some("send".to_owned()),
+            text: "May I publish?".to_owned(),
+            complete: true,
+            phase: None,
+        });
+    recording.await.unwrap();
+    let (second, newer) = review("second").await;
+    assert_eq!(older.position(), newer.position());
+    assert!(older.capture.review_context_revision < newer.capture.review_context_revision);
+    let pending = [
+        (second.id.as_deref().unwrap(), &newer),
+        (first.id.as_deref().unwrap(), &older),
+    ];
+    for mail in [&second, &first] {
+        session
+            .input_queue
+            .enqueue_mailbox_communication(mail.clone().into(), Default::default());
+    }
+    let batch = session.input_queue.drain_mailbox();
+    let mail: Vec<_> = batch.iter().map(|entry| &*entry.communication).collect();
+    assert_eq!(mail, [&second, &first]);
+    let selected = ShadowTranscript::latest_for_mail(&mail, "/root/review", pending.into_iter())
+        .expect("one transcript for the two reviews");
+    assert!(Arc::ptr_eq(&selected, &newer));
+}
+
+#[tokio::test]
 async fn mail_can_retry_history_that_did_not_fit() -> anyhow::Result<()> {
     let (session, turn) = crate::session::tests::make_session_and_context().await;
     let session = Arc::new(session);

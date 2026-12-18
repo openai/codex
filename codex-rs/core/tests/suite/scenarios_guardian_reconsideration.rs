@@ -155,13 +155,20 @@ pub(super) fn format_guardian_exec_history(
     requests: &[responses::ResponsesRequest],
     test: &super::TestCodex,
 ) -> Result<String> {
-    let mut snapshot = context_snapshot::format_request_history_snapshot(
+    let snapshot = context_snapshot::format_request_history_snapshot(
         scenario,
         requests,
         &ContextSnapshotOptions::default().rewrite_known_segments(),
     );
+    normalize_guardian_exec_history(snapshot, test)
+}
+
+pub(super) fn normalize_guardian_exec_history(
+    snapshot: String,
+    test: &super::TestCodex,
+) -> Result<String> {
     let environment_id = &test.executor_environment().selection().environment_id;
-    snapshot = snapshot.replace(&format!("{environment_id:?}"), "\"<ENVIRONMENT>\"");
+    let mut snapshot = snapshot.replace(&format!("{environment_id:?}"), "\"<ENVIRONMENT>\"");
     for (pattern, replacement) in [
         (r"Chunk ID: [a-z0-9]+", "Chunk ID: <CHUNK_ID>"),
         (

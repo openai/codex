@@ -12,6 +12,7 @@ use codex_core::config::Config;
 use codex_core::guardian_review::GuardianReviewSession;
 use codex_core::guardian_review::OptionalReviewInputs;
 use codex_core::guardian_review::PreparedGuardianContext;
+use codex_core::guardian_review::ShadowTranscriptSource;
 use codex_extension_api::ExtensionRegistryBuilder;
 use codex_extension_api::IsolatedSessionExtensions;
 use codex_extension_api::SessionIsolation;
@@ -142,7 +143,9 @@ impl Conversation {
         let runtime = prepared
             .bind_thread(&spawned.thread, key, state, stop)
             .await;
-        if let Some(replies) = spawned.thread.thread_extension_data().get::<Replies>() {
+        let data = spawned.thread.thread_extension_data();
+        if let Some(replies) = data.get::<Replies>() {
+            data.insert::<Arc<dyn ShadowTranscriptSource>>(replies.clone());
             inbox.bind_recipient(PostRecipient {
                 thread: Arc::downgrade(&spawned.thread),
                 policy,
