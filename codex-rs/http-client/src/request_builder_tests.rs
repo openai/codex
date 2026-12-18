@@ -6,6 +6,16 @@ use crate::OutboundProxyPolicy;
 use pretty_assertions::assert_eq;
 
 #[test]
+fn same_origin_redirects_reject_a_transport_that_can_follow_redirects_internally() {
+    let pool = RouteAwareClientPool::new(
+        HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault),
+        ClientRouteClass::Api,
+    );
+    let request = pool.get("https://example.com").same_origin_redirects_only();
+    assert!(matches!(request.request, Err(HttpError::Build(_))));
+}
+
+#[test]
 fn request_draft_preserves_reqwest_url_auth_and_header_precedence() {
     let pool = RouteAwareClientPool::new(
         HttpClientFactory::new(OutboundProxyPolicy::RespectSystemProxy),

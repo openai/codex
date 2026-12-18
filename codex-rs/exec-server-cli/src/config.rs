@@ -2,8 +2,10 @@
 
 use anyhow::Context;
 use codex_app_server::in_process::EmbeddedNetworkPolicy;
-use codex_cloud_config::chatgpt_config_bundle_loader;
+use codex_cloud_config::managed_config_bundle_loader;
 use codex_cloud_config::managed_config_bundle_loader_for_auth;
+use codex_config::CloudConfigBundleLoader;
+use codex_config::ConfigLayerSource;
 use codex_config::LoaderOverrides;
 use codex_core::config::ConfigBuilder;
 use codex_core::config::ConfigLoadOptions;
@@ -88,7 +90,11 @@ pub(super) async fn load_exec_server_remote_auth_provider(
     config: &codex_core::config::Config,
     base_url: &str,
     use_agent_identity_auth: bool,
-) -> anyhow::Result<codex_api::SharedAuthProvider> {
+    plugin_config_builder: Option<ConfigBuilder>,
+) -> anyhow::Result<(
+    codex_api::SharedAuthProvider,
+    Option<Arc<codex_exec_server::ExecutorPluginConfig>>,
+)> {
     if use_agent_identity_auth {
         read_codex_access_token_from_env().ok_or_else(|| {
             anyhow::anyhow!("CODEX_ACCESS_TOKEN is required when --use-agent-identity-auth is set")
@@ -103,7 +109,7 @@ pub(super) async fn load_exec_server_remote_auth_provider(
                 "CODEX_ACCESS_TOKEN did not provide permitted Agent Identity authentication"
             );
         }
-        return Ok(codex_model_provider::auth_provider_from_auth(&auth));
+        return Ok((codex_model_provider::auth_provider_from_auth(&auth), None));
     }
 
     let (auth_manager, auth) = load_exec_server_remote_auth(
@@ -123,18 +129,80 @@ pub(super) async fn load_exec_server_remote_auth_provider(
     }
 
     if auth_manager.is_workload_identity_selected() {
-        Ok(codex_model_provider::auth_provider_from_auth_manager(
-            auth_manager,
-            &auth,
+        Ok((
+            codex_model_provider::auth_provider_from_auth_manager(auth_manager, &auth),
+            None,
         ))
     } else if auth.is_chatgpt_auth() {
-        Ok(exec_server_auth::chatgpt_auth_provider(
-            auth_manager,
-            &auth,
-        )?)
+        let owner = exec_server_auth::chatgpt_auth_provider(Arc::clone(&auth_manager), &auth)?;
+        let plugins = if let Some(builder) = plugin_config_builder {
+            executor_plugin_config(config, builder, auth_manager, Arc::clone(&owner)).await
+        } else {
+            None
+        };
+        Ok((owner, plugins))
     } else {
-        Ok(codex_model_provider::auth_provider_from_auth(&auth))
+        Ok((codex_model_provider::auth_provider_from_auth(&auth), None))
     }
+}
+
+async fn executor_plugin_config(
+    config: &codex_core::config::Config,
+    builder: ConfigBuilder,
+    auth_manager: Arc<AuthManager>,
+    owner: Arc<codex_exec_server::ReloadingChatgptAuthProvider>,
+) -> Option<Arc<codex_exec_server::ExecutorPluginConfig>> {
+    // Reconciliation updates the account's cache regardless of the launch directory.
+    let mut account_config;
+    let config = if config
+        .config_layer_stack
+        .layers_low_to_high()
+        .any(|layer| matches!(layer.name, ConfigLayerSource::Project { .. }))
+    {
+        account_config = builder
+            .fallback_cwd(Some(config.codex_home.to_path_buf()))
+            .without_project_context()
+            .build()
+            .await
+            .inspect_err(|_| {
+                tracing::warn!("failed to load account settings for plugin reconciliation")
+            })
+            .ok()?;
+        account_config.application_network_policy = config.application_network_policy.clone();
+        &account_config
+    } else {
+        config
+    };
+    let input = config.plugins_config_input();
+    if !input.plugins_enabled
+        || input
+            .config_layer_stack
+            .ensure_config_server_applied()
+            .is_err()
+    {
+        return None;
+    }
+    let Ok(plugins) = codex_core::plugins_manager_for_config_with_runtime_role(
+        config,
+        auth_manager,
+        codex_core::RuntimeRole::Executor,
+    )
+    .await
+    else {
+        tracing::warn!(
+            "disabling plugin reconciliation because runtime authentication setup failed"
+        );
+        return None;
+    };
+    let service = plugins.remote_plugin_service_config(&input);
+    codex_login::default_client::set_default_client_residency_requirement(
+        config.enforce_residency.value(),
+    );
+    Some(Arc::new(codex_exec_server::ExecutorPluginConfig::new(
+        service,
+        config.codex_home.to_path_buf(),
+        owner,
+    )))
 }
 
 pub(super) fn is_supported_exec_server_remote_auth(auth: &CodexAuth) -> bool {
@@ -180,7 +248,7 @@ pub(super) async fn load_exec_server_config(
     strict_config: bool,
     enable_cloud_config: bool,
     stdin_auth: Option<&CodexAuth>,
-) -> anyhow::Result<codex_core::config::Config> {
+) -> anyhow::Result<(codex_core::config::Config, ConfigBuilder)> {
     let cli_kv_overrides = root_config_overrides
         .parse_overrides()
         .map_err(anyhow::Error::msg)?;
@@ -206,17 +274,13 @@ pub(super) async fn load_exec_server_config(
         .await?;
         let bootstrap_auth_config = network_policy
             .bind_bootstrap_auth(bootstrap_auth_config(&codex_home, &bootstrap_config)?);
+        let requirements = bootstrap_config.config_layer_stack.requirements_toml();
         let cloud_config_bundle = if let Some(auth) = stdin_auth {
             anyhow::ensure!(
                 bootstrap_auth_config.allows_auth(auth),
                 "ChatGPT authentication is not permitted for this account"
             );
-            managed_config_bundle_loader_for_auth(
-                bootstrap_auth_config,
-                auth,
-                bootstrap_config.config_layer_stack.requirements_toml(),
-            )
-            .await?
+            managed_config_bundle_loader_for_auth(bootstrap_auth_config, auth, requirements).await?
         } else {
             let auth_manager = AuthManager::shared_from_auth_config_with_auth_modes(
                 bootstrap_auth_config.clone(),
@@ -224,7 +288,7 @@ pub(super) async fn load_exec_server_config(
                 REMOTE_AUTH_MODES.to_vec(),
             )
             .await?;
-            chatgpt_config_bundle_loader(
+            managed_config_bundle_loader(
                 auth_manager,
                 bootstrap_auth_config.chatgpt_base_url,
                 bootstrap_auth_config.codex_home,
@@ -232,16 +296,22 @@ pub(super) async fn load_exec_server_config(
                     .auth_route_config
                     .bootstrap_http_client_factory()
                     .clone(),
+                requirements,
+                /*previous*/ None,
             )
+            .await
         };
-        builder = builder.cloud_config_bundle(cloud_config_bundle);
+        // Registration and plugin reconciliation must use the same managed settings.
+        builder = builder.cloud_config_bundle(CloudConfigBundleLoader::from_snapshot(
+            cloud_config_bundle.get_snapshot().await,
+        ));
     }
-    let mut config = builder.build().await?;
+    let mut config = builder.clone().build().await?;
     if stdin_auth.is_some() {
         config.config_layer_stack.ensure_config_server_applied()?;
     }
     EmbeddedNetworkPolicy::default().activate(&mut config);
-    Ok(config)
+    Ok((config, builder))
 }
 
 async fn load_exec_server_remote_auth(

@@ -246,8 +246,7 @@ impl PluginsConfigInput {
         self
     }
 
-    /// Shares lazy route-aware connection pools across this input and its clones.
-    /// Runtime mode strips sensitive headers on cross-origin redirects.
+    /// Authenticated requests stay on the configured Plugin Service origin.
     pub fn remote_plugin_service_config(
         &self,
         runtime_auth: Option<(RuntimeAuthSlot, RuntimeAuthMode)>,

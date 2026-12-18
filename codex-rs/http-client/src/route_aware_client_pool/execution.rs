@@ -28,6 +28,7 @@ use crate::route_aware_redirect::is_redirect;
 use crate::route_aware_redirect::redirect_request;
 use crate::route_aware_redirect::redirect_url;
 use crate::route_aware_redirect::remove_sensitive_headers;
+use crate::route_aware_redirect::same_origin;
 use crate::tls_backend_fallback::should_retry_with_rustls;
 #[cfg(windows)]
 use crate::windows_proxy_auth::ProxyPipe;
@@ -109,6 +110,7 @@ impl RouteAwareClientPool {
                         request,
                         headers,
                         private_body: draft.private_body,
+                        same_origin_redirects_only: draft.same_origin_redirects_only,
                     }
                     .build(&client)?;
                     request_url = request.url().to_string();
@@ -225,6 +227,9 @@ impl RouteAwareClientPool {
             }
             if redirects >= MAX_REDIRECTS {
                 return Err(RouteAwareRequestError::TooManyRedirects);
+            }
+            if draft.same_origin_redirects_only && !same_origin(&current_url, &next_request_url) {
+                return Err(crate::NetworkPolicyDenied::Destination.into());
             }
             remove_sensitive_headers(
                 next_request.headers_mut(),

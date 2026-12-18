@@ -12,8 +12,11 @@ pub(crate) mod test_support;
 use crate::config::Config;
 use codex_core_plugins::PluginsManager;
 use codex_login::AuthManager;
+use codex_runtime_agent_instance::RuntimeAuthManager;
+use codex_runtime_agent_instance::RuntimeRole;
 use codex_skills_extension::HostSkillsService;
 use std::sync::Arc;
+use std::sync::OnceLock;
 
 pub(crate) use codex_plugin::PluginCapabilitySummary;
 
@@ -51,6 +54,16 @@ pub async fn plugins_manager_for_config_with_runtime(
     config: &Config,
     auth_manager: Arc<AuthManager>,
 ) -> anyhow::Result<PluginsManager> {
+    plugins_manager_for_config_with_runtime_role(config, auth_manager, RuntimeRole::Orchestrator)
+        .await
+}
+
+/// Register standalone plugin requests under the calling process's runtime role.
+pub async fn plugins_manager_for_config_with_runtime_role(
+    config: &Config,
+    auth_manager: Arc<AuthManager>,
+    role: RuntimeRole,
+) -> anyhow::Result<PluginsManager> {
     if !config
         .features
         .enabled(codex_features::Feature::RuntimeAgentInstances)
@@ -62,12 +75,13 @@ pub async fn plugins_manager_for_config_with_runtime(
         return Ok(plugins_manager_for_config(config, auth_manager));
     }
     let installation_id = crate::resolve_installation_id(&config.codex_home).await?;
-    let runtime = crate::runtime_auth::build_runtime_auth_manager(
-        config,
+    let runtime = RuntimeAuthManager::for_codex_with_role(
         Arc::clone(&auth_manager),
+        &config.chatgpt_base_url,
         &installation_id,
+        role,
     );
-    let slot = Arc::new(runtime.map(std::sync::OnceLock::from).unwrap_or_default());
+    let slot = Arc::new(OnceLock::from(Arc::new(runtime)));
     Ok(PluginsManager::new_with_options(
         config.codex_home.to_path_buf(),
         Some(codex_protocol::protocol::Product::Codex),

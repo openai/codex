@@ -248,7 +248,7 @@ impl ExecServerCommand {
             } else {
                 ParentLifetime::Independent
             };
-            let config = match &mut parent_lifetime {
+            let (config, config_builder) = match &mut parent_lifetime {
                 ParentLifetime::MonitoredStdin(closed) => tokio::select! {
                     biased;
                     _ = closed => return Ok(()),
@@ -262,6 +262,7 @@ impl ExecServerCommand {
             let telemetry_config = (!self.executor_credential_stdin).then_some(&config);
             let (_otel, telemetry) = exec_server_telemetry::init(telemetry_config);
             let mut credential_provider = None;
+            let mut plugin_config = None;
             let auth_provider: codex_api::SharedAuthProvider = if self.executor_credential_stdin {
                 let ExecutorCredentialPipe {
                     provider,
@@ -290,12 +291,15 @@ impl ExecServerCommand {
             } else if let Some(provider) = registration_auth {
                 provider
             } else {
-                load_exec_server_remote_auth_provider(
+                let (provider, plugins) = load_exec_server_remote_auth_provider(
                     &config,
                     &base_url,
                     self.use_agent_identity_auth,
+                    self.command.is_none().then_some(config_builder),
                 )
-                .await?
+                .await?;
+                plugin_config = plugins;
+                provider
             };
             let mut remote_config = codex_exec_server::RemoteEnvironmentConfig::new_with_transport(
                 base_url,
@@ -318,6 +322,9 @@ impl ExecServerCommand {
                 remote_config = remote_config.with_executor_credential_auth()?;
             } else if self.chatgpt_token_stdin {
                 remote_config = remote_config.with_registry_bearer_redaction();
+            }
+            if let Some(plugin_config) = plugin_config {
+                remote_config = remote_config.with_plugin_config(plugin_config);
             }
             if let Some(name) = self.name {
                 remote_config.name = name;
@@ -383,7 +390,8 @@ impl ExecServerCommand {
                 enable_cloud_config,
                 /*stdin_auth*/ None,
             )
-            .await;
+            .await
+            .map(|(config, _)| config);
             let config = if strict_config {
                 Some(config_result?)
             } else {

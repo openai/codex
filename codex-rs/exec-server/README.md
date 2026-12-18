@@ -269,6 +269,58 @@ Handshake acknowledgement notification sent by the client after a successful
 Params are currently ignored. Sending any other notification method is treated
 as an invalid request.
 
+### `plugin/reconcile`
+
+Executors registered with `--remote` using local ChatGPT auth advertise
+`environmentInfo.capabilities.pluginReconcile` when plugins are enabled, required
+managed configuration is loaded, and Plugin Service authentication is configured.
+Reconciliation uses account settings and ignores the launch directory's project config.
+Startup and DiscoveryV2 do not fetch plugins.
+
+The RPC accepts no credentials. Inventory and signing-key requests use
+the configured residency requirement and registration account. On managed CaaS
+containers, the proxy can supply credentials for the local placeholder.
+By default, Plugin Service receives the ChatGPT bearer and account ID.
+When runtime authentication applies, `dual_header` adds a signed assertion and
+`assertion_only` replaces the bearer with the assertion. A failed assertion
+never falls back to the bearer. Bundle downloads omit these credentials.
+
+Both outbound and inbound Noise connections use the registration account.
+Restart and register again after switching accounts.
+Standalone stdio and WebSocket listeners and other registration credentials
+do not expose this RPC. Forwarding delegates to the destination server.
+
+An executor registration serializes reconciliation across its connections.
+App-server coordinates its remote writers independently. Both stage a complete
+plugin directory with its receipt, move the old entry aside, and publish only
+if the destination is still absent. Cleanup touches only the detached entry.
+A reader can briefly miss a plugin. A crash during replacement can leave it
+missing until a later successful reconcile. Concurrent updates can leave an
+older version active. Older clients that prune live versions can still race.
+
+Send `{}`. The executor reads the full installed inventory for the account and
+product. An explicit `release.requires_executor: false` leaves cached files
+untouched. If the flag is true or omitted, the shared reconciler reuses a
+matching remote ID and version or downloads and verifies the bundle. Release
+metadata can omit an implicit `.mcp.json`.
+
+Both servers assume local and image-baked plugins have distinct `name@marketplace`
+IDs from remote plugins. For an eligible release with a matching ID and no
+receipt, they write the receipt if the version matches and download the bundle
+if it differs. In remote marketplaces, both servers prune unlisted bundles with
+valid or malformed receipts and preserve unlisted bundles without receipts.
+Config and hook trust are left alone.
+The result is `{ "changed": true, "failedRemotePluginIds": [] }`. A listing
+error fails the RPC before changing installed bundles. Bundle failures are reported by ID.
+For the same marketplace and plugin name, the last successfully prepared
+executor bundle in service order wins. A required bundle with a malformed
+receipt is reinstalled even if the version matches.
+
+Await `Environment::reconcile_plugins()` before invalidating the caller's DiscoveryV2 cache.
+Discovery continues while inventory and bundles are downloaded and staged.
+It waits across sessions while the executor commits cache changes. Use concurrent
+request dispatch for unrelated work on the same connection during reconciliation.
+
 ### `process/start`
 
 Starts a new managed process.

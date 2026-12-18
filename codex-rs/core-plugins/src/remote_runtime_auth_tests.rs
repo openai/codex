@@ -26,7 +26,7 @@ use wiremock::matchers::header;
 use wiremock::matchers::path;
 
 #[tokio::test]
-async fn plugin_runtime_auth_shares_registration_and_strips_cross_origin_auth() {
+async fn plugin_runtime_auth_shares_registration_and_rejects_cross_origin_redirects() {
     for (mode, pooled) in [
         (RuntimeAuthMode::DualHeader, false),
         (RuntimeAuthMode::AssertionOnly, false),
@@ -35,13 +35,6 @@ async fn plugin_runtime_auth_shares_registration_and_strips_cross_origin_auth() 
     ] {
         let server = MockServer::start().await;
         let destination = MockServer::start().await;
-        Mock::given(path("/"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "enabled": true, "plugins": [],
-            })))
-            .expect(1)
-            .mount(&destination)
-            .await;
         Mock::given(path("/agent/register"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "runtime_agent_instance_id": "runtime-plugins", "agent_host_id": "host-a",
@@ -170,18 +163,14 @@ async fn plugin_runtime_auth_shares_registration_and_strips_cross_origin_auth() 
         )
         .await
         .unwrap();
-        fetch_recommended_plugins(&config, Some(&auth))
-            .await
-            .unwrap();
-        let redirected = destination.received_requests().await.unwrap();
-        assert_eq!(redirected.len(), 1);
-        assert!(!redirected[0].headers.contains_key("authorization"));
-        assert!(
-            !redirected[0]
-                .headers
-                .contains_key("x-openai-agent-assertion")
-        );
-        destination.verify().await;
+        assert!(matches!(
+            fetch_recommended_plugins(&config, Some(&auth)).await,
+            Err(RemotePluginCatalogError::Request {
+                source: RouteAwareRequestError::Policy(NetworkPolicyDenied::Destination),
+                ..
+            })
+        ));
+        assert!(destination.received_requests().await.unwrap().is_empty());
         let url = format!("{}/backend-api/ps/plugins/signing-keys", server.uri());
         let clients = RemotePluginClientCache::new(factory.clone());
         let service = |runtime| {

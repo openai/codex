@@ -148,7 +148,7 @@ pub(super) fn insert_referer(
     }
 }
 
-fn same_origin(previous: &reqwest::Url, next: &reqwest::Url) -> bool {
+pub(super) fn same_origin(previous: &reqwest::Url, next: &reqwest::Url) -> bool {
     previous.scheme() == next.scheme()
         && previous.host_str() == next.host_str()
         && previous.port_or_known_default() == next.port_or_known_default()

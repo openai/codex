@@ -49,6 +49,7 @@ tikv-jemallocator = { workspace = true }
 [dev-dependencies]
 assert_matches = { workspace = true }
 chrono = { workspace = true }
+codex-exec-server-test-support = { workspace = true }
 codex-utils-cargo-bin = { workspace = true }
 codex-utils-process = { workspace = true }
 futures = { workspace = true }

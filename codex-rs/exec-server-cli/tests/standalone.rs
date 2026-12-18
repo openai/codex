@@ -194,6 +194,7 @@ async fn standalone_initializes_reports_version_and_runs_helpers() -> anyhow::Re
         assert_eq!(response["id"], 1);
         assert!(response["result"]["sessionId"].is_string(), "{response}");
         let environment = response["result"]["environmentInfo"].clone();
+        assert!(environment["capabilities"].get("pluginReconcile").is_none());
         assert_eq!(environment["executorVersion"], env!("CARGO_PKG_VERSION"));
         let initialized = json!({"method": "initialized", "params": {}});
         let info = json!({"id": 2, "method": "environment/info", "params": {}});
@@ -203,6 +204,12 @@ async fn standalone_initializes_reports_version_and_runs_helpers() -> anyhow::Re
         let response: Value =
             serde_json::from_str(&stdout.next_line().await?.context("environment response")?)?;
         assert_eq!(response, json!({"id": 2, "result": environment}));
+
+        let reconcile = json!({"id": 5, "method": "plugin/reconcile", "params": {}});
+        stdin.write_all(format!("{reconcile}\n").as_bytes()).await?;
+        let response: Value =
+            serde_json::from_str(&stdout.next_line().await?.context("reconcile response")?)?;
+        assert_eq!(response["error"]["code"], -32601);
 
         let file = directory.path().join("readable.txt");
         std::fs::write(&file, "ok")?;

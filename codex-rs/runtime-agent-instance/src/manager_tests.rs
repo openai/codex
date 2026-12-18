@@ -1,7 +1,6 @@
 //! Exercise shared bootstrap against HTTP and the existing external credential-provider boundary.
 
 use super::*;
-use crate::RuntimeRole;
 use base64::Engine;
 use codex_api::AuthError;
 use codex_features::RuntimeAuthMode;
@@ -112,6 +111,31 @@ fn oauth(session: Option<&str>, token: &str) -> CodexAuth {
         /*chatgpt_plan_type*/ None,
     )
     .unwrap()
+}
+
+#[tokio::test]
+async fn codex_registration_sends_the_default_or_requested_role() {
+    let credentials = AuthManager::from_auth_for_testing(oauth(Some("session-a"), "token"));
+    let base_url = "https://chatgpt.com/backend-api";
+    let installation_id = Uuid::new_v4();
+    let id = installation_id.to_string();
+    let default = RuntimeAuthManager::for_codex(Arc::clone(&credentials), base_url, &id);
+    let executor =
+        RuntimeAuthManager::for_codex_with_role(credentials, base_url, &id, RuntimeRole::Executor);
+    for (mut manager, role) in [(default, "orchestrator"), (executor, "executor")] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(body_partial_json(json!({"metadata": {"role": role}})))
+            .respond_with(registered)
+            .expect(1)
+            .mount(&server)
+            .await;
+        Arc::get_mut(&mut manager.login).unwrap().registration = RegistrationTarget::Explicit {
+            host: AgentHostAuthorization::InstallationId { installation_id },
+            url: format!("{}/agent/register", server.uri()).parse().unwrap(),
+        };
+        manager.auth().await.unwrap();
+    }
 }
 
 #[tokio::test]

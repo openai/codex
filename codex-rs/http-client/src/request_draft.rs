@@ -21,6 +21,7 @@ pub(crate) struct RequestDraft {
     pub(crate) request: reqwest::Request,
     pub(crate) headers: Vec<HeaderUpdate>,
     pub(crate) private_body: bool,
+    pub(crate) same_origin_redirects_only: bool,
 }
 
 /// Streaming preserves the exact length but prevents reqwest from replaying the body on redirects.
@@ -41,6 +42,7 @@ impl From<reqwest::Request> for RequestDraft {
             request,
             headers,
             private_body: false,
+            same_origin_redirects_only: false,
         }
     }
 }

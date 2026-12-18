@@ -7,6 +7,7 @@ use crate::RuntimeAuth;
 use crate::RuntimeAuthBinding;
 use crate::RuntimeAuthError;
 use crate::RuntimeRegistrationMetadata;
+use crate::RuntimeRole;
 use crate::binding::RegistrationTarget;
 use codex_login::AuthManager;
 use codex_login::AuthRuntimeConfig;
@@ -86,6 +87,20 @@ impl RuntimeAuthManager {
         chatgpt_base_url: &str,
         installation_id: &str,
     ) -> Self {
+        Self::for_codex_with_role(
+            credentials,
+            chatgpt_base_url,
+            installation_id,
+            RuntimeRole::Orchestrator,
+        )
+    }
+
+    pub fn for_codex_with_role(
+        credentials: Arc<AuthManager>,
+        chatgpt_base_url: &str,
+        installation_id: &str,
+        role: RuntimeRole,
+    ) -> Self {
         Self::for_chatgpt(
             credentials,
             installation_id.to_owned(),
@@ -93,7 +108,7 @@ impl RuntimeAuthManager {
             RuntimeRegistrationMetadata {
                 harness: Some("codex".to_string()),
                 harness_version: Some(env!("CARGO_PKG_VERSION").to_string()),
-                role: crate::RuntimeRole::Orchestrator,
+                role,
             },
         )
     }

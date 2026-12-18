@@ -116,6 +116,7 @@ async fn runtime_bundle_download_follows_redirect_without_actor_auth() {
     assert_eq!(requests.len(), 2);
     for request in requests {
         assert!(!request.headers.contains_key("authorization"));
+        assert!(!request.headers.contains_key("chatgpt-account-id"));
         assert!(!request.headers.contains_key("x-openai-agent-assertion"));
     }
 }

@@ -79,6 +79,19 @@ impl RequestBuilder {
         matches!(&self.backend, HttpClientBackend::Routed(pool) if pool.protects_sensitive_headers())
     }
 
+    pub fn same_origin_redirects_only(self) -> Self {
+        let protected = self.protects_sensitive_headers();
+        self.map(|request| {
+            if !protected {
+                return Err(HttpError::Build(
+                    "same-origin redirects require sensitive header protection".into(),
+                ));
+            }
+            request.same_origin_redirects_only = true;
+            Ok(())
+        })
+    }
+
     pub fn headers(self, headers: HeaderMap) -> Self {
         self.map(|request| {
             request.extend_headers(headers);
