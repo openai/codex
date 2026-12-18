@@ -17,6 +17,7 @@ use wiremock::ResponseTemplate;
 use wiremock::matchers::header;
 
 use super::*;
+use crate::EnvironmentRegistryRegistrationRequest;
 use crate::NoiseChannelIdentity;
 use crate::NoiseChannelPublicKey;
 use crate::relay::HarnessKeyValidator;
@@ -101,7 +102,13 @@ async fn registry_deadline_covers_initial_auth_refresh_and_retry() -> anyhow::Re
             let key = NoiseChannelIdentity::generate()?.public_key();
             let task = tokio::spawn(async move {
                 if operation == "register" {
-                    client.register_environment("env", &key).await.map(|_| ())
+                    client
+                        .register_environment(
+                            "env",
+                            &EnvironmentRegistryRegistrationRequest::new(key),
+                        )
+                        .await
+                        .map(|_| ())
                 } else {
                     client.connect_environment("env", key).await.map(|_| ())
                 }
@@ -165,7 +172,12 @@ async fn noise_registry_operations_retry_with_new_credentials() -> anyhow::Resul
         client.auth_mode = auth_mode;
         match operation {
             "register" => {
-                client.register_environment_with_retry("env", &key).await?;
+                client
+                    .register_environment_with_retry(
+                        "env",
+                        &EnvironmentRegistryRegistrationRequest::new(key),
+                    )
+                    .await?;
             }
             "connect" => {
                 client.connect_environment("env", key).await?;

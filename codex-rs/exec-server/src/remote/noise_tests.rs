@@ -130,7 +130,10 @@ async fn registry_requests_do_not_log_sensitive_urls_or_response_headers() -> Re
         format!("{registry_url}/registry-path-secret?registry_token=registry-query-secret");
     let client = EnvironmentRegistryClient::new(registry_url, static_registry_auth_provider())?;
     client
-        .register_environment("environment-requested", &executor_public_key)
+        .register_environment(
+            "environment-requested",
+            &EnvironmentRegistryRegistrationRequest::new(executor_public_key),
+        )
         .await?;
     client
         .connect_environment("environment-requested", harness_public_key.clone())

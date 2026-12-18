@@ -8,6 +8,9 @@ use crate::NoiseChannelPublicKey;
 pub struct EnvironmentRegistryRegistrationRequest {
     pub security_profile: String,
     pub executor_public_key: NoiseChannelPublicKey,
+    /// Refresh this registration only if it still belongs to this executor.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub executor_registration_id: Option<String>,
 }
 
 /// Environment registry response returned after executor registration.

@@ -1,6 +1,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
+use std::time::SystemTime;
+use std::time::UNIX_EPOCH;
 
 use codex_api::AuthProvider;
 use codex_api::SharedAuthProvider;
@@ -155,11 +157,11 @@ impl EnvironmentRegistryClient {
     async fn register_environment(
         &self,
         environment_id: &str,
-        executor_public_key: &NoiseChannelPublicKey,
+        registration: &EnvironmentRegistryRegistrationRequest,
     ) -> Result<EnvironmentRegistryRegistrationResponse, ExecServerError> {
         let started_at = Instant::now();
         let response = self
-            .register_environment_inner(environment_id, executor_public_key)
+            .register_environment_inner(environment_id, registration)
             .await;
         let result = if response.is_ok() { "success" } else { "error" };
         tracing::Span::current().record("result", result);
@@ -171,18 +173,14 @@ impl EnvironmentRegistryClient {
     async fn register_environment_inner(
         &self,
         environment_id: &str,
-        executor_public_key: &NoiseChannelPublicKey,
+        registration: &EnvironmentRegistryRegistrationRequest,
     ) -> Result<EnvironmentRegistryRegistrationResponse, ExecServerError> {
         let deadline = tokio::time::Instant::now() + self.connect_timeout;
         let url = endpoint_url(
             &self.base_url,
             &format!("/cloud/environment/{environment_id}/register"),
         );
-        let body = EnvironmentRegistryRegistrationRequest {
-            security_profile: NOISE_RELAY_SECURITY_PROFILE.to_string(),
-            executor_public_key: executor_public_key.clone(),
-        };
-        let request = Request::new(Method::POST, url).with_json(&body);
+        let request = Request::new(Method::POST, url).with_json(registration);
         let (response, executor_credential) =
             self.send_authenticated(request, Some(deadline)).await?;
         let status = response.status();
@@ -221,6 +219,18 @@ impl EnvironmentRegistryClient {
                 "environment registry returned unsupported security profile `{}`",
                 response.security_profile
             )));
+        }
+        if response.executor_registration_id.trim().is_empty() {
+            return Err(ExecServerError::Protocol(
+                "environment registry returned an empty executor registration id".to_string(),
+            ));
+        }
+        if let Some(expected) = &registration.executor_registration_id
+            && expected != &response.executor_registration_id
+        {
+            return Err(ExecServerError::Protocol(
+                "environment registry changed the executor registration during refresh".to_string(),
+            ));
         }
         info!(
             noise_event = "registration",
@@ -855,9 +865,9 @@ async fn run_inbound_noise_environment(
     let identity = NoiseChannelIdentity::generate().map_err(|error| {
         ExecServerError::Protocol(format!("failed to generate Noise identity: {error}"))
     })?;
-    let public_key = identity.public_key();
+    let request = EnvironmentRegistryRegistrationRequest::new(identity.public_key());
     let registration = tokio::select! {
-        result = client.register_environment_with_retry(&config.environment_id, &public_key) => result?,
+        result = client.register_environment_with_retry(&config.environment_id, &request) => result?,
         _ = control.cancelled() => return Ok(()),
     };
     let validator = RegistryHarnessKeyValidator {
@@ -904,6 +914,30 @@ where
     }
 }
 
+impl EnvironmentRegistryRegistrationRequest {
+    fn new(executor_public_key: NoiseChannelPublicKey) -> Self {
+        Self {
+            security_profile: NOISE_RELAY_SECURITY_PROFILE.to_string(),
+            executor_public_key,
+            executor_registration_id: None,
+        }
+    }
+}
+
+// Only use exp to skip a stale handshake. The relay still validates the signed URL.
+fn rendezvous_url_expired(url: &str, now: SystemTime) -> bool {
+    let Ok(url) = url::Url::parse(url) else {
+        return false;
+    };
+    let Ok(now) = now.duration_since(UNIX_EPOCH) else {
+        return false;
+    };
+    url.query_pairs()
+        .find(|(name, _)| name == "exp")
+        .and_then(|(_, value)| value.parse::<u64>().ok())
+        .is_some_and(|expiry| expiry <= now.as_secs())
+}
+
 async fn run_remote_environment_connections<H: NoiseStreamHandler>(
     config: RemoteEnvironmentConfig,
     client: EnvironmentRegistryClient,
@@ -913,22 +947,30 @@ async fn run_remote_environment_connections<H: NoiseStreamHandler>(
         ExecServerError::Protocol(format!("failed to generate Noise relay identity: {error}"))
     })?;
     let mut backoff = reconnect_backoff::ReconnectBackoff::new();
+    let mut request = EnvironmentRegistryRegistrationRequest::new(identity.public_key());
     let mut response = client
-        .register_environment_with_retry(&config.environment_id, &identity.public_key())
+        .register_environment_with_retry(&config.environment_id, &request)
         .await?;
+    // A refresh may renew our registration, but must never replace another executor.
+    request.executor_registration_id = Some(response.executor_registration_id.clone());
 
     let mut connection_attempt = 0_u64;
     loop {
         connection_attempt += 1;
         let request_id = format!("req_{}", uuid::Uuid::new_v4().simple());
-        match connect_rendezvous(
+        let connection = connect_rendezvous(
             &response.url,
             &request_id,
             &config.telemetry,
             &config.http_client_factory,
         )
-        .await
-        {
+        .await;
+        let registration_rejected = matches!(
+            &connection,
+            Err(tokio_tungstenite::tungstenite::Error::Http(response))
+                if response.status().is_client_error()
+        );
+        match connection {
             Ok(websocket) => {
                 let connected_at = tokio::time::Instant::now();
                 let executor_registration_id = response.executor_registration_id.clone();
@@ -967,11 +1009,6 @@ async fn run_remote_environment_connections<H: NoiseStreamHandler>(
                     .remote_reconnect(disconnect_reason.as_str());
             }
             Err(error) => {
-                let registration_rejected = matches!(
-                    &error,
-                    tokio_tungstenite::tungstenite::Error::Http(response)
-                        if response.status().is_client_error()
-                );
                 let failure = connection_diagnostics::ConnectionFailure::from(&error);
                 warn!(
                     noise_event = "rendezvous_connection",
@@ -985,21 +1022,21 @@ async fn run_remote_environment_connections<H: NoiseStreamHandler>(
                     rejection_reason = failure.rejection_reason,
                     "Noise executor failed to connect to rendezvous"
                 );
-                if registration_rejected {
-                    config.telemetry.remote_reconnect("registration_rejected");
-                    response = client
-                        .register_environment_with_retry(
-                            &config.environment_id,
-                            &identity.public_key(),
-                        )
-                        .await?;
+                config.telemetry.remote_reconnect(if registration_rejected {
+                    "registration_rejected"
                 } else {
-                    config.telemetry.remote_reconnect("connect_failed");
-                }
+                    "connect_failed"
+                });
             }
         }
 
+        // Spread both reconnects and renewals. A URL can expire while we wait.
         sleep(backoff.next_delay(uuid::Uuid::new_v4().as_u64_pair().1)).await;
+        if registration_rejected || rendezvous_url_expired(&response.url, SystemTime::now()) {
+            response = client
+                .register_environment_with_retry(&config.environment_id, &request)
+                .await?;
+        }
     }
 }
 
@@ -1062,24 +1099,46 @@ fn normalize_environment_id(environment_id: String) -> Result<String, ExecServer
     Ok(environment_id)
 }
 
+const CONCURRENCY_LIMIT: &str = "registry_concurrency_limit";
+
 #[derive(Deserialize)]
 struct RegistryErrorBody {
     error: Option<RegistryError>,
     detail: Option<serde_json::Value>,
 }
 
-impl RegistryErrorBody {
-    fn into_error(self) -> Option<RegistryError> {
-        // Keep the canonical error authoritative when both envelopes are present.
-        self.error
-            .or_else(|| serde_json::from_value(self.detail?).ok())
-    }
-}
-
 #[derive(Deserialize)]
 struct RegistryError {
     code: Option<String>,
     message: Option<String>,
+}
+
+impl RegistryError {
+    fn parse(body: &str) -> Option<Self> {
+        // Both versions of the ERS limiter reject before dispatching the request.
+        let limited = || Self {
+            code: Some(CONCURRENCY_LIMIT.into()),
+            message: None,
+        };
+        if body == r#"{"error":"Too many concurrent requests"}"# {
+            return Some(limited());
+        }
+
+        let response: RegistryErrorBody = serde_json::from_str(body).ok()?;
+        // A canonical error takes precedence over any additional diagnostics.
+        let mut error = if let Some(error) = response.error {
+            error
+        } else {
+            let detail = response.detail?;
+            if detail["code"] == "throttled" && detail["source"] == "concurrency_limit" {
+                return Some(limited());
+            }
+            serde_json::from_value(detail).ok()?
+        };
+        // Never accept our local classification as a wire error code.
+        error.code = error.code.filter(|code| code != CONCURRENCY_LIMIT);
+        Some(error)
+    }
 }
 
 fn normalize_base_url(base_url: String) -> Result<String, ExecServerError> {
@@ -1114,14 +1173,15 @@ async fn parse_executor_registration_response(
         .map_err(|_| ExecServerError::Protocol(SAFE_ERROR.to_string()))?;
     if !status.is_success() {
         // Only these fixed codes affect retry behavior. Registry diagnostics can echo the credential.
-        let code = serde_json::from_str::<RegistryErrorBody>(&body)
-            .ok()
-            .and_then(RegistryErrorBody::into_error)
+        let code = RegistryError::parse(&body)
             .and_then(|error| error.code)
             .filter(|code| {
                 matches!(
                     code.as_str(),
-                    "registration_conflict" | "authentication_service_unavailable"
+                    "registration_conflict"
+                        | "authentication_service_unavailable"
+                        | "environment_conflict"
+                        | CONCURRENCY_LIMIT
                 )
             });
         return Err(ExecServerError::EnvironmentRegistryHttp {
@@ -1161,9 +1221,7 @@ fn environment_registry_auth_error(status: StatusCode, body: &str) -> ExecServer
 }
 
 fn environment_registry_http_error(status: StatusCode, body: &str) -> ExecServerError {
-    let parsed = serde_json::from_str::<RegistryErrorBody>(body).ok();
-    let (code, message) = parsed
-        .and_then(RegistryErrorBody::into_error)
+    let (code, message) = RegistryError::parse(body)
         .map(|error| {
             (
                 error.code,
@@ -1187,9 +1245,7 @@ fn environment_registry_http_error(status: StatusCode, body: &str) -> ExecServer
 }
 
 fn registry_error_message(body: &str) -> Option<String> {
-    serde_json::from_str::<RegistryErrorBody>(body)
-        .ok()
-        .and_then(RegistryErrorBody::into_error)
+    RegistryError::parse(body)
         .and_then(|error| error.message)
         .or_else(|| preview_error_body(body))
 }
@@ -1256,7 +1312,7 @@ mod tests {
         Arc::new(StaticRegistryAuthProvider)
     }
 
-    struct ScopedExecutorAuth;
+    pub(super) struct ScopedExecutorAuth;
 
     impl AuthProvider for ScopedExecutorAuth {
         fn add_auth_headers(&self, headers: &mut HeaderMap) -> Result<(), codex_api::AuthError> {
@@ -1329,7 +1385,10 @@ mod tests {
             .expect("registry client");
             client.auth_mode = RegistryAuthMode::ExecutorCredential;
             let registration = client
-                .register_environment("environment-requested", &public_key)
+                .register_environment(
+                    "environment-requested",
+                    &EnvironmentRegistryRegistrationRequest::new(public_key.clone()),
+                )
                 .await
                 .expect_err("invalid credentials must be rejected");
             assert!(matches!(
@@ -1416,7 +1475,10 @@ mod tests {
             .expect("identity")
             .public_key();
         let error = client
-            .register_environment("environment-requested", &public_key)
+            .register_environment(
+                "environment-requested",
+                &EnvironmentRegistryRegistrationRequest::new(public_key.clone()),
+            )
             .await
             .expect_err("registration must reject a non-loopback HTTP registry");
         assert!(matches!(
@@ -1509,7 +1571,10 @@ mod tests {
         assert_eq!(credential, "synthetic-scoped-token");
         assert!(credential.is_sensitive());
         client
-            .register_environment("environment-requested", &public_key)
+            .register_environment(
+                "environment-requested",
+                &EnvironmentRegistryRegistrationRequest::new(public_key.clone()),
+            )
             .await
             .expect("register directly");
         RegistryHarnessKeyValidator {
@@ -1605,7 +1670,10 @@ mod tests {
                 .expect("identity")
                 .public_key();
             let registration = client
-                .register_environment("environment-requested", &public_key)
+                .register_environment(
+                    "environment-requested",
+                    &EnvironmentRegistryRegistrationRequest::new(public_key.clone()),
+                )
                 .await
                 .expect_err("registry echoes cannot enter diagnostics");
             assert!(!format!("{registration:?} {registration}").contains(TOKEN));
@@ -1669,7 +1737,10 @@ mod tests {
             .expect("client");
 
         let response = client
-            .register_environment("environment-requested", &executor_public_key)
+            .register_environment(
+                "environment-requested",
+                &EnvironmentRegistryRegistrationRequest::new(executor_public_key),
+            )
             .instrument(tracing::info_span!("remote-operation"))
             .await
             .expect("register environment");
@@ -1918,7 +1989,10 @@ mod tests {
             .expect("client");
 
         let error = client
-            .register_environment("environment-requested", &executor_public_key)
+            .register_environment(
+                "environment-requested",
+                &EnvironmentRegistryRegistrationRequest::new(executor_public_key),
+            )
             .await
             .expect_err("redirect response should not be followed");
 

@@ -1,4 +1,4 @@
-//! Pre-write registration failures retry without replacing the Noise identity or session handler.
+//! Registration retries and URL refreshes preserve the executor identity and initialized session.
 
 use std::time::Duration;
 
@@ -27,6 +27,14 @@ struct RegistryFixture {
 
 impl RegistryFixture {
     async fn new(statuses: Vec<u16>, response_delay: Duration) -> Result<Self> {
+        Self::with_initial_expiry(statuses, response_delay, "").await
+    }
+
+    async fn with_initial_expiry(
+        statuses: Vec<u16>,
+        response_delay: Duration,
+        initial_expiry: &'static str,
+    ) -> Result<Self> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let rendezvous_url = format!("ws://{}", listener.local_addr()?);
         let registry = MockServer::start().await;
@@ -34,17 +42,25 @@ impl RegistryFixture {
         let attempts = AtomicUsize::new(0);
         Mock::given(method("POST"))
             .and(path(format!("/cloud/environment/{ENVIRONMENT_ID}/register")))
-            .respond_with(move |_: &wiremock::Request| {
+            .respond_with(move |request: &wiremock::Request| {
                 let attempt = attempts.fetch_add(1, Ordering::SeqCst) + 1;
                 let _ = request_tx.send(attempt);
                 let status = statuses[(attempt - 1).min(statuses.len() - 1)];
                 let mut response = ResponseTemplate::new(status).set_delay(response_delay);
                 if status == 200 {
+                    let Ok(body) = request.body_json::<serde_json::Value>() else {
+                        return ResponseTemplate::new(400);
+                    };
+                    let expiry = if body.get("executor_registration_id").is_none() {
+                        initial_expiry
+                    } else {
+                        ""
+                    };
                     response = response.set_body_json(serde_json::json!({
                         "environment_id": ENVIRONMENT_ID,
-                        "url": format!("{rendezvous_url}/relay?role=environment&registration={attempt}"),
+                        "url": format!("{rendezvous_url}/relay?role=environment&registration={attempt}{expiry}"),
                         "security_profile": "noise_hybrid_ik_v1",
-                        "executor_registration_id": format!("registration-{attempt}"),
+                        "executor_registration_id": EXECUTOR_REGISTRATION_ID,
                     }));
                 } else if status == 502 {
                     response = response.set_body_json(serde_json::json!({
@@ -99,17 +115,22 @@ impl RegistryFixture {
 
     async fn connect(
         &self,
-        registration_id: &str,
+        expected_query: &str,
         harness_identity: &NoiseChannelIdentity,
         resume_session_id: Option<String>,
     ) -> Result<(ExecServerClient, RelayTask)> {
-        let environment = accept_websocket(&self.listener, "environment").await?;
+        let (socket, _) = timeout(TEST_TIMEOUT, self.listener.accept()).await??;
+        let environment = accept_hdr_async(socket, |request: &Request, response: Response| {
+            assert_eq!(request.uri().query(), Some(expected_query));
+            Ok(response)
+        });
+        let environment = timeout(TEST_TIMEOUT, environment).await??;
         let args = NoiseRendezvousConnectArgs {
             bundle: NoiseRendezvousConnectBundle {
                 http_headers: Default::default(),
                 websocket_url: format!("ws://{}/relay?role=harness", self.listener.local_addr()?),
                 environment_id: ENVIRONMENT_ID.to_string(),
-                executor_registration_id: registration_id.to_string(),
+                executor_registration_id: EXECUTOR_REGISTRATION_ID.to_string(),
                 executor_public_key: registered_executor_public_key(&self.registry).await?,
                 harness_key_authorization: HARNESS_KEY_AUTHORIZATION.to_string(),
             },
@@ -132,75 +153,80 @@ impl RegistryFixture {
         Ok((timeout(TEST_TIMEOUT, client).await???, relay))
     }
 
-    async fn registered_keys(&self) -> Result<Vec<NoiseChannelPublicKey>> {
+    async fn registrations(&self) -> Result<Vec<serde_json::Value>> {
         self.registry
             .received_requests()
             .await
             .context("registry should retain requests")?
             .iter()
             .filter(|request| request.url.path().ends_with("/register"))
-            .map(|request| {
-                let body: serde_json::Value = serde_json::from_slice(&request.body)?;
-                Ok(serde_json::from_value(body["executor_public_key"].clone())?)
-            })
+            .map(|request| Ok(request.body_json()?))
             .collect()
     }
 }
 
-#[test_case::test_case(503; "registration_conflict")]
-#[test_case::test_case(502; "authentication_service_unavailable")]
+#[test_case::test_case(503, ""; "registration_conflict_after_relay_rejection")]
+#[test_case::test_case(502, ""; "auth_outage_after_relay_rejection")]
+#[test_case::test_case(503, "&exp=1"; "expired_url_skips_rejected_handshake")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn registration_retries_preserve_noise_identity_and_initialized_session(
     retry_status: u16,
+    initial_expiry: &'static str,
 ) -> Result<()> {
-    let fixture = RegistryFixture::new(
+    let fixture = RegistryFixture::with_initial_expiry(
         vec![retry_status, 200, retry_status, retry_status, 200],
         Duration::ZERO,
+        initial_expiry,
     )
     .await?;
     let (shutdown, remote) = fixture.start()?;
     let harness_identity = NoiseChannelIdentity::generate()?;
     let (client, first_relay) = fixture
         .connect(
-            "registration-2",
+            &format!("role=environment&registration=2{initial_expiry}"),
             &harness_identity,
             /*resume_session_id*/ None,
         )
         .await?;
     let session_id = client.session_id().context("initialized session ID")?;
     let environment_info = client.force_environment_info().await?;
-    let key = registered_executor_public_key(&fixture.registry).await?;
-    assert_eq!(fixture.registered_keys().await?, vec![key.clone(); 2]);
+    let initial = serde_json::json!({
+        "security_profile": "noise_hybrid_ik_v1",
+        "executor_public_key": registered_executor_public_key(&fixture.registry).await?,
+    });
+    assert_eq!(fixture.registrations().await?, vec![initial.clone(); 2]);
 
     first_relay.abort();
     let _ = first_relay.await;
     drop(client);
-    let (socket, _) = timeout(TEST_TIMEOUT, fixture.listener.accept()).await??;
-    let rejected = http::Response::builder()
-        .status(http::StatusCode::UNAUTHORIZED)
-        .body(Some("expired registration".to_string()))?;
-    let stale_url = accept_hdr_async(socket, |request: &Request, _: Response| {
-        assert_eq!(
-            request
-                .uri()
-                .path_and_query()
-                .map(http::uri::PathAndQuery::as_str),
-            Some("/relay?role=environment&registration=2")
-        );
-        Err(rejected)
-    });
-    assert!(timeout(TEST_TIMEOUT, stale_url).await?.is_err());
+    // Without an expiry hint, the relay has to reject the old URL first.
+    if initial_expiry.is_empty() {
+        let (socket, _) = timeout(TEST_TIMEOUT, fixture.listener.accept()).await??;
+        let rejected = http::Response::builder()
+            .status(http::StatusCode::UNAUTHORIZED)
+            .body(Some("expired registration".to_string()))?;
+        let stale_url = accept_hdr_async(socket, |request: &Request, _: Response| {
+            assert_eq!(
+                request.uri().query(),
+                Some("role=environment&registration=2")
+            );
+            Err(rejected)
+        });
+        assert!(timeout(TEST_TIMEOUT, stale_url).await?.is_err());
+    }
 
     let (resumed, second_relay) = fixture
         .connect(
-            "registration-5",
+            "role=environment&registration=5",
             &harness_identity,
             Some(session_id.clone()),
         )
         .await?;
     assert_eq!(resumed.session_id(), Some(session_id));
     assert_eq!(resumed.force_environment_info().await?, environment_info);
-    assert_eq!(fixture.registered_keys().await?, vec![key; 5]);
+    let mut refresh = initial;
+    refresh["executor_registration_id"] = EXECUTOR_REGISTRATION_ID.into();
+    assert_eq!(fixture.registrations().await?[2..], vec![refresh; 3]);
 
     assert!(shutdown.send(()).is_ok(), "remote task exited");
     timeout(TEST_TIMEOUT, remote).await???;
