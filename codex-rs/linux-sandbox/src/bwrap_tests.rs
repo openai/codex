@@ -141,6 +141,17 @@ fn proc_self_fd_access_follows_masks_and_the_final_proc_mount() {
         .expect("build mount plan");
         assert_eq!(plan.proc_self_fd_access, expected, "{denied}");
     }
+    let proc = AbsolutePathBuf::from_absolute_path("/proc").unwrap();
+    let read = FileSystemSandboxEntry::new(proc.into(), FileSystemAccessMode::Read);
+    let policy = FileSystemSandboxPolicy::restricted(vec![read]);
+    let wsl = BwrapOptions {
+        mount_proc: false,
+        mask_wsl_interop: true,
+        ..Default::default()
+    };
+    let args = create_filesystem_args(&policy, Path::new("/"), wsl).unwrap();
+    assert_eq!(bind_count(&args, "/proc"), 0);
+    assert!(args.args.windows(2).any(|w| w == ["--tmpfs", "/proc"]));
 }
 
 #[test]
@@ -251,17 +262,18 @@ fn full_disk_write_with_unreadable_glob_still_wraps_and_masks_match() {
     );
     assert_file_masked(&args.args, &root_env);
     assert_file_masked(&args.args, Path::new("/dev/zero"));
+    assert!(has_bind(&args, "--bind-fd", "/"));
     assert_eq!(
         args.args
             .windows(3)
-            .filter(|window| *window == ["--bind", "/", "/"])
+            .filter(|a| matches!(a[0].as_str(), "--bind" | "--bind-fd") && a[2] == "/")
             .count(),
         1,
     );
     let writable_root = args
         .args
         .windows(3)
-        .position(|window| window == ["--bind", "/", "/"])
+        .position(|window| is_pinned_bind(window, "--bind-fd", "/"))
         .expect("writable root");
     let devices = args
         .args
@@ -343,28 +355,14 @@ fn only_restricted_filesystems_chdir_to_canonical_command_cwd() {
             .windows(2)
             .any(|window| { window == ["--chdir", canonical_command_cwd.as_str()] })
     );
-    assert!(args.args.windows(3).any(|window| {
-        window
-            == [
-                "--ro-bind",
-                canonical_sandbox_cwd.as_str(),
-                canonical_sandbox_cwd.as_str(),
-            ]
-    }));
+    assert!(has_bind(&args, "--ro-bind-fd", &canonical_sandbox_cwd));
     assert!(
         !args
             .args
             .windows(2)
             .any(|window| { window == ["--chdir", link_command_cwd.as_str()] })
     );
-    assert!(!args.args.windows(3).any(|window| {
-        window
-            == [
-                "--ro-bind",
-                link_sandbox_cwd.as_str(),
-                link_sandbox_cwd.as_str(),
-            ]
-    }));
+    assert_eq!(bind_count(&args, &link_sandbox_cwd), 0);
 }
 
 #[cfg(unix)]
@@ -398,11 +396,7 @@ fn symlinked_writable_roots_bind_real_target_and_remap_carveouts() {
     let args = create_filesystem_args(&policy, temp_dir.path(), BwrapOptions::default())
         .expect("filesystem args");
 
-    assert!(
-        args.args
-            .windows(3)
-            .any(|window| { window == ["--bind", real_root_str.as_str(), real_root_str.as_str()] })
-    );
+    assert!(has_bind(&args, "--bind-fd", &real_root_str));
     assert!(args.args.windows(6).any(|window| {
         window
             == [
@@ -418,16 +412,30 @@ fn symlinked_writable_roots_bind_real_target_and_remap_carveouts() {
     // Retarget the alias after selecting the physical root but before planning the mask.
     let roots = policy.get_writable_roots_with_cwd(temp_dir.path());
     let root = &roots[0];
+    let mut sources = MountSources::default();
+    let source = sources.pin(&root.root).unwrap();
+    let bind = Op::Write(Source::Fd(Arc::clone(&source.file))).at(&real_root);
+    let mut plan = Vec::new();
+    sources.bind(&mut plan, bind).unwrap();
     std::fs::remove_file(&root.root).unwrap();
     std::os::unix::fs::symlink(temp_dir.path(), &root.root).unwrap();
+    // The host path names an empty replacement during ancestor planning.
+    let original = temp_dir.path().join("original");
+    fs::rename(&real_root, &original).unwrap();
+    fs::create_dir(&real_root).unwrap();
     let mut parents = BTreeSet::new();
+    let mut missing = HashSet::new();
+    let lookup = |p: &Path| sources.file_type(p, &plan);
     let mask = plan_read_only_mount(
         root,
         &real_root,
         &root.root.join("sub/blocked"),
+        lookup,
         &mut parents,
+        &mut missing,
     )
     .unwrap();
+    fs::rename(&original, &real_root).unwrap();
     assert_eq!(mask, blocked);
     assert_eq!(parents, BTreeSet::from([sub.clone()]));
     let moved = real_root.join("moved");
@@ -441,6 +449,21 @@ fn symlinked_writable_roots_bind_real_target_and_remap_carveouts() {
         std::fs::read_link(format!("/proc/self/fd/{}", bind[1])).unwrap(),
         moved
     );
+
+    // If sub reappears, the final denial cannot safely slide below its skipped bind.
+    let mask = plan_read_only_mount(
+        root,
+        &real_root,
+        &blocked,
+        lookup,
+        &mut parents,
+        &mut missing,
+    )
+    .unwrap();
+    assert_eq!(mask, sub);
+    check_mask_ancestors(&missing, &[Op::Tmpfs(Some(0)).at(mask)]).unwrap();
+    check_mask_ancestors(&missing, &[Op::Tmpfs(Some(0)).at(blocked)])
+        .expect_err("the parent of this mask can be renamed");
 }
 
 #[cfg(unix)]
@@ -469,22 +492,8 @@ fn writable_roots_under_symlinked_ancestors_bind_real_target() {
     let args = create_filesystem_args(&policy, temp_dir.path(), BwrapOptions::default())
         .expect("filesystem args");
 
-    assert!(args.args.windows(3).any(|window| {
-        window
-            == [
-                "--bind",
-                real_memories_str.as_str(),
-                real_memories_str.as_str(),
-            ]
-    }));
-    assert!(!args.args.windows(3).any(|window| {
-        window
-            == [
-                "--bind",
-                logical_memories_str.as_str(),
-                logical_memories_str.as_str(),
-            ]
-    }));
+    assert!(has_bind(&args, "--bind-fd", &real_memories_str));
+    assert_eq!(bind_count(&args, &logical_memories_str), 0);
 }
 
 #[cfg(unix)]
@@ -635,8 +644,7 @@ fn missing_read_only_subpath_uses_empty_file_bind_data() {
     assert_empty_directory_mounted_read_only(&args.args, &workspace.join(".git"));
     assert_empty_directory_mounted_read_only(&args.args, &workspace.join(".agents"));
     assert_empty_directory_mounted_read_only(&args.args, &workspace.join(".codex"));
-    assert_eq!(args.preserved_files.len(), 2);
-    assert_bind_data_uses_distinct_preserved_fds(&args);
+    assert_preserved_mount_fds(&args, /*data_mounts*/ 2);
     assert_eq!(
         synthetic_mount_target_paths(&args),
         vec![
@@ -696,11 +704,9 @@ fn transient_empty_preserved_file_uses_empty_file_bind_data() {
             workspace.join(".aws"),
         ]
     );
-    assert!(
-        !args
-            .args
-            .windows(3)
-            .any(|window| window == ["--ro-bind", dot_git_str.as_str(), dot_git_str.as_str()]),
+    assert_eq!(
+        bind_count(&args, &dot_git_str),
+        0,
         "transient empty preserved file should not be treated as a stable bind source",
     );
     let metadata = std::fs::symlink_metadata(&dot_git).expect("stat .git");
@@ -800,13 +806,10 @@ fn ignores_missing_writable_roots() {
 
     let args = create_filesystem_args(&policy, temp_dir.path(), BwrapOptions::default())
         .expect("filesystem args");
-    let existing_root = path_to_string(&existing_root);
     let missing_root = path_to_string(&missing_root);
 
     assert!(
-        args.args
-            .windows(3)
-            .any(|window| { window == ["--bind", existing_root.as_str(), existing_root.as_str()] }),
+        has_bind(&args, "--bind-fd", &path_to_string(&existing_root)),
         "existing writable root should be rebound writable",
     );
     assert!(
@@ -956,7 +959,7 @@ fn missing_project_root_metadata_carveouts_use_metadata_path_masks() {
     assert_empty_directory_mounted_read_only(&args.args, Path::new(&dot_git));
     assert_empty_directory_mounted_read_only(&args.args, Path::new(&dot_agents));
     assert_empty_directory_mounted_read_only(&args.args, Path::new(&dot_codex));
-    assert!(args.preserved_files.is_empty());
+    assert_preserved_mount_fds(&args, /*data_mounts*/ 0);
     let synthetic_targets = synthetic_mount_target_paths(&args);
     assert!(synthetic_targets.contains(&PathBuf::from(&dot_git)));
     assert!(synthetic_targets.contains(&PathBuf::from(&dot_agents)));
@@ -1016,7 +1019,7 @@ fn mounts_dev_before_writable_dev_binds() {
 
     let args = create_filesystem_args(&sandbox_policy, Path::new("/"), BwrapOptions::default())
         .expect("bwrap fs args");
-    assert!(args.preserved_files.is_empty());
+    assert_preserved_mount_fds(&args, /*data_mounts*/ 0);
     assert_eq!(
         synthetic_mount_target_paths(&args),
         vec![
@@ -1042,12 +1045,12 @@ fn mounts_dev_before_writable_dev_binds() {
     let root_bind = args
         .args
         .windows(3)
-        .position(|args| args == ["--bind", "/", "/"])
+        .position(|args| is_pinned_bind(args, "--bind-fd", "/"))
         .expect("root bind");
     let dev_bind = args
         .args
         .windows(3)
-        .position(|args| args == ["--bind", "/dev", "/dev"])
+        .position(|args| is_pinned_bind(args, "--bind-fd", "/dev"))
         .expect("/dev bind");
     assert!(*initial_dev_mount < root_bind && root_bind < *restored_dev_mount);
     assert!(*restored_dev_mount < dev_bind);
@@ -1090,7 +1093,7 @@ fn read_only_tmp_carveout_keeps_daemon_sockets_masked() {
     let tmp_bind = args
         .args
         .windows(3)
-        .position(|window| window == ["--ro-bind", "/tmp", "/tmp"])
+        .position(|window| is_pinned_bind(window, "--ro-bind-fd", "/tmp"))
         .expect("read-only tmp bind");
     let daemon_directory = path_to_string(&codex_uds::shared_daemon_socket_directory().unwrap());
     assert_eq!(
@@ -1112,7 +1115,7 @@ fn restricted_read_only_uses_scoped_read_roots_instead_of_erroring() {
     let readable_root = temp_dir.path().join("readable");
     std::fs::create_dir(&readable_root).expect("create readable root");
 
-    let policy = FileSystemSandboxPolicy::restricted(vec![FileSystemSandboxEntry {
+    let mut policy = FileSystemSandboxPolicy::restricted(vec![FileSystemSandboxEntry {
         path: AbsolutePathBuf::try_from(readable_root.as_path())
             .expect("absolute readable root")
             .into(),
@@ -1120,20 +1123,46 @@ fn restricted_read_only_uses_scoped_read_roots_instead_of_erroring() {
         missing_path_behavior: None,
     }]);
 
+    let native = temp_dir.path().join(OsString::from_vec(vec![0xff]));
+    let alias = AbsolutePathBuf::try_from(temp_dir.path().join("alias")).unwrap();
+    fs::create_dir(&native).unwrap();
+    std::os::unix::fs::symlink(&native, &alias).unwrap();
+    let grant = FileSystemSandboxEntry::new(alias.clone().into(), FileSystemAccessMode::Read);
+    policy.entries.push(grant);
     let args = create_filesystem_args(&policy, temp_dir.path(), BwrapOptions::default())
         .expect("filesystem args");
 
     assert_eq!(args.args[0..4], ["--tmpfs", "/", "--dev", "/dev"]);
 
     let readable_root_str = path_to_string(&readable_root);
-    assert!(args.args.windows(3).any(|window| {
-        window
-            == [
-                "--ro-bind",
-                readable_root_str.as_str(),
-                readable_root_str.as_str(),
-            ]
-    }));
+    assert!(has_bind(&args, "--ro-bind-fd", &readable_root_str));
+    assert!(has_bind(&args, "--ro-bind-fd", alias.to_str().unwrap()));
+    let denied = AbsolutePathBuf::try_from(readable_root.join("denied")).unwrap();
+    let restriction = FileSystemSandboxEntry::new(denied.into(), FileSystemAccessMode::Deny);
+    policy.entries.push(restriction);
+    fs::write(readable_root.join("denied"), "private").unwrap();
+    let args = create_filesystem_args(&policy, temp_dir.path(), BwrapOptions::default()).unwrap();
+    assert!(has_bind(&args, "--ro-bind-fd", alias.to_str().unwrap()));
+
+    policy.entries[1].access = FileSystemAccessMode::Write;
+    for (native_fds, flag) in [(true, "--bind-fd"), (false, "--bind")] {
+        let mut plan =
+            super::create_filesystem_args(&policy, temp_dir.path(), BwrapOptions::default())
+                .unwrap();
+        plan.args
+            .extend(["--", "helper", "--apply-seccomp-then-exec"].map(String::from));
+        let (argv, _files) = plan.render_argv(native_fds).unwrap();
+        assert!(
+            argv.windows(3)
+                .any(|a| a[0] == flag && a[2] == native.as_os_str())
+        );
+        let verified = argv.windows(2).any(|a| {
+            a[0] == "--verify-fd-mount"
+                && a[1].as_encoded_bytes().splitn(2, |&b| b == b':').nth(1)
+                    == Some(native.as_os_str().as_encoded_bytes())
+        });
+        assert_eq!(verified, !native_fds);
+    }
 }
 
 #[test]
@@ -1169,12 +1198,15 @@ fn split_policy_reapplies_unreadable_carveouts_after_writable_binds() {
     let temp_dir = TempDir::new().expect("temp dir");
     let writable_root = temp_dir.path().join("workspace");
     let blocked = writable_root.join("blocked");
-    std::fs::create_dir_all(&blocked).expect("create blocked dir");
+    std::fs::create_dir_all(blocked.join("child")).expect("create blocked child");
     let writable_root =
         AbsolutePathBuf::from_absolute_path(&writable_root).expect("absolute writable root");
     let blocked = AbsolutePathBuf::from_absolute_path(&blocked).expect("absolute blocked dir");
     let writable_root_str = path_to_string(writable_root.as_path());
     let blocked_str = path_to_string(blocked.as_path());
+    let child = blocked.join("child");
+    let overlay_path = writable_root.join("generated.conf");
+    fs::write(&overlay_path, "host contents").unwrap();
     let policy = FileSystemSandboxPolicy::restricted(vec![
         FileSystemSandboxEntry {
             path: writable_root.into(),
@@ -1186,19 +1218,32 @@ fn split_policy_reapplies_unreadable_carveouts_after_writable_binds() {
             access: FileSystemAccessMode::Deny,
             missing_path_behavior: None,
         },
+        FileSystemSandboxEntry::new(child.clone().into(), FileSystemAccessMode::Read),
+        FileSystemSandboxEntry::new(overlay_path.clone().into(), FileSystemAccessMode::Read),
     ]);
 
     let args = create_filesystem_args(&policy, temp_dir.path(), BwrapOptions::default())
         .expect("filesystem args");
 
-    assert!(args.args.windows(3).any(|window| {
-        window
-            == [
-                "--bind",
-                writable_root_str.as_str(),
-                writable_root_str.as_str(),
-            ]
-    }));
+    assert!(!args.args.contains(&path_to_string(&child)));
+    let destination = overlay_path.to_str().unwrap();
+    assert!(has_bind(&args, "--ro-bind-fd", destination));
+    let overlay = Op::ReadOnlyBytes(b"generated").at(overlay_path.as_path());
+    let options = BwrapOptions {
+        file_overlay: Some(&overlay),
+        ..Default::default()
+    };
+    let mut sandbox_policy = policy;
+    for access in [FileSystemAccessMode::Read, FileSystemAccessMode::Write] {
+        sandbox_policy.entries.last_mut().unwrap().access = access;
+        let sandbox = create_filesystem_args(&sandbox_policy, temp_dir.path(), options).unwrap();
+        let binds: Vec<_> = sandbox
+            .args
+            .windows(3)
+            .filter(|args| args[2] == destination && args[0].contains("bind"))
+            .collect();
+        assert_eq!(binds, vec![["--ro-bind", "/dev/null", destination]]);
+    }
     let blocked_mask_index = args
         .args
         .windows(6)
@@ -1218,14 +1263,7 @@ fn split_policy_reapplies_unreadable_carveouts_after_writable_binds() {
     let writable_root_bind_index = args
         .args
         .windows(3)
-        .position(|window| {
-            window
-                == [
-                    "--bind",
-                    writable_root_str.as_str(),
-                    writable_root_str.as_str(),
-                ]
-        })
+        .position(|window| is_pinned_bind(window, "--bind-fd", writable_root_str.as_str()))
         .expect("writable root should be rebound writable");
 
     assert!(
@@ -1267,12 +1305,12 @@ fn split_policy_reenables_nested_writable_subpaths_after_read_only_parent() {
     let docs_ro_index = args
         .args
         .windows(3)
-        .position(|window| window == ["--ro-bind", docs_str.as_str(), docs_str.as_str()])
+        .position(|window| is_pinned_bind(window, "--ro-bind-fd", docs_str.as_str()))
         .expect("docs should be remounted read-only");
     let docs_public_rw_index = args
         .args
         .windows(3)
-        .position(|window| window == ["--bind", docs_public_str.as_str(), docs_public_str.as_str()])
+        .position(|window| is_pinned_bind(window, "--bind-fd", docs_public_str.as_str()))
         .expect("docs/public should be rebound writable");
 
     assert!(
@@ -1349,7 +1387,7 @@ fn split_policy_reenables_writable_subpaths_after_unreadable_parent() {
     let allowed_bind_index = args
         .args
         .windows(3)
-        .position(|window| window == ["--bind", allowed_str.as_str(), allowed_str.as_str()])
+        .position(|window| is_pinned_bind(window, "--bind-fd", allowed_str.as_str()))
         .expect("allowed path should be rebound writable");
 
     assert!(
@@ -1423,14 +1461,7 @@ fn split_policy_reenables_writable_files_after_unreadable_parent() {
     let allowed_bind_index = args
         .args
         .windows(3)
-        .position(|window| {
-            window
-                == [
-                    "--bind",
-                    allowed_file_str.as_str(),
-                    allowed_file_str.as_str(),
-                ]
-        })
+        .position(|window| is_pinned_bind(window, "--bind-fd", allowed_file_str.as_str()))
         .expect("allowed file should be rebound writable");
 
     assert!(
@@ -1486,7 +1517,7 @@ fn split_policy_reenables_nested_writable_roots_after_unreadable_parent() {
     let allowed_bind_index = args
         .args
         .windows(3)
-        .position(|window| window == ["--bind", allowed_str.as_str(), allowed_str.as_str()])
+        .position(|window| is_pinned_bind(window, "--bind-fd", allowed_str.as_str()))
         .expect("allowed path should be rebound writable");
 
     assert!(
@@ -1539,6 +1570,50 @@ fn split_policy_masks_root_read_directory_carveouts() {
 }
 
 #[test]
+fn denial_uses_the_bound_directory_after_a_host_rename() {
+    let temp = TempDir::new().unwrap();
+    let outer = temp.path().join("outer");
+    let root = outer.join("data");
+    let secret = root.join("private");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(&secret, "secret").unwrap();
+    let mut mounts = MountSources::default();
+    let source = mounts.pin(&root).unwrap();
+    let policy = FileSystemSandboxPolicy::read_only();
+    let options = BwrapOptions::default();
+    let mut plan = super::create_filesystem_args(&policy, &root, options).unwrap();
+    let bind = Op::Write(Source::Fd(Arc::clone(&source.file))).at(&root);
+    // Reopening this subtree must supersede an earlier empty mask.
+    mounts.mask_empty(
+        &mut plan,
+        SyntheticMountTarget::missing_empty_directory(&root),
+    );
+    mounts.bind(&mut plan.mounts, bind).unwrap();
+    fs::rename(&outer, temp.path().join("original")).unwrap();
+    let pin = &mounts.grants[&root];
+    verify_pin(&root, pin.file.as_ref(), rustix::fs::CWD, &root)
+        .expect_err("a root still absent at handoff must stop launch");
+    let mut protect = || {
+        append_read_only_subpath_args(
+            &mut plan,
+            &mut mounts,
+            &secret,
+            std::slice::from_ref(&root),
+            &BTreeSet::new(),
+        )
+    };
+    assert!(protect().is_err());
+    fs::create_dir_all(&root).unwrap();
+    fs::write(&secret, "replacement").unwrap();
+    assert!(protect().is_err());
+    fs::remove_dir_all(&root).unwrap();
+    std::os::unix::fs::symlink(temp.path(), &root).unwrap();
+    mask_denial(&mut mounts, &mut plan, &secret, &[]).unwrap();
+    let mask = plan.mounts.last().unwrap();
+    assert!(mask.dest == secret && matches!(mask.op, Op::FileMask));
+}
+
+#[test]
 fn split_policy_masks_root_read_file_carveouts() {
     let temp_dir = TempDir::new().expect("temp dir");
     let blocked_file = temp_dir.path().join("blocked.txt");
@@ -1571,8 +1646,7 @@ fn split_policy_masks_root_read_file_carveouts() {
 
     let args = create_filesystem_args(&policy, temp_dir.path(), BwrapOptions::default())
         .expect("filesystem args");
-    assert_eq!(args.preserved_files.len(), 2);
-    assert_bind_data_uses_distinct_preserved_fds(&args);
+    assert_preserved_mount_fds(&args, /*data_mounts*/ 2);
     assert!(args.synthetic_mount_targets.is_empty());
     for blocked_file in [blocked_file.as_path(), second_blocked_file.as_path()] {
         assert!(args.args.windows(5).any(|window| {
@@ -1584,12 +1658,41 @@ fn split_policy_masks_root_read_file_carveouts() {
     }
 }
 
-fn assert_bind_data_uses_distinct_preserved_fds(args: &BwrapArgs) {
+fn bind_count(plan: &BwrapArgs, destination: &str) -> usize {
+    plan.args
+        .windows(3)
+        .filter(|a| {
+            a[2] == destination
+                && matches!(
+                    a[0].as_str(),
+                    "--bind" | "--bind-fd" | "--ro-bind" | "--ro-bind-fd"
+                )
+        })
+        .count()
+}
+
+fn has_bind(plan: &BwrapArgs, flag: &str, destination: &str) -> bool {
+    plan.args
+        .windows(3)
+        .any(|args| is_pinned_bind(args, flag, destination))
+}
+
+fn is_pinned_bind(args: &[String], flag: &str, destination: &str) -> bool {
+    args[0] == flag && args[2] == destination && {
+        let source =
+            fs::read_link(format!("/proc/self/fd/{}", args[1])).expect("live mount source");
+        source == fs::canonicalize(destination).expect("physical destination")
+    }
+}
+
+fn assert_preserved_mount_fds(args: &BwrapArgs, data_mounts: usize) {
+    let data = args.args.iter().filter(|arg| *arg == "--ro-bind-data");
+    assert_eq!(data.count(), data_mounts);
     let mount_fds = args
         .args
         .windows(3)
-        .filter(|window| window[0] == "--ro-bind-data")
-        .map(|window| window[1].parse::<i32>().expect("bind-data fd"))
+        .filter(|window| window[0] == "--ro-bind-data" || window[0].ends_with("bind-fd"))
+        .map(|window| window[1].parse::<i32>().expect("mount fd"))
         .collect::<Vec<_>>();
     let distinct_fds = mount_fds.iter().copied().collect::<HashSet<_>>();
     assert_eq!(mount_fds.len(), distinct_fds.len());

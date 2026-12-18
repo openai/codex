@@ -11,7 +11,7 @@ set -euo pipefail
 
 for arg in "$@"; do
   if [[ "${arg}" == "--help" ]]; then
-    echo "Usage: bwrap --argv0 --perms --as-pid-1"
+    echo "Usage: bwrap --argv0 --perms --as-pid-1 --bind-fd --ro-bind-fd"
     exit 0
   fi
 done
@@ -21,6 +21,12 @@ argv0=""
 drop_all=false
 command_start=-1
 for i in "${!args[@]}"; do
+  if [[ "${args[$i]}" == "--bind-fd" || "${args[$i]}" == "--ro-bind-fd" ]]; then
+    # The fixture runs in the host view, where the destination can still be a symlink.
+    fd="${args[$((i + 1))]}"
+    [[ "/proc/self/fd/$fd" -ef "${args[$((i + 2))]}" ]]
+    exec {fd}<&-
+  fi
   if [[ "${args[$i]}" == "--argv0" && $((i + 1)) -lt ${#args[@]} ]]; then
     argv0="${args[$((i + 1))]}"
   fi

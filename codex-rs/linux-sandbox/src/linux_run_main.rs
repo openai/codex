@@ -201,7 +201,7 @@ pub struct LinuxSandboxCommand {
 
     /// Inherited fallback mounts that must be authenticated before sandboxed code runs.
     #[arg(long = "verify-fd-mount", hide = true)]
-    pub verify_fd_mounts: Vec<String>,
+    pub verify_fd_mounts: Vec<std::ffi::OsString>,
 
     /// Sealed command environment applied only inside the sandbox.
     #[arg(long, hide = true)]
@@ -727,6 +727,10 @@ fn run_bwrap_with_proc_fallback(
 ) -> ! {
     let mut projection = inner.projection;
     let transparent_tcp = options.network_mode == BwrapNetworkMode::PreparedProxy;
+    let file_overlay = transparent_tcp.then(|| {
+        crate::tcp_net_setup::resolver_mount(file_system_sandbox_policy, sandbox_policy_cwd)
+            .unwrap_or_else(|err| panic!("failed to prepare transparent TCP namespace: {err}"))
+    });
     let command_cwd = command_cwd.unwrap_or(sandbox_policy_cwd);
 
     // An inherited SIG_IGN would auto-reap bubblewrap before we can collect
@@ -775,7 +779,10 @@ fn run_bwrap_with_proc_fallback(
         file_system_sandbox_policy,
         sandbox_policy_cwd,
         command_cwd,
-        options,
+        BwrapOptions {
+            file_overlay: file_overlay.as_ref(),
+            ..options
+        },
     )
     .unwrap_or_else(|err| exit_with_bwrap_build_error(err));
     if let Some(projection) = projection.take() {
@@ -807,14 +814,7 @@ fn run_bwrap_with_proc_fallback(
     let mut bwrap_args =
         start_bwrap_supervisors(bwrap_args, proxy_bridges, registrations, mask, options);
     track_launcher(&mut bwrap_args, options);
-    if transparent_tcp {
-        crate::tcp_net_setup::mount_resolver(
-            &mut bwrap_args,
-            file_system_sandbox_policy,
-            sandbox_policy_cwd,
-        )
-        .unwrap_or_else(|err| panic!("failed to prepare transparent TCP namespace: {err}"));
-    }
+    bwrap_args.mounts.extend(file_overlay);
     let pinned = inner.pin_helper
         && crate::inner_exe::pin_if_visible(&mut bwrap_args)
             .unwrap_or_else(|err| exit_with_bwrap_build_error(err.into()));
@@ -900,6 +900,12 @@ fn build_bwrap_argv(
 }
 
 pub(crate) fn exit_with_bwrap_build_error(err: codex_protocol::error::CodexErr) -> ! {
+    if matches!(err.details(), codex_protocol::error::CodexErrorDetails::Io(e) if e.raw_os_error() == Some(libc::EMFILE))
+    {
+        eprintln!(
+            "Bubblewrap needs an open descriptor for each pinned bind. Increase RLIMIT_NOFILE or reduce the number of grants."
+        );
+    }
     eprintln!("error building bubblewrap command: {err}");
     std::process::exit(1);
 }

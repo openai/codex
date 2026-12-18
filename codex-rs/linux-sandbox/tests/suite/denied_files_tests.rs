@@ -567,6 +567,17 @@ async fn alias_grant_cannot_reopen_a_denied_child(
     fs::write(outside.join("public"), "visible")?;
     fs::write(outside.join("private"), "secret")?;
     symlink("../outside", library.join("partial"))?;
+    // A later grant through zz/up must cover the first view, keeping its denial.
+    let overlay = fixture.join("overlay");
+    for dir in ["view", "real/view", "real/z"] {
+        fs::create_dir_all(overlay.join(dir))?;
+    }
+    fs::write(overlay.join("view/item"), "covered")?;
+    fs::write(overlay.join("real/view/item"), "final")?;
+    fs::write(overlay.join("real/view/private"), "secret")?;
+    symlink("real/z", overlay.join("zz"))?;
+    symlink("..", overlay.join("real/z/up"))?;
+
     // Only the alias is granted. A nested relative link must use that same
     // view, including masks whose physical name cannot be encoded in UTF-8.
     let sdk = fixture.join("sdk");
@@ -611,6 +622,11 @@ async fn alias_grant_cannot_reopen_a_denied_child(
         (real.join(".codex"), Read),
         (view.join("tool"), Read),
         (fixture.join("bin"), Read),
+        (overlay.join("view"), Read),
+        (overlay.join("zz"), Read),
+        (overlay.join("zz/up/view"), Read),
+        (overlay.join("real/view/private"), Deny),
+        (AbsolutePathBuf::from_absolute_path("/dev/ptmx")?, Read),
         (fixture.join("bin/reader"), Read),
         (fixture.join("deny"), Deny),
         (workspace.join(".codex"), Read),
@@ -620,6 +636,9 @@ async fn alias_grant_cannot_reopen_a_denied_child(
     let script = r#"set -eu
 if cat "../extra/private/child/canary" 2>/dev/null; then exit 1; fi
 test "$(cat "../library/directory-link/item" "../library/file-link")" = itemitem
+test -c /dev/ptmx
+test "$(cat ../overlay/view/item)" = final
+if cat ../overlay/view/private 2>/dev/null; then exit 11; fi
 test "$(../library/launch)" = granted
 test "$(cat "../library/partial/public")" = visible
 if cat "../library/partial/private" 2>/dev/null; then exit 2; fi

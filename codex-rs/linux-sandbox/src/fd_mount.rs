@@ -1,30 +1,38 @@
 //! Authenticate descriptor-backed mounts before sandboxed code can inherit them.
 
 use std::collections::HashSet;
+use std::ffi::OsStr;
+use std::ffi::OsString;
 use std::fs;
 use std::fs::File;
 use std::io;
 use std::os::fd::AsRawFd;
 use std::os::fd::FromRawFd;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
-pub(crate) fn verify_fd_mounts(mounts: &[String]) -> io::Result<()> {
+pub(crate) fn verify_fd_mounts(mounts: &[OsString]) -> io::Result<()> {
     let mut claimed_descriptors = HashSet::with_capacity(mounts.len());
 
     for mount in mounts {
-        let (descriptor, destination) = mount.split_once(':').ok_or_else(|| {
+        let mut parts = mount.as_bytes().splitn(2, |&b| b == b':');
+        let descriptor = parts.next().unwrap_or_default();
+        let destination = parts.next().ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
-                format!("descriptor-backed mount must contain FD:DEST: {mount}"),
+                format!("descriptor-backed mount must contain FD:DEST: {mount:?}"),
             )
         })?;
-        let descriptor = descriptor.parse::<libc::c_int>().map_err(|_| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("descriptor-backed mount has an invalid descriptor: {mount}"),
-            )
-        })?;
+        let descriptor: libc::c_int = str::from_utf8(descriptor)
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("descriptor-backed mount has an invalid descriptor: {mount:?}"),
+                )
+            })?;
         if descriptor <= libc::STDERR_FILENO {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -40,7 +48,7 @@ pub(crate) fn verify_fd_mounts(mounts: &[String]) -> io::Result<()> {
 
         let file = take_attachment(descriptor)?;
 
-        let destination = Path::new(destination);
+        let destination = Path::new(OsStr::from_bytes(destination));
         if !destination.is_absolute() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,

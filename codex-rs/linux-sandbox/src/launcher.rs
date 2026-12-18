@@ -76,8 +76,8 @@ pub(crate) fn exec_bwrap(plan: crate::bwrap::BwrapArgs, transparent_tcp: bool) -
 
 // Verification flags belong to the trusted Codex stage, never the user command.
 pub(crate) fn insert_mount_verification(
-    argv: &mut Vec<String>,
-    verification_args: Vec<String>,
+    argv: &mut Vec<OsString>,
+    verification_args: Vec<OsString>,
 ) -> Result<(), String> {
     let command_separator = argv
         .iter()
@@ -89,7 +89,7 @@ pub(crate) fn insert_mount_verification(
     }
     if !argv[inner_command + 1..]
         .iter()
-        .take_while(|argument| argument.as_str() != "--")
+        .take_while(|argument| argument.as_os_str() != "--")
         .any(|argument| argument == "--apply-seccomp-then-exec")
     {
         return Err("descriptor-backed mounts require the trusted inner sandbox stage".to_string());

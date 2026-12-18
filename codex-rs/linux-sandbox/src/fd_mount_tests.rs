@@ -34,7 +34,7 @@ fn matching_mount_closes_inherited_descriptor() {
         .expect("inherited descriptor metadata should be accessible");
     let marker = format!("{descriptor}:{}", root.path().display());
 
-    verify_fd_mounts(&[marker]).expect("matching mount should verify");
+    verify_fd_mounts(&[marker.into()]).expect("matching mount should verify");
 
     assert_inherited_descriptor_closed(descriptor, &inherited);
 }
@@ -52,7 +52,7 @@ fn mismatched_mount_closes_inherited_descriptor() {
         .expect("inherited descriptor metadata should be accessible");
     let marker = format!("{descriptor}:{}", destination.path().display());
 
-    let error = verify_fd_mounts(&[marker]).expect_err("different inodes must be rejected");
+    let error = verify_fd_mounts(&[marker.into()]).expect_err("different inodes must be rejected");
 
     assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
     assert_inherited_descriptor_closed(descriptor, &inherited);
@@ -75,7 +75,7 @@ fn symlinked_mount_destination_closes_inherited_descriptor() {
         .expect("inherited descriptor metadata should be accessible");
     let marker = format!("{descriptor}:{}", destination.display());
 
-    let error = verify_fd_mounts(&[marker]).expect_err("symlinked mounts must be rejected");
+    let error = verify_fd_mounts(&[marker.into()]).expect_err("symlinked mounts must be rejected");
 
     assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
     assert_inherited_descriptor_closed(descriptor, &inherited);
@@ -91,7 +91,7 @@ fn malformed_mount_markers_are_rejected() {
         "1:/tmp",
         "2:/tmp",
     ] {
-        let error = verify_fd_mounts(&[marker.to_string()])
+        let error = verify_fd_mounts(&[marker.into()])
             .expect_err("malformed mount marker must be rejected");
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
     }
@@ -103,7 +103,7 @@ fn malformed_mount_markers_are_rejected() {
     let descriptor_path = format!("/proc/self/fd/{descriptor}");
     let inherited = std::fs::metadata(&descriptor_path)
         .expect("inherited descriptor metadata should be accessible");
-    let error = verify_fd_mounts(&[format!("{descriptor}:relative")])
+    let error = verify_fd_mounts(&[format!("{descriptor}:relative").into()])
         .expect_err("relative mount destinations must be rejected");
 
     assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
@@ -122,7 +122,7 @@ fn duplicate_mount_descriptors_are_rejected() {
         .expect("inherited descriptor metadata should be accessible");
     let marker = format!("{descriptor}:{}", root.path().display());
 
-    let error = verify_fd_mounts(&[marker.clone(), marker])
+    let error = verify_fd_mounts(&[marker.clone().into(), marker.into()])
         .expect_err("a mount descriptor must not be consumed twice");
 
     assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);

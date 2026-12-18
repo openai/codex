@@ -71,7 +71,7 @@ fn wslg_mask_follows_filesystem_grants_and_denials(root_access: FileSystemAccess
                     .expect("unreadable, read-only WSLg mask");
                 let last_grant = args
                     .iter()
-                    .rposition(|arg| arg == "--bind" || arg == "--ro-bind")
+                    .rposition(|arg| matches!(arg.trim_end_matches("-fd"), "--bind" | "--ro-bind"))
                     .expect("filesystem grant");
                 let denial = args
                     .iter()

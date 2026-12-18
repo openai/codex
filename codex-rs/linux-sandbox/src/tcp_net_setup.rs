@@ -1,17 +1,14 @@
-//! Pass the private network descriptors and mount the command-local resolver. The inner stage
+//! Pass the private network descriptors and prepare the command-local resolver. The inner stage
 //! takes ownership of all three received descriptors before any workload exec.
 
-use crate::bwrap::BwrapArgs;
 use crate::exec_util::make_files_inheritable;
-use crate::proxy_lifecycle::move_fd_above_stdio;
+use crate::mounts::Mount;
+use crate::mounts::Op;
 use codex_protocol::protocol::FileSystemSandboxPolicy;
 use codex_sandboxing::linux::CODEX_LINUX_SANDBOX_ARG0;
 use std::ffi::OsStr;
 use std::ffi::OsString;
-use std::fs::File;
 use std::io;
-use std::io::Seek;
-use std::io::Write;
 use std::os::fd::AsRawFd;
 use std::os::fd::FromRawFd;
 use std::os::fd::OwnedFd;
@@ -67,32 +64,24 @@ pub(super) fn dispatch() {
     panic!("failed to exec bubblewrap in transparent TCP namespace: {err}")
 }
 
-pub(super) fn mount_resolver(
-    bwrap: &mut BwrapArgs,
-    policy: &FileSystemSandboxPolicy,
-    cwd: &Path,
-) -> io::Result<()> {
-    let path = Path::new("/etc/resolv.conf");
+const RESOLV_CONF: &str = "/etc/resolv.conf";
+const RESOLVER_DENIED: &str = "transparent TCP requires readable /etc/resolv.conf";
+
+pub(super) fn resolver_mount(policy: &FileSystemSandboxPolicy, cwd: &Path) -> io::Result<Mount> {
+    let path = Path::new(RESOLV_CONF);
     // Bind onto the existing target so ordinary systemd-resolved symlinks work.
     // Reject policies masking either the logical name or the resolved location.
     let target = path.canonicalize()?;
     if !resolver_readable(policy, cwd, path, &target)? || !target.is_file() {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "transparent TCP requires readable /etc/resolv.conf",
+            RESOLVER_DENIED,
         ));
     }
-    let fd = rustix::fs::memfd_create("codex-resolver", rustix::fs::MemfdFlags::CLOEXEC)?;
-    let mut resolv = File::from(move_fd_above_stdio(fd)?);
-    resolv.write_all(b"nameserver 127.0.0.53\n")?;
-    resolv.rewind()?;
-    let path = target
-        .to_str()
-        .ok_or_else(|| io::Error::other("non-UTF-8 resolver path"))?;
-    bwrap
-        .mounts
-        .push(crate::mounts::Op::Data(resolv, 0o444).at(path));
-    Ok(())
+    if target.to_str().is_none() {
+        return Err(io::Error::other("non-UTF-8 resolver path"));
+    }
+    Ok(Op::ReadOnlyBytes(b"nameserver 127.0.0.53\n").at(target))
 }
 
 fn resolver_readable(

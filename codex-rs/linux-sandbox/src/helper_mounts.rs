@@ -115,7 +115,10 @@ impl HelperMounts {
                 mount_proc: !args.no_proc && !args.inherit_pid_namespace,
             })
         };
+        // open() uses the lowest free FD across all concurrent preparations.
+        let limit = rustix::process::getrlimit(rustix::process::Resource::Nofile);
         let options = BwrapOptions {
+            reuse_fd_limit: limit.current.map(|n| n / 2),
             implicit_tmpdir_root: launch.implicit_tmpdir_root.as_deref(),
             inherit_pid_namespace: launch.inherit_pid_namespace,
             mount_proc: launch.mount_proc,
@@ -241,6 +244,7 @@ impl MountSnapshot {
                 | Op::EmptyFile
                 | Op::Dir(Some(_))
                 | Op::Symlink(_)
+                | Op::ReadOnlyBytes(_)
                 | Op::Data(..) => return None,
             };
             checks.insert(path.clone(), expected);
