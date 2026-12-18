@@ -1061,3 +1061,98 @@ async fn skills_for_config_ignores_cwd_cache_when_session_flags_reenable_skill()
         .expect("demo skill should be discovered");
     assert_eq!(child_outcome.is_skill_enabled(child_skill), true);
 }
+
+#[tokio::test]
+async fn review_agent_prefers_only_a_loadable_hosted_skill_and_preserves_local_opt_outs() {
+    let home = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    let service = HostSkillsService::new(home.path().abs(), /*bundled_skills_enabled*/ true);
+    let stack = config_stack(&home, "");
+    let path = write_plugin_skill(
+        &home,
+        "openai-curated-remote",
+        "review-agent",
+        "review-agent",
+        "review-agent",
+        "hosted",
+    );
+    let mut root = plugin_skill_root_for_skill_path(
+        &path,
+        "review-agent@openai-curated-remote",
+        "review-agent",
+    );
+    root.plugin_identity.remote_plugin_id = Some("plugins_6b0f3db8fa94819183ad2c18318fcd06".into());
+    let agents = path.parent().unwrap().join("agents");
+    fs::create_dir_all(&agents).unwrap();
+    fs::write(
+        agents.join("openai.yaml"),
+        "policy:\n  allow_implicit_invocation: false\n",
+    )
+    .unwrap();
+    let reviews = |outcome: &SkillLoadOutcome| {
+        outcome
+            .skills
+            .iter()
+            .filter(|s| s.name.ends_with("review-agent"))
+            .map(|s| (s.name.clone(), outcome.is_skill_enabled(s)))
+            .collect::<Vec<_>>()
+    };
+    let bundled = skills_for_config_with_stack(&service, &cwd, &stack, &[]).await;
+    assert_eq!(reviews(&bundled), vec![("review-agent".to_string(), true)]);
+    let mut impersonator = root.clone();
+    impersonator.plugin_identity.remote_plugin_id = Some("plugins_other".into());
+    let untrusted = skills_for_config_with_stack(&service, &cwd, &stack, &[impersonator]).await;
+    assert_eq!(reviews(&untrusted), reviews(&bundled));
+    let hosted =
+        skills_for_config_with_stack(&service, &cwd, &stack, std::slice::from_ref(&root)).await;
+    assert_eq!(
+        reviews(&hosted),
+        vec![("review-agent:review-agent".to_string(), true)]
+    );
+    let original = bundled
+        .skills
+        .iter()
+        .find(|s| s.name == "review-agent")
+        .unwrap();
+    let legacy = original.path_to_skills_md.to_abs_path().unwrap();
+    for config in [
+        path_toggle_config(legacy.as_path(), /*enabled*/ false),
+        name_toggle_config("review-agent", /*enabled*/ false),
+    ] {
+        let disabled = skills_for_config_with_stack(
+            &service,
+            &cwd,
+            &config_stack(&home, &config),
+            std::slice::from_ref(&root),
+        )
+        .await;
+        assert_eq!(
+            reviews(&disabled),
+            vec![("review-agent".to_string(), false)]
+        );
+    }
+    let disabled = config_stack(
+        &home,
+        &name_toggle_config("review-agent:review-agent", /*enabled*/ false),
+    );
+    let outcome =
+        skills_for_config_with_stack(&service, &cwd, &disabled, std::slice::from_ref(&root)).await;
+    assert_eq!(
+        reviews(&outcome),
+        vec![("review-agent:review-agent".to_string(), false)]
+    );
+
+    let mut other = root.clone();
+    other.plugin_identity.plugin_id = "review-agent@another-marketplace".to_string();
+    let outcome = skills_for_config_with_stack(&service, &cwd, &stack, &[other]).await;
+    assert_eq!(reviews(&outcome).len(), 2);
+    fs::remove_file(agents.join("openai.yaml")).unwrap();
+    service.clear_cache();
+    let implicit =
+        skills_for_config_with_stack(&service, &cwd, &stack, std::slice::from_ref(&root)).await;
+    assert_eq!(reviews(&implicit), reviews(&bundled));
+    fs::write(&path, "invalid skill").unwrap();
+    service.clear_cache();
+    let outcome = skills_for_config_with_stack(&service, &cwd, &stack, &[root]).await;
+    assert_eq!(reviews(&outcome), reviews(&bundled));
+}

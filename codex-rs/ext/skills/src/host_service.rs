@@ -445,6 +445,7 @@ impl HostSkillsService {
             self.restriction_product,
             input.plugin_skill_snapshots.as_ref(),
             request_root_snapshots,
+            skill_config_rules,
         )
         .await;
         let disabled_paths = skill_config_rules.resolve_disabled_paths(
