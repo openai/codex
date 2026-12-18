@@ -10,6 +10,7 @@ use codex_login::CodexAuth;
 use codex_protocol::account::PlanType;
 use codex_protocol::auth::AuthMode;
 use codex_protocol::openai_models::ModelInfo;
+use codex_protocol::openai_models::ModelTokenBudgetConfig;
 
 fn experimental_context_is_eligible(auth_mode: AuthMode, plan_type: Option<PlanType>) -> bool {
     auth_mode == AuthMode::Chatgpt
@@ -133,17 +134,13 @@ pub(super) fn resolve_token_budget(
     Some(token_budget)
 }
 
-/// Applies model activation defaults before thread extensions are initialized.
-pub(super) fn apply_model_defaults(config: &mut Config, model_info: &ModelInfo) {
-    let Some(model_defaults) = model_info
-        .model_messages
-        .as_ref()
-        .and_then(|messages| messages.token_budget.as_ref())
-    else {
-        return;
-    };
-    if !model_defaults.enabled {
-        return;
+pub(super) fn model_defaults<'a>(
+    config: &Config,
+    model_info: &'a ModelInfo,
+) -> Option<&'a ModelTokenBudgetConfig> {
+    let defaults = model_info.model_messages.as_ref()?.token_budget.as_ref()?;
+    if !defaults.enabled {
+        return None;
     }
 
     let has_explicit_config = config.token_budget.is_some()
@@ -153,10 +150,10 @@ pub(super) fn apply_model_defaults(config: &mut Config, model_info: &ModelInfo) 
             .get("features")
             .and_then(|features| features.get("token_budget"))
             .is_some();
-    if has_explicit_config {
-        return;
-    }
+    (!has_explicit_config).then_some(defaults)
+}
 
+pub(super) fn apply_model_defaults(config: &mut Config, model_defaults: &ModelTokenBudgetConfig) {
     if config.features.enable(Feature::TokenBudget).is_err() {
         return;
     }

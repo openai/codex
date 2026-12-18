@@ -1,6 +1,6 @@
 //! Keeps configured token-budget preferences separate from session startup activation.
-//! Fresh child sessions restore this snapshot before applying their starting model's defaults;
-//! history forks retain their parent's effective activation and the original snapshot.
+//! Children restore these preferences before applying their own model's defaults,
+//! even when they copy the parent's history.
 
 use super::Config;
 use super::ConstraintResult;

@@ -1903,7 +1903,13 @@ async fn run_auto_compact(
         conversation.id = %sess.thread_id,
         turn.id = %turn_context.sub_id,
     );
-    if turn_context.config.features.enabled(Feature::TokenBudget) {
+    // The previous model can summarize, but the incoming turn decides whether to reset.
+    if replacement_step_context
+        .turn
+        .config
+        .features
+        .enabled(Feature::TokenBudget)
+    {
         // This reset has no provider send. Recheck after preparing its world state.
         if !sess.inline_compaction_allowed(turn_context)? {
             return Ok(false);

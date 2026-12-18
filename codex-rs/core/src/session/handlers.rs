@@ -376,7 +376,13 @@ pub async fn reload_user_config(sess: &Arc<Session>) {
 pub(super) struct StandaloneCompaction;
 
 pub async fn compact(sess: &Arc<Session>, sub_id: String) {
-    let local_reset = sess.enabled(Feature::TokenBudget);
+    // Validate the same compaction path the selected turn will run.
+    let mut config = sess.get_config().await;
+    let model = sess.selected_model_info().await;
+    if let Some(budget) = super::token_budget::model_defaults(&config, &model) {
+        super::token_budget::apply_model_defaults(Arc::make_mut(&mut config), budget);
+    }
+    let local_reset = config.features.enabled(Feature::TokenBudget);
     // Reject invalid settings before interrupting. Ordinary turn construction
     // validates again after teardown, when a Guardian refresh may have landed.
     let admission = if local_reset {

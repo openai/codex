@@ -23,6 +23,7 @@ mod top_level_tools;
 
 use crate::AgentSessionReader;
 use crate::context::ContextualUserFragment;
+use crate::context::TokenBudgetContext;
 use codex_extension_api::PreviousWorldStateSection;
 use codex_extension_api::RenderedWorldStateFragment;
 use codex_extension_api::WorldStateSectionContribution;
@@ -853,6 +854,11 @@ impl WorldState {
                 && !section_snapshot.is_null()
             {
                 snapshot.insert_section(id, section_snapshot);
+            }
+            // Full context renders the window IDs together with notes after allocating the
+            // new window. Keep the snapshot here so the next step sees that it was announced.
+            if matches!(scope, RenderScope::FullContext) && id == TokenBudgetContext::ID {
+                continue;
             }
             updates.extend(section_updates);
         }

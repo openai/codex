@@ -172,8 +172,7 @@ fn build_agent_shared_config(turn: &TurnContext) -> Result<Config, String> {
         config.model_context_window = None;
         config.model_auto_compact_token_limit = None;
     }
-    // Preserve activation for history forks without freezing the parent's model-owned prompts.
-    // Fresh child startup restores configured preferences from the retained snapshot.
+    // Leave out the parent's resolved prompts. Child startup restores configured preferences.
     config.token_budget = turn.configured_token_budget.clone();
     if let Some(thread_namespaces) = &turn.overridden_direct_only_tool_namespaces {
         config

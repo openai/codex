@@ -2323,6 +2323,66 @@ async fn spawn_v2_child(
     Ok((parent_request, child_request))
 }
 
+#[test_case("all", false, true, None; "full fork enables budgeting")]
+#[test_case("all", true, false, None; "full fork disables budgeting")]
+#[test_case("none", false, true, None; "fresh child enables budgeting")]
+#[test_case("all", false, true, Some(false); "explicit off overrides child model")]
+#[test_case("all", true, false, Some(true); "explicit on overrides child model")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn child_token_budget_uses_own_model(
+    fork_turns: &str,
+    parent_enabled: bool,
+    child_enabled: bool,
+    configured: Option<bool>,
+) -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let mut builder = test_codex();
+    for (model, enabled) in [
+        (INHERITED_MODEL, parent_enabled),
+        (V2_DEFAULT_MODEL, child_enabled),
+    ] {
+        builder = builder.with_model_info_override(model, move |model| {
+            // Keep the copied history intact across the model change.
+            model.comp_hash = None;
+            model.model_messages.get_or_insert_default().token_budget = enabled.then(|| {
+                let mut budget = super::token_budget::model_token_budget_config();
+                budget.enabled = true;
+                budget
+            });
+        });
+    }
+    if let Some(enabled) = configured {
+        builder = builder.with_pre_build_hook(move |home| {
+            std::fs::write(
+                home.join("config.toml"),
+                format!("[features.token_budget]\nenabled = {enabled}\n"),
+            )
+            .expect("write token-budget setting");
+        });
+    }
+
+    let builder = builder.with_model(INHERITED_MODEL).with_config(|config| {
+        config.model_context_window = Some(128_000);
+        config.agent_default_subagent_model = Some(V2_DEFAULT_MODEL.to_string());
+    });
+    let (parent, child) = spawn_v2_child_with_fork_turns(builder, fork_turns).await?;
+    assert_eq!(parent.body_json()["model"], INHERITED_MODEL);
+    assert_eq!(child.body_json()["model"], V2_DEFAULT_MODEL);
+    assert_eq!(
+        !super::token_budget::token_budget_contexts(&parent).is_empty(),
+        configured.unwrap_or(parent_enabled)
+    );
+    // A fork may still contain the parent's window. Only count the child's own window.
+    assert_eq!(
+        super::token_budget::token_budget_contexts(&child)
+            .iter()
+            .filter(|text| text.contains("Agent name: /root/worker\n"))
+            .count(),
+        usize::from(configured.unwrap_or(child_enabled))
+    );
+    Ok(())
+}
+
 #[test_case("all", 1; "forked history")]
 #[test_case("none", 0; "fresh context")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

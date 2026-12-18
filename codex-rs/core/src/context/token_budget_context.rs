@@ -118,7 +118,12 @@ impl WorldStateSection for TokenBudgetContext {
         previous: PreviousSectionState<'_, Self::Snapshot>,
     ) -> SectionTransition<Self::Snapshot> {
         let mut updates = Vec::new();
-        if matches!(previous, PreviousSectionState::Known(path) if path != &self.agent_path) {
+        let needs_window = match previous {
+            PreviousSectionState::Absent => true,
+            PreviousSectionState::Known(path) => path != &self.agent_path,
+            PreviousSectionState::Unknown => false,
+        };
+        if needs_window {
             updates.push(if self.as_tool_output {
                 WorldStateUpdate {
                     placement: Placement::Standalone,

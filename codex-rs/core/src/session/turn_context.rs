@@ -1200,6 +1200,9 @@ impl Session {
         let available_models = models_manager.try_list_models().unwrap_or_default();
 
         let mut per_turn_config = per_turn_config;
+        if let Some(budget) = super::token_budget::model_defaults(&per_turn_config, model_info) {
+            super::token_budget::apply_model_defaults(&mut per_turn_config, budget);
+        }
         let use_model_token_budget_defaults = self.isolation != SessionIsolation::Explicit
             && per_turn_config.features.enabled(Feature::TokenBudget)
             && !has_explicit_settings(&per_turn_config);
