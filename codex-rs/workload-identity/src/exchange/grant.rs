@@ -238,3 +238,7 @@ impl WorkloadIdentityExchange {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "grant_tests.rs"]
+mod tests;

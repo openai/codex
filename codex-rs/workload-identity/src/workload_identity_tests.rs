@@ -58,14 +58,14 @@ fn exchange_tls_failure_gives_certificate_guidance_and_remains_transient() {
     assert!(timeout.is_transient());
 }
 
-fn assertion_file(assertion: &str) -> (TempDir, PathBuf) {
+pub(super) fn assertion_file(assertion: &str) -> (TempDir, PathBuf) {
     let temp_dir = TempDir::new().expect("tempdir");
     let path = temp_dir.path().join("identity-token");
     std::fs::write(&path, assertion).expect("write assertion");
     (temp_dir, path)
 }
 
-fn make_exchange(
+pub(super) fn make_exchange(
     source: impl Into<AssertionSource>,
     server: &MockServer,
 ) -> WorkloadIdentityExchange {
