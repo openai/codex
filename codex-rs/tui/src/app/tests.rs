@@ -4896,7 +4896,7 @@ async fn handle_start_side_seeds_navigation_before_thread_started() -> Result<()
                 crate::pets::PetImageSupport::Supported(crate::pets::ImageProtocol::Kitty),
             );
             app.transcript_cells
-                .push(Arc::new(history_cell::new_image_generation_call(
+                .push(Arc::new(crate::test_support::image_generation_cell(
                     "divider".into(),
                     "completed",
                     /*revised_prompt*/ None,

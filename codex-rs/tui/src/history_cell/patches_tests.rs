@@ -48,13 +48,88 @@ fn compact_patches_retain_full_changes_and_failure_details() {
 }
 
 #[test]
+fn generated_images_keep_the_label_without_linking_a_different_machine() {
+    let saved = |wire: &str, server| {
+        let item = serde_json::from_value(serde_json::json!({
+            "id": "image", "status": "completed", "result": "",
+            "savedPath": if cfg!(windows) { "D:/work/report.png" } else { "/work/report.png" },
+            "savedPathUri": wire
+        }))
+        .unwrap();
+        let cell = new_image_generation_call(item, Some(server));
+        assert!(cell.raw_lines().last().unwrap().to_string().ends_with(wire));
+        cell
+    };
+    let linked = |cell: &ImageGenerationHistoryCell| {
+        cell.display_hyperlink_lines(/*width*/ 120)
+            .iter()
+            .any(|line| !line.hyperlinks.is_empty())
+    };
+    let remote = saved("env://build/work/report.png", PathConvention::native());
+    assert!(!linked(&remote));
+    assert_eq!(remote.image_path(), None);
+
+    let (wire, server) = if cfg!(windows) {
+        ("env://local/work/report.png", PathConvention::Posix)
+    } else {
+        ("env://local/D:/work/report.png", PathConvention::Windows)
+    };
+    let foreign = saved(wire, server);
+    assert!(linked(&foreign));
+    assert_eq!(foreign.image_path(), None);
+    assert!(!linked(&saved(wire, PathConvention::native())));
+
+    let share = saved("env://local//server/share/a.png", PathConvention::Windows);
+    assert!(!linked(&share));
+    assert_eq!(share.image_path(), None);
+
+    let raw = saved("env://local/work/%FF", PathConvention::Posix);
+    assert!(!linked(&raw));
+    #[cfg(unix)]
+    assert_eq!(
+        raw.image_path()
+            .unwrap()
+            .as_path()
+            .as_os_str()
+            .as_encoded_bytes(),
+        b"/work/\xff"
+    );
+}
+
+#[test]
+fn a_display_name_is_not_a_local_image() {
+    let path = LegacyAppPathString::from_string("/C:/a.md");
+    let local = image_preview(Some(&path), /*owner*/ None).unwrap();
+    assert_eq!(reader_path(&local).as_deref(), Some("/C:/a.md"));
+    #[cfg(unix)]
+    assert_eq!(
+        local.to_abs_path().unwrap().as_path(),
+        Path::new("/C:/a.md")
+    );
+    for wire in [
+        "env://build/work/a.md",
+        "env://local//server/share/a.md",
+        "env://local/C:/NUL.txt",
+    ] {
+        let owner = EnvironmentPathUri::try_from(wire.to_owned()).unwrap();
+        let cell = new_view_image_tool_call("view".into(), path.clone(), Some(&owner));
+        assert_eq!(cell.image_path(), None);
+        assert_eq!(cell.path_label, wire);
+    }
+}
+
+#[test]
 fn viewed_image_retains_original_path_in_details() {
     for path in [
         "/workspace/assets/example.png",
+        "c:/workspace/assets/example.png",
         r"C:\workspace\assets\example.png",
     ] {
-        let cell =
-            new_view_image_tool_call("view".to_string(), LegacyAppPathString::from_string(path));
+        let cell = new_view_image_tool_call(
+            "view".to_string(),
+            LegacyAppPathString::from_string(path),
+            /*owner*/ None,
+        );
         assert_eq!(
             cell.display_lines(/*width*/ 80)
                 .iter()
@@ -82,7 +157,11 @@ fn viewed_image_narrow_summary() {
     let path = dir.path().join("very-long-screenshot #5.png");
     image::RgbaImage::new(1, 1).save(&path).unwrap();
     let url = Url::from_file_path(path.canonicalize().unwrap()).unwrap();
-    let mut cell = new_view_image_tool_call("view".into(), LegacyAppPathString::from_path(&path));
+    let mut cell = new_view_image_tool_call(
+        "view".into(),
+        LegacyAppPathString::from_path(&path),
+        /*owner*/ None,
+    );
     cell.link_local_image();
     let compact = cell.compact_hyperlink_lines(/*width*/ 32);
     let expanded = cell.expanded_hyperlink_lines(u16::MAX);

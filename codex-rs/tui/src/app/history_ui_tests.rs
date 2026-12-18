@@ -57,6 +57,7 @@ async fn viewed_image_links_follow_workspace_locality() -> Result<()> {
         let cell = history_cell::new_view_image_tool_call(
             "view".into(),
             codex_utils_path_uri::LegacyAppPathString::from_path(&path),
+            /*owner*/ None,
         );
         app.insert_history_cell(&mut tui, Box::new(cell));
         let rows = app

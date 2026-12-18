@@ -18,6 +18,8 @@ use std::num::NonZeroU16;
 use std::ops::Range;
 use std::path::Path;
 
+use codex_utils_path_uri::LegacyAppPathString;
+use codex_utils_path_uri::PathUri;
 use ratatui::buffer::Buffer;
 use ratatui::buffer::CellDiffOption;
 use ratatui::buffer::CellWidth;
@@ -110,6 +112,34 @@ pub(crate) const SAFE_WORKSPACE_EXTENSIONS: &[&str] = &[
     "md", "txt", "css",
 ];
 
+/// Replaying history is not permission to connect to a network share.
+/// Even a file owned by the local app server can name a remote UNC host.
+pub(crate) fn preview_uri(uri: PathUri) -> Option<PathUri> {
+    uri.check_file_link_target().ok()?;
+    (!uri.to_url().has_host()).then_some(uri)
+}
+
+/// The reader infers UNC from two leading separators, even /\ on POSIX.
+pub(crate) fn reader_path(uri: &PathUri) -> Option<String> {
+    let native = LegacyAppPathString::from_inferred_path_uri_exact(uri)?;
+    (native.infer_absolute_path_convention() == uri.infer_path_convention())
+        .then(|| native.into_string())
+}
+
+/// A terminal-local file URL can represent POSIX `/C:/` even though a
+/// cross-platform file reference would read it as a Windows drive.
+pub(crate) fn file_url(path: &Path) -> Option<Url> {
+    if cfg!(unix) {
+        let url = Url::from_file_path(path).ok()?;
+        // A browser interprets a literal `C|` as `C:`. Check the URL as it will be opened.
+        let url = Url::parse(&url.as_str().replace('|', "%7C")).ok()?;
+        return (!url.path().contains("%00")
+            && url.to_file_path().ok()?.as_os_str() == path.as_os_str())
+        .then_some(url);
+    }
+    PathUri::for_file_link(path).map(|uri| uri.to_url())
+}
+
 impl TrustedWorkspaceFile {
     pub(crate) fn validate(workspace: &Path, candidate: &str) -> Option<Self> {
         if candidate.is_empty()
@@ -165,10 +195,11 @@ impl TerminalHyperlink {
     /// A viewed image can live outside the workspace. Only link a local regular file whose
     /// resolved extension opens as an image (a symlink named screenshot.png may target a script).
     pub(crate) fn viewed_image(columns: Range<usize>, path: &Path) -> Option<Self> {
-        let url = Url::from_file_path(path).ok()?;
-        if url.host().is_some() || image::ImageFormat::from_path(path).is_err() {
-            return None;
-        }
+        let local_image_url = |path: &Path| {
+            image::ImageFormat::from_path(path).ok()?;
+            file_url(path).filter(|url| !url.has_host())
+        };
+        local_image_url(path)?;
         // A Windows junction can lead to a UNC share. Check parents before following any of them.
         #[cfg(windows)]
         for ancestor in path.ancestors().collect::<Vec<_>>().into_iter().rev() {
@@ -181,11 +212,8 @@ impl TerminalHyperlink {
             }
         }
         let target = path.canonicalize().ok()?;
-        let url = Url::from_file_path(&target).ok()?;
-        if url.host().is_some()
-            || image::ImageFormat::from_path(&target).is_err()
-            || !target.is_file()
-        {
+        let url = local_image_url(&target)?;
+        if !target.is_file() {
             return None;
         }
         Some(Self {
@@ -1152,6 +1180,28 @@ mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
     use ratatui::style::Style;
+
+    #[cfg(windows)]
+    #[test]
+    fn terminal_links_exclude_devices_and_pipes() {
+        for name in [r"C:\work\NUL.txt", r"\\server\pipe\status"] {
+            assert_eq!(file_url(Path::new(name)), None);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn local_file_links_keep_drive_like_posix_directories_distinct() {
+        for name in ["C|", "C:", "c:"] {
+            let path = std::path::PathBuf::from(format!("/{name}/work/chart.png"));
+            let url = file_url(&path).unwrap();
+            let reopened = url::Url::parse(url.as_str())
+                .unwrap()
+                .to_file_path()
+                .unwrap();
+            assert_eq!(reopened, path);
+        }
+    }
 
     #[test]
     fn only_web_destinations_receive_osc8() {

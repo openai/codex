@@ -3,10 +3,18 @@
 use super::*;
 use crate::diff_render::compact_change_label;
 use crate::line_truncation::truncate_line_with_ellipsis_if_overflow;
+use crate::markdown_render::FileLink;
 use crate::terminal_hyperlinks::TerminalHyperlink;
 use crate::terminal_hyperlinks::adaptive_wrap_hyperlink_lines;
+use crate::terminal_hyperlinks::file_url;
+use crate::terminal_hyperlinks::preview_uri;
+use crate::terminal_hyperlinks::reader_path;
 use codex_ansi_escape::ansi_escape;
+use codex_app_server_protocol::ImageGenerationItem;
+use codex_utils_path_uri::EnvironmentPathUri;
 use codex_utils_path_uri::LegacyAppPathString;
+use codex_utils_path_uri::PathConvention;
+use codex_utils_path_uri::PathUri;
 
 #[cfg(test)]
 #[path = "patches_tests.rs"]
@@ -176,6 +184,7 @@ pub(crate) struct ViewImageHistoryCell {
     activity_id: String,
     filename: String,
     path_label: String,
+    local_path: Option<AbsolutePathBuf>,
     link: Option<TerminalHyperlink>,
 }
 
@@ -199,7 +208,7 @@ impl HistoryCell for ViewImageHistoryCell {
     }
 
     fn image_path(&self) -> Option<AbsolutePathBuf> {
-        LegacyAppPathString::from_string(self.path_label.clone()).to_inferred_abs_path()
+        self.local_path.clone()
     }
 
     fn display_lines(&self, width: u16) -> Vec<Line<'static>> {
@@ -252,48 +261,86 @@ impl HistoryCell for ViewImageHistoryCell {
     }
 }
 
+fn image_preview(
+    path: Option<&LegacyAppPathString>,
+    owner: Option<&EnvironmentPathUri>,
+) -> Option<PathUri> {
+    match owner {
+        Some(file) if file.environment_id() == "local" => preview_uri(file.path().clone()),
+        Some(_) => None,
+        None => preview_uri(path?.to_inferred_path_uri()?),
+    }
+}
+
+pub(crate) fn saved_image_preview(item: &ImageGenerationItem) -> Option<PathUri> {
+    image_preview(item.saved_path.as_ref(), item.saved_path_uri.as_deref())
+}
+
 pub(crate) fn new_view_image_tool_call(
     id: String,
     path: LegacyAppPathString,
+    owner: Option<&EnvironmentPathUri>,
 ) -> ViewImageHistoryCell {
-    let filename = path
-        .to_inferred_path_uri()
-        .and_then(|path| path.basename())
-        .unwrap_or_else(|| path.render_for_ui());
+    let preview = image_preview(Some(&path), owner);
+    let path_label = match owner {
+        Some(file) => preview
+            .as_ref()
+            .and_then(reader_path)
+            .unwrap_or_else(|| file.to_string()),
+        None => path.into_string(),
+    };
+    // The legacy name can belong to another machine. Derive both labels
+    // from the same source as the preview.
+    let filename = preview
+        .as_ref()
+        .and_then(PathUri::basename)
+        .unwrap_or_else(|| path_label.clone());
     ViewImageHistoryCell {
         activity_id: format!("image-view:{id}"),
         filename,
-        path_label: path.into_string(),
+        path_label,
+        local_path: preview.and_then(|uri| uri.to_abs_path().ok()),
         link: None,
     }
 }
 
 pub(crate) fn new_image_generation_call(
-    call_id: String,
-    status: &str,
-    revised_prompt: Option<String>,
-    saved_path: Option<AbsolutePathBuf>,
+    item: ImageGenerationItem,
+    server: Option<PathConvention>,
 ) -> ImageGenerationHistoryCell {
-    let detail = revised_prompt.unwrap_or_else(|| call_id.clone());
-    let failed = status == "failed";
+    let preview = saved_image_preview(&item).filter(|uri| uri.infer_path_convention() == server);
+    let label = match (item.saved_path_uri, item.saved_path) {
+        (Some(uri), _) => Some(uri.to_string()),
+        (None, Some(path)) => {
+            let url = preview.as_ref().and_then(|_| file_url(path.as_path()));
+            Some(url.map(String::from).unwrap_or_else(|| path.into_string()))
+        }
+        (None, None) => item.saved_path_display.map(String::from),
+    };
+    let detail = item.revised_prompt.unwrap_or_else(|| item.id.clone());
+    let failed = item.status == "failed";
     let heading = if failed {
         vec!["✗ ".red().bold(), "Image generation failed".bold()].into()
     } else {
         vec!["• ".dim(), "Generated Image:".bold()].into()
     };
     let mut lines: Vec<Line<'static>> = vec![heading, vec!["  └ ".dim(), detail.dim()].into()];
-    if let Some(saved_path) = &saved_path {
-        let saved_path = Url::from_file_path(saved_path.as_path())
-            .map(|url| url.to_string())
-            .unwrap_or_else(|_| saved_path.display().to_string());
+    let saved = item.status == "completed" && label.is_some();
+    let preview = preview.filter(|_| saved);
+    if let Some(saved_path) = label {
         lines.push(vec!["  └ ".dim(), "Saved to: ".dim(), saved_path.into()].into());
     }
 
     ImageGenerationHistoryCell {
-        id: call_id,
+        id: item.id,
         lines,
         failed,
-        saved_path: saved_path.filter(|_| status == "completed"),
+        saved,
+        link: preview.as_ref().and_then(reader_path).map(|path| FileLink {
+            path,
+            location: None,
+        }),
+        saved_path: preview.and_then(|uri| uri.to_abs_path().ok()),
     }
 }
 
@@ -302,13 +349,15 @@ pub(crate) struct ImageGenerationHistoryCell {
     pub(crate) id: String,
     failed: bool,
     lines: Vec<Line<'static>>,
+    saved: bool,
+    link: Option<FileLink>,
     saved_path: Option<AbsolutePathBuf>,
 }
 
 impl ImageGenerationHistoryCell {
     /// A completed generation with a saved artifact belongs to the answer.
     pub(crate) fn is_turn_output(&self) -> bool {
-        self.saved_path.is_some()
+        self.saved
     }
 }
 
@@ -351,35 +400,27 @@ impl HistoryCell for ImageGenerationHistoryCell {
     fn display_hyperlink_lines(&self, width: u16) -> Vec<HyperlinkLine> {
         let mut lines =
             crate::terminal_hyperlinks::plain_hyperlink_lines(self.display_lines(width));
-        if let Some(path) = &self.saved_path
-            && let Some(line) = lines.last_mut()
+        if let (Some(link), Some(line)) = (&self.link, lines.last_mut())
             && let Some(span) = line.line.spans.last()
         {
             let width = crate::line_truncation::span_width(span);
             let start = line.line.width().saturating_sub(width);
-            line.hyperlinks
-                .push(crate::terminal_hyperlinks::TerminalHyperlink::document(
-                    start..start + width,
-                    crate::markdown_render::FileLink {
-                        path: path.to_string_lossy().into_owned(),
-                        location: None,
-                    },
-                ));
+            line.hyperlinks.push(TerminalHyperlink::document(
+                start..start + width,
+                link.clone(),
+            ));
         }
         lines
     }
 
     fn compact_hyperlink_lines(&self, width: u16) -> Vec<HyperlinkLine> {
-        let Some(path) = &self.saved_path else {
+        let Some(link) = &self.link else {
             return self.display_hyperlink_lines(width);
         };
         let mut line = HyperlinkLine::from(Line::from("  Generated image".dim()));
         line.hyperlinks.push(TerminalHyperlink::document(
             2..line.line.width(),
-            crate::markdown_render::FileLink {
-                path: path.to_string_lossy().into_owned(),
-                location: None,
-            },
+            link.clone(),
         ));
         vec![line]
     }

@@ -272,6 +272,34 @@ impl PathUri {
         Ok(Self::from_abs_path(&path))
     }
 
+    /// Return a clickable URL only if opening it preserves the original filename.
+    pub fn for_file_link(path: &Path) -> Option<Self> {
+        if PathConvention::native() == PathConvention::Posix {
+            // A parent can cross a symlink. A trailing slash requires a directory.
+            let uri = Self::from_host_native_path(path).ok()?;
+            if uri.decoded_path_bytes().as_ref() != path.as_os_str().as_encoded_bytes() {
+                return None;
+            }
+            return uri.into_file_link().ok();
+        }
+        let name = path.to_str()?;
+        let verbatim = name.strip_prefix(r"\\?\");
+        if name
+            .split(is_windows_separator_char)
+            .any(|p| matches!(p, "." | ".."))
+            || verbatim.is_some_and(|p| p.contains('/') || p.contains(r"\\"))
+        {
+            return None;
+        }
+        let uri = parse_windows_path(name)?.into_file_link().ok()?;
+        uri.check_file_link_target().ok()?;
+        // Ordinary Windows link handlers can still be limited to MAX_PATH.
+        if verbatim.is_some() && uri.inferred_native_path_string().encode_utf16().count() >= 260 {
+            return None;
+        }
+        Some(uri)
+    }
+
     /// Returns the percent-encoded URI path.
     ///
     /// The URL authority is not included. For example,

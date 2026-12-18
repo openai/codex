@@ -10,6 +10,7 @@ use crate::multi_agents;
 use codex_app_server_protocol::PatchApplyStatus;
 use codex_app_server_protocol::ThreadItemPayload;
 use codex_app_server_protocol::WebSearchAction;
+use codex_utils_path_uri::LegacyAppPathString;
 use ratatui::style::Stylize as _;
 use std::path::Path;
 use std::sync::Arc;
@@ -52,9 +53,9 @@ pub(super) fn cells(item: ThreadItemPayload, cwd: &Path) -> TranscriptCells {
                 item.action.unwrap_or(WebSearchAction::Other),
             )))
         }
-        ThreadItemPayload::ImageView { id, path, .. } => {
-            cells.push(Arc::new(history_cell::new_view_image_tool_call(id, path)))
-        }
+        ThreadItemPayload::ImageView { id, path, path_uri } => cells.push(Arc::new(
+            history_cell::new_view_image_tool_call(id, path, path_uri.as_ref()),
+        )),
         ThreadItemPayload::ImageGeneration(item)
             if !matches!(item.status.as_str(), "completed" | "failed") =>
         {
@@ -70,12 +71,8 @@ pub(super) fn cells(item: ThreadItemPayload, cwd: &Path) -> TranscriptCells {
         }
         ThreadItemPayload::ImageGeneration(item) => {
             cells.push(Arc::new(history_cell::new_image_generation_call(
-                item.id,
-                &item.status,
-                item.revised_prompt,
-                item.saved_path
-                    .as_ref()
-                    .and_then(codex_utils_path_uri::LegacyAppPathString::to_inferred_abs_path),
+                item,
+                LegacyAppPathString::from_path(cwd).infer_absolute_path_convention(),
             )));
         }
         item @ ThreadItemPayload::CollabAgentToolCall { .. } => {

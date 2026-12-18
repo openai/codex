@@ -5,6 +5,8 @@ use super::*;
 use crate::app_server_session::ThreadParamsMode;
 use crate::markdown_render::FileLink;
 use crate::terminal_hyperlinks::ReaderLink;
+use crate::terminal_hyperlinks::preview_uri;
+use crate::terminal_hyperlinks::reader_path;
 use codex_app_server_protocol::PatchApplyStatus;
 use codex_app_server_protocol::PatchChangeKind;
 use codex_app_server_protocol::UserInput;
@@ -236,11 +238,7 @@ fn server_path(path: &Path, registered: Option<&PathUri>) -> Option<String> {
             path.to_inferred_path_uri()?
         }
     };
-    uri.check_file_link_target().ok()?;
-    let native = LegacyAppPathString::from_inferred_path_uri_exact(&uri)?;
-    // Never contact a share automatically. The reader also infers UNC from a POSIX /\ prefix.
-    let exact = native.infer_absolute_path_convention() == uri.infer_path_convention();
-    (exact && !uri.to_url().has_host()).then(|| native.into_string())
+    reader_path(&preview_uri(uri)?)
 }
 
 fn item_entries(cwd: Option<&PathUri>, item: &ThreadItemPayload, entries: &mut Vec<FileLink>) {
@@ -293,13 +291,12 @@ fn item_entries(cwd: Option<&PathUri>, item: &ThreadItemPayload, entries: &mut V
             }
         }
         ThreadItemPayload::ImageGeneration(image) if image.status == "completed" => {
-            if let Some(path) = &image.saved_path
-                && cwd.is_none_or(|dir| {
-                    dir.infer_path_convention() == path.infer_absolute_path_convention()
-                })
+            if let Some(uri) = crate::history_cell::saved_image_preview(image)
+                && cwd.is_none_or(|dir| dir.infer_path_convention() == uri.infer_path_convention())
+                && let Some(path) = reader_path(&uri)
             {
                 found(FileLink {
-                    path: path.as_str().to_owned(),
+                    path,
                     location: None,
                 });
             }

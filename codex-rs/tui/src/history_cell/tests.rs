@@ -535,7 +535,7 @@ fn image_generation_call_renders_saved_path() {
         "  └ Saved to: {}",
         Url::from_file_path(saved_path.as_path()).expect("test path should convert to file URL")
     );
-    let cell = new_image_generation_call(
+    let cell = crate::test_support::image_generation_cell(
         "call-image-generation".to_string(),
         "completed",
         Some("A tiny blue square".to_string()),

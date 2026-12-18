@@ -150,6 +150,10 @@ async fn call_tool(
     .await
 }
 
+fn turn_summary(turn: &Turn, include_outputs: bool, output_chars: usize) -> Value {
+    summarize_turn(turn, include_outputs, output_chars, &mut HashMap::new())
+}
+
 fn response_json(response: DynamicToolCallResponse) -> Value {
     assert!(response.success, "tool call failed: {response:?}");
     let [DynamicToolCallOutputContentItem::InputText { text }] = response.content_items.as_slice()
@@ -179,6 +183,8 @@ async fn read_thread_returns_the_newest_twenty_items_in_order() -> color_eyre::R
             )
             .await,
         );
+        assert_eq!(read["pathScope"], "source chat only");
+        assert_eq!(read["ownerGroupScope"], "this response only");
         let ids = read["turns"][0]["items"]
             .as_array()
             .unwrap()
@@ -278,6 +284,7 @@ stream_max_retries = 0
     .await;
     let expected = response_json(result.clone());
     assert_eq!(expected["truncated"], true);
+    assert_eq!(expected["pathScope"], "source chat only");
     assert_eq!(
         expected["turns"][0]["items"],
         json!([{
@@ -490,6 +497,53 @@ fn activity_metadata_is_retained_without_including_outputs() -> color_eyre::Resu
         no_outputs["items"][8]["result"],
         json!({"text": "", "truncated": true, "originalChars": 11})
     );
+    Ok(())
+}
+
+#[test]
+fn reading_another_chats_remote_history_does_not_export_its_selectors() -> color_eyre::Result<()> {
+    let turn: Turn = serde_json::from_value(json!({
+        "id": "turn-1", "status": "completed",
+        "items": [
+            {"type": "fileChange", "id": "edit", "status": "completed",
+             "changes": [{"path": "/a", "pathUri": "env://source-machine/a", "kind": {"type": "add"}, "diff": ""},
+                         {"path": "/C:/old", "kind": {"type": "update", "move_path": "/b", "movePathUri": "env://source-machine/b"}, "diff": ""}]},
+            {"type": "imageView", "id": "view", "path": "/a", "pathUri": "env://source-machine/a"},
+            {"type": "imageGeneration", "id": "image", "status": "completed", "fileId": "file-result",
+             "savedPath": "/a", "savedPathUri": "env://source-machine/a"},
+            {"type": "imageGeneration", "id": "uri", "status": "completed", "fileId": "file-uri",
+             "savedPathUri": "env://source-machine/a%FE"},
+            {"type": "imageView", "id": "other", "path": "file:///a%FE", "pathUri": "env://other-machine/a%FE"},
+            {"type": "imageGeneration", "id": "legacy", "status": "completed", "fileId": "file-legacy",
+             "savedPathDisplay": r"C:\work\a.png"},
+            {"type": "imageGeneration", "id": "private", "status": "completed", "fileId": "file-private",
+             "savedPathDisplay": "[private-machine] /tmp/a.png"}
+        ]
+    }))?;
+    for include_outputs in [false, true] {
+        let summary = turn_summary(&turn, include_outputs, DEFAULT_OUTPUT_CHARS);
+        assert!(!summary.to_string().contains("-machine"));
+        let items = &summary["items"];
+        assert_eq!(items[0]["changes"][0]["path"], "/a");
+        assert_eq!(items[1]["path"], "/a");
+        assert_eq!(items[2]["savedPath"], "/a");
+        assert!(items[3]["savedPath"].is_null());
+        assert_eq!(items[3]["savedPathDisplay"], "file:///a%FE");
+        assert!(items[4].get("path").is_none());
+        assert_eq!(items[4]["displayPath"], "file:///a%FE");
+        assert_eq!(items[5]["savedPathDisplay"], r"C:\work\a.png");
+        let owner = &items[1]["ownerGroup"];
+        assert!(owner.is_number());
+        assert_eq!(owner, &items[0]["changes"][0]["ownerGroup"]);
+        assert_eq!(owner, &items[0]["changes"][1]["ownerGroup"]);
+        assert_eq!(
+            items[0]["changes"][1]["kind"],
+            json!({"type":"update", "move_path":"/b"})
+        );
+        assert_eq!(owner, &items[2]["ownerGroup"]);
+        assert!(items[4]["ownerGroup"].is_number());
+        assert_ne!(owner, &items[4]["ownerGroup"]);
+    }
     Ok(())
 }
 

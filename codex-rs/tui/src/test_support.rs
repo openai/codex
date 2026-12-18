@@ -80,3 +80,20 @@ where
 }
 
 pub(crate) use crate::boxed_future;
+
+pub(crate) fn image_generation_cell(
+    id: String,
+    status: &str,
+    revised_prompt: Option<String>,
+    saved_path: Option<codex_utils_absolute_path::AbsolutePathBuf>,
+) -> crate::history_cell::ImageGenerationHistoryCell {
+    let item = serde_json::from_value(serde_json::json!({
+        "id": id, "status": status, "result": "",
+        "revisedPrompt": revised_prompt, "savedPath": saved_path,
+    }))
+    .unwrap();
+    crate::history_cell::new_image_generation_call(
+        item,
+        Some(codex_utils_path_uri::PathConvention::native()),
+    )
+}

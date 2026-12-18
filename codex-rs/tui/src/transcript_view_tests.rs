@@ -1552,7 +1552,7 @@ fn turn_screen(view: &mut TranscriptView, cells: &[Arc<dyn HistoryCell>]) -> Str
 
 #[test]
 fn tool_disclosure_hides_output() {
-    let image = crate::history_cell::new_image_generation_call(
+    let image = crate::test_support::image_generation_cell(
         "image".into(),
         "failed",
         Some("private prompt".into()),
@@ -2081,7 +2081,7 @@ fn legacy_progress_stays_visible_until_a_final_answer() {
     );
     let last_row = view.area.y + view.visible.len() as u16 - 1;
     view.begin_selection(&cells, /*column*/ 15, last_row, /*clicks*/ 2);
-    let older = crate::history_cell::new_image_generation_call(
+    let older = crate::test_support::image_generation_cell(
         "older".into(),
         "failed",
         /*revised_prompt*/ None,

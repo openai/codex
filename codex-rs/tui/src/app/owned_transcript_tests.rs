@@ -543,6 +543,7 @@ async fn owned_transcript_reserves_a_row_above_the_composer() -> Result<()> {
             app.transcript_cells = vec![Arc::new(crate::history_cell::new_view_image_tool_call(
                 "detail-image".to_string(),
                 codex_utils_path_uri::LegacyAppPathString::from_string("assets/detail-image.png"),
+                /*owner*/ None,
             ))];
             app.open_transcript_overlay(&mut tui);
             assert!(app.overlay.is_none() && app.transcript_view.is_detailed());
@@ -855,7 +856,7 @@ async fn owned_details_keep_the_composer_cursor_and_screen() -> Result<()> {
     app.chat_widget
         .set_pet_image_support_for_tests(crate::pets::PetImageSupport::Supported(protocol));
     app.transcript_cells
-        .push(Arc::new(history_cell::new_image_generation_call(
+        .push(Arc::new(crate::test_support::image_generation_cell(
             "image-call".to_string(),
             "completed",
             Some("Preview".to_string()),
