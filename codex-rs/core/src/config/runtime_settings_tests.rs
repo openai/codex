@@ -235,6 +235,7 @@ async fn load_config_resolves_experimental_request_user_input_enabled() -> std::
                     enabled: false,
                 }),
                 update_plan: None,
+                image_generation: None,
             }),
             ..ConfigToml::default()
         },
@@ -242,6 +243,31 @@ async fn load_config_resolves_experimental_request_user_input_enabled() -> std::
     .await?;
 
     assert!(!config.experimental_request_user_input_enabled);
+    Ok(())
+}
+
+#[tokio::test]
+async fn load_config_resolves_image_generation_storage() -> std::io::Result<()> {
+    let home = tempdir()?;
+    for (toml, expected) in [
+        ("", ImageGenerationStorage::CodexHome),
+        (
+            "[tools.image_generation]",
+            ImageGenerationStorage::CodexHome,
+        ),
+        (
+            r#"tools.image_generation.storage = "codex_home""#,
+            ImageGenerationStorage::CodexHome,
+        ),
+        (
+            r#"tools.image_generation.storage = "workspace""#,
+            ImageGenerationStorage::Workspace,
+        ),
+    ] {
+        let config = load_base_toml(home.abs(), toml).await?;
+
+        assert_eq!(config.image_generation_storage, expected, "{toml}");
+    }
     Ok(())
 }
 

@@ -399,6 +399,7 @@ async fn new_config(
         use_search_mcp: None,
         experimental_request_user_input_enabled: true,
         update_plan_enabled: true,
+        image_generation_storage: Default::default(),
         tool_registry: Default::default(),
         response_process_mode: Default::default(),
         code_mode: Default::default(),
