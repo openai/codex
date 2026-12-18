@@ -388,26 +388,37 @@ impl App {
                     fork_config.model_reasoning_effort =
                         self.chat_widget.current_reasoning_effort();
                     let selected_profile = self.selected_server_profile(thread_id);
-                    let fork = app_server.fork_thread_at(
-                        &self.local_settings,
+                    let cloud = app_server.thread_params_mode() == crate::ThreadParamsMode::Cloud;
+                    let settings = self.local_settings.clone();
+                    let permissions = self.chat_widget.fork_parent_permissions().filter(|_| !from_locked_thread);
+                    let fork = crate::boxed_future!(app_server.fork_thread_at(
+                        &settings,
                         fork_config,
-                        self.chat_widget.fork_parent_permissions().as_ref().filter(|_| !from_locked_thread),
+                        permissions.as_ref(),
                         thread_id,
                         /*last_turn_id*/ None,
                         /*before_turn_id*/ None,
                         ForkGoalContinuation::StartIfIdle,
                         selected_profile.as_ref(),
-                    ).await;
+                    ));
+                    let Some(fork) = cloud_switch_wait::wait_for_fork(self, tui, fork).await else {
+                        self.chat_widget.fork_in_progress = false;
+                        return Ok(AppRunControl::Continue);
+                    };
                     match self.accept_primary_session(app_server, fork).await {
                         Ok(mut forked) => {
                             let retained_input = from_locked_thread
                                 .then(|| self.chat_widget.capture_thread_input_state())
                                 .flatten();
                             let name_error = if let Some(name) = name {
-                                match app_server
-                                    .thread_set_name(forked.session.thread_id, name.clone())
-                                    .await
-                                {
+                                let rename = app_server.thread_set_name(forked.session.thread_id, name.clone());
+                                // A failed rename still opens the child, so settle any pending paste.
+                                let handoff = async { Ok::<_, std::convert::Infallible>(rename.await) };
+                                let Some(Ok(result)) = cloud_switch_wait::wait_for_fork(self, tui, handoff).await else {
+                                    self.chat_widget.fork_in_progress = false;
+                                    return Ok(AppRunControl::Continue);
+                                };
+                                match result {
                                     Ok(()) => {
                                         forked.session.thread_name = Some(name);
                                         None
@@ -419,6 +430,7 @@ impl App {
                             } else {
                                 None
                             };
+                            let draft = cloud.then(|| self.chat_widget.composer_draft_snapshot());
                             self.retain_thread_subscriptions();
                             match self
                                 .replace_chat_widget_with_app_server_thread(
@@ -434,7 +446,11 @@ impl App {
                                         self.adopt_inherited_server_selection();
                                     }
                                     // Keep local input without replacing the fork's running state.
-                                    self.chat_widget.restore_reconnected_input(retained_input, &[]);
+                                    if let Some(draft) = draft {
+                                        self.chat_widget.restore_cloud_switch_draft(draft);
+                                    } else {
+                                        self.chat_widget.restore_reconnected_input(retained_input, &[]);
+                                    }
                                     if from_agents_overview && self.agents_overview.workspace.is_open() {
                                         self.focus_workspace_composer(tui);
                                         self.repaint_agents_overview();

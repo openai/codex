@@ -3677,5 +3677,16 @@ async fn cloud_switch_wait_displays_pending_submission_hint() -> Result<()> {
     let _ = finish_failed_cloud_switch(&mut app, &mut tui, tokio_stream::empty()).await;
     assert!(!app.chat_widget.cloud_submission_pending());
     assert_eq!(app.chat_widget.composer_text_with_pending(), "/plan it");
+    tui.pause_events();
+    app.app_server_target = AppServerTarget::Cloud;
+    app.chat_widget.thread_params_mode = crate::ThreadParamsMode::Cloud;
+    app.chat_widget.fork_in_progress = true;
+    let fork = std::future::pending::<Result<()>>();
+    let wait = cloud_switch_wait::wait_for_fork(&mut app, &mut tui, fork);
+    assert!(futures::poll!(std::pin::pin!(wait)).is_pending());
+    let rendered = render_bottom_popup(&app.chat_widget, /*width*/ 80);
+    insta::assert_snapshot!(rendered.lines().find(|line| line.contains("Forking")).unwrap().trim(), @"Forking conversation…");
+    app.chat_widget.show_external_writer_thread();
+    insta::assert_snapshot!(render_bottom_popup(&app.chat_widget, /*width*/ 80).trim(), @"Forking conversation…");
     Ok(())
 }

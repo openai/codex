@@ -57,6 +57,8 @@ pub struct ThreadSnapshot {
     pub id: String,
     pub session_id: String,
     pub forked_from_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attached_to_thread_id: Option<String>,
     pub parent_thread_id: Option<String>,
     pub preview: String,
     pub ephemeral: bool,
@@ -265,26 +267,7 @@ impl Client {
                 "/oaiproto.codex_app_server_backend.ThreadService/UpdateConfig",
             )
             .await
-            .map_err(|error| {
-                if let MutationError::OutcomeUnknown(Error::Rpc(status)) = &error
-                    && let Ok(details) = wire::ProtocolError::decode(status.details.clone())
-                    && let Some(prost_types::value::Kind::StructValue(data)) =
-                        details.data.and_then(|value| value.kind)
-                {
-                    let string = |key: &str| match data.fields.get(key)?.kind.as_ref()? {
-                        prost_types::value::Kind::StringValue(value) => Some(value.as_str()),
-                        _ => None,
-                    };
-                    if string("errorType") == Some("thread_archived")
-                        && string("threadId") == Some(thread_id)
-                    {
-                        return MutationError::ThreadArchived {
-                            thread_id: thread_id.to_owned(),
-                        };
-                    }
-                }
-                error
-            })?;
+            .map_err(|error| classify_archive_error(error, thread_id))?;
         let response = wire::UpdateConfigResponse::decode(bytes)
             .map_err(|_| MutationError::OutcomeUnknown(Error::InvalidResponse))?;
         let settings =
@@ -294,6 +277,25 @@ impl Client {
         }
         Ok(settings)
     }
+}
+
+pub(super) fn classify_archive_error(error: MutationError, thread_id: &str) -> MutationError {
+    if let MutationError::OutcomeUnknown(Error::Rpc(status)) = &error
+        && let Ok(details) = wire::ProtocolError::decode(status.details.clone())
+        && let Some(prost_types::value::Kind::StructValue(data)) =
+            details.data.and_then(|value| value.kind)
+    {
+        let string = |key: &str| match data.fields.get(key)?.kind.as_ref()? {
+            prost_types::value::Kind::StringValue(value) => Some(value.as_str()),
+            _ => None,
+        };
+        if string("errorType") == Some("thread_archived") && string("threadId") == Some(thread_id) {
+            return MutationError::ThreadArchived {
+                thread_id: thread_id.to_owned(),
+            };
+        }
+    }
+    error
 }
 
 impl ThreadActivation {
@@ -357,6 +359,11 @@ impl ThreadSnapshot {
         Ok(Self {
             id: nonempty(thread.id)?,
             session_id: required(thread.session_id)?,
+            attached_to_thread_id: if thread.listing_scope == Some(crate::fork::FORK_SOURCE) {
+                Some(nonempty(thread.forked_from_id.clone())?)
+            } else {
+                None
+            },
             forked_from_id: thread.forked_from_id,
             parent_thread_id: thread.parent_thread_id,
             preview: required(thread.preview)?,

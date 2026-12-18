@@ -28,7 +28,7 @@ impl CloudOptions {
         &self,
         options: &SharedCliOptions,
         overrides: &CliConfigOverrides,
-        resuming: bool,
+        use_saved_settings: bool,
     ) -> Result<(), String> {
         if !self.enabled {
             return if self.environment.is_some() {
@@ -60,12 +60,12 @@ impl CloudOptions {
             return Err("--env requires a saved environment ID".into());
         }
         let overrides = overrides.parse_overrides()?;
-        if resuming
+        if use_saved_settings
             && (self.environment.is_some()
                 || options.model.is_some()
                 || overrides.iter().any(|(key, _)| key == "model"))
         {
-            return Err("Cloud resume uses the thread's saved environment and model".into());
+            return Err("Cloud manages the environment and model when you resume or fork".into());
         }
         for (key, _) in overrides {
             match key.as_str() {

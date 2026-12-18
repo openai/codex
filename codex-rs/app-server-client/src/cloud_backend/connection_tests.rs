@@ -1806,6 +1806,8 @@ async fn selecting_a_parked_cloud_thread_restores_command_admission() -> Result<
         std::fs::rename(&auth_path, &signed_out)?;
         let attempt = handle.select_loaded_thread("b".into()).await;
         assert!(attempt.is_err_and(sign_in_changed));
+        let fork = handle.fork_thread("b".into(), /*last_turn_id*/ None);
+        assert!(fork.await.is_err_and(sign_in_changed));
         let resume_attempt = handle.prepare_thread_resume(id.clone(), resume.clone());
         assert!(resume_attempt.await.is_err_and(sign_in_changed));
         assert!(matches!(submit("b").await,

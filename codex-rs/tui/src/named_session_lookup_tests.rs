@@ -616,8 +616,13 @@ async fn verifies_name_uniqueness_across_server_pages() -> color_eyre::Result<()
             mode,
         );
         if mode == ThreadParamsMode::Cloud {
-            let target =
-                crate::lookup_startup_resume_target(&mut remote, &config, "saved-session").await;
+            let target = crate::lookup_startup_session_target(
+                crate::resume_picker::SessionPickerAction::Resume,
+                &mut remote,
+                &config,
+                "saved-session",
+            )
+            .await;
             if duplicate {
                 assert!(matches!(
                     target

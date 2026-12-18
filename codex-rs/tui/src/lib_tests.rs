@@ -39,7 +39,7 @@ async fn build_config(temp_dir: &TempDir) -> std::io::Result<Config> {
 }
 
 #[tokio::test]
-async fn cloud_startup_resume_by_id_selects_the_unattached_thread() -> color_eyre::Result<()> {
+async fn cloud_startup_by_id_selects_the_unattached_thread() -> color_eyre::Result<()> {
     let home = TempDir::new()?;
     let config = build_config(&home).await?;
     let (client, commands, _events) =
@@ -53,9 +53,16 @@ async fn cloud_startup_resume_by_id_selects_the_unattached_thread() -> color_eyr
         ThreadParamsMode::Cloud,
     );
     let id = ThreadId::new();
-    let target = lookup_startup_resume_target(&mut server, &config, &id.to_string())
+    use resume_picker::SessionPickerAction;
+    let key = id.to_string();
+    let fork = lookup_startup_session_target(SessionPickerAction::Fork, &mut server, &config, &key)
         .await?
-        .expect("thread/resume resolves the target");
+        .expect("thread/fork resolves the target");
+    assert_eq!((fork.backend_id, fork.thread_id), (backend, id));
+    let target =
+        lookup_startup_session_target(SessionPickerAction::Resume, &mut server, &config, &key)
+            .await?
+            .expect("thread/resume resolves the target");
     assert_eq!(
         (
             target.backend_id,

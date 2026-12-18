@@ -113,6 +113,44 @@ async fn assert_request(fixture: &mut Fixture, method: &str, expected: &[u8]) ->
     *parts.extensions.get::<SocketAddr>().unwrap()
 }
 #[tokio::test]
+async fn fork_recognizes_an_explicit_archived_source_rejection() {
+    let status = tonic::Status::with_details(tonic::Code::FailedPrecondition, "archived",
+        Bytes::from_static(b"\x12\x33\x2a\x31\x0a\x1e\x0a\x09errorType\x12\x11\x1a\x0fthread_archived\x0a\x0f\x0a\x08threadId\x12\x03\x1a\x01a"));
+    let server = fixture(response(vec![], status)).await;
+    assert!(
+        matches!(server.client.fork_thread("a", /*last_turn_id*/ None).await,
+            Err(MutationError::ThreadArchived { thread_id }) if thread_id == "a"
+        )
+    );
+}
+
+#[tokio::test]
+async fn fork_defers_computer_startup_and_checks_the_child_of_the_inclusive_turn() {
+    let acknowledgments = [
+        b"\x12\x0c\x5a\x03src\x72\x05child",
+        b"\x12\x0c\x5a\x03bad\x72\x05child",
+    ];
+    let replies = acknowledgments.map(|ack| response(vec![frame(ack)], tonic::Status::ok("")));
+    let mut fixture = fixture_responses(replies.into()).await;
+    let child = fixture.client.fork_thread("src", Some("turn".into())).await;
+    assert_eq!(child.unwrap(), "child");
+    let config = b"\x32\x1a\xaa\x01\x17\x0a\x15\x0a\x11deferred_executor\x10\x01";
+    let expected = [b"\x0a\x03src\x12\x04turn".as_slice(), config].concat();
+    assert_request(&mut fixture, "Fork", &expected).await;
+    let mismatch = fixture
+        .client
+        .fork_thread("src", /*last_turn_id*/ None)
+        .await;
+    assert!(matches!(
+        mismatch,
+        Err(MutationError::OutcomeUnknown(Error::InvalidResponse))
+    ));
+    let expected = [b"\x0a\x03src".as_slice(), config].concat();
+    assert_request(&mut fixture, "Fork", &expected).await;
+    assert!(fixture.requests.try_recv().is_err());
+}
+
+#[tokio::test]
 async fn activation_sends_only_identity_and_excludes_turns() {
     let mut fixture = fixture(response(vec![frame(&[])], tonic::Status::ok(""))).await;
     assert!(matches!(

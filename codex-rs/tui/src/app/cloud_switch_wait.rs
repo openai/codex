@@ -161,6 +161,9 @@ fn handle_cloud_switch_event(
 fn show_cloud_switch_hint(app: &mut App, progress: CloudSwitchProgress) {
     let (label, action) = match progress {
         CloudSwitchProgress::Connecting(..) if app.chat_widget.cloud_submission_pending() => return,
+        CloudSwitchProgress::Connecting(..) if app.chat_widget.fork_in_progress => {
+            ("Forking conversation…", "")
+        }
         CloudSwitchProgress::Connecting(..) => ("Connecting to Cloud…", ""),
         CloudSwitchProgress::Failed => ("Cloud conversation did not open", "draft kept"),
     };
@@ -243,6 +246,21 @@ async fn drain_cloud_switch_events(
     }
     clear_cloud_switch_hint(app);
     ControlFlow::Continue(())
+}
+
+pub(super) async fn wait_for_fork<T, E>(
+    app: &mut App,
+    tui: &mut tui::Tui,
+    request: impl Future<Output = Result<T, E>>,
+) -> Option<Result<T, E>> {
+    if app.chat_widget.thread_params_mode != crate::ThreadParamsMode::Cloud {
+        return Some(request.await);
+    }
+    let events = tui.event_stream();
+    let handoff = ClipboardHandoff::SettleBeforeNextView;
+    wait_for_cloud_switch(app, tui, request, events, handoff)
+        .await
+        .transpose()
 }
 
 /// Keep the draft editable while Cloud prepares its destination. Other app actions wait

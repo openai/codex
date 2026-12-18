@@ -4,6 +4,7 @@
 //! request/response plumbing out of `App` and `ChatWidget`.
 
 mod account;
+mod cloud_fork;
 pub(crate) use account::SessionAccount;
 #[cfg(test)]
 #[path = "app_server_session/cloud_project_tests.rs"]
@@ -1799,7 +1800,24 @@ impl AppServerSession {
         config_source: ForkConfigSource<'_>,
     ) -> Result<AppServerStartedThread> {
         if self.thread_params_mode == ThreadParamsMode::Cloud {
-            color_eyre::eyre::bail!("Cloud conversations cannot be forked in the TUI yet.");
+            color_eyre::eyre::ensure!(
+                presentation == ForkPresentation::Regular,
+                "Cloud side chats are unavailable."
+            );
+            color_eyre::eyre::ensure!(
+                before_turn_id.is_none()
+                    && goal_continuation == ForkGoalContinuation::StartIfIdle
+                    && (permission_mode == ForkPermissionMode::InheritSaved
+                        || permission_mode == ForkPermissionMode::Launch(Default::default())),
+                "Cloud does not support this fork position or configuration."
+            );
+            return Box::pin(self.fork_cloud_thread(
+                local_settings,
+                config,
+                thread_id,
+                last_turn_id,
+            ))
+            .await;
         }
         self.thread_tool_transport()
             .check_namespace(&self.request_handle, &config.cwd)
@@ -5805,7 +5823,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cloud_fork_is_rejected_before_sending_local_settings() {
+    async fn cloud_fork_opens_only_the_child_and_reports_its_id_on_failure() {
+        use codex_app_server_client::CloudOperation;
+
         let temp_dir = tempfile::tempdir().expect("tempdir");
         let config = build_config(&temp_dir).await;
         let (client, mut commands, _events) =
@@ -5815,21 +5835,52 @@ mod tests {
             AppServerClient::Cloud(client),
             ThreadParamsMode::Cloud,
         );
-
+        let parent = ThreadId::new();
+        let settings = crate::test_support::client_settings(&config);
+        let (invalid, ()) = tokio::join!(
+            app_server.fork_thread(&settings, config.clone(), parent),
+            async {
+                let fork = commands.recv().await.unwrap();
+                let alias = parent.to_string().replace('-', "");
+                fork.response.send(Ok(Ok(alias.into()))).unwrap();
+            }
+        );
+        assert!(invalid.unwrap_err().to_string().contains("invalid fork ID"));
+        let child = "019b7d6d-65cc-75b5-bf5b-74f249456a23";
+        let worker = tokio::spawn(async move {
+            let fork = commands.recv().await.unwrap();
+            assert!(matches!(fork.operation,
+                CloudOperation::ForkThread { thread_id, last_turn_id: None } if thread_id == parent.to_string()));
+            fork.response.send(Ok(Ok(child.into()))).unwrap();
+            let prepare = commands.recv().await.unwrap();
+            let CloudOperation::PrepareThreadResume { params, .. } = prepare.operation else {
+                panic!("expected provisional attachment");
+            };
+            assert_eq!(
+                *params,
+                ThreadResumeParams {
+                    thread_id: child.to_string(),
+                    exclude_turns: true,
+                    ..Default::default()
+                }
+            );
+            let offline = std::io::Error::other("offline");
+            prepare.response.send(Err(offline)).unwrap();
+        });
         let error = app_server
-            .fork_thread(
-                &crate::test_support::client_settings(&config),
+            .fork_thread_with_permission_mode(
+                &settings,
                 config,
-                ThreadId::new(),
+                parent,
+                ForkPermissionMode::Launch(Default::default()),
             )
             .await
-            .expect_err("cloud fork should be unavailable");
-
-        assert_eq!(
-            error.to_string(),
-            "Cloud conversations cannot be forked in the TUI yet."
-        );
-        assert!(commands.try_recv().is_err());
+            .expect_err("the attachment failed");
+        worker.await.unwrap();
+        let message = error.to_string();
+        insta::assert_snapshot!(message.lines().next().unwrap(),
+            @"Fork created. To open it, run codex --cloud resume 019b7d6d-65cc-75b5-bf5b-74f249456a23.");
+        assert!(message.contains("offline"));
     }
 
     #[tokio::test]

@@ -423,7 +423,10 @@ impl ChatWidget {
         &'a self,
         mut options: crate::bottom_pane::ComposerRenderOptions<'a>,
     ) -> RenderableItem<'a> {
-        if self.fork_in_progress {
+        if self.fork_in_progress
+            && (self.thread_params_mode != crate::ThreadParamsMode::Cloud
+                || self.is_read_only_view())
+        {
             RenderableItem::Owned(Box::new(
                 Paragraph::new("Forking conversation…".dim()).inset(Insets::tlbr(
                     /*top*/ 1, /*left*/ 2, /*bottom*/ 1, /*right*/ 2,

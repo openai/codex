@@ -39,6 +39,11 @@ pub(super) const MAX_RECOVERY_BACKOFF: Duration = Duration::from_secs(30);
 /// Unsupported operations must return an explicit error; they must not claim success.
 pub enum CloudOperation {
     Request(Box<ClientRequest>),
+    /// Allocate a child without selecting it or applying local launch settings.
+    ForkThread {
+        thread_id: String,
+        last_turn_id: Option<String>,
+    },
     /// Opens a provisional attachment and serves its initial history on a scoped channel.
     PrepareThreadResume {
         request_id: RequestId,
@@ -704,6 +709,18 @@ impl CloudRequestHandle {
             .send(CloudOperation::SubmitUserMessage(Box::new(params)))
             .await;
         crate::decode_typed_response("cloud/submitUserMessage", response)
+    }
+
+    pub async fn fork_thread(
+        &self,
+        thread_id: String,
+        last_turn_id: Option<String>,
+    ) -> Result<String, TypedRequestError> {
+        let operation = CloudOperation::ForkThread {
+            thread_id,
+            last_turn_id,
+        };
+        crate::decode_typed_response("thread/fork", self.send(operation).await)
     }
 
     /// Keep these conversations subscribed across navigation and idle turns.

@@ -1136,16 +1136,15 @@ async fn dispatch_cli(
     if (cli.interactive.cloud.enabled || cli.interactive.cloud.environment.is_some())
         && !matches!(
             cli.subcommand,
-            None | Some(Subcommand::Agents(_) | Subcommand::Resume(_) | Subcommand::Exec(_))
+            None | Some(
+                Subcommand::Agents(_)
+                    | Subcommand::Resume(_)
+                    | Subcommand::Fork(_)
+                    | Subcommand::Exec(_)
+            )
         )
     {
-        anyhow::bail!("--cloud supports interactive sessions, agents, resume, and exec");
-    }
-    if let Some(Subcommand::Fork(command)) = &cli.subcommand
-        && (command.config_overrides.0.cloud.enabled
-            || command.config_overrides.0.cloud.environment.is_some())
-    {
-        anyhow::bail!("Cloud does not support fork");
+        anyhow::bail!("--cloud supports interactive sessions, agents, resume, fork, and exec");
     }
     reject_unsupported_worktree_for_subcommand(cli.interactive.shared.worktree, &cli.subcommand)?;
     let server_validation = if let Some(Subcommand::AppServer(server)) = &cli.subcommand {

@@ -61,7 +61,12 @@ pub(super) async fn run_main_inner(
         .validate(
             &cli.shared,
             &cli.config_overrides,
-            cli.resume_picker || cli.resume_last || cli.resume_session_id.is_some(),
+            cli.resume_picker
+                || cli.resume_last
+                || cli.resume_session_id.is_some()
+                || cli.fork_picker
+                || cli.fork_last
+                || cli.fork_session_id.is_some(),
         )
         .map_err(std::io::Error::other)?;
     if cli.cloud.enabled

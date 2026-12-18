@@ -201,6 +201,7 @@ impl AppServerSession {
         thread_id: ThreadId,
         model_settings: ResumeModelSettings,
         scope: HistoryHydrationScope<'static>,
+        fork_parent: Option<ThreadId>,
     ) -> Result<PreparedNavigation> {
         let visible = scope == HistoryHydrationScope::VisibleCloud;
         let (ThreadParamsMode::Cloud, AppServerRequestHandle::Cloud(handle)) =
@@ -228,6 +229,16 @@ impl AppServerSession {
         }
         .map_err(|err| bootstrap_request_error("thread/resume failed during TUI bootstrap", err))?;
         Self::validate_thread_response(&response.thread, thread_id)?;
+        if let Some(parent) = fork_parent {
+            let thread = &response.thread;
+            let source = thread.forked_from_id.as_ref();
+            color_eyre::eyre::ensure!(
+                source.is_none_or(|id| id == &parent.to_string())
+                    && !thread.ephemeral
+                    && thread.attached_to_thread_id.is_none(),
+                "Cloud did not return an independent fork of {parent}."
+            );
+        }
         let load = Self::load_cloud_history(
             self.request_view(),
             response,

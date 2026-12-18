@@ -1200,6 +1200,7 @@ impl App {
             thread_id,
             model,
             crate::app_server_session::HistoryHydrationScope::PreparedCloud,
+            /*fork_parent*/ None,
         ));
         let prepared = self.wait_for_opening_task(tui, resume).await;
         let resumed = match prepared {

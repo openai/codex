@@ -257,6 +257,8 @@ pub(super) struct Thread {
     pub thread_source: Option<String>,
     #[prost(int64, optional, tag = "32")]
     pub updated_at: Option<i64>,
+    #[prost(int32, optional, tag = "34")]
+    pub listing_scope: Option<i32>,
 }
 
 #[derive(Clone, Message, PartialEq, serde::Serialize)]

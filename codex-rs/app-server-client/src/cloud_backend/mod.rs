@@ -732,7 +732,10 @@ async fn run_worker_with_prepared(
         }
         // A picker miss can fall through to a fresh resume on the same pinned client.
         if (selects_attachment && !is_thread_start)
-            || matches!(command.operation, CloudOperation::SelectLoadedThread(_))
+            || matches!(
+                command.operation,
+                CloudOperation::SelectLoadedThread(_) | CloudOperation::ForkThread { .. }
+            )
         {
             let Some(allowed) = replies.authorize(requests, command.response, output).await else {
                 continue;
@@ -781,6 +784,25 @@ async fn run_worker_with_prepared(
                 } else {
                     replies.select_loaded_thread(&id, requests, output, command.response);
                 }
+                continue;
+            }
+            CloudOperation::ForkThread {
+                thread_id,
+                last_turn_id,
+            } => {
+                let client = Arc::clone(&requests.client);
+                let output = output.clone();
+                let mut response = command.response;
+                tokio::spawn(async move {
+                    let result = tokio::select! {
+                        biased;
+                        _ = response.closed() => return,
+                        _ = output.closed() => return,
+                        result = client.fork_thread(&thread_id, last_turn_id) => result,
+                    };
+                    let result = result.map(Value::String).map_err(Into::into);
+                    let _ = response.send(Ok(request_result(result)));
+                });
                 continue;
             }
             CloudOperation::ThreadNameSaved(params) => {

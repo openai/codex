@@ -430,12 +430,14 @@ fn cloud_launch_uses_the_interactive_terminal_with_or_without_a_prompt() -> Resu
 }
 
 #[test]
-fn cloud_launch_rejects_overrides_that_cannot_apply_to_a_resumed_thread() -> Result<()> {
+fn cloud_launch_rejects_overrides_that_cannot_apply_to_a_saved_thread() -> Result<()> {
     let home = TempDir::new()?;
-    let saved = "Cloud resume uses the thread's saved environment and model";
+    let saved = "Cloud manages the environment and model when you resume or fork";
     let permissions = "--cloud uses server-managed permissions and web search";
     for (args, error) in [
         (vec!["--cloud", "--env", "other", "resume", "--last"], saved),
+        (vec!["--cloud", "--env", "other", "fork", "--last"], saved),
+        (vec!["fork", "--cloud", "-m", "other"], saved),
         (
             vec!["resume", "--cloud", "--last", "-c", "model=other"],
             saved,
