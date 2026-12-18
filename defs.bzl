@@ -420,8 +420,8 @@ def codex_rust_crate(
         local_linux_cases: Exact libtest names keyed by test launcher. On Linux,
             run these cases in a companion launcher with no-remote-exec.
         exclusive_linux_cases: Exact libtest names keyed by native integration
-            test launcher. On Linux, run these cases serially after other Bazel
-            builds and tests, without changing their behavioral deadlines.
+            test launcher. On Linux, run these cases serially in one launcher.
+            When running locally, wait for other Bazel builds and tests first.
         test_tags: Tags applied to unit + integration test targets.
             Typically used to disable the sandbox, but see https://bazel.build/reference/be/common-definitions#common.tags
         integration_test_tags: Extra execution tags keyed by native integration
@@ -941,14 +941,14 @@ def _partitioned_workspace_test(name, local_cases, env, tags, exclusive_cases = 
             **local_kwargs
         )
     if exclusive_cases:
-        # These cases must meet their original deadlines on the first run.
+        # Run alone locally and stay eligible for remote suites that filter out "exclusive".
         exclusive_kwargs = dict(local_kwargs)
         exclusive_kwargs.pop("flaky", None)
         exclusive_kwargs["test_threads"] = 1
         workspace_root_test(
             name = name + "-linux-exclusive",
             env = env | {"CODEX_BAZEL_INCLUDE_CASES": ",".join(exclusive_cases)},
-            tags = tags + ["exclusive"],
+            tags = tags + ["exclusive-if-local"],
             **exclusive_kwargs
         )
 
