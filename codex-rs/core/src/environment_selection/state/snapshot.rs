@@ -159,6 +159,16 @@ impl TurnEnvironmentSnapshot {
             .collect()
     }
 
+    /// Index captured states once so a child can consume them in its own selection order.
+    pub(in crate::environment_selection) fn into_states_by_id(
+        self,
+    ) -> HashMap<String, TurnEnvironmentState> {
+        self.environments
+            .into_iter()
+            .map(|env| (env.selection().environment_id.clone(), env))
+            .collect()
+    }
+
     /// Select by identity before checking readiness. Never consult the live registry here.
     pub(crate) fn resolve_env(
         &self,

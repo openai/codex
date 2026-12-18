@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::collections::HashSet;
 use std::fmt;
 use std::future::Future;
@@ -500,40 +499,30 @@ impl ThreadEnvironments {
         if let Some(discovery) = &executor_discovery {
             discovery.ensure_capacity(selections.len());
         }
-        let mut captured: HashMap<_, _> = inherited
-            .environments
-            .into_iter()
-            .map(|env| (env.selection().environment_id.clone(), env))
-            .collect();
+        let mut captured = inherited.into_states_by_id();
         let mut delegated_ids = HashSet::new();
         let mut seen = HashSet::with_capacity(selections.len());
         let build = |requested: &TurnEnvironmentSelection| {
             let id = &requested.environment_id;
-            let captured_binding = captured.remove(id).and_then(|env| {
-                let executor = match &env {
-                    TurnEnvironmentState::Ready(env) => &env.attachment.environment,
-                    TurnEnvironmentState::Starting(env) => &env.attachment.environment,
-                    TurnEnvironmentState::Failed { .. } => return None,
-                };
-                Some((Arc::clone(executor), env))
-            });
-            let (executor, inherited) = match captured_binding {
-                Some((executor, env)) => {
-                    delegated_ids.insert(id.clone());
-                    (executor, Some(env))
-                }
-                None => (registered_environment(&environment_manager, id)?, None),
+            let (executor, resolution, owner, binding_id) = if let Some(parent_env) =
+                captured.remove(id)
+                && let Some(executor) = parent_env.executor_for_child().cloned()
+            {
+                delegated_ids.insert(id.clone());
+                let (resolution, owner) = parent_env.inherit_startup(requested, &shell_snapshot);
+                (executor, resolution, owner, Some(Arc::new(())))
+            } else {
+                (
+                    registered_environment(&environment_manager, id)?,
+                    None,
+                    None,
+                    None,
+                )
             };
-            let binding_id = inherited.as_ref().map(|_| Arc::new(()));
             let (selection, config_origin) =
                 resolve_selection_config(requested.clone(), &thread_defaults);
             let (attachment, guard, _) = EnvironmentAttachment::new(id, executor);
             let detach_on_drop = Arc::new(guard);
-            // A workspace override keeps the executor but needs its own startup.
-            let (resolution, owner) = inherited
-                .filter(|env| env.selection().has_same_workspace(requested))
-                .map(|env| env.inherit_startup(requested, &attachment.environment, &shell_snapshot))
-                .unwrap_or_default();
             Some(if let Some(resolution) = resolution {
                 SelectedTurnEnvironment {
                     selection,

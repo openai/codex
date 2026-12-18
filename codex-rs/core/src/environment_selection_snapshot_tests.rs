@@ -70,6 +70,41 @@ fn remote_parent(
 }
 
 #[tokio::test]
+async fn child_inherits_each_environment_once_in_requested_order() {
+    let manager = Arc::new(EnvironmentManager::default_for_tests());
+    let [first, second] = ["first", "second"].map(|id| {
+        manager
+            .upsert_environment(
+                id.to_string(),
+                format!("http://{id}.example.com"),
+                /*connect_timeout*/ None,
+            )
+            .unwrap();
+        TurnEnvironmentSelection {
+            environment_id: id.to_string(),
+            config: EnvironmentConfigState::Pending,
+            ..core_test_support::test_codex::local(AbsolutePathBuf::current_dir().unwrap())
+        }
+    });
+    let parent = ThreadEnvironments::for_test(
+        &manager,
+        &[first.clone(), second.clone()],
+        TurnEnvironmentSnapshot::default(),
+    );
+
+    // Neither executor is registered in the child, so both must come from the snapshot.
+    let child = ThreadEnvironments::for_test(
+        &Arc::new(EnvironmentManager::default_for_tests()),
+        &[second.clone(), first.clone(), second.clone()],
+        parent.configured_snapshot_now(),
+    );
+    assert_eq!(
+        child.configured_snapshot_now().all_selections(),
+        vec![second, first]
+    );
+}
+
+#[tokio::test]
 async fn workspace_override_uses_the_captured_executor() {
     let manager = Arc::new(EnvironmentManager::default_for_tests());
     let (parent, mut selected) = remote_parent(&manager, EnvironmentConfigState::Pending);

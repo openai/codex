@@ -133,24 +133,37 @@ impl TurnEnvironmentState {
             None => Self::Starting(starting),
         }
     }
-}
 
-impl TurnEnvironmentState {
+    /// A child can reuse the captured executor even while its configuration is pending.
+    pub(super) fn executor_for_child(&self) -> Option<&Arc<Environment>> {
+        match self {
+            Self::Ready(env) => Some(&env.attachment.environment),
+            Self::Starting(env) => Some(&env.attachment.environment),
+            Self::Failed { .. } => None,
+        }
+    }
+
     /// Reuse completed startup without resolving a pending owner's configuration.
     pub(super) fn inherit_startup(
         self,
         requested: &TurnEnvironmentSelection,
-        executor: &Environment,
         shell_snapshot: &ShellSnapshot,
     ) -> (
         Option<TurnEnvironmentResolution>,
         Option<PendingConfiguration>,
     ) {
+        // A workspace override keeps the executor but needs its own startup.
+        if !self.selection().has_same_workspace(requested) {
+            return (None, None);
+        }
         let wants_ready = matches!(
             requested.config,
             EnvironmentConfigState::Ready(_) | EnvironmentConfigState::FromThread
         );
-        let rebuild = !executor.is_remote() && shell_snapshot.should_rebuild_inherited();
+        let rebuild = self
+            .executor_for_child()
+            .is_some_and(|executor| !executor.is_remote())
+            && shell_snapshot.should_rebuild_inherited();
         let mut ready = match self {
             Self::Ready(env) if wants_ready => ResolvedEnvironment {
                 shell: env.shell,
