@@ -485,6 +485,15 @@ async fn fresh_procfs_cannot_reopen_a_denied_file() {
     .await;
     let output = expect_denied(result, "procfs must preserve the denial");
     assert!(output.stdout.text.is_empty() && output.stderr.text.contains("/proc/version"));
+    // The inherited-procfs fallback can also deny cat. Only attest to the fresh
+    // procfs path when the sandbox rejected the mount before starting cat.
+    if output
+        .stderr
+        .text
+        .contains("cannot enforce sandbox deny-read path /proc/version with a fresh procfs")
+    {
+        eprintln!("verified denied file under fresh procfs");
+    }
 }
 
 #[test_case::test_case(FileSystemAccessMode::Read; "read_alias")]

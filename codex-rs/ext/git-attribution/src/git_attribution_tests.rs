@@ -178,6 +178,8 @@ async fn policy_resolution_recovers_after_unauthorized() {
 async fn policy_resolution_retries_after_auth_refresh() {
     let server = MockServer::start().await;
     let request_started = Arc::new(Notify::new());
+    let (release_response, released) = std::sync::mpsc::channel();
+    let released = std::sync::Mutex::new(released);
     let request_count = Arc::new(AtomicUsize::new(0));
     Mock::given(method("GET"))
         .and(path("/backend-api/wham/settings/user"))
@@ -187,11 +189,12 @@ async fn policy_resolution_retries_after_auth_refresh() {
             move |_request: &wiremock::Request| match request_count.fetch_add(1, Ordering::SeqCst) {
                 0 => {
                     request_started.notify_one();
-                    ResponseTemplate::new(200)
-                        .set_delay(Duration::from_millis(100))
-                        .set_body_json(serde_json::json!({
-                            "commit_attribution_enabled": true,
-                        }))
+                    // Wiremock serves requests on its own thread. Return the stale policy
+                    // only once the test has installed the new account.
+                    released.lock().unwrap().recv().expect("auth refreshed");
+                    ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                        "commit_attribution_enabled": false,
+                    }))
                 }
                 1 => ResponseTemplate::new(401),
                 _ => ResponseTemplate::new(200).set_body_json(serde_json::json!({
@@ -221,13 +224,29 @@ async fn policy_resolution_retries_after_auth_refresh() {
         .await
         .expect("first settings request should start");
     set_auth(auth_manager.as_ref(), "workspace-456").await;
+    release_response.send(()).expect("release stale policy");
 
+    let policy = resolve
+        .await
+        .expect("policy task should complete")
+        .expect("policy should resolve after refresh");
     assert!(
-        resolve
-            .await
-            .expect("policy task should complete")
-            .expect("policy should resolve after refresh")
-            .enabled
+        policy.retry_at.is_none(),
+        "policy resolution should not time out"
+    );
+    assert!(policy.enabled);
+    assert_eq!(
+        policy.auth_generation,
+        super::policy::auth_generation(&auth_manager)
+    );
+    let requests = server.received_requests().await.expect("settings requests");
+    let accounts: Vec<_> = requests
+        .iter()
+        .map(|request| request.headers["chatgpt-account-id"].to_str().unwrap())
+        .collect();
+    assert_eq!(
+        accounts,
+        ["workspace-123", "workspace-456", "workspace-456"]
     );
     server.verify().await;
 }

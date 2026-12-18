@@ -1049,7 +1049,9 @@ async fn guardian_requests_record_only_their_own_tool_calls() -> Result<()> {
     let guardian_tool_args = json!({
         "cmd": "printf guardian-metadata-own-call",
         "login": false,
-        "yield_time_ms": 1000,
+        // The next request checks the completed command's metadata without a poll.
+        // A cold sandbox can still be starting after the first second.
+        "yield_time_ms": 5_000,
     });
     let responses = mount_sse_sequence(
         &server,

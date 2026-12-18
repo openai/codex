@@ -3719,7 +3719,9 @@ async fn unified_exec_runs_under_sandbox() -> Result<()> {
     let call_id = "uexec";
     let args = serde_json::json!({
         "cmd": "echo 'hello'",
-        "yield_time_ms": 500,
+        // This turn reads one result. Allow a cold sandbox to finish before
+        // exec_command yields a running session with no output yet.
+        "yield_time_ms": 5_000,
     });
 
     let responses = vec![
@@ -3776,6 +3778,7 @@ async fn unified_exec_runs_under_sandbox() -> Result<()> {
     let outputs = collect_tool_outputs(&bodies)?;
     let output = outputs.get(call_id).expect("missing output");
 
+    assert_eq!(output.exit_code, Some(0));
     assert_regex_match("hello[\r\n]+", &output.output);
 
     Ok(())

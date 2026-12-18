@@ -14,6 +14,7 @@ use codex_protocol::protocol::SandboxPolicy;
 use codex_protocol::user_input::UserInput;
 use core_test_support::ThreadIdle;
 use core_test_support::responses::sse_response;
+use core_test_support::test_codex::configure_scenario_catalog;
 use pretty_assertions::assert_eq;
 use test_case::test_case;
 
@@ -90,6 +91,9 @@ extends = "startup"
     let mut extensions = ExtensionRegistryBuilder::new();
     extensions.thread_lifecycle_contributor(Arc::new(ThreadIdle));
     let configure = |config: &mut Config| {
+        // Reload the worker's own permissions without rescanning skills
+        // inherited from the checkout under each new filesystem policy.
+        configure_scenario_catalog(config);
         config.model = Some("gpt-5.6-sol".to_string());
         config
             .features
