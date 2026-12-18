@@ -1,5 +1,6 @@
 ---
 source: tui/src/bottom_pane/async_questions/state_tests.rs
+assertion_line: 457
 expression: "format!(\"Full height:\\n{}\\n\\nClipped:\\n{}\", buffer_text(&buffer),\nbuffer_text(&clipped),)"
 ---
 Full height:
@@ -12,8 +13,7 @@ Full height:
        xyzabcd
     3. Other
 
-  enter submit
-  ⌃] skip
+  enter send   ⌃] skip
   ⇧→ main prompt
 
 

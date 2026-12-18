@@ -1,6 +1,6 @@
 //! Inline editing for asynchronous questions. Legacy request_user_input keeps its own overlay.
 //! Local submissions and committed desktop replies remove questions; arrival never steals focus.
-//! Live turn completion recovers unsent typed drafts before removing pending questions.
+//! Completion keeps requests with local drafts answerable until another turn starts.
 
 use crate::app_event_sender::AppEventSender;
 use crate::bottom_pane::CancellationEvent;
@@ -38,12 +38,24 @@ const OTHER_OPTION_LABEL: &str = "Other";
 pub(super) const TIP_SEPARATOR: &str = "   ";
 pub(super) const DESIRED_SPACERS_BETWEEN_SECTIONS: u16 = 2;
 
+// Focus alone leaves a question unanswered. Explicit movement can select a
+// choice outside the viewport, which remains ineligible until fully displayed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum DraftAnswer {
+    Empty,
+    Freeform,
+    Choice(String),
+    UnreadChoice,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 struct PendingQuestion {
     message_id: String,
     question_id: String,
     question: AsyncUserInputQuestion,
     options_state: ScrollState,
+    answer: DraftAnswer,
+    queue_answer: bool,
     draft: ComposerDraft,
     expires_at: Option<Instant>,
 }
@@ -55,12 +67,17 @@ pub(crate) struct QuestionState {
     current_idx: usize,
     expanded: bool,
     seen_ids: HashSet<String>,
+    /// Turn that owned the async editor when the thread was left.
+    pub(crate) async_turn_id: Option<String>,
+    pub(crate) async_turn_started_at: Option<i64>,
     answered_ids: HashSet<String>,
+    completed_turn: Option<String>,
 }
 
-pub(crate) enum QuestionSubmission {
-    Submit(String),
-    Queue(String),
+pub(crate) struct QuestionSubmission {
+    pub(crate) text: String,
+    pub(crate) question_ids: Vec<String>,
+    pub(crate) queued: bool,
 }
 
 pub(crate) struct AsyncQuestions {
@@ -70,10 +87,14 @@ pub(crate) struct AsyncQuestions {
     pub(crate) has_queued_messages: bool,
     pub(crate) delivery_enabled: bool,
     pub(crate) submission: Option<QuestionSubmission>,
+    // The parent supplies its delivery decision when laying out the footer.
+    pub(crate) queue_on_submit: std::cell::Cell<bool>,
+    // A page change or receipt can turn Next into Send between terminal frames.
+    needs_redraw: std::cell::Cell<bool>,
     option_viewport: std::cell::RefCell<options::OptionViewport>,
     keymap: RuntimeKeymap,
-    // Ignore autorepeat from the number key that opened Other.
-    other_selector: Option<KeyCode>,
+    // Ignore autorepeat from the number key that chose an option or opened Other.
+    choice_key: Option<KeyCode>,
     pub(super) composer: ChatComposer,
 }
 
@@ -105,9 +126,11 @@ impl AsyncQuestions {
             has_queued_messages: false,
             delivery_enabled: true,
             submission: None,
+            queue_on_submit: Default::default(),
+            needs_redraw: Default::default(),
             option_viewport: Default::default(),
             keymap,
-            other_selector: None,
+            choice_key: None,
             composer,
         }
     }
@@ -226,10 +249,35 @@ impl AsyncQuestions {
         self.composer.flush_pending_input();
         if self.focus_is_notes() {
             let draft = self.composer.snapshot_draft();
-            if let Some(answer) = self.current_answer_mut() {
-                answer.draft = draft;
+            if let Some(page) = self.current_answer_mut() {
+                // Classify pasted text when saving a page, never on every footer render.
+                page.answer = if draft.text_with_pending().trim().is_empty() {
+                    DraftAnswer::Empty
+                } else {
+                    DraftAnswer::Freeform
+                };
+                page.draft = draft;
             }
+        } else if self
+            .current_answer()
+            .is_some_and(|page| page.answer == DraftAnswer::UnreadChoice)
+        {
+            self.save_visible_choice();
         }
+    }
+
+    fn save_visible_choice(&mut self) -> bool {
+        let Some(index) = self.selected_option_index() else {
+            return false;
+        };
+        if !self.option_fully_seen(index) {
+            return false;
+        }
+        let Some(label) = self.options().get(index).filter(|s| !s.trim().is_empty()) else {
+            return false;
+        };
+        self.state.pending[self.state.current_idx].answer = DraftAnswer::Choice(label.clone());
+        true
     }
 
     fn restore_current_draft(&mut self) {

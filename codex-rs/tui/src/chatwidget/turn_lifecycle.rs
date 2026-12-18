@@ -4,6 +4,8 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use std::time::Instant;
 
+use codex_app_server_protocol::Turn;
+use codex_app_server_protocol::TurnStatus;
 use codex_utils_sleep_inhibitor::SleepInhibitor;
 
 /// State of the interrupt-and-send hint in the last terminal frame.
@@ -12,6 +14,13 @@ pub(super) enum SteerHint {
     Hidden,
     Pending,
     Acknowledged,
+}
+
+#[derive(Debug)]
+pub(super) struct QuestionTurn {
+    pub(super) id: String,
+    pub(super) started_at: Option<i64>,
+    pub(super) status: TurnStatus,
 }
 
 #[derive(Debug)]
@@ -27,14 +36,17 @@ pub(super) struct TurnLifecycleState {
     pub(super) last_turn_id: Option<String>,
     /// A delayed turn/completed can arrive after another turn has started.
     pub(super) completing_turn_id: Option<String>,
+    /// The owner of the local question draft is independent of the activity indicator.
+    pub(super) question_turn: Option<QuestionTurn>,
     pub(super) steer_hint: SteerHint,
     /// A live or restored turn makes the parent available for side-chat creation.
     pub(super) has_turn_history: bool,
     /// Cloud confirmed admission to a turn whose live start we have yet to process.
     pub(super) admitted_turn_id: Option<String>,
     pub(super) budget_limited_turn_ids: HashSet<String>,
-    /// False records an untimed turn boundary that may still receive a completion label.
-    pub(super) rendered_completion_turn_ids: HashMap<String, bool>,
+    /// Terminal boundaries, including those waiting for their history page.
+    pub(super) rendered_completion_turn_ids:
+        HashMap<String, crate::history_cell::CompletionBoundary>,
     pub(super) generated_images: crate::history_cell::PendingGeneratedImages,
     pub(super) goal_status_active_turn_started_at: Option<Instant>,
 }
@@ -50,6 +62,7 @@ impl TurnLifecycleState {
             elapsed_at_idle: None,
             last_turn_id: None,
             completing_turn_id: None,
+            question_turn: None,
             steer_hint: SteerHint::Hidden,
             has_turn_history: false,
             admitted_turn_id: None,
@@ -80,6 +93,60 @@ impl TurnLifecycleState {
             .set_turn_running(/*turn_running*/ false);
     }
 
+    pub(super) fn record_question_turn(&mut self, turn: &Turn) {
+        self.question_turn = Some(QuestionTurn {
+            id: turn.id.clone(),
+            started_at: turn.started_at.or_else(|| {
+                self.question_turn
+                    .as_ref()
+                    .filter(|previous| previous.id == turn.id)?
+                    .started_at
+            }),
+            status: turn.status.clone(),
+        });
+    }
+
+    /// A delayed completion can belong to an older turn outside the history page.
+    /// Only a known later start supersedes another turn's draft, even after success.
+    pub(super) fn record_question_completion(&mut self, turn: &Turn) {
+        if let Some(owner) = &self.question_turn
+            && owner.id != turn.id
+            && !owner
+                .started_at
+                .zip(turn.started_at)
+                .is_some_and(|(current, incoming)| incoming > current)
+        {
+            return;
+        }
+        self.record_question_turn(turn);
+    }
+
+    pub(super) fn fail_question_turn(&mut self, id: &str) {
+        if let Some(turn) = &mut self.question_turn
+            && turn.id == id
+            && turn.status == TurnStatus::InProgress
+        {
+            turn.status = TurnStatus::Failed;
+        }
+    }
+
+    pub(super) fn question_status(&self, id: &str) -> Option<&TurnStatus> {
+        self.question_turn
+            .as_ref()
+            .filter(|turn| turn.id == id)
+            .map(|turn| &turn.status)
+    }
+
+    pub(super) fn defer_completion(&mut self, turn: &Turn) {
+        self.rendered_completion_turn_ids
+            .entry(turn.id.clone())
+            .or_insert(crate::history_cell::CompletionBoundary::Deferred);
+    }
+
+    pub(super) fn is_settled(&self, turn_id: &str) -> bool {
+        self.rendered_completion_turn_ids.contains_key(turn_id)
+    }
+
     pub(super) fn is_persistent_turn(&self) -> bool {
         self.agent_turn_running && self.persistent_turn
     }
@@ -98,6 +165,7 @@ impl TurnLifecycleState {
     pub(super) fn reset_thread(&mut self) {
         self.finish();
         self.last_turn_id = None;
+        self.question_turn = None;
         self.elapsed_at_idle = None;
         self.has_turn_history = false;
         self.admitted_turn_id = None;

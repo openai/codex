@@ -2,7 +2,7 @@
 //!
 //! This module owns task start/completion state, runtime metrics, plan updates,
 //! and completion metadata rendering.
-//! Terminal errors retain live question drafts across queued input delivery.
+//! Terminal errors retire unfinished questions independently of queued input delivery.
 
 use super::*;
 
@@ -615,11 +615,6 @@ impl ChatWidget {
         {
             return;
         }
-        let question_drafts = if self.thread_usage.replaying_turn_completion {
-            None
-        } else {
-            self.take_question_drafts()
-        };
         if codex_error_info == Some(AppServerCodexErrorInfo::MisalignmentPolicyViolation) {
             self.on_misalignment_policy_violation();
         } else if codex_error_info
@@ -645,13 +640,6 @@ impl ChatWidget {
             }
         } else {
             self.on_error(message);
-        }
-        if let Some(drafts) = question_drafts
-            && !self.has_misalignment_policy_violation()
-        {
-            self.restore_question_drafts(&drafts);
-            self.refresh_pending_input_preview();
-            self.request_redraw();
         }
     }
 

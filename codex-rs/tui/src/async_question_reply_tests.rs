@@ -22,6 +22,53 @@ fn desktop_question_reply_accepts_single_and_batched_envelopes() {
 }
 
 #[test]
+fn tagged_replies_bound_model_fields_and_preserve_user_mentions() {
+    let prefix = "$skill @plugin\n\r";
+    let title = format!("{prefix}{}", "a".repeat(511 - prefix.len()));
+    let mut replies = [
+        AsyncQuestionReply {
+            question_item_id: format!("$@{}", "é".repeat(255)),
+            question: format!("{title}é"),
+            answer: "Use $typed @user\n\"second line\"".into(),
+        },
+        AsyncQuestionReply {
+            question_item_id: "x".repeat(513),
+            question: "Next?".into(),
+            answer: "Yes".into(),
+        },
+    ];
+    let single = render(&replies[..1]);
+    let batch = render(&replies);
+    assert!(batch.contains("$typed @user"));
+    assert_eq!(batch.matches(['$', '@']).count(), 2);
+
+    replies[0].question = title.replace('\r', " ");
+    replies[1].question_item_id.clear();
+    assert_eq!(parse(&single).unwrap(), replies[..1]);
+    assert_eq!(parse(&batch).unwrap(), replies);
+}
+
+#[test]
+fn replies_without_any_bounded_id_keep_plain_single_line_quotes() {
+    let replies = [
+        AsyncQuestionReply {
+            question_item_id: "x".repeat(513),
+            question: "Who?\n\n$skill".into(),
+            answer: "$typed".into(),
+        },
+        AsyncQuestionReply {
+            question_item_id: "é".repeat(257),
+            question: "Where?\rHere?".into(),
+            answer: "Yes".into(),
+        },
+    ];
+    assert_eq!(
+        render(&replies),
+        "> Re: Who?  $skill\n\n$typed\n\n> Where? Here?\n\nYes"
+    );
+}
+
+#[test]
 fn editable_question_keeps_literal_commands_and_user_mentions() {
     let question = "Run `npm install @scope/pkg` in `$HOME`?\nUse $prompt?";
     let text = format!(

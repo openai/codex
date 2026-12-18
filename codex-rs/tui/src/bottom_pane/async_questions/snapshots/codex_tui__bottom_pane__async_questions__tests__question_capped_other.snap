@@ -16,4 +16,4 @@ expression: buffer_text(&buffer)
        long draft
 
 
-  enter submit   ⌃] skip   ⇧→ main prompt
+  enter send   ⌃] skip   ⇧→ main prompt

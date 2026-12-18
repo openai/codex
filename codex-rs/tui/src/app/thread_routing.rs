@@ -2148,6 +2148,7 @@ impl App {
         let keep_composer = self.chat_widget.cloud_connection_pending();
         let live = snapshot.events.iter().filter_map(ThreadBufferedEvent::turn);
         let turns = snapshot.turns.iter().chain(live);
+        let mut saved_questions = None;
         if keep_composer {
             let editor = &mut self.chat_widget;
             let id = editor.cloud_input_turn();
@@ -2158,8 +2159,7 @@ impl App {
                 editor.record_cloud_interrupt(&id);
             }
             if editor.thread_stream_disconnected || editor.needs_question_answer_history() {
-                let ended = owner.is_none_or(|t| t.status != TurnStatus::InProgress);
-                editor.recover_questions(&snapshot.turns, ended);
+                saved_questions = editor.prepare_question_replay(&snapshot.turns);
             }
         } else if let Some(input) = snapshot.input_state.as_mut() {
             input.reconcile_reopened_queue(turns.clone());
@@ -2202,12 +2202,21 @@ impl App {
             editor.reconcile_cloud_input(&confirmed_message_ids);
             editor.restore_interrupted_cloud_queue(turns);
         } else {
+            saved_questions = snapshot
+                .input_state
+                .as_mut()
+                .and_then(|input| input.questions.take());
             let mode = ThreadInputStateRestoreMode {
                 preserve_in_flight_turn: true,
             };
             self.chat_widget
                 .restore_thread_input_state(snapshot.input_state, mode);
         }
+        self.chat_widget.seed_question_owner(
+            saved_questions
+                .as_ref()
+                .or_else(|| recovered_input.as_ref()?.questions.as_ref()),
+        );
         if keep_composer || !snapshot.turns.is_empty() {
             self.thread_views
                 .current_mut()
@@ -2228,6 +2237,7 @@ impl App {
             }
         }
         reasoning_replay.restore(&mut self.chat_widget);
+        self.chat_widget.restore_replayed_questions(saved_questions);
         if should_buffer_replay {
             self.app_event_tx
                 .send(AppEvent::EndInitialHistoryReplayBuffer);

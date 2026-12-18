@@ -16,6 +16,7 @@ use crate::terminal_hyperlinks::HyperlinkParagraph;
 
 use super::AsyncQuestions;
 use super::TIP_SEPARATOR;
+use super::state::PageAction;
 use crate::bottom_pane::request_user_input::render::truncate_line_word_boundary_with_ellipsis;
 use crate::keymap::KeymapContext;
 
@@ -94,6 +95,8 @@ impl Renderable for AsyncQuestions {
             .map(|line| truncate_line_word_boundary_with_ellipsis(line, footer_area.width as usize))
             .collect::<Vec<_>>();
         Paragraph::new(lines).render(footer_area, buf);
+        // A short terminal may fit the question and answer but no footer.
+        self.needs_redraw.set(false);
     }
 
     fn cursor_pos(&self, area: Rect) -> Option<(u16, u16)> {
@@ -129,6 +132,13 @@ impl AsyncQuestions {
             return vec![flash];
         }
         let mut tips = Vec::new();
+        let (submit, skip) = match self.skip_action() {
+            Some(PageAction::Next) => ("next", "skip"),
+            Some(PageAction::Send) => ("send", "skip and send"),
+            Some(PageAction::Queue) => ("queue", "skip and queue"),
+            None if self.queue_on_submit.get() => ("queue", "skip"),
+            None => ("send", "skip"),
+        };
         let chat_hint = |action| self.keymap.primary_hint(KeymapContext::Chat, action);
         let (context, action) = if self.focus_is_notes() {
             (KeymapContext::Composer, "submit")
@@ -142,10 +152,10 @@ impl AsyncQuestions {
                     if self.keymap.chat.interrupt_turn.contains(&binding)
                         || self.keymap.chat.edit_queued_message.contains(&binding)))
         {
-            tips.push(crate::footer_hint::shortcut(&key.display_label(), "submit"));
+            tips.push(crate::footer_hint::shortcut(&key.display_label(), submit));
         }
         if let Some(key) = chat_hint("skip_question") {
-            tips.push(crate::footer_hint::shortcut(&key.display_label(), "skip"));
+            tips.push(crate::footer_hint::shortcut(&key.display_label(), skip));
         }
         tips.extend(option_tip.map(Line::from));
         if let Some(key) = chat_hint("prompt_stack_back") {

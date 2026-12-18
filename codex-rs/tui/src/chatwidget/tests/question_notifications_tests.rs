@@ -123,7 +123,7 @@ async fn async_question_notification_expires_when_turn_ends() {
             ServerNotification::TurnCompleted(TurnCompletedNotification {
                 thread_id: "thread".into(),
                 turn: app_server_turn(
-                    "ended-turn",
+                    "turn",
                     status.clone(),
                     /*duration_ms*/ None,
                     /*error*/ None,

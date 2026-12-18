@@ -1,14 +1,10 @@
 ---
 source: tui/src/chatwidget/tests/questions_tests.rs
-expression: "render_bottom_popup(&chat, 80)"
+expression: preview
 ---
 • Queued follow-up inputs
   ↳ > Which way?
 
     !literal answer
-
-  Any details?
-
-  Type your answer
-
-  enter submit   ⌃] skip   ⇧→ main prompt   ⇧← queued messages
+    …
+    ⇧← edit last queued message

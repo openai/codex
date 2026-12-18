@@ -11,7 +11,7 @@ NORMAL
   › 2. alpha beta
        alpha gamma
                                                                         NORMAL
-  enter submit   ⌃] skip   ⇧→ main prompt
+  enter send   ⌃] skip   ⇧→ main prompt
 
 SEARCH
 • Queued follow-up inputs
@@ -23,4 +23,4 @@ SEARCH
        alpha gamma
        /gamma
                                                                         NORMAL
-  enter submit   ⌃] skip   ⇧→ main prompt
+  enter send   ⌃] skip   ⇧→ main prompt

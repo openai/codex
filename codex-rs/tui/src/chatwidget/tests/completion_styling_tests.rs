@@ -209,6 +209,17 @@ async fn completion_replay_waits_for_older_turn_items_to_load() {
         format!("Worked for 1s • {}", saved_completion_label())
     );
 
+    // Loading an untimed row still supplies an owned separator before timing arrives.
+    chat.local_settings.transcript_mode = crate::transcript_mode::TranscriptMode::Owned;
+    let untimed = AppServerTurn {
+        duration_ms: None,
+        completed_at: None,
+        ..older.clone()
+    };
+    assert!(
+        chat.completion_cell(&untimed, Some(ReplayKind::ThreadSnapshot))
+            .is_some()
+    );
     chat.replay_thread_turns(vec![older], ReplayKind::ThreadSnapshot);
     let older_time = Local
         .timestamp_opt(older_completed_at, /*nsecs*/ 0)

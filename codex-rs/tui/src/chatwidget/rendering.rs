@@ -473,6 +473,11 @@ impl ChatWidget {
             if options.dot_reply_panel && self.dot_reply.is_some() {
                 options.max_height = options.max_height.map(|rows| rows.saturating_sub(2).max(3));
             }
+            if let Some(questions) = self.bottom_pane.questions.as_ref().filter(|q| q.expanded) {
+                questions
+                    .queue_on_submit
+                    .set(self.should_queue_question_answer());
+            }
             let bottom_pane = self.bottom_pane.backdrop_with_options(options);
             let above_composer = if self.quick_dial_menu && !options.floating_shortcuts {
                 RenderableItem::Owned(Box::new(self.quick_dial_hud()))

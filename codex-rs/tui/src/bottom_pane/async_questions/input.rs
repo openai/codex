@@ -28,13 +28,13 @@ impl AsyncQuestions {
     }
 
     pub(super) fn select_option(&mut self, index: usize) {
-        if self.selected_option_index() != Some(index) {
-            self.option_viewport.get_mut().selected = None;
-        }
         self.save_current_draft();
-        self.state.pending[self.state.current_idx]
-            .options_state
-            .selected_idx = Some(index);
+        let page = &mut self.state.pending[self.state.current_idx];
+        if page.options_state.selected_idx != Some(index) {
+            self.option_viewport.get_mut().selected = None;
+            page.options_state.selected_idx = Some(index);
+            page.answer = DraftAnswer::UnreadChoice;
+        }
         self.sync_composer_placeholder();
     }
 
@@ -54,10 +54,7 @@ impl AsyncQuestions {
             InputResult::Submitted { .. } | InputResult::Queued { .. }
         ) {
             self.composer.restore_draft(before);
-            self.go_next_or_submit();
-            if queued && let Some(QuestionSubmission::Submit(text)) = self.submission.take() {
-                self.submission = Some(QuestionSubmission::Queue(text));
-            }
+            self.confirm_answer(queued);
         }
     }
 
@@ -146,10 +143,10 @@ impl BottomPaneView for AsyncQuestions {
     }
 
     fn handle_key_event(&mut self, key: KeyEvent) {
-        if key.kind == KeyEventKind::Repeat && self.other_selector == Some(key.code) {
+        if key.kind == KeyEventKind::Repeat && self.choice_key == Some(key.code) {
             return;
         }
-        self.other_selector = None;
+        self.choice_key = None;
         if key.kind == KeyEventKind::Release || self.is_complete() {
             return;
         }
@@ -163,9 +160,7 @@ impl BottomPaneView for AsyncQuestions {
             return;
         }
         if key.kind == KeyEventKind::Press && self.keymap.chat.skip_question.is_pressed(key) {
-            if self.delivery_enabled {
-                self.accept_answer();
-            }
+            self.skip();
             return;
         }
         if self.keymap.chat.edit_queued_message.is_pressed(key) {
@@ -248,9 +243,8 @@ impl BottomPaneView for AsyncQuestions {
                     return;
                 }
                 self.select_option(index);
-                if self.other_selected() {
-                    self.other_selector = Some(key.code);
-                } else {
+                self.choice_key = Some(key.code);
+                if !self.other_selected() {
                     self.go_next_or_submit();
                 }
             } else {

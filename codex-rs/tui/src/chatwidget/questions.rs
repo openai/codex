@@ -2,7 +2,6 @@
 //! Only an accepted local send or queue operation consumes an asynchronous answer.
 
 use super::*;
-use crate::bottom_pane::QuestionSubmission;
 use crate::tui::MouseCapture;
 use codex_protocol::items::AsyncUserInputQuestion;
 
@@ -28,14 +27,38 @@ impl ChatWidget {
         }
     }
 
-    pub(super) fn take_question_drafts(&mut self) -> Option<Vec<String>> {
+    pub(super) fn owns_questions(&self, turn_id: &str) -> bool {
+        self.bottom_pane
+            .questions
+            .as_ref()
+            .and_then(|editor| editor.turn_id())
+            .or(self.last_turn_id())
+            .is_none_or(|owner| owner == turn_id)
+    }
+
+    pub(super) fn finish_async_questions(&mut self, turn_id: &str) {
+        self.clear_question_notification();
+        if let Some(questions) = &mut self.bottom_pane.questions {
+            if questions.turn_completed(turn_id) {
+                self.bottom_pane.key_chord_reset_requested = true;
+            }
+            self.request_redraw();
+        }
+    }
+
+    pub(super) fn retire_questions(&mut self) {
+        self.clear_question_notification();
+        self.bottom_pane.clear_pending_questions();
+        self.refresh_pending_input_preview();
+    }
+
+    fn clear_question_notification(&mut self) {
         if matches!(
             self.pending_notification,
             Some(Notification::AsyncQuestion { .. })
         ) {
             self.pending_notification = None;
         }
-        self.bottom_pane.take_question_drafts()
     }
 
     pub(crate) fn needs_question_answer_history(&self) -> bool {
@@ -57,14 +80,43 @@ impl ChatWidget {
                 .contains(&UserMessageSource::QuestionAnswer)
     }
 
-    pub(crate) fn prepare_automatic_question_recovery(&mut self, turns: &[Turn]) {
-        let ended = turns.iter().any(|turn| {
-            Some(turn.id.as_str()) == self.last_turn_id() && turn.status != TurnStatus::InProgress
-        });
-        self.recover_questions(turns, ended);
+    pub(super) fn capture_questions(&mut self) -> Option<crate::bottom_pane::QuestionState> {
+        let editor = self.bottom_pane.questions.as_mut()?;
+        let mut saved = editor
+            .capture()
+            .with_turn(self.turn_lifecycle.last_turn_id.as_deref());
+        saved.async_turn_started_at = self
+            .turn_lifecycle
+            .question_turn
+            .as_ref()
+            .filter(|turn| Some(&turn.id) == saved.async_turn_id.as_ref())
+            .and_then(|turn| turn.started_at);
+        Some(saved)
     }
 
-    pub(crate) fn recover_questions(&mut self, turns: &[Turn], ended: bool) {
+    /// A rebuilt widget may have only the owner's completion, with no start
+    /// or matching history row. Follow that turn until replay proves otherwise.
+    pub(crate) fn seed_question_owner(
+        &mut self,
+        saved: Option<&crate::bottom_pane::QuestionState>,
+    ) {
+        if let Some(saved) = saved
+            && let Some(id) = &saved.async_turn_id
+        {
+            self.turn_lifecycle.question_turn = Some(super::turn_lifecycle::QuestionTurn {
+                id: id.clone(),
+                started_at: saved.async_turn_started_at,
+                status: TurnStatus::InProgress,
+            });
+        }
+    }
+
+    /// Apply receipts before queue recovery. Keep local drafts out of the editor until
+    /// replay has processed both the history page and any buffered turn events.
+    pub(crate) fn prepare_question_replay(
+        &mut self,
+        turns: &[Turn],
+    ) -> Option<crate::bottom_pane::QuestionState> {
         let confirmed: Vec<_> = turns
             .iter()
             .flat_map(Turn::item_payloads)
@@ -77,16 +129,22 @@ impl ChatWidget {
             .flatten()
             .map(|answer| answer.question_item_id)
             .collect();
-        if ended && let Some(drafts) = self.take_question_drafts() {
-            self.restore_question_drafts(&drafts);
-        }
         self.bottom_pane
             .question_editor()
             .resolve_answers(&confirmed);
         self.prune_recovered_answers();
+        self.input_queue.recovered_answers = self.has_queued_question_answer();
+
+        if self.bottom_pane.question_editor().unanswered_count() == 0 {
+            return None;
+        }
+        let saved = self.capture_questions();
+        self.bottom_pane.clear_pending_questions();
+        self.clear_question_notification();
+        saved
     }
 
-    pub(super) fn restore_question_drafts(&mut self, drafts: &[String]) {
+    fn restore_question_drafts(&mut self, drafts: &[String]) {
         if !drafts.is_empty() && self.protects_cloud_draft() {
             // Never append an old answer to the draft being edited during Cloud setup.
             let answer = drafts.join("\n\n").into();
@@ -102,7 +160,9 @@ impl ChatWidget {
     }
 
     pub(super) fn prune_recovered_answers(&mut self) {
-        self.reconcile_recovered_answers(RecoveredAnswers::PruneSettled);
+        if self.has_queued_question_answer() {
+            self.reconcile_recovered_answers(RecoveredAnswers::PruneSettled);
+        }
     }
 
     pub(crate) fn review_recovered_question_answers(&mut self) {
@@ -113,25 +173,20 @@ impl ChatWidget {
 
     fn reconcile_recovered_answers(&mut self, disposition: RecoveredAnswers) {
         let questions = self.bottom_pane.question_editor();
-        let settled = |message: &UserMessage| {
-            crate::async_question_reply::parse(&message.text).is_some_and(|answers| {
-                answers
-                    .iter()
-                    .all(|answer| questions.is_answered(&answer.question_item_id))
-            })
-        };
         let mut drafts = Vec::new();
         let review = disposition == RecoveredAnswers::ReviewUnresolved;
         let queue = &mut self.input_queue;
         for index in (0..queue.queued_user_messages.len()).rev() {
-            let row = &queue.queued_user_messages[index];
+            let row = &mut queue.queued_user_messages[index];
             if row.source != UserMessageSource::QuestionAnswer
-                || row.delivery != MessageDelivery::Unsent
+                || (review && row.delivery != MessageDelivery::Unsent)
             {
                 continue;
             }
-            let answered = settled(row);
+            let answered = questions.prune_settled_answers(&mut row.user_message.text);
+            // A remote answer settles the question, but only our own receipt settles delivery.
             if (answered || review)
+                && !row.is_unconfirmed()
                 && let Some(message) = queue.queued_user_messages.remove(index)
             {
                 let history = queue.queued_user_message_history_records.remove(index);
@@ -150,7 +205,8 @@ impl ChatWidget {
             if queue.rejected_steer_sources.get(index) != Some(&UserMessageSource::QuestionAnswer) {
                 continue;
             }
-            let answered = settled(&queue.rejected_steers_queue[index]);
+            let answered =
+                questions.prune_settled_answers(&mut queue.rejected_steers_queue[index].text);
             if (answered || review)
                 && let Some(message) = queue.rejected_steers_queue.remove(index)
             {
@@ -167,10 +223,11 @@ impl ChatWidget {
                 }
             }
         }
+        queue.recovered_queue &=
+            queue.has_queued_follow_up_messages() || !queue.pending_steers.is_empty();
         // Preserve queue order in the draft, with previously rejected steers first.
         drafts.reverse();
         self.restore_question_drafts(&drafts);
-        self.input_queue.recovered_answers = self.has_queued_question_answer();
         self.refresh_pending_input_preview();
     }
 
@@ -191,6 +248,42 @@ impl ChatWidget {
                 _ => format!("{added_count} questions requested"),
             };
             self.notify(Notification::AsyncQuestion { title });
+        }
+        self.refresh_pending_input_preview();
+    }
+
+    pub(super) fn should_queue_question_answer(&self) -> bool {
+        self.cloud_input_waiting()
+            || self.input_queue.submissions_paused()
+            || (self.is_plan_streaming_in_tui() && !self.turn_lifecycle.is_persistent_turn())
+            || (self.input_queue.user_turn_pending_start && !self.turn_lifecycle.agent_turn_running)
+            || self.only_user_shell_commands_running()
+    }
+
+    /// Replay can span both a history page and buffered events. Reconcile once their
+    /// final turn is known, so an earlier start cannot erase a later saved draft.
+    pub(crate) fn restore_replayed_questions(
+        &mut self,
+        saved: Option<crate::bottom_pane::QuestionState>,
+    ) {
+        let Some(mut saved) = saved else {
+            return;
+        };
+        let mut completed = None;
+        if let Some(turn) = &saved.async_turn_id
+            && let Some(latest) = &self.turn_lifecycle.question_turn
+        {
+            if *turn != latest.id
+                || matches!(latest.status, TurnStatus::Failed | TurnStatus::Interrupted)
+            {
+                saved.clear_pending();
+            } else if latest.status == TurnStatus::Completed {
+                completed = Some(turn.clone());
+            }
+        }
+        self.bottom_pane.restore_questions(Some(saved));
+        if let Some(turn) = completed {
+            self.finish_async_questions(&turn);
         }
         self.refresh_pending_input_preview();
     }
@@ -261,6 +354,17 @@ impl ChatWidget {
         if !expanded {
             return false;
         }
+        if self.chat_keymap.skip_question.is_pressed(key)
+            && (self.read_only_history
+                || ((self.blocks_direct_input || self.has_misalignment_policy_violation())
+                    && self
+                        .bottom_pane
+                        .questions
+                        .as_ref()
+                        .is_some_and(|q| q.skip_would_submit())))
+        {
+            return true;
+        }
         if key.code == KeyCode::Esc && self.local_settings.tui.question_esc_back && !editing {
             if let Some(questions) = &mut self.bottom_pane.questions {
                 questions.set_expanded(/*expanded*/ false);
@@ -279,10 +383,7 @@ impl ChatWidget {
                 .as_mut()
                 .and_then(|q| q.submission.take());
             if let Some(submission) = submission {
-                let (text, queued) = match submission {
-                    QuestionSubmission::Submit(text) => (text, false),
-                    QuestionSubmission::Queue(text) => (text, true),
-                };
+                let text = submission.text;
                 if self.blocks_direct_input {
                     self.add_error_message(PARENT_OWNED_INPUT_MESSAGE.to_string());
                     return true;
@@ -291,15 +392,7 @@ impl ChatWidget {
                     return true;
                 }
                 let main = self.bottom_pane.composer_draft_snapshot();
-                let accepted = if queued
-                    || self.cloud_input_waiting()
-                    || self.input_queue.submissions_paused()
-                    || (self.is_plan_streaming_in_tui()
-                        && !self.turn_lifecycle.is_persistent_turn())
-                    || self.input_queue.user_turn_pending_start
-                        && !self.turn_lifecycle.agent_turn_running
-                    || self.only_user_shell_commands_running()
-                {
+                let accepted = if submission.queued || self.should_queue_question_answer() {
                     self.queue_user_message_with_options_and_source(
                         UserMessage::from(text),
                         QueuedInputAction::Plain,
@@ -318,7 +411,7 @@ impl ChatWidget {
                 if accepted {
                     self.input_queue.recovered_answers |= self.thread_stream_disconnected;
                     if let Some(questions) = &mut self.bottom_pane.questions {
-                        questions.accept_answer();
+                        questions.remove_questions(&submission.question_ids);
                     }
                 } else if self.bottom_pane.composer_draft_snapshot() != main {
                     let cursor = main.cursor;

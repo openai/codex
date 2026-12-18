@@ -1,14 +1,20 @@
-//! Pending async questions retain drafts until handled locally, answered by another client, or a live turn ends.
+//! Completed turns retain the questions from each request the user started answering.
 //! Message IDs survive removal so replay cannot reopen an answered or skipped question.
 
 use super::*;
-use crate::history_cell::sanitize_user_text;
-use codex_context_fragments::AnsweredQuestion;
-use codex_context_fragments::ContextualUserFragment;
-use codex_utils_string::take_bytes_at_char_boundary;
 
-// Match the model-authored title budget used by AnsweredQuestion.
-const MAX_RECOVERED_QUESTION_TITLE_BYTES: usize = 512;
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum PageAction {
+    Next,
+    Send,
+    Queue,
+}
+
+impl PendingQuestion {
+    fn has_answer(&self) -> bool {
+        matches!(self.answer, DraftAnswer::Freeform | DraftAnswer::Choice(_))
+    }
+}
 
 impl AsyncQuestions {
     pub(crate) fn append(&mut self, message_id: &str, questions: &[AsyncUserInputQuestion]) {
@@ -49,11 +55,14 @@ impl AsyncQuestions {
                 question_id,
                 question,
                 options_state,
+                answer: DraftAnswer::Empty,
+                queue_answer: false,
                 draft: ComposerDraft::default(),
                 expires_at,
             });
         }
         if was_empty {
+            self.state.async_turn_id = None;
             self.state.current_idx = 0;
             self.restore_current_draft();
         }
@@ -81,6 +90,8 @@ impl AsyncQuestions {
         };
         self.save_current_draft();
         self.state.current_idx = next;
+        // A second press must not submit a draft from a page the user hasn't seen.
+        self.needs_redraw.set(next + 1 == self.state.pending.len());
         self.restore_current_draft();
         true
     }
@@ -106,50 +117,122 @@ impl AsyncQuestions {
             .map(|remaining| format!("{}s", remaining.as_secs_f64().ceil() as u64))
     }
 
+    /// Result of skipping this page. None closes an empty batch.
+    pub(super) fn skip_action(&self) -> Option<PageAction> {
+        if self.state.current_idx + 1 < self.state.pending.len() {
+            return Some(PageAction::Next);
+        }
+        let mut action = None;
+        for page in self.state.pending.iter().take(self.state.current_idx) {
+            if page.has_answer() {
+                if page.queue_answer || self.queue_on_submit.get() {
+                    return Some(PageAction::Queue);
+                }
+                action = Some(PageAction::Send);
+            }
+        }
+        action
+    }
+
+    pub(crate) fn skip_would_submit(&self) -> bool {
+        matches!(
+            self.skip_action(),
+            Some(PageAction::Send | PageAction::Queue)
+        )
+    }
+
     pub(super) fn go_next_or_submit(&mut self) {
-        self.save_current_draft();
-        if !self.delivery_enabled {
+        self.confirm_answer(/*queued*/ false);
+    }
+
+    pub(super) fn confirm_answer(&mut self, queued: bool) {
+        if !self.delivery_enabled || self.needs_redraw.get() {
             return;
         }
-        let Some(answer) = self.current_answer() else {
-            return;
-        };
-        let selected = answer
-            .options_state
-            .selected_idx
-            .and_then(|index| answer.question.options.as_ref()?.get(index))
-            .map(String::as_str)
-            .unwrap_or_default();
-        // Only model-authored content that has been painted may become user authorization.
-        let index = self.selected_option_index().unwrap_or(0);
-        if !self.focus_is_notes() && !self.option_fully_seen(index) {
+        if self.focus_is_notes() {
+            self.save_current_draft();
+        } else if !self.save_visible_choice() {
             self.composer.show_footer_flash(
                 "Scroll to read the entire option".into(),
                 Duration::from_secs(5),
             );
             return;
         }
-        let text = if self.focus_is_notes() {
-            answer.draft.text_with_pending()
-        } else {
-            selected.to_string()
+        let Some(page) = self.current_answer_mut().filter(|page| page.has_answer()) else {
+            return;
         };
-        let text = text.trim();
-        if text.is_empty() {
+        page.queue_answer = queued;
+        self.advance_or_submit();
+    }
+
+    pub(super) fn skip(&mut self) {
+        if self.needs_redraw.get() || (!self.delivery_enabled && self.skip_would_submit()) {
             return;
         }
-        let reply = AnsweredQuestion::new(&answer.question_id, &answer.question.title, text)
-            .render()
-            .into_text()
-            .unwrap_or_default();
+        self.composer.flush_pending_input();
+        if let Some(page) = self.current_answer_mut() {
+            page.answer = DraftAnswer::Empty;
+            page.queue_answer = false;
+            page.draft = ComposerDraft::default();
+        }
+        self.restore_current_draft();
+        self.advance_or_submit();
+    }
+
+    fn advance_or_submit(&mut self) {
+        if self.navigate(/*forward*/ true) {
+            self.composer.reset_vim_mode();
+            return;
+        }
+        let mut answers = Vec::new();
+        // Retire exactly the pages in this batch on acceptance, including skips.
+        let mut question_ids = Vec::new();
+        let mut queued = self.queue_on_submit.get();
+        for page in &self.state.pending {
+            question_ids.push(page.question_id.clone());
+            let text = match &page.answer {
+                DraftAnswer::Freeform => page.draft.text_with_pending(),
+                DraftAnswer::Choice(label) => label.clone(),
+                DraftAnswer::Empty | DraftAnswer::UnreadChoice => continue,
+            };
+            queued |= page.queue_answer;
+            answers.push(crate::async_question_reply::AsyncQuestionReply {
+                answer: text.trim().to_owned(),
+                question: page.question.title.clone(),
+                question_item_id: page.question_id.clone(),
+            });
+        }
+        if answers.is_empty() {
+            self.remove_questions(&question_ids);
+            return;
+        }
+        let reply = crate::async_question_reply::render(&answers);
         if reply.chars().count() > codex_protocol::user_input::MAX_USER_INPUT_TEXT_CHARS {
             self.composer.show_footer_flash(
                 "Answer too long; shorten it before sending".into(),
                 Duration::from_secs(5),
             );
         } else {
-            self.submission = Some(QuestionSubmission::Submit(reply));
+            self.submission = Some(QuestionSubmission {
+                text: reply,
+                question_ids,
+                queued,
+            });
         }
+    }
+
+    /// Filter a batch only when it leaves delivery for retry or restoration.
+    /// The caller can drop the message when every answer has a receipt.
+    pub(crate) fn prune_settled_answers(&self, text: &mut String) -> bool {
+        let Some(mut answers) = crate::async_question_reply::parse(text) else {
+            return false;
+        };
+        let count = answers.len();
+        answers.retain(|answer| !self.is_answered(&answer.question_item_id));
+        if !answers.is_empty() && answers.len() != count {
+            *text = crate::async_question_reply::render(&answers);
+        }
+        answers.is_empty()
     }
 
     pub(crate) fn is_answered(&self, id: &str) -> bool {
@@ -167,6 +250,22 @@ impl AsyncQuestions {
     pub(crate) fn resolve_answers(&mut self, question_ids: &[String]) -> bool {
         // History can arrive before live questions or before restoring local drafts.
         self.state.answered_ids.extend(question_ids.iter().cloned());
+        self.reconcile_pages(question_ids)
+    }
+
+    /// Expiring unrelated requests can change Next into Send just like a receipt.
+    fn reconcile_pages(&mut self, question_ids: &[String]) -> bool {
+        let before = self.skip_action();
+        let changed = self.remove_questions(question_ids);
+        let changed = self.retire_untouched_requests() || changed;
+        if self.expanded && (changed || before != self.skip_action()) {
+            self.needs_redraw.set(true);
+        }
+        changed
+    }
+
+    // Local acceptance removes pages without claiming a remote delivery receipt.
+    pub(crate) fn remove_questions(&mut self, question_ids: &[String]) -> bool {
         // Older desktop replies identify the whole source message instead of one question.
         let answered = |question: &PendingQuestion| {
             question_ids.contains(&question.question_id)
@@ -201,41 +300,56 @@ impl AsyncQuestions {
         displayed_answer_changed
     }
 
-    pub(crate) fn accept_answer(&mut self) {
+    /// Keep the user's editing position and all pages from each drafted request.
+    /// Unrelated questions from the same turn must still expire.
+    pub(crate) fn turn_completed(&mut self, turn_id: &str) -> bool {
+        self.state.completed_turn = Some(turn_id.to_owned());
+        self.snooze_auto_resolution();
+        self.reconcile_pages(&[])
+    }
+
+    fn retire_untouched_requests(&mut self) -> bool {
+        if self.state.completed_turn.is_none() {
+            return false;
+        }
+        self.composer.cancel_history_search();
+        self.save_current_draft();
+        // Append and restore keep the pages of each request together.
+        let expired = self
+            .state
+            .pending
+            .chunk_by(|a, b| a.message_id == b.message_id)
+            .filter(|pages| !pages.iter().any(PendingQuestion::has_answer))
+            .flatten()
+            .map(|page| page.question_id.clone())
+            .collect::<Vec<_>>();
+        let changed = self.remove_questions(&expired);
         if self.state.pending.is_empty() {
-            return;
+            self.state.completed_turn = None;
         }
-        self.composer.flush_pending_input();
-        self.state.pending.remove(self.state.current_idx);
-        if self.state.current_idx >= self.state.pending.len() {
-            self.state.current_idx = 0;
+        changed
+    }
+
+    pub(crate) fn turn_id(&self) -> Option<&str> {
+        self.state
+            .completed_turn
+            .as_deref()
+            .or(self.state.async_turn_id.as_deref())
+    }
+
+    pub(crate) fn expire_before_turn(&mut self, turn_id: &str) {
+        if self.turn_id().is_some_and(|id| id != turn_id) {
+            self.clear_pending();
         }
-        self.expanded &= !self.state.pending.is_empty();
-        self.restore_current_draft();
-        self.composer.reset_vim_mode();
     }
 
     pub(crate) fn clear_pending(&mut self) {
         // Keep seen_ids so replay cannot restore questions from the previous prompt.
-        self.state.pending.clear();
-        self.state.current_idx = 0;
+        self.state.clear_pending();
         self.expanded = false;
         self.submission = None;
         self.restore_current_draft();
         self.composer.reset_vim_mode();
-    }
-
-    /// Recover unsent typed answers with their quoted questions before clearing pending questions.
-    pub(crate) fn take_pending_drafts(&mut self) -> Vec<String> {
-        self.save_current_draft();
-        let drafts = self
-            .state
-            .pending
-            .iter()
-            .filter_map(PendingQuestion::recovered_draft)
-            .collect();
-        self.clear_pending();
-        drafts
     }
 
     pub(crate) fn capture(&mut self) -> QuestionState {
@@ -265,21 +379,25 @@ impl AsyncQuestions {
     }
 }
 
-impl PendingQuestion {
-    fn recovered_draft(&self) -> Option<String> {
-        let answer = self.draft.text_with_pending();
-        let answer = answer.trim();
-        if answer.is_empty() {
-            return None;
-        }
+impl QuestionState {
+    /// Retire the pages but keep local skips and receipts when merging buffered items.
+    pub(crate) fn clear_pending(&mut self) {
+        self.completed_turn = None;
+        self.async_turn_id = None;
+        self.async_turn_started_at = None;
+        self.pending.clear();
+        self.current_idx = 0;
+        self.expanded = false;
+    }
 
-        let title = &self.question.title;
-        let prefix = take_bytes_at_char_boundary(title, MAX_RECOVERED_QUESTION_TITLE_BYTES);
-        let sanitized = sanitize_user_text(prefix.into());
-        let mut quoted = codex_context_fragments::AnsweredQuestion::quoted_question(&sanitized);
-        if prefix.len() < title.len() {
-            quoted.push('…');
-        }
-        Some(format!("{quoted}\n\n{answer}"))
+    pub(crate) fn with_turn(mut self, turn: Option<&str>) -> Self {
+        self.async_turn_id = self
+            .completed_turn
+            .as_deref()
+            .or(self.async_turn_id.as_deref())
+            .or(turn)
+            .filter(|_| !self.pending.is_empty())
+            .map(str::to_owned);
+        self
     }
 }

@@ -1851,6 +1851,190 @@ async fn cloud_recovery_discards_a_reply_cut_short_by_steers() -> Result<()> {
     Ok(())
 }
 
+fn question_item(id: ThreadId, request: &str) -> ServerNotification {
+    let mut item = test_agent_message(request, "Which way?");
+    if let ThreadItemPayload::AgentMessage { questions, .. } = &mut item {
+        *questions = Some(vec![codex_app_server_protocol::AsyncUserInputQuestion {
+            title: "Which way?".into(),
+            options: None,
+        }]);
+    }
+    completed_item(id, "current", item)
+}
+
+fn start_question_draft(chat: &mut crate::chatwidget::ChatWidget, id: ThreadId) {
+    chat.handle_server_notification(
+        turn_started_notification(id, "current"),
+        /*replay_kind*/ None,
+    );
+    chat.apply_external_edit("main draft".into());
+    for request in ["started", "untouched"] {
+        chat.handle_server_notification(question_item(id, request), /*replay_kind*/ None);
+    }
+    chat.handle_key_event(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT));
+    chat.handle_paste("North".into());
+}
+
+#[tokio::test]
+async fn cloud_question_draft_survives_a_partial_preload_until_its_outcome_arrives() {
+    let mut app = make_test_app().await;
+    let id = ThreadId::new();
+    app.configure_test_session(test_thread_session(id, test_path_buf("/tmp/project")));
+    let chat = &mut app.chat_widget;
+    start_question_draft(chat, id);
+    chat.thread_params_mode = crate::ThreadParamsMode::Cloud;
+    chat.begin_cloud_connection(id, /*thread_name*/ None);
+    let mut store = ThreadEventStore::new(THREAD_EVENT_CHANNEL_CAPACITY);
+    store.set_session(
+        test_thread_session(id, test_path_buf("/tmp/project")),
+        vec![test_turn("older", TurnStatus::Completed, vec![])],
+    );
+    app.replay_thread_snapshot(store.snapshot(), /*resume_restored_queue*/ false);
+    let chat = &mut app.chat_widget;
+    chat.finish_cloud_connection(id);
+    chat.handle_key_event(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT));
+    assert!(render_bottom_popup(chat, /*width*/ 80).contains("North"));
+    chat.handle_server_notification(
+        turn_completed_notification(id, "current", TurnStatus::Interrupted),
+        /*replay_kind*/ None,
+    );
+    assert!(!chat.needs_question_answer_history());
+    assert_eq!(chat.composer_text_with_pending(), "main draft");
+}
+
+#[tokio::test]
+async fn replayed_start_and_question_cannot_reopen_a_settled_turn() {
+    let interrupted = Turn {
+        items_view: codex_app_server_protocol::TurnItemsView::NotLoaded,
+        ..test_turn("current", TurnStatus::Interrupted, vec![])
+    };
+    for turns in [
+        vec![test_turn("current", TurnStatus::Failed, vec![])],
+        vec![interrupted.clone()],
+        vec![
+            interrupted,
+            test_turn("newer", TurnStatus::InProgress, vec![]),
+        ],
+    ] {
+        let mut app = make_test_app().await;
+        let id = ThreadId::new();
+        app.configure_test_session(test_thread_session(id, test_path_buf("/tmp/project")));
+        start_question_draft(&mut app.chat_widget, id);
+        // Restore an idle widget with a retained draft; a stale start must not restart it.
+        app.chat_widget.handle_server_notification(
+            turn_completed_notification(id, "current", TurnStatus::Completed),
+            /*replay_kind*/ None,
+        );
+        let mut store = ThreadEventStore::new(THREAD_EVENT_CHANNEL_CAPACITY);
+        store.input_state = app.chat_widget.capture_thread_input_state();
+        let newer = turns.len() > 1;
+        store.set_turns(turns);
+        store.push_notification(turn_started_notification(id, "current"));
+        store.push_notification(question_item(id, "late"));
+        app.chat_widget = make_chatwidget_manual_with_sender().await.0;
+        app.replay_thread_snapshot(store.snapshot(), /*resume_restored_queue*/ false);
+        assert!(!app.chat_widget.needs_question_answer_history());
+        assert_eq!(app.chat_widget.is_agent_turn_running(), newer);
+        assert_eq!(app.chat_widget.last_turn_id(), newer.then_some("newer"));
+    }
+}
+
+#[tokio::test]
+async fn superseded_question_draft_still_suppresses_a_replayed_skip() {
+    let mut app = make_test_app().await;
+    let id = ThreadId::new();
+    app.configure_test_session(test_thread_session(id, test_path_buf("/tmp/project")));
+    let chat = &mut app.chat_widget;
+    chat.handle_server_notification(question_item(id, "skipped"), /*replay_kind*/ None);
+    chat.handle_key_event(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT));
+    chat.handle_key_event(KeyEvent::new(KeyCode::Char(']'), KeyModifiers::CONTROL));
+    assert!(!chat.needs_question_answer_history());
+    start_question_draft(chat, id);
+    let mut store = ThreadEventStore::new(THREAD_EVENT_CHANNEL_CAPACITY);
+    store.input_state = chat.capture_thread_input_state();
+    store.push_notification(question_item(id, "skipped"));
+    store.push_notification(turn_started_notification(id, "newer"));
+    app.chat_widget = make_chatwidget_manual_with_sender().await.0;
+    app.replay_thread_snapshot(store.snapshot(), /*resume_restored_queue*/ false);
+    assert!(!app.chat_widget.needs_question_answer_history());
+    app.chat_widget
+        .handle_server_notification(question_item(id, "skipped"), /*replay_kind*/ None);
+    assert!(!app.chat_widget.needs_question_answer_history());
+}
+
+#[tokio::test]
+async fn question_replay_keeps_drafts_only_for_the_same_successful_turn() {
+    for (turn, status) in [
+        ("current", TurnStatus::Completed),
+        ("current", TurnStatus::Failed),
+        ("current", TurnStatus::Interrupted),
+        ("newer", TurnStatus::Completed),
+    ] {
+        for cloud in [false, true] {
+            let (mut app, _events, mut ops) = make_test_app_with_channels().await;
+            let id = ThreadId::new();
+            app.configure_test_session(test_thread_session(id, test_path_buf("/tmp/project")));
+            let chat = &mut app.chat_widget;
+            start_question_draft(chat, id);
+            let mut store = ThreadEventStore::new(THREAD_EVENT_CHANNEL_CAPACITY);
+            if cloud {
+                chat.thread_params_mode = crate::ThreadParamsMode::Cloud;
+                chat.begin_cloud_connection(id, /*thread_name*/ None);
+                store.set_turns(vec![Turn {
+                    started_at: Some(0),
+                    ..test_turn("current", TurnStatus::InProgress, vec![])
+                }]);
+            } else {
+                // The saved panel already survived completion. Older events must not expire it.
+                chat.handle_server_notification(
+                    turn_completed_notification(id, "current", TurnStatus::Completed),
+                    /*replay_kind*/ None,
+                );
+                store.input_state = chat.capture_thread_input_state();
+                let (widget, _tx, _rx, new_ops) = make_chatwidget_manual_with_sender().await;
+                app.chat_widget = widget;
+                ops = new_ops;
+                // A bounded buffer can retain only the completion after evicting the start.
+                if turn == "newer" {
+                    store.push_notification(turn_started_notification(id, "older"));
+                    store.push_notification(question_item(id, "during-switch"));
+                } else if status == TurnStatus::Completed {
+                    store.set_turns(vec![test_turn("older", TurnStatus::Completed, vec![])]);
+                }
+            }
+            let keep = turn == "current" && status == TurnStatus::Completed;
+            // Even without its start event, an explicitly later turn supersedes the draft.
+            let mut completion = turn_completed_notification(id, turn, status.clone());
+            if turn == "newer"
+                && let ServerNotification::TurnCompleted(done) = &mut completion
+            {
+                done.turn.started_at = Some(1);
+            }
+            store.push_notification(completion);
+            app.replay_thread_snapshot(store.snapshot(), /*resume_restored_queue*/ false);
+            let chat = &mut app.chat_widget;
+            if cloud {
+                // The connection handoff collapses the panel. Reopen it to check the draft.
+                chat.finish_cloud_connection(id);
+                chat.handle_key_event(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT));
+            }
+            let panel = render_bottom_popup(chat, /*width*/ 80);
+            assert_eq!(chat.needs_question_answer_history(), keep);
+            assert!(!panel.contains("1 of 2"), "{panel}");
+            assert_eq!(
+                panel.contains("North"),
+                keep,
+                "cloud={cloud} {status:?} {turn} {panel}"
+            );
+            assert_eq!(chat.composer_text_with_pending(), "main draft");
+            assert!(
+                !std::iter::from_fn(|| ops.try_recv().ok())
+                    .any(|op| matches!(op, Op::UserTurn { .. }))
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn cloud_async_question_reply_uses_cloud_admission() -> Result<()> {
     use codex_app_server_client::CloudOperation;
@@ -1967,10 +2151,7 @@ async fn cloud_async_question_reply_uses_cloud_admission() -> Result<()> {
             title: title.into(),
             options: None,
         };
-        let mut questions = vec![question(title)];
-        if check_drafts {
-            questions.extend(["First note?", "Second note?"].map(question));
-        }
+        let questions = vec![question(title)];
         chat.handle_server_notification(
             ServerNotification::ItemCompleted(ItemCompletedNotification::new(
                 id.to_string(),
@@ -2027,6 +2208,16 @@ async fn cloud_async_question_reply_uses_cloud_admission() -> Result<()> {
             answer_locally(&mut app);
             if check_drafts {
                 let chat = &mut app.chat_widget;
+                // Later questions keep their own drafts while the submitted batch awaits a receipt.
+                let mut notes = reply("notes");
+                if let ThreadItemPayload::AgentMessage { questions, .. } = &mut notes {
+                    *questions = Some(vec![question("First note?"), question("Second note?")]);
+                }
+                chat.handle_server_notification(
+                    completed_item(id, "active", notes),
+                    /*replay_kind*/ None,
+                );
+                chat.handle_key_event(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT));
                 chat.handle_paste("typed first".into());
                 chat.handle_key_event(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT));
                 chat.handle_paste("typed second".into());
@@ -2055,7 +2246,7 @@ async fn cloud_async_question_reply_uses_cloud_admission() -> Result<()> {
             let mut rows: Vec<_> = history.items.iter().rev().map(|item| {
                 serde_json::json!({"turnId": history.id, "item": item, "outputDeferred": false})
             }).collect();
-            // Older clients can settle the whole question message, including both unsent notes.
+            // Older clients can settle the whole source message.
             let key = question_id.as_str();
             let remote_id = if check_drafts { "question" } else { key };
             let remote = AnsweredQuestion::new(remote_id, title, "remote")
@@ -2257,10 +2448,14 @@ async fn cloud_async_question_reply_uses_cloud_admission() -> Result<()> {
                 }
             }
             if check_drafts {
-                let draft = app.chat_widget.composer_text_with_pending();
-                for text in ["Keep this draft", "typed first", "typed second"] {
-                    assert!(draft.contains(text), "missing {text} in {draft}");
+                let chat = &mut app.chat_widget;
+                assert_eq!(chat.composer_text_with_pending(), "Keep this draft");
+                for text in ["typed first", "typed second"] {
+                    chat.handle_key_event(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT));
+                    let panel = render_bottom_popup(chat, /*width*/ 80);
+                    assert!(panel.contains(text), "missing {text} in {panel}");
                 }
+                chat.handle_key_event(KeyCode::Esc.into());
             }
             assert!(!app.pending_open_resume_picker);
             let events: Vec<_> = std::iter::from_fn(|| app_events.try_recv().ok()).collect();
@@ -3919,12 +4114,17 @@ async fn cloud_resume_picker_case(prefix: Option<&'static str>) -> Result<()> {
     assert!(app.chat_widget.thread_stream_disconnected);
     app.chat_widget
         .handle_key_event(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT));
-    for text in ["west", "small"] {
+    for (title, text) in QUESTION_TITLES.into_iter().zip(["west", "small"]) {
+        assert!(render_bottom_popup(&app.chat_widget, /*width*/ 80).contains(title));
         app.chat_widget.handle_paste(text.into());
         app.chat_widget.handle_key_event(KeyCode::Enter.into());
     }
     let queued = app.chat_widget.queued_user_message_texts();
-    assert!(queued.ends_with(&[answer(0, "west"), answer(1, "small")]));
+    assert_eq!(queued.len(), 2);
+    assert_eq!(
+        crate::async_question_reply::display_text(&queued[1]).as_deref(),
+        Some("> Region?\n\nwest\n\n> Size?\n\nsmall")
+    );
     app.handle_app_server_event(
         &server,
         AppServerEvent::ThreadStreamReconnected(original.to_string()),

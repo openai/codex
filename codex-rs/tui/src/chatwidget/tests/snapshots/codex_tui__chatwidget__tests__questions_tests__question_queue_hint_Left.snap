@@ -11,4 +11,4 @@ expression: "render_bottom_popup(&chat, 100)"
 
   Type your answer
 
-  enter submit   ⌃] skip   ⇧→ main prompt   ⇧← next question
+  enter next   ⌃] skip   ⇧→ main prompt   ⇧← next question

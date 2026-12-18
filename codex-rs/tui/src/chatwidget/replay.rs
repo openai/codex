@@ -195,6 +195,8 @@ impl ChatWidget {
         corrected: &CloudReplayCorrections,
         active_turn: Option<&str>,
     ) {
+        let saved_questions = self.prepare_question_replay(&turns);
+        self.seed_question_owner(saved_questions.as_ref());
         self.restore_interrupted_cloud_queue(&turns);
         for turn_id in &corrected.steer_receipts.ambiguous_turns {
             self.hold_cloud_steer_retry(turn_id, /*receipt*/ None);
@@ -399,6 +401,7 @@ impl ChatWidget {
             self.transcript.recovery_order = Some(Arc::new(order));
         }
         self.replay_turns(turns, ReplayKind::ThreadSnapshot, Some(boundary));
+        self.restore_replayed_questions(saved_questions);
         self.transcript.recovery_order = None;
     }
 
@@ -432,7 +435,19 @@ impl ChatWidget {
         replay_kind: ReplayKind,
         recovery: Option<CloudReplayBoundary<'_>>,
     ) {
-        self.turn_lifecycle.has_turn_history |= !turns.is_empty();
+        if let Some(turn) = turns.last() {
+            self.turn_lifecycle.has_turn_history = true;
+            // A partial page of older, finished turns need not include the current editor.
+            if turn.status == TurnStatus::InProgress
+                || turns
+                    .iter()
+                    .any(|t| self.turn_lifecycle.question_status(&t.id).is_some())
+            {
+                self.turn_lifecycle.record_question_turn(turn);
+            } else {
+                self.turn_lifecycle.record_question_completion(turn);
+            }
+        }
         if !turns.is_empty() || matches!(replay_kind, ReplayKind::ThreadSnapshot) {
             self.bottom_pane.dismiss_composer_sparkle();
         }
@@ -482,6 +497,7 @@ impl ChatWidget {
                 && turn.items.is_empty()
                 && !was_active
             {
+                self.turn_lifecycle.defer_completion(&turn);
                 continue;
             }
             let Turn {
@@ -720,7 +736,7 @@ impl ChatWidget {
             if hidden_nested_review_turn {
                 self.turn_lifecycle
                     .rendered_completion_turn_ids
-                    .insert(turn_id.clone(), /*v*/ true);
+                    .insert(turn_id.clone(), history_cell::CompletionBoundary::Timed);
             }
             if matches!(
                 status,
@@ -745,6 +761,11 @@ impl ChatWidget {
                     Some(replay_kind),
                 );
             }
+        }
+        if let Some(turn_id) = latest_turn_id
+            && let Some(editor) = &mut self.bottom_pane.questions
+        {
+            editor.expire_before_turn(&turn_id);
         }
     }
 
@@ -801,9 +822,7 @@ impl ChatWidget {
                         .collect::<Vec<_>>();
                     let displayed_answer_changed =
                         self.bottom_pane.question_editor().resolve_answers(&ids);
-                    if held {
-                        self.prune_recovered_answers();
-                    }
+                    self.prune_recovered_answers();
                     if displayed_answer_changed && !self.bottom_pane.has_active_view() {
                         self.bottom_pane.key_chord_reset_requested = true;
                     }

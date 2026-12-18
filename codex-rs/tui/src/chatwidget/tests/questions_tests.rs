@@ -14,15 +14,22 @@ fn questions() -> Vec<AsyncUserInputQuestion> {
 
 #[tokio::test]
 async fn unavailable_send_keeps_answer_and_skip_remains_available() {
-    let (mut chat, _rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+    let (mut chat, _rx, mut ops) = make_chatwidget_manual(/*model_override*/ None).await;
     chat.add_async_questions("message", &questions());
     chat.handle_key_event(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT));
+    chat.bottom_pane.handle_paste("discard".into());
+    chat.handle_key_event(KeyEvent::new(KeyCode::Char(']'), KeyModifiers::CONTROL));
+    render_bottom_popup(&chat, /*width*/ 80);
     chat.bottom_pane.handle_paste("kept answer".into());
     chat.blocks_direct_input = true;
     chat.handle_key_event(KeyEvent::from(KeyCode::Enter));
     assert_eq!(question_count(&chat), 2);
+    assert!(render_bottom_popup(&chat, /*width*/ 80).contains("kept answer"));
+    chat.blocks_direct_input = false;
     chat.handle_key_event(KeyEvent::new(KeyCode::Char(']'), KeyModifiers::CONTROL));
-    assert_eq!(question_count(&chat), 1);
+    assert_eq!(question_count(&chat), 0);
+    assert!(chat.input_queue.queued_user_messages.is_empty());
+    assert!(ops.try_recv().is_err());
 }
 
 #[tokio::test]
@@ -45,14 +52,22 @@ async fn accepted_question_answer_uses_existing_delivery_and_keeps_main_draft() 
         }
         chat.bottom_pane.handle_paste("!literal answer".into());
         chat.handle_key_event(KeyEvent::from(KeyCode::Enter));
-        assert_eq!(question_count(&chat), 1);
+        assert!(op_rx.try_recv().is_err());
+        assert!(chat.input_queue.queued_user_messages.is_empty());
+        render_bottom_popup(&chat, /*width*/ 80);
+        chat.bottom_pane.handle_paste("More detail".into());
+        chat.blocks_direct_input = true;
+        chat.handle_key_event(KeyCode::Enter.into());
+        assert_eq!(question_count(&chat), 2);
+        chat.blocks_direct_input = false;
+        chat.handle_key_event(KeyEvent::from(KeyCode::Enter));
+        assert_eq!(question_count(&chat), 0);
         assert_eq!(chat.bottom_pane.composer_text(), "main draft");
-        let expected = "> Which way?\n\n!literal answer";
+        let expected = "> Which way?\n\n!literal answer\n\n> Any details?\n\nMore detail";
         if queued {
-            insta::assert_snapshot!(
-                "queued_async_question_reply",
-                render_bottom_popup(&chat, /*width*/ 80)
-            );
+            let rendered = render_bottom_popup(&chat, /*width*/ 80);
+            let preview = rendered.split("\n\n›").next().unwrap();
+            insta::assert_snapshot!("queued_async_question_reply", preview);
             let restored = chat.pop_latest_queued_composer_state().unwrap();
             assert_eq!(restored.text, expected);
             assert!(op_rx.try_recv().is_err());
@@ -87,6 +102,8 @@ async fn async_question_answers_preserve_ambiguous_skill_selection_and_dismiss_r
     chat.handle_key_event(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT));
     chat.bottom_pane.handle_paste("Use $route".into());
     chat.handle_key_event(KeyEvent::from(KeyCode::Enter));
+    render_bottom_popup(&chat, /*width*/ 80);
+    chat.handle_key_event(KeyEvent::new(KeyCode::Char(']'), KeyModifiers::CONTROL));
     let Op::UserTurn { items, .. } = ops.try_recv().unwrap() else {
         panic!("user turn")
     };
@@ -134,14 +151,14 @@ async fn recalled_question_with_an_empty_title_cannot_queue_a_command() {
 }
 
 #[tokio::test]
-async fn question_titles_never_attach_skills_on_send_recovery_or_recall() {
+async fn question_titles_never_attach_skills_on_send_completion_or_recall() {
     #[derive(Debug)]
     enum Path {
         Send,
-        Recover,
+        Complete,
         Recall,
     }
-    for path in [Path::Send, Path::Recover, Path::Recall] {
+    for path in [Path::Send, Path::Complete, Path::Recall] {
         let (mut chat, _rx, mut ops) = make_chatwidget_manual(/*model_override*/ None).await;
         chat.thread_id = Some(ThreadId::new());
         let skill = |name: &str| SkillMetadata {
@@ -165,14 +182,18 @@ async fn question_titles_never_attach_skills_on_send_recovery_or_recall() {
         chat.bottom_pane.handle_paste("No".into());
         match path {
             Path::Send => {}
-            Path::Recover => handle_turn_interrupted(&mut chat, "turn"),
+            Path::Complete => {
+                handle_turn_completed(&mut chat, "turn", /*duration_ms*/ None);
+                assert!(chat.bottom_pane.composer_text().is_empty());
+                assert!(render_bottom_popup(&chat, /*width*/ 80).contains("No"));
+            }
             Path::Recall => {
                 chat.handle_key_event(KeyCode::Tab.into());
                 let saved = chat.pop_latest_queued_composer_state().unwrap();
                 chat.restore_composer_state(saved);
             }
         }
-        if !matches!(path, Path::Send) {
+        if matches!(path, Path::Recall) {
             assert_eq!(
                 chat.bottom_pane.composer_text(),
                 "> Re: Use $prompt or @plugin?\n\nNo"
@@ -278,10 +299,11 @@ async fn queued_question_answer_preserves_other_questions_on_delivery() {
     let (mut chat, _rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
     chat.thread_id = Some(ThreadId::new());
     chat.input_queue.suppress_queue_autosend = true;
-    chat.add_async_questions("old", &questions());
+    chat.add_async_questions("old", &questions()[..1]);
     chat.handle_key_event(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT));
     chat.bottom_pane.handle_paste("answer".into());
     chat.handle_key_event(KeyEvent::from(KeyCode::Enter));
+    chat.add_async_questions("another", &questions()[1..]);
     assert_eq!(question_count(&chat), 1);
 
     chat.input_queue.suppress_queue_autosend = false;
@@ -296,11 +318,12 @@ async fn recovered_question_answers_preserve_other_questions() {
         let (mut chat, _rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
         chat.thread_id = Some(ThreadId::new());
         chat.on_task_started();
-        chat.add_async_questions("old", &questions());
+        chat.add_async_questions("old", &questions()[..1]);
         chat.handle_key_event(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT));
         chat.bottom_pane.handle_paste("answer".into());
         chat.handle_key_event(KeyEvent::from(KeyCode::Enter));
         assert_answer(op_rx.try_recv().unwrap(), "> Which way?\n\nanswer");
+        chat.add_async_questions("another", &questions()[1..]);
         assert_eq!(question_count(&chat), 1);
         chat.add_async_questions("late", &[question("Late?", /*options*/ None)]);
 
@@ -440,28 +463,43 @@ async fn reconnect_preserves_buffered_question_answer_source() {
     chat.handle_key_event(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT));
     chat.bottom_pane.handle_paste("answer".into());
     chat.handle_key_event(KeyEvent::from(KeyCode::Enter));
-    assert_answer(op_rx.try_recv().unwrap(), "> Which way?\n\nanswer");
+    render_bottom_popup(&chat, /*width*/ 80);
+    chat.bottom_pane.handle_paste("extra".into());
+    chat.handle_key_event(KeyCode::Enter.into());
+    let (client_user_message_id, items) = submitted_turn(op_rx.try_recv().unwrap());
+    let replies = crate::async_question_reply::parse_input(&items).unwrap();
+    chat.add_async_questions("late", &questions()[..1]);
     assert_eq!(question_count(&chat), 1);
     chat.pause_for_disconnect();
-    let state = chat.capture_thread_input_state();
+    let saved = chat.capture_thread_input_state().unwrap();
 
-    let (mut restored, _rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
-    restored.thread_id = Some(ThreadId::new());
-    restored.restore_reconnected_input(state, &[]);
-    assert_eq!(
-        restored
-            .input_queue
-            .queued_user_messages
-            .front()
-            .unwrap()
-            .source,
-        UserMessageSource::QuestionAnswer,
-    );
-    // Recovered input stays paused until the user elects to retry it.
-    restored.input_queue.recovered_queue = false;
-    assert!(restored.maybe_send_next_queued_input());
-    assert_answer(op_rx.try_recv().unwrap(), "> Which way?\n\nanswer");
-    assert_eq!(question_count(&restored), 1);
+    for reconnect_pending in [false, true] {
+        let mut state = saved.clone();
+        state.reconnect_pending = reconnect_pending;
+
+        let (mut restored, _rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+        restored.thread_id = chat.thread_id;
+        let remote = crate::async_question_reply::render(&replies[1..]);
+        complete_user_message(&mut restored, "remote", &remote);
+        restored.restore_reconnected_input(Some(state), &[]);
+        let queued = restored.input_queue.queued_user_messages.front().unwrap();
+        assert_eq!(queued.source, UserMessageSource::QuestionAnswer);
+        let delivery = if reconnect_pending {
+            MessageDelivery::Unconfirmed(Some(client_user_message_id.clone()))
+        } else {
+            MessageDelivery::Unsent
+        };
+        assert_eq!(queued.delivery, delivery);
+        // Recovered input stays paused until the user elects to retry it.
+        assert!(!restored.maybe_send_next_queued_input());
+        for _ in 0..2 {
+            restored.handle_key_event(KeyEvent::new(KeyCode::Left, KeyModifiers::SHIFT));
+        }
+        assert_eq!(question_count(&restored), 1);
+        assert!(!restored.input_queue.recovered_queue);
+        restored.handle_key_event(KeyCode::Enter.into());
+        assert_answer(op_rx.try_recv().unwrap(), "> Which way?\n\nanswer");
+    }
 }
 
 #[tokio::test]
@@ -623,7 +661,7 @@ async fn question_history_search_uses_updated_bindings() {
                 vec!["https://example.com/remote.png".into()],
             ),
         );
-        chat.add_async_questions("message", &questions());
+        chat.add_async_questions("message", &questions()[..1]);
         let config = toml::from_str(&format!(
             "[composer]\nhistory_search_previous = '{binding}'"
         ))
@@ -685,7 +723,7 @@ async fn question_editor_keeps_working_status_and_queued_messages_visible() {
     chat.refresh_pending_input_preview();
     chat.add_async_questions("message", &questions());
     chat.handle_key_event(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT));
-    let open = render_bottom_popup(&chat, /*width*/ 80);
+    let open = normalize_working_snapshot(render_bottom_popup(&chat, /*width*/ 80));
     let open = open.split("\n  1 of 2").next().unwrap().trim_end();
     chat.bottom_pane.set_task_running(/*running*/ false);
     assert!(chat.bottom_pane.questions.as_ref().unwrap().expanded);
@@ -782,24 +820,53 @@ async fn question_queue_key_does_not_steer_the_running_turn() {
     chat.handle_key_event(KeyEvent::new(KeyCode::Down, KeyModifiers::ALT));
     chat.bottom_pane.handle_paste("  later  ".into());
     chat.handle_key_event(KeyEvent::from(KeyCode::Tab));
+    assert!(chat.input_queue.queued_user_messages.is_empty());
+    let mut repeat = KeyEvent::from(KeyCode::Tab);
+    repeat.kind = KeyEventKind::Repeat;
+    render_bottom_popup(&chat, /*width*/ 80);
+    chat.handle_key_event(repeat);
+    assert!(chat.input_queue.queued_user_messages.is_empty());
+    chat.handle_key_event(KeyCode::Enter.into());
     assert_eq!(
         crate::async_question_reply::display_text(
             &chat.input_queue.queued_user_messages.front().unwrap().text
         )
         .unwrap(),
-        "> First?\n\nlater"
+        "> First?\n\nlater\n\n> Second?\n\nkept"
     );
-    let mut repeat = KeyEvent::from(KeyCode::Tab);
-    repeat.kind = KeyEventKind::Repeat;
-    chat.handle_key_event(repeat);
-    assert_eq!(question_count(&chat), 1);
+    assert_eq!(question_count(&chat), 0);
     assert!(ops.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn reconfirming_or_skipping_a_queued_page_clears_its_queue_intent() {
+    for skip in [false, true] {
+        let (mut chat, _rx, mut ops) = make_chatwidget_manual(/*model_override*/ None).await;
+        open_questions(&mut chat, /*options*/ None);
+        chat.on_task_started();
+        chat.bottom_pane.handle_paste("first".into());
+        chat.handle_key_event(KeyCode::Tab.into());
+        chat.handle_key_event(KeyEvent::new(KeyCode::Down, KeyModifiers::ALT));
+        chat.handle_key_event(if skip {
+            KeyEvent::new(KeyCode::Char(']'), KeyModifiers::CONTROL)
+        } else {
+            KeyCode::Enter.into()
+        });
+        render_bottom_popup(&chat, /*width*/ 80);
+        chat.handle_key_event(KeyCode::Char('1').into());
+        let expected = if skip {
+            "> Second?\n\nNext"
+        } else {
+            "> First?\n\nfirst\n\n> Second?\n\nNext"
+        };
+        assert_answer(ops.try_recv().unwrap(), expected);
+    }
 }
 
 #[tokio::test]
 async fn question_choices_deliver_digits_and_leading_letters() {
     for (key, text, expected) in [
-        ('2', "", "Second"),
+        ('2', "", "First"),
         ('j', "ust text", "just text"),
         ('k', "eep it", "keep it"),
     ] {
@@ -809,10 +876,54 @@ async fn question_choices_deliver_digits_and_leading_letters() {
         if !text.is_empty() {
             chat.bottom_pane.handle_paste(text.into());
             chat.handle_key_event(KeyEvent::from(KeyCode::Enter));
+        } else {
+            // Explicitly moving back to First updates the saved choice without advancing.
+            chat.handle_key_event(KeyCode::Esc.into());
+            chat.handle_key_event(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT));
+            chat.handle_key_event(KeyEvent::new(KeyCode::Down, KeyModifiers::ALT));
+            chat.handle_key_event(KeyCode::Up.into());
+            let panel = render_bottom_popup(&chat, /*width*/ 80);
+            assert!(panel.contains("› 1. First"), "{panel}");
+            chat.handle_key_event(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT));
         }
+        assert!(ops.try_recv().is_err());
+        render_bottom_popup(&chat, /*width*/ 80);
+        chat.bottom_pane.handle_paste("discard this".into());
+        chat.handle_key_event(KeyEvent::new(KeyCode::Char(']'), KeyModifiers::CONTROL));
         assert_answer(ops.try_recv().unwrap(), &format!("> First?\n\n{expected}"));
-        assert_eq!(question_count(&chat), 1);
+        assert_eq!(question_count(&chat), 0);
     }
+}
+
+#[tokio::test]
+async fn rapid_choices_steer_once_and_recall_only_unconfirmed_answers() {
+    let (mut chat, _rx, mut ops) = make_chatwidget_manual(/*model_override*/ None).await;
+    chat.on_task_started();
+    chat.bottom_pane.handle_paste("main draft".into());
+    open_questions(&mut chat, Some(vec!["One".into(), "Two".into()]));
+    chat.handle_key_event(KeyCode::Char('2').into());
+    assert!(ops.try_recv().is_err());
+    assert!(render_bottom_popup(&chat, /*width*/ 80).contains("2 of 2"));
+    chat.handle_key_event(KeyCode::Char('1').into());
+    let (client_user_message_id, items) = submitted_turn(ops.try_recv().unwrap());
+    let replies = crate::async_question_reply::parse_input(&items).unwrap();
+    assert_eq!(
+        crate::async_question_reply::display_replies(&replies),
+        "> First?\n\nTwo\n\n> Second?\n\nNext"
+    );
+    for (index, reply) in replies.iter().enumerate() {
+        let id = serde_json::json!(["request_user_input_async", "review", index]);
+        assert_eq!(reply.question_item_id, id.to_string());
+    }
+    let remote = crate::async_question_reply::render(&replies[1..]);
+    complete_user_message(&mut chat, "remote", &remote);
+    assert!(chat.enqueue_rejected_steer_by_id(Some(&client_user_message_id)));
+    assert_eq!(
+        chat.pop_latest_queued_composer_state().unwrap().text,
+        "> First?\n\nTwo"
+    );
+    assert!(ops.try_recv().is_err());
+    assert_eq!(chat.bottom_pane.composer_text(), "main draft");
 }
 
 #[tokio::test]
@@ -821,14 +932,21 @@ async fn question_key_repeats_do_not_consume_another_question() {
         let (mut chat, _rx, mut ops) = make_chatwidget_manual(/*model_override*/ None).await;
         open_questions(&mut chat, Some(vec!["First".into()]));
         chat.handle_key_event(KeyEvent::from(key));
-        ops.try_recv().unwrap();
+        assert!(ops.try_recv().is_err());
+        // A second press before the next page paints cannot authorize its unseen choice.
+        chat.handle_key_event(KeyEvent::from(key));
+        assert!(ops.try_recv().is_err());
+        render_bottom_popup(&chat, /*width*/ 80);
         let mut repeat = KeyEvent::from(key);
         repeat.kind = KeyEventKind::Repeat;
         chat.handle_key_event(repeat);
         assert!(ops.try_recv().is_err());
-        assert_eq!(question_count(&chat), 1);
+        assert_eq!(question_count(&chat), 2);
         chat.handle_key_event(KeyEvent::from(KeyCode::Enter));
-        assert!(ops.try_recv().is_err());
+        assert_answer(
+            ops.try_recv().unwrap(),
+            "> First?\n\nFirst\n\n> Second?\n\nNext",
+        );
     }
 }
 
@@ -931,7 +1049,7 @@ async fn single_question_spacing_with_working_status() {
     chat.add_async_questions("single", &[question("Only question?", /*options*/ None)]);
     chat.handle_key_event(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT));
     chat.bottom_pane.handle_paste("A typed answer".into());
-    let rendered = render_bottom_popup(&chat, /*width*/ 80);
+    let rendered = normalize_working_snapshot(render_bottom_popup(&chat, /*width*/ 80));
     let rows: Vec<_> = rendered.lines().collect();
     let question = rows
         .iter()
@@ -942,6 +1060,18 @@ async fn single_question_spacing_with_working_status() {
     assert_eq!(rows[question + 2].trim(), "A typed answer");
     assert!(rows[question + 3].is_empty());
     insta::assert_snapshot!("single_question_working_spacing", rendered);
+}
+
+fn submitted_turn(op: Op) -> (String, Vec<UserInput>) {
+    let Op::UserTurn {
+        client_user_message_id,
+        items,
+        ..
+    } = op
+    else {
+        panic!("user turn")
+    };
+    (client_user_message_id, items)
 }
 
 fn assert_answer(op: Op, expected: &str) {
@@ -1212,6 +1342,37 @@ async fn distinct_async_question_replies_with_identical_text_both_render() {
 }
 
 #[tokio::test]
+async fn interrupt_retry_of_a_settled_answer_leaves_follow_ups_queued() {
+    let (mut chat, _rx, mut ops) = make_chatwidget_manual(/*model_override*/ None).await;
+    chat.on_task_started();
+    open_questions(&mut chat, /*options*/ None);
+    chat.bottom_pane.handle_paste("local".into());
+    chat.handle_key_event(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT));
+    render_bottom_popup(&chat, /*width*/ 80);
+    // Skipping the last page sends earlier nonempty drafts, even without Enter.
+    chat.handle_key_event(KeyEvent::new(KeyCode::Char(']'), KeyModifiers::CONTROL));
+    let (_, items) = submitted_turn(ops.try_recv().unwrap());
+    let mut replies = crate::async_question_reply::parse_input(&items).unwrap();
+    assert_eq!(
+        crate::async_question_reply::display_replies(&replies),
+        "> First?\n\nlocal"
+    );
+    replies[0].answer = "elsewhere".into();
+    complete_user_message(
+        &mut chat,
+        "remote",
+        &crate::async_question_reply::render(&replies),
+    );
+    assert_eq!(chat.input_queue.pending_steers.len(), 1);
+    assert!(chat.queue_user_message(UserMessage::from("follow-up")));
+    chat.input_queue.submit_pending_steers_after_interrupt = true;
+    chat.on_interrupted_turn(TurnAbortReason::Interrupted);
+    assert!(ops.try_recv().is_err());
+    assert_eq!(chat.queued_user_message_texts(), ["follow-up"]);
+    assert!(chat.input_queue.rejected_steers_queue.is_empty());
+}
+
+#[tokio::test]
 async fn retried_question_answers_keep_separate_envelopes_and_order() {
     for interrupt in [false, true] {
         let (mut chat, _rx, mut ops) = make_chatwidget_manual(/*model_override*/ None).await;
@@ -1221,6 +1382,7 @@ async fn retried_question_answers_keep_separate_envelopes_and_order() {
         chat.add_async_questions("message", &questions());
         chat.handle_key_event(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT));
         for answer in ["North", "Bring a map"] {
+            render_bottom_popup(&chat, /*width*/ 80);
             chat.bottom_pane.handle_paste(answer.into());
             chat.handle_key_event(KeyEvent::from(KeyCode::Enter));
         }
@@ -1235,7 +1397,7 @@ async fn retried_question_answers_keep_separate_envelopes_and_order() {
             };
             original.push(text.clone());
         }
-        assert_eq!(original.len(), 4);
+        assert_eq!(original.len(), 3);
         let mut retried = Vec::new();
         if interrupt {
             chat.input_queue.submit_pending_steers_after_interrupt = true;
@@ -1274,4 +1436,195 @@ async fn archived_view_collapses_questions_and_retains_answers() {
     chat.read_only_thread = None;
     assert!(render_bottom_popup(&chat, /*width*/ 100).contains("kept answer"));
     assert_no_submit_op(&mut ops);
+}
+
+#[tokio::test]
+async fn question_receipt_cannot_turn_visible_next_into_send() {
+    let (mut chat, _rx, mut ops) = make_chatwidget_manual(/*model_override*/ None).await;
+    chat.thread_id = Some(ThreadId::new());
+    handle_turn_started(&mut chat, "turn-1");
+    let mut pages = questions();
+    pages.push(question("Third?", /*options*/ None));
+    chat.add_async_questions("m", &pages);
+    chat.handle_key_event(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT));
+    chat.bottom_pane.handle_paste("unfinished".into());
+    chat.handle_key_event(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT));
+    chat.bottom_pane.handle_paste("second".into());
+    assert!(render_bottom_popup(&chat, /*width*/ 80).contains("enter next"));
+    let receipt = r#"<send_user_message_question_reply>[{"questionItemId":"[\"request_user_input_async\",\"m\",2]","question":"Third?","answer":"remote"}]</send_user_message_question_reply>"#;
+    complete_user_message(&mut chat, "remote", receipt);
+    chat.handle_key_event(KeyCode::Enter.into());
+    chat.handle_key_event(KeyEvent::new(KeyCode::Char(']'), KeyModifiers::CONTROL));
+    assert_no_submit_op(&mut ops);
+    let view = render_bottom_popup(&chat, /*width*/ 80);
+    assert!(
+        view.contains("second") && view.contains("skip and send"),
+        "{view}"
+    );
+    chat.handle_key_event(KeyCode::Enter.into());
+    assert_answer(
+        next_submit_op(&mut ops),
+        "> Which way?\n\nunfinished\n\n> Any details?\n\nsecond",
+    );
+}
+
+#[tokio::test]
+async fn question_last_skip_obeys_send_lock_and_shows_queue_intent() {
+    for queue in [false, true] {
+        let (mut chat, _rx, mut ops) = make_chatwidget_manual(/*model_override*/ None).await;
+        chat.thread_id = Some(ThreadId::new());
+        chat.on_task_started();
+        chat.add_async_questions("m", &questions());
+        chat.handle_key_event(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT));
+        chat.bottom_pane.handle_paste("Linux".into());
+        chat.handle_key_event(if queue {
+            KeyCode::Tab.into()
+        } else {
+            KeyCode::Enter.into()
+        });
+        render_bottom_popup(&chat, /*width*/ 80);
+        chat.bottom_pane.handle_paste("Nightly".into());
+        let skip = KeyEvent::new(KeyCode::Char(']'), KeyModifiers::CONTROL);
+        chat.bottom_pane.question_editor().delivery_enabled = false;
+        chat.handle_key_event(skip);
+        assert_no_submit_op(&mut ops);
+        assert!(chat.input_queue.queued_user_messages.is_empty());
+        chat.bottom_pane.question_editor().delivery_enabled = true;
+        let panel = render_bottom_popup(&chat, /*width*/ 80);
+        let hint = if queue {
+            "skip and queue"
+        } else {
+            "skip and send"
+        };
+        assert!(panel.contains("Nightly") && panel.contains(hint), "{panel}");
+        chat.handle_key_event(skip);
+        if queue {
+            assert_eq!(
+                chat.pop_latest_queued_composer_state().unwrap().text,
+                "> Which way?\n\nLinux"
+            );
+        } else {
+            assert_answer(next_submit_op(&mut ops), "> Which way?\n\nLinux");
+        }
+    }
+}
+
+#[tokio::test]
+async fn late_question_receipt_releases_one_follow_up() {
+    let (mut chat, _rx, mut ops) = make_chatwidget_manual(/*model_override*/ None).await;
+    chat.thread_id = Some(ThreadId::new());
+    handle_turn_started(&mut chat, "turn-1");
+    chat.add_async_questions("message", &questions()[..1]);
+    chat.handle_key_event(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT));
+    chat.handle_paste("North".into());
+    chat.handle_key_event(KeyCode::Enter.into());
+    let (client_user_message_id, items) = submitted_turn(next_submit_op(&mut ops));
+    chat.hold_unconfirmed_user_message(&client_user_message_id);
+    assert!(chat.queue_user_message(UserMessage::from("ordinary follow-up")));
+    handle_turn_completed(&mut chat, "turn-1", /*duration_ms*/ None);
+    assert_no_submit_op(&mut ops);
+    // Another client can answer the same question without confirming our submission.
+    complete_user_message_for_inputs(&mut chat, "other-client", items.clone());
+    assert!(chat.input_queue.has_unconfirmed_messages());
+    assert_no_submit_op(&mut ops);
+    chat.handle_server_notification(
+        ServerNotification::ItemCompleted(ItemCompletedNotification::new(
+            chat.thread_id.unwrap().to_string(),
+            "turn-1".into(),
+            AppServerThreadItemPayload::UserMessage {
+                id: "echo".into(),
+                client_id: Some(client_user_message_id),
+                content: items,
+            },
+            /*started_at_ms*/ None,
+            /*completed_at_ms*/ 0,
+        )),
+        /*replay_kind*/ None,
+    );
+    assert_answer(next_submit_op(&mut ops), "ordinary follow-up");
+    assert_no_submit_op(&mut ops);
+}
+
+#[tokio::test]
+async fn interrupted_question_restores_only_unanswered_pages() {
+    let (mut chat, _rx, mut ops) = make_chatwidget_manual(/*model_override*/ None).await;
+    chat.thread_id = Some(ThreadId::new());
+    handle_turn_started(&mut chat, "turn-1");
+    chat.add_async_questions("message", &questions());
+    chat.handle_key_event(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT));
+    for answer in ["North", "Two"] {
+        render_bottom_popup(&chat, /*width*/ 80);
+        chat.handle_paste(answer.into());
+        chat.handle_key_event(KeyCode::Enter.into());
+    }
+    let (_, items) = submitted_turn(next_submit_op(&mut ops));
+    let answers = crate::async_question_reply::parse_input(&items).unwrap();
+    complete_user_message(
+        &mut chat,
+        "remote",
+        &crate::async_question_reply::render(&answers[1..]),
+    );
+    chat.on_interrupted_server_turn(TurnAbortReason::Interrupted, "turn-1");
+    assert_eq!(chat.bottom_pane.composer_text(), "> Which way?\n\nNorth");
+    assert_no_submit_op(&mut ops);
+}
+
+#[tokio::test]
+async fn question_next_waits_for_a_new_frame_even_when_the_footer_is_clipped() {
+    let (mut chat, _rx, mut ops) = make_chatwidget_manual(/*model_override*/ None).await;
+    chat.thread_id = Some(ThreadId::new());
+    chat.add_async_questions("m", &questions());
+    let next = KeyEvent::new(KeyCode::Up, KeyModifiers::ALT);
+    chat.handle_key_event(next);
+    chat.handle_paste("North".into());
+    chat.handle_key_event(next);
+    chat.handle_paste("Second draft".into());
+    chat.handle_key_event(KeyEvent::new(KeyCode::Down, KeyModifiers::ALT));
+    assert!(render_bottom_popup(&chat, /*width*/ 80).contains("enter next"));
+
+    chat.handle_key_event(KeyCode::Enter.into());
+    chat.handle_key_event(KeyCode::Enter.into());
+    chat.handle_key_event(KeyEvent::new(KeyCode::Char(']'), KeyModifiers::CONTROL));
+    assert_no_submit_op(&mut ops);
+
+    let panel = render_bottom_popup_at_size(&chat, /*width*/ 80, /*height*/ 4);
+    assert!(
+        panel.contains("Second draft") && !panel.contains("enter send"),
+        "{panel}"
+    );
+    chat.handle_key_event(KeyCode::Enter.into());
+    assert_answer(
+        next_submit_op(&mut ops),
+        "> Which way?\n\nNorth\n\n> Any details?\n\nSecond draft",
+    );
+}
+
+#[tokio::test]
+async fn question_footer_tracks_streaming_plan_delivery() {
+    let (mut chat, _rx, mut ops) = make_chatwidget_manual(/*model_override*/ None).await;
+    chat.thread_id = Some(ThreadId::new());
+    chat.set_feature_enabled(Feature::CollaborationModes, /*enabled*/ true);
+    let plan =
+        collaboration_modes::mask_for_kind(chat.model_catalog.as_ref(), ModeKind::Plan).unwrap();
+    chat.set_collaboration_mask(plan);
+    chat.on_task_started();
+    chat.on_plan_delta("- First step\n".into());
+    chat.add_async_questions("m", &questions());
+    chat.handle_key_event(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT));
+    chat.handle_paste("North".into());
+    chat.handle_key_event(KeyCode::Enter.into());
+    let panel = render_bottom_popup(&chat, /*width*/ 80);
+    assert!(
+        panel.contains("enter queue") && panel.contains("skip and queue"),
+        "{panel}"
+    );
+    // The plan item can finish before the next frame while the turn keeps running.
+    chat.on_plan_item_completed("First step".into());
+    assert!(!chat.should_queue_question_answer());
+    chat.handle_key_event(KeyEvent::new(KeyCode::Char(']'), KeyModifiers::CONTROL));
+    assert_no_submit_op(&mut ops);
+    assert_eq!(
+        chat.pop_latest_queued_composer_state().unwrap().text,
+        "> Which way?\n\nNorth"
+    );
 }

@@ -1081,7 +1081,6 @@ impl App {
                 self.chat_widget.set_parent_owned_thread();
             }
             self.chat_widget.reconcile_cloud_input(&confirmed);
-            self.chat_widget.prepare_automatic_question_recovery(&turns);
             (latest, active, turns, corrected)
         };
         self.chat_widget.replay_cloud_recovery(

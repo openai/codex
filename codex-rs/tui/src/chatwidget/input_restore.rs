@@ -278,6 +278,8 @@ impl ChatWidget {
     pub(super) fn pop_next_queued_user_message(
         &mut self,
     ) -> Option<(QueuedUserMessage, UserMessageHistoryRecord)> {
+        // A remote reply may have arrived before the local steer was rejected or restored.
+        self.prune_recovered_answers();
         if self.input_queue.rejected_steers_queue.is_empty() {
             let queue = &mut self.input_queue;
             let message = queue.queued_user_messages.pop_front()?;
@@ -416,6 +418,10 @@ impl ChatWidget {
         self.input_queue
             .rejected_steer_history_records
             .push_back(history);
+        // A sibling may have been confirmed while this batch was still in flight.
+        if source == UserMessageSource::QuestionAnswer {
+            self.prune_recovered_answers();
+        }
         self.refresh_pending_input_preview();
         self.update_task_running_state();
         true
@@ -557,6 +563,16 @@ impl ChatWidget {
             // Input queued during the outage belongs to the next turn.
             return;
         }
+        // Only the interrupted turn's steers are here. A remote answer can
+        // arrive after submission but before the server discards the steer.
+        if (!retry || self.thread_stream_disconnected)
+            && let Some(questions) = &self.bottom_pane.questions
+        {
+            self.input_queue.pending_steers.retain_mut(|steer| {
+                steer.source != UserMessageSource::QuestionAnswer
+                    || !questions.prune_settled_answers(&mut steer.user_message.text)
+            });
+        }
         if !retry && self.protects_cloud_draft() {
             while let Some(steer) = self.input_queue.pending_steers.back() {
                 let id = steer.client_id.clone();
@@ -608,7 +624,10 @@ impl ChatWidget {
                         .rejected_steer_history_records
                         .push_back(pending.history_record);
                 }
+                // Retry steers only. Receipts may leave just unrelated queued follow-ups.
+                self.prune_recovered_answers();
                 if !defer_retry
+                    && !self.input_queue.rejected_steers_queue.is_empty()
                     && let Some((message, history_record)) = self.pop_next_queued_user_message()
                 {
                     let source = message.source;
@@ -867,7 +886,8 @@ impl ChatWidget {
         if to_merge.is_empty() {
             return None;
         }
-        let composer = self.bottom_pane.composer_draft_snapshot();
+        // The main draft may still have a buffered keystroke when the turn stops.
+        let composer = self.bottom_pane.composer_recovery_snapshot();
         let composer_pending_pastes = composer.pending_pastes;
         let existing_message = UserMessage {
             text: composer.text,
@@ -1012,11 +1032,7 @@ impl ChatWidget {
         queue.recover_undispatched(&mut prompt, self.safety_buffering_source);
         Some(ThreadInputState {
             provider_error: self.provider_error.clone(),
-            questions: self
-                .bottom_pane
-                .questions
-                .as_deref_mut()
-                .map(crate::bottom_pane::AsyncQuestions::capture),
+            questions: self.capture_questions(),
             pending_thread_settings: None,
             initial_user_message: self.initial_user_message.clone(),
             // Task confirmations belong to the resident editor and its login only.
@@ -1092,7 +1108,7 @@ impl ChatWidget {
                     .as_ref()
                     .is_some_and(|state| state.agent_turn_running));
         if let Some(input_state) = input_state {
-            self.bottom_pane.restore_questions(input_state.questions);
+            self.restore_replayed_questions(input_state.questions);
             self.initial_user_message = input_state.initial_user_message;
             self.input_queue.startup_submission = input_state.startup_submission;
             if self.input_queue.startup_submission.is_some() {
@@ -1200,6 +1216,8 @@ impl ChatWidget {
             self.input_queue.clear();
             self.restore_composer_state(Default::default());
         }
+        // Replay may already have settled some answers before their local queue was restored.
+        self.prune_recovered_answers();
         self.input_queue.recovered_queue &= self.input_queue.has_queued_follow_up_messages()
             || !self.input_queue.pending_steers.is_empty();
         let effort = self.effective_reasoning_effort();

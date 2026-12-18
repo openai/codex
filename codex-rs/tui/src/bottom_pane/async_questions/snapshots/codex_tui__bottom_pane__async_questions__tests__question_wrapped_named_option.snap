@@ -10,5 +10,5 @@ expression: buffer_text(&buffer)
        multiple rows
     2. Other
 
-  enter submit   ⌃] skip
+  enter send   ⌃] skip
   ⇧→ main prompt
