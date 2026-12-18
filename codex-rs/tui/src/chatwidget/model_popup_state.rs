@@ -93,7 +93,12 @@ impl ChatWidget {
     }
 
     pub(super) fn set_model_provider(&mut self, provider: &str) {
-        self.config.model_provider_id = provider.to_owned();
+        if self.config.model_provider_id != provider {
+            // A menu or reset request from the previous provider may no longer apply.
+            self.clear_pending_rate_limit_reset_requests();
+            self.config.model_provider_id = provider.to_owned();
+        }
+        self.sync_usage_command_enabled();
         if self.thread_params_mode == crate::ThreadParamsMode::Cloud
             || self.model_catalog.provider().is_none()
             || self.model_catalog.provider() == Some(provider)

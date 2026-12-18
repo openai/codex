@@ -111,7 +111,7 @@
 //! Slash-command dismissal is tracked separately. Pressing `Esc` while the command popup is active
 //! records the first-line `/name` token and keeps the popup closed while that token is unchanged.
 //! Editing the command token clears the dismissal and allows the popup to reopen.
-//! Changes to pet availability refresh an open command popup without selecting a different command.
+//! Changes to pet or account usage availability refresh an open popup without changing selection.
 //! Tab completes a unique shutdown prefix with the usual trailing space, so the next Tab
 //! submits or queues the command. Enter on an unhighlighted partial match leaves the draft intact.
 //! When completion preserves draft text after a shutdown name, popup Enter keeps it editable.
@@ -1038,12 +1038,6 @@ impl ChatComposer {
 
     pub fn set_plugins_command_enabled(&mut self, enabled: bool) {
         self.update_slash_command_catalog(|composer| composer.plugins_command_enabled = enabled);
-    }
-
-    pub fn set_token_activity_command_enabled(&mut self, enabled: bool) {
-        self.update_slash_command_catalog(|composer| {
-            composer.token_activity_command_enabled = enabled
-        });
     }
 
     pub fn set_mentions_v2_enabled(&mut self, enabled: bool) {

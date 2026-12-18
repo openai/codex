@@ -1,0 +1,11 @@
+---
+source: tui/src/chatwidget/tests/slash_commands.rs
+expression: "render_bottom_popup(&chat, 80)"
+---
+  Usage
+  ChatGPT account analytics. Use /status for gateway spend.
+
+
+› 1. View analytics  Usage history
+
+  enter open · esc back

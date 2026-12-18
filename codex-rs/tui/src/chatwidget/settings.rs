@@ -318,6 +318,7 @@ impl ChatWidget {
         self.permission_discovery = None;
         self.invalidate_plugin_inventory();
         self.clear_pending_rate_limit_reset_requests();
+        self.rate_limit_snapshots_by_limit_id.clear();
         self.clear_backend_banner();
         self.luna_reserve_notice_account_id = None;
         self.automatic_model_switch_state = backend_banners::AutomaticModelSwitchState::default();
@@ -366,8 +367,7 @@ impl ChatWidget {
         self.bottom_pane
             .set_connectors_enabled(self.connectors_enabled());
         self.refresh_connector_mentions(/*force_refresh*/ false);
-        self.bottom_pane
-            .set_token_activity_command_enabled(has_codex_backend_auth);
+        self.sync_usage_command_enabled();
         self.refresh_status_surfaces();
     }
 

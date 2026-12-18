@@ -1872,53 +1872,173 @@ async fn usage_views_open_the_requested_summary_mode() {
     ] {
         let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
         set_chatgpt_auth(&mut chat);
-        chat.dispatch_command_with_args(SlashCommand::Usage, argument.to_string(), Vec::new());
-        match rx.try_recv().unwrap() {
-            AppEvent::OpenAnalytics { view } => assert_eq!(view, Some(expected)),
-            other => panic!("expected Analytics, got {other:?}"),
-        }
+        submit_composer_text(&mut chat, &format!("/usage {argument}"));
+        let view = std::iter::from_fn(|| rx.try_recv().ok()).find_map(|event| match event {
+            AppEvent::OpenAnalytics { view } => view,
+            _ => None,
+        });
+        assert_eq!(view, Some(expected));
     }
 }
 
 #[tokio::test]
-async fn usage_command_runs_with_backend_auth_without_chatgpt_account_flag() {
-    let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
-    chat.update_account_state(
-        /*status_account_display*/ None, /*plan_type*/ None,
-        /*has_chatgpt_account*/ false, /*has_codex_backend_auth*/ true,
-    );
-
-    chat.dispatch_command_with_args(SlashCommand::Usage, "daily".to_string(), Vec::new());
-
-    assert_matches!(
-        rx.try_recv(),
-        Ok(AppEvent::OpenAnalytics {
-            view: Some(crate::analytics::TokenActivityView::Daily)
-        })
-    );
-    assert!(!chat.has_chatgpt_account());
-}
-
-#[tokio::test]
-async fn usage_command_runs_with_backend_auth_from_widget_init() {
-    let (mut chat, mut rx, _op_rx) = make_chatwidget_manual_with_auth(
+async fn usage_command_tracks_account_changes_in_the_open_picker() {
+    let (mut chat, mut rx, mut op_rx) = make_chatwidget_manual_with_auth(
         /*model_override*/ None,
         /*has_chatgpt_account*/ false,
         /*has_codex_backend_auth*/ true,
         FrameRequester::test_dummy(),
     )
     .await;
+    chat.bottom_pane
+        .set_composer_text("/us".into(), vec![], vec![]);
+    assert!(chat.no_modal_or_popup_active());
+    submit_composer_text(&mut chat, "/usage daily");
+    let cells = drain_insert_history(&mut rx);
+    assert!(lines_to_single_string(&cells[0]).contains("Sign in with ChatGPT to use /usage."));
 
-    chat.dispatch_command_with_args(SlashCommand::Usage, "daily".to_string(), Vec::new());
-
-    assert_matches!(
-        rx.try_recv(),
-        Ok(AppEvent::OpenAnalytics {
-            view: Some(crate::analytics::TokenActivityView::Daily)
-        })
+    chat.bottom_pane
+        .set_composer_text("/".into(), vec![], vec![]);
+    chat.update_account_state(
+        /*status_account_display*/ None, /*plan_type*/ None,
+        /*has_chatgpt_account*/ true, /*has_codex_backend_auth*/ true,
     );
-    assert!(!chat.has_chatgpt_account());
-    assert!(chat.has_codex_backend_auth());
+    chat.bottom_pane.set_disable_paste_burst(/*disabled*/ true);
+    chat.handle_key_event(KeyCode::Char('u').into());
+    assert_chatwidget_snapshot!(
+        "usage_command_chatgpt_picker",
+        normalize_snapshot_paths(render_bottom_popup(&chat, /*width*/ 80))
+    );
+    chat.update_account_state(
+        /*status_account_display*/ None, /*plan_type*/ None,
+        /*has_chatgpt_account*/ false, /*has_codex_backend_auth*/ true,
+    );
+    assert!(chat.no_modal_or_popup_active());
+    submit_composer_text(&mut chat, "/usage");
+    let cells = drain_insert_history(&mut rx);
+    assert!(lines_to_single_string(&cells[0]).contains("Sign in with ChatGPT to use /usage."));
+    assert_no_submit_op(&mut op_rx);
+}
+
+#[tokio::test]
+async fn usage_command_follows_the_active_provider_with_a_chatgpt_login() {
+    let (mut chat, mut rx, mut op_rx) = make_chatwidget_manual_with_auth(
+        /*model_override*/ None,
+        /*has_chatgpt_account*/ true,
+        /*has_codex_backend_auth*/ true,
+        FrameRequester::test_dummy(),
+    )
+    .await;
+    chat.thread_id = Some(ThreadId::new());
+    chat.config.model_providers.insert(
+        "gateway".into(),
+        codex_model_provider_info::ModelProviderInfo {
+            name: "Gateway".into(),
+            usage_url: Some("https://gateway.example.com/v1/usage/me".into()),
+            ..Default::default()
+        },
+    );
+    chat.bottom_pane
+        .set_composer_text("/us".into(), vec![], vec![]);
+    assert!(!chat.no_modal_or_popup_active());
+    chat.set_model_provider("gateway");
+    assert!(chat.no_modal_or_popup_active());
+    assert_chatwidget_snapshot!(
+        "usage_command_gateway_picker",
+        normalize_snapshot_paths(render_bottom_popup(&chat, /*width*/ 80))
+    );
+
+    for input in ["/usage", "/usage daily"] {
+        submit_composer_text(&mut chat, input);
+        let cells = drain_insert_history(&mut rx);
+        assert_eq!(cells.len(), 1);
+        assert!(lines_to_single_string(&cells[0]).contains("Use /status to check usage."));
+        assert!(chat.no_modal_or_popup_active());
+    }
+    assert_no_submit_op(&mut op_rx);
+
+    chat.set_model_provider("openai");
+    chat.bottom_pane
+        .set_composer_text("/usage".into(), vec![], vec![]);
+    chat.handle_key_event(KeyCode::Enter.into());
+    assert!(render_bottom_popup(&chat, /*width*/ 80).contains("View analytics"));
+    chat.set_model_provider("gateway");
+    assert!(chat.no_modal_or_popup_active());
+}
+
+#[tokio::test]
+async fn usage_command_on_a_chatgpt_gateway_opens_account_analytics_without_resets() {
+    let (mut chat, mut rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+    set_chatgpt_auth(&mut chat);
+    chat.thread_id = Some(ThreadId::new());
+    // Keep the seasonal recap out of the snapshot.
+    chat.local_worktree_operations = false;
+    chat.config.model_providers.insert(
+        "gateway".into(),
+        codex_model_provider_info::ModelProviderInfo {
+            name: "Gateway".into(),
+            requires_openai_auth: true,
+            usage_url: Some("https://gateway.example.com/v1/usage/me".into()),
+            ..Default::default()
+        },
+    );
+
+    chat.dispatch_command(SlashCommand::Usage);
+    assert!(render_bottom_popup(&chat, /*width*/ 80).contains("Redeem reset"));
+    chat.set_model_provider("gateway");
+    assert!(chat.no_modal_or_popup_active());
+
+    let request_id = chat.start_rate_limit_reset_startup_check();
+    chat.finish_rate_limit_reset_hint_refresh(
+        request_id,
+        Vec::new(),
+        Ok(codex_app_server_protocol::RateLimitResetCreditsSummary {
+            available_count: 1,
+            credits: None,
+        }),
+    );
+    assert!(chat.pending_rate_limit_reset_hint().is_none());
+    chat.available_rate_limit_reset_credits = Some(0);
+    chat.bottom_pane
+        .set_composer_text("/us".into(), vec![], vec![]);
+    assert!(render_bottom_popup(&chat, /*width*/ 80).contains("/usage"));
+    chat.handle_key_event(KeyCode::Enter.into());
+    assert_chatwidget_snapshot!(
+        "usage_command_chatgpt_gateway_menu",
+        render_bottom_popup(&chat, /*width*/ 80)
+    );
+    chat.handle_key_event(KeyCode::Enter.into());
+    submit_composer_text(&mut chat, "/usage daily");
+    let mut views = Vec::new();
+    while let Ok(event) = rx.try_recv() {
+        match event {
+            AppEvent::OpenAnalytics { view } => views.push(view),
+            AppEvent::RefreshRateLimits { .. } => panic!("unexpected reset credit refresh"),
+            _ => {}
+        }
+    }
+    assert_eq!(
+        views,
+        [None, Some(crate::analytics::TokenActivityView::Daily)]
+    );
+    assert_no_submit_op(&mut op_rx);
+}
+
+#[tokio::test]
+async fn usage_command_on_a_gateway_without_login_suggests_status() {
+    let (mut chat, mut rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+    chat.requires_openai_auth = false;
+    chat.set_model_provider("gateway");
+    submit_composer_text(&mut chat, "/usage");
+
+    let cells = drain_insert_history(&mut rx);
+    assert_eq!(cells.len(), 1);
+    assert_chatwidget_snapshot!(
+        "usage_command_gateway_unavailable",
+        lines_to_single_string(&cells[0])
+    );
+    assert!(chat.no_modal_or_popup_active());
+    assert_no_submit_op(&mut op_rx);
 }
 
 #[tokio::test]

@@ -293,6 +293,14 @@ impl ChatComposer {
         });
     }
 
+    pub(crate) fn set_token_activity_command_enabled(&mut self, enabled: bool) {
+        if self.token_activity_command_enabled != enabled {
+            self.rebuild_command_popup(|composer| {
+                composer.token_activity_command_enabled = enabled
+            });
+        }
+    }
+
     pub(crate) fn set_pets_command_enabled(&mut self, enabled: bool) {
         if self.pets_command_enabled == enabled {
             return;

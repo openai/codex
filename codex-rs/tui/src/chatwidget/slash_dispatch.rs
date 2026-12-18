@@ -1410,7 +1410,7 @@ impl ChatWidget {
             collaboration_modes_enabled: self.collaboration_modes_enabled(),
             connectors_enabled: self.connectors_enabled(),
             plugins_command_enabled: self.config.features.enabled(Feature::Plugins),
-            token_activity_command_enabled: self.has_codex_backend_auth,
+            token_activity_command_enabled: self.usage_command_available(),
             goal_command_enabled: self.config.features.enabled(Feature::Goals),
             persistent_command_description: self.persistent_command_description(),
             pets_command_enabled: self.pets_enabled(),
@@ -1425,10 +1425,16 @@ impl ChatWidget {
     }
 
     fn ensure_usage_command_available(&mut self) -> bool {
-        if self.has_codex_backend_auth {
+        if self.usage_command_available() {
             return true;
         }
-        self.add_error_message(USAGE_CHATGPT_LOGIN_REQUIRED.to_string());
+        let message =
+            if self.requires_openai_auth && self.quota_source() == Some(RateLimitSource::Account) {
+                USAGE_CHATGPT_LOGIN_REQUIRED
+            } else {
+                "/usage is unavailable for this provider. Use /status to check usage."
+            };
+        self.add_error_message(message.to_string());
         false
     }
 

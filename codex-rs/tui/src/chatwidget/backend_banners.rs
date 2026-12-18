@@ -301,6 +301,7 @@ impl ChatWidget {
         self.backend_banner_state.dismissed |= self.reserve_notice_already_shown();
         // The task list can use a different local provider from the chat whose quota it inherits.
         self.inherited_quota_provider = Some(previous.quota_provider_id().to_owned());
+        self.sync_usage_command_enabled();
         self.rate_limit_snapshots_by_limit_id =
             std::mem::take(&mut previous.rate_limit_snapshots_by_limit_id);
         self.quota_plan = previous.quota_plan.take();
