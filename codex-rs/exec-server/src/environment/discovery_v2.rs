@@ -1,4 +1,4 @@
-//! Acquires executor inventories without activation and replays safe reads after recovery.
+//! Reconciles executor bundles and reads inventories. Only discovery is replayed after recovery.
 
 use super::Environment;
 use crate::DiscoverV2CapabilitiesRequest;
@@ -21,6 +21,17 @@ impl Environment {
             Some(client) => Ok(client.get().await?.session_id()),
             None => Ok(None),
         }
+    }
+
+    /// Use the existing environment connection. A failed mutation may already
+    /// have installed bundles, so leave the decision to retry with the caller.
+    pub async fn reconcile_plugins(
+        &self,
+    ) -> Result<crate::PluginReconcileResponse, ExecServerError> {
+        let client = self.remote_client.as_ref().ok_or_else(|| {
+            ExecServerError::Protocol("plugin/reconcile requires a remote environment".to_string())
+        })?;
+        client.get().await?.reconcile_plugins().await
     }
 
     /// Returns metadata for the caller's cwd from the remote session's V2 lifecycle.

@@ -657,6 +657,7 @@ pub struct RemoteEnvironmentConfig {
     pub environment_id: String,
     pub name: String,
     pub request_dispatch_mode: RequestDispatchMode,
+    plugin_config: Option<Arc<crate::ExecutorPluginConfig>>,
     transport: RemoteEnvironmentTransport,
     auth_provider: SharedAuthProvider,
     auth_mode: RegistryAuthMode,
@@ -709,6 +710,7 @@ impl RemoteEnvironmentConfig {
             environment_id,
             name: "codex-exec-server".to_string(),
             request_dispatch_mode: RequestDispatchMode::Inline,
+            plugin_config: None,
             transport,
             auth_provider,
             auth_mode: RegistryAuthMode::Legacy,
@@ -732,6 +734,12 @@ impl RemoteEnvironmentConfig {
     /// Omit the bearer from registry diagnostics while retaining the account header.
     pub fn with_registry_bearer_redaction(mut self) -> Self {
         self.auth_mode = RegistryAuthMode::ChatgptToken;
+        self
+    }
+
+    /// Bind plugin downloads to the account used for executor registration.
+    pub fn with_plugin_config(mut self, config: Arc<crate::ExecutorPluginConfig>) -> Self {
+        self.plugin_config = Some(config);
         self
     }
 
@@ -768,12 +776,23 @@ pub async fn run_remote_environment_until_shutdown<F>(
 where
     F: std::future::Future<Output = ()>,
 {
-    let processor = ConnectionProcessor::new_with_telemetry(
+    if let Some(plugins) = &config.plugin_config {
+        let owner: SharedAuthProvider = plugins.owner.clone();
+        if config.auth_mode != RegistryAuthMode::Legacy
+            || !Arc::ptr_eq(&config.auth_provider, &owner)
+        {
+            return Err(ExecServerError::EnvironmentRegistryConfig(
+                "plugin reconciliation requires the registration account".to_string(),
+            ));
+        }
+    }
+    let mut processor = ConnectionProcessor::new_with_telemetry(
         runtime_paths,
         config.telemetry.clone(),
         config.http_client_factory.clone(),
         config.request_dispatch_mode,
     );
+    processor.plugin_config = config.plugin_config.clone();
 
     let result = match config.transport {
         RemoteEnvironmentTransport::Noise => {

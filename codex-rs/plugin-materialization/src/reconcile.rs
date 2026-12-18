@@ -73,6 +73,7 @@ pub struct BundleChanges {
     pub receipts_changed: bool,
     pub failed_ids: BTreeSet<String>,
     failed_backfill_ids: BTreeSet<String>,
+    pub cache_write_failed: bool,
     pub cleanup_error: Option<PluginStoreError>,
 }
 
@@ -123,6 +124,7 @@ impl PreparedReconcile {
                 receipts_changed: false,
                 failed_ids: BTreeSet::new(),
                 failed_backfill_ids: BTreeSet::new(),
+                cache_write_failed: false,
                 cleanup_error: None,
             },
         };
@@ -298,6 +300,11 @@ impl PreparedReconcile {
         self.rows.iter().map(|(id, row)| (id, row))
     }
 
+    pub fn changes_if_no_writes(&self) -> Option<&BundleChanges> {
+        (self.pending_updates.is_empty() && self.pending_removals.is_empty())
+            .then_some(&self.changes)
+    }
+
     pub fn pending_changes(&self) -> impl Iterator<Item = &PluginId> {
         self.pending_updates
             .iter()
@@ -323,6 +330,7 @@ impl PreparedReconcile {
                     PendingUpdate::BackfillReceipt { remote_id, version } => {
                         if let Err(err) = self.store.backfill_remote_plugin_id(&id, &version, &remote_id) {
                             tracing::warn!(category = ?err.sub_error_type(), "failed to backfill remote plugin receipt");
+                            changes.cache_write_failed = true;
                             if self.store.active_plugin_version(&id).as_deref() == Some(version.as_str()) {
                                 changes.failed_backfill_ids.insert(remote_id);
                             } else {
@@ -342,9 +350,11 @@ impl PreparedReconcile {
                     }
                     Ok(RemoteReplacement::SameReleaseInstalled) => {
                         changes.materialized_concurrently.push(update.id);
+                        changes.cache_write_failed = true;
                     }
                     Err(err) => {
                         tracing::warn!(category = ?err.sub_error_type(), "failed to activate remote plugin");
+                        changes.cache_write_failed = true;
                         changes.failed_ids.insert(update.remote_id);
                     }
                 }
@@ -361,6 +371,7 @@ impl PreparedReconcile {
                     }
                     Ok(RemoteReplacement::SameReleaseInstalled) => unreachable!("removal has no staged release"),
                     Err(err) => {
+                        changes.cache_write_failed = true;
                         changes.cleanup_error = Some(err);
                         break;
                     }

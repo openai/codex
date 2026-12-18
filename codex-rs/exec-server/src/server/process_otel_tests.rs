@@ -697,7 +697,7 @@ impl TestServer {
         let (outgoing, notifications) = mpsc::channel(/*buffer*/ 128);
         Self {
             sessions: SessionRegistry::new(ExecServerTelemetry::default()),
-            router: build_router(),
+            router: build_router(/*account_plugin_access*/ false),
             outgoing,
             _notifications: notifications,
         }

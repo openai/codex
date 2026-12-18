@@ -34,6 +34,7 @@ use codex_http_client::HttpClientFactory;
 #[derive(Clone)]
 pub(crate) struct ConnectionProcessor {
     capability_manager: Arc<CapabilityManager>,
+    pub(crate) plugin_config: Option<Arc<crate::ExecutorPluginConfig>>,
     capability_prewarm: Arc<AbortOnDropHandle<()>>,
     session_registry: Arc<SessionRegistry>,
     runtime_paths: ExecServerRuntimeOptions,
@@ -64,6 +65,7 @@ impl ConnectionProcessor {
         Self {
             session_registry: SessionRegistry::new(telemetry.clone()),
             capability_manager,
+            plugin_config: None,
             capability_prewarm: Arc::new(AbortOnDropHandle::new(prewarm)),
             runtime_paths,
             telemetry,
@@ -118,6 +120,7 @@ async fn run_connection(
 ) {
     let ConnectionProcessor {
         capability_manager,
+        plugin_config,
         capability_prewarm: _capability_prewarm,
         session_registry,
         runtime_paths,
@@ -146,6 +149,7 @@ async fn run_connection(
     );
     handler.executor_registration = executor_registration;
     handler.direct_attachment = direct_attachment;
+    handler.plugin_config = plugin_config;
     let handler = Arc::new(handler);
 
     let outbound_task = tokio::spawn(async move {
@@ -164,7 +168,7 @@ async fn run_connection(
     });
 
     let mut dispatcher = RequestDispatcher::new(
-        Arc::new(build_router()),
+        Arc::new(build_router(handler.has_account_plugin_access())),
         Arc::clone(&handler),
         outgoing_tx.clone(),
         disconnected_rx.clone(),
@@ -352,6 +356,7 @@ mod tests {
                 capability_manager: crate::discover_v2::capability_manager::CapabilityManager::new(
                     crate::LocalFileSystem::with_runtime_paths(runtime_paths.clone()),
                 ),
+                plugin_config: None,
                 capability_prewarm: Arc::new(tokio_util::task::AbortOnDropHandle::new(
                     tokio::spawn(async {}),
                 )),

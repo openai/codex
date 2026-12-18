@@ -42,6 +42,14 @@ struct CapabilityDiscovery {
     warnings: Vec<String>,
 }
 
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum DiscoveryError {
+    #[error("remote plugin changed during discovery")]
+    PluginChanged,
+    #[error(transparent)]
+    Io(#[from] io::Error),
+}
+
 // Only the metadata V2 returns or needs to materialize discovered configuration.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -72,7 +80,7 @@ pub(super) async fn load_capability_discoveries(
     file_system: &LocalFileSystem,
     locations: &CapabilityLocations,
     sandbox: Option<&crate::FileSystemSandboxContext>,
-) -> io::Result<Arc<DiscoverV2CapabilitiesResponse>> {
+) -> Result<Arc<DiscoverV2CapabilitiesResponse>, DiscoveryError> {
     let sandbox = sandbox.filter(|sandbox| sandbox.should_read_from_sandbox());
     let warnings = if !locations.warnings.is_empty() {
         vec!["some capability locations could not be resolved; discovery may be incomplete".into()]
@@ -92,6 +100,9 @@ pub(super) async fn load_capability_discoveries(
         }
         _ => load_capability_discovery_batch(file_system, &locations.locations, warnings).await?,
     };
+    if !locations.plugin_receipts_match().await? {
+        return Err(DiscoveryError::PluginChanged);
+    }
     Ok(Arc::new(response))
 }
 
@@ -100,7 +111,7 @@ pub(crate) async fn load_capability_discovery_batch(
     file_system: &dyn ExecutorFileSystem,
     locations: &[CapabilityLocation],
     warnings: Vec<String>,
-) -> io::Result<DiscoverV2CapabilitiesResponse> {
+) -> Result<DiscoverV2CapabilitiesResponse, DiscoveryError> {
     let mut response = DiscoverV2CapabilitiesResponse {
         warnings,
         ..Default::default()
@@ -128,19 +139,19 @@ pub(crate) async fn load_capability_discovery_batch(
             break;
         }
     }
-    finish_response(response, budget.truncated)
+    finish_response(response, budget.truncated).map_err(DiscoveryError::Io)
 }
 
 async fn load_capability_discovery(
     file_system: &dyn ExecutorFileSystem,
     location: CapabilityLocation,
-) -> io::Result<CapabilityDiscovery> {
+) -> Result<CapabilityDiscovery, DiscoveryError> {
     // Missing roots are normal.
-    match file_system
+    let before = match file_system
         .get_metadata(&location.root, Default::default(), /*sandbox*/ None)
         .await
     {
-        Ok(metadata) if metadata.is_directory => {}
+        Ok(metadata) if metadata.is_directory => metadata,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             return Ok(CapabilityDiscovery::default());
         }
@@ -157,7 +168,7 @@ async fn load_capability_discovery(
                 ..Default::default()
             });
         }
-    }
+    };
     let discovery = discover_root(
         file_system,
         CapabilityRootDiscoverRequest {
@@ -171,6 +182,25 @@ async fn load_capability_discovery(
         },
     )
     .await;
+    if location
+        .plugin
+        .as_ref()
+        .is_some_and(|plugin| plugin.remote_plugin_id.is_some())
+    {
+        match file_system
+            .get_metadata(&location.root, Default::default(), /*sandbox*/ None)
+            .await
+        {
+            Ok(after) if after == before => {}
+            Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                return Ok(CapabilityDiscovery {
+                    warnings: vec![format!("could not recheck plugin root: {error}")],
+                    ..Default::default()
+                });
+            }
+            _ => return Err(DiscoveryError::PluginChanged),
+        }
+    }
     Ok(parse_root(location, discovery))
 }
 

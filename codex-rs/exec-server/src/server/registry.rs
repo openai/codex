@@ -62,7 +62,7 @@ use crate::rpc::internal_error;
 use crate::rpc::invalid_params;
 use crate::server::ExecServerHandler;
 
-pub(crate) fn build_router() -> RpcRouter<ExecServerHandler> {
+pub(crate) fn build_router(account_plugin_access: bool) -> RpcRouter<ExecServerHandler> {
     let mut router = RpcRouter::new();
     router.notification(
         INITIALIZED_METHOD,
@@ -114,6 +114,14 @@ pub(crate) fn build_router() -> RpcRouter<ExecServerHandler> {
             handler.discover_capability_roots(params).await
         },
     );
+    if account_plugin_access {
+        router.request(
+            crate::protocol::PLUGIN_RECONCILE_METHOD,
+            |handler: Arc<ExecServerHandler>, _params: crate::protocol::PluginReconcileParams| async move {
+                handler.plugin_reconcile().await
+            },
+        );
+    }
     router.request(
         CAPABILITIES_DISCOVER_V2_METHOD,
         |handler: Arc<ExecServerHandler>, params: DiscoverV2CapabilitiesRequest| async move {

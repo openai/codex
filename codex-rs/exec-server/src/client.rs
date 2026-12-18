@@ -980,6 +980,22 @@ impl ExecServerClient {
         self.call(CAPABILITY_ROOTS_DISCOVER_METHOD, &params).await
     }
 
+    /// Call before invalidating the caller's cached DiscoveryV2 inventory.
+    pub async fn reconcile_plugins(
+        &self,
+    ) -> Result<crate::PluginReconcileResponse, ExecServerError> {
+        if !self.environment_info().await?.capabilities.plugin_reconcile {
+            return Err(ExecServerError::Protocol(
+                "executor does not support plugin/reconcile".to_string(),
+            ));
+        }
+        self.call(
+            crate::PLUGIN_RECONCILE_METHOD,
+            &crate::PluginReconcileParams {},
+        )
+        .await
+    }
+
     pub async fn discover_capabilities_v2(
         &self,
         params: DiscoverV2CapabilitiesRequest,

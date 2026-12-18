@@ -88,6 +88,7 @@ async fn commit_reports_concurrent_installs_separately() -> TestResult {
 
     let changes = plan.commit(|_| false).await?;
     assert_eq!(changes.materialized_concurrently, [id("linear")]);
+    assert!(changes.cache_write_failed);
     assert!(changes.materialized_plugins.is_empty());
     assert!(changes.failed_remote_plugin_ids().is_empty());
     Ok(())

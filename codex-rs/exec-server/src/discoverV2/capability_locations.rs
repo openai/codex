@@ -54,6 +54,34 @@ pub(crate) struct CapabilityLocations {
     pub warnings: Vec<String>,
 }
 
+impl CapabilityLocations {
+    pub(super) async fn plugin_receipts_match(&self) -> io::Result<bool> {
+        let mut receipts = Vec::new();
+        for location in &self.locations {
+            let Some(plugin) = &location.plugin else {
+                continue;
+            };
+            let Some(package) = location.root.to_abs_path()?.parent() else {
+                return Ok(false);
+            };
+            receipts.push((
+                package.join(REMOTE_PLUGIN_INSTALL_METADATA_FILE),
+                plugin.remote_plugin_id.clone(),
+            ));
+        }
+        if receipts.is_empty() {
+            return Ok(true);
+        }
+        tokio::task::spawn_blocking(move || {
+            receipts.into_iter().all(|(path, expected)| {
+                read_remote_plugin_id(path.as_path()).is_ok_and(|current| current == expected)
+            })
+        })
+        .await
+        .map_err(io::Error::other)
+    }
+}
+
 /// Resolves fixed home/cache roots on the executor without reading configuration or using a cwd.
 pub(crate) async fn prewarm_locations(
     fs: &LocalFileSystem,

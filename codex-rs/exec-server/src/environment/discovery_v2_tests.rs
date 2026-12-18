@@ -92,6 +92,10 @@ async fn discovery_checks_version_and_retries_disconnect(
         HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault),
         ScopedSkillsConfig::default(),
     );
+    // DiscoveryV2 alone never grants permission to materialize bundles.
+    assert!(matches!(environment.reconcile_plugins().await,
+        Err(crate::ExecServerError::Protocol(message)) if message.contains("does not support plugin/reconcile")
+    ));
     let params = DiscoverV2CapabilitiesRequest {
         force_reload: false,
         cwd: PathUri::parse("file:///caller/project-b")?,

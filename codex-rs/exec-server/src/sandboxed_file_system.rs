@@ -26,6 +26,7 @@ use crate::RemoveOptions;
 use crate::WalkOptions;
 use crate::WalkOutcome;
 use crate::WriteFileOptions;
+use crate::discover_v2::capability_discoveries::DiscoveryError;
 use crate::discover_v2::capability_locations::CapabilityLocation;
 use crate::fs_helper::FsHelperPayload;
 use crate::fs_helper::FsHelperRequest;
@@ -53,7 +54,7 @@ impl SandboxedFileSystem {
         locations: Vec<CapabilityLocation>,
         warnings: Vec<String>,
         sandbox: &FileSystemSandboxContext,
-    ) -> FileSystemResult<DiscoverV2CapabilitiesResponse> {
+    ) -> Result<DiscoverV2CapabilitiesResponse, DiscoveryError> {
         require_platform_sandbox(Some(sandbox))?;
         self.run_sandboxed(
             sandbox,
@@ -64,7 +65,6 @@ impl SandboxedFileSystem {
         )
         .await?
         .expect_capability_discoveries()
-        .map_err(map_sandbox_error)
     }
 
     #[tracing::instrument(

@@ -4,6 +4,7 @@
 use crate::DiscoverV2CapabilitiesResponse;
 use crate::FileSystemSandboxContext;
 use crate::LocalFileSystem;
+use crate::discover_v2::capability_discoveries::DiscoveryError;
 use crate::discover_v2::capability_discoveries::load_capability_discoveries;
 use crate::discover_v2::capability_locations::CapabilityLocationRequest;
 use crate::discover_v2::capability_locations::CapabilityLocations;
@@ -17,6 +18,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use tokio::sync::Mutex;
 use tokio::sync::OnceCell;
+use tokio::sync::RwLock;
 use tokio::sync::Semaphore;
 
 mod capability_watchers;
@@ -30,6 +32,7 @@ pub(crate) struct CapabilityManager {
     current_state: Mutex<Option<Arc<LocationState>>>,
     location_refresh_lock: Semaphore,
     watchers: CapabilityWatchers,
+    plugin_cache_lock: Arc<RwLock<()>>,
 }
 
 struct LocationState {
@@ -47,6 +50,7 @@ struct CachedSandboxDiscovery {
 impl CapabilityManager {
     pub(crate) fn new(file_system: LocalFileSystem) -> Arc<Self> {
         Arc::new(Self {
+            plugin_cache_lock: Arc::new(RwLock::new(())),
             file_system,
             prewarmed_locations: OnceCell::new(),
             current_state: Mutex::default(),
@@ -59,6 +63,7 @@ impl CapabilityManager {
     pub(crate) async fn prewarm_locations(
         self: &Arc<Self>,
     ) -> io::Result<&(CapabilityLocationRequest, CapabilityLocations)> {
+        let _reader = Arc::clone(&self.plugin_cache_lock).read_owned().await;
         let cached = self
             .prewarmed_locations
             .get_or_try_init(|| async {
@@ -78,6 +83,55 @@ impl CapabilityManager {
         Ok(cached)
     }
 
+    /// Block discovery only during commit and snapshot invalidation.
+    pub(crate) async fn commit_plugins(
+        self: &Arc<Self>,
+        plan: codex_plugin_materialization::reconcile::PreparedReconcile,
+    ) -> Result<crate::PluginReconcileResponse, &'static str> {
+        if let Some(changes) = plan.changes_if_no_writes() {
+            return self.finish_plugin_reconcile(changes).await;
+        }
+        let writer = Arc::clone(&self.plugin_cache_lock).write_owned().await;
+        let manager = Arc::clone(self);
+        tokio::spawn(async move {
+            let _writer = writer;
+            let _refresh = manager
+                .location_refresh_lock
+                .acquire()
+                .await
+                .map_err(|_| "plugin discovery is shutting down")?;
+            // A failing store operation may have changed files before returning an error.
+            let Ok(changes) = plan.commit(|_| false).await else {
+                *manager.current_state.lock().await = None;
+                tracing::warn!("executor plugin cache commit failed");
+                return Err("failed to reconcile executor plugins");
+            };
+            manager.finish_plugin_reconcile(&changes).await
+        })
+        .await
+        .map_err(|_| "plugin reconciliation task failed")?
+    }
+
+    async fn finish_plugin_reconcile(
+        &self,
+        changes: &codex_plugin_materialization::reconcile::BundleChanges,
+    ) -> Result<crate::PluginReconcileResponse, &'static str> {
+        let changed = changes.receipts_changed
+            || !changes.materialized_plugins.is_empty()
+            || !changes.removed.is_empty();
+        if changed || changes.cache_write_failed {
+            *self.current_state.lock().await = None;
+        }
+        if changes.cleanup_error.is_some() {
+            tracing::warn!("executor plugin cache cleanup failed");
+            return Err("failed to reconcile executor plugins");
+        }
+        Ok(crate::PluginReconcileResponse {
+            changed,
+            failed_remote_plugin_ids: changes.failed_remote_plugin_ids(),
+        })
+    }
+
     /// Reuses startup locations, retrying prewarming if the background scan failed.
     pub(crate) async fn discover(
         self: &Arc<Self>,
@@ -85,19 +139,44 @@ impl CapabilityManager {
         force_reload: bool,
     ) -> io::Result<Arc<DiscoverV2CapabilitiesResponse>> {
         let (location_request, _) = self.prewarm_locations().await?;
-        let location_state = self
-            .get_or_refresh_locations(location_request, force_reload)
-            .await?;
+        let _reader = Arc::clone(&self.plugin_cache_lock).read_owned().await;
+        let mut retried = false;
+        loop {
+            let location_state = self
+                .get_or_refresh_locations(location_request, force_reload || retried)
+                .await?;
+            match self
+                .discover_at_locations(&location_state, sandbox.as_ref())
+                .await
+            {
+                Ok(response) => return Ok(response),
+                Err(DiscoveryError::Io(error)) => return Err(error),
+                Err(error @ DiscoveryError::PluginChanged) => {
+                    location_state.dirty.store(true, Ordering::Relaxed);
+                    if retried {
+                        return Err(io::Error::other(error));
+                    }
+                    retried = true;
+                }
+            }
+        }
+    }
+
+    async fn discover_at_locations(
+        &self,
+        location_state: &LocationState,
+        sandbox: Option<&FileSystemSandboxContext>,
+    ) -> Result<Arc<DiscoverV2CapabilitiesResponse>, DiscoveryError> {
         let discovery = {
             let mut discoveries = location_state.sandbox_discoveries.lock().await;
             if let Some(discovery) = discoveries
                 .iter()
-                .find(|discovery| discovery.sandbox == sandbox)
+                .find(|discovery| discovery.sandbox.as_ref() == sandbox)
             {
                 Arc::clone(discovery)
             } else {
                 let discovery = Arc::new(CachedSandboxDiscovery {
-                    sandbox,
+                    sandbox: sandbox.cloned(),
                     response: OnceCell::new(),
                 });
                 if discoveries.len() == MAX_CACHED_SANDBOX_CONTEXTS {

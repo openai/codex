@@ -121,7 +121,7 @@ async fn initialized_handler() -> Arc<ExecServerHandler> {
 #[tokio::test]
 async fn close_cancels_open_before_dispatch_admission() {
     let handler = initialized_handler().await;
-    let router = crate::server::registry::build_router();
+    let router = crate::server::registry::build_router(handler.has_account_plugin_access());
     let file = tempfile::NamedTempFile::new().expect("temp file");
     std::fs::write(file.path(), b"original").expect("write original contents");
     let path = PathUri::from_host_native_path(file.path()).expect("file URI");
@@ -456,4 +456,19 @@ async fn read_process_until_closed(
             "process should close within 5s"
         );
     }
+}
+
+#[tokio::test]
+async fn plugin_reconcile_requires_registration_config() {
+    let handler = initialized_handler().await;
+    let info = handler.environment_info().unwrap();
+    let router = crate::server::registry::build_router(handler.has_account_plugin_access());
+    assert!(!info.capabilities.plugin_reconcile);
+    assert!(
+        router
+            .request_route(crate::PLUGIN_RECONCILE_METHOD)
+            .is_none()
+    );
+    assert_eq!(handler.plugin_reconcile().await.unwrap_err().code, -32600);
+    handler.shutdown().await;
 }
