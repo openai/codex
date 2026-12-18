@@ -198,15 +198,14 @@ async fn open_in_codex_scenario() -> Result<()> {
 
     // A pending user click takes priority until it resolves, even across a thread switch.
     app.open_document(
-        &mut tui,
-        &mut server,
+        &tui,
+        &server,
         caller_id,
         crate::markdown_render::FileLink {
             path: "old.md".into(),
             location: None,
         },
-    )
-    .await?;
+    );
     boxed_future!(app.handle_tui_event(&mut tui, &mut server, TuiEvent::Resize(size))).await?;
     assert!(visible_content(&app).is_none());
     switch_to(&mut app, &background).await?;

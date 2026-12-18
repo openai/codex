@@ -167,8 +167,7 @@ async fn clicking_a_file_in_the_other_chat_opens_the_file_under_the_pointer() ->
     let queued = std::iter::from_fn(|| events.try_recv().ok())
         .find(|event| matches!(event, AppEvent::OpenSidebarDocument { .. }))
         .expect("queued file click");
-    app.open_document(&mut tui, &mut server, child, link)
-        .await?;
+    app.open_document(&tui, &server, child, link);
     let resolved = loop {
         let event = events.recv().await.expect("document resolution");
         if matches!(event, AppEvent::SidebarDocumentResolved { .. }) {
@@ -266,15 +265,14 @@ async fn passive_file_error_belongs_to_the_source_chat() -> Result<()> {
         ..
     } = boxed_future!(split_links(/*remote*/ None)).await?;
     app.open_document(
-        &mut tui,
-        &mut server,
+        &tui,
+        &server,
         parent,
         crate::markdown_render::FileLink {
             path: "C:/repo/guide.md".into(),
             location: None,
         },
-    )
-    .await?;
+    );
     loop {
         let event = events.recv().await.expect("resolution");
         let resolved = matches!(event, AppEvent::SidebarDocumentResolved { .. });

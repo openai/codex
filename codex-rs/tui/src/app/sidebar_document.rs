@@ -850,35 +850,34 @@ impl App {
                     .is_some_and(|panes| panes.passive_thread == source))
     }
 
-    pub(super) async fn open_document(
+    pub(super) fn open_document(
         &mut self,
-        tui: &mut tui::Tui,
-        server: &mut AppServerSession,
+        tui: &tui::Tui,
+        server: &AppServerSession,
         source: ThreadId,
         link: FileLink,
-    ) -> Result<()> {
+    ) {
         let location = link.location;
         let path = AppServerPath::from_app_server(link.path);
         let Some(focused_thread) = self.current_displayed_thread_id() else {
-            return Ok(());
+            return;
         };
         let Some(parent) = self.sidebar_parent() else {
-            return Ok(());
+            return;
         };
         let resolver = server.file_system();
         let backend_id = server.backend_id();
-        let tx = self.app_event_tx.clone();
         let request = uuid::Uuid::new_v4();
         let pane = self.sidebar_mut();
         pane.agents.pending_link = None;
         pane.desktop_click = None;
         pane.focus_document_request = Some(request);
-        tokio::spawn(async move {
+        self.app_event_tx.send_when_ready(async move {
             let resolved = resolver
                 .resolve_thread_file(source, &path)
                 .await
                 .map_err(|error| format!("{error:#}"));
-            tx.send(AppEvent::SidebarDocumentResolved {
+            AppEvent::SidebarDocumentResolved {
                 backend_id,
                 focused_thread,
                 parent,
@@ -887,10 +886,9 @@ impl App {
                 original_path: path,
                 path: resolved,
                 location,
-            });
+            }
         });
         tui.frame_requester().schedule_frame();
-        Ok(())
     }
 
     #[allow(

@@ -1120,8 +1120,7 @@ async fn history_lookup_response_is_routed_to_requesting_thread() -> Result<()> 
     codex_message_history::append_entry("local prompt", thread_id, &history_config).await?;
     let (log_id, _) = codex_message_history::history_metadata(&history_config).await;
 
-    app.lookup_message_history_entry(thread_id, /*offset*/ 0, log_id)
-        .await?;
+    app.lookup_message_history_entry(thread_id, /*offset*/ 0, log_id);
 
     let app_event = tokio::time::timeout(Duration::from_secs(1), app_event_rx.recv())
         .await
@@ -1146,8 +1145,7 @@ async fn history_lookup_response_is_routed_to_requesting_thread() -> Result<()> 
     );
 
     let cursor = codex_message_history::HistoryBatchCursor::new(/*end_offset*/ 1);
-    app.lookup_message_history_batch(thread_id, cursor, log_id)
-        .await?;
+    app.lookup_message_history_batch(thread_id, cursor, log_id);
     let app_event = tokio::time::timeout(Duration::from_secs(1), app_event_rx.recv())
         .await
         .expect("history batch lookup should emit an app event")

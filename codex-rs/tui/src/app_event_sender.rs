@@ -185,6 +185,16 @@ impl AppEventSender {
         }
     }
 
+    /// Run an independent request on a worker and deliver its completion with this sender's
+    /// existing scope. The handler gets no future to await. For cancellable or ordered work,
+    /// keep ownership of the task with the feature that manages its lifetime.
+    pub(crate) fn send_when_ready(&self, event: impl Future<Output = AppEvent> + Send + 'static) {
+        let sender = self.clone();
+        tokio::spawn(async move {
+            sender.send(event.await);
+        });
+    }
+
     /// Send an event to the app event channel. If it fails, we swallow the
     /// error and log it.
     pub(crate) fn send(&self, event: AppEvent) {
