@@ -1,6 +1,7 @@
 //! Patch summaries and image-tool transcript helpers.
 
 use super::*;
+use crate::diff_render::compact_change_label;
 use crate::line_truncation::truncate_line_with_ellipsis_if_overflow;
 use crate::terminal_hyperlinks::TerminalHyperlink;
 use crate::terminal_hyperlinks::adaptive_wrap_hyperlink_lines;
@@ -29,13 +30,7 @@ impl HistoryCell for PatchHistoryCell {
     fn tool_call_labels(&self) -> Vec<String> {
         let label = match self.changes.as_slice() {
             [change] => {
-                let path = Path::new(&change.path);
-                format!(
-                    "Edited {}",
-                    path.file_name()
-                        .unwrap_or(path.as_os_str())
-                        .to_string_lossy()
-                )
+                format!("Edited {}", compact_change_label(change, &self.cwd))
             }
             _ => "Edited files".into(),
         };

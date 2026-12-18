@@ -6,9 +6,43 @@ use crate::markdown_render::SourceLocation;
 use crate::sidebar_chooser;
 use crate::sidebar_chooser::NewChatState;
 use codex_app_server_protocol::FileUpdateChange;
+use codex_app_server_protocol::PatchChangeKind;
 use pretty_assertions::assert_eq;
 use ratatui::buffer::Buffer;
 use ratatui::buffer::Cell;
+
+fn registered(wire: &str) -> EnvironmentPathUri {
+    wire.to_owned().try_into().unwrap()
+}
+
+#[test]
+fn foreign_server_paths_can_be_previewed_by_the_app_server() {
+    let (wire, native) = if cfg!(windows) {
+        ("env://local/work/report.png", "/work/report.png")
+    } else {
+        ("env://local/D:/work/report.png", r"D:\work\report.png")
+    };
+    let path = server_path(Path::new("report.png"), Some(registered(wire).path()));
+    assert_eq!(path.as_deref(), Some(native));
+}
+
+#[test]
+fn posix_drive_names_are_local_but_network_shares_stay_display_only() {
+    let path = server_path(Path::new("/C:/a.md"), /*registered*/ None);
+    assert_eq!(path.as_deref(), Some("/C:/a.md"));
+    let mixed = registered("env://local/%5Cserver/share/a.md");
+    assert_eq!(server_path(Path::new("a.md"), Some(mixed.path())), None);
+    for wire in ["env://local//server/share/a.md", "env://local/C:/NUL.txt"] {
+        assert_eq!(
+            server_path(Path::new("/work/a.md"), Some(registered(wire).path())),
+            None
+        );
+    }
+    assert_eq!(
+        server_path(Path::new(r"C:\NUL.txt"), /*registered*/ None),
+        None
+    );
+}
 
 #[test]
 fn sidebar_files_chooser_matches_the_grouped_file_inventory() -> color_eyre::eyre::Result<()> {
@@ -41,6 +75,12 @@ fn sidebar_files_chooser_matches_the_grouped_file_inventory() -> color_eyre::eyr
                 kind,
                 diff: String::new(),
             })
+            .chain([FileUpdateChange {
+                path: "src/remote.rs".into(),
+                path_uri: Some(registered("env://build/src/remote.rs")),
+                kind: PatchChangeKind::Add,
+                diff: String::new(),
+            }])
             .collect(),
             status: PatchApplyStatus::Completed,
         },

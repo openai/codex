@@ -8,6 +8,7 @@ use crate::terminal_hyperlinks::ReaderLink;
 use codex_app_server_protocol::PatchApplyStatus;
 use codex_app_server_protocol::PatchChangeKind;
 use codex_app_server_protocol::UserInput;
+use codex_utils_path_uri::EnvironmentPathUri;
 use codex_utils_path_uri::LegacyAppPathString;
 use codex_utils_path_uri::PathUri;
 use tokio_util::task::AbortOnDropHandle;
@@ -223,6 +224,25 @@ fn is_voice_handoff(item: &ThreadItemPayload) -> bool {
         if crate::chatwidget::realtime_delegation_input(content).is_some())
 }
 
+/// Only legacy paths may be relative to the chat directory.
+fn server_path(path: &Path, registered: Option<&PathUri>) -> Option<String> {
+    let uri = match registered {
+        Some(uri) => uri.clone(),
+        None => {
+            let path = LegacyAppPathString::from_string(path.to_str()?);
+            if path.infer_absolute_path_convention().is_none() {
+                return Some(path.into_string());
+            }
+            path.to_inferred_path_uri()?
+        }
+    };
+    uri.check_file_link_target().ok()?;
+    let native = LegacyAppPathString::from_inferred_path_uri_exact(&uri)?;
+    // Never contact a share automatically. The reader also infers UNC from a POSIX /\ prefix.
+    let exact = native.infer_absolute_path_convention() == uri.infer_path_convention();
+    (exact && !uri.to_url().has_host()).then(|| native.into_string())
+}
+
 fn item_entries(cwd: Option<&PathUri>, item: &ThreadItemPayload, entries: &mut Vec<FileLink>) {
     let mut found = |entry| entries.extend(resolve(cwd, entry));
     let mut markdown = |text: &str| {
@@ -248,20 +268,25 @@ fn item_entries(cwd: Option<&PathUri>, item: &ThreadItemPayload, entries: &mut V
             ..
         } => {
             for change in changes {
-                let path = match &change.kind {
+                let (path, uri) = match &change.kind {
                     PatchChangeKind::Delete => continue,
                     PatchChangeKind::Update {
                         move_path: Some(path),
-                        ..
-                    } => path.to_str(),
+                        move_path_uri,
+                    } => (path.as_path(), move_path_uri.as_ref()),
                     PatchChangeKind::Add
                     | PatchChangeKind::Update {
                         move_path: None, ..
-                    } => Some(change.path.as_str()),
+                    } => (Path::new(&change.path), change.path_uri.as_ref()),
                 };
-                if let Some(path) = path {
+                // A bare rename destination inherits the source's executor.
+                let owner = uri.or(change.path_uri.as_ref());
+                if owner.is_some_and(|file| file.environment_id() != "local") {
+                    continue;
+                }
+                if let Some(path) = server_path(path, uri.map(EnvironmentPathUri::path)) {
                     found(FileLink {
-                        path: path.to_owned(),
+                        path,
                         location: None,
                     });
                 }

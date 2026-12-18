@@ -5,7 +5,8 @@ expression: rendered
   Would you like to make the following edits?
 
   Description: Apply proposed file edits
-  Destination: /tmp/project/visible-target.md
+  Chat directory: /tmp/project
+  Destination: visible-target.md
 
 
 › 1. Yes, proceed (y)

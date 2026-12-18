@@ -7130,6 +7130,7 @@ async fn inactive_thread_file_change_approval_recovers_buffered_changes() {
         panic!("expected apply-patch approval request");
     };
     assert_eq!(approval.changes, changes);
+    assert_eq!(approval.cwd, None);
     assert_eq!(
         &approval.reason,
         &Some("command failed; retry without sandbox?".to_string())
@@ -7154,6 +7155,9 @@ async fn active_thread_file_change_approval_recovers_buffered_changes() {
     let thread_id = ThreadId::new();
     app.bind_thread_view(Some(thread_id));
     app.bind_task_root(ThreadId::new());
+    let mut session = test_thread_session(thread_id, test_path_buf("/tmp/project"));
+    session.cwd = codex_utils_path_uri::PathUri::parse("file:///C:/work/project").unwrap();
+    app.chat_widget.handle_thread_session_quiet(session);
     app.threads
         .overview
         .dispatched_requests
@@ -7230,9 +7234,9 @@ async fn active_thread_file_change_approval_recovers_buffered_changes() {
     );
 
     let rendered = render_bottom_popup(&app.chat_widget, /*width*/ 100);
-    let destination = app.chat_widget.config_ref().cwd.join("visible-target.md");
     assert!(rendered.contains("Description: Apply proposed file edits"));
-    assert!(rendered.contains(&format!("Destination: {}", destination.display())));
+    assert!(rendered.contains(r"Chat directory: C:\work\project"));
+    assert!(rendered.contains("Destination: visible-target.md"));
     app_server.shutdown().await.expect("shutdown app server");
 }
 
@@ -7273,10 +7277,8 @@ async fn replayed_file_change_approval_recovers_snapshot_changes() {
         /*resume_restored_queue*/ false,
     );
 
-    let rendered = render_bottom_popup(&app.chat_widget, /*width*/ 100).replace(
-        &cwd.join("visible-target.md").display().to_string(),
-        "/tmp/project/visible-target.md",
-    );
+    let rendered = render_bottom_popup(&app.chat_widget, /*width*/ 100)
+        .replace(&cwd.display().to_string(), "/tmp/project");
     assert_app_snapshot!("replayed_file_change_approval", rendered);
 }
 

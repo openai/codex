@@ -39,6 +39,9 @@ use codex_protocol::review_format::render_review_output_text;
 use codex_secrets::redact_secrets;
 use codex_shell_command::parse_command::parse_command;
 use codex_shell_command::parse_command::shlex_join;
+use codex_utils_path_uri::EnvironmentPathUri;
+use codex_utils_path_uri::LegacyAppPathString;
+use codex_utils_path_uri::PathConvention;
 use codex_utils_path_uri::PathUri;
 use codex_utils_path_uri::RegisteredPath;
 use std::collections::HashMap;
@@ -382,6 +385,59 @@ impl FileUpdateChange {
             PatchChangeKind::Update { move_path, .. } => move_path.as_deref(),
             PatchChangeKind::Add | PatchChangeKind::Delete => None,
         }
+    }
+
+    pub fn move_path_uri(&self) -> Option<&EnvironmentPathUri> {
+        match &self.kind {
+            PatchChangeKind::Update { move_path_uri, .. } => move_path_uri.as_ref(),
+            PatchChangeKind::Add | PatchChangeKind::Delete => None,
+        }
+    }
+
+    /// A rename inherits the other end's owner when only one URI is available.
+    pub fn display_paths(&self, cwd: Option<&Path>) -> Vec<String> {
+        let owner = self.path_uri.as_ref().or(self.move_path_uri());
+        let display = |path: &Path, convention| {
+            let shortened = cwd
+                .filter(|_| convention == Some(PathConvention::native()))
+                .and_then(|dir| path.strip_prefix(dir).ok());
+            shortened.unwrap_or(path).display().to_string()
+        };
+        let label = |path: &Path, uri: Option<&EnvironmentPathUri>| {
+            let Some(file) = uri else {
+                return match owner {
+                    Some(owner) => format!("[{}] {}", owner.environment_id(), path.display()),
+                    None => display(
+                        path,
+                        LegacyAppPathString::from_path(path).infer_absolute_path_convention(),
+                    ),
+                };
+            };
+            let uri = file.path();
+            if file.environment_id() == "local"
+                && let Some(name) = LegacyAppPathString::from_inferred_path_uri_exact(uri)
+            {
+                if !uri.to_url().has_host() {
+                    return display(name.as_path(), uri.infer_path_convention());
+                }
+                return name.into_string();
+            }
+            file.to_string()
+        };
+        let mut paths = vec![label(Path::new(&self.path), self.path_uri.as_ref())];
+        if let Some(path) = self.move_path() {
+            paths.push(label(path, self.move_path_uri()));
+        }
+        for path in &mut paths {
+            if path.contains(['→', '"']) || path.contains(char::is_control) {
+                *path = format!("{path:?}");
+            }
+        }
+        paths
+    }
+
+    pub fn display_label(&self, cwd: Option<&Path>) -> String {
+        self.display_paths(cwd).join(" → ")
     }
 
     /// Return the patch for clients that display the structured destination.

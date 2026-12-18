@@ -42,6 +42,7 @@ use ratatui::style::Stylize;
 use ratatui::text::Line as RtLine;
 use ratatui::text::Span as RtSpan;
 use ratatui::widgets::Paragraph;
+use ratatui::widgets::Wrap;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -102,7 +103,6 @@ use crate::width::display_width;
 use codex_app_server_protocol::FileUpdateChange;
 use codex_app_server_protocol::PatchChangeKind;
 use codex_git_utils::get_git_repo_root;
-use codex_utils_absolute_path::AbsolutePathBuf;
 
 /// Classifies a diff line for gutter sign rendering and style selection.
 ///
@@ -302,13 +302,27 @@ fn quantize_rgb_to_ansi256(target: (u8, u8, u8)) -> Color {
     }
 }
 
+/// Ghostty has 235 bytes after the prompt, including the 5-byte rename arrow.
+/// Keep the complete env:// owner and the end of each filename.
+pub(crate) fn compact_change_label(change: &FileUpdateChange, cwd: &Path) -> String {
+    let mut paths = change.display_paths(Some(cwd));
+    let tail = if paths.len() == 1 { 160 } else { 40 };
+    for path in &mut paths {
+        if path.len() > 72 + "…".len() + tail {
+            let end = path.ceil_char_boundary(path.len() - tail);
+            path.replace_range(path.floor_char_boundary(72)..end, "…");
+        }
+    }
+    paths.join(" → ")
+}
+
 pub struct DiffSummary {
     changes: Vec<FileUpdateChange>,
-    cwd: AbsolutePathBuf,
+    cwd: Option<PathBuf>,
 }
 
 impl DiffSummary {
-    pub(crate) fn new(changes: Vec<FileUpdateChange>, cwd: AbsolutePathBuf) -> Self {
+    pub(crate) fn new(changes: Vec<FileUpdateChange>, cwd: Option<PathBuf>) -> Self {
         Self { changes, cwd }
     }
 }
@@ -335,11 +349,10 @@ impl From<DiffSummary> for Box<dyn Renderable> {
                 rows.push(Box::new(RtLine::from("")));
             }
             let (added, removed) = line_counts(&change);
-            let mut path =
-                RtLine::from(display_path_for(Path::new(&change.path), val.cwd.as_path()));
+            let mut path = RtLine::from(change.display_label(val.cwd.as_deref()));
             path.push_span(" ");
             path.extend(render_line_count_summary(added, removed));
-            rows.push(Box::new(path));
+            rows.push(Box::new(Paragraph::new(path).wrap(Wrap { trim: false })));
             rows.push(Box::new(RtLine::from("")));
             rows.push(Box::new(InsetRenderable::new(
                 Box::new(change) as Box<dyn Renderable>,
@@ -427,15 +440,6 @@ fn render_changes_block(
 ) -> Vec<HyperlinkLine> {
     let mut out: Vec<HyperlinkLine> = Vec::new();
 
-    let render_path = |row: &Row<'_>| -> Vec<RtSpan<'static>> {
-        let mut spans = Vec::new();
-        spans.push(display_path_for(Path::new(&row.change.path), cwd).into());
-        if let Some(move_path) = row.change.move_path() {
-            spans.push(format!(" → {}", display_path_for(move_path, cwd)).into());
-        }
-        spans
-    };
-
     // Header
     let total_added: usize = rows.iter().map(|r| r.added).sum();
     let total_removed: usize = rows.iter().map(|r| r.removed).sum();
@@ -450,7 +454,7 @@ fn render_changes_block(
         };
         header_spans.push(verb.bold());
         header_spans.push(" ".into());
-        header_spans.extend(render_path(row));
+        header_spans.push(row.change.display_label(Some(cwd)).into());
         header_spans.push(" ".into());
         header_spans.extend(render_line_count_summary(row.added, row.removed));
     } else {
@@ -470,7 +474,7 @@ fn render_changes_block(
         if !skip_file_header {
             let mut header: Vec<RtSpan<'static>> = Vec::new();
             header.push("  └ ".dim());
-            header.extend(render_path(&r));
+            header.push(r.change.display_label(Some(cwd)).into());
             header.push(" ".into());
             header.extend(render_line_count_summary(r.added, r.removed));
             out.push(RtLine::from(header).into());
@@ -2466,6 +2470,22 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn compact_changes_keep_relative_paths_and_exact_references() {
+        let mut change = FileUpdateChange {
+            path: "before/a.md".into(),
+            kind: PatchChangeKind::Add,
+            path_uri: None,
+            diff: String::new(),
+        };
+        let cwd = Path::new("/work");
+        assert_eq!(compact_change_label(&change, cwd), "before/a.md");
+        for wire in ["env://build/work/a.md", "env://local/work/%FF"] {
+            change.path_uri = Some(wire.to_owned().try_into().unwrap());
+            assert_eq!(compact_change_label(&change, cwd), wire);
         }
     }
 

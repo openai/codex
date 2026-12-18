@@ -30,7 +30,7 @@ impl ChatWidget {
 pub(crate) enum Notification {
     AgentTurnComplete { response: String },
     ExecApprovalRequested { subject: String },
-    EditApprovalRequested { cwd: PathBuf, changes: Vec<PathBuf> },
+    EditApprovalRequested { subject: String },
     ElicitationRequested { server_name: String },
     PlanModePrompt { title: String },
     AsyncQuestion { title: String },
@@ -46,16 +46,8 @@ impl Notification {
             Notification::ExecApprovalRequested { subject } => {
                 format!("Approval requested: {subject}")
             }
-            Notification::EditApprovalRequested { cwd, changes } => {
-                format!(
-                    "Codex wants to edit {}",
-                    if changes.len() == 1 {
-                        #[allow(clippy::unwrap_used)]
-                        display_path_for(changes.first().unwrap(), cwd)
-                    } else {
-                        format!("{} files", changes.len())
-                    }
-                )
+            Notification::EditApprovalRequested { subject } => {
+                format!("Codex wants to edit {subject}")
             }
             Notification::ElicitationRequested { server_name } => {
                 format!("Approval requested by {server_name}")

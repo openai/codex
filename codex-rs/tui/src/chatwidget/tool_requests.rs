@@ -313,26 +313,22 @@ impl ChatWidget {
     pub(crate) fn handle_apply_patch_approval_now(&mut self, ev: ApplyPatchApprovalRequestEvent) {
         self.flush_answer_stream_with_separator();
 
-        let changed_paths = ev
-            .changes
-            .iter()
-            .map(|change| PathBuf::from(&change.path))
-            .collect();
+        let subject = match ev.changes.as_slice() {
+            [change] => compact_change_label(change, self.config.cwd.as_path()),
+            changes => format!("{} files", changes.len()),
+        };
         let request = ApprovalRequest::ApplyPatch(ApplyPatchApprovalRequest {
             thread_id: self.thread_id.unwrap_or_default(),
             thread_label: None,
             id: ev.call_id,
             reason: ev.reason,
             changes: ev.changes,
-            cwd: self.config.cwd.clone(),
+            cwd: self.thread_id.map(|_| self.session_cwd().to_path_buf()),
         });
         self.bottom_pane
             .push_approval_request(request, &self.config.features);
         self.request_redraw();
-        self.notify(Notification::EditApprovalRequested {
-            cwd: self.config.cwd.to_path_buf(),
-            changes: changed_paths,
-        });
+        self.notify(Notification::EditApprovalRequested { subject });
     }
 
     pub(crate) fn handle_elicitation_request_now(

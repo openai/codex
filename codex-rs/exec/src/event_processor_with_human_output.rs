@@ -209,8 +209,9 @@ impl EventProcessorWithHumanOutput {
                     status_text
                 ));
                 for change in changes {
+                    let path = change.display_label(/*cwd*/ None);
                     self.output
-                        .stderr(format_args!("{}", change.path.style(self.dimmed)));
+                        .stderr(format_args!("{}", path.style(self.dimmed)));
                 }
             }
             ThreadItemPayload::McpToolCall {

@@ -10,15 +10,15 @@ expression: normalize_snapshot_paths(expanded)
     4 +delta
 
   └ m-updated.txt (+1 -1)
-    1 -old
 
 
   Would you like to make the following edits?
 
   Description: Apply proposed file edits
-  Destination: /tmp/project/a-added.txt
-  Destination: /tmp/project/m-updated.txt
-  Destination: /tmp/project/z-deleted.txt
+  Chat directory: /tmp/project
+  Destination: a-added.txt
+  Destination: m-updated.txt
+  Destination: z-deleted.txt
 
 
 › 1. Yes, proceed (y)
