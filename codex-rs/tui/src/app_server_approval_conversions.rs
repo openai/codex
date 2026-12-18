@@ -46,7 +46,7 @@ pub(crate) fn file_update_changes_to_display(
                 PatchChangeKind::Delete => FileChange::Delete {
                     content: change.diff,
                 },
-                PatchChangeKind::Update { move_path } => {
+                PatchChangeKind::Update { move_path, .. } => {
                     if let Some(path) = &move_path
                         && let Some(diff) = change
                             .diff
@@ -95,6 +95,7 @@ mod tests {
         assert_eq!(
             file_update_changes_to_display(vec![FileUpdateChange {
                 path: "foo.txt".to_string(),
+                path_uri: None,
                 kind: PatchChangeKind::Add,
                 diff: "hello\n".to_string(),
             }]),

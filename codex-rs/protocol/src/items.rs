@@ -501,6 +501,10 @@ pub struct ImageGenerationItem {
 pub struct FileChangeItem {
     pub id: String,
     pub changes: HashMap<PathBuf, FileChange>,
+    /// The patch's selected environment and cwd, captured when the tool runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub environment_cwd: Option<codex_utils_path_uri::RegisteredPath>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub status: Option<PatchApplyStatus>,

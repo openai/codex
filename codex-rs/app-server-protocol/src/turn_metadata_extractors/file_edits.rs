@@ -37,6 +37,7 @@ impl FilePatch {
             let renamed_to = match &change.kind {
                 PatchChangeKind::Update {
                     move_path: Some(to),
+                    ..
                 } => Some(LegacyAppPathString::from_path(to)),
                 _ => None,
             };

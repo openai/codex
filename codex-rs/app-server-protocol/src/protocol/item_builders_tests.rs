@@ -8,6 +8,7 @@ use codex_protocol::protocol::TurnStartedEvent;
 use codex_rollout::RolloutItem;
 use pretty_assertions::assert_eq;
 use serde_json::json;
+use std::path::PathBuf;
 
 #[test]
 fn read_command_actions_preserve_native_and_foreign_paths() {

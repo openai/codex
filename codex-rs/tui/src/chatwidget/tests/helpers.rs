@@ -804,10 +804,17 @@ fn file_update_changes_from_tui(changes: HashMap<PathBuf, FileChange>) -> Vec<Fi
                 FileChange::Update {
                     unified_diff,
                     move_path,
-                } => (PatchChangeKind::Update { move_path }, unified_diff),
+                } => (
+                    PatchChangeKind::Update {
+                        move_path,
+                        move_path_uri: None,
+                    },
+                    unified_diff,
+                ),
             };
             FileUpdateChange {
                 path: path.display().to_string(),
+                path_uri: None,
                 kind,
                 diff,
             }

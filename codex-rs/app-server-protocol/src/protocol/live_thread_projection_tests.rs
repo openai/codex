@@ -338,8 +338,12 @@ fn snapshots_include_plan_reasoning_and_file_change_updates() {
         },
     ));
     let changes = vec![FileUpdateChange {
+        path_uri: None,
         path: "src/main.rs".to_string(),
-        kind: PatchChangeKind::Update { move_path: None },
+        kind: PatchChangeKind::Update {
+            move_path: None,
+            move_path_uri: None,
+        },
         diff: "+updated".to_string(),
     }];
     state.observe(&ServerNotification::FileChangePatchUpdated(

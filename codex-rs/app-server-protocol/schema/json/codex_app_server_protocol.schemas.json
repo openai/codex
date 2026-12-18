@@ -12149,6 +12149,10 @@
         "title": "EnvironmentConnectionNotification",
         "type": "object"
       },
+      "EnvironmentPathUri": {
+        "description": "A registered environment and absolute file path, serialized as `env://<registered-id>/<path>`. The host is the full, lowercase ID. A second leading slash in the path introduces a UNC server and share. Chat aliases are not stable enough to store here.",
+        "type": "string"
+      },
       "EnvironmentSkillsParams": {
         "properties": {
           "required": {
@@ -13374,6 +13378,17 @@
           },
           "path": {
             "type": "string"
+          },
+          "pathUri": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/v2/EnvironmentPathUri"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Older servers omit this field."
           }
         },
         "required": [
@@ -18443,6 +18458,16 @@
           },
           {
             "properties": {
+              "movePathUri": {
+                "anyOf": [
+                  {
+                    "$ref": "#/definitions/v2/EnvironmentPathUri"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
               "move_path": {
                 "type": [
                   "string",

@@ -19,18 +19,19 @@ const ITEM_ID: &str = "exec-patch-approval";
 
 fn changes() -> Vec<FileUpdateChange> {
     vec![
-        FileUpdateChange {
-            path: "a-added.txt".to_string(),
-            kind: PatchChangeKind::Add,
-            diff: "alpha\nbeta\ngamma\ndelta\n".to_string(),
-        },
+        added_file_change("a-added.txt", "alpha\nbeta\ngamma\ndelta\n"),
         FileUpdateChange {
             path: "m-updated.txt".to_string(),
-            kind: PatchChangeKind::Update { move_path: None },
+            path_uri: None,
+            kind: PatchChangeKind::Update {
+                move_path: None,
+                move_path_uri: None,
+            },
             diff: "@@ -1 +1 @@\n-old\n+new\n".to_string(),
         },
         FileUpdateChange {
             path: "z-deleted.txt".to_string(),
+            path_uri: None,
             kind: PatchChangeKind::Delete,
             diff: "removed\n".to_string(),
         },

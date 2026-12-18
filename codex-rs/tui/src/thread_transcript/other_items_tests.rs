@@ -27,18 +27,22 @@ fn completed_patch_restores_rich_diff_and_styles() {
     let mut changes = vec![
         FileUpdateChange {
             path: "new.rs".to_string(),
+            path_uri: None,
             kind: PatchChangeKind::Add,
             diff: "fn greet() {\n    println!(\"hello\");\n}\n".to_string(),
         },
         FileUpdateChange {
             path: "old.txt".to_string(),
+            path_uri: None,
             kind: PatchChangeKind::Delete,
             diff: "outdated\n".to_string(),
         },
         FileUpdateChange {
             path: "src/before.rs".to_string(),
+            path_uri: None,
             kind: PatchChangeKind::Update {
                 move_path: Some(PathBuf::from("src/after.rs")),
+                move_path_uri: None,
             },
             diff: "@@ -1 +1 @@\n-let before = 1;\n+let after = 2;\n".to_string(),
         },
@@ -99,6 +103,7 @@ fn unfinished_and_rejected_patches_keep_their_outcome() {
                 id: "patch-1".to_string(),
                 changes: vec![FileUpdateChange {
                     path: "main.rs".to_string(),
+                    path_uri: None,
                     kind: PatchChangeKind::Add,
                     diff: "fn main() {}\n".to_string(),
                 }],

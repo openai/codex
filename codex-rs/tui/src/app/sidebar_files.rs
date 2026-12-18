@@ -252,10 +252,12 @@ fn item_entries(cwd: Option<&PathUri>, item: &ThreadItemPayload, entries: &mut V
                     PatchChangeKind::Delete => continue,
                     PatchChangeKind::Update {
                         move_path: Some(path),
+                        ..
                     } => path.to_str(),
-                    PatchChangeKind::Add | PatchChangeKind::Update { move_path: None } => {
-                        Some(change.path.as_str())
-                    }
+                    PatchChangeKind::Add
+                    | PatchChangeKind::Update {
+                        move_path: None, ..
+                    } => Some(change.path.as_str()),
                 };
                 if let Some(path) = path {
                     found(FileLink {

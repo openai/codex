@@ -40,8 +40,9 @@ use codex_secrets::redact_secrets;
 use codex_shell_command::parse_command::parse_command;
 use codex_shell_command::parse_command::shlex_join;
 use codex_utils_path_uri::PathUri;
+use codex_utils_path_uri::RegisteredPath;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::Path;
 use tracing::warn;
 
 /// Client-facing command and parsed actions projected from a raw command.
@@ -73,7 +74,7 @@ pub fn build_file_change_approval_request_item(
 ) -> ThreadItemPayload {
     ThreadItemPayload::FileChange {
         id: payload.call_id.clone(),
-        changes: convert_patch_changes(&payload.changes),
+        changes: convert_patch_changes(&payload.changes, payload.environment_cwd.as_ref()),
         status: PatchApplyStatus::InProgress,
     }
 }
@@ -81,7 +82,7 @@ pub fn build_file_change_approval_request_item(
 pub fn build_file_change_begin_item(payload: &PatchApplyBeginEvent) -> ThreadItemPayload {
     ThreadItemPayload::FileChange {
         id: payload.call_id.clone(),
-        changes: convert_patch_changes(&payload.changes),
+        changes: convert_patch_changes(&payload.changes, payload.environment_cwd.as_ref()),
         status: PatchApplyStatus::InProgress,
     }
 }
@@ -89,7 +90,7 @@ pub fn build_file_change_begin_item(payload: &PatchApplyBeginEvent) -> ThreadIte
 pub fn build_file_change_end_item(payload: &PatchApplyEndEvent) -> ThreadItemPayload {
     ThreadItemPayload::FileChange {
         id: payload.call_id.clone(),
-        changes: convert_patch_changes(&payload.changes),
+        changes: convert_patch_changes(&payload.changes, payload.environment_cwd.as_ref()),
         status: (&payload.status).into(),
     }
 }
@@ -347,27 +348,29 @@ pub fn guardian_auto_approval_review_notification(
     }
 }
 
-pub fn convert_patch_changes(changes: &HashMap<PathBuf, FileChange>) -> Vec<FileUpdateChange> {
+pub fn convert_patch_changes(
+    changes: &HashMap<impl AsRef<Path>, FileChange>,
+    environment_cwd: Option<&RegisteredPath>,
+) -> Vec<FileUpdateChange> {
+    let qualify = |path: &Path| environment_cwd?.resolve_uri(path.to_str()?);
     let mut converted: Vec<FileUpdateChange> = changes
         .iter()
         .map(|(path, change)| FileUpdateChange {
-            path: path.to_string_lossy().into_owned(),
-            kind: map_patch_change_kind(change),
+            path: path.as_ref().to_string_lossy().into_owned(),
+            path_uri: qualify(path.as_ref()),
+            kind: match change {
+                FileChange::Add { .. } => PatchChangeKind::Add,
+                FileChange::Delete { .. } => PatchChangeKind::Delete,
+                FileChange::Update { move_path, .. } => PatchChangeKind::Update {
+                    move_path: move_path.clone(),
+                    move_path_uri: move_path.as_deref().and_then(qualify),
+                },
+            },
             diff: format_file_change_diff(change),
         })
         .collect();
     converted.sort_by(|a, b| a.path.cmp(&b.path));
     converted
-}
-
-fn map_patch_change_kind(change: &FileChange) -> PatchChangeKind {
-    match change {
-        FileChange::Add { .. } => PatchChangeKind::Add,
-        FileChange::Delete { .. } => PatchChangeKind::Delete,
-        FileChange::Update { move_path, .. } => PatchChangeKind::Update {
-            move_path: move_path.clone(),
-        },
-    }
 }
 
 fn format_file_change_diff(change: &FileChange) -> String {

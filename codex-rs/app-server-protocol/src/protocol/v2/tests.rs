@@ -3855,6 +3855,7 @@ fn core_turn_item_into_thread_item_converts_supported_variants() {
     );
 
     let file_change_item = TurnItem::FileChange(FileChangeItem {
+        environment_cwd: None,
         id: "patch-1".to_string(),
         changes: [(
             PathBuf::from("README.md"),
@@ -3875,6 +3876,7 @@ fn core_turn_item_into_thread_item_converts_supported_variants() {
         ThreadItemPayload::FileChange {
             id: "patch-1".to_string(),
             changes: vec![FileUpdateChange {
+                path_uri: None,
                 path: "README.md".to_string(),
                 kind: PatchChangeKind::Add,
                 diff: "hello\n".to_string(),

@@ -182,6 +182,7 @@ pub(super) fn completed_item(
         )),
         EventMsg::PatchApplyEnd(event) => Some((
             TurnItem::FileChange(FileChangeItem {
+                environment_cwd: event.environment_cwd.clone(),
                 id: event.call_id.clone(),
                 changes: event.changes.clone(),
                 status: Some(event.status.clone()),

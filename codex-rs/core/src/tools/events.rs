@@ -264,6 +264,7 @@ impl ToolEmitter {
                     .emit_turn_item_started(
                         ctx.turn,
                         &TurnItem::FileChange(FileChangeItem {
+                            environment_cwd: None,
                             id: ctx.call_id.to_string(),
                             changes: changes.clone(),
                             status: None,
@@ -621,6 +622,7 @@ async fn emit_patch_end(
         .emit_turn_item_completed(
             ctx.turn,
             TurnItem::FileChange(FileChangeItem {
+                environment_cwd: None,
                 id: ctx.call_id.to_string(),
                 changes,
                 status: Some(status),

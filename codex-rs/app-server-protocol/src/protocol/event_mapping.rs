@@ -435,7 +435,7 @@ pub fn item_event_to_server_notification(
                 thread_id,
                 turn_id,
                 item_id: event.call_id,
-                changes: convert_patch_changes(&event.changes),
+                changes: convert_patch_changes(&event.changes, event.environment_cwd.as_ref()),
             })
         }
         EventMsg::ExecCommandBegin(exec_command_begin_event) => {
@@ -498,6 +498,39 @@ mod tests {
     use codex_protocol::protocol::ExecOutputStream;
     use codex_protocol::protocol::McpToolCallProgressEvent;
     use pretty_assertions::assert_eq;
+
+    #[test]
+    fn streamed_rename_uses_the_executors_path_convention() {
+        use codex_protocol::protocol::FileChange;
+        use codex_protocol::protocol::PatchApplyUpdatedEvent;
+        use codex_utils_path_uri::RegisteredPath;
+
+        for (dir, expected) in [
+            ("D:/repo", "env://build//server/share/new.txt"),
+            ("workspace", "env://build/server/share/new.txt"),
+        ] {
+            let change = FileChange::Update {
+                unified_diff: "@@".into(),
+                move_path: Some("//server/share/new.txt".into()),
+            };
+            let event = EventMsg::PatchApplyUpdated(PatchApplyUpdatedEvent {
+                call_id: "patch".into(),
+                changes: HashMap::from([("old.txt".into(), change)]),
+                environment_cwd: Some(RegisteredPath::new(
+                    "build".into(),
+                    format!("file:///{dir}").parse().unwrap(),
+                )),
+            });
+            let ServerNotification::FileChangePatchUpdated(update) =
+                item_event_to_server_notification(event, "thread", "turn")
+            else {
+                panic!("expected a patch preview");
+            };
+            let wire = serde_json::to_value(&update.changes[0]).unwrap();
+            assert_eq!(wire["pathUri"], format!("env://build/{dir}/old.txt"));
+            assert_eq!(wire["kind"]["movePathUri"], expected);
+        }
+    }
 
     #[test]
     fn assistant_completion_count_is_optional_envelope_metadata() {

@@ -481,7 +481,11 @@ fn patch_item(status: AppServerPatchApplyStatus) -> AppServerThreadItemPayload {
         id: "patch".to_string(),
         changes: vec![FileUpdateChange {
             path: "sample.txt".to_string(),
-            kind: PatchChangeKind::Update { move_path: None },
+            path_uri: None,
+            kind: PatchChangeKind::Update {
+                move_path: None,
+                move_path_uri: None,
+            },
             diff: "@@ -1 +1 @@\n-old sample\n+new sample\n".to_string(),
         }],
         status,

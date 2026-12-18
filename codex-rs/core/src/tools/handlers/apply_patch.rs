@@ -117,7 +117,11 @@ impl ApplyPatchArgumentDiffConsumer {
             return None;
         }
         let changes = convert_apply_patch_hunks_to_protocol(&hunks);
-        let event = PatchApplyUpdatedEvent { call_id, changes };
+        let event = PatchApplyUpdatedEvent {
+            environment_cwd: None,
+            call_id,
+            changes,
+        };
         let now = Instant::now();
         match self.last_sent_at {
             Some(last_sent_at)

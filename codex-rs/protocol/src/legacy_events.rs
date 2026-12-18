@@ -497,6 +497,7 @@ impl ImageGenerationItem {
 impl FileChangeItem {
     pub fn as_legacy_begin_event(&self, turn_id: String) -> EventMsg {
         EventMsg::PatchApplyBegin(PatchApplyBeginEvent {
+            environment_cwd: self.environment_cwd.clone(),
             call_id: self.id.clone(),
             turn_id,
             auto_approved: self.auto_approved.unwrap_or(false),
@@ -507,6 +508,7 @@ impl FileChangeItem {
     pub fn as_legacy_end_event(&self, turn_id: String) -> Option<EventMsg> {
         let status = self.status.clone()?;
         Some(EventMsg::PatchApplyEnd(PatchApplyEndEvent {
+            environment_cwd: self.environment_cwd.clone(),
             call_id: self.id.clone(),
             turn_id,
             stdout: self.stdout.clone().unwrap_or_default(),

@@ -1640,6 +1640,7 @@ fn reconstructs_declined_exec_and_patch_items() {
             status: CoreExecCommandStatus::Declined,
         }),
         EventMsg::PatchApplyEnd(PatchApplyEndEvent {
+            environment_cwd: None,
             call_id: "patch-declined".into(),
             turn_id: "turn-1".into(),
             stdout: String::new(),
@@ -1691,6 +1692,7 @@ fn reconstructs_declined_exec_and_patch_items() {
         ThreadItemPayload::FileChange {
             id: "patch-declined".into(),
             changes: vec![FileUpdateChange {
+                path_uri: None,
                 path: "README.md".into(),
                 kind: PatchChangeKind::Add,
                 diff: "hello\n".into(),
@@ -2111,6 +2113,10 @@ fn patch_apply_begin_records_file_change() {
         turn_started(turn_id),
         user_message("apply patch"),
         EventMsg::PatchApplyBegin(PatchApplyBeginEvent {
+            environment_cwd: Some(codex_utils_path_uri::RegisteredPath::new(
+                "build".into(),
+                "file:///work".parse().unwrap(),
+            )),
             call_id: "patch-call".into(),
             turn_id: turn_id.to_string(),
             auto_approved: false,
@@ -2146,6 +2152,7 @@ fn patch_apply_begin_records_file_change() {
             &ThreadItemPayload::FileChange {
                 id: "patch-call".into(),
                 changes: vec![FileUpdateChange {
+                    path_uri: Some("env://build/work/README.md".to_owned().try_into().unwrap()),
                     path: "README.md".into(),
                     kind: PatchChangeKind::Add,
                     diff: "hello\n".into(),
@@ -2164,6 +2171,7 @@ fn apply_patch_approval_request_records_file_change() {
         turn_started(turn_id),
         user_message("apply patch"),
         EventMsg::ApplyPatchApprovalRequest(ApplyPatchApprovalRequestEvent {
+            environment_cwd: None,
             call_id: "patch-call".into(),
             turn_id: turn_id.to_string(),
             started_at_ms: 1_250,
@@ -2202,6 +2210,7 @@ fn apply_patch_approval_request_records_file_change() {
             &ThreadItemPayload::FileChange {
                 id: "patch-call".into(),
                 changes: vec![FileUpdateChange {
+                    path_uri: None,
                     path: "README.md".into(),
                     kind: PatchChangeKind::Add,
                     diff: "hello\n".into(),

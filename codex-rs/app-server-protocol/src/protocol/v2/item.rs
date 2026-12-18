@@ -58,6 +58,7 @@ use codex_protocol::protocol::PatchApplyStatus as CorePatchApplyStatus;
 use codex_protocol::protocol::ReviewDecision as CoreReviewDecision;
 use codex_protocol::protocol::SubAgentActivityKind as CoreSubAgentActivityKind;
 use codex_utils_absolute_path::AbsolutePathBuf;
+use codex_utils_path_uri::EnvironmentPathUri;
 use codex_utils_path_uri::LegacyAppPathString;
 use serde::Deserialize;
 use serde::Serialize;
@@ -1139,7 +1140,10 @@ impl From<CoreTurnItem> for ThreadItemPayload {
             },
             CoreTurnItem::FileChange(file_change) => Self::FileChange {
                 id: file_change.id,
-                changes: convert_patch_changes(&file_change.changes),
+                changes: convert_patch_changes(
+                    &file_change.changes,
+                    file_change.environment_cwd.as_ref(),
+                ),
                 status: file_change
                     .status
                     .as_ref()
@@ -1258,6 +1262,9 @@ pub enum CollabAgentTool {
 #[ts(export_to = "v2/")]
 pub struct FileUpdateChange {
     pub path: String,
+    /// Older servers omit this field.
+    #[ts(optional, as = "Option<Option<EnvironmentPathUri>>")]
+    pub path_uri: Option<EnvironmentPathUri>,
     pub kind: PatchChangeKind,
     pub diff: String,
 }
@@ -1269,7 +1276,16 @@ pub struct FileUpdateChange {
 pub enum PatchChangeKind {
     Add,
     Delete,
-    Update { move_path: Option<PathBuf> },
+    Update {
+        move_path: Option<PathBuf>,
+        #[serde(rename = "movePathUri")]
+        #[ts(
+            rename = "movePathUri",
+            optional,
+            as = "Option<Option<EnvironmentPathUri>>"
+        )]
+        move_path_uri: Option<EnvironmentPathUri>,
+    },
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]

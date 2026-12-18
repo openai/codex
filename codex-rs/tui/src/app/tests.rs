@@ -7079,6 +7079,15 @@ async fn inactive_thread_exec_approval_splits_shell_wrapped_command() {
     );
 }
 
+fn added_file_change(path: &str, contents: &str) -> FileUpdateChange {
+    FileUpdateChange {
+        path: path.to_string(),
+        path_uri: None,
+        kind: PatchChangeKind::Add,
+        diff: contents.to_string(),
+    }
+}
+
 #[tokio::test]
 async fn inactive_thread_file_change_approval_recovers_buffered_changes() {
     let (mut app, mut app_event_rx, _op_rx) = make_test_app_with_channels().await;
@@ -7090,11 +7099,7 @@ async fn inactive_thread_file_change_approval_recovers_buffered_changes() {
             "turn-approval".to_string(),
             ThreadItemPayload::FileChange {
                 id: "patch-approval".to_string(),
-                changes: vec![FileUpdateChange {
-                    path: "README.md".to_string(),
-                    kind: PatchChangeKind::Add,
-                    diff: "hello\n".to_string(),
-                }],
+                changes: vec![added_file_change("README.md", "hello\n")],
                 status: codex_app_server_protocol::PatchApplyStatus::InProgress,
             },
             /*started_at_ms*/ 0,
@@ -7169,11 +7174,7 @@ async fn active_thread_file_change_approval_recovers_buffered_changes() {
             "turn-active-approval".to_string(),
             ThreadItemPayload::FileChange {
                 id: "patch-active-approval".to_string(),
-                changes: vec![FileUpdateChange {
-                    path: "visible-target.md".to_string(),
-                    kind: PatchChangeKind::Add,
-                    diff: "hello\n".to_string(),
-                }],
+                changes: vec![added_file_change("visible-target.md", "hello\n")],
                 status: codex_app_server_protocol::PatchApplyStatus::InProgress,
             },
             /*started_at_ms*/ 0,
@@ -7257,11 +7258,7 @@ async fn replayed_file_change_approval_recovers_snapshot_changes() {
                 TurnStatus::InProgress,
                 vec![ThreadItemPayload::FileChange {
                     id: "patch-replayed-approval".to_string(),
-                    changes: vec![FileUpdateChange {
-                        path: "visible-target.md".to_string(),
-                        kind: PatchChangeKind::Add,
-                        diff: "hello\n".to_string(),
-                    }],
+                    changes: vec![added_file_change("visible-target.md", "hello\n")],
                     status: codex_app_server_protocol::PatchApplyStatus::InProgress,
                 }],
             )],

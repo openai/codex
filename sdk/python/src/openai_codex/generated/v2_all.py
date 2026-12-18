@@ -1483,6 +1483,15 @@ class EnvironmentConnectionNotification(BaseModel):
     thread_id: Annotated[str, Field(alias="threadId")]
 
 
+class EnvironmentPathUri(RootModel[str]):
+    root: Annotated[
+        str,
+        Field(
+            description="A registered environment and absolute file path, serialized as `env://<registered-id>/<path>`. The host is the full, lowercase ID. A second leading slash in the path introduces a UNC server and share. Chat aliases are not stable enough to store here."
+        ),
+    ]
+
+
 class EnvironmentSkillsParams(BaseModel):
     model_config = ConfigDict(
         populate_by_name=True,
@@ -3535,6 +3544,7 @@ class UpdatePatchChangeKind(BaseModel):
     model_config = ConfigDict(
         populate_by_name=True,
     )
+    move_path_uri: Annotated[EnvironmentPathUri | None, Field(alias="movePathUri")] = None
     move_path: str | None = None
     type: Annotated[Literal["update"], Field(title="UpdatePatchChangeKindType")]
 
@@ -9618,6 +9628,10 @@ class FileUpdateChange(BaseModel):
     diff: str
     kind: PatchChangeKind
     path: str
+    path_uri: Annotated[
+        EnvironmentPathUri | None,
+        Field(alias="pathUri", description="Older servers omit this field."),
+    ] = None
 
 
 class InputImageFunctionCallOutputContentItem(BaseModel):

@@ -1,5 +1,6 @@
 use codex_protocol::models::MessagePhase;
 use codex_protocol::models::WebSearchAction;
+use codex_utils_path_uri::EnvironmentPathUri;
 use serde::Deserialize;
 use serde::Serialize;
 use serde_json::Value as JsonValue;
@@ -191,10 +192,16 @@ pub struct CommandExecutionItem {
     pub status: CommandExecutionStatus,
 }
 
-/// A set of file changes by the agent.
+/// One changed file. The optional URIs identify its environment, including on rename.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
 pub struct FileUpdateChange {
     pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub path_uri: Option<EnvironmentPathUri>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub move_path_uri: Option<EnvironmentPathUri>,
     pub kind: PatchChangeKind,
 }
 

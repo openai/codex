@@ -24,13 +24,20 @@ fn sidebar_files_chooser_matches_the_grouped_file_inventory() -> color_eyre::eyr
         &ThreadItemPayload::FileChange {
             id: "patch".into(),
             changes: [
-                ("src/lib.rs", PatchChangeKind::Update { move_path: None }),
+                (
+                    "src/lib.rs",
+                    PatchChangeKind::Update {
+                        move_path: None,
+                        move_path_uri: None,
+                    },
+                ),
                 ("./notes/guide.md", PatchChangeKind::Add),
                 ("removed.md", PatchChangeKind::Delete),
             ]
             .into_iter()
             .map(|(path, kind)| FileUpdateChange {
                 path: path.into(),
+                path_uri: None,
                 kind,
                 diff: String::new(),
             })
@@ -610,7 +617,11 @@ fn sidebar_files_respect_page_boundaries_for_typed_voice_and_review_items() {
                 id: "edit".into(),
                 changes: vec![FileUpdateChange {
                     path: "src/lib.rs".into(),
-                    kind: PatchChangeKind::Update { move_path: None },
+                    path_uri: None,
+                    kind: PatchChangeKind::Update {
+                        move_path: None,
+                        move_path_uri: None
+                    },
                     diff: String::new(),
                 }],
                 status: PatchApplyStatus::Completed,

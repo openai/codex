@@ -206,13 +206,20 @@ impl EventProcessorWithJsonOutput {
                 details: ThreadItemDetails::FileChange(FileChangeItem {
                     changes: changes
                         .into_iter()
-                        .map(|change| FileUpdateChange {
-                            path: change.path,
-                            kind: match change.kind {
-                                PatchChangeKind::Add => ExecPatchChangeKind::Add,
-                                PatchChangeKind::Delete => ExecPatchChangeKind::Delete,
-                                PatchChangeKind::Update { .. } => ExecPatchChangeKind::Update,
-                            },
+                        .map(|change| {
+                            let (kind, move_path_uri) = match change.kind {
+                                PatchChangeKind::Add => (ExecPatchChangeKind::Add, None),
+                                PatchChangeKind::Delete => (ExecPatchChangeKind::Delete, None),
+                                PatchChangeKind::Update { move_path_uri, .. } => {
+                                    (ExecPatchChangeKind::Update, move_path_uri)
+                                }
+                            };
+                            FileUpdateChange {
+                                path: change.path,
+                                path_uri: change.path_uri,
+                                move_path_uri,
+                                kind,
+                            }
                         })
                         .collect(),
                     status: match status {
