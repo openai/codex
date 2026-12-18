@@ -882,7 +882,8 @@ impl OAuthPersistor {
 
         let credential_guard = self.acquire_persistence_guard().await?;
         let mut manager = self.inner.authorization_manager.lock().await;
-        self.persist_with_manager(&mut manager, &credential_guard)
+        // Cleanup can retry a failed write from another task.
+        self.persist_with_manager(&mut manager, &credential_guard, /*refresh_task*/ None)
             .await
     }
 
@@ -965,6 +966,7 @@ impl OAuthPersistor {
         &self,
         manager: &mut AuthorizationManager,
         _credential_guard: &RefreshCredentialLock,
+        refresh_task: Option<tokio::task::Id>,
     ) -> Result<()> {
         let (client_id, maybe_credentials) = manager.get_credentials().await?;
 
@@ -1009,6 +1011,7 @@ impl OAuthPersistor {
                         &self.inner.server_name,
                         last_credentials.as_ref(),
                         &stored,
+                        refresh_task,
                     )?;
                     *last_credentials = Some(stored);
                 }

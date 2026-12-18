@@ -158,7 +158,7 @@ impl OAuthRuntime {
                 (&runtime, credential_guard.as_ref())
             {
                 persistor
-                    .persist_with_manager(&mut manager, credential_guard)
+                    .persist_with_manager(&mut manager, credential_guard, tokio::task::try_id())
                     .await
                     .map_err(|_| {
                         AuthError::CredentialStoreError(

@@ -225,6 +225,12 @@ impl OAuthPersistor {
                     .await;
             }
             Err(_) => {
+                // The HTTP future records its own drop. Count the outer deadline separately
+                // so a single refresh never adds two requests to the denominator.
+                if let Some(metrics) = codex_otel::global() {
+                    let _ = metrics.counter("codex.mcp.oauth.refresh_timeout", /*inc*/ 1, &[]);
+                }
+                crate::oauth_refresh_telemetry::event(tokio::task::try_id(), "refresh_timeout");
                 warn!(
                     timeout_ms = refresh_request_timeout.as_millis(),
                     "MCP OAuth provider refresh timed out; the outcome is unknown and a later serialized retry is permitted"
@@ -252,6 +258,7 @@ impl OAuthPersistor {
             &self.inner.server_name,
             Some(&latest),
             &refreshed,
+            tokio::task::try_id(),
         );
         if let Err(error) = result {
             warn!(

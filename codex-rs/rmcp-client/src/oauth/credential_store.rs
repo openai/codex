@@ -300,6 +300,7 @@ impl<K: KeyringStore + Clone + 'static> CredentialStore for OAuthCredentialStore
                 .upgrade()
                 .context("OAuth credential mutation requires an active refresh guard")
                 .map_err(credential_store_error)?;
+            let refresh_task = tokio::task::try_id();
             let tokens = tokio::task::spawn_blocking(move || -> Result<StoredOAuthTokens> {
                 let _guard = guard;
                 inner.store.save_with_refresh_telemetry(
@@ -307,6 +308,7 @@ impl<K: KeyringStore + Clone + 'static> CredentialStore for OAuthCredentialStore
                     &inner.server_name,
                     expected.as_ref(),
                     &tokens,
+                    refresh_task,
                 )?;
                 Ok(tokens)
             })

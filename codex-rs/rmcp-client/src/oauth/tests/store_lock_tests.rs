@@ -577,6 +577,7 @@ fn aggregate_store_readers_share_access_while_writers_remain_exclusive() -> Resu
                     &tokens.server_name,
                     Some(&tokens),
                     &tokens,
+                    /*refresh_task*/ None,
                 )?;
                 source.retire_refresh_token_if_matches(
                     &keyring,

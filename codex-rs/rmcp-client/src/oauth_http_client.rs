@@ -464,7 +464,14 @@ fn oauth_redirect_policy(
 
 impl OAuthHttpClient for OAuthHttpClientAdapter {
     fn execute(&self, request: OAuthHttpRequest) -> OAuthHttpClientFuture<'_> {
-        Box::pin(async move {
+        // Discovery, registration and authorization-code exchange share this adapter.
+        let refresh = request.request.method() == Method::POST
+            && request
+                .request
+                .body()
+                .split(|b| *b == b'&')
+                .any(|field| field == b"grant_type=refresh_token");
+        let execute = async move {
             let operation = self.execute_with_metadata_fallback(
                 request.request,
                 request.redirect_policy,
@@ -476,7 +483,15 @@ impl OAuthHttpClient for OAuthHttpClientAdapter {
                     .map_err(|_| oauth_http_client_error(OAuthHttpClientAdapterError::TimedOut))?,
                 Err(_) => operation.await,
             }
-        })
+        };
+        if refresh {
+            Box::pin(crate::oauth_refresh_telemetry::observe(
+                execute,
+                request.timeout,
+            ))
+        } else {
+            Box::pin(execute)
+        }
     }
 }
 

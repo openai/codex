@@ -192,7 +192,9 @@ impl ResolvedOAuthCredentialStore {
         server_name: &str,
         expected: Option<&StoredOAuthTokens>,
         tokens: &StoredOAuthTokens,
+        refresh_task: Option<tokio::task::Id>,
     ) -> Result<()> {
+        crate::oauth_refresh_telemetry::event(refresh_task, "persist");
         let mut observation = telemetry::resolved(self, Operation::RefreshPersist);
         let result = match self.backend {
             Backend::File => {
@@ -230,6 +232,14 @@ impl ResolvedOAuthCredentialStore {
             }
             Backend::Keyring(_) => self.save(keyring_store, server_name, tokens),
         };
+        crate::oauth_refresh_telemetry::event(
+            refresh_task,
+            if result.is_ok() {
+                "persisted"
+            } else {
+                "persist_failed"
+            },
+        );
         observation.record_save_attempt(telemetry::store(self), &result);
         if matches!(self.backend, Backend::Keyring(_))
             && let Err(error) = &result
