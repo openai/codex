@@ -78,6 +78,13 @@ fn relative_volume_opens_files_and_rejects_junctions() -> io::Result<()> {
         assert_eq!(error.to_string(), "path contains a reparse point");
     }
     assert!(!real.join("blocked.txt").exists());
+    // A junction occupies its own name, but never grants access below it.
+    let collision =
+        create_directory_sync(&junction, /*recursive*/ false).expect_err("existing name");
+    assert_eq!(collision.kind(), io::ErrorKind::AlreadyExists);
+    create_directory_sync(&junction.join("blocked"), /*recursive*/ false)
+        .expect_err("junction in parent path");
+    assert!(!real.join("blocked").exists());
     Ok(())
 }
 

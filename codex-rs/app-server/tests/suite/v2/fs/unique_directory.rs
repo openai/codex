@@ -37,6 +37,10 @@ async fn error(server: &mut TestAppServer, params: Value) -> Result<i64> {
         server.read_stream_until_error_message(RequestId::Integer(id)),
     )
     .await??;
+    assert_eq!(
+        error.error.data,
+        Some(json!({"directoryClaimAttempted": false}))
+    );
     Ok(error.error.code)
 }
 

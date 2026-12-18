@@ -118,9 +118,7 @@ impl FsRequestProcessor {
         &self,
         params: FsCreateUniqueDirectoryParams,
     ) -> Result<FsCreateUniqueDirectoryResponse, JSONRPCErrorError> {
-        unique_directory::create(self.file_system()?.as_ref(), params)
-            .await
-            .map_err(map_fs_error)
+        unique_directory::create(self.file_system()?.as_ref(), params).await
     }
 
     pub(crate) async fn get_metadata(

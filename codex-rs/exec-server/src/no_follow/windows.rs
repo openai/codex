@@ -50,6 +50,7 @@ const SHARE_ALL: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
 const FILE_DIRECTORY_FILE: u32 = 0x0000_0001;
 const FILE_SYNCHRONOUS_IO_NONALERT: u32 = 0x0000_0020;
 const FILE_NON_DIRECTORY_FILE: u32 = 0x0000_0040;
+const FILE_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 const FILE_OPEN: u32 = 1;
 const FILE_CREATE: u32 = 2;
 const FILE_OPEN_IF: u32 = 3;
@@ -442,7 +443,15 @@ pub(super) async fn metadata(path: PathBuf) -> io::Result<std::fs::Metadata> {
 
 fn create_directory_sync(path: &Path, recursive: bool) -> io::Result<()> {
     if !recursive {
-        open_handle(path, FILE_READ_ATTRIBUTES, FILE_CREATE, FILE_DIRECTORY_FILE)?;
+        // FILE_CREATE never opens an existing entry. Address the last entry
+        // itself so a junction is a name collision, even if its target is gone.
+        // OBJ_DONT_REPARSE still rejects redirections on the way to the parent.
+        open_handle(
+            path,
+            FILE_READ_ATTRIBUTES,
+            FILE_CREATE,
+            FILE_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT,
+        )?;
         return Ok(());
     }
 

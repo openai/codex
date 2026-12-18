@@ -53,6 +53,10 @@ The name claim is atomic. Child creation and verification each use a fresh
 path lookup, so an external rename can replace a real directory between
 operations. After a lost response, retrying can create a second directory.
 Clients may fall back when the host explicitly rejects the method as unknown.
+An error with `data.directoryClaimAttempted` set to `false` also confirms
+that the server never tried to claim a name. It may have created ancestors.
+Clients can retry in that case if they preserve the required path checks.
+Older servers omit this field. Its absence gives no assurance about the claim.
 
 # Rejoining a running thread
 

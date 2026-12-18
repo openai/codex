@@ -1,14 +1,17 @@
 //! Claim a fresh directory on the local filesystem. Only an explicitly named prefix
 //! may be redirected. Every operation below it uses no-follow traversal.
 
+use super::map_fs_error;
 use codex_app_server_protocol::FsCreateUniqueDirectoryParams;
 use codex_app_server_protocol::FsCreateUniqueDirectoryResponse;
+use codex_app_server_protocol::JSONRPCErrorError;
 use codex_exec_server::CreateDirectoryOptions;
 use codex_exec_server::ExecutorFileSystem;
 use codex_exec_server::GetMetadataOptions;
 use codex_utils_path_uri::PathUri;
 use std::io;
 use std::path::Path;
+use std::path::PathBuf;
 use uuid::Uuid;
 
 const EXCLUSIVE: CreateDirectoryOptions = CreateDirectoryOptions {
@@ -19,16 +22,33 @@ const EXCLUSIVE: CreateDirectoryOptions = CreateDirectoryOptions {
 pub(super) async fn create(
     fs: &dyn ExecutorFileSystem,
     params: FsCreateUniqueDirectoryParams,
-) -> io::Result<FsCreateUniqueDirectoryResponse> {
+) -> Result<FsCreateUniqueDirectoryResponse, JSONRPCErrorError> {
     let FsCreateUniqueDirectoryParams {
         path,
         resolve_symlinks_through,
         subdirectories,
     } = params;
     let children = subdirectories.unwrap_or_default();
-    let (parent, base_name) =
-        validate_input(&path, resolve_symlinks_through.as_deref(), &children)?;
+    let (parent, base_name) = prepare(fs, &path, resolve_symlinks_through.as_deref(), &children)
+        .await
+        .map_err(|err| {
+            // Ancestors may already exist, but no candidate has been attempted.
+            let mut error = map_fs_error(err);
+            error.data = Some(serde_json::json!({ "directoryClaimAttempted": false }));
+            error
+        })?;
+    claim(fs, &parent, base_name, children)
+        .await
+        .map_err(map_fs_error)
+}
 
+async fn prepare<'a>(
+    fs: &dyn ExecutorFileSystem,
+    path: &'a Path,
+    resolve_symlinks_through: Option<&Path>,
+    children: &[String],
+) -> io::Result<(PathBuf, &'a str)> {
+    let (parent, base_name) = validate_input(path, resolve_symlinks_through, children)?;
     let parent = if let Some(prefix) = resolve_symlinks_through {
         let prefix = PathUri::from_host_native_path(prefix)?;
         fs.create_directory(
@@ -60,6 +80,15 @@ pub(super) async fn create(
     )
     .await?;
 
+    Ok((parent, base_name))
+}
+
+async fn claim(
+    fs: &dyn ExecutorFileSystem,
+    parent: &Path,
+    base_name: &str,
+    children: Vec<String>,
+) -> io::Result<FsCreateUniqueDirectoryResponse> {
     let candidates = std::iter::once(base_name.to_owned())
         .chain((2..=100).map(|number| format!("{base_name}-{number}")))
         .chain((0..5).map(|_| format!("{base_name}-{}", Uuid::new_v4())));
