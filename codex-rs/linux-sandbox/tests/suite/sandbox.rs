@@ -1090,9 +1090,10 @@ async fn sandbox_blocks_metadata_writes_inside_writable_root(name: &str, config:
         return;
     }
 
-    let home = tempfile::tempdir().expect("tempdir");
-    let metadata = home.path().join(name);
-    std::fs::create_dir(&metadata).expect("create protected directory");
+    let scratch = tempfile::tempdir().expect("tempdir");
+    let home = scratch.path().join("group/team/home");
+    let metadata = home.join(name);
+    std::fs::create_dir_all(&metadata).expect("create protected directory");
     let target = metadata.join(config);
     std::fs::write(&target, "original").expect("write protected config");
     let output = run_cmd_result_with_writable_roots(
@@ -1103,12 +1104,24 @@ async fn sandbox_blocks_metadata_writes_inside_writable_root(name: &str, config:
 writable_home="$1"
 printf permitted > "$writable_home/allowed"
 if (printf changed > "$2") 2>/dev/null; then exit 1; fi
+# A later launch would miss the protected metadata if either ancestor moved.
+cd "$3"
+mkdir group/sibling
+printf permitted > group/sibling/file
+mv group/sibling group/renamed
+for ancestor in group/team group; do
+    if mv "$ancestor" "${ancestor}-moved" 2>/dev/null; then
+        echo "unexpectedly renamed $ancestor" >&2
+        exit 2
+    fi
+done
 printf protected"#,
             "metadata-test",
-            home.path().to_str().expect("UTF-8 home"),
+            home.to_str().expect("UTF-8 home"),
             target.to_str().expect("UTF-8 config"),
+            scratch.path().to_str().expect("UTF-8 scratch"),
         ],
-        &[home.path().to_path_buf()],
+        &[scratch.path().to_path_buf(), home.clone()],
         LONG_TIMEOUT_MS,
         /*use_legacy_landlock*/ false,
         /*network_access*/ true,
@@ -1121,7 +1134,11 @@ printf protected"#,
     );
     assert_eq!(std::fs::read_to_string(target).unwrap(), "original");
     assert_eq!(
-        std::fs::read_to_string(home.path().join("allowed")).unwrap(),
+        std::fs::read_to_string(home.join("allowed")).unwrap(),
+        "permitted"
+    );
+    assert_eq!(
+        std::fs::read_to_string(scratch.path().join("group/renamed/file")).unwrap(),
         "permitted"
     );
 }

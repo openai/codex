@@ -26,6 +26,9 @@ async fn root_metadata_symlinks_cannot_reopen_approved_denials() {
         return;
     };
     let fixture = tempfile::tempdir_in("/tmp").unwrap();
+    let shm = fixture.path().join("shm");
+    fs::create_dir_all(shm.join("group/repo/.git")).unwrap();
+    fs::write(shm.join("group/repo/.git/config"), "original").unwrap();
     let work = fixture.path().join("work");
     let private = fixture.path().join("private");
     fs::create_dir_all(work.join("public")).unwrap();
@@ -103,6 +106,7 @@ async fn root_metadata_symlinks_cannot_reopen_approved_denials() {
             }
         }
         command.arg("--bind").arg(&work).arg("/tmp");
+        command.arg("--bind").arg(&shm).arg("/dev/shm");
         command.arg("--bind").arg(&private).arg(private_mount);
         if private_mount != "/private" {
             command.args(["--symlink", private_mount, "/private"]);
@@ -166,6 +170,34 @@ async fn root_metadata_symlinks_cannot_reopen_approved_denials() {
         "cannot enforce sandbox deny-read path /private because it crosses writable symlink /private"
     ), "{output:?}");
     assert!(output.stdout.is_empty(), "{output:?}");
+
+    // A writable / restores host shared memory under the synthetic /dev.
+    // Moving an ancestor there would lose the nested root on the next launch.
+    let mut nested = private_denied.clone();
+    nested.entries.push(path_entry(
+        "/dev/shm/group/repo",
+        FileSystemAccessMode::Write,
+    ));
+    for script in [
+        r#"set -eu
+           cd /dev/shm
+           mkdir group/sibling
+           mv group/sibling group/allowed
+           mv group moved 2>/dev/null || :"#,
+        r#"set -eu
+           cd /dev/shm
+           if test -d moved; then cd moved; else cd group; fi
+           printf good > allowed/marker
+           if (printf bad > repo/.git/config) 2>/dev/null; then exit 25; fi"#,
+    ] {
+        let output = run(&nested, "/private", "/private/reopened", script);
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+    }
+    assert_eq!(fs::read(shm.join("group/allowed/marker")).unwrap(), b"good");
+    assert_eq!(
+        fs::read(shm.join("group/repo/.git/config")).unwrap(),
+        b"original"
+    );
 
     let mut reopened = private_denied;
     reopened

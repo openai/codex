@@ -784,6 +784,27 @@ pub(crate) fn create_filesystem_plan(
     unreadable_roots.sort();
     unreadable_roots.dedup();
     let unreadable_paths: HashSet<PathBuf> = unreadable_roots.iter().cloned().collect();
+    // Pin the directories between nested writable mounts so a rename cannot
+    // move project metadata away from the path protected on the next launch.
+    let mut ancestors = BTreeMap::<&Path, BTreeSet<&Path>>::new();
+    for nested_root in writable_mounts.keys() {
+        let mut inner_mount = nested_root.as_path();
+        for ancestor in nested_root.ancestors().skip(1) {
+            if writable_mounts.contains_key(ancestor) {
+                ancestors.entry(ancestor).or_default().extend(
+                    inner_mount
+                        .ancestors()
+                        .skip(1)
+                        .take_while(|path| *path != ancestor),
+                );
+                break;
+            }
+            if unreadable_paths.contains(ancestor) {
+                // A replacement mount isolates the subtree below it.
+                inner_mount = ancestor;
+            }
+        }
+    }
     // Schedule masks by bind destination. A logical write alias can also
     // have its own read mount, which needs its own mask in the final pass.
     // Unreadable paths nested under a broader writable root are applied after
@@ -833,6 +854,13 @@ pub(crate) fn create_filesystem_plan(
         sources.bind(&mut bwrap_args.mounts, bind)?;
         let mut missing_parents = HashSet::new();
         let mut parents = BTreeSet::new();
+        parents.extend(
+            ancestors
+                .get(mount_root)
+                .into_iter()
+                .flatten()
+                .map(|p| p.to_path_buf()),
+        );
         let mut read_only_mounts = IndexSet::new();
         for writable_root in aliases {
             let root = writable_root.root.as_path();
@@ -901,8 +929,21 @@ pub(crate) fn create_filesystem_plan(
                 }
             }
         }
+        if mount_root == Path::new("/") {
+            // The root bind shadows the earlier device tree and applies nodev.
+            // Recreate only standard devices before applying explicit deny masks.
+            bwrap_args
+                .mounts
+                .extend([Op::Dev.at("/dev"), Op::SharedMemory.at("/dev/shm")]);
+        }
         for path in parents {
-            if replaced(&path) {
+            // Only the host-backed descendants of /dev/shm need ancestor binds.
+            // Binding /dev here would expose host devices over the synthetic tree.
+            if replaced(&path)
+                || (mount_root == Path::new("/")
+                    && path.starts_with("/dev")
+                    && (!path.starts_with("/dev/shm") || path == Path::new("/dev/shm")))
+            {
                 continue;
             }
             // A peer sealed this missing parent. Reuse the empty view
@@ -925,13 +966,6 @@ pub(crate) fn create_filesystem_plan(
             }
             let bind = Op::Write(Source::Fd(Arc::clone(&source.file))).at(path);
             sources.bind(&mut bwrap_args.mounts, bind)?;
-        }
-        if mount_root == Path::new("/") {
-            // The root bind shadows the earlier device tree and applies nodev.
-            // Recreate only standard devices before applying explicit deny masks.
-            bwrap_args
-                .mounts
-                .extend([Op::Dev.at("/dev"), Op::SharedMemory.at("/dev/shm")]);
         }
         finish_bind(
             &mut bwrap_args.mounts,
