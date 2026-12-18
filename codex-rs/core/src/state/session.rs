@@ -396,14 +396,6 @@ impl SessionState {
             .advance(self.history.context_ids().next_window())
     }
 
-    pub(crate) fn request_new_context_window(&mut self) {
-        self.auto_compact_window.request_new_context_window();
-    }
-
-    pub(crate) fn take_new_context_window_request(&mut self) -> bool {
-        self.auto_compact_window.take_new_context_window_request()
-    }
-
     pub(crate) fn start_new_context_window(&mut self) -> (u64, AutoCompactWindowIds) {
         let window = self.advance_auto_compact_window();
         self.auto_compact_window.clear_prefill();

@@ -611,6 +611,17 @@ struct ActivationFixture {
     lookup: Arc<ModelLookupGate>,
 }
 
+async fn finish_active_task(session: &Session, finish: &Notify) {
+    finish.notify_one();
+    timeout(Duration::from_secs(/*secs*/ 10), async {
+        while session.active_turn.lock().await.is_some() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("original task completed");
+}
+
 async fn activation_fixture(models: Vec<ModelInfo>) -> ActivationFixture {
     let (session, _) = make_session_and_context().await;
     let mut session = Arc::new(session);
@@ -937,15 +948,7 @@ async fn submitted_sparse_updates_preserve_captured_steps_and_ordering() {
     assert!(Arc::ptr_eq(&before.settings, &turn.initial_settings));
     assert_eq!(turn.model_info().slug, MODEL_A);
 
-    let done = {
-        let active = session.active_turn.lock().await;
-        Arc::clone(&active.as_ref().unwrap().task.as_ref().unwrap().done)
-    };
-    let completed = done.notified();
-    finish.notify_one();
-    timeout(Duration::from_secs(/*secs*/ 10), completed)
-        .await
-        .expect("original task completed");
+    finish_active_task(&session, &finish).await;
     assert!(session.active_turn.lock().await.is_none());
 
     // A retained context owns its last published snapshot even after the task
@@ -975,13 +978,12 @@ async fn submitted_sparse_updates_preserve_captured_steps_and_ordering() {
 #[derive(Clone, Copy)]
 enum TaskChangeDuringLookup {
     CancelledWithRejectedDestination,
-    FinishedAndReplaced,
-    FinishedAndReusedContext,
+    FinishedAndReplaced { reuse_context: bool },
 }
 
 #[test_case(TaskChangeDuringLookup::CancelledWithRejectedDestination; "cancelled task is unavailable even when destination is rejected")]
-#[test_case(TaskChangeDuringLookup::FinishedAndReplaced; "completed task is replaced")]
-#[test_case(TaskChangeDuringLookup::FinishedAndReusedContext; "completed context is reused by another task")]
+#[test_case(TaskChangeDuringLookup::FinishedAndReplaced { reuse_context: false }; "replacement reuses the completed turn ID")]
+#[test_case(TaskChangeDuringLookup::FinishedAndReplaced { reuse_context: true }; "replacement reuses the completed turn context")]
 #[tokio::test]
 async fn delayed_activation_does_not_retarget_a_task(change: TaskChangeDuringLookup) {
     let mut models = activation_models();
@@ -1018,37 +1020,25 @@ async fn delayed_activation_does_not_retarget_a_task(change: TaskChangeDuringLoo
     });
     lookup.wait_until_blocked().await;
     assert_eq!(desired_step_settings(&session).await, desired);
-    let (cancellation_token, done) = {
+    let cancellation_token = {
         let active = session.active_turn.lock().await;
-        let task = active
-            .as_ref()
-            .and_then(|active| active.task.as_ref())
-            .expect("active task");
-        (task.cancellation_token.clone(), Arc::clone(&task.done))
+        let turn = active.as_ref().expect("active turn");
+        let task = turn.task().expect("active task");
+        task.cancellation_token.clone()
     };
     let (expected_turn, expected_inputs) = match change {
         TaskChangeDuringLookup::CancelledWithRejectedDestination => {
             cancellation_token.cancel();
             (Arc::clone(&turn), original)
         }
-        TaskChangeDuringLookup::FinishedAndReplaced
-        | TaskChangeDuringLookup::FinishedAndReusedContext => {
-            let completed = done.notified();
-            finish.notify_one();
-            timeout(Duration::from_secs(/*secs*/ 10), completed)
-                .await
-                .expect("original task completed");
-            let replacement = match change {
-                TaskChangeDuringLookup::FinishedAndReplaced => {
-                    session
-                        .new_turn_with_default_settings(
-                            "replacement-turn".to_string(),
-                            Default::default(),
-                        )
-                        .await
-                }
-                TaskChangeDuringLookup::FinishedAndReusedContext => Arc::clone(&turn),
-                TaskChangeDuringLookup::CancelledWithRejectedDestination => unreachable!(),
+        TaskChangeDuringLookup::FinishedAndReplaced { reuse_context } => {
+            finish_active_task(&session, &finish).await;
+            let replacement = if reuse_context {
+                Arc::clone(&turn)
+            } else {
+                session
+                    .new_turn_with_default_settings(turn.sub_id.clone(), Default::default())
+                    .await
             };
             let inputs = replacement.next_step_settings.load_full();
             session

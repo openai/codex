@@ -48,7 +48,10 @@ impl ToolExecutor<ToolInvocation> for NewContextWindowHandler {
                 ));
             }
 
-            invocation.session.request_new_context_window().await;
+            invocation
+                .session
+                .request_new_context_window(&invocation.step_context.turn)
+                .await;
 
             Ok(boxed_tool_output(FunctionToolOutput::from_text(
                 NEW_CONTEXT_WINDOW_MESSAGE.to_string(),

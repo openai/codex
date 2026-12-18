@@ -807,19 +807,21 @@ async fn abort_drops_timing_guards_before_profile_completion(finished_before_wai
         .await;
     entered.notified().await;
     let turn = session
-        .active_turn
-        .lock()
-        .await
-        .take()
+        .claim_abort(
+            session.active_turn.lock().await,
+            &TurnAbortReason::Interrupted,
+        )
         .expect("active turn");
     if finished_before_wait {
         // The task exits after the abort claims the turn but before it waits.
-        let done = turn.task.as_ref().expect("running task").done.notified();
+        let task = &turn.task;
         finish.notify_one();
-        done.await;
+        while !task.handle.is_finished() {
+            tokio::task::yield_now().await;
+        }
     }
     session
-        .abort_taken_tasks(Some(turn), TurnAbortReason::Interrupted)
+        .abort_claimed(Some(turn), TurnAbortReason::Interrupted)
         .await;
 
     let timing = &context.turn_timing_state;

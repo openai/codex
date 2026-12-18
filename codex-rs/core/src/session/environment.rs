@@ -286,7 +286,7 @@ impl Session {
             let active = self.active_turn.lock().await;
             let state = self.state.lock().await;
             // Another task may have started while this one was preparing its settings.
-            if active.as_ref().is_none_or(|turn| turn.task.is_none()) {
+            if active.as_ref().is_none_or(|turn| turn.task().is_none()) {
                 let mut environments = configuration.environments.clone();
                 let latest_environments = &state.session_configuration.environments;
                 for environment in &mut environments {

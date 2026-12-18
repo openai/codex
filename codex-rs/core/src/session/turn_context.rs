@@ -466,6 +466,12 @@ enum TurnContextBuildMode {
 }
 
 impl TurnContext {
+    /// Model views share a turn store. Recovery gets a fresh store even if it
+    /// reuses the public turn ID.
+    pub(crate) fn same_execution(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.extension_data, &other.extension_data)
+    }
+
     pub(crate) fn park_initial_input(&self, input: Vec<TurnInput>) {
         let previous = self.extension_data.insert(PendingInitialInput(input));
         debug_assert!(previous.is_none());

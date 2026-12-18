@@ -3,6 +3,7 @@
 use crate::session::InputOrigin;
 use crate::session::new_submission_id;
 use crate::session::session::Session;
+use crate::state::ActiveTurn;
 use codex_history::RealtimeSessionInputMetadata;
 use codex_history::ResponseItemEnvelope;
 use codex_protocol::items::TurnItem;
@@ -34,7 +35,7 @@ pub(super) async fn record(
     let active = session.active_turn.lock().await;
     let running_turn = active
         .as_ref()
-        .and_then(|turn| turn.task.as_ref())
+        .and_then(ActiveTurn::task)
         .map(|task| Arc::clone(&task.turn_context));
     let recording_turn = running_turn.is_none();
     let turn = running_turn.unwrap_or(recording_context);

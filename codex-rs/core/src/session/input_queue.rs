@@ -420,18 +420,16 @@ impl InputQueue {
         Some(start_options)
     }
 
-    pub(crate) async fn drain_mailbox_input_items(&self) -> (Vec<TurnInput>, TurnStartOptions) {
+    pub(crate) async fn drain_mailbox_input_items(&self) -> Vec<TurnInput> {
         let mut pending_mails = self.mailbox_pending_mails.lock().await;
         self.read_mailbox(&mut pending_mails);
-        let start_options = Self::trigger_turn_options(&pending_mails).unwrap_or_default();
-        let items = pending_mails
+        pending_mails
             .drain(..)
             .flat_map(|mail| {
                 std::iter::once(TurnInput::InterAgentCommunication(mail.communication))
                     .chain(mail.injected_after.into_iter().map(TurnInput::ResponseItem))
             })
-            .collect();
-        (items, start_options)
+            .collect()
     }
 
     pub(crate) async fn turn_state_for_sub_id(
@@ -442,8 +440,7 @@ impl InputQueue {
         let active = active_turn.lock().await;
         active.as_ref().and_then(|active_turn| {
             active_turn
-                .task
-                .as_ref()
+                .task()
                 .is_some_and(|task| task.turn_context.sub_id == sub_id)
                 .then(|| Arc::clone(&active_turn.turn_state))
         })
@@ -484,11 +481,15 @@ impl InputQueue {
     }
 
     /// Clear any pending waiters and input buffered for the current turn.
-    pub(crate) async fn clear_pending(&self, active_turn: &ActiveTurn) {
+    pub(crate) async fn clear_pending(
+        &self,
+        state: &Mutex<TurnState>,
+        prompts: &super::prompts::Prompts,
+    ) {
         // Pending mail can own extension attachments whose destructors need the lock released.
         let pending_input = {
-            let mut turn_state = active_turn.turn_state.lock().await;
-            active_turn.prompts.clear();
+            let mut turn_state = state.lock().await;
+            prompts.clear();
             turn_state.clear_pending_waiters();
             std::mem::take(&mut turn_state.pending_input).items
         };
@@ -608,8 +609,8 @@ impl InputQueue {
     pub(crate) async fn get_pending_input(
         &self,
         active_turn: &Mutex<Option<ActiveTurn>>,
-    ) -> (Vec<InputQueueEntry>, TurnStartOptions) {
-        let (pending_input, accepts_mailbox_delivery) = {
+    ) -> Vec<InputQueueEntry> {
+        let (mut pending_input, accepts_mailbox_delivery) = {
             let mut active = active_turn.lock().await;
             match active.as_mut() {
                 Some(active_turn) => {
@@ -618,7 +619,7 @@ impl InputQueue {
                         turn_state.accepts_mailbox_delivery_for_current_turn();
                     let pending_input = if accepts_mailbox_delivery {
                         // Claim the batch under the same lock that suspension checks.
-                        if let Some(task) = &active_turn.task
+                        if let Some(task) = active_turn.task()
                             && task.turn_context.config.multi_agent_v2.disable_native_tools
                         {
                             task.turn_context
@@ -635,12 +636,11 @@ impl InputQueue {
             }
         };
         if !accepts_mailbox_delivery {
-            return (pending_input, TurnStartOptions::default());
+            return pending_input;
         }
-        let (mailbox_items, start_options) = self.drain_mailbox_input_items().await;
-        let mut pending_input = pending_input;
+        let mailbox_items = self.drain_mailbox_input_items().await;
         pending_input.extend(mailbox_items.into_iter().map(InputQueueEntry::from));
-        (pending_input, start_options)
+        pending_input
     }
 
     #[expect(
@@ -975,7 +975,7 @@ mod tests {
             .await;
 
         assert_eq!(
-            input_queue.drain_mailbox_input_items().await.0,
+            input_queue.drain_mailbox_input_items().await,
             vec![
                 TurnInput::InterAgentCommunication(mail_one.into()),
                 TurnInput::InterAgentCommunication(mail_two.into())
@@ -1023,7 +1023,7 @@ mod tests {
                     )
                     .await;
             }
-            let (_, start_options) = input_queue.drain_mailbox_input_items().await;
+            let start_options = input_queue.pending_wake_options().await.unwrap_or_default();
             assert_eq!(
                 start_options.parent_turn_id.as_deref(),
                 expected_parent_turn_id
@@ -1054,7 +1054,7 @@ mod tests {
                     )
                     .await;
             }
-            let (_, start_options) = input_queue.drain_mailbox_input_items().await;
+            let start_options = input_queue.pending_wake_options().await.unwrap_or_default();
             assert_eq!(start_options.cyber_access_program, latest);
         }
     }

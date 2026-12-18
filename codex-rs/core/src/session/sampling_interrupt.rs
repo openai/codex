@@ -84,17 +84,14 @@ impl SamplingInterrupt {
             if let Some(reply) = slot_reply {
                 let _ = reply.send(session.worker_slots());
             }
-            if let Some(ActiveTurn {
-                sampling_interrupt: Some(interrupt),
-                task,
-                ..
-            }) = active.as_ref()
+            if let Some(turn) = active.as_ref()
+                && let Some(interrupt) = turn.sampling_interrupt.as_ref()
             {
                 if interrupt.is_requested() {
                     return;
                 }
                 interrupt.tools.cancel();
-                let Some(task) = task else { return };
+                let Some(task) = turn.task() else { return };
                 task.mcp_elicitation_cancellation.cancel();
                 ControlFlow::Continue(
                     task.turn_context
@@ -127,8 +124,7 @@ fn matching_turn<'a>(
 ) -> Option<&'a mut ActiveTurn> {
     active.as_mut().filter(|active| {
         active
-            .task
-            .as_ref()
+            .task()
             .is_some_and(|task| task.turn_context.sub_id == turn.sub_id)
     })
 }

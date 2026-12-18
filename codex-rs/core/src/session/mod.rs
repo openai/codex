@@ -4,6 +4,7 @@ use crate::McpRefreshReason;
 use crate::PromptCacheKey;
 use crate::WithTurnExtensionData;
 use crate::runtime_auth::RuntimeAuthSlot;
+use crate::state::ActiveTurn;
 use codex_login::AuthOwner;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
@@ -3572,7 +3573,7 @@ impl Session {
         let active = self.active_turn.lock().await;
         active
             .as_ref()
-            .and_then(|turn| turn.task.as_ref())
+            .and_then(ActiveTurn::task)
             .filter(|task| task.turn_context.sub_id == sub_id)
             .map(|task| Arc::clone(&task.turn_context))
     }
@@ -3581,7 +3582,7 @@ impl Session {
         &self,
     ) -> Option<(Arc<TurnContext>, CancellationToken)> {
         let active = self.active_turn.lock().await;
-        let task = active.as_ref()?.task.as_ref()?;
+        let task = active.as_ref()?.task()?;
         Some((
             Arc::clone(&task.turn_context),
             task.cancellation_token.child_token(),
@@ -3844,10 +3845,10 @@ impl Session {
             if let Some(binding) = turn_binding
                 && active
                     .as_ref()
-                    .and_then(|turn| turn.task.as_ref())
+                    .and_then(ActiveTurn::task)
                     .is_none_or(|task| {
                         binding == NetworkApprovalTurn::Originating
-                            && task.turn_context.sub_id != turn_context.sub_id
+                            && !task.turn_context.same_execution(turn_context)
                     })
             {
                 return ReviewDecision::Abort;
@@ -3865,6 +3866,7 @@ impl Session {
                             sender: tx_approve,
                             kind,
                             turn_id: turn_context.sub_id.clone(),
+                            execution: Arc::downgrade(&turn_context.extension_data),
                             command,
                         },
                         proposing_command.then(pause_timeouts),
@@ -3928,6 +3930,7 @@ impl Session {
                             sender: tx_approve,
                             kind: ExecApprovalKind::Command,
                             turn_id: turn_context.sub_id.clone(),
+                            execution: Arc::downgrade(&turn_context.extension_data),
                             command: Default::default(),
                         },
                         /*timeout_pause*/ None,
@@ -4287,7 +4290,7 @@ impl Session {
     )> {
         let active = self.active_turn.lock().await;
         let active = active.as_ref()?;
-        let task = active.task.as_ref()?;
+        let task = active.task()?;
         let turn_context = Arc::clone(&task.turn_context);
         let settings = turn_context.next_step_settings.load_full();
         let strict_auto_review = turn_context.strict_auto_review_enabled();
@@ -4332,15 +4335,15 @@ impl Session {
         &self,
         approval_id: &str,
         expected_turn_id: Option<&str>,
-    ) -> Option<(PendingApproval, Option<String>)> {
+    ) -> Option<(PendingApproval, Option<Arc<TurnContext>>)> {
         let active = self.active_turn.lock().await;
         let turn = active.as_ref()?;
-        // A live Cancel interrupts the turn servicing the prompt, which can differ from its origin.
-        let turn_id = turn.task.as_ref().map(|task| &task.turn_context.sub_id);
         let pending = turn
             .take_pending_approval(approval_id, expected_turn_id)
             .await?;
-        Some((pending, turn_id.cloned()))
+        // A live Cancel interrupts the turn servicing the prompt, which can differ from its origin.
+        let serving = turn.task().map(|task| Arc::clone(&task.turn_context));
+        Some((pending, serving))
     }
 
     pub async fn notify_approval(&self, approval_id: &str, decision: ReviewDecision) {
@@ -4788,8 +4791,7 @@ impl Session {
             let active_turn = self.active_turn.lock().await;
             active_turn.as_ref().and_then(|active_turn| {
                 active_turn
-                    .task
-                    .as_ref()
+                    .task()
                     .filter(|task| task.turn_context.sub_id == step_context.turn.sub_id)
                     .map(|_| Arc::clone(&active_turn.turn_state))
             })
@@ -6208,16 +6210,6 @@ impl Session {
             .thread_extension_data
             .get::<compact::AutoCompactionDisabled>()
             .is_none()
-    }
-
-    pub(crate) async fn request_new_context_window(&self) {
-        let mut state = self.state.lock().await;
-        state.request_new_context_window();
-    }
-
-    pub(crate) async fn take_new_context_window_request(&self) -> bool {
-        let mut state = self.state.lock().await;
-        state.take_new_context_window_request()
     }
 
     pub(crate) async fn start_new_context_window(

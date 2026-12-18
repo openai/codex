@@ -2455,13 +2455,15 @@ async fn handle_start_inner(
             let abort_sess = Arc::clone(&timeout_sess);
             tokio::spawn(async move {
                 for turn_id in turn_ids {
-                    abort_sess
-                        .abort_turn_if_active(
-                            &turn_id,
-                            codex_protocol::protocol::TurnAbortReason::Replaced,
-                            /*error*/ None,
-                        )
-                        .await;
+                    if let Some(turn) = abort_sess.turn_context_for_sub_id(&turn_id).await {
+                        abort_sess
+                            .abort_turn_if_active(
+                                &turn,
+                                codex_protocol::protocol::TurnAbortReason::Replaced,
+                                /*error*/ None,
+                            )
+                            .await;
+                    }
                 }
             });
             let notify = {

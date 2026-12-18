@@ -1,5 +1,6 @@
 use super::*;
 use crate::config::Constrained;
+use crate::session::NetworkApprovalTurn;
 use crate::session::step_settings::StepSettingsUpdate;
 use crate::session::tests::NeverEndingTask;
 use crate::session::tests::make_session_and_context;
@@ -8,6 +9,7 @@ use crate::session::tests::submit_steer_only;
 use crate::state::TaskKind;
 use codex_features::Feature;
 use codex_protocol::AgentPath;
+use codex_protocol::approvals::ExecApprovalKind;
 use codex_protocol::config_types::ApprovalsReviewer;
 use codex_protocol::config_types::CollaborationMode;
 use codex_protocol::config_types::ModeKind;
@@ -22,12 +24,15 @@ use codex_protocol::protocol::CodexErrorInfo;
 use codex_protocol::protocol::ErrorEvent;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::InterAgentCommunication;
+use codex_protocol::protocol::NetworkApprovalContext;
+use codex_protocol::protocol::ReviewDecision;
 use codex_protocol::protocol::ThreadSettingsOverrides;
 use codex_protocol::protocol::TurnAbortReason;
 use codex_user_input::ResolvedUserInput;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use core_test_support::test_codex::local_selections;
 use pretty_assertions::assert_eq;
+use std::time::Duration;
 use test_case::test_case;
 use uuid::Uuid;
 
@@ -57,6 +62,156 @@ async fn submit_start_only(
     )
     .await
     .expect("start-only submission should be valid")
+}
+
+async fn replace_task(session: &Arc<Session>, first: &Arc<TurnContext>) -> Arc<TurnContext> {
+    let task = NeverEndingTask::regular();
+    session
+        .spawn_task(Arc::clone(first), Vec::new(), task)
+        .await;
+    session.abort_all_tasks(TurnAbortReason::Interrupted).await;
+    let current = session
+        .new_turn_with_default_settings(first.sub_id.clone(), Default::default())
+        .await;
+    session
+        .spawn_task(Arc::clone(&current), Vec::new(), task)
+        .await;
+    current
+}
+
+#[tokio::test]
+async fn new_context_request_belongs_to_one_turn_and_window() {
+    let (session, first) = make_session_and_context().await;
+    session.request_new_context_window(&first).await;
+
+    // Recovery can reuse the public ID without inheriting the old worker's reset.
+    let next = session
+        .new_turn_with_default_settings(first.sub_id.clone(), Default::default())
+        .await;
+    assert!(!session.take_new_context_window_request(&next).await);
+    assert!(session.take_new_context_window_request(&first).await);
+    assert!(!session.take_new_context_window_request(&first).await);
+
+    session.request_new_context_window(&next).await;
+    session.advance_auto_compact_window().await;
+    assert!(!session.take_new_context_window_request(&next).await);
+}
+
+#[tokio::test]
+async fn stale_execution_cannot_close_a_reused_turn_id() {
+    let (session, first, events) = make_session_and_context_with_rx().await;
+    let current = replace_task(&session, &first).await;
+    session
+        .interrupt_turn_with_warning(
+            Arc::clone(&first),
+            EventMsg::GuardianWarning(codex_protocol::protocol::WarningEvent {
+                message: "delayed denial".into(),
+            }),
+            /*error*/ None,
+        )
+        .await;
+    while let Ok(event) = events.try_recv() {
+        assert!(!matches!(event.msg, EventMsg::GuardianWarning(_)));
+    }
+
+    assert!(
+        !session
+            .abort_turn_if_active(&first, TurnAbortReason::Interrupted, /*error*/ None)
+            .await
+    );
+    session.on_task_finished(Arc::clone(&first), Ok(None)).await;
+
+    assert!(
+        session
+            .turn_context_for_sub_id(&current.sub_id)
+            .await
+            .is_some()
+    );
+    session.abort_all_tasks(TurnAbortReason::Interrupted).await;
+}
+
+#[tokio::test]
+async fn stale_execution_approvals_follow_the_requester_or_the_serving_task() {
+    let (session, first, events) = make_session_and_context_with_rx().await;
+    let current = replace_task(&session, &first).await;
+    let cwd = first
+        .initial_environments
+        .turn_environments()
+        .next()
+        .expect("turn environment")
+        .cwd();
+    let request = |kind, network| {
+        session.request_command_approval(
+            &first,
+            kind,
+            crate::guardian::GuardianReviewContext::from(Arc::clone(&first)).model_context(),
+            "late-command".into(),
+            /*timing_call_id*/ None,
+            /*approval_id*/ None,
+            /*environment_id*/ None,
+            vec!["echo".into()],
+            cwd.clone(),
+            /*reason*/ None,
+            network,
+            /*proposed_execpolicy_amendment*/ None,
+            /*additional_permissions*/ None,
+            /*available_decisions*/ None,
+            /*command_environment*/ None,
+            /*command_approval*/ None,
+        )
+    };
+    let origin = (
+        NetworkApprovalContext {
+            host: "example.com".into(),
+            protocol: codex_protocol::approvals::NetworkApprovalProtocol::Https,
+        },
+        NetworkApprovalTurn::Originating,
+    );
+    // No replacement prompt should open for the old execution's network policy.
+    assert_eq!(
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            request(ExecApprovalKind::Command, Some(origin))
+        )
+        .await
+        .expect("stale request opened a prompt"),
+        ReviewDecision::Abort
+    );
+
+    let cancel_prompt = async || {
+        while !matches!(
+            events.recv().await.expect("prompt").msg,
+            EventMsg::ExecApprovalRequest(_)
+        ) {}
+        session
+            .resolve_exec_approval(
+                "late-command".into(),
+                Some(first.sub_id.clone()),
+                ReviewDecision::Abort,
+                /*submissions*/ None,
+            )
+            .await;
+    };
+    // Managed decisions belong to the requester. Ordinary command approvals
+    // can ask the current task to service a yielded cell.
+    for (kind, stays_active) in [
+        (ExecApprovalKind::HumanCommand, true),
+        (ExecApprovalKind::Command, false),
+    ] {
+        let (decision, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(request(kind, /*network*/ None), cancel_prompt())
+        })
+        .await
+        .unwrap_or_else(|_| panic!("no {kind:?} decision"));
+        assert_eq!(decision, ReviewDecision::Abort);
+        assert_eq!(
+            session
+                .turn_context_for_sub_id(&current.sub_id)
+                .await
+                .is_some(),
+            stays_active
+        );
+    }
 }
 
 #[tokio::test]
@@ -182,7 +337,6 @@ async fn start_only_rejects_active_turn_without_injecting() {
             .input_queue
             .get_pending_input(&session.active_turn)
             .await
-            .0
     );
 
     session.abort_all_tasks(TurnAbortReason::Interrupted).await;
@@ -259,8 +413,7 @@ async fn recovery_rejects_active_turn_without_injecting_or_applying_settings() {
         session
             .input_queue
             .get_pending_input(&session.active_turn)
-            .await
-            .0,
+            .await,
         Vec::<InputQueueEntry>::new()
     );
 
@@ -340,7 +493,6 @@ async fn start_only_rejects_current_plan_before_validating_settings() {
             .input_queue
             .get_pending_input(&session.active_turn)
             .await
-            .0
     );
 }
 
@@ -607,8 +759,7 @@ async fn automatic_admission_rechecks_plan_mode_without_committing_sparse_settin
         session
             .input_queue
             .get_pending_input(&session.active_turn)
-            .await
-            .0,
+            .await,
         Vec::<InputQueueEntry>::new()
     );
 
@@ -700,8 +851,7 @@ async fn admission_revalidates_constraints_before_committing(kind: TurnStartKind
         session
             .input_queue
             .get_pending_input(&session.active_turn)
-            .await
-            .0,
+            .await,
         Vec::<InputQueueEntry>::new()
     );
 }
@@ -855,8 +1005,7 @@ async fn suspension_prevents_a_wake_while_joining_the_worker() {
         .await
         .as_ref()
         .expect("active turn")
-        .task
-        .as_ref()
+        .task()
         .expect("running task")
         .cancellation_token
         .clone();
@@ -902,7 +1051,7 @@ async fn assert_leaves_worker_mail_queued(session: &Arc<Session>) {
     assert!(session.reserve_pending_work_turn().await.is_none());
     assert!(session.active_turn.lock().await.is_none());
     assert_eq!(
-        session.input_queue.drain_mailbox_input_items().await.0,
+        session.input_queue.drain_mailbox_input_items().await,
         vec![TurnInput::InterAgentCommunication(communication.into())]
     );
 }
@@ -1117,7 +1266,6 @@ async fn steer_preserves_request_origin(
         .input_queue
         .get_pending_input(&session.active_turn)
         .await
-        .0
         .into_iter()
         .map(|entry| entry.input)
         .collect::<Vec<_>>();
@@ -1248,7 +1396,7 @@ async fn scored_prompt_keeps_its_submission_item_id() {
         .await
         .unwrap();
     }
-    let (pending, _) = session
+    let pending = session
         .input_queue
         .get_pending_input(&session.active_turn)
         .await;

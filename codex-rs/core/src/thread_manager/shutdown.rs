@@ -4,6 +4,7 @@ use super::ThreadManager;
 use super::ThreadManagerState;
 use crate::CodexThread;
 use crate::agent::control::AgentTreeShutdownState;
+use crate::state::ActiveTurn;
 use crate::state::TaskKind;
 use codex_history::ResponseItemEnvelope;
 use codex_history::RolloutItem;
@@ -175,7 +176,7 @@ impl ThreadManager {
             let active = root.session.active_turn.lock().await;
             if active
                 .as_ref()
-                .and_then(|turn| turn.task.as_ref())
+                .and_then(ActiveTurn::task)
                 .is_some_and(|task| task.kind != TaskKind::Regular)
             {
                 return Ok(None);

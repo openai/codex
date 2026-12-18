@@ -13,7 +13,9 @@ use crate::config::Config;
 use crate::config::ConstraintResult;
 use crate::environment_selection::validate_environment_ids_and_cwds;
 use crate::exec_policy::AllowPrefixRules;
+use crate::state::ActiveTurn;
 use crate::state::RunningTask;
+use crate::state::TurnState;
 use codex_features::Feature;
 use codex_prompts::ResolvedModelMessages;
 use codex_protocol::config_types::CollaborationMode;
@@ -28,7 +30,8 @@ use codex_protocol::protocol::TurnEnvironmentSelection;
 use codex_protocol::protocol::TurnSettingsUpdate;
 use codex_protocol::protocol::TurnSettingsUpdateOutcome;
 use std::sync::Arc;
-use tokio::sync::Notify;
+use std::sync::Weak;
+use tokio::sync::Mutex;
 
 mod confirmed;
 pub(crate) use confirmed::ProposedSettings;
@@ -227,10 +230,10 @@ fn check_legacy_model_safety(
 }
 
 /// The running task and the settings its next model request will use.
-/// A later task may reuse the turn context, but has its own completion signal.
 pub(crate) struct LiveTurn {
     pub(crate) turn: Arc<TurnContext>,
-    task_done: Arc<Notify>,
+    // A later task can reuse the context, but each slot installs at most one task.
+    turn_state: Weak<Mutex<TurnState>>,
     pub(crate) current: Arc<ResolvedStepSettings>,
     pub(crate) subagent_limit: Option<usize>,
 }
@@ -243,17 +246,21 @@ impl LiveTurn {
             && current.settings.reasoning_effort == chat.settings.reasoning_effort
     }
 
-    pub(super) fn matches(&self, task: &RunningTask) -> bool {
-        Arc::ptr_eq(&self.task_done, &task.done)
-            && Arc::ptr_eq(&self.turn, &task.turn_context)
-            && !task.cancellation_token.is_cancelled()
+    pub(super) fn task<'a>(&self, active: &'a ActiveTurn) -> Option<&'a RunningTask> {
+        if self.turn_state.as_ptr() != Arc::as_ptr(&active.turn_state) {
+            return None;
+        }
+        active
+            .task()
+            .filter(|task| !task.cancellation_token.is_cancelled())
     }
 }
 
 impl Session {
     pub(crate) async fn live_turn_settings(&self, turn_id: &str) -> Option<LiveTurn> {
         let active = self.active_turn.lock().await;
-        let task = active.as_ref()?.task.as_ref()?;
+        let active = active.as_ref()?;
+        let task = active.task()?;
         let turn = &task.turn_context;
         if turn.sub_id != turn_id || task.cancellation_token.is_cancelled() {
             return None;
@@ -261,7 +268,7 @@ impl Session {
         // Read both values under the same lock used to apply a proposal.
         Some(LiveTurn {
             turn: Arc::clone(turn),
-            task_done: Arc::clone(&task.done),
+            turn_state: Arc::downgrade(&active.turn_state),
             current: turn.next_step_settings.load_full(),
             subagent_limit: match turn.multi_agent_version {
                 MultiAgentVersion::Disabled => None,
@@ -372,12 +379,9 @@ impl Session {
 
         // Confirm the task we originally targeted is still running.
         let active = self.active_turn.lock().await;
-        let Some(task) = active.as_ref().and_then(|active| active.task.as_ref()) else {
+        let Some(task) = active.as_ref().and_then(|active| target.task(active)) else {
             return TurnSettingsUpdateOutcome::TargetUnavailable;
         };
-        if !target.matches(task) {
-            return TurnSettingsUpdateOutcome::TargetUnavailable;
-        }
         // Client submissions are serialized, but a confirmed tool call can
         // publish while another update is resolving its model outside the lock.
         if !Arc::ptr_eq(current, &task.turn_context.next_step_settings.load()) {

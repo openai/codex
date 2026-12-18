@@ -189,7 +189,7 @@ impl Session {
                 return;
             };
             // Clients treat errors as terminal. A finishing turn can still succeed.
-            let interrupt = serving.task.is_some();
+            let interrupt = serving.task().is_some();
             let msg = if interrupt {
                 EventMsg::PermissionReplyError { message }
             } else {

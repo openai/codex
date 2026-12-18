@@ -8,6 +8,7 @@ use super::session::Session;
 use super::step_context::StepContext;
 use super::turn_context::TurnContext;
 use crate::agent::host::AgentRuntimeServices;
+use crate::state::ActiveTurn;
 use codex_features::Feature;
 use codex_history::ResponseItemEnvelope;
 use codex_protocol::AgentPath;
@@ -201,7 +202,7 @@ impl Session {
         input: Vec<T>,
     ) -> Result<(), Vec<T>> {
         let mut active = self.active_turn.lock().await;
-        match active.as_mut().filter(|turn| turn.finishing.is_none()) {
+        match active.as_mut().filter(|turn| !turn.is_finishing()) {
             Some(active_turn) => {
                 self.input_queue
                     .extend_pending_input_and_notify_for_turn_state(
@@ -232,7 +233,7 @@ impl Session {
         let Some(active_turn) = active.as_mut() else {
             return Err(input);
         };
-        if active_turn.task.is_none() {
+        if active_turn.task().is_none() {
             return Err(input);
         }
         self.input_queue
@@ -304,9 +305,9 @@ impl Session {
         let waking_for_mail = hosted
             && active
                 .as_ref()
-                .is_some_and(|turn| turn.from_recorded_mail && turn.task.is_none());
+                .is_some_and(|turn| turn.from_recorded_mail && turn.task().is_none());
         if !waking_for_mail
-            && let Some(active_turn) = active.as_mut().filter(|turn| turn.finishing.is_none())
+            && let Some(active_turn) = active.as_mut().filter(|turn| !turn.is_finishing())
         {
             self.input_queue
                 .extend_pending_input_and_notify_for_turn_state(
@@ -321,7 +322,7 @@ impl Session {
             active_turn.injected_mail_ids.extend(mail_ids);
             return Ok(0);
         }
-        let finishing = active.as_ref().and_then(|turn| turn.finishing.clone());
+        let finishing = active.as_ref().and_then(ActiveTurn::input_barrier);
         drop(active);
         if let Some(finishing) = finishing {
             finishing.cancelled().await;
@@ -456,7 +457,7 @@ impl Session {
             .lock()
             .await
             .as_ref()
-            .and_then(|turn| turn.finishing.clone());
+            .and_then(ActiveTurn::input_barrier);
         if let Some(finishing) = finishing {
             finishing.cancelled().await;
         }

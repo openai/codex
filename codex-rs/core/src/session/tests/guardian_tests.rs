@@ -855,8 +855,7 @@ async fn network_approval_uses_published_task_authority_within_same_turn(
         let task = active
             .as_ref()
             .expect("active turn")
-            .task
-            .as_ref()
+            .task()
             .expect("active task");
         let mut settings = task.turn_context.next_step_settings.load_full();
         update_selected_settings_for_test(Arc::make_mut(&mut settings), |selected| {

@@ -1,56 +1,26 @@
-//! Turn-scoped state, input waiters, and active turn metadata.
+//! Turn-scoped queues, request waiters and accounting shared by one execution.
 
 use std::collections::HashMap;
-use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::Mutex as SyncMutex;
 use std::sync::PoisonError;
 use std::sync::Weak;
-use tokio::sync::Mutex;
-use tokio::sync::Notify;
-use tokio_util::sync::CancellationToken;
-use tokio_util::task::AbortOnDropHandle;
-use tokio_util::task::task_tracker::TaskTrackerToken;
 
-use codex_diagnostics::GaugeGuard;
-use codex_protocol::ResponseItemId;
 use codex_protocol::dynamic_tools::DynamicToolCallResult;
 use codex_rmcp_client::ElicitationResponse;
 use rmcp::model::RequestId;
 use tokio::sync::oneshot;
 
 use super::TurnTokenUsage;
-use crate::agent::types::AgentExecutionGuard;
 use crate::elicitation::PauseGuard;
-use crate::session::SamplingInterrupt;
 use crate::session::TurnInputQueue;
 use crate::session::command_approval::CommandApproval;
-use crate::session::prompts::Prompts;
 use crate::session::step_context::StepContext;
 use crate::session::turn_context::TurnContext;
 use codex_protocol::protocol::Event;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::ReviewDecision;
 use codex_protocol::protocol::TokenUsage;
-
-/// Metadata about the currently running turn.
-pub(crate) struct ActiveTurn {
-    /// The slot's owner, retained after its task detaches to emit the terminal event.
-    pub(crate) turn_id: Option<String>,
-    /// Set only after execution admission succeeds; retained through finishing.
-    pub(crate) admitted: bool,
-    /// This turn was reserved to wake on agent mail already recorded in history.
-    pub(crate) from_recorded_mail: bool,
-    pub(crate) task: Option<RunningTask>,
-    pub(crate) sampling_interrupt: Option<SamplingInterrupt>,
-    /// Present when input admission is closed; cancelled when the final batch is recorded.
-    /// Reservations that have not started still accept inputs.
-    pub(crate) finishing: Option<CancellationToken>,
-    /// Hosted mail can leave the queue before its ID is visible in history.
-    pub(crate) injected_mail_ids: HashSet<ResponseItemId>,
-    pub(crate) prompts: Prompts,
-    pub(crate) turn_state: Arc<Mutex<TurnState>>,
-}
 
 /// Whether mailbox deliveries should still be folded into the current turn.
 ///
@@ -70,62 +40,6 @@ pub(crate) enum MailboxDeliveryPhase {
     /// The current turn already emitted a terminal answer; mailbox
     /// messages should remain queued for a later turn.
     NextTurn,
-}
-
-impl Default for ActiveTurn {
-    fn default() -> Self {
-        Self {
-            turn_id: None,
-            admitted: false,
-            from_recorded_mail: false,
-            task: None,
-            sampling_interrupt: None,
-            finishing: None,
-            injected_mail_ids: HashSet::new(),
-            prompts: Prompts::default(),
-            turn_state: Arc::new(Mutex::new(TurnState::default())),
-        }
-    }
-}
-
-impl ActiveTurn {
-    pub(crate) async fn take_pending_approval(
-        &self,
-        approval_id: &str,
-        expected_turn_id: Option<&str>,
-    ) -> Option<PendingApproval> {
-        self.turn_state
-            .lock()
-            .await
-            .remove_pending_approval(approval_id, expected_turn_id)
-            .filter(|pending| !pending.sender.is_closed())
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum TaskKind {
-    Regular,
-    Review,
-    Compact,
-}
-
-pub(crate) struct RunningTask {
-    pub(crate) span_link: Option<codex_otel::SpanLink>,
-    pub(crate) done: Arc<Notify>,
-    pub(crate) kind: TaskKind,
-    pub(crate) cancellation_token: CancellationToken,
-    /// MCP reviews can span sampling attempts and must stop even while the sampler drains.
-    pub(crate) mcp_elicitation_cancellation: CancellationToken,
-    pub(crate) handle: AbortOnDropHandle<()>,
-    pub(crate) turn_context: Arc<TurnContext>,
-    pub(crate) _agent_execution_guard: Option<AgentExecutionGuard>,
-    // Drops after the execution permit on abort. The finalizer holds it until the turn clears.
-    pub(crate) slot_released: Option<tokio_util::sync::DropGuard>,
-    /// Follows the task into whichever finalizer claims its terminal event.
-    pub(crate) outcome_handoff: Option<TaskTrackerToken>,
-    pub(crate) _diagnostics_guard: GaugeGuard,
-    // Timer recorded when the task drops to capture the full turn duration.
-    pub(crate) _timer: Option<codex_otel::Timer>,
 }
 
 /// Mutable state for a single turn.
@@ -151,9 +65,14 @@ pub(crate) struct PendingApproval {
     pub(crate) kind: codex_protocol::approvals::ExecApprovalKind,
     // A yielded cell can emit a prompt for its original turn while a later turn services it.
     pub(crate) turn_id: String,
+    pub(crate) execution: Weak<codex_extension_api::ExtensionData>,
 }
 
 impl PendingApproval {
+    pub(crate) fn requested_by(&self, turn: &TurnContext) -> bool {
+        self.execution.as_ptr() == Arc::as_ptr(&turn.extension_data)
+    }
+
     pub(crate) fn reply(self, decision: ReviewDecision) {
         let _ = self.sender.send((decision, self.command));
     }
@@ -250,7 +169,7 @@ impl TurnState {
             .map(|entry| entry.approval)
     }
 
-    fn remove_pending_approval(
+    pub(super) fn remove_pending_approval(
         &mut self,
         key: &str,
         expected_turn_id: Option<&str>,

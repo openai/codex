@@ -921,12 +921,9 @@ impl Session {
         value: String,
     ) {
         let active = self.active_turn.lock().await;
-        let Some(turn) = active.as_ref().filter(|turn| turn.finishing.is_none()) else {
-            return;
-        };
-        let Some(task) = turn
-            .task
+        let Some(task) = active
             .as_ref()
+            .and_then(ActiveTurn::task)
             .filter(|task| task.turn_context.sub_id == turn_id)
         else {
             return;
@@ -1010,10 +1007,8 @@ impl Session {
         } else {
             Some(self.services.extensions.admit_turn_start()?)
         };
-        let active_turn = active_turn.insert(ActiveTurn {
-            from_recorded_mail,
-            ..Default::default()
-        });
+        let active_turn = active_turn.insert(ActiveTurn::default());
+        active_turn.from_recorded_mail = from_recorded_mail;
         let previous_options = if has_trigger_turn {
             Default::default()
         } else {
@@ -1093,7 +1088,7 @@ impl Session {
     ) -> bool {
         let mut active_turn_guard = self.active_turn.lock().await;
         if let Some(active_turn) = active_turn_guard.as_ref()
-            && active_turn.task.is_none()
+            && active_turn.task().is_none()
             && Arc::ptr_eq(&active_turn.turn_state, turn_state)
         {
             *active_turn_guard = None;
@@ -1149,7 +1144,7 @@ impl Session {
             return Err(NotSubmittedReason::NoActiveTurn);
         };
 
-        let Some(active_task) = active_turn.task.as_ref() else {
+        let Some(active_task) = active_turn.task() else {
             return Err(NotSubmittedReason::NoActiveTurn);
         };
         let active_turn_id = &active_task.turn_context.sub_id;

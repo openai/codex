@@ -96,7 +96,7 @@ pub(super) async fn update(
     // restart. Reservations and finishing turns have no interrupted work to continue.
     if active_turn
         .as_ref()
-        .is_none_or(|active_turn| active_turn.task.is_none())
+        .is_none_or(|active_turn| active_turn.task().is_none())
     {
         session.state.lock().await.last_started_turn_id = None;
     }

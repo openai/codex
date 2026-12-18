@@ -39,7 +39,7 @@ impl Session {
         &self,
     ) -> Option<(String, crate::TurnStartOptions, TurnEnvironmentSelection)> {
         let active = self.active_turn.lock().await;
-        let task = active.as_ref()?.task.as_ref()?;
+        let task = active.as_ref()?.task()?;
         if !task.is_recovery_candidate() {
             return None;
         }

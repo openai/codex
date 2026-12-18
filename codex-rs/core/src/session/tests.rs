@@ -6089,21 +6089,32 @@ async fn settings_checkpoint_waits_for_accepted_settings_persistence() {
     );
 }
 
-#[test_case(None; "idle")]
-#[test_case(Some(ActiveTurn::default()); "reserved turn")]
-#[test_case(Some(ActiveTurn {
-    finishing: Some(tokio_util::sync::CancellationToken::new()),
-    ..Default::default()
-}); "finishing turn")]
+enum SettingsTurn {
+    Idle,
+    Reserved,
+    Finishing,
+}
+
+#[test_case(SettingsTurn::Idle; "idle")]
+#[test_case(SettingsTurn::Reserved; "reserved turn")]
+#[test_case(SettingsTurn::Finishing; "finishing turn")]
 #[tokio::test]
 async fn standalone_settings_invalidate_continuation_before_delivering_acceptance(
-    active_turn: Option<ActiveTurn>,
+    phase: SettingsTurn,
 ) {
     let (mut session, turn_context) = make_session_and_context().await;
     let (tx, rx) = async_channel::bounded(1);
     session.tx_event = tx;
     session.state.lock().await.last_started_turn_id = Some("superseded-turn".into());
-    *session.active_turn.lock().await = active_turn;
+    *session.active_turn.lock().await = match phase {
+        SettingsTurn::Idle => None,
+        SettingsTurn::Reserved => Some(ActiveTurn::default()),
+        SettingsTurn::Finishing => {
+            let mut turn = ActiveTurn::default();
+            crate::state::leave_finishing(&mut turn, &turn_context);
+            Some(turn)
+        }
+    };
     session
         .tx_event
         .send(Event {
@@ -12008,7 +12019,7 @@ impl SessionTask for ExtensionInterruptedTask {
     ) -> SessionTaskResult {
         session
             .interrupt_turn_with_warning(
-                &ctx.sub_id,
+                Arc::clone(&ctx),
                 EventMsg::Warning(codex_protocol::protocol::WarningEvent {
                     message: "extension interrupted this turn".into(),
                 }),
@@ -12433,7 +12444,7 @@ async fn extension_interrupt_survives_the_calling_runtime() {
         runtime.block_on(async move {
             session_for_review
                 .interrupt_turn_with_warning(
-                    &tc.sub_id,
+                    Arc::clone(&tc),
                     EventMsg::Warning(codex_protocol::protocol::WarningEvent {
                         message: "extension interrupted this turn".into(),
                     }),
@@ -12973,17 +12984,14 @@ async fn queue_only_mailbox_mail_waits_for_next_turn_after_answer_boundary() {
         "queue-only mailbox mail should stay buffered once the current turn emitted its answer"
     );
     assert_eq!(
-        sess.input_queue
-            .get_pending_input(&sess.active_turn)
-            .await
-            .0,
+        sess.input_queue.get_pending_input(&sess.active_turn).await,
         Vec::new()
     );
 
     sess.abort_all_tasks(TurnAbortReason::Replaced).await;
 
     assert_eq!(
-        (sess.input_queue.get_pending_input(&sess.active_turn).await).0,
+        sess.input_queue.get_pending_input(&sess.active_turn).await,
         vec![TurnInput::InterAgentCommunication(communication.into()).into()],
     );
 }
@@ -13083,7 +13091,7 @@ async fn active_turn_keeps_first_root_when_mail_coalesces(inherited_root: Option
     }
 
     assert_eq!(
-        (sess.input_queue.get_pending_input(&sess.active_turn).await).0,
+        sess.input_queue.get_pending_input(&sess.active_turn).await,
         vec![
             TurnInput::InterAgentCommunication(first.into()).into(),
             TurnInput::InterAgentCommunication(second.into()).into(),
@@ -13133,7 +13141,7 @@ async fn steered_input_reopens_mailbox_delivery_for_current_turn() {
     assert!(matches!(submission, TurnInputSubmission::Steered { .. }));
 
     assert_eq!(
-        (sess.input_queue.get_pending_input(&sess.active_turn).await).0,
+        sess.input_queue.get_pending_input(&sess.active_turn).await,
         vec![
             TurnInput::UserInput {
                 metadata: crate::session::UserInputMetadata {
@@ -13189,7 +13197,7 @@ async fn stale_defer_mailbox_delivery_does_not_override_steered_input() {
         .await;
 
     assert_eq!(
-        (sess.input_queue.get_pending_input(&sess.active_turn).await).0,
+        sess.input_queue.get_pending_input(&sess.active_turn).await,
         vec![
             TurnInput::UserInput {
                 metadata: crate::session::UserInputMetadata {
@@ -13261,7 +13269,7 @@ async fn tool_calls_reopen_mailbox_delivery_for_current_turn() {
     assert!(output.needs_follow_up);
     assert!(output.tool_future.is_some());
     assert_eq!(
-        (sess.input_queue.get_pending_input(&sess.active_turn).await).0,
+        sess.input_queue.get_pending_input(&sess.active_turn).await,
         vec![TurnInput::InterAgentCommunication(communication.into()).into()],
     );
 }

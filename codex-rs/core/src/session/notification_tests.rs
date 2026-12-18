@@ -118,14 +118,13 @@ async fn task_finish_preserves_notification_budget_and_queued_user_input() {
     let finish = session.on_task_finished(Arc::clone(&turn), /*task_result*/ Ok(None));
     let late = vec![notification("late notification".to_string())];
     tokio::join!(finish, async {
-        while session
+        while !session
             .active_turn
             .lock()
             .await
             .as_ref()
             .expect("turn remains active while final recording is blocked")
-            .finishing
-            .is_none()
+            .is_finishing()
         {
             tokio::task::yield_now().await;
         }

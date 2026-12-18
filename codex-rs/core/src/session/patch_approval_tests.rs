@@ -19,7 +19,7 @@ async fn patch_approval_cancel_only_interrupts_its_requesting_turn() -> anyhow::
         Arc::clone(&first.config),
         submissions,
     ));
-    let request_patch = |turn: Arc<TurnContext>| {
+    let request_patch = |turn: Arc<TurnContext>, origin: Arc<TurnContext>| {
         let session = Arc::clone(&session);
         tokio::spawn(async move {
             session
@@ -34,7 +34,7 @@ async fn patch_approval_cancel_only_interrupts_its_requesting_turn() -> anyhow::
                 .await;
             session
                 .request_patch_approval(
-                    &turn,
+                    &origin,
                     CALL_ID.into(),
                     HashMap::new(),
                     /*reason*/ None,
@@ -60,16 +60,33 @@ async fn patch_approval_cancel_only_interrupts_its_requesting_turn() -> anyhow::
             .await
     };
 
-    let first_waiter = request_patch(Arc::clone(&first));
+    let first_waiter = request_patch(Arc::clone(&first), Arc::clone(&first));
     cancel_first_at_next_prompt().await?;
     assert_eq!(first_waiter.await?, ReviewDecision::Abort);
+    let aborted = recv_terminal_event(&events, TerminalEventKind::TurnAborted).await;
+    assert_eq!(aborted.id, first.sub_id);
+
+    // A yielded cell can still request approval when recovery reuses its public ID.
+    let recovered = session
+        .new_turn_with_default_settings(first.sub_id.clone(), Default::default())
+        .await;
+    let late = request_patch(Arc::clone(&recovered), Arc::clone(&first));
+    cancel_first_at_next_prompt().await?;
+    assert_eq!(late.await?, ReviewDecision::Abort);
+    assert!(
+        session
+            .turn_context_for_sub_id(&first.sub_id)
+            .await
+            .is_some()
+    );
+    thread.submit(Op::Interrupt).await?;
     let aborted = recv_terminal_event(&events, TerminalEventKind::TurnAborted).await;
     assert_eq!(aborted.id, first.sub_id);
 
     let second = session
         .new_turn_with_default_settings("next".into(), Default::default())
         .await;
-    let second_waiter = request_patch(Arc::clone(&second));
+    let second_waiter = request_patch(Arc::clone(&second), Arc::clone(&second));
     // Both turns used the same call ID. Replay the first reply while the second prompt is open.
     cancel_first_at_next_prompt().await?;
     thread

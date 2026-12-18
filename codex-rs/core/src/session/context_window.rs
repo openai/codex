@@ -1,9 +1,30 @@
 use super::session::Session;
 use super::turn_context::TurnContext;
 use crate::config::Config;
+use codex_protocol::ContextWindowId;
 use codex_protocol::config_types::AutoCompactTokenLimitScope;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::openai_models::ModelInfo;
+
+// A worker can stop between calling new_context and taking its next step.
+// Keep the request on that execution so the next turn cannot reset its own history.
+struct RequestedReset(ContextWindowId);
+
+impl Session {
+    pub(crate) async fn request_new_context_window(&self, turn: &TurnContext) {
+        let state = self.state.lock().await;
+        let window = state.auto_compact_window_ids().window_id.clone();
+        turn.extension_data.insert(RequestedReset(window));
+    }
+
+    pub(super) async fn take_new_context_window_request(&self, turn: &TurnContext) -> bool {
+        let Some(request) = turn.extension_data.remove::<RequestedReset>() else {
+            return false;
+        };
+        // Compaction may already have opened a new window.
+        self.state.lock().await.auto_compact_window_ids().window_id == request.0
+    }
+}
 
 #[derive(Debug)]
 pub(crate) struct ContextWindowTokenStatus {

@@ -115,10 +115,10 @@ impl Session {
         let mut state = self.state.lock().await;
         let config = &mut state.session_configuration;
         if cancellation.is_cancelled()
-            || !active
+            || active
                 .as_ref()
-                .and_then(|a| a.task.as_ref())
-                .is_some_and(|task| target.matches(task))
+                .and_then(|active| target.task(active))
+                .is_none()
         {
             return Err("This proposal is no longer active.".into());
         }

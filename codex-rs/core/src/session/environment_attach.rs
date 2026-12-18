@@ -8,6 +8,7 @@ use super::new_submission_id;
 use super::thread_settings;
 use crate::CodexThread;
 use crate::environment_selection::validate_environment_ids_and_cwds;
+use crate::state::ActiveTurn;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::Result as CodexResult;
 use codex_protocol::protocol::TurnEnvironmentRequest;
@@ -86,7 +87,7 @@ impl Session {
         let mut state = self.state.lock().await;
         let task = active
             .as_ref()
-            .and_then(|active| active.task.as_ref())
+            .and_then(ActiveTurn::task)
             .filter(|task| {
                 task.turn_context.sub_id == turn_id && !task.cancellation_token.is_cancelled()
             })
