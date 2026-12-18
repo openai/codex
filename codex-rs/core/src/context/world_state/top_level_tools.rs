@@ -2,12 +2,14 @@
 //! Missing state starts a fresh catalog; this section does not migrate legacy history.
 //! An incremental update sends the configured hint once before its first namespace declaration.
 //! Tools that move to deferred discovery are listed separately from unavailable tools.
+//! Only a complete withdrawn namespace with an identical retained declaration can return by name.
 //! Metrics count rendered tool deltas and measure replacement description bytes.
 
 use super::PreviousSectionState;
 use super::SectionTransition;
 use super::WorldStateHash;
 use super::WorldStateSection;
+use super::WorldStateSnapshot;
 use super::WorldStateUpdate;
 use super::WorldStateUpdateContent;
 use crate::context::ContextualUserFragment;
@@ -16,6 +18,8 @@ use crate::tools::router::ToolRouter;
 use codex_code_mode::ExecDefinition;
 use codex_code_mode::ExecDefinitions;
 use codex_code_mode::PUBLIC_TOOL_NAME;
+use codex_context_fragments::AnnotatedContent;
+use codex_context_fragments::RenderedFragment;
 use codex_extension_api::ExtensionData;
 use codex_extension_api::ExtensionMetrics;
 use codex_otel::EXEC_TOOL_ENTRY_UPDATES_METRIC;
@@ -32,6 +36,8 @@ use codex_protocol::models::ContentItemKind;
 use codex_protocol::models::ContentItemMetadata;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::models::input_text;
+use codex_protocol::protocol::TOOLS_CLOSE_TAG;
+use codex_protocol::protocol::TOOLS_OPEN_TAG;
 use codex_tools::ToolName;
 use codex_tools::ToolSpec;
 use codex_utils_cached_str::CodexCachedStr;
@@ -46,6 +52,9 @@ use std::sync::Arc;
 const ACTION_ADDED: &str = "added";
 const ACTION_REMOVED: &str = "removed";
 const ACTION_SCHEMA_CHANGED: &str = "schema_changed";
+const NAMESPACE_TOOL_TYPE: &str = "namespace";
+const TOOL_TYPE_FIELD: &str = "type";
+const WITHDRAWN_NAMESPACES_KEY: &str = "withdrawn";
 
 /// A single turn-local entry. Only the ordered specs determine serialization and hashes.
 /// Routes, metrics, and granular exec updates still come from each captured step.
@@ -62,20 +71,28 @@ pub(crate) struct TopLevelToolsState {
     tool_router: Option<Arc<ToolRouter>>,
     code_mode_available: bool,
     metrics: Option<Arc<dyn ExtensionMetrics>>,
+    direct_tool_namespace_updates: bool,
+    /// History matches belong to this step, indexed by the immutable cached definitions.
+    retained_declarations: Vec<bool>,
     /// Whether this captured step uses granular exec catalog updates.
     incremental_exec_tools: bool,
     /// Diffable entries for the current CodeModeOnly catalog; absent in other tool modes.
     exec_definitions: Option<Arc<ExecDefinitions>>,
 }
 
-/// Ordinary catalogs keep their landed flat format; exec mode adds its own comparison state.
+/// Keep the flat format unless exec entries or whole-namespace withdrawals need tracking.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub(crate) enum TopLevelToolsSnapshot {
-    WithExec {
+    WithUpdates {
         tools: BTreeMap<String, WorldStateHash>,
-        /// Stable entry keys and definition hashes, retained while exec is unavailable.
-        exec: BTreeMap<String, WorldStateHash>,
+        /// Digests of whole direct namespaces withdrawn in this window.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        withdrawn: BTreeMap<String, WorldStateHash>,
+        /// A known exec baseline can be empty while exec is hidden. A withdrawal
+        /// alone does not establish one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        exec: Option<BTreeMap<String, WorldStateHash>>,
         /// Recorded only when exec is advertised, even if its helper list is empty.
         exec_helpers: Option<WorldStateHash>,
     },
@@ -158,10 +175,103 @@ impl TopLevelToolsState {
             tool_router: Some(router),
             code_mode_available,
             metrics: Some(metrics),
+            direct_tool_namespace_updates: false,
+            retained_declarations: Vec::new(),
             incremental_exec_tools: exec_definitions.is_some(),
             exec_definitions,
         })
     }
+
+    /// Prefix replacement carries forward the live checkpoint. Drop fingerprints
+    /// whose direct declarations did not survive in the rebuilt prefix or its suffix.
+    pub(crate) fn prune_withdrawals<'a>(
+        baseline: &mut WorldStateSnapshot,
+        history: impl Iterator<Item = &'a ResponseItem>,
+    ) {
+        let Some(section) = baseline
+            .sections
+            .get_mut(Self::ID)
+            .and_then(Value::as_object_mut)
+        else {
+            return;
+        };
+        let Some(withdrawn) = section
+            .get_mut(WITHDRAWN_NAMESPACES_KEY)
+            .and_then(Value::as_object_mut)
+        else {
+            return;
+        };
+        let declared = history
+            .flat_map(|item| match item {
+                ResponseItem::AdditionalTools { tools, .. } => tools.as_ref(),
+                _ => &[],
+            })
+            .filter(|spec| spec[TOOL_TYPE_FIELD] == NAMESPACE_TOOL_TYPE)
+            .filter_map(|spec| spec["name"].as_str())
+            .collect::<BTreeSet<_>>();
+        withdrawn.retain(|name, _| declared.contains(name.as_str()));
+        if withdrawn.is_empty() {
+            section.remove(WITHDRAWN_NAMESPACES_KEY);
+        }
+    }
+
+    /// Check history once while it is available. The renderer separately checks
+    /// that the entire namespace matches the withdrawal checkpoint.
+    pub(crate) fn prepare_direct_tool_namespace_updates<'a>(
+        &mut self,
+        previous: Option<&WorldStateSnapshot>,
+        history: impl DoubleEndedIterator<Item = &'a ResponseItem>,
+    ) {
+        self.direct_tool_namespace_updates = true;
+        let Some(withdrawn) = previous
+            .and_then(|state| state.section(Self::ID))
+            .and_then(|section| section.get(WITHDRAWN_NAMESPACES_KEY))
+            .and_then(Value::as_object)
+        else {
+            return;
+        };
+        let definitions = &self.declarations.definitions;
+        let mut pending = BTreeMap::new();
+        for (index, definition) in definitions.iter().enumerate() {
+            let name = definition_name(definition);
+            if withdrawn.contains_key(name) {
+                pending.insert(name, index);
+            }
+        }
+        if pending.is_empty() {
+            return;
+        }
+        self.retained_declarations = vec![false; definitions.len()];
+        for item in history.rev() {
+            if pending.is_empty() {
+                break;
+            }
+            let declarations = match item {
+                ResponseItem::AdditionalTools { tools, .. } => tools.as_ref(),
+                ResponseItem::ToolSearchOutput { tools, .. } => tools.as_slice(),
+                _ => continue,
+            };
+            for prior in declarations.iter().rev() {
+                if let Some(name) = prior["name"].as_str()
+                    && let Some(index) = pending.remove(name)
+                {
+                    self.retained_declarations[index] =
+                        matches!(item, ResponseItem::AdditionalTools { .. })
+                            && &definitions[index] == prior;
+                }
+            }
+        }
+    }
+}
+
+// Include the header and every member, even if the last update only published a subset.
+fn namespace_hash(name: &str, hashes: &BTreeMap<String, WorldStateHash>) -> WorldStateHash {
+    let prefix = format!("{name}.");
+    let members = hashes
+        .range(prefix.clone()..)
+        .take_while(|(key, _)| key.starts_with(&prefix))
+        .collect::<BTreeMap<_, _>>();
+    WorldStateHash::from_json(&serde_json::json!([hashes.get(name), members]))
 }
 
 // Input comes from create_tools_json_for_responses_lite: namespaces and their members have
@@ -171,9 +281,11 @@ impl TopLevelToolsState {
     reason = "the Responses Lite serializer gives every declaration a name or type"
 )]
 fn definition_name(definition: &Value) -> &str {
-    definition["name"]
-        .as_str()
-        .unwrap_or_else(|| definition["type"].as_str().expect("serialized tool type"))
+    definition["name"].as_str().unwrap_or_else(|| {
+        definition[TOOL_TYPE_FIELD]
+            .as_str()
+            .expect("serialized tool type")
+    })
 }
 
 fn record_changed_tool_metrics(
@@ -218,48 +330,62 @@ impl WorldStateSection for TopLevelToolsState {
         &self,
         previous: PreviousSectionState<'_, Self::Snapshot>,
     ) -> SectionTransition<Self::Snapshot> {
-        let (previous, previous_exec, previous_exec_helpers) = match previous {
-            PreviousSectionState::Known(TopLevelToolsSnapshot::WithExec {
+        let (previous, previous_exec, previous_exec_helpers, withdrawn) = match previous {
+            PreviousSectionState::Known(TopLevelToolsSnapshot::WithUpdates {
                 tools,
                 exec,
                 exec_helpers,
-            }) => (Some(tools), Some(exec), exec_helpers.as_ref()),
+                withdrawn,
+            }) => (
+                Some(tools),
+                exec.as_ref(),
+                exec_helpers.as_ref(),
+                Some(withdrawn),
+            ),
             PreviousSectionState::Known(TopLevelToolsSnapshot::ToolsOnly(tools)) => {
-                (Some(tools), None, None)
+                (Some(tools), None, None, None)
             }
-            PreviousSectionState::Absent | PreviousSectionState::Unknown => (None, None, None),
+            PreviousSectionState::Absent | PreviousSectionState::Unknown => {
+                (None, None, None, None)
+            }
         };
         // Only an advertised CodeModeOnly exec declaration gets granular updates.
         let exec_catalog = self.exec_definitions.as_deref().and_then(|definitions| {
             self.declarations.definitions.iter().find_map(|namespace| {
-                if namespace["type"] != "namespace"
+                if namespace[TOOL_TYPE_FIELD] != NAMESPACE_TOOL_TYPE
                     || namespace["name"] != DEFAULT_FUNCTION_NAMESPACE
                 {
                     return None;
                 }
-                let exec = namespace["tools"]
-                    .as_array()?
-                    .iter()
-                    .find(|tool| tool["type"] == "custom" && tool["name"] == PUBLIC_TOOL_NAME)?;
+                let exec = namespace["tools"].as_array()?.iter().find(|tool| {
+                    tool[TOOL_TYPE_FIELD] == "custom" && tool["name"] == PUBLIC_TOOL_NAME
+                })?;
                 Some((namespace, exec, definitions))
             })
         });
         let manages_exec = exec_catalog.is_some();
-        let mut updates = self.render_declaration_updates(previous, manages_exec);
-        self.append_removed_tools(previous, &mut updates);
-        let snapshot = if self.incremental_exec_tools {
-            let exec_helpers = exec_catalog.map(|(_, _, definitions)| {
-                WorldStateHash::from_json(&Value::String(definitions.helper_signatures.clone()))
-            });
-            let exec = self.append_exec_updates(
+        let mut withdrawn = withdrawn
+            .filter(|_| self.direct_tool_namespace_updates)
+            .cloned()
+            .unwrap_or_default();
+        let mut updates = self.render_declaration_updates(previous, &mut withdrawn, manages_exec);
+        self.append_removed_tools(previous, &mut withdrawn, &mut updates);
+        let exec_helpers = exec_catalog.map(|(_, _, definitions)| {
+            WorldStateHash::from_json(&Value::String(definitions.helper_signatures.clone()))
+        });
+        let exec = self.incremental_exec_tools.then(|| {
+            self.append_exec_updates(
                 previous,
                 previous_exec,
                 previous_exec_helpers == exec_helpers.as_ref(),
                 exec_catalog,
                 &mut updates,
-            );
-            TopLevelToolsSnapshot::WithExec {
+            )
+        });
+        let snapshot = if exec.is_some() || !withdrawn.is_empty() {
+            TopLevelToolsSnapshot::WithUpdates {
                 tools: self.declarations.hashes.clone(),
+                withdrawn,
                 exec,
                 exec_helpers,
             }
@@ -274,7 +400,7 @@ impl WorldStateSection for TopLevelToolsState {
                     return false;
                 };
                 matches!(item.as_ref(), ResponseItem::AdditionalTools { tools, .. }
-                    if tools.iter().any(|tool| tool["type"] == "namespace"))
+                    if tools.iter().any(|tool| tool[TOOL_TYPE_FIELD] == NAMESPACE_TOOL_TYPE))
             })
         {
             updates.insert(
@@ -294,16 +420,19 @@ impl TopLevelToolsState {
     fn render_declaration_updates(
         &self,
         previous: Option<&BTreeMap<String, WorldStateHash>>,
+        withdrawn: &mut BTreeMap<String, WorldStateHash>,
         manages_exec: bool,
     ) -> Vec<WorldStateUpdate> {
         let changed = |name: &str| {
             previous.and_then(|previous| previous.get(name)) != self.declarations.hashes.get(name)
         };
         let mut namespace_updates = Vec::new();
+        let mut added_namespaces = Vec::new();
         let mut tools = Vec::new();
         // Tool declarations: collect changed standalone tools and namespace members.
-        for definition in &self.declarations.definitions {
+        for (index, definition) in self.declarations.definitions.iter().enumerate() {
             let name = definition_name(definition);
+            let digest = withdrawn.remove(name);
             let Some(members) = definition["tools"].as_array() else {
                 if changed(name) {
                     record_changed_tool_metrics(
@@ -316,6 +445,9 @@ impl TopLevelToolsState {
                 }
                 continue;
             };
+            let by_name = self.retained_declarations.get(index) == Some(&true)
+                && digest
+                    .is_some_and(|saved| saved == namespace_hash(name, &self.declarations.hashes));
             let mut changed_members = Vec::new();
             for tool in members {
                 let tool_name = format!("{name}.{}", definition_name(tool));
@@ -329,10 +461,14 @@ impl TopLevelToolsState {
                         previous,
                         self.metrics.as_deref(),
                     );
-                    changed_members.push(tool.clone());
+                    if !by_name {
+                        changed_members.push(tool.clone());
+                    }
                 }
             }
-            if !changed_members.is_empty() {
+            if by_name {
+                added_namespaces.push(name.to_owned());
+            } else if !changed_members.is_empty() {
                 let mut namespace = definition.clone();
                 namespace["tools"] = Value::Array(changed_members);
                 tools.push(namespace);
@@ -370,6 +506,13 @@ impl TopLevelToolsState {
                 },
             ));
         }
+        if !added_namespaces.is_empty() {
+            updates.push(WorldStateUpdate::prefix_item(namespace_notice(
+                IncrementalToolsUpdate::DIRECT_NAMESPACES_RESTORED,
+                self.messages.added_direct_tool_namespaces_header.as_str(),
+                &added_namespaces,
+            )));
+        }
         updates.extend(namespace_updates);
         updates
     }
@@ -378,6 +521,7 @@ impl TopLevelToolsState {
     fn append_removed_tools(
         &self,
         previous: Option<&BTreeMap<String, WorldStateHash>>,
+        withdrawn: &mut BTreeMap<String, WorldStateHash>,
         updates: &mut Vec<WorldStateUpdate>,
     ) {
         if let Some(previous) = previous {
@@ -413,6 +557,24 @@ impl TopLevelToolsState {
                 !key.split_once('.')
                     .is_some_and(|(ns, _)| namespaces.contains(ns))
             });
+            if self.direct_tool_namespace_updates {
+                let mut removed = Vec::new();
+                namespaces.retain(|name| {
+                    if *name == DEFAULT_FUNCTION_NAMESPACE {
+                        return true;
+                    }
+                    withdrawn.insert(name.to_string(), namespace_hash(name, previous));
+                    removed.push(name.to_string());
+                    false
+                });
+                if !removed.is_empty() {
+                    updates.push(WorldStateUpdate::item(namespace_notice(
+                        IncrementalToolsUpdate::DIRECT_NAMESPACES_REMOVED,
+                        self.messages.removed_direct_tool_namespaces_header.as_str(),
+                        &removed,
+                    )));
+                }
+            }
             if !namespaces.is_empty() || !tools.is_empty() || !deferred.is_empty() {
                 updates.push(
                     WorldStateUpdate::fragment(RemovedTools {
@@ -626,6 +788,8 @@ pub(crate) struct IncrementalToolsUpdate<'a>(pub(crate) Cow<'a, str>);
 
 impl IncrementalToolsUpdate<'_> {
     pub(crate) const KIND: &str = "tools.incremental_update";
+    pub(crate) const DIRECT_NAMESPACES_REMOVED: &str = "tools.direct_namespaces_removed";
+    pub(crate) const DIRECT_NAMESPACES_RESTORED: &str = "tools.direct_namespaces_restored";
 }
 
 impl ContextualUserFragment for IncrementalToolsUpdate<'_> {
@@ -722,6 +886,16 @@ impl ContextualUserFragment for RemovedTools {
         }
         input_text(body)
     }
+}
+
+fn namespace_notice(kind: &str, header: &str, names: &[String]) -> ResponseItem {
+    let names = names.join("\n- ");
+    let content = AnnotatedContent::text(
+        format!("{TOOLS_OPEN_TAG}\n{header}\n- {names}\n{TOOLS_CLOSE_TAG}"),
+        ContentItemKind(kind.to_string()),
+        ContentItemMetadata::harness(),
+    );
+    RenderedFragment::new("developer", content).into()
 }
 
 /// Render a nonempty batch of complete replacement definitions with the exec update hint.

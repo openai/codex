@@ -490,7 +490,10 @@ pub(super) async fn prepare_forked_history(
             content.retain_mut(|content_item| {
                 if matches!(
                     content_item.kind().as_str(),
-                    BaseInstructionsFragment::KIND | IncrementalToolsUpdate::KIND
+                    BaseInstructionsFragment::KIND
+                        | IncrementalToolsUpdate::KIND
+                        | IncrementalToolsUpdate::DIRECT_NAMESPACES_REMOVED
+                        | IncrementalToolsUpdate::DIRECT_NAMESPACES_RESTORED
                 ) {
                     return preserve_context_baselines;
                 }

@@ -6,6 +6,11 @@ use codex_core::StartThreadOptions;
 use codex_core::TurnInputRequest;
 use codex_features::Feature;
 use codex_login::CodexAuth;
+use codex_protocol::dynamic_tools::DynamicToolFunctionSpec;
+use codex_protocol::dynamic_tools::DynamicToolNamespaceSpec;
+use codex_protocol::dynamic_tools::DynamicToolNamespaceTool;
+use codex_protocol::dynamic_tools::DynamicToolSpec;
+use codex_protocol::openai_models::IncrementalToolMessages;
 use codex_protocol::openai_models::ToolMode;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::Op;
@@ -52,6 +57,149 @@ fn builder(incremental_tools: bool, token_budget: bool) -> TestCodexBuilder {
             config.model_auto_compact_token_limit = Some(100_000);
             config.code_mode.disable_in_process_fallback = true;
         })
+}
+
+#[test_case(false; "bundled")]
+#[test_case(true; "catalog_headers")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn direct_tool_namespace_updates_require_a_retained_complete_declaration(
+    catalog_headers: bool,
+) -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let server = responses::start_mock_server().await;
+    let done = |id: &str| responses::sse(vec![responses::ev_completed(id)]);
+    let mock = responses::mount_sse_sequence(
+        &server,
+        vec![
+            done("initial"),
+            done("removed"),
+            done("resumed"),
+            done("same"),
+            done("removed-again"),
+            done("changed"),
+            done("withdrawn"),
+            done("partial"),
+            done("before-compact"),
+            responses::sse(vec![
+                json!({"type": "response.output_item.done", "item": {"type": "compaction", "encrypted_content": "COMPACTED_HISTORY"}}),
+                responses::ev_completed("compact"),
+            ]),
+            done("fresh-window"),
+            done("returned"),
+        ],
+    ).await;
+    let session = || {
+        builder(/*incremental_tools*/ true, /*token_budget*/ false)
+            .with_model_info_override("gpt-5.4", move |model| {
+                model.tool_mode = Some(ToolMode::Direct);
+                if catalog_headers {
+                    model
+                        .model_messages
+                        .get_or_insert_default()
+                        .tools
+                        .get_or_insert_default()
+                        .incremental_tools = Some(IncrementalToolMessages {
+                        added_direct_tool_namespaces_header: Some(
+                            "Catalog namespaces added:".into(),
+                        ),
+                        removed_direct_tool_namespaces_header: Some(
+                            "Catalog namespaces removed:".into(),
+                        ),
+                        ..Default::default()
+                    });
+                }
+            })
+            .with_config(|config| {
+                config.allow_persistent_dynamic_tool_updates = true;
+                config
+                    .features
+                    .enable(Feature::DirectToolNamespaceUpdates)
+                    .expect("enable direct tool namespace updates");
+            })
+    };
+    let catalog = |members: &[(&str, &str)]| {
+        vec![DynamicToolSpec::Namespace(DynamicToolNamespaceSpec {
+            name: "books".into(),
+            description: "Book tools.".into(),
+            tools: members
+                .iter()
+                .map(|(name, description)| {
+                    DynamicToolNamespaceTool::Function(DynamicToolFunctionSpec {
+                        name: (*name).into(),
+                        description: (*description).into(),
+                        input_schema: json!({"type": "object", "properties": {}}),
+                        output_schema: None,
+                        defer_loading: false,
+                    })
+                })
+                .collect(),
+        })]
+    };
+    let title = ("title", "Read the title.");
+    let initial = catalog(&[title, ("notes", "Read the notes.")]);
+    let mut test = session().build_with_auto_env(&server).await?;
+    test.codex.replace_dynamic_tools(initial.clone()).await?;
+    test.submit_turn("Connect the library.").await?;
+    test.codex.replace_dynamic_tools(Vec::new()).await?;
+    test.submit_text_turn("Disconnect the library.").await?;
+    test = session().restart_with_auto_env(&server, &test).await?;
+    test.submit_text_turn("Continue without the library.")
+        .await?;
+    test.codex.replace_dynamic_tools(initial).await?;
+    test.submit_text_turn("Reconnect the same library.").await?;
+    test.codex.replace_dynamic_tools(Vec::new()).await?;
+    test.submit_text_turn("Disconnect again.").await?;
+    test.codex
+        .replace_dynamic_tools(catalog(&[title, ("notes", "Read private notes.")]))
+        .await?;
+    test.submit_text_turn("Connect with updated instructions.")
+        .await?;
+    test.codex.replace_dynamic_tools(Vec::new()).await?;
+    test.submit_text_turn("Disconnect the library.").await?;
+    test.codex.replace_dynamic_tools(catalog(&[title])).await?;
+    test.submit_text_turn("Reconnect with titles only.").await?;
+    test.codex.replace_dynamic_tools(Vec::new()).await?;
+    test.submit_text_turn("Disconnect before compacting.")
+        .await?;
+    test.codex.submit(Op::Compact).await?;
+    wait_for_event(&test.codex, |event| {
+        matches!(event, EventMsg::TurnComplete(_))
+    })
+    .await;
+    test.submit_text_turn("Continue in the new window.").await?;
+    test.codex.replace_dynamic_tools(catalog(&[title])).await?;
+    test.submit_text_turn("Reconnect the library.").await?;
+
+    let requests = mock.requests();
+    assert!(requests[1].has_content_kinds(&["tools.direct_namespaces_removed"]));
+    assert!(requests[3].has_content_kinds(&["tools.direct_namespaces_restored"]));
+    assert!(requests[5].has_content_kinds(&["tools.incremental_update"]));
+    assert_eq!(
+        requests[3].inputs_of_type("additional_tools"),
+        requests[0].inputs_of_type("additional_tools")
+    );
+    if catalog_headers {
+        assert!(
+            requests[1].has_message_with_input_texts("developer", |texts| {
+                texts == ["<tools>\nCatalog namespaces removed:\n- books\n</tools>"]
+            })
+        );
+        assert!(
+            requests[3].has_message_with_input_texts("developer", |texts| {
+                texts == ["<tools>\nCatalog namespaces added:\n- books\n</tools>"]
+            })
+        );
+    } else {
+        insta::assert_snapshot!(
+            "direct_tool_namespace_updates_require_a_retained_complete_declaration",
+            context_snapshot::format_request_history_snapshot(
+                "An unchanged direct namespace returns by name after resume. Changed, partial and post-compaction returns require full declarations.",
+                &requests,
+                &ContextSnapshotOptions::default().rewrite_known_segments(),
+            )
+        );
+    }
+    Ok(())
 }
 
 #[test_case(true; "window_reset")]

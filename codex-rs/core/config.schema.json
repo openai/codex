@@ -1057,6 +1057,9 @@
             "deferred_tool_world_state": {
               "type": "boolean"
             },
+            "direct_tool_namespace_updates": {
+              "type": "boolean"
+            },
             "elevated_windows_sandbox": {
               "type": "boolean"
             },
@@ -8871,6 +8874,9 @@
           "type": "boolean"
         },
         "deferred_tool_world_state": {
+          "type": "boolean"
+        },
+        "direct_tool_namespace_updates": {
           "type": "boolean"
         },
         "elevated_windows_sandbox": {

@@ -1,0 +1,149 @@
+---
+source: core/tests/suite/scenarios_incremental_tools_resume.rs
+expression: "context_snapshot::format_request_history_snapshot(\"An unchanged direct namespace returns by name after resume. Changed, partial and post-compaction returns require full declarations.\",\n&requests, &ContextSnapshotOptions::default().rewrite_known_segments(),)"
+---
+Scenario: An unchanged direct namespace returns by name after resume. Changed, partial and post-compaction returns require full declarations.
+
+## Window 1
+-- request 1 (turn) --
+00:additional_tools/developer (3; hash=a184d3e0e7dce817):
+        - namespace/functions; hash=d4e82db084513a6a
+          - function/exec_command
+          - function/write_stdin
+          - custom/apply_patch
+          - function/view_image
+          - function/list_agent_models
+        - namespace/books: Book tools.; hash=3420ccf2cc619a34
+          - function/notes
+          - function/title
+        - tool_search: # Tool discovery  Searches over deferred tool metadata with BM25 and exposes matching tools for t...; args=[limit, query]; hash=b573ed69c0b0e6c7
+01:message/developer:
+    <MODEL_INSTRUCTIONS>
+02:message/developer[2]:
+    [01] <PERMISSIONS_INSTRUCTIONS>
+    [02] <tools>
+        Deferred tool namespaces:
+        - message_user: Ask the user questions.
+        - multi_agent_v1: Tools for spawning and managing sub-agents.
+        </tools>
+03:message/user:
+    <ENVIRONMENT_CONTEXT>
+04:message/user:
+    Connect the library.
+-- request 2 (turn) --
+05:message/developer:
+    <tools>
+    Removed direct tool namespaces (disabled, don't search):
+    - books
+    </tools>
+06:message/user:
+    Disconnect the library.
+-- request 3 (turn) --
+07:message/developer:
+    <PERMISSIONS_INSTRUCTIONS>
+08:message/user:
+    <ENVIRONMENT_CONTEXT>
+09:message/user:
+    Continue without the library.
+-- request 4 (turn) --
+10:message/developer:
+    <tools>
+    Restored direct tool namespaces (call directly again):
+    - books
+    </tools>
+11:message/user:
+    Reconnect the same library.
+-- request 5 (turn) --
+12:message/developer:
+    <tools>
+    Removed direct tool namespaces (disabled, don't search):
+    - books
+    </tools>
+13:message/user:
+    Disconnect again.
+-- request 6 (turn) --
+14:message/developer:
+    This is an incremental tools update. Previously declared tools remain available for direct calls unless ...here, its latest definition replaces the earlier one. [hash=bceb65fad1afdf9c]
+15:additional_tools/developer (1; hash=225bc381dfe0f738):
+        - namespace/books: Book tools.; hash=8d53bdd6be82f044
+          - function/notes
+          - function/title
+16:message/user:
+    Connect with updated instructions.
+-- request 7 (turn) --
+17:message/developer:
+    <tools>
+    Removed direct tool namespaces (disabled, don't search):
+    - books
+    </tools>
+18:message/user:
+    Disconnect the library.
+-- request 8 (turn) --
+19:message/developer:
+    This is an incremental tools update. Previously declared tools remain available for direct calls unless ...here, its latest definition replaces the earlier one. [hash=bceb65fad1afdf9c]
+20:additional_tools/developer (1; hash=cc9c01ded6d6802c):
+        - namespace/books: Book tools.; hash=52f3184e4b8fd35e
+          - function/title
+21:message/user:
+    Reconnect with titles only.
+-- request 9 (turn) --
+22:message/developer:
+    <tools>
+    Removed direct tool namespaces (disabled, don't search):
+    - books
+    </tools>
+23:message/user:
+    Disconnect before compacting.
+-- request 10 (compaction) --
+24:compaction_trigger
+
+## Window 2 (after request 10: input diverged at item 00)
+-- request 11 (turn) --
+00:additional_tools/developer (2; hash=b44756f2b8b84f6a):
+        - namespace/functions; hash=d4e82db084513a6a
+          - function/exec_command
+          - function/write_stdin
+          - custom/apply_patch
+          - function/view_image
+          - function/list_agent_models
+        - tool_search: # Tool discovery  Searches over deferred tool metadata with BM25 and exposes matching tools for t...; args=[limit, query]; hash=b573ed69c0b0e6c7
+01:message/developer:
+    <MODEL_INSTRUCTIONS>
+02:message/user:
+    Connect the library.
+03:message/user:
+    Disconnect the library.
+04:message/user:
+    Continue without the library.
+05:message/user:
+    Reconnect the same library.
+06:message/user:
+    Disconnect again.
+07:message/user:
+    Connect with updated instructions.
+08:message/user:
+    Disconnect the library.
+09:message/user:
+    Reconnect with titles only.
+10:message/developer[2]:
+    [01] <PERMISSIONS_INSTRUCTIONS>
+    [02] <tools>
+        Deferred tool namespaces:
+        - message_user: Ask the user questions.
+        - multi_agent_v1: Tools for spawning and managing sub-agents.
+        </tools>
+11:message/user:
+    <ENVIRONMENT_CONTEXT>
+12:message/user:
+    Disconnect before compacting.
+13:compaction:encrypted=true; chars=17; hash=6c10f5e81c1f8e16
+14:message/user:
+    Continue in the new window.
+-- request 12 (turn) --
+15:message/developer:
+    This is an incremental tools update. Previously declared tools remain available for direct calls unless ...here, its latest definition replaces the earlier one. [hash=bceb65fad1afdf9c]
+16:additional_tools/developer (1; hash=cc9c01ded6d6802c):
+        - namespace/books: Book tools.; hash=52f3184e4b8fd35e
+          - function/title
+17:message/user:
+    Reconnect the library.

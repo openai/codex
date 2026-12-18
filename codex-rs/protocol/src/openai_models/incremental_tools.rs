@@ -7,7 +7,8 @@ use serde::Serialize;
 use ts_rs::TS;
 
 /// Incremental tool notice overrides; missing/null or >512-byte values use bundled defaults.
-/// An empty deferral header suppresses its list. Other empty strings omit only static text.
+/// An empty deferral header suppresses its list. Blank direct namespace headers use bundled
+/// defaults. Other empty strings omit only static text.
 #[derive(Debug, Default, Serialize, Deserialize, Clone, PartialEq, Eq, TS, JsonSchema)]
 pub struct IncrementalToolMessages {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -16,6 +17,12 @@ pub struct IncrementalToolMessages {
     pub removed_tools_header: Option<CodexCachedStr>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub removed_namespaces_header: Option<CodexCachedStr>,
+    /// Nonblank header for direct namespaces that return using retained definitions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added_direct_tool_namespaces_header: Option<CodexCachedStr>,
+    /// Nonblank header for withdrawn direct namespaces.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed_direct_tool_namespaces_header: Option<CodexCachedStr>,
     /// Literal header for newly deferred tools available in ALL_TOOLS.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deferred_tools_exec_header: Option<CodexCachedStr>,

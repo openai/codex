@@ -5545,10 +5545,12 @@ async fn astra_async_compaction_keeps_work_added_after_its_snapshot(
 enum ExecCatalogRefresh {
     Hybrid,
     Metadata,
+    DirectNamespaces,
 }
 
 #[test_case::test_case(ExecCatalogRefresh::Hybrid; "hybrid mode")]
 #[test_case::test_case(ExecCatalogRefresh::Metadata; "exec metadata refresh")]
+#[test_case::test_case(ExecCatalogRefresh::DirectNamespaces; "direct namespace withdrawals")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn astra_async_compaction_preserves_exec_catalog(change: ExecCatalogRefresh) -> Result<()> {
     use codex_models_manager::manager::RefreshStrategy;
@@ -5557,7 +5559,8 @@ async fn astra_async_compaction_preserves_exec_catalog(change: ExecCatalogRefres
     skip_if_no_network!(Ok(()));
     let (release_background, background_gate) = oneshot::channel();
     let (release_foreground, foreground_gate) = oneshot::channel();
-    let (streaming, _completions) = start_streaming_sse_server(vec![
+    let direct = matches!(change, ExecCatalogRefresh::DirectNamespaces);
+    let mut responses = vec![
         vec![compaction_chunk(
             /*gate*/ None,
             vec![
@@ -5595,8 +5598,13 @@ async fn astra_async_compaction_preserves_exec_catalog(change: ExecCatalogRefres
                 ev_completed_with_tokens("answer-response", /*total_tokens*/ 3_000),
             ],
         )],
-    ])
-    .await;
+    ];
+    if direct {
+        let done = |id| vec![compaction_chunk(/*gate*/ None, vec![ev_completed(id)])];
+        responses.insert(0, done("initial"));
+        responses.insert(3, done("maps"));
+    }
+    let (streaming, _completions) = start_streaming_sse_server(responses).await;
     let model_server = wiremock::MockServer::start().await;
     let mut catalog = bundled_models_response()?;
     let model = catalog
@@ -5604,7 +5612,11 @@ async fn astra_async_compaction_preserves_exec_catalog(change: ExecCatalogRefres
         .iter_mut()
         .find(|model| model.slug == "gpt-6-astra")
         .expect("bundled Astra model");
-    model.tool_mode = Some(ToolMode::CodeModeOnly);
+    model.tool_mode = Some(if direct {
+        ToolMode::Direct
+    } else {
+        ToolMode::CodeModeOnly
+    });
     model.supports_image_detail_original = false;
     mount_models_once_with_etag(&model_server, catalog.clone(), "\"exec-mode-v1\"").await;
     let model_catalog_url = format!("{}/models", model_server.uri());
@@ -5618,6 +5630,13 @@ async fn astra_async_compaction_preserves_exec_catalog(change: ExecCatalogRefres
         ],
         test_env().await?,
         move |config| {
+            if direct {
+                config.allow_persistent_dynamic_tool_updates = true;
+                config
+                    .features
+                    .enable(Feature::DirectToolNamespaceUpdates)
+                    .expect("enable direct tool namespace updates");
+            }
             config
                 .features
                 .disable(Feature::UnifiedImageBudget)
@@ -5630,9 +5649,32 @@ async fn astra_async_compaction_preserves_exec_catalog(change: ExecCatalogRefres
     .await?;
     test.codex.ensure_rollout_materialized().await;
 
+    let collections =
+        |names: &[&str]| {
+            names.iter().map(|name| serde_json::from_value::<DynamicToolSpec>(json!({
+            "type": "namespace", "name": name, "description": "Read a collection.",
+            "tools": [{
+                "type": "function", "name": "list", "description": "List the collection.",
+                "inputSchema": {"type": "object", "properties": {}}
+            }]
+        }))).collect::<serde_json::Result<Vec<_>>>()
+        };
+    if direct {
+        test.codex
+            .replace_dynamic_tools(collections(&["old", "drafts", "books"])?)
+            .await?;
+        test.submit_text_turn("Connect the collections.").await?;
+        test.codex
+            .replace_dynamic_tools(collections(&["books"])?)
+            .await?;
+    }
     test.submit_text_turn("Draft the launch notes.").await?;
     let timeout = Duration::from_secs(/*secs*/ 20);
-    tokio::time::timeout(timeout, streaming.wait_for_request_count(/*count*/ 2)).await?;
+    tokio::time::timeout(
+        timeout,
+        streaming.wait_for_request_count(if direct { 3 } else { 2 }),
+    )
+    .await?;
     // Refresh the same model while the prepared result is still pending.
     let model = catalog
         .models
@@ -5640,6 +5682,17 @@ async fn astra_async_compaction_preserves_exec_catalog(change: ExecCatalogRefres
         .find(|model| model.slug == "gpt-6-astra")
         .expect("bundled Astra model");
     match change {
+        ExecCatalogRefresh::DirectNamespaces => {
+            // Only books is in the rebuilt prefix. Maps is declared and withdrawn in
+            // the suffix, and drafts reconnects while the old prefix is still visible.
+            test.codex
+                .replace_dynamic_tools(collections(&["maps"])?)
+                .await?;
+            test.submit_text_turn("Switch to maps.").await?;
+            test.codex
+                .replace_dynamic_tools(collections(&["drafts"])?)
+                .await?;
+        }
         ExecCatalogRefresh::Hybrid => model.tool_mode = Some(ToolMode::CodeMode),
         ExecCatalogRefresh::Metadata => {
             model.supports_image_detail_original = true;
@@ -5668,7 +5721,11 @@ async fn astra_async_compaction_preserves_exec_catalog(change: ExecCatalogRefres
             "Check who can finish the notes.",
         )]))
         .await?;
-    tokio::time::timeout(timeout, streaming.wait_for_request_count(/*count*/ 3)).await?;
+    tokio::time::timeout(
+        timeout,
+        streaming.wait_for_request_count(if direct { 5 } else { 3 }),
+    )
+    .await?;
     wait_for_event(&test.codex, |event| {
         matches!(event, EventMsg::ItemCompleted(event)
         if matches!(&event.item, TurnItem::AgentMessage(message) if message.id == "team-check"))
@@ -5701,13 +5758,15 @@ async fn astra_async_compaction_preserves_exec_catalog(change: ExecCatalogRefres
         .iter()
         .map(|body| serde_json::from_slice::<serde_json::Value>(body))
         .collect::<serde_json::Result<Vec<_>>>()?;
-    assert_eq!(requests.len(), 4);
+    assert_eq!(requests.len(), if direct { 6 } else { 4 });
     let history = test
         .codex
         .load_history(/*include_archived*/ false)
         .await?
         .items;
-    let input = requests[3]["input"].as_array().expect("request input");
+    let input = requests.last().expect("request after async compaction")["input"]
+        .as_array()
+        .expect("request input");
     let compaction = input
         .iter()
         .position(|item| item["encrypted_content"] == "ASYNC_LAUNCH_CHECKPOINT")
@@ -5735,6 +5794,70 @@ async fn astra_async_compaction_preserves_exec_catalog(change: ExecCatalogRefres
         .position(|item| item["type"] == "function_call_output" && item["call_id"] == "team")
         .expect("retained tool output");
     assert!(user < assistant && assistant < call && call < output);
+    let (adoption_index, adopted) = history
+        .windows(2)
+        .enumerate()
+        .find_map(|(index, pair)| match pair {
+            [RolloutItem::Compacted(_), RolloutItem::WorldState(baseline)] if baseline.full => {
+                Some((index, &baseline.state["top_level_tools"]))
+            }
+            _ => None,
+        })
+        .expect("adopted full checkpoint");
+    let changed_hashes: &[&str] = match change {
+        ExecCatalogRefresh::DirectNamespaces => {
+            let saved = adopted["withdrawn"]
+                .as_object()
+                .expect("withdrawn namespaces");
+            assert_eq!(
+                saved.keys().map(String::as_str).collect::<Vec<_>>(),
+                ["books", "maps"]
+            );
+            &["/withdrawn/books", "/withdrawn/maps"]
+        }
+        ExecCatalogRefresh::Hybrid => &["/functions.exec"],
+        ExecCatalogRefresh::Metadata => &["/tools/functions.exec", "/exec/Tool: tools.view_image"],
+    };
+    for path in changed_hashes {
+        let live = history[..adoption_index]
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                RolloutItem::WorldState(patch) if !patch.full => {
+                    patch.state.get("top_level_tools")?.pointer(path)
+                }
+                _ => None,
+            })
+            .and_then(serde_json::Value::as_str)
+            .expect("live catalog update before adoption");
+        assert_eq!(
+            adopted.pointer(path).and_then(serde_json::Value::as_str),
+            Some(live),
+            "{path}"
+        );
+    }
+    if direct {
+        let declarations = |items: &[serde_json::Value]| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    core_test_support::responses::namespace_child_tool(item, "drafts", "list")
+                        .cloned()
+                })
+                .collect::<Vec<_>>()
+        };
+        let original_input = requests[0]["input"]
+            .as_array()
+            .expect("original request input");
+        let original = declarations(original_input);
+        assert_eq!(original.len(), 1);
+        assert_eq!(
+            declarations(input),
+            original,
+            "the first request after adoption needs the full drafts schema"
+        );
+        return Ok(());
+    }
     let [before_adoption, after_adoption] = [&requests[2], &requests[3]].map(|request| {
         request["input"]
             .as_array()
@@ -5753,38 +5876,6 @@ async fn astra_async_compaction_preserves_exec_catalog(change: ExecCatalogRefres
                 .map(|declaration| (index, declaration))
         })
         .unzip();
-    let (adoption_index, adopted) = history
-        .windows(2)
-        .enumerate()
-        .find_map(|(index, pair)| match pair {
-            [RolloutItem::Compacted(_), RolloutItem::WorldState(baseline)] if baseline.full => {
-                Some((index, &baseline.state["top_level_tools"]))
-            }
-            _ => None,
-        })
-        .expect("adopted full checkpoint");
-    let changed_hashes: &[&str] = match change {
-        ExecCatalogRefresh::Hybrid => &["/functions.exec"],
-        ExecCatalogRefresh::Metadata => &["/tools/functions.exec", "/exec/Tool: tools.view_image"],
-    };
-    for path in changed_hashes {
-        let live = history[..adoption_index]
-            .iter()
-            .rev()
-            .find_map(|item| match item {
-                RolloutItem::WorldState(patch) if !patch.full => {
-                    patch.state.get("top_level_tools")?.pointer(path)
-                }
-                _ => None,
-            })
-            .and_then(serde_json::Value::as_str)
-            .expect("live exec update before adoption");
-        assert_eq!(
-            adopted.pointer(path).and_then(serde_json::Value::as_str),
-            Some(live),
-            "{path}"
-        );
-    }
     if matches!(change, ExecCatalogRefresh::Metadata) {
         let initial_exec = requests[0]["input"]
             .as_array()

@@ -271,13 +271,35 @@ impl Session {
         let preserve_parent_tool_declarations =
             !new_window && self.preserve_parent_tool_declarations();
         if incremental_tools && !preserve_parent_tool_declarations {
-            world_state.add_section(TopLevelToolsState::for_router(
+            let mut top_level = TopLevelToolsState::for_router(
                 model_messages.incremental_tools(),
                 Arc::clone(&step_context.tool_router),
                 turn_context.code_mode_available,
                 &turn_context.extension_data,
                 Arc::clone(&extension_metrics),
-            )?);
+            )?;
+            if turn_context
+                .config
+                .features
+                .enabled(Feature::DirectToolNamespaceUpdates)
+                && model_info
+                    .model_messages
+                    .as_ref()
+                    .and_then(|messages| messages.tools.as_ref())
+                    .and_then(|tools| tools.incremental_tools.as_ref())
+                    .is_none_or(|messages| messages.removed_namespaces_header.is_none())
+            {
+                let state = self.state.lock().await;
+                // A pending compaction may discard the declaration but keep the update.
+                let baseline = if new_window || state.async_compaction.is_pending() {
+                    None
+                } else {
+                    state.history.world_state_baseline()
+                };
+                top_level
+                    .prepare_direct_tool_namespace_updates(baseline, state.history.raw_items());
+            }
+            world_state.add_section(top_level);
         }
         world_state.add_section(model_state);
         let token_budget_enabled = turn_context.config.features.enabled(Feature::TokenBudget)

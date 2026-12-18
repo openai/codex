@@ -39,6 +39,12 @@ pub(crate) struct AsyncCompactionState {
     shutdown_cancellation: CancellationToken,
 }
 
+impl AsyncCompactionState {
+    pub(super) fn is_pending(&self) -> bool {
+        self.result.is_some()
+    }
+}
+
 pub(super) fn enabled(sess: &Session, turn_context: &TurnContext) -> bool {
     let features = &turn_context.config.features;
     features.enabled(Feature::AsyncCompaction)

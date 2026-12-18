@@ -33,6 +33,8 @@ impl TopLevelToolsState {
             tool_router: None,
             code_mode_available: false,
             metrics,
+            direct_tool_namespace_updates: false,
+            retained_declarations: Vec::new(),
             incremental_exec_tools: false,
             exec_definitions: None,
         })
@@ -101,6 +103,15 @@ fn item(tools: Vec<Value>) -> ResponseItem {
 
 fn namespace(name: &str, tools: Vec<Value>) -> Value {
     json!({"type": "namespace", "name": name, "description": "Tools.", "tools": tools})
+}
+
+fn restored_notice(text: &str) -> ResponseItem {
+    let content = AnnotatedContent::text(
+        text,
+        ContentItemKind(IncrementalToolsUpdate::DIRECT_NAMESPACES_RESTORED.to_string()),
+        ContentItemMetadata::harness(),
+    );
+    RenderedFragment::new("developer", content).into()
 }
 
 fn make_exec_definitions(entries: Vec<ExecDefinition>) -> Arc<ExecDefinitions> {
@@ -222,7 +233,7 @@ async fn snapshots_namespace_transitions() {
         Some(Arc::clone(&telemetry)),
     )
     .unwrap();
-    let only_other = TopLevelToolsState::new(
+    let mut only_other = TopLevelToolsState::new(
         /*messages*/ Default::default(),
         vec![namespace("other", vec![declaration("lookup")])],
         Some(Arc::clone(&telemetry)),
@@ -234,7 +245,7 @@ async fn snapshots_namespace_transitions() {
         Some(Arc::clone(&telemetry)),
     )
     .unwrap();
-    let empty = TopLevelToolsState::new(
+    let mut empty = TopLevelToolsState::new(
         /*messages*/ Default::default(),
         Vec::new(),
         Some(Arc::clone(&telemetry)),
@@ -264,6 +275,83 @@ async fn snapshots_namespace_transitions() {
         // Restoration declares both an old member and one that has never been available.
         (Known(&empty), Known(&restored)),
     ]));
+
+    // A name-only round trip counts the same additions and removals as full declarations.
+    let (before, initial) = only_other.render_diff(Absent);
+    let history = merge_world_state_updates(initial);
+    empty.prepare_direct_tool_namespace_updates(/*previous*/ None, std::iter::empty());
+    let withdrawn = empty.render_diff(Known(&before.unwrap())).0.unwrap();
+    let mut baseline = WorldStateSnapshot::default();
+    baseline.insert_section(TopLevelToolsState::ID, json!(withdrawn));
+    only_other.prepare_direct_tool_namespace_updates(Some(&baseline), history.iter());
+    let (_, updates) = only_other.render_diff(Known(&withdrawn));
+    assert_eq!(
+        merge_world_state_updates(updates),
+        vec![restored_notice(
+            "<tools>\nRestored direct tool namespaces (call directly again):\n- other\n</tools>",
+        )]
+    );
+
+    // Host policy can allow wait before it allows exec. The empty exec catalog
+    // remains a known baseline even if a direct namespace was withdrawn.
+    let exec_state = |definitions| {
+        TopLevelToolsState::new(
+            /*messages*/ Default::default(),
+            definitions,
+            Some(Arc::clone(&telemetry)),
+        )
+        .unwrap()
+        .with_incremental_exec_tools(Some(make_exec_definitions(Vec::new())))
+    };
+    let exec = exec_declaration("Execute tools.", "grammar");
+    let mut visible = exec.clone();
+    visible["tools"]
+        .as_array_mut()
+        .unwrap()
+        .push(declaration("wait"));
+    let mut hidden = visible.clone();
+    hidden["tools"].as_array_mut().unwrap().remove(0);
+    let mut waiting = exec_state(vec![hidden.clone()]);
+    let mut ready = exec_state(vec![visible.clone()]);
+    let baseline = waiting.render_diff(Absent).0.unwrap();
+    let expected = vec![
+        ContextualUserFragment::into(IncrementalToolsUpdate(
+            ready.messages.tool_update_hint.as_cow(),
+        )),
+        item(vec![exec]),
+    ];
+    assert_eq!(
+        merge_world_state_updates(ready.render_diff(Known(&baseline)).1),
+        expected
+    );
+
+    let before = exec_state(vec![
+        hidden,
+        namespace("other", vec![declaration("lookup")]),
+    ])
+    .render_diff(Absent)
+    .0
+    .unwrap();
+    waiting.prepare_direct_tool_namespace_updates(/*previous*/ None, std::iter::empty());
+    let checkpoint = json!(waiting.render_diff(Known(&before)).0.unwrap());
+    assert!(checkpoint[WITHDRAWN_NAMESPACES_KEY]["other"].is_string());
+    let restored = serde_json::from_value(checkpoint).unwrap();
+    ready.prepare_direct_tool_namespace_updates(/*previous*/ None, std::iter::empty());
+    let (current, updates) = ready.render_diff(Known(&restored));
+    assert_eq!(merge_world_state_updates(updates), expected);
+    assert!(ready.render_diff(Known(&current.unwrap())).1.is_empty());
+
+    // A withdrawal without a granular baseline must not force a second full declaration.
+    let mut whole = TopLevelToolsState::new(
+        /*messages*/ Default::default(),
+        vec![visible],
+        /*metrics*/ None,
+    )
+    .unwrap();
+    whole.prepare_direct_tool_namespace_updates(/*previous*/ None, std::iter::empty());
+    let checkpoint = json!(whole.render_diff(Known(&before)).0.unwrap());
+    let restored = serde_json::from_value(checkpoint).unwrap();
+    assert!(ready.render_diff(Known(&restored)).1.is_empty());
 
     let snapshot = metrics.snapshot().unwrap();
     let counter = snapshot
@@ -295,14 +383,16 @@ async fn snapshots_namespace_transitions() {
         [
             ("added", "functions.added", 1),
             ("added", "functions.changed", 1),
+            ("added", "functions.exec", 2),
             ("added", "functions.removed", 1),
             ("added", "functions.restored", 1),
             ("added", "functions.unchanged", 2),
+            ("added", "other.lookup", 1),
             ("removed", "functions.added", 3),
             ("removed", "functions.changed", 3),
             ("removed", "functions.removed", 1),
             ("removed", "functions.unchanged", 2),
-            ("removed", "other.lookup", 2),
+            ("removed", "other.lookup", 4),
             ("schema_changed", "functions.changed", 1),
         ]
         .into_iter()
@@ -601,6 +691,69 @@ fn namespace_diff_contains_only_changed_and_added_tools() {
             .1
             .is_empty()
     );
+}
+
+#[test]
+fn name_only_return_requires_the_latest_retained_declaration_for_each_namespace() {
+    let books = namespace("books", vec![declaration("read")]);
+    let maps = namespace("maps", vec![declaration("locate")]);
+    let mut title = declaration("title");
+    title["description"] = json!("Show the revised title.");
+    let revised = namespace("library", vec![title.clone(), declaration("notes")]);
+    let partial = namespace("library", vec![title]);
+    let initial_library = namespace("library", vec![declaration("title"), declaration("notes")]);
+    let state = |definitions| {
+        TopLevelToolsState::new(
+            /*messages*/ Default::default(),
+            definitions,
+            /*metrics*/ None,
+        )
+        .unwrap()
+    };
+    let mut returning = state(vec![books.clone(), maps.clone(), partial.clone()]);
+    let before = state(vec![books.clone(), maps.clone(), revised])
+        .render_diff(PreviousSectionState::Absent)
+        .0
+        .unwrap();
+    let mut empty = state(Vec::new());
+    empty.prepare_direct_tool_namespace_updates(/*previous*/ None, std::iter::empty());
+    let withdrawn = empty
+        .render_diff(PreviousSectionState::Known(&before))
+        .0
+        .unwrap();
+    let mut baseline = WorldStateSnapshot::default();
+    baseline.insert_section(TopLevelToolsState::ID, json!(withdrawn));
+
+    // The latest library delta exactly matches the returning subset, but notes was
+    // also active at withdrawal. A search supersedes books. Only maps can return by name.
+    let history = [
+        item(vec![books.clone(), maps, initial_library]),
+        item(vec![partial.clone()]),
+        ResponseItem::ToolSearchOutput {
+            id: None,
+            call_id: Some("find-books".into()),
+            status: "completed".into(),
+            execution: "client".into(),
+            tools: vec![namespace("books", vec![declaration("borrow")])],
+            internal_chat_message_metadata_passthrough: None,
+        },
+    ];
+    returning.prepare_direct_tool_namespace_updates(Some(&baseline), history.iter());
+    let (_, updates) = returning.render_diff(PreviousSectionState::Known(&withdrawn));
+    let (prefix, remaining) = super::super::split_prefix_updates(updates);
+    assert_eq!(
+        prefix,
+        vec![
+            ContextualUserFragment::into(IncrementalToolsUpdate(
+                returning.messages.tool_update_hint.as_cow()
+            )),
+            item(vec![books, partial]),
+            restored_notice(
+                "<tools>\nRestored direct tool namespaces (call directly again):\n- maps\n</tools>",
+            ),
+        ]
+    );
+    assert!(remaining.is_empty());
 }
 
 #[test]
