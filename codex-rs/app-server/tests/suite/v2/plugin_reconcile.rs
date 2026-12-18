@@ -83,6 +83,8 @@ async fn plugin_reconcile_syncs_bundles_and_reports_changes(
         ("1.0.0", true, &first, Vec::new(), 0),
         ("1.0.0", false, &first, vec![first.clone()], 0),
         ("1.0.0", true, &first, vec![first.clone()], 0),
+        // Re-enable and upgrade together. Report both bundles in one change.
+        ("1.0.0", false, &first, vec![first.clone()], 0),
         ("1.1.0", true, &second, vec![updated.clone()], 1),
         ("2.0.0", true, &first, vec![updated], 1),
     ] {
@@ -145,6 +147,9 @@ async fn plugin_reconcile_syncs_bundles_and_reports_changes(
         } else {
             Vec::new()
         };
+        if version == "1.1.0" {
+            plugins.push(plugins[0].clone());
+        }
         mount_installed_snapshot(&server, plugins).await;
         Mock::given(method("GET"))
             .and(path("/bundle"))

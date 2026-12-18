@@ -187,10 +187,7 @@ impl PluginsManager {
         // Materialize first: a failed download must never leave a backend installation behind.
         let (installed, archive_verification) =
             remote_bundle::download_and_install_remote_plugin_bundle(
-                &service,
-                auth,
-                &writer,
-                bundle.for_explicit_install(),
+                &service, auth, &writer, bundle,
             )
             .await
             .map_err(bundle_error)?;

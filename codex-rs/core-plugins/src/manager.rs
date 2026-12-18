@@ -79,9 +79,7 @@ use crate::remote::RecommendedPluginsMode;
 use crate::remote::RemoteInstalledPlugin;
 use crate::remote::RemoteInstalledPluginBundleSyncError;
 use crate::remote::RemoteInstalledPluginBundleSyncOutcome;
-use crate::remote::RemotePluginCapabilities;
 use crate::remote::RemotePluginCatalogError;
-use crate::remote::RemotePluginChange;
 use crate::remote::RemotePluginClientCache;
 use crate::remote::RemotePluginMaterialization;
 use crate::remote::RemotePluginScope;
@@ -2209,16 +2207,11 @@ impl PluginsManager {
                     .collect::<HashMap<_, _>>()
             })
         };
-        let previous_plugin_ids = previous_enabled
-            .iter()
-            .flat_map(HashMap::keys)
-            .cloned()
-            .collect::<Vec<_>>();
         let result = crate::remote::sync_remote_installed_plugin_bundles_once_with_snapshot(
-            writer,
+            writer.clone(),
             &self.remote_plugin_service_config(config),
             auth,
-            &previous_plugin_ids,
+            previous_enabled.as_ref(),
         )
         .await;
         let result = match result {
@@ -2232,44 +2225,7 @@ impl PluginsManager {
             }
             result => result?,
         };
-        let mut outcome = result.outcome;
-        // The generation fence keeps this comparison on the snapshot replaced by this pass.
-        // In a known snapshot, absence means inactive: cached reinstalls need the same hints
-        // as re-enablement, without becoming materializations or triggering hook-trust writes.
-        if let Some(previous_enabled) = previous_enabled {
-            for plugin in &result.installed_plugins {
-                let plugin_id = PluginId::new(plugin.name.clone(), plugin.marketplace_name.clone())
-                    .map_err(|err| RemotePluginCatalogError::UnexpectedResponse(err.to_string()))?;
-                if previous_enabled
-                    .get(&plugin_id)
-                    .copied()
-                    .unwrap_or_default()
-                    == plugin.enabled
-                {
-                    continue;
-                }
-                let plugin_key = plugin_id.as_key();
-                if outcome
-                    .changed_plugins
-                    .iter()
-                    .any(|change| change.plugin_id == plugin_key)
-                    || self.store.active_plugin_root(&plugin_id).is_none()
-                {
-                    continue;
-                }
-                let mut capabilities = RemotePluginCapabilities::default();
-                capabilities
-                    .include_active_bundle(&self.store, &plugin_id)
-                    .await;
-                outcome.changed_plugins.push(RemotePluginChange {
-                    plugin_id: plugin_key,
-                    capabilities,
-                });
-            }
-        }
-        outcome
-            .changed_plugins
-            .sort_unstable_by(|left, right| left.plugin_id.cmp(&right.plugin_id));
+        let outcome = result.outcome;
         let Some(update) = self.write_remote_installed_plugins_cache_snapshot(
             generation,
             result.installed_plugins,

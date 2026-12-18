@@ -1,29 +1,20 @@
-use super::REMOTE_CREATED_BY_ME_MARKETPLACE_NAME;
-use super::REMOTE_GLOBAL_MARKETPLACE_NAME;
-use super::REMOTE_WORKSPACE_MARKETPLACE_NAME;
-use super::REMOTE_WORKSPACE_SHARED_WITH_ME_MARKETPLACE_NAME;
-use super::REMOTE_WORKSPACE_SHARED_WITH_ME_PRIVATE_MARKETPLACE_NAME;
-use super::REMOTE_WORKSPACE_SHARED_WITH_ME_UNLISTED_MARKETPLACE_NAME;
 use super::RemoteInstalledPlugin;
-use super::RemoteInstalledPluginScope;
 use super::RemotePluginCapabilities;
 use super::RemotePluginCatalogError;
 use super::RemotePluginScope;
 use super::RemotePluginServiceConfig;
 use super::RemotePluginShareDiscoverability;
 use super::ensure_chatgpt_auth;
-use super::fetch_installed_plugins;
-use crate::remote::InstalledPluginDisplayAssets;
-use crate::remote_bundle::RemotePluginBundleInstallError;
 use crate::store::PLUGINS_CACHE_DIR;
-use crate::store::PluginStore;
 use crate::store::PluginStoreError;
 use crate::store::RemoteCacheGate;
 use crate::store::RemoteCacheWriter;
 use codex_login::CodexAuth;
 use codex_plugin::PluginId;
+use codex_plugin_materialization::reconcile::BundleSelection;
+use codex_plugin_materialization::reconcile::PrepareError;
+use codex_plugin_materialization::reconcile::PreparedReconcile;
 use std::collections::BTreeMap;
-use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::path::Path;
 use std::path::PathBuf;
@@ -31,7 +22,6 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::OnceLock;
 use std::sync::Weak;
-use tokio::fs;
 use tracing::warn;
 
 static REMOTE_INSTALLED_PLUGIN_BUNDLE_SYNC_GATES: OnceLock<
@@ -125,256 +115,119 @@ pub async fn sync_remote_installed_plugin_bundles_once(
         .acquire()
         .await?;
     let result = sync_remote_installed_plugin_bundles_once_with_snapshot(
-        &writer,
-        config,
-        auth,
-        /*previous_plugin_ids*/ &[],
+        writer, config, auth, /*previous_enabled*/ None,
     )
     .await?;
     Ok(result.outcome)
 }
 
 pub(crate) async fn sync_remote_installed_plugin_bundles_once_with_snapshot(
-    writer: &RemoteCacheWriter,
+    writer: RemoteCacheWriter,
     config: &RemotePluginServiceConfig,
     auth: Option<&CodexAuth>,
-    previous_plugin_ids: &[PluginId],
+    previous_enabled: Option<&HashMap<PluginId, bool>>,
 ) -> Result<RemoteInstalledPluginBundleSyncResult, RemoteInstalledPluginBundleSyncError> {
     let auth = ensure_chatgpt_auth(auth)?;
     let codex_home = writer.codex_home().to_owned();
-    let config = &config.for_current_account();
     let authenticated_account_id = auth.get_account_id();
-    let fetched_installed_plugins = fetch_installed_plugins(
-        config,
-        auth,
-        RemoteInstalledPluginScope::All,
-        /*include_download_urls*/ true,
-        InstalledPluginDisplayAssets::Include,
-    )
-    .await?;
-    // `/installed` is an authoritative full snapshot. If any row cannot be
-    // canonicalized to a local cache key, omitting it makes an installed plugin
-    // indistinguishable from an uninstall, so reject the pass before downloads,
-    // publication, or stale cleanup.
-    let mut validated_installed_plugins = Vec::with_capacity(fetched_installed_plugins.len());
-    for installed_plugin in fetched_installed_plugins {
-        let cached_plugin = super::remote_installed_plugin_to_cache_entry(&installed_plugin)?;
-        let plugin_id = PluginId::new(
-            installed_plugin.plugin.name.clone(),
-            cached_plugin.marketplace_name.clone(),
-        )
-        .map_err(|err| {
-            RemotePluginCatalogError::UnexpectedResponse(format!(
-                "remote installed plugin `{}` has an invalid local cache id: {err}",
-                installed_plugin.plugin.id
-            ))
-        })?;
-        validated_installed_plugins.push((installed_plugin, cached_plugin, plugin_id));
-    }
-    let store = PluginStore::try_new(codex_home.clone())?;
-    let installed_plugin_ids = validated_installed_plugins
-        .iter()
-        .map(|(_, _, plugin_id)| plugin_id.as_key())
-        .collect::<BTreeSet<_>>();
-    let mut changed_plugins = BTreeMap::new();
-    // Metadata publication removes these plugins even when cleanup fails or partially deletes
-    // a bundle. Capture cached capabilities first so consumers can still invalidate runtimes;
-    // plugins that were never available locally have no previous bundle to invalidate.
-    for plugin_id in previous_plugin_ids {
-        let key = plugin_id.as_key();
-        if installed_plugin_ids.contains(&key) || store.active_plugin_root(plugin_id).is_none() {
-            continue;
-        }
-        let mut capabilities = RemotePluginCapabilities::default();
-        capabilities.include_active_bundle(&store, plugin_id).await;
-        changed_plugins.insert(
-            key.clone(),
-            RemotePluginChange {
-                plugin_id: key,
-                capabilities,
-            },
-        );
-    }
-    let mut installed_plugin_names_by_marketplace =
-        BTreeMap::<String, BTreeSet<String>>::from_iter([
-            (REMOTE_GLOBAL_MARKETPLACE_NAME.to_string(), BTreeSet::new()),
-            (
-                REMOTE_CREATED_BY_ME_MARKETPLACE_NAME.to_string(),
-                BTreeSet::new(),
-            ),
-            (
-                REMOTE_WORKSPACE_MARKETPLACE_NAME.to_string(),
-                BTreeSet::new(),
-            ),
-            (
-                REMOTE_WORKSPACE_SHARED_WITH_ME_MARKETPLACE_NAME.to_string(),
-                BTreeSet::new(),
-            ),
-            (
-                REMOTE_WORKSPACE_SHARED_WITH_ME_PRIVATE_MARKETPLACE_NAME.to_string(),
-                BTreeSet::new(),
-            ),
-            (
-                REMOTE_WORKSPACE_SHARED_WITH_ME_UNLISTED_MARKETPLACE_NAME.to_string(),
-                BTreeSet::new(),
-            ),
-        ]);
-    let mut materialized_remote_plugins = BTreeMap::new();
-    let mut failed_remote_plugin_ids = BTreeSet::new();
-    let mut failed_materialization_remote_plugin_ids = BTreeSet::new();
-    let mut installed_plugins = Vec::new();
-
-    for (installed_plugin, cached_plugin, plugin_id) in validated_installed_plugins {
-        let marketplace_name = cached_plugin.marketplace_name.clone();
-        let plugin = installed_plugin.plugin;
-        let scope = plugin.scope;
-        let discoverability = plugin.discoverability;
-        installed_plugin_names_by_marketplace
-            .entry(marketplace_name.clone())
-            .or_default()
-            .insert(plugin.name.clone());
-        let release_version = plugin
-            .release
-            .version
-            .as_deref()
-            .map(str::trim)
-            .filter(|version| !version.is_empty());
-        if let Some(release_version) = release_version
-            && store.active_plugin_version(&plugin_id).as_deref() == Some(release_version)
-        {
-            match store.remote_plugin_id(&plugin_id) {
-                Ok(Some(id)) if id == plugin.id => {
-                    installed_plugins.push(cached_plugin);
-                    continue;
-                }
-                // Preserve migration of older caches that predate remote install receipts.
-                Ok(None)
-                    if crate::manifest::load_plugin_manifest(
-                        store.plugin_root(&plugin_id, release_version).as_path(),
-                    )
-                    .is_some_and(|manifest| manifest.name == plugin_id.plugin_name) =>
-                {
-                    if let Err(err) =
-                        store.backfill_remote_plugin_id(&plugin_id, release_version, &plugin.id)
-                    {
-                        warn!(
-                            remote_plugin_id = %plugin.id,
-                            plugin = %plugin.name,
-                            marketplace = %marketplace_name,
-                            error = %err,
-                            "failed to persist identity for cached remote installed plugin"
-                        );
-                        failed_remote_plugin_ids.insert(plugin.id);
-                    }
-                    installed_plugins.push(cached_plugin);
-                    continue;
-                }
-                _ => {}
-            }
-        }
-
-        let bundle = match crate::remote_bundle::validate_remote_plugin_bundle(
-            &plugin.id,
-            &marketplace_name,
-            plugin.scope,
-            &plugin.name,
-            release_version,
-            &plugin.release.archive_download,
-            plugin.release.app_manifest.clone(),
-        ) {
-            Ok(bundle) => bundle,
-            Err(err) => {
-                warn!(
-                    remote_plugin_id = %plugin.id,
-                    plugin = %plugin.name,
-                    marketplace = %marketplace_name,
-                    error = %err,
-                    "skipping remote installed plugin bundle download"
-                );
-                failed_remote_plugin_ids.insert(plugin.id.clone());
-                failed_materialization_remote_plugin_ids.insert(plugin.id);
-                installed_plugins.push(cached_plugin);
-                continue;
-            }
-        };
-
-        // Read the old bundle before installation replaces it, including capabilities removed
-        // by the new version. Unchanged bundles never reach this metadata-loading path.
-        let mut capabilities = RemotePluginCapabilities::default();
-        capabilities.include_active_bundle(&store, &plugin_id).await;
-        installed_plugins.push(cached_plugin);
-        match crate::remote_bundle::download_and_install_remote_plugin_bundle(
-            config,
-            Some(auth),
-            writer,
-            bundle,
-        )
+    let plan = PreparedReconcile::prepare(writer, config, auth, BundleSelection::All)
         .await
-        {
-            Ok((result, _)) => {
-                materialized_remote_plugins.insert(
-                    plugin_id.as_key(),
-                    RemotePluginMaterialization {
-                        plugin_id: result.plugin_id,
-                        scope,
-                        discoverability,
-                        authenticated_account_id: authenticated_account_id.clone(),
-                    },
-                );
-            }
-            Err(RemotePluginBundleInstallError::SameReleaseInstalled) => {}
-            Err(err) => {
-                warn!(
-                    remote_plugin_id = %plugin.id,
-                    plugin = %plugin.name,
-                    marketplace = %marketplace_name,
-                    error = %err,
-                    "failed to download remote installed plugin bundle"
-                );
-                failed_remote_plugin_ids.insert(plugin.id.clone());
-                failed_materialization_remote_plugin_ids.insert(plugin.id);
-                continue;
-            }
-        }
-        capabilities.include_active_bundle(&store, &plugin_id).await;
-        changed_plugins.insert(
-            plugin_id.as_key(),
-            RemotePluginChange {
-                plugin_id: plugin_id.as_key(),
-                capabilities,
-            },
-        );
+        .map_err(|err| match err {
+            PrepareError::Catalog(e) => RemoteInstalledPluginBundleSyncError::Catalog(e),
+            PrepareError::Store(e) => RemoteInstalledPluginBundleSyncError::Store(e),
+        })?;
+    let store = plan.store().clone();
+    let mut installed_plugins = Vec::new();
+    let mut installed_metadata_by_id = HashMap::new();
+    for (id, row) in plan.installed_plugins() {
+        installed_plugins.push(super::installed_plugin_metadata(id, row));
+        installed_metadata_by_id.insert(id.clone(), (row.plugin.scope, row.plugin.discoverability));
     }
-
     installed_plugins.sort_by(|left, right| {
         left.marketplace_name
             .cmp(&right.marketplace_name)
             .then_with(|| left.id.cmp(&right.id))
     });
-    let mut removed_cache_plugins = Vec::new();
-    if let Err(err) = remove_stale_remote_plugin_caches(
-        &store,
-        &installed_plugin_names_by_marketplace,
-        &mut removed_cache_plugins,
-    )
-    .await
-    {
+
+    // Report metadata changes even if cache cleanup fails.
+    let mut changed_plugins = BTreeMap::new();
+    if let Some(enabled) = previous_enabled {
+        let removed = enabled
+            .keys()
+            .filter(|id| !installed_metadata_by_id.contains_key(*id));
+        let toggled = plan.installed_plugins().filter_map(|(id, row)| {
+            (enabled.get(id).copied().unwrap_or_default() != row.enabled).then_some(id)
+        });
+        for id in removed.chain(toggled) {
+            let key = id.as_key();
+            if changed_plugins.contains_key(&key) || store.active_plugin_root(id).is_none() {
+                continue;
+            }
+            let mut capabilities = RemotePluginCapabilities::default();
+            capabilities.include_active_bundle(&store, id).await;
+            changed_plugins.insert(key, capabilities);
+        }
+    }
+    let mut previous = HashMap::new();
+    for id in plan.pending_changes() {
+        if !changed_plugins.contains_key(&id.as_key()) {
+            let mut capabilities = RemotePluginCapabilities::default();
+            capabilities.include_active_bundle(&store, id).await;
+            previous.insert(id.clone(), capabilities);
+        }
+    }
+    let changes = plan
+        .commit(move |id| {
+            is_remote_plugin_cache_mutation_in_flight(
+                &codex_home,
+                &id.marketplace_name,
+                &id.plugin_name,
+            )
+        })
+        .await?;
+    let failed_remote_plugin_ids = changes.failed_remote_plugin_ids();
+    if let Some(err) = changes.cleanup_error {
         warn!(error = %err, "failed to remove stale remote plugin cache entries");
     }
-    for plugin in removed_cache_plugins {
+    for id in changes.removed {
         changed_plugins
-            .entry(plugin.plugin_id.clone())
-            .or_insert(plugin);
+            .entry(id.as_key())
+            .or_insert_with(|| previous.remove(&id).unwrap_or_default());
     }
 
+    for id in changes
+        .materialized_plugins
+        .iter()
+        .chain(&changes.materialized_concurrently)
+    {
+        let capabilities = changed_plugins
+            .entry(id.as_key())
+            .or_insert_with(|| previous.remove(id).unwrap_or_default());
+        capabilities.include_active_bundle(&store, id).await;
+    }
+
+    let mut materialized_remote_plugins = Vec::new();
+    for id in changes.materialized_plugins {
+        let (scope, discoverability) = installed_metadata_by_id[&id];
+        materialized_remote_plugins.push(RemotePluginMaterialization {
+            plugin_id: id,
+            scope,
+            discoverability,
+            authenticated_account_id: authenticated_account_id.clone(),
+        });
+    }
     Ok(RemoteInstalledPluginBundleSyncResult {
         outcome: RemoteInstalledPluginBundleSyncOutcome {
-            materialized_remote_plugins: materialized_remote_plugins.into_values().collect(),
-            changed_plugins: changed_plugins.into_values().collect(),
-            failed_remote_plugin_ids: failed_remote_plugin_ids.into_iter().collect(),
-            failed_materialization_remote_plugin_ids: failed_materialization_remote_plugin_ids
+            materialized_remote_plugins,
+            changed_plugins: changed_plugins
                 .into_iter()
+                .map(|(plugin_id, capabilities)| RemotePluginChange {
+                    plugin_id,
+                    capabilities,
+                })
                 .collect(),
+            failed_materialization_remote_plugin_ids: changes.failed_ids.into_iter().collect(),
+            failed_remote_plugin_ids,
         },
         installed_plugins,
     })
@@ -418,98 +271,6 @@ impl Drop for RemotePluginCacheMutationGuard {
     }
 }
 
-async fn remove_stale_remote_plugin_caches(
-    store: &PluginStore,
-    installed_plugin_names_by_marketplace: &BTreeMap<String, BTreeSet<String>>,
-    removed_plugins: &mut Vec<RemotePluginChange>,
-) -> Result<(), String> {
-    let codex_home = store.codex_home().as_path();
-    for marketplace_name in [
-        REMOTE_GLOBAL_MARKETPLACE_NAME,
-        REMOTE_CREATED_BY_ME_MARKETPLACE_NAME,
-        REMOTE_WORKSPACE_MARKETPLACE_NAME,
-        REMOTE_WORKSPACE_SHARED_WITH_ME_MARKETPLACE_NAME,
-        REMOTE_WORKSPACE_SHARED_WITH_ME_PRIVATE_MARKETPLACE_NAME,
-        REMOTE_WORKSPACE_SHARED_WITH_ME_UNLISTED_MARKETPLACE_NAME,
-    ] {
-        let marketplace_root = codex_home.join(PLUGINS_CACHE_DIR).join(marketplace_name);
-        if !marketplace_root.exists() {
-            continue;
-        }
-        let installed_plugin_names = installed_plugin_names_by_marketplace
-            .get(marketplace_name)
-            .cloned()
-            .unwrap_or_default();
-        let mut entries = fs::read_dir(&marketplace_root).await.map_err(|err| {
-            format!(
-                "failed to read remote plugin cache directory {}: {err}",
-                marketplace_root.display()
-            )
-        })?;
-        while let Some(entry) = entries.next_entry().await.map_err(|err| {
-            format!(
-                "failed to enumerate remote plugin cache directory {}: {err}",
-                marketplace_root.display()
-            )
-        })? {
-            let plugin_name = entry.file_name().into_string().map_err(|file_name| {
-                format!(
-                    "remote plugin cache entry under {} is not valid UTF-8: {:?}",
-                    marketplace_root.display(),
-                    file_name
-                )
-            })?;
-            if installed_plugin_names.contains(&plugin_name) {
-                continue;
-            }
-            if is_remote_plugin_cache_mutation_in_flight(codex_home, marketplace_name, &plugin_name)
-            {
-                continue;
-            }
-
-            let cache_path = entry.path();
-            let plugin_id = PluginId::new(plugin_name.clone(), marketplace_name.to_string());
-            let mut capabilities = RemotePluginCapabilities::default();
-            if let Ok(plugin_id) = &plugin_id {
-                capabilities.include_active_bundle(store, plugin_id).await;
-            }
-            if let Ok(id) = &plugin_id
-                && cache_path.is_dir()
-            {
-                let store = store.clone();
-                let id = id.clone();
-                tokio::task::spawn_blocking(move || store.uninstall_remote(&id))
-                    .await
-                    .map_err(|err| err.to_string())?
-                    .map_err(|err| format!("failed to remove stale plugin {plugin_name}: {err}"))?;
-            } else if cache_path.is_dir() {
-                fs::remove_dir_all(&cache_path).await.map_err(|err| {
-                    format!(
-                        "failed to remove stale remote plugin cache entry {}: {err}",
-                        cache_path.display()
-                    )
-                })?;
-            } else {
-                fs::remove_file(&cache_path).await.map_err(|err| {
-                    format!(
-                        "failed to remove stale remote plugin cache entry {}: {err}",
-                        cache_path.display()
-                    )
-                })?;
-            }
-            let plugin_key = plugin_id
-                .map(|plugin_id| plugin_id.as_key())
-                .unwrap_or_else(|_| format!("{plugin_name}@{marketplace_name}"));
-            removed_plugins.push(RemotePluginChange {
-                plugin_id: plugin_key,
-                capabilities,
-            });
-        }
-    }
-
-    Ok(())
-}
-
 fn remote_plugin_cache_root(codex_home: &Path) -> PathBuf {
     codex_home.join(PLUGINS_CACHE_DIR)
 }
@@ -535,7 +296,15 @@ fn is_remote_plugin_cache_mutation_in_flight(
 
 #[cfg(test)]
 mod tests {
+    use crate::remote::REMOTE_CREATED_BY_ME_MARKETPLACE_NAME;
+    use crate::remote::REMOTE_GLOBAL_MARKETPLACE_NAME;
+    use crate::remote::REMOTE_WORKSPACE_MARKETPLACE_NAME;
+    use crate::remote::REMOTE_WORKSPACE_SHARED_WITH_ME_MARKETPLACE_NAME;
+    use crate::remote::REMOTE_WORKSPACE_SHARED_WITH_ME_PRIVATE_MARKETPLACE_NAME;
+    use crate::remote::REMOTE_WORKSPACE_SHARED_WITH_ME_UNLISTED_MARKETPLACE_NAME;
+
     use super::*;
+    use crate::store::PluginStore;
     use pretty_assertions::assert_eq;
     use serde_json::json;
     use wiremock::Mock;
@@ -547,7 +316,7 @@ mod tests {
     use wiremock::matchers::query_param_is_missing;
 
     #[tokio::test]
-    async fn sync_same_version_backfills_metadata_and_missing_version_requires_materialization() {
+    async fn sync_backfills_matching_legacy_installs_and_reports_unavailable_bundles() {
         let server = MockServer::start().await;
         let codex_home = tempfile::tempdir().expect("create codex home");
         let cached_manifest = codex_home
@@ -635,20 +404,12 @@ mod tests {
             REMOTE_GLOBAL_MARKETPLACE_NAME.to_string(),
         )
         .expect("valid plugin id");
-        let metadata_path = PluginStore::new(codex_home.path().to_path_buf())
-            .plugin_base_root(&plugin_id)
-            .join(".codex-remote-plugin-install.json");
+        let store = PluginStore::new(codex_home.path().to_path_buf());
         assert_eq!(
-            serde_json::from_str::<serde_json::Value>(
-                &std::fs::read_to_string(metadata_path.as_path())
-                    .expect("read remote plugin install metadata")
-            )
-            .expect("parse remote plugin install metadata"),
-            json!({
-                "schema_version": 1,
-                "remote_plugin_id": remote_plugin_id,
-            })
+            store.remote_plugin_id(&plugin_id).unwrap().as_deref(),
+            Some(remote_plugin_id)
         );
+        assert!(cached_manifest.exists());
         assert!(
             !codex_home
                 .path()
@@ -852,6 +613,7 @@ mod tests {
         )
         .await
         .expect("sync installed plugins across every marketplace");
+        let store = PluginStore::new(codex_home.path().to_owned());
         let mut removed_cache_plugin_ids = cached_plugins
             .iter()
             .map(|(marketplace_name, _, _, _)| format!("stale@{marketplace_name}"))
@@ -897,16 +659,10 @@ mod tests {
                     .join("1.2.3/.codex-plugin/plugin.json")
                     .is_file()
             );
+            let id = PluginId::new(plugin_name.to_owned(), marketplace_name.to_owned()).unwrap();
             assert_eq!(
-                serde_json::from_str::<serde_json::Value>(
-                    &std::fs::read_to_string(plugin_root.join(".codex-remote-plugin-install.json"))
-                        .expect("read remote plugin install metadata")
-                )
-                .expect("parse remote plugin install metadata"),
-                json!({
-                    "schema_version": 1,
-                    "remote_plugin_id": format!("plugins~Plugin_{plugin_name}"),
-                })
+                store.remote_plugin_id(&id).unwrap(),
+                Some(format!("plugins~Plugin_{plugin_name}"))
             );
             assert!(
                 !codex_home
@@ -920,184 +676,59 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stale_remote_plugin_cleanup_skips_cache_mutations_in_progress() {
-        let codex_home = tempfile::tempdir().expect("create codex home");
-        let cached_manifest = codex_home
-            .path()
-            .join(PLUGINS_CACHE_DIR)
-            .join(REMOTE_GLOBAL_MARKETPLACE_NAME)
-            .join("linear")
-            .join("1.2.3")
-            .join(".codex-plugin")
-            .join("plugin.json");
-        std::fs::create_dir_all(cached_manifest.parent().expect("manifest parent"))
-            .expect("create cached plugin manifest parent");
-        std::fs::write(&cached_manifest, r#"{"name":"linear"}"#)
-            .expect("write cached plugin manifest");
-        let installed_plugin_names_by_marketplace =
-            BTreeMap::<String, BTreeSet<String>>::from_iter([
-                (REMOTE_GLOBAL_MARKETPLACE_NAME.to_string(), BTreeSet::new()),
-                (
-                    REMOTE_WORKSPACE_MARKETPLACE_NAME.to_string(),
-                    BTreeSet::new(),
-                ),
-                (
-                    REMOTE_WORKSPACE_SHARED_WITH_ME_PRIVATE_MARKETPLACE_NAME.to_string(),
-                    BTreeSet::new(),
-                ),
-                (
-                    REMOTE_WORKSPACE_SHARED_WITH_ME_UNLISTED_MARKETPLACE_NAME.to_string(),
-                    BTreeSet::new(),
-                ),
-            ]);
-
-        let guard = mark_remote_plugin_cache_mutation_in_flight(
-            codex_home.path(),
-            REMOTE_GLOBAL_MARKETPLACE_NAME,
-            "linear",
+    async fn stale_remote_cleanup_respects_overlapping_mutations_and_legacy_marketplaces() {
+        let home = tempfile::tempdir().unwrap();
+        let store = PluginStore::new(home.path().to_owned());
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/backend-api/ps/plugins/installed"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "plugins":[], "pagination":{"next_page_token":null}
+            })))
+            .mount(&server)
+            .await;
+        let config = RemotePluginServiceConfig::new(
+            format!("{}/backend-api", server.uri()),
+            crate::test_support::test_http_client_factory(),
+            /*product_sku*/ None,
         );
-        let second_guard = mark_remote_plugin_cache_mutation_in_flight(
-            codex_home.path(),
-            REMOTE_GLOBAL_MARKETPLACE_NAME,
-            "linear",
-        );
-        let mut removed = Vec::new();
-        remove_stale_remote_plugin_caches(
-            &PluginStore::new(codex_home.path().to_path_buf()),
-            &installed_plugin_names_by_marketplace,
-            &mut removed,
-        )
-        .await
-        .expect("cleanup while install is guarded");
-        assert_eq!(removed, Vec::<RemotePluginChange>::new());
-        assert!(cached_manifest.is_file());
-
-        drop(guard);
-        let mut removed = Vec::new();
-        remove_stale_remote_plugin_caches(
-            &PluginStore::new(codex_home.path().to_path_buf()),
-            &installed_plugin_names_by_marketplace,
-            &mut removed,
-        )
-        .await
-        .expect("cleanup while second install guard is still active");
-        assert_eq!(removed, Vec::<RemotePluginChange>::new());
-        assert!(cached_manifest.is_file());
-
-        drop(second_guard);
-        let mut removed = Vec::new();
-        remove_stale_remote_plugin_caches(
-            &PluginStore::new(codex_home.path().to_path_buf()),
-            &installed_plugin_names_by_marketplace,
-            &mut removed,
-        )
-        .await
-        .expect("cleanup after install guard is dropped");
+        let auth = CodexAuth::create_dummy_chatgpt_auth_for_testing();
+        let mut guards = Vec::new();
+        for market in [
+            REMOTE_WORKSPACE_SHARED_WITH_ME_PRIVATE_MARKETPLACE_NAME,
+            REMOTE_WORKSPACE_SHARED_WITH_ME_UNLISTED_MARKETPLACE_NAME,
+        ] {
+            let id = PluginId::new("linear".into(), market.into()).unwrap();
+            std::fs::create_dir_all(store.plugin_root(&id, "1.0.0").as_path()).unwrap();
+            store.write_remote_plugin_id(&id, "plugins~linear").unwrap();
+            guards.push(mark_remote_plugin_cache_mutation_in_flight(
+                home.path(),
+                market,
+                "linear",
+            ));
+            let guard = mark_remote_plugin_cache_mutation_in_flight(home.path(), market, "linear");
+            drop(guard);
+        }
+        let guarded =
+            sync_remote_installed_plugin_bundles_once(home.path().to_owned(), &config, Some(&auth))
+                .await
+                .unwrap();
+        assert_eq!(guarded, RemoteInstalledPluginBundleSyncOutcome::default());
+        drop(guards);
+        let removed =
+            sync_remote_installed_plugin_bundles_once(home.path().to_owned(), &config, Some(&auth))
+                .await
+                .unwrap();
         assert_eq!(
-            removed,
-            vec![RemotePluginChange {
-                plugin_id: "linear@openai-curated-remote".to_string(),
-                capabilities: RemotePluginCapabilities::default(),
-            }]
-        );
-        assert!(!cached_manifest.exists());
-    }
-
-    #[tokio::test]
-    async fn stale_remote_plugin_cleanup_removes_stale_marketplace_caches_and_keeps_canonical_cache()
-     {
-        let codex_home = tempfile::tempdir().expect("create codex home");
-        let created_by_me_cached_manifest = codex_home
-            .path()
-            .join(PLUGINS_CACHE_DIR)
-            .join(REMOTE_CREATED_BY_ME_MARKETPLACE_NAME)
-            .join("created-by-me-plugin")
-            .join("1.2.3")
-            .join(".codex-plugin")
-            .join("plugin.json");
-        std::fs::create_dir_all(
-            created_by_me_cached_manifest
-                .parent()
-                .expect("manifest parent"),
-        )
-        .expect("create cached plugin manifest parent");
-        std::fs::write(
-            &created_by_me_cached_manifest,
-            r#"{"name":"created-by-me-plugin"}"#,
-        )
-        .expect("write cached plugin manifest");
-        let cached_manifest = codex_home
-            .path()
-            .join(PLUGINS_CACHE_DIR)
-            .join(REMOTE_WORKSPACE_SHARED_WITH_ME_PRIVATE_MARKETPLACE_NAME)
-            .join("private-plugin")
-            .join("1.2.3")
-            .join(".codex-plugin")
-            .join("plugin.json");
-        std::fs::create_dir_all(cached_manifest.parent().expect("manifest parent"))
-            .expect("create cached plugin manifest parent");
-        std::fs::write(&cached_manifest, r#"{"name":"private-plugin"}"#)
-            .expect("write cached plugin manifest");
-        let canonical_cached_manifest = codex_home
-            .path()
-            .join(PLUGINS_CACHE_DIR)
-            .join(REMOTE_WORKSPACE_SHARED_WITH_ME_MARKETPLACE_NAME)
-            .join("shared-plugin")
-            .join("1.2.3")
-            .join(".codex-plugin")
-            .join("plugin.json");
-        std::fs::create_dir_all(canonical_cached_manifest.parent().expect("manifest parent"))
-            .expect("create canonical cached plugin manifest parent");
-        std::fs::write(&canonical_cached_manifest, r#"{"name":"shared-plugin"}"#)
-            .expect("write canonical cached plugin manifest");
-        let installed_plugin_names_by_marketplace =
-            BTreeMap::<String, BTreeSet<String>>::from_iter([
-                (REMOTE_GLOBAL_MARKETPLACE_NAME.to_string(), BTreeSet::new()),
-                (
-                    REMOTE_CREATED_BY_ME_MARKETPLACE_NAME.to_string(),
-                    BTreeSet::new(),
-                ),
-                (
-                    REMOTE_WORKSPACE_MARKETPLACE_NAME.to_string(),
-                    BTreeSet::new(),
-                ),
-                (
-                    REMOTE_WORKSPACE_SHARED_WITH_ME_MARKETPLACE_NAME.to_string(),
-                    BTreeSet::from(["shared-plugin".to_string()]),
-                ),
-                (
-                    REMOTE_WORKSPACE_SHARED_WITH_ME_PRIVATE_MARKETPLACE_NAME.to_string(),
-                    BTreeSet::new(),
-                ),
-                (
-                    REMOTE_WORKSPACE_SHARED_WITH_ME_UNLISTED_MARKETPLACE_NAME.to_string(),
-                    BTreeSet::new(),
-                ),
-            ]);
-
-        let mut removed = Vec::new();
-        remove_stale_remote_plugin_caches(
-            &PluginStore::new(codex_home.path().to_path_buf()),
-            &installed_plugin_names_by_marketplace,
-            &mut removed,
-        )
-        .await
-        .expect("cleanup private shared-with-me cache");
-
-        assert_eq!(
-            removed,
+            removed.changed_plugins,
             [
-                "created-by-me-plugin@created-by-me-remote",
-                "private-plugin@workspace-shared-with-me-private",
+                "linear@workspace-shared-with-me-private",
+                "linear@workspace-shared-with-me-unlisted"
             ]
-            .map(|plugin_id| RemotePluginChange {
-                plugin_id: plugin_id.to_string(),
-                capabilities: RemotePluginCapabilities::default(),
+            .map(|key| RemotePluginChange {
+                plugin_id: key.to_string(),
+                capabilities: RemotePluginCapabilities::default()
             })
-            .to_vec()
         );
-        assert!(!created_by_me_cached_manifest.exists());
-        assert!(!cached_manifest.exists());
-        assert!(canonical_cached_manifest.is_file());
     }
 }

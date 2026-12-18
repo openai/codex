@@ -65,15 +65,9 @@ pub struct ValidatedRemotePluginBundle {
     app_manifest: Option<JsonValue>,
     bundle_download_url: String,
     archive_download: RemotePluginArchiveDownload,
-    explicit_install: bool,
 }
 
 impl ValidatedRemotePluginBundle {
-    pub fn for_explicit_install(mut self) -> Self {
-        self.explicit_install = true;
-        self
-    }
-
     pub fn plugin_id(&self) -> &PluginId {
         &self.plugin_id
     }
@@ -195,9 +189,6 @@ pub enum RemotePluginBundleInstallError {
     #[error("{0}")]
     InvalidBundle(String),
 
-    #[error("another writer installed the requested plugin release")]
-    SameReleaseInstalled,
-
     #[error("{0}")]
     Store(#[from] PluginStoreError),
 }
@@ -227,7 +218,6 @@ impl RemotePluginBundleInstallError {
             | Self::ExtractedBundleTooLarge { .. }
             | Self::Io { .. }
             | Self::InvalidBundle(_)
-            | Self::SameReleaseInstalled
             | Self::Store(_) => None,
         }
     }
@@ -251,7 +241,6 @@ impl RemotePluginBundleInstallError {
             | Self::DownloadTooLarge { .. }
             | Self::UnsupportedBundleDownloadFinalUrl { .. }
             | Self::ExtractedBundleTooLarge { .. }
-            | Self::SameReleaseInstalled
             | Self::InvalidBundle(_) => None,
         }
     }
@@ -328,7 +317,6 @@ pub fn validate_remote_plugin_bundle(
         app_manifest,
         bundle_download_url,
         archive_download: archive_download.clone(),
-        explicit_install: false,
     })
 }
 
@@ -577,16 +565,11 @@ fn install_remote_plugin_bundle(
     bundle_bytes: Vec<u8>,
     before: &PluginStoreEntryState,
 ) -> Result<PluginInstallResult, RemotePluginBundleInstallError> {
-    let explicit_install = bundle.explicit_install;
     let staged = stage_remote_plugin_bundle(store, bundle, bundle_bytes)?;
     let live = store.plugin_base_root(&staged.id);
     match replace_remote_plugin_root(live.as_path(), Some(&staged), before)? {
         RemoteReplacement::Applied(Some(backup)) => cleanup_backup(backup),
-        RemoteReplacement::Applied(None) => {}
-        RemoteReplacement::SameReleaseInstalled if !explicit_install => {
-            return Err(RemotePluginBundleInstallError::SameReleaseInstalled);
-        }
-        RemoteReplacement::SameReleaseInstalled => {}
+        RemoteReplacement::Applied(None) | RemoteReplacement::SameReleaseInstalled => {}
     }
     Ok(PluginInstallResult {
         installed_path: store.plugin_root(&staged.id, &staged.version),

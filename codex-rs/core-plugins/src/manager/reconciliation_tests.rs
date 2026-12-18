@@ -4,6 +4,8 @@
 
 use super::*;
 use crate::remote::REMOTE_WORKSPACE_SHARED_WITH_ME_MARKETPLACE_NAME;
+use crate::remote::RemotePluginCapabilities;
+use crate::remote::RemotePluginChange;
 use crate::test_support::test_plugins_manager;
 use codex_plugin::PluginId;
 use pretty_assertions::assert_eq;
@@ -154,6 +156,18 @@ remote_plugin = true
     server.verify().await;
 }
 
+fn cached_workspace_plugin(name: &str, enabled: bool) -> serde_json::Value {
+    serde_json::json!({
+        "id": format!("plugins~Plugin_{name}"), "name": name,
+        "scope": "WORKSPACE", "discoverability": "LISTED", "enabled": enabled,
+        "installation_policy": "AVAILABLE", "authentication_policy": "ON_USE",
+        "release": {
+            "version": "local", "display_name": name, "description": "Test plugin",
+            "interface": {},
+        },
+    })
+}
+
 #[tokio::test]
 async fn reconcile_remote_installed_plugins_reports_cached_state_changes() {
     let codex_home = TempDir::new().unwrap();
@@ -187,6 +201,13 @@ async fn reconcile_remote_installed_plugins_reports_cached_state_changes() {
         Some(Product::Codex),
         auth_manager,
     );
+    manager
+        .store
+        .write_remote_plugin_id(
+            &PluginId::parse("linear@workspace-directory").unwrap(),
+            "plugins~Plugin_linear",
+        )
+        .unwrap();
     let change = RemotePluginChange {
         plugin_id: "linear@workspace-directory".to_string(),
         capabilities: RemotePluginCapabilities {
@@ -218,23 +239,7 @@ async fn reconcile_remote_installed_plugins_reports_cached_state_changes() {
         }
         let plugins = enabled
             .into_iter()
-            .map(|enabled| {
-                serde_json::json!({
-                    "id": "plugins~Plugin_linear",
-                    "name": "linear",
-                    "scope": "WORKSPACE",
-                    "discoverability": "LISTED",
-                    "installation_policy": "AVAILABLE",
-                    "authentication_policy": "ON_USE",
-                    "release": {
-                        "version": "local",
-                        "display_name": "Linear",
-                        "description": "Test plugin",
-                        "interface": {},
-                    },
-                    "enabled": enabled,
-                })
-            })
+            .map(|enabled| cached_workspace_plugin("linear", enabled))
             .collect::<Vec<_>>();
         // No download URL: every installed pass must reuse the cached version.
         Mock::given(method("GET"))
@@ -267,6 +272,177 @@ async fn reconcile_remote_installed_plugins_reports_cached_state_changes() {
         server.verify().await;
         server.reset().await;
     }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn reconcile_applies_remote_disablement_through_symlinked_roots() {
+    for path_to_link in ["plugins", "plugins/cache"] {
+        let home = TempDir::new().unwrap();
+        let target = TempDir::new().unwrap();
+        write_file(
+            &home.path().join(CONFIG_TOML_FILE),
+            "[features]\nplugins = true\n",
+        );
+        let market = REMOTE_WORKSPACE_MARKETPLACE_NAME;
+        write_cached_plugin(target.path(), market, "linear");
+        write_cached_plugin(target.path(), market, "slack");
+        let store = PluginStore::new(target.path().to_owned());
+        let linear = PluginId::parse("linear@workspace-directory").unwrap();
+        store
+            .write_remote_plugin_id(&linear, "plugins~Plugin_linear")
+            .unwrap();
+        let link = home.path().join(path_to_link);
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(target.path().join(path_to_link), &link).unwrap();
+
+        let server = MockServer::start().await;
+        let mut config = load_config(home.path(), home.path()).await;
+        config.chatgpt_base_url = format!("{}/backend-api", server.uri());
+        let auth_manager = test_auth_manager(Some(AuthMode::Chatgpt));
+        let auth = auth_manager.auth_cached().unwrap();
+        let manager = test_plugins_manager_with_auth_manager(
+            home.path().to_owned(),
+            Some(Product::Codex),
+            auth_manager,
+        );
+        manager.write_remote_installed_plugins_cache(vec![remote_installed_plugin_in_marketplace(
+            "linear", market,
+        )]);
+        assert_eq!(
+            manager
+                .plugins_for_config(&config)
+                .await
+                .capability_summaries()
+                .len(),
+            1
+        );
+
+        let rows =
+            ["linear", "slack"].map(|name| cached_workspace_plugin(name, /*enabled*/ false));
+        Mock::given(method("GET"))
+            .and(path("/backend-api/ps/plugins/installed"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "plugins": rows, "pagination": {"next_page_token": null},
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let outcome = manager
+            .reconcile_remote_installed_plugins(&config, Some(&auth))
+            .await
+            .unwrap();
+        assert_eq!(
+            outcome,
+            RemoteInstalledPluginBundleSyncOutcome {
+                changed_plugins: vec![RemotePluginChange {
+                    plugin_id: "linear@workspace-directory".into(),
+                    capabilities: RemotePluginCapabilities {
+                        has_skills: true,
+                        ..Default::default()
+                    },
+                }],
+                ..Default::default()
+            }
+        );
+        assert!(
+            manager
+                .plugins_for_config(&config)
+                .await
+                .capability_summaries()
+                .is_empty()
+        );
+        assert_eq!(
+            fs::read_link(link).unwrap(),
+            target.path().join(path_to_link)
+        );
+        assert_eq!(
+            store.active_plugin_version(&linear).as_deref(),
+            Some("local")
+        );
+        let slack = PluginId::parse("slack@workspace-directory").unwrap();
+        assert_eq!(
+            store.remote_plugin_id(&slack).unwrap().as_deref(),
+            Some("plugins~Plugin_slack")
+        );
+    }
+}
+
+#[tokio::test]
+async fn uninstall_does_not_reactivate_a_disabled_plugin_with_a_corrupt_receipt() {
+    assert_uninstall_keeps_plugin_disabled(|receipt| write_file(receipt, "{")).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn uninstall_removes_a_symlinked_receipt_without_touching_its_target() {
+    let target = TempDir::new().unwrap();
+    let file = target.path().join("receipt");
+    write_file(&file, "untouched");
+    assert_uninstall_keeps_plugin_disabled(|receipt| {
+        std::os::unix::fs::symlink(&file, receipt).unwrap();
+    })
+    .await;
+    assert_eq!(fs::read_to_string(file).unwrap(), "untouched");
+}
+
+async fn assert_uninstall_keeps_plugin_disabled(write_receipt: impl FnOnce(&Path)) {
+    let home = TempDir::new().unwrap();
+    write_file(
+        &home.path().join(CONFIG_TOML_FILE),
+        r#"[features]
+plugins = true
+
+[plugins."linear@workspace-directory"]
+enabled = true
+"#,
+    );
+    write_cached_plugin(home.path(), REMOTE_WORKSPACE_MARKETPLACE_NAME, "linear");
+    let root = home.path().join("plugins/cache/workspace-directory/linear");
+    write_receipt(
+        &root.join(codex_core_plugin_common::installed::REMOTE_PLUGIN_INSTALL_METADATA_FILE),
+    );
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/backend-api/ps/plugins/installed"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "plugins": [], "pagination": {"next_page_token": null},
+        })))
+        .mount(&server)
+        .await;
+    let mut config = load_config(home.path(), home.path()).await;
+    config.chatgpt_base_url = format!("{}/backend-api", server.uri());
+    let auth_manager = test_auth_manager(Some(AuthMode::Chatgpt));
+    let auth = auth_manager.auth_cached().unwrap();
+    let manager = test_plugins_manager_with_auth_manager(
+        home.path().to_owned(),
+        Some(Product::Codex),
+        auth_manager,
+    );
+    let mut plugin =
+        remote_installed_plugin_in_marketplace("linear", REMOTE_WORKSPACE_MARKETPLACE_NAME);
+    plugin.enabled = false;
+    manager.write_remote_installed_plugins_cache(vec![plugin]);
+    assert!(
+        manager
+            .plugins_for_config(&config)
+            .await
+            .capability_summaries()
+            .is_empty()
+    );
+
+    manager
+        .reconcile_remote_installed_plugins(&config, Some(&auth))
+        .await
+        .unwrap();
+    assert!(
+        manager
+            .plugins_for_config(&config)
+            .await
+            .capability_summaries()
+            .is_empty()
+    );
+    assert!(!root.exists());
 }
 
 #[tokio::test]

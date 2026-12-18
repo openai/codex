@@ -1262,13 +1262,7 @@ pub async fn resolve_remote_plugin_uninstall_target(
         /*include_download_urls*/ false,
     )
     .await?;
-    let marketplace_name = remote_plugin_canonical_marketplace_name(&plugin)?.to_string();
-    let plugin_id = PluginId::new(plugin.name.clone(), marketplace_name).map_err(|err| {
-        RemotePluginCatalogError::UnexpectedResponse(format!(
-            "invalid local plugin id for remote plugin `{}`: {err}",
-            plugin.id
-        ))
-    })?;
+    let plugin_id = plugin.local_plugin_id()?;
     let app_declarations = plugin
         .release
         .app_manifest
@@ -1396,14 +1390,7 @@ fn build_remote_plugin_summary(
     plugin: &RemotePluginDirectoryItem,
     installed_plugin: Option<&RemotePluginInstalledItem>,
 ) -> Result<RemotePluginSummary, RemotePluginCatalogError> {
-    let marketplace_name = remote_plugin_canonical_marketplace_name(plugin)?;
-    let plugin_id =
-        PluginId::new(plugin.name.clone(), marketplace_name.to_string()).map_err(|err| {
-            RemotePluginCatalogError::UnexpectedResponse(format!(
-                "invalid remote plugin config id for `{}` in `{marketplace_name}`: {err}",
-                plugin.name
-            ))
-        })?;
+    let plugin_id = plugin.local_plugin_id()?;
     Ok(RemotePluginSummary {
         id: plugin_id.as_key(),
         remote_plugin_id: plugin.id.clone(),
@@ -1432,14 +1419,7 @@ fn build_remote_plugin_summary(
 fn remote_discoverable_plugin_from_directory_item(
     plugin: &RemotePluginDirectoryItem,
 ) -> Result<RemoteDiscoverablePlugin, RemotePluginCatalogError> {
-    let marketplace_name = remote_plugin_canonical_marketplace_name(plugin)?;
-    let plugin_id =
-        PluginId::new(plugin.name.clone(), marketplace_name.to_string()).map_err(|err| {
-            RemotePluginCatalogError::UnexpectedResponse(format!(
-                "invalid remote plugin config id for `{}` in `{marketplace_name}`: {err}",
-                plugin.name
-            ))
-        })?;
+    let plugin_id = plugin.local_plugin_id()?;
     let display_name =
         non_empty_string(Some(&plugin.release.display_name)).unwrap_or_else(|| plugin.name.clone());
     let description = non_empty_string(plugin.release.interface.short_description.as_deref())
@@ -1491,19 +1471,22 @@ fn remote_plugin_share_context(
 fn remote_installed_plugin_to_cache_entry(
     installed_plugin: &RemotePluginInstalledItem,
 ) -> Result<RemoteInstalledPlugin, RemotePluginCatalogError> {
+    Ok(installed_plugin_metadata(
+        &installed_plugin.plugin.local_plugin_id()?,
+        installed_plugin,
+    ))
+}
+
+fn installed_plugin_metadata(
+    id: &PluginId,
+    installed_plugin: &RemotePluginInstalledItem,
+) -> RemoteInstalledPlugin {
     let plugin = &installed_plugin.plugin;
-    let marketplace_name = remote_plugin_canonical_marketplace_name(plugin)?.to_string();
-    PluginId::new(plugin.name.clone(), marketplace_name.clone()).map_err(|err| {
-        RemotePluginCatalogError::UnexpectedResponse(format!(
-            "invalid remote plugin config id for `{}` in `{marketplace_name}`: {err}",
-            plugin.name
-        ))
-    })?;
     // Remote per-skill disabled state (`disabled_skill_names`) is intentionally
     // not projected into skills/list yet; local skills.config remains the
     // supported source for skill enablement.
-    Ok(RemoteInstalledPlugin {
-        marketplace_name,
+    RemoteInstalledPlugin {
+        marketplace_name: id.marketplace_name.clone(),
         id: plugin.id.clone(),
         version: plugin.release.version.clone(),
         active_bundle: None,
@@ -1522,7 +1505,7 @@ fn remote_installed_plugin_to_cache_entry(
         eligible_plan_types: plugin.eligible_plan_types.clone(),
         interface: remote_plugin_interface_to_info(plugin),
         keywords: plugin.release.keywords.clone(),
-    })
+    }
 }
 
 fn remote_plugin_interface_to_info(plugin: &RemotePluginDirectoryItem) -> Option<PluginInterface> {

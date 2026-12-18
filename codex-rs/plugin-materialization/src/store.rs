@@ -219,7 +219,7 @@ impl PluginStore {
         Ok(())
     }
 
-    pub fn backfill_remote_plugin_id(
+    pub(crate) fn backfill_remote_plugin_id(
         &self,
         id: &PluginId,
         version: &str,
@@ -998,15 +998,16 @@ impl PluginStoreEntryState {
         }
         let root = AbsolutePathBuf::from_absolute_path_checked(root)
             .map_err(|err| PluginStoreError::Invalid(err.to_string()))?;
-        let receipt =
-            read_remote_plugin_id(root.join(REMOTE_PLUGIN_INSTALL_METADATA_FILE).as_path());
+        let receipt_path = root.join(REMOTE_PLUGIN_INSTALL_METADATA_FILE);
+        let receipt = read_remote_plugin_id(receipt_path.as_path());
         Ok(match (receipt, active_plugin_version(&root)) {
             (Ok(Some(id)), version) if is_valid_remote_plugin_id(&id) => {
                 Self::Remote { id, version }
             }
             (Ok(None), Some(version)) => Self::MissingReceipt { version },
             (Err(PluginStoreError::Io { context, source }), _)
-                if source.kind() != io::ErrorKind::PermissionDenied =>
+                if source.kind() != io::ErrorKind::PermissionDenied
+                    && !receipt_path.as_path().is_symlink() =>
             {
                 return Err(PluginStoreError::io(context, source));
             }

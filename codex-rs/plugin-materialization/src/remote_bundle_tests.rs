@@ -181,19 +181,14 @@ fn concurrent_publication_recognizes_only_the_same_remote_release() {
         |bundle| install_remote_plugin_bundle(&store, bundle, linear_bundle_bytes(), &before);
     let winner = install_linear(home.path(), bundle.clone()).unwrap();
     fs::write(live.join("winner").as_path(), "keep").unwrap();
-    assert!(matches!(
-        install(bundle.clone()),
-        Err(RemotePluginBundleInstallError::SameReleaseInstalled)
-    ));
-    let explicit = bundle.for_explicit_install();
     for different in [
         ValidatedRemotePluginBundle {
             plugin_version: "2.0.0".into(),
-            ..explicit.clone()
+            ..bundle.clone()
         },
         ValidatedRemotePluginBundle {
             remote_plugin_id: "plugins~other".into(),
-            ..explicit.clone()
+            ..bundle.clone()
         },
     ] {
         assert!(matches!(
@@ -201,18 +196,18 @@ fn concurrent_publication_recognizes_only_the_same_remote_release() {
             Err(RemotePluginBundleInstallError::Store(_))
         ));
     }
-    assert_eq!(install(explicit.clone()).unwrap(), winner);
+    assert_eq!(install(bundle.clone()).unwrap(), winner);
     assert_eq!(
         fs::read_to_string(live.join("winner").as_path()).unwrap(),
         "keep"
     );
 
     let manifest = live
-        .join(&explicit.plugin_version)
+        .join(&bundle.plugin_version)
         .join(".codex-plugin/plugin.json");
     let rejected = || {
         matches!(
-            install(explicit.clone()),
+            install(bundle.clone()),
             Err(RemotePluginBundleInstallError::Store(_))
         )
     };

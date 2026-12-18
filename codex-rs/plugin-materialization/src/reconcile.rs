@@ -149,7 +149,18 @@ impl PreparedReconcile {
                     plan.pending_updates.remove(id);
                 }
                 Err(err) => {
-                    tracing::warn!(category = ?err.sub_error_type(), "failed to stage remote plugin");
+                    let category = match &err {
+                        RemotePluginBundleInstallError::MissingBundleDownloadUrl { .. } => {
+                            Some("missing_download_url".to_owned())
+                        }
+                        _ => err.sub_error_type(),
+                    };
+                    tracing::warn!(
+                        plugin_id = %id.as_key(),
+                        category,
+                        download_failure = err.download_failure_reason(),
+                        "failed to stage remote plugin"
+                    );
                     failed_releases.push((id, row));
                 }
             }
