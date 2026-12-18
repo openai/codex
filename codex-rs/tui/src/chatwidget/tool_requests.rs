@@ -313,7 +313,11 @@ impl ChatWidget {
     pub(crate) fn handle_apply_patch_approval_now(&mut self, ev: ApplyPatchApprovalRequestEvent) {
         self.flush_answer_stream_with_separator();
 
-        let changed_paths = ev.changes.keys().cloned().collect();
+        let changed_paths = ev
+            .changes
+            .iter()
+            .map(|change| PathBuf::from(&change.path))
+            .collect();
         let request = ApprovalRequest::ApplyPatch(ApplyPatchApprovalRequest {
             thread_id: self.thread_id.unwrap_or_default(),
             thread_label: None,

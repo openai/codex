@@ -153,7 +153,6 @@ mod attachment_files;
 mod auto_review_denials;
 mod cwd_prompt;
 mod debug_config;
-mod diff_model;
 mod diff_render;
 mod dot;
 mod dynamic_tools;

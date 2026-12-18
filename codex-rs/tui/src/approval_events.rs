@@ -2,17 +2,16 @@
 //!
 //! These structs normalize app-server request params into the shape the TUI
 //! needs while an approval may be deferred behind streaming output. Exec
-//! approvals keep app-server decision and permission types; patch approvals add
-//! the file-change display model collected from nearby thread items.
+//! approvals keep app-server decisions and permissions. Patch approvals use
+//! the file changes from the corresponding thread item.
 
-use std::collections::HashMap;
 use std::path::PathBuf;
 
-use crate::diff_model::FileChange;
 use codex_app_server_protocol::AdditionalPermissionProfile;
 use codex_app_server_protocol::CommandExecutionApprovalDecision;
 use codex_app_server_protocol::CommandExecutionApprovalKind;
 use codex_app_server_protocol::ExecPolicyAmendment;
+use codex_app_server_protocol::FileUpdateChange;
 use codex_app_server_protocol::NetworkApprovalContext;
 use codex_app_server_protocol::NetworkPolicyAmendment;
 use codex_app_server_protocol::NetworkPolicyRuleAction;
@@ -116,7 +115,7 @@ pub(crate) struct ApplyPatchApprovalRequestEvent {
     pub(crate) call_id: String,
     #[serde(default)]
     pub(crate) turn_id: String,
-    pub(crate) changes: HashMap<PathBuf, FileChange>,
+    pub(crate) changes: Vec<FileUpdateChange>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

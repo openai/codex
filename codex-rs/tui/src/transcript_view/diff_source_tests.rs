@@ -1,8 +1,9 @@
 //! Diff copy text retains code indentation and signs while gutters and soft wraps stay visual.
 
 use super::*;
-use crate::diff_model::FileChange;
 use crate::history_cell::HistoryCell;
+use codex_app_server_protocol::convert_patch_changes;
+use codex_protocol::protocol::FileChange;
 use pretty_assertions::assert_eq;
 use std::collections::HashMap;
 use std::path::Path;
@@ -13,12 +14,15 @@ fn wrapped_added_code_keeps_indentation_and_graphemes_when_copied_and_resized() 
     let code =
         "\tlet message = \"a long value with 界 e\u{301} and 👩‍💻 inside\";\n    return message;\n";
     let patch = crate::history_cell::new_patch_event(
-        HashMap::from([(
-            PathBuf::from("test.rs"),
-            FileChange::Add {
-                content: code.to_string(),
-            },
-        )]),
+        convert_patch_changes(
+            &HashMap::from([(
+                PathBuf::from("test.rs"),
+                FileChange::Add {
+                    content: code.to_string(),
+                },
+            )]),
+            /*environment_cwd*/ None,
+        ),
         Path::new("/project"),
     );
     let layout = TextLayout::new(
@@ -41,7 +45,7 @@ fn annotated_diff_preserves_the_existing_hard_wrapped_visual_output() {
         },
     )]);
     let lines = crate::diff_render::create_diff_summary_with_links(
-        &changes,
+        &convert_patch_changes(&changes, /*environment_cwd*/ None),
         Path::new("/project"),
         /*wrap_cols*/ 40,
     );
@@ -58,10 +62,10 @@ fn annotated_diff_preserves_the_existing_hard_wrapped_visual_output() {
 #[test]
 fn updated_diff_copy_includes_signs_but_no_line_number_gutters() {
     let patch = crate::history_cell::new_patch_event(
-        HashMap::from([(PathBuf::from("example.txt"), FileChange::Update {
+        convert_patch_changes(&HashMap::from([(PathBuf::from("example.txt"), FileChange::Update {
             unified_diff: "--- a/example.txt\n+++ b/example.txt\n@@ -1,2 +1,2 @@\n unchanged\n-old long value with several words\n+new long value with several words\n".to_string(),
             move_path: None,
-        })]),
+        })]), /*environment_cwd*/ None),
         Path::new("/project"),
     );
     let layout = TextLayout::new(

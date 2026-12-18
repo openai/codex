@@ -1,24 +1,30 @@
 use super::*;
+use codex_app_server_protocol::convert_patch_changes;
+use codex_protocol::protocol::FileChange;
+use codex_utils_path_uri::LegacyAppPathString;
 use pretty_assertions::assert_eq;
 
 #[test]
 fn compact_patches_retain_full_changes_and_failure_details() {
     let patch = new_patch_event(
-        HashMap::from([
-            (
-                PathBuf::from("new.txt"),
-                FileChange::Add {
-                    content: "one\ntwo\nthree\nfour\nfive\n".into(),
-                },
-            ),
-            (
-                PathBuf::from("existing.txt"),
-                FileChange::Update {
-                    unified_diff: "@@ -1,3 +1,3 @@\n context\n-before\n+after\n tail\n".into(),
-                    move_path: None,
-                },
-            ),
-        ]),
+        convert_patch_changes(
+            &HashMap::from([
+                (
+                    PathBuf::from("new.txt"),
+                    FileChange::Add {
+                        content: "one\ntwo\nthree\nfour\nfive\n".into(),
+                    },
+                ),
+                (
+                    PathBuf::from("existing.txt"),
+                    FileChange::Update {
+                        unified_diff: "@@ -1,3 +1,3 @@\n context\n-before\n+after\n tail\n".into(),
+                        move_path: None,
+                    },
+                ),
+            ]),
+            /*environment_cwd*/ None,
+        ),
         Path::new("."),
     );
     assert_eq!(patch.tool_call_labels(), ["Edited files"]);

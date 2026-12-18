@@ -59,9 +59,7 @@ impl App {
             crate::approval_events::ApplyPatchApprovalRequestEvent {
                 call_id: params.item_id,
                 turn_id: params.turn_id,
-                changes: crate::app_server_approval_conversions::file_update_changes_to_display(
-                    changes,
-                ),
+                changes,
                 reason: params.reason,
                 grant_root: params.grant_root,
             },

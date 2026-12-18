@@ -1,7 +1,6 @@
 //! Render file-change approval descriptions and cross-platform destinations.
 
 use super::approval_overlay::ApplyPatchApprovalRequest;
-use crate::diff_model::FileChange;
 use crate::render::renderable::Renderable;
 use crate::terminal_hyperlinks::HyperlinkText;
 use codex_utils_path_uri::LegacyAppPathString;
@@ -34,19 +33,8 @@ pub(super) fn build_header(request: &ApplyPatchApprovalRequest) -> Box<dyn Rende
     let mut destinations: Vec<_> = request
         .changes
         .iter()
-        .flat_map(|(path, change)| {
-            let move_destination = match change {
-                FileChange::Update {
-                    move_path: Some(move_path),
-                    ..
-                } => Some(move_path),
-                FileChange::Add { .. }
-                | FileChange::Delete { .. }
-                | FileChange::Update {
-                    move_path: None, ..
-                } => None,
-            };
-            std::iter::once(path).chain(move_destination)
+        .flat_map(|change| {
+            std::iter::once(std::path::Path::new(&change.path)).chain(change.move_path())
         })
         .map(|path| {
             LegacyAppPathString::from_path(path)

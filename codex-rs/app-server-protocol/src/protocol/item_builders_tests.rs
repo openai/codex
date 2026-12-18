@@ -185,3 +185,19 @@ fn guardian_stdin_reviews_preserve_parent_command_history() {
         }
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn renamed_file_strips_the_exact_display_trailer() {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::OsStr::from_bytes(b"dest-\xff");
+    let change = FileChange::Update {
+        unified_diff: "body".into(),
+        move_path: Some(path.into()),
+    };
+    let files = convert_patch_changes(
+        &std::collections::HashMap::from([("from", change)]),
+        /*environment_cwd*/ None,
+    );
+    assert_eq!(files[0].diff_body(), "body");
+}

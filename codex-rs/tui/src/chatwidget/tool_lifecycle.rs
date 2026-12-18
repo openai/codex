@@ -9,7 +9,7 @@ use codex_app_server_protocol::McpToolCallProgressNotification;
 use codex_utils_path_uri::LegacyAppPathString;
 
 impl ChatWidget {
-    pub(super) fn on_patch_apply_begin(&mut self, changes: HashMap<PathBuf, FileChange>) {
+    pub(super) fn on_patch_apply_begin(&mut self, changes: Vec<FileUpdateChange>) {
         self.add_to_history(history_cell::new_patch_event(changes, &self.config.cwd));
     }
 

@@ -1,7 +1,6 @@
 //! Persisted tool projections retain rich detail, styles, and truthful outcomes.
 
 use super::cells;
-use crate::diff_model::FileChange;
 use crate::history_cell;
 use crate::history_cell::HistoryCell;
 use crate::test_support::PathBufExt;
@@ -17,7 +16,6 @@ use codex_app_server_protocol::WebSearchAction;
 use codex_app_server_protocol::WebSearchItem;
 use codex_utils_path_uri::LegacyAppPathString;
 use pretty_assertions::assert_eq;
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -47,30 +45,7 @@ fn completed_patch_restores_rich_diff_and_styles() {
             diff: "@@ -1 +1 @@\n-let before = 1;\n+let after = 2;\n".to_string(),
         },
     ];
-    let expected = history_cell::new_patch_event(
-        HashMap::from([
-            (
-                PathBuf::from("new.rs"),
-                FileChange::Add {
-                    content: changes[0].diff.clone(),
-                },
-            ),
-            (
-                PathBuf::from("old.txt"),
-                FileChange::Delete {
-                    content: changes[1].diff.clone(),
-                },
-            ),
-            (
-                PathBuf::from("src/before.rs"),
-                FileChange::Update {
-                    unified_diff: changes[2].diff.clone(),
-                    move_path: Some(PathBuf::from("src/after.rs")),
-                },
-            ),
-        ]),
-        cwd.as_path(),
-    );
+    let expected = history_cell::new_patch_event(changes.clone(), cwd.as_path());
     changes[2].diff.push_str("\n\nMoved to: src/after.rs");
     let actual = cells(
         ThreadItemPayload::FileChange {

@@ -1,7 +1,7 @@
 //! Renders unified diffs with line numbers, gutter signs, and optional syntax
 //! highlighting.
 //!
-//! Each `FileChange` variant (Add / Delete / Update) is rendered as a block of
+//! Each `PatchChangeKind` variant (Add / Delete / Update) is rendered as a block of
 //! diff lines, each prefixed by a right-aligned line number, a gutter sign
 //! (`+` / `-` / ` `), and the content text.  When a recognized file extension
 //! is present, the content text is syntax-highlighted using
@@ -42,11 +42,9 @@ use ratatui::style::Stylize;
 use ratatui::text::Line as RtLine;
 use ratatui::text::Span as RtSpan;
 use ratatui::widgets::Paragraph;
-use std::collections::HashMap;
 use std::path::Path;
 use std::path::PathBuf;
 
-use codex_utils_absolute_path::AbsolutePathBuf;
 use unicode_segmentation::UnicodeSegmentation;
 
 /// Replacement for a tab character in rendered diff content.
@@ -80,7 +78,6 @@ const LIGHT_256_GUTTER_FG_IDX: u8 = 236;
 
 use crate::color::is_light;
 use crate::color::perceptual_distance;
-use crate::diff_model::FileChange;
 use crate::exec_command::relativize_to_home;
 use crate::render::Insets;
 use crate::render::highlight::DiffScopeBackground;
@@ -102,7 +99,10 @@ use crate::terminal_palette::default_bg;
 use crate::terminal_palette::indexed_color;
 use crate::terminal_palette::rgb_color;
 use crate::width::display_width;
+use codex_app_server_protocol::FileUpdateChange;
+use codex_app_server_protocol::PatchChangeKind;
 use codex_git_utils::get_git_repo_root;
+use codex_utils_absolute_path::AbsolutePathBuf;
 
 /// Classifies a diff line for gutter sign rendering and style selection.
 ///
@@ -303,17 +303,17 @@ fn quantize_rgb_to_ansi256(target: (u8, u8, u8)) -> Color {
 }
 
 pub struct DiffSummary {
-    changes: HashMap<PathBuf, FileChange>,
+    changes: Vec<FileUpdateChange>,
     cwd: AbsolutePathBuf,
 }
 
 impl DiffSummary {
-    pub(crate) fn new(changes: HashMap<PathBuf, FileChange>, cwd: AbsolutePathBuf) -> Self {
+    pub(crate) fn new(changes: Vec<FileUpdateChange>, cwd: AbsolutePathBuf) -> Self {
         Self { changes, cwd }
     }
 }
 
-impl Renderable for FileChange {
+impl Renderable for FileUpdateChange {
     fn render(&self, area: Rect, buf: &mut Buffer) {
         let mut lines = vec![];
         render_change(self, &mut lines, area.width as usize, /*lang*/ None);
@@ -330,15 +330,13 @@ impl Renderable for FileChange {
 impl From<DiffSummary> for Box<dyn Renderable> {
     fn from(val: DiffSummary) -> Self {
         let mut rows: Vec<Box<dyn Renderable>> = vec![];
-        let mut changes: Vec<_> = val.changes.into_iter().collect();
-        changes.sort_by(|left, right| left.0.cmp(&right.0));
-
-        for (i, (path, change)) in changes.into_iter().enumerate() {
+        for (i, change) in val.changes.into_iter().enumerate() {
             if i > 0 {
                 rows.push(Box::new(RtLine::from("")));
             }
             let (added, removed) = line_counts(&change);
-            let mut path = RtLine::from(display_path_for(&path, val.cwd.as_path()));
+            let mut path =
+                RtLine::from(display_path_for(Path::new(&change.path), val.cwd.as_path()));
             path.push_span(" ");
             path.extend(render_line_count_summary(added, removed));
             rows.push(Box::new(path));
@@ -356,7 +354,7 @@ impl From<DiffSummary> for Box<dyn Renderable> {
 }
 
 pub(crate) fn create_diff_summary(
-    changes: &HashMap<PathBuf, FileChange>,
+    changes: &[FileUpdateChange],
     cwd: &Path,
     wrap_cols: usize,
 ) -> Vec<RtLine<'static>> {
@@ -365,7 +363,7 @@ pub(crate) fn create_diff_summary(
 
 /// Render the same diff while retaining logical code lines across display wrapping and gutters.
 pub(crate) fn create_diff_summary_with_links(
-    changes: &HashMap<PathBuf, FileChange>,
+    changes: &[FileUpdateChange],
     cwd: &Path,
     wrap_cols: usize,
 ) -> Vec<HyperlinkLine> {
@@ -375,7 +373,7 @@ pub(crate) fn create_diff_summary_with_links(
 
 /// Preserve each file's path and change counts while bounding its preview body.
 pub(crate) fn create_diff_preview_with_links(
-    changes: &HashMap<PathBuf, FileChange>,
+    changes: &[FileUpdateChange],
     cwd: &Path,
     wrap_cols: usize,
     preview_lines: usize,
@@ -385,41 +383,29 @@ pub(crate) fn create_diff_preview_with_links(
 
 // Shared row for per-file presentation
 struct Row<'a> {
-    path: &'a Path,
-    move_path: Option<&'a Path>,
     added: usize,
     removed: usize,
-    change: &'a FileChange,
+    change: &'a FileUpdateChange,
 }
 
-fn collect_rows(changes: &HashMap<PathBuf, FileChange>) -> Vec<Row<'_>> {
+fn collect_rows(changes: &[FileUpdateChange]) -> Vec<Row<'_>> {
     let mut rows = Vec::with_capacity(changes.len());
-    for (path, change) in changes.iter() {
+    for change in changes {
         let (added, removed) = line_counts(change);
-        let move_path = match change {
-            FileChange::Update {
-                move_path: Some(new),
-                ..
-            } => Some(new.as_path()),
-            _ => None,
-        };
         rows.push(Row {
-            path: path.as_path(),
-            move_path,
             added,
             removed,
             change,
         });
     }
-    rows.sort_by(|left, right| left.path.cmp(right.path));
     rows
 }
 
-fn line_counts(change: &FileChange) -> (usize, usize) {
-    match change {
-        FileChange::Add { content } => (content.lines().count(), 0),
-        FileChange::Delete { content } => (0, content.lines().count()),
-        FileChange::Update { unified_diff, .. } => calculate_add_remove_from_diff(unified_diff),
+fn line_counts(change: &FileUpdateChange) -> (usize, usize) {
+    match change.kind {
+        PatchChangeKind::Add => (change.diff.lines().count(), 0),
+        PatchChangeKind::Delete => (0, change.diff.lines().count()),
+        PatchChangeKind::Update { .. } => calculate_add_remove_from_diff(change.diff_body()),
     }
 }
 
@@ -443,8 +429,8 @@ fn render_changes_block(
 
     let render_path = |row: &Row<'_>| -> Vec<RtSpan<'static>> {
         let mut spans = Vec::new();
-        spans.push(display_path_for(row.path, cwd).into());
-        if let Some(move_path) = row.move_path {
+        spans.push(display_path_for(Path::new(&row.change.path), cwd).into());
+        if let Some(move_path) = row.change.move_path() {
             spans.push(format!(" → {}", display_path_for(move_path, cwd)).into());
         }
         spans
@@ -457,9 +443,9 @@ fn render_changes_block(
     let noun = if file_count == 1 { "file" } else { "files" };
     let mut header_spans: Vec<RtSpan<'static>> = vec!["• ".dim()];
     if let [row] = &rows[..] {
-        let verb = match row.change {
-            FileChange::Add { .. } => "Added",
-            FileChange::Delete { .. } => "Deleted",
+        let verb = match row.change.kind {
+            PatchChangeKind::Add => "Added",
+            PatchChangeKind::Delete => "Deleted",
             _ => "Edited",
         };
         header_spans.push(verb.bold());
@@ -492,7 +478,10 @@ fn render_changes_block(
 
         // For renames, use the destination extension for highlighting — the
         // diff content reflects the new file, not the old one.
-        let lang_path = r.move_path.unwrap_or(r.path);
+        let lang_path = r
+            .change
+            .move_path()
+            .unwrap_or_else(|| Path::new(&r.change.path));
         let lang = detect_lang_for_path(lang_path);
         let mut lines = vec![];
         let prefix = "    ";
@@ -522,7 +511,7 @@ fn detect_lang_for_path(path: &Path) -> Option<String> {
 }
 
 fn render_change(
-    change: &FileChange,
+    change: &FileUpdateChange,
     out: &mut Vec<HyperlinkLine>,
     width: usize,
     lang: Option<&str>,
@@ -531,16 +520,17 @@ fn render_change(
 }
 
 fn render_change_with_preview(
-    change: &FileChange,
+    change: &FileUpdateChange,
     out: &mut Vec<HyperlinkLine>,
     width: usize,
     lang: Option<&str>,
     preview_lines: Option<usize>,
 ) {
     let style_context = current_diff_render_style_context();
-    match change {
-        FileChange::Add { content } | FileChange::Delete { content } => {
-            let kind = if matches!(change, FileChange::Add { .. }) {
+    match change.kind {
+        PatchChangeKind::Add | PatchChangeKind::Delete => {
+            let content = &change.diff;
+            let kind = if matches!(change.kind, PatchChangeKind::Add) {
                 DiffLineType::Insert
             } else {
                 DiffLineType::Delete
@@ -566,7 +556,8 @@ fn render_change_with_preview(
                 ));
             }
         }
-        FileChange::Update { unified_diff, .. } => {
+        PatchChangeKind::Update { .. } => {
+            let unified_diff = change.diff_body();
             if let Ok(patch) = diffy::Patch::from_str(unified_diff) {
                 let mut max_line_number = 0;
                 let mut total_diff_bytes: usize = 0;
@@ -1265,6 +1256,8 @@ fn style_gutter_dim() -> Style {
 mod tests {
     use super::*;
     use crate::render::highlight::highlight_code_to_styled_spans;
+    use codex_app_server_protocol::convert_patch_changes;
+    use codex_protocol::protocol::FileChange;
     use insta::assert_debug_snapshot;
     use insta::assert_snapshot;
     use pretty_assertions::assert_eq;
@@ -1273,6 +1266,7 @@ mod tests {
     use ratatui::text::Text;
     use ratatui::widgets::Paragraph;
     use ratatui::widgets::Wrap;
+    use std::collections::HashMap;
     use unicode_width::UnicodeWidthChar;
 
     #[test]
@@ -1370,8 +1364,20 @@ mod tests {
         assert_eq!(del_sign.fg, Some(Color::Red));
         assert_eq!(del_sign.bg, None);
     }
+    fn render_patch(
+        changes: &HashMap<PathBuf, FileChange>,
+        cwd: &Path,
+        wrap_cols: usize,
+    ) -> Vec<RtLine<'static>> {
+        create_diff_summary(
+            &convert_patch_changes(changes, /*environment_cwd*/ None),
+            cwd,
+            wrap_cols,
+        )
+    }
+
     fn diff_summary_for_tests(changes: &HashMap<PathBuf, FileChange>) -> Vec<RtLine<'static>> {
-        create_diff_summary(changes, &PathBuf::from("/"), /*wrap_cols*/ 80)
+        render_patch(changes, &PathBuf::from("/"), /*wrap_cols*/ 80)
     }
 
     fn snapshot_lines(name: &str, lines: Vec<RtLine<'static>>, width: u16, height: u16) {
@@ -1482,7 +1488,7 @@ mod tests {
     }
 
     fn snapshot_diff_gallery(name: &str, width: u16, height: u16) {
-        let lines = create_diff_summary(
+        let lines = render_patch(
             &diff_gallery_changes(),
             &PathBuf::from("/"),
             usize::from(width),
@@ -1636,7 +1642,7 @@ mod tests {
             /*height*/ 10,
         );
 
-        let narrow = create_diff_summary(&changes, &PathBuf::from("/"), /*wrap_cols*/ 3);
+        let narrow = render_patch(&changes, &PathBuf::from("/"), /*wrap_cols*/ 3);
         assert_snapshot!(format!("{}\n{}", narrow[1], narrow[2]), @r"
             1 +a
                l
@@ -1678,7 +1684,7 @@ mod tests {
             },
         );
 
-        let lines = create_diff_summary(&changes, &PathBuf::from("/"), /*wrap_cols*/ 72);
+        let lines = render_patch(&changes, &PathBuf::from("/"), /*wrap_cols*/ 72);
 
         // Render with backend width wider than wrap width to avoid Paragraph auto-wrap.
         snapshot_lines(
@@ -1706,7 +1712,7 @@ mod tests {
             },
         );
 
-        let lines = create_diff_summary(&changes, &PathBuf::from("/"), /*wrap_cols*/ 28);
+        let lines = render_patch(&changes, &PathBuf::from("/"), /*wrap_cols*/ 28);
         snapshot_lines_text("apply_update_block_wraps_long_lines_text", &lines);
     }
 
@@ -1733,7 +1739,7 @@ mod tests {
             },
         );
 
-        let lines = create_diff_summary(&changes, &PathBuf::from("/"), /*wrap_cols*/ 80);
+        let lines = render_patch(&changes, &PathBuf::from("/"), /*wrap_cols*/ 80);
         snapshot_lines_text("apply_update_block_line_numbers_three_digits_text", &lines);
     }
 
@@ -1756,7 +1762,7 @@ mod tests {
             },
         );
 
-        let lines = create_diff_summary(&changes, &cwd, /*wrap_cols*/ 80);
+        let lines = render_patch(&changes, &cwd, /*wrap_cols*/ 80);
 
         snapshot_lines(
             "apply_update_block_relativizes_path",
@@ -2171,8 +2177,7 @@ mod tests {
                     },
                 );
 
-                let lines =
-                    create_diff_summary(&changes, &PathBuf::from("/"), /*wrap_cols*/ 80);
+                let lines = render_patch(&changes, &PathBuf::from("/"), /*wrap_cols*/ 80);
                 let has_rgb = lines.iter().any(|line| {
                     line.spans
                         .iter()
@@ -2211,7 +2216,7 @@ mod tests {
                         },
                     );
 
-                    let lines = create_diff_summary(&changes, &PathBuf::from("/"), /*wrap_cols*/ 80);
+                    let lines = render_patch(&changes, &PathBuf::from("/"), /*wrap_cols*/ 80);
                     let rgb_tokens = lines
                         .iter()
                         .flat_map(|line| &line.spans)
@@ -2241,7 +2246,7 @@ mod tests {
             },
         );
 
-        let lines = create_diff_summary(&changes, &PathBuf::from("/"), /*wrap_cols*/ 80);
+        let lines = render_patch(&changes, &PathBuf::from("/"), /*wrap_cols*/ 80);
         assert!(lines.iter().all(|line| {
             line.spans
                 .iter()
@@ -2265,8 +2270,7 @@ mod tests {
                     },
                 );
 
-                let lines =
-                    create_diff_summary(&changes, &PathBuf::from("/"), /*wrap_cols*/ 80);
+                let lines = render_patch(&changes, &PathBuf::from("/"), /*wrap_cols*/ 80);
                 let has_rgb = lines.iter().any(|line| {
                     line.spans
                         .iter()
@@ -2439,7 +2443,7 @@ mod tests {
 
         // Should complete quickly (no per-line parser init). If guardrails
         // are bypassed this would be extremely slow.
-        let lines = create_diff_summary(&changes, &PathBuf::from("/"), /*wrap_cols*/ 80);
+        let lines = render_patch(&changes, &PathBuf::from("/"), /*wrap_cols*/ 80);
 
         // The diff rendered without timing out — the guardrails prevented
         // thousands of per-line parser initializations.  Verify we actually
@@ -2489,8 +2493,7 @@ mod tests {
                     },
                 );
 
-                let lines =
-                    create_diff_summary(&changes, &PathBuf::from("/"), /*wrap_cols*/ 80);
+                let lines = render_patch(&changes, &PathBuf::from("/"), /*wrap_cols*/ 80);
                 let has_rgb = lines.iter().any(|line| {
                     line.spans
                         .iter()
@@ -2537,8 +2540,7 @@ mod tests {
                     .map(|span| span.style)
                     .expect("expected highlighted span for second multiline string line");
 
-                let lines =
-                    create_diff_summary(&changes, &PathBuf::from("/"), /*wrap_cols*/ 120);
+                let lines = render_patch(&changes, &PathBuf::from("/"), /*wrap_cols*/ 120);
                 let actual_style = lines
                     .iter()
                     .flat_map(|line| line.spans.iter())
@@ -2551,7 +2553,7 @@ mod tests {
 
                 // Skip the leading context row without losing the third change's string style.
                 let preview = create_diff_preview_with_links(
-                    &changes,
+                    &convert_patch_changes(&changes, /*environment_cwd*/ None),
                     Path::new("/"),
                     /*wrap_cols*/ 120,
                     /*preview_lines*/ 3,

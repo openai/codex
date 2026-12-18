@@ -38,30 +38,6 @@ fn changes() -> Vec<FileUpdateChange> {
     ]
 }
 
-fn expected_changes() -> HashMap<PathBuf, FileChange> {
-    HashMap::from([
-        (
-            PathBuf::from("a-added.txt"),
-            FileChange::Add {
-                content: "alpha\nbeta\ngamma\ndelta\n".to_string(),
-            },
-        ),
-        (
-            PathBuf::from("m-updated.txt"),
-            FileChange::Update {
-                unified_diff: "@@ -1 +1 @@\n-old\n+new\n".to_string(),
-                move_path: None,
-            },
-        ),
-        (
-            PathBuf::from("z-deleted.txt"),
-            FileChange::Delete {
-                content: "removed\n".to_string(),
-            },
-        ),
-    ])
-}
-
 fn patch_item() -> ThreadItemPayload {
     ThreadItemPayload::FileChange {
         id: ITEM_ID.to_string(),
@@ -231,7 +207,7 @@ async fn active_patch_approval_pager_preserves_changes_and_accepts_once() -> Res
         insta::assert_snapshot!("patch_approval_expanded_inline", normalize_snapshot_paths(expanded));
     });
     let request = open_patch(&mut app, &mut rx);
-    assert_eq!(request.changes, expected_changes());
+    assert_eq!(request.changes, changes());
     assert_eq!(request.id, ITEM_ID);
     app.handle_event(
         &mut tui,
@@ -270,7 +246,7 @@ async fn active_patch_approval_pager_preserves_changes_and_accepts_once() -> Res
             .contains_server_request(&self::request(thread_id))
     );
     let mut next_patch = open_patch(&mut app, &mut rx);
-    assert_eq!(next_patch.changes, expected_changes());
+    assert_eq!(next_patch.changes, changes());
     next_patch.id = "next-patch".into();
     app.chat_widget
         .push_approval_request(ApprovalRequest::ApplyPatch(next_patch));
@@ -307,7 +283,7 @@ async fn active_patch_approval_cancel_and_resolved_replay() -> Result<()> {
     let mut tui = crate::tui::test_support::make_test_tui()?;
     enqueue_pending_patch(&mut app, thread_id).await?;
     drain_pending_patch(&mut app, &mut tui).await?;
-    assert_eq!(open_patch(&mut app, &mut rx).changes, expected_changes());
+    assert_eq!(open_patch(&mut app, &mut rx).changes, changes());
     app.chat_widget
         .handle_key_event(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
     assert_decision(
@@ -361,7 +337,7 @@ async fn active_patch_approval_preserves_deferred_startup_protection() -> Result
         ),
         /*replay_kind*/ None,
     );
-    assert_eq!(open_patch(&mut app, &mut rx).changes, expected_changes());
+    assert_eq!(open_patch(&mut app, &mut rx).changes, changes());
     Ok(())
 }
 
@@ -385,7 +361,7 @@ async fn replayed_patch_approval_pager_recovers_stored_turn_changes() {
         },
         /*resume_restored_queue*/ false,
     );
-    assert_eq!(open_patch(&mut app, &mut rx).changes, expected_changes());
+    assert_eq!(open_patch(&mut app, &mut rx).changes, changes());
 }
 
 #[test]

@@ -13,7 +13,6 @@
 mod activity_group;
 pub(crate) use activity_group::ActivityGroup;
 
-use crate::diff_model::FileChange;
 use crate::diff_render::create_diff_summary;
 use crate::exec_cell::CommandOutput;
 use crate::exec_cell::OutputLinesParams;
@@ -50,6 +49,7 @@ use crate::wrapping::RtOptions;
 use crate::wrapping::adaptive_wrap_line;
 use crate::wrapping::adaptive_wrap_lines;
 use codex_app_server_protocol::AskForApproval;
+use codex_app_server_protocol::FileUpdateChange;
 use codex_app_server_protocol::McpAuthStatus;
 use codex_app_server_protocol::McpServerStatus;
 use codex_app_server_protocol::McpServerStatusDetail;

@@ -373,6 +373,26 @@ pub fn convert_patch_changes(
     converted
 }
 
+// Legacy clients display the destination as part of the diff.
+const MOVE_PREFIX: &str = "\n\nMoved to: ";
+
+impl FileUpdateChange {
+    pub fn move_path(&self) -> Option<&Path> {
+        match &self.kind {
+            PatchChangeKind::Update { move_path, .. } => move_path.as_deref(),
+            PatchChangeKind::Add | PatchChangeKind::Delete => None,
+        }
+    }
+
+    /// Return the patch for clients that display the structured destination.
+    pub fn diff_body(&self) -> &str {
+        self.move_path()
+            .and_then(|path| self.diff.strip_suffix(path.to_string_lossy().as_ref()))
+            .and_then(|diff| diff.strip_suffix(MOVE_PREFIX))
+            .unwrap_or(&self.diff)
+    }
+}
+
 fn format_file_change_diff(change: &FileChange) -> String {
     match change {
         FileChange::Add { content } => content.clone(),
@@ -382,7 +402,7 @@ fn format_file_change_diff(change: &FileChange) -> String {
             move_path,
         } => {
             if let Some(path) = move_path {
-                format!("{unified_diff}\n\nMoved to: {}", path.display())
+                format!("{unified_diff}{MOVE_PREFIX}{}", path.display())
             } else {
                 unified_diff.clone()
             }

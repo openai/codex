@@ -4,7 +4,6 @@
 //! patches render as applied changes; other statuses retain their actual outcome.
 
 use super::TranscriptCells;
-use crate::app_server_approval_conversions::file_update_changes_to_display;
 use crate::history_cell;
 use crate::history_cell::PlainHistoryCell;
 use crate::multi_agents;
@@ -25,8 +24,7 @@ pub(super) fn cells(item: ThreadItemPayload, cwd: &Path) -> TranscriptCells {
         } => match status {
             PatchApplyStatus::Completed if !changes.is_empty() => {
                 cells.push(Arc::new(
-                    history_cell::new_patch_event(file_update_changes_to_display(changes), cwd)
-                        .with_activity_id(id),
+                    history_cell::new_patch_event(changes, cwd).with_activity_id(id),
                 ));
             }
             PatchApplyStatus::Completed => {}

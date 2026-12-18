@@ -183,7 +183,6 @@ use assert_matches::assert_matches;
 
 use crate::app_command::AppCommand as Op;
 use crate::app_event::ConsolidationScrollbackReflow;
-use crate::diff_model::FileChange;
 use crate::legacy_core::config::ConfigBuilder;
 use crate::legacy_core::config::ConfigOverrides;
 use crate::legacy_core::config::PermissionProfileSnapshot;
@@ -7092,6 +7091,7 @@ fn added_file_change(path: &str, contents: &str) -> FileUpdateChange {
 async fn inactive_thread_file_change_approval_recovers_buffered_changes() {
     let (mut app, mut app_event_rx, _op_rx) = make_test_app_with_channels().await;
     let thread_id = ThreadId::new();
+    let changes = vec![added_file_change("README.md", "hello\n")];
     app.enqueue_thread_notification(
         thread_id,
         ServerNotification::ItemStarted(ItemStartedNotification::new(
@@ -7099,7 +7099,7 @@ async fn inactive_thread_file_change_approval_recovers_buffered_changes() {
             "turn-approval".to_string(),
             ThreadItemPayload::FileChange {
                 id: "patch-approval".to_string(),
-                changes: vec![added_file_change("README.md", "hello\n")],
+                changes: changes.clone(),
                 status: codex_app_server_protocol::PatchApplyStatus::InProgress,
             },
             /*started_at_ms*/ 0,
@@ -7129,15 +7129,7 @@ async fn inactive_thread_file_change_approval_recovers_buffered_changes() {
     let ThreadInteractiveRequest::Approval(ApprovalRequest::ApplyPatch(approval)) = &request else {
         panic!("expected apply-patch approval request");
     };
-    assert_eq!(
-        &approval.changes,
-        &HashMap::from([(
-            PathBuf::from("README.md"),
-            FileChange::Add {
-                content: "hello\n".to_string(),
-            },
-        )])
-    );
+    assert_eq!(approval.changes, changes);
     assert_eq!(
         &approval.reason,
         &Some("command failed; retry without sandbox?".to_string())

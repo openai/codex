@@ -762,7 +762,7 @@ impl ChatWidget {
                 ..
             } => {
                 if !changes.is_empty() {
-                    self.on_patch_apply_begin(file_update_changes_to_display(changes));
+                    self.on_patch_apply_begin(changes);
                 }
             }
             item => {

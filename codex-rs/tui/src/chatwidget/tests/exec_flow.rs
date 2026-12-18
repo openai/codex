@@ -1615,7 +1615,9 @@ async fn approval_modal_patch_snapshot() -> anyhow::Result<()> {
     let ev = ApplyPatchApprovalRequestEvent {
         call_id: "call-approve-patch".into(),
         turn_id: "turn-approve-patch".into(),
-        changes,
+        changes: codex_app_server_protocol::convert_patch_changes(
+            &changes, /*environment_cwd*/ None,
+        ),
         reason: Some("The model wants to apply changes".into()),
         grant_root: Some(test_path_buf("/tmp/project")),
     };
@@ -1739,7 +1741,9 @@ async fn apply_patch_events_emit_history_cells() {
     let ev = ApplyPatchApprovalRequestEvent {
         call_id: "c1".into(),
         turn_id: "turn-c1".into(),
-        changes,
+        changes: codex_app_server_protocol::convert_patch_changes(
+            &changes, /*environment_cwd*/ None,
+        ),
         reason: None,
         grant_root: None,
     };
@@ -1820,7 +1824,10 @@ async fn apply_patch_manual_approval_adjusts_header() {
         ApplyPatchApprovalRequestEvent {
             call_id: "c1".into(),
             turn_id: "turn-c1".into(),
-            changes: proposed_changes,
+            changes: codex_app_server_protocol::convert_patch_changes(
+                &proposed_changes,
+                /*environment_cwd*/ None,
+            ),
             reason: None,
             grant_root: None,
         },
@@ -1862,7 +1869,10 @@ async fn apply_patch_manual_flow_snapshot() {
         ApplyPatchApprovalRequestEvent {
             call_id: "c1".into(),
             turn_id: "turn-c1".into(),
-            changes: proposed_changes,
+            changes: codex_app_server_protocol::convert_patch_changes(
+                &proposed_changes,
+                /*environment_cwd*/ None,
+            ),
             reason: Some("Manual review required".into()),
             grant_root: None,
         },
@@ -1905,7 +1915,9 @@ async fn apply_patch_approval_sends_op_with_call_id() {
     let ev = ApplyPatchApprovalRequestEvent {
         call_id: "call-999".into(),
         turn_id: "turn-999".into(),
-        changes,
+        changes: codex_app_server_protocol::convert_patch_changes(
+            &changes, /*environment_cwd*/ None,
+        ),
         reason: None,
         grant_root: None,
     };
@@ -1950,7 +1962,9 @@ async fn apply_patch_full_flow_integration_like() {
         ApplyPatchApprovalRequestEvent {
             call_id: "call-1".into(),
             turn_id: "turn-call-1".into(),
-            changes,
+            changes: codex_app_server_protocol::convert_patch_changes(
+                &changes, /*environment_cwd*/ None,
+            ),
             reason: None,
             grant_root: None,
         },
@@ -2025,7 +2039,9 @@ async fn apply_patch_untrusted_shows_approval_modal() -> anyhow::Result<()> {
         ApplyPatchApprovalRequestEvent {
             call_id: "call-1".into(),
             turn_id: "turn-call-1".into(),
-            changes,
+            changes: codex_app_server_protocol::convert_patch_changes(
+                &changes, /*environment_cwd*/ None,
+            ),
             reason: None,
             grant_root: None,
         },
@@ -2080,7 +2096,9 @@ async fn apply_patch_request_omits_diff_summary_from_modal() -> anyhow::Result<(
         ApplyPatchApprovalRequestEvent {
             call_id: "call-apply".into(),
             turn_id: "turn-apply".into(),
-            changes,
+            changes: codex_app_server_protocol::convert_patch_changes(
+                &changes, /*environment_cwd*/ None,
+            ),
             reason: None,
             grant_root: None,
         },

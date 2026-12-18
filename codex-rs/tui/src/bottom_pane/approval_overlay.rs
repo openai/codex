@@ -11,9 +11,6 @@
 //! This module does not evaluate whether an action is safe to run; it only
 //! presents choices and routes user decisions.
 
-use std::collections::HashMap;
-use std::path::PathBuf;
-
 use crate::app::app_server_requests::ResolvedAppServerRequest;
 #[cfg(test)]
 use crate::app_command::AppCommand as Op;
@@ -25,7 +22,6 @@ use crate::bottom_pane::list_selection_view::ListSelectionView;
 use crate::bottom_pane::list_selection_view::SelectionItem;
 use crate::bottom_pane::list_selection_view::SelectionViewParams;
 use crate::bottom_pane::popup_consts::accept_cancel_hint_line;
-use crate::diff_model::FileChange;
 use crate::exec_command::strip_bash_lc_and_escape;
 use crate::history_cell;
 use crate::history_cell::ReviewDecision;
@@ -46,6 +42,7 @@ use codex_app_server_protocol::FileSystemAccessMode;
 use codex_app_server_protocol::FileSystemPath;
 use codex_app_server_protocol::FileSystemSandboxEntry;
 use codex_app_server_protocol::FileSystemSpecialPath;
+use codex_app_server_protocol::FileUpdateChange;
 use codex_app_server_protocol::McpServerElicitationAction;
 use codex_app_server_protocol::NetworkApprovalContext;
 use codex_app_server_protocol::NetworkApprovalProtocol;
@@ -127,7 +124,7 @@ pub(crate) struct ApplyPatchApprovalRequest {
     pub id: String,
     pub reason: Option<String>,
     pub cwd: AbsolutePathBuf,
-    pub changes: HashMap<PathBuf, FileChange>,
+    pub changes: Vec<FileUpdateChange>,
 }
 
 #[derive(Clone, Debug)]
@@ -1179,12 +1176,15 @@ mod tests {
     use codex_config::types::TuiKeymap;
     use codex_protocol::models::FileSystemPermissions;
     use codex_protocol::models::NetworkPermissions;
+    use codex_protocol::protocol::FileChange;
     use codex_utils_absolute_path::AbsolutePathBuf;
     use codex_utils_absolute_path::test_support::PathExt;
     use codex_utils_absolute_path::test_support::test_path_buf;
     use crossterm::event::KeyModifiers;
     use insta::assert_snapshot;
     use pretty_assertions::assert_eq;
+    use std::collections::HashMap;
+    use std::path::PathBuf;
     use tokio::sync::mpsc::unbounded_channel;
 
     fn absolute_path(path: &str) -> AbsolutePathBuf {
@@ -1514,7 +1514,7 @@ mod tests {
                 id: "patch".into(),
                 reason: None,
                 cwd: absolute_path("/tmp"),
-                changes: HashMap::new(),
+                changes: Vec::new(),
             }),
         ] {
             match &mut request {
@@ -2279,6 +2279,9 @@ mod tests {
                 move_path: Some(PathBuf::from(foreign_move_path)),
             },
         );
+        let changes = codex_app_server_protocol::convert_patch_changes(
+            &changes, /*environment_cwd*/ None,
+        );
         let request = ApprovalRequest::ApplyPatch(ApplyPatchApprovalRequest {
             thread_id: ThreadId::new(),
             thread_label: Some("Banach [worker]".to_string()),
@@ -2318,7 +2321,7 @@ mod tests {
             id: "test".to_string(),
             reason: None,
             cwd: absolute_path("/tmp"),
-            changes: HashMap::new(),
+            changes: Vec::new(),
         });
         let view = make_overlay(request, tx, Features::with_defaults());
         assert_snapshot!(
