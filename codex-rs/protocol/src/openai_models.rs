@@ -935,6 +935,9 @@ pub struct ModelTokenBudgetConfig {
     pub enabled: bool,
     #[serde(default)]
     pub use_history_notes_extension: bool,
+    /// Expose hosted history and notes tools only inside Code Mode.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub history_notes_tools_in_code_mode: bool,
     pub reminder_threshold_tokens: i64,
     pub reminder_message_template: CodexCachedStr,
     pub guidance_message: CodexCachedStr,

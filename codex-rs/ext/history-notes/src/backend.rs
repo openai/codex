@@ -2,6 +2,7 @@
 //! it accepts for a tool. The HTTP proxy preserves catalog-defined arguments verbatim.
 
 use crate::requests::Namespace;
+use crate::tools::HistoryNotesToolOutput;
 use crate::tools::ToolResponse;
 use codex_tools::ToolExposure;
 use schemars::JsonSchema;
@@ -45,7 +46,7 @@ pub(crate) trait Request: DeserializeOwned + JsonSchema + Send + Sync + 'static 
 /// Executes each tool using the wire representation its backend can read. The HTTP
 /// proxy forwards opaque JSON. A typed backend uses the request and its declared response.
 pub(crate) trait Backend: Clone + Send + Sync + 'static {
-    const EXPOSURE: ToolExposure;
+    fn exposure(&self) -> ToolExposure;
     type Input<R: Request>: DeserializeOwned + Send;
 }
 
@@ -62,6 +63,7 @@ pub(crate) trait Handle<R: Request>: Backend {
 
 #[derive(Clone)]
 pub(crate) struct HttpBackend {
+    pub(crate) code_mode_only: bool,
     provider: SharedModelProvider,
     http_client_factory: HttpClientFactory,
     context: Arc<HttpContext>,
@@ -74,6 +76,7 @@ impl HttpBackend {
         context: Arc<HttpContext>,
     ) -> Self {
         Self {
+            code_mode_only: false,
             provider,
             http_client_factory,
             context,
@@ -113,13 +116,16 @@ impl HttpBackend {
                 )
             })?,
         );
-        if matches!(
-            path,
-            "alpha/history/v2/search_contents"
-                | "alpha/notes/v2/search_contents"
-                | "alpha/notes/v2/append_to_file"
-                | "alpha/notes/v2/write_file"
-        ) {
+        // Responses encrypts these arguments only on direct calls.
+        if !self.code_mode_only
+            && matches!(
+                path,
+                "alpha/history/v2/search_contents"
+                    | "alpha/notes/v2/search_contents"
+                    | "alpha/notes/v2/append_to_file"
+                    | "alpha/notes/v2/write_file"
+            )
+        {
             request.headers.insert(
                 ENCRYPTED_TOOL_ARGUMENTS_HEADER,
                 HeaderValue::from_static("true"),
@@ -138,6 +144,7 @@ impl HttpBackend {
         .await
         .map_err(|_| format!("{OPERATION_ERROR_PREFIX} The backend request failed."))?;
         let response = transport
+            .without_request_logging()
             .execute(request)
             .await
             .map_err(|_| format!("{OPERATION_ERROR_PREFIX} The backend request failed."))?;
@@ -148,17 +155,29 @@ impl HttpBackend {
 }
 
 impl Backend for HttpBackend {
-    const EXPOSURE: ToolExposure = ToolExposure::DirectModelOnly;
+    fn exposure(&self) -> ToolExposure {
+        if self.code_mode_only {
+            ToolExposure::CodeModeOnly
+        } else {
+            ToolExposure::DirectModelOnly
+        }
+    }
 
     type Input<R: Request> = Value;
 }
 
 impl<R: Request> Handle<R> for HttpBackend {
-    type Output = Value;
+    type Output = HistoryNotesToolOutput;
 
-    async fn handle(&self, budget: TruncationPolicy, input: Value) -> Result<Value, String> {
+    async fn handle(&self, budget: TruncationPolicy, input: Value) -> Result<Self::Output, String> {
         let path = format!("alpha/{}/v2/{}", R::NAMESPACE.name, R::NAME);
-        self.call(&path, input, budget).await
+        let result = self.call(&path, input, budget).await?;
+        if self.code_mode_only {
+            HistoryNotesToolOutput::for_code_mode(result)
+        } else {
+            HistoryNotesToolOutput::new(result)
+        }
+        .map_err(|err| err.to_string())
     }
 }
 

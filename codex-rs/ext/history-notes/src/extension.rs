@@ -19,6 +19,7 @@ use codex_extension_api::ThreadStartInput;
 use codex_extension_api::ToolContributor;
 use codex_login::AuthManager;
 use codex_protocol::AgentPath;
+use codex_protocol::openai_models::ModelInfo;
 use codex_utils_output_truncation::TruncationPolicy;
 use serde_json::json;
 
@@ -157,7 +158,15 @@ impl ToolContributor for HistoryNotesExtension {
         thread: &ExtensionData,
         step: &ExtensionData,
     ) -> Vec<Executor> {
-        let backend = backend_if_enabled(thread, step);
+        let mut backend = backend_if_enabled(thread, step);
+        if let Some(backend) = &mut backend
+            && let Some(model) = step.get::<ModelInfo>()
+            && let Some(messages) = &model.model_messages
+            && let Some(budget) = &messages.token_budget
+            && budget.history_notes_tools_in_code_mode
+        {
+            Arc::make_mut(backend).code_mode_only = true;
+        }
         history_notes_tools(backend.as_deref(), Some(step))
     }
 }

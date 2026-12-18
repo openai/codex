@@ -25,7 +25,6 @@ use codex_extension_api::ToolOutput;
 use codex_extension_api::ToolPayload;
 use codex_extension_api::ToolSpec;
 use codex_extension_api::parse_tool_input_schema;
-use codex_protocol::models::FunctionCallOutputBody;
 use codex_protocol::models::FunctionCallOutputContentItem;
 use codex_protocol::models::FunctionCallOutputPayload;
 use codex_protocol::models::ImageReference;
@@ -34,9 +33,9 @@ use codex_protocol::openai_models::HistoryToolMessages;
 use codex_protocol::openai_models::NotesToolMessages;
 use codex_protocol::openai_models::ToolMessage;
 use codex_tools::CodeModeToolResult;
-use codex_tools::JsonToolOutput;
 use codex_tools::ResponsesApiNamespace;
 use codex_tools::ResponsesApiNamespaceTool;
+use codex_tools::ToolCallSource;
 use codex_tools::ToolExposure;
 use codex_tools::ToolOutputSchema;
 use codex_tools::with_catalog_tool_message;
@@ -164,7 +163,7 @@ impl<R: Request, B: Handle<R>> ToolExecutor for HistoryNotesTool<R, B> {
     }
 
     fn exposure(&self) -> ToolExposure {
-        B::EXPOSURE
+        self.backend.exposure()
     }
 
     fn supports_parallel_tool_calls(&self) -> bool {
@@ -173,6 +172,16 @@ impl<R: Request, B: Handle<R>> ToolExecutor for HistoryNotesTool<R, B> {
 
     fn handle<'a>(&'a self, call: ToolCall<'a>) -> ToolExecutorFuture<'a> {
         Box::pin(async move {
+            // A cell can outlive the step that advertised these tools.
+            let available = match call.source {
+                ToolCallSource::Direct => self.exposure().is_direct(),
+                ToolCallSource::CodeMode { .. } => self.exposure().is_available_in_code_mode(),
+            };
+            if !available {
+                return Err(FunctionCallError::RespondToModel(
+                    "This tool is unavailable in the current tool mode.".into(),
+                ));
+            }
             let input = parse_arguments(call.function_arguments()?)?;
             let response = self
                 .backend
@@ -212,74 +221,109 @@ pub(crate) trait ToolResponse {
     ) -> Result<Box<dyn ToolOutput>, FunctionCallError>;
 }
 
-impl ToolResponse for Value {
+impl ToolResponse for HistoryNotesToolOutput {
     fn into_tool_output(
         self,
         _budget: TruncationPolicy,
     ) -> Result<Box<dyn ToolOutput>, FunctionCallError> {
-        Ok(Box::new(HistoryNotesToolOutput::new(self)?))
+        Ok(Box::new(self))
     }
 }
 
-struct HistoryNotesToolOutput {
-    result: Value,
+pub(crate) struct HistoryNotesToolOutput {
+    log_result: Value,
     output: FunctionCallOutputPayload,
+    code_mode_result: Value,
 }
 
 impl HistoryNotesToolOutput {
-    fn new(mut result: Value) -> Result<Self, FunctionCallError> {
-        // Separate attachments before serializing any text or retaining log output.
-        let images = result.as_object_mut().and_then(|map| map.remove("images"));
-        // The server applies the requested output budget before encryption.
-        let mut output = match result.get("encrypted_output").and_then(Value::as_str) {
-            Some(encrypted_content) => FunctionCallOutputPayload::from_content_items(vec![
-                FunctionCallOutputContentItem::EncryptedContent {
-                    encrypted_content: encrypted_content.to_string(),
+    pub(crate) fn new(mut result: Value) -> Result<Self, FunctionCallError> {
+        let images = Self::take_images(&mut result)?;
+        let encrypted = result.get("encrypted_output").and_then(Value::as_str);
+        let output = if encrypted.is_none() && images.is_none() {
+            FunctionCallOutputPayload::from_text(result.to_string())
+        } else {
+            let mut content = vec![match encrypted {
+                Some(text) => FunctionCallOutputContentItem::EncryptedContent {
+                    encrypted_content: text.to_string(),
                 },
-            ]),
-            None => FunctionCallOutputPayload::from_text(result.to_string()),
-        };
-        if let Some(images) = images {
-            let invalid_image = || {
-                FunctionCallError::RespondToModel(
-                    "History backend returned invalid image content.".to_string(),
-                )
-            };
-            let images = images.as_array().ok_or_else(invalid_image)?;
-            let mut content = match output.body {
-                FunctionCallOutputBody::Text(text) => {
-                    vec![FunctionCallOutputContentItem::InputText { text }]
-                }
-                FunctionCallOutputBody::ContentItems(content) => content,
-            };
-            for image in images {
-                let data = image
-                    .get("data")
-                    .and_then(Value::as_str)
-                    .ok_or_else(invalid_image)?;
-                let mime_type = image
-                    .get("mime_type")
-                    .and_then(Value::as_str)
-                    .ok_or_else(invalid_image)?;
-                let detail =
-                    serde_json::from_value(image.get("detail").cloned().unwrap_or(Value::Null))
-                        .map_err(|_| invalid_image())?;
-                content.push(FunctionCallOutputContentItem::InputImage {
-                    image: ImageReference::Inline {
-                        image_url: Arc::from(format!("data:{mime_type};base64,{data}")),
-                    },
-                    detail,
-                });
+                None => FunctionCallOutputContentItem::InputText {
+                    text: result.to_string(),
+                },
+            }];
+            if let Some(images) = images {
+                content.extend(images);
             }
-            output = FunctionCallOutputPayload::from_content_items(content);
+            FunctionCallOutputPayload::from_content_items(content)
+        };
+        Ok(Self {
+            log_result: result,
+            output,
+            code_mode_result: Value::Null,
+        })
+    }
+
+    pub(crate) fn for_code_mode(mut result: Value) -> Result<Self, FunctionCallError> {
+        if !result.is_object() || !result["encrypted_output"].is_null() {
+            return Err(FunctionCallError::RespondToModel(
+                "History backend did not return a readable result for Code Mode.".into(),
+            ));
         }
-        Ok(Self { result, output })
+        // Memento returns operation errors as HTTP 200 with a model-facing message.
+        if let Some(message) = result.get("error").and_then(Value::as_str) {
+            return Err(FunctionCallError::RespondToModel(message.to_owned()));
+        }
+        if let Some(images) = Self::take_images(&mut result)?
+            && !images.is_empty()
+        {
+            result["attachments"] = json!(images);
+        }
+        Ok(Self {
+            log_result: Value::Null,
+            output: FunctionCallOutputPayload::from_text("[history result]".into()),
+            code_mode_result: result,
+        })
+    }
+
+    fn take_images(
+        result: &mut Value,
+    ) -> Result<Option<Vec<FunctionCallOutputContentItem>>, FunctionCallError> {
+        let Some(images) = result.as_object_mut().and_then(|map| map.remove("images")) else {
+            return Ok(None);
+        };
+        let invalid_image = || {
+            FunctionCallError::RespondToModel(
+                "History backend returned invalid image content.".to_string(),
+            )
+        };
+        let images = images.as_array().ok_or_else(invalid_image)?;
+        let mut content = Vec::with_capacity(images.len());
+        for image in images {
+            let data = image
+                .get("data")
+                .and_then(Value::as_str)
+                .ok_or_else(invalid_image)?;
+            let mime_type = image
+                .get("mime_type")
+                .and_then(Value::as_str)
+                .ok_or_else(invalid_image)?;
+            let detail =
+                serde_json::from_value(image.get("detail").cloned().unwrap_or(Value::Null))
+                    .map_err(|_| invalid_image())?;
+            content.push(FunctionCallOutputContentItem::InputImage {
+                image: ImageReference::Inline {
+                    image_url: Arc::from(format!("data:{mime_type};base64,{data}")),
+                },
+                detail,
+            });
+        }
+        Ok(Some(content))
     }
 }
 
 impl ToolOutput for HistoryNotesToolOutput {
     fn log_output(&self) -> String {
-        JsonToolOutput::new(self.result.clone()).log_output()
+        self.log_result.to_string()
     }
 
     fn success_for_logging(&self) -> bool {
@@ -288,7 +332,7 @@ impl ToolOutput for HistoryNotesToolOutput {
 
     fn post_tool_use_response(&self, _call_id: &str, _payload: &ToolPayload) -> Option<Value> {
         // Hooks must not receive model-only image attachments.
-        Some(self.result.clone())
+        Some(self.log_result.clone())
     }
 
     fn to_response_item(&self, call_id: &str, _payload: &ToolPayload) -> ResponseInputItem {
@@ -299,9 +343,7 @@ impl ToolOutput for HistoryNotesToolOutput {
     }
 
     fn code_mode_result(&self, _payload: &ToolPayload) -> CodeModeToolResult {
-        CodeModeToolResult::from(Value::String(
-            "History tools are unavailable in code mode.".to_string(),
-        ))
+        CodeModeToolResult::from(self.code_mode_result.clone())
     }
 }
 

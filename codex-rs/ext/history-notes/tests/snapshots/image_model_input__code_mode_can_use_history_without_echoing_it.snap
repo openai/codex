@@ -1,0 +1,75 @@
+---
+source: ext/history-notes/tests/image_model_input.rs
+expression: "context_snapshot::format_request_history_snapshot(\"Code Mode reads four history matches, catches a rejected note write, and saves the second match at the corrected path.\",\n&calls,\n&ContextSnapshotOptions::default().rewrite_known_segments().include_request_settings(),)"
+---
+Scenario: Code Mode reads four history matches, catches a rejected note write, and saves the second match at the corrected path.
+
+## Window 1
+Settings:
+  include: ["reasoning.encrypted_content"]
+  model: "gpt-5.5"
+  parallel_tool_calls: true
+  prompt_cache_key: "<PROMPT_CACHE_KEY 1>"
+  reasoning: {"effort":"medium"}
+  store: false
+  stream: true
+  text: {"verbosity":"low"}
+  tool_choice: "auto"
+  tools (11; hash=226c9f3ffdbe7ef9):
+    - custom/exec: Run JavaScript code to orchestrate/compose tool calls - Evaluates the provided JavaScript code in...; hash=a8a37788b74066d6
+    - function/wait: Waits on a yielded `exec` cell and returns new output or completion. - Use `wait` only after `exe...; args=[cell_id, max_tokens, terminate, yield_time_ms]; hash=6692d8f6c55be489
+    - function/exec_command: Runs a command in a PTY, returning output or a session ID for ongoing interaction.  exec tool dec...; args=[cmd, justification, login, max_output_tokens, prefix_rule, sandbox_permissions, shell, tty, workdir, yield_time_ms]; hash=94990cc3815771cd
+    - function/write_stdin: Writes characters to an existing unified exec session and returns recent output.  exec tool decla...; args=[chars, max_output_tokens, session_id, yield_time_ms]; hash=c503c63eead3d6a4
+    - function/new_context: Start a new context window. Does not clear, reset, or otherwise affect environment state.; args=[]; hash=3de8f680e7545f1f
+    - function/get_context_remaining: Get the remaining tokens in the current context window.  exec tool declaration: ```ts declare con...; args=[]; hash=ee44a149c523f532
+    - custom/apply_patch: The `apply_patch` tool can be used to edit files. This is a FREEFORM tool, so do not wrap the pat...; hash=11c5b5ed4fb972e8
+    - function/view_image: View a local image file from the filesystem when visual inspection is needed. Use this for images...; args=[path]; hash=0e7abbd0a5b17fb9
+    - function/list_agent_models: List currently available spawn_agent models, descriptions, supported reasoning efforts, defaults,...; args=[]; hash=45d0962a4c03049c
+    - tool_search: # Tool discovery  Searches over deferred tool metadata with BM25 and exposes matching tools for t...; args=[limit, query]; hash=b573ed69c0b0e6c7
+    - web_search; hash=f103e327c6870a46
+-- request 1 (turn) --
+00:message/developer:
+    <MODEL_INSTRUCTIONS>
+01:message/developer[3]:
+    [01] <context_window_guidance>
+        Save state before resetting context.
+        </context_window_guidance>
+    [02] <PERMISSIONS_INSTRUCTIONS>
+    [03] <tools>
+        Deferred tool namespaces:
+        - message_user: Ask the user questions.
+        - multi_agent_v1: Tools for spawning and managing sub-agents.
+        </tools>
+02:message/developer[3]:
+    [01] <context_window>
+    [02]
+        Agent name: /root
+        First context window id: <UUID 1>
+        Current context window id: <UUID 1>
+
+    [03] </context_window>
+03:message/user:
+    <ENVIRONMENT_CONTEXT>
+04:message/user:
+    Read the first four history matches and save the second to notes.
+-- request 2 (turn) --
+05:custom_tool_call/exec:
+    const query = "fixture";
+    const search = await tools.history__search_contents({query});
+    const items = [];
+    for (const {window_id, item_id} of search.results.slice(0, 4)) {
+        const item = await tools.history__read_item({window_id, item_id});
+        items.push(item.content);
+    }
+    try {
+        await tools.notes__write_file({path:"checkpoint/", text:items[1]});
+    } catch (error) {
+        text(String(error));
+    }
+    const saved = await tools.notes__write_file({path:"checkpoint", text:items[1]});
+    text("saved " + saved.new_line_count);
+
+06:custom_tool_call_output:Script completed
+    Wall time <DURATION> seconds
+    Output:
+     | Invalid path. Remove duplicate or trailing slashes. | saved 1

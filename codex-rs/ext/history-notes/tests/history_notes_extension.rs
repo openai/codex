@@ -199,6 +199,14 @@ async fn installed_extension_exposes_and_invokes_history_notes_tools() -> TestRe
             "future_catalog_parameter": 42,
         }),
     );
+    // A running cell cannot use an old definition after the catalog opts out.
+    assert!(!read_file.exposure().is_available_in_code_mode());
+    let mut nested = call.clone();
+    nested.source = ToolCallSource::CodeMode {
+        cell_id: "cell".into(),
+        runtime_tool_call_id: "read".into(),
+    };
+    assert!(read_file.handle(nested).await.is_err());
     let output = read_file.handle(call.clone()).await?;
     let ResponseInputItem::FunctionCallOutput { output, .. } =
         output.to_response_item(&call.call_id, &call.payload)

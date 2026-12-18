@@ -673,6 +673,7 @@ async fn guardian_review_recovers_after_compaction(
                 .token_budget = Some(ModelTokenBudgetConfig {
                 enabled: !with_parent_checkpoint,
                 use_history_notes_extension: true,
+                history_notes_tools_in_code_mode: false,
                 reminder_threshold_tokens: 6_144,
                 reminder_message_template: "{n_remaining} tokens remain.".into(),
                 guidance_message: "Save state before resetting context.".into(),

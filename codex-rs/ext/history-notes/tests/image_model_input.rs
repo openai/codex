@@ -10,15 +10,19 @@ use codex_history_notes_extension::install;
 use codex_login::AuthHeaders;
 use codex_login::AuthManager;
 use codex_login::CodexAuth;
+use codex_protocol::openai_models::ModelTokenBudgetConfig;
+use codex_protocol::openai_models::ToolMode;
 use core_test_support::context_snapshot;
 use core_test_support::context_snapshot::ContextSnapshotOptions;
 use core_test_support::responses;
+use core_test_support::test_codex::TestCodexBuilder;
 use core_test_support::test_codex::test_codex;
 use http::HeaderMap;
 use pretty_assertions::assert_eq;
 use serde_json::json;
 use wiremock::Mock;
 use wiremock::ResponseTemplate;
+use wiremock::matchers::body_partial_json;
 use wiremock::matchers::method;
 use wiremock::matchers::path;
 
@@ -43,6 +47,21 @@ const NATIVE_TOOLS: [(&str, &str, &[&str]); 2] = [
         ],
     ),
 ];
+
+fn hosted_history() -> TestCodexBuilder {
+    let auth = CodexAuth::Headers(AuthHeaders::new(HeaderMap::new()));
+    let mut extensions = ExtensionRegistryBuilder::<Config>::new();
+    install(
+        &mut extensions,
+        AuthManager::from_auth_for_testing(auth.clone()),
+    );
+    test_codex()
+        .with_auth(auth)
+        .with_extensions(Arc::new(extensions.build()))
+        .with_config(|config| {
+            config.model_provider.name = "OpenAI".to_string();
+        })
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn history_images_reach_the_next_model_request() -> Result<(), Box<dyn std::error::Error>> {
@@ -78,20 +97,19 @@ async fn history_images_reach_the_next_model_request() -> Result<(), Box<dyn std
         ],
     )
     .await;
-    let auth = CodexAuth::Headers(AuthHeaders::new(HeaderMap::new()));
-    let mut extensions = ExtensionRegistryBuilder::<Config>::new();
-    install(
-        &mut extensions,
-        AuthManager::from_auth_for_testing(auth.clone()),
-    );
     let parameters = json!({
         "type": "object", "description": "Catalog read parameters",
         "properties": {"window_id": {"type": "string"}, "item_id": {"type": "string"}},
         "required": ["window_id", "item_id"]
     });
     let catalog_parameters = parameters.clone();
-    let test = test_codex()
-        .with_auth(auth)
+    let test = hosted_history()
+        .with_config(|config| {
+            config.token_budget = Some(TokenBudgetConfig {
+                use_history_notes_extension: true,
+                ..TokenBudgetConfig::default()
+            });
+        })
         .with_model_info_override("gpt-5.5", move |model_info| {
             model_info.supports_experimental_context = true;
             let mut messages = json!({});
@@ -105,14 +123,6 @@ async fn history_images_reach_the_next_model_request() -> Result<(), Box<dyn std
             messages["history"]["read_item"]["parameters"] = json!(catalog_parameters.to_string());
             model_info.model_messages.get_or_insert_default().tools =
                 Some(serde_json::from_value(messages).expect("native catalog messages"));
-        })
-        .with_extensions(Arc::new(extensions.build()))
-        .with_config(|config| {
-            config.model_provider.name = "OpenAI".to_string();
-            config.token_budget = Some(TokenBudgetConfig {
-                use_history_notes_extension: true,
-                ..TokenBudgetConfig::default()
-            });
         })
         .build_with_auto_env(&server)
         .await?;
@@ -167,6 +177,137 @@ async fn history_images_reach_the_next_model_request() -> Result<(), Box<dyn std
     insta::assert_snapshot!(context_snapshot::format_request_history_snapshot(
         "History/Notes catalog definitions preserve empty and whitespace namespace descriptions, and history images reach the next model request.",
         &requests,
+        &ContextSnapshotOptions::default()
+            .rewrite_known_segments()
+            .include_request_settings(),
+    ));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn code_mode_can_use_history_without_echoing_it() -> Result<(), Box<dyn std::error::Error>> {
+    let server = responses::start_mock_server().await;
+    let plain_arguments = |req: &wiremock::Request| {
+        !req.headers
+            .contains_key("x-openai-encrypted-tool-arguments")
+    };
+    let mut hits = Vec::new();
+    for i in 1..=4 {
+        let location = json!({"window_id": format!("window-{i}"), "item_id": format!("item-{i}")});
+        Mock::given(method("POST"))
+            .and(path("/v1/alpha/history/v2/read_item"))
+            .and(plain_arguments)
+            .and(body_partial_json(&location))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "content": format!("private-match-{i}")
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        hits.push(location);
+    }
+    Mock::given(method("POST"))
+        .and(path("/v1/alpha/history/v2/search_contents"))
+        .and(plain_arguments)
+        .and(body_partial_json(json!({"query": "fixture"})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "results": hits, "n_returned": 4
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/alpha/notes/v2/write_file"))
+        .and(plain_arguments)
+        .and(body_partial_json(json!({"path": "checkpoint/"})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "error": "Invalid path. Remove duplicate or trailing slashes."
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/alpha/notes/v2/write_file"))
+        .and(plain_arguments)
+        .and(body_partial_json(
+            json!({"path": "checkpoint", "text": "private-match-2"}),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"new_line_count":1})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let script = r#"
+const query = "fixture";
+const search = await tools.history__search_contents({query});
+const items = [];
+for (const {window_id, item_id} of search.results.slice(0, 4)) {
+    const item = await tools.history__read_item({window_id, item_id});
+    items.push(item.content);
+}
+try {
+    await tools.notes__write_file({path:"checkpoint/", text:items[1]});
+} catch (error) {
+    text(String(error));
+}
+const saved = await tools.notes__write_file({path:"checkpoint", text:items[1]});
+text("saved " + saved.new_line_count);
+"#;
+    let captured = responses::mount_sse_sequence(
+        &server,
+        vec![
+            responses::sse(vec![
+                responses::ev_custom_tool_call("cell", "exec", script),
+                responses::ev_completed("turn1"),
+            ]),
+            responses::sse(vec![
+                responses::ev_assistant_message("msg", "done"),
+                responses::ev_completed("turn2"),
+            ]),
+        ],
+    )
+    .await;
+    let test = hosted_history()
+        .with_model_info_override("gpt-5.5", |model| {
+            model.supports_experimental_context = true;
+            // Other tools may be direct. Memento itself must only be available in JS.
+            model.tool_mode = Some(ToolMode::CodeMode);
+            model.model_messages.get_or_insert_default().token_budget =
+                Some(ModelTokenBudgetConfig {
+                    enabled: true,
+                    use_history_notes_extension: true,
+                    history_notes_tools_in_code_mode: true,
+                    reminder_threshold_tokens: 6_144,
+                    reminder_message_template: "{n_remaining} tokens remain.".into(),
+                    guidance_message: "Save state before resetting context.".into(),
+                    auto_compact_fallback_prompt: "Save important state.".into(),
+                    auto_compact_fallback_buffer_tokens: 16_384,
+                });
+        })
+        .build_with_auto_env(&server)
+        .await?;
+    test.submit_text_turn("Read the first four history matches and save the second to notes.")
+        .await?;
+    let calls = captured.requests();
+    assert_eq!(calls.len(), 2);
+    for (namespace, _, names) in NATIVE_TOOLS {
+        for name in names {
+            assert_eq!(calls[0].tool_by_name(namespace, name), None);
+        }
+    }
+    let output = calls[1].custom_tool_call_output("cell")["output"].to_string();
+    assert!(
+        output.contains("Invalid path. Remove duplicate or trailing slashes."),
+        "{output}"
+    );
+    assert!(output.contains("saved 1"), "{output}");
+    assert!(
+        !calls[1].body_json()["input"]
+            .to_string()
+            .contains("private-match-")
+    );
+    insta::assert_snapshot!(context_snapshot::format_request_history_snapshot(
+        "Code Mode reads four history matches, catches a rejected note write, and saves the second match at the corrected path.",
+        &calls,
         &ContextSnapshotOptions::default()
             .rewrite_known_segments()
             .include_request_settings(),
