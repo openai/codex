@@ -10,6 +10,7 @@ impl TranscriptView {
         &mut self,
         cells: &[Arc<dyn HistoryCell>],
         motion: CursorMotion,
+        count: usize,
     ) {
         self.cancel_pending_select_search();
         let Some(mut mode) = self.select_mode else {
@@ -22,6 +23,10 @@ impl TranscriptView {
             return;
         };
         let cursor = mode.cursor(selection);
+        let motion = match motion {
+            CursorMotion::Rows(rows) => CursorMotion::Rows(rows * count as isize),
+            other => other,
+        };
         let snapshot = self.snapshot_cells();
         let cells = snapshot.as_deref().unwrap_or(cells);
         if let Some(mark) = mode.mark
@@ -65,23 +70,16 @@ impl TranscriptView {
                 mode.preferred_column = column;
                 self.move_select_rows(cells, cursor, rows, column)
             }
-            CursorMotion::WordForward => {
+            CursorMotion::WordForward | CursorMotion::WordBackward | CursorMotion::WordEnd => {
                 mode.preferred_column = None;
-                self.move_select_word(
-                    cells, cursor, /*backward*/ false, /*to_end*/ false,
-                )
-            }
-            CursorMotion::WordBackward => {
-                mode.preferred_column = None;
-                self.move_select_word(cells, cursor, /*backward*/ true, /*to_end*/ false)
-            }
-            CursorMotion::WordEnd => {
-                mode.preferred_column = None;
-                self.move_select_word(cells, cursor, /*backward*/ false, /*to_end*/ true)
+                self.move_select_word(cells, cursor, motion, count)
             }
             CursorMotion::LineStart | CursorMotion::LineEnd => {
                 mode.preferred_column = None;
-                self.move_select_line(cells, cursor, matches!(motion, CursorMotion::LineEnd))
+                let end = matches!(motion, CursorMotion::LineEnd);
+                let rows = if end { count - 1 } else { 0 };
+                self.logical_line_target(cells, cursor, rows as isize)
+                    .and_then(|line| self.move_select_line(cells, line, end))
             }
             CursorMotion::Beginning | CursorMotion::End => {
                 mode.preferred_column = None;
@@ -116,7 +114,7 @@ impl TranscriptView {
         self.reveal_select_cursor(cells);
     }
 
-    fn move_select_character(
+    pub(super) fn move_select_character(
         &mut self,
         cells: &[Arc<dyn HistoryCell>],
         cursor: Anchor,
@@ -206,13 +204,14 @@ impl TranscriptView {
         &mut self,
         cells: &[Arc<dyn HistoryCell>],
         cursor: Anchor,
-        backward: bool,
-        to_end: bool,
+        motion: CursorMotion,
+        mut count: usize,
     ) -> Option<Anchor> {
+        let backward = matches!(motion, CursorMotion::WordBackward);
         let mut index = self.resolve(cells, cursor);
         let origin_index = index;
-        loop {
-            let layout = self.layout(cells, index)?;
+        let mut target = None;
+        while let Some(layout) = self.layout(cells, index) {
             let text = layout.text();
             let offset = if index == origin_index {
                 text.floor_char_boundary(cursor.offset.min(text.len()))
@@ -222,12 +221,13 @@ impl TranscriptView {
                 0
             };
             let mut words = selectable_words(text);
-            let found = if backward {
+            while let Some(offset) = if backward {
                 words
                     .rfind(|(start, _)| *start < offset)
                     .map(|(start, _)| start)
-            } else if to_end {
+            } else if matches!(motion, CursorMotion::WordEnd) {
                 words
+                    .by_ref()
                     .filter_map(|(start, word)| {
                         text[..start + word.len()]
                             .grapheme_indices(/*is_extended*/ true)
@@ -243,22 +243,67 @@ impl TranscriptView {
                             || (cursor.row_bias > 0 && *start == offset)
                     })
                     .map(|(start, _)| start)
-            };
-            if let Some(offset) = found {
-                return Some(Anchor {
+            } {
+                target = Some(Anchor {
                     key: self.entry_key(cells, index),
                     index,
                     offset,
                     row_bias: 0,
                 });
+                count -= 1;
+                if count == 0 {
+                    return target;
+                }
+            }
+            if self.has_dot_focus() || (backward && index == 0) {
+                break;
             }
             if backward {
-                index = index.checked_sub(1)?;
+                index -= 1;
             } else {
                 index += 1;
-                self.layout(cells, index)?;
             }
         }
+        target
+    }
+
+    /// Walk logical lines, including empty lines that a character motion would skip.
+    pub(super) fn logical_line_target(
+        &mut self,
+        cells: &[Arc<dyn HistoryCell>],
+        mut cursor: Anchor,
+        rows: isize,
+    ) -> Option<Anchor> {
+        for _ in 0..rows.unsigned_abs() {
+            let (first, after) =
+                self.selection_endpoint_bounds(cells, cursor, SelectionUnit::Line)?;
+            let (mut edge, key) = if rows < 0 {
+                (first, KeyCode::Left)
+            } else if self.layout(cells, after.index)?.text()[first.offset..after.offset]
+                .ends_with('\n')
+            {
+                cursor = after;
+                continue;
+            } else {
+                (after, KeyCode::Right)
+            };
+            loop {
+                let next =
+                    self.move_selection_endpoint(cells, edge, key, /*preferred_column*/ None)?;
+                if next == edge || (self.has_dot_focus() && next.key != cursor.key) {
+                    return Some(cursor);
+                }
+                // Hidden entries and disclosure controls have no source lines.
+                let layout = self.layout(cells, next.index)?;
+                if layout.text_row_count() > 0 && (!layout.disclosure || !layout.text().is_empty())
+                {
+                    cursor = next;
+                    break;
+                }
+                edge = next;
+            }
+        }
+        Some(cursor)
     }
 
     pub(super) fn move_select_line(

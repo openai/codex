@@ -246,6 +246,7 @@ mod startup;
 mod textarea;
 pub(crate) use textarea::TextArea;
 pub(crate) use textarea::TextAreaState;
+pub(crate) use textarea::VimCounts;
 mod unified_exec_footer;
 pub(crate) use feedback_note_view::FeedbackNoteView;
 pub(crate) use hooks_browser_view::HooksBrowserView;

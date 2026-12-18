@@ -20,7 +20,7 @@ impl TranscriptView {
         ViewAction::Changed
     }
 
-    pub(super) fn yank_motion(&mut self, motion: CursorMotion) -> Option<ViewAction> {
+    pub(super) fn yank_motion(&mut self, motion: CursorMotion, count: usize) -> Option<ViewAction> {
         let snapshot = self.snapshot_cells()?;
         let cells = snapshot.as_ref();
         let cursor = self.selection.as_ref()?.end;
@@ -35,67 +35,69 @@ impl TranscriptView {
             return Some(ViewAction::Changed);
         }
         let mut mark = Mark::at(cursor, SelectionUnit::Character);
-        let (first, after) = self.selection_endpoint_bounds(cells, cursor, SelectionUnit::Line)?;
         mark.anchor = match motion {
-            CursorMotion::LineEnd => self.move_select_line(cells, cursor, /*end*/ true)?,
+            CursorMotion::LineEnd => {
+                let last = self.logical_line_target(cells, cursor, (count - 1) as isize)?;
+                self.move_select_line(cells, last, /*end*/ true)?
+            }
             CursorMotion::WordEnd => self
-                .move_select_word(cells, cursor, /*backward*/ false, /*to_end*/ true)
+                .move_select_word(cells, cursor, motion, count)
                 .or_else(|| self.move_select_line(cells, cursor, /*end*/ true))?,
             CursorMotion::WordForward => {
-                // yw stops before the next word, or at this line's end if it is the last word.
-                let next = self.move_select_word(
-                    cells, cursor, /*backward*/ false, /*to_end*/ false,
-                );
+                // Only the final w stops at a hard line break.
+                let last = if count == 1 {
+                    cursor
+                } else {
+                    self.move_select_word(cells, cursor, motion, count - 1)
+                        .unwrap_or(cursor)
+                };
+                let (_, after) =
+                    self.selection_endpoint_bounds(cells, last, SelectionUnit::Line)?;
+                let next = self.move_select_word(cells, last, motion, /*count*/ 1);
                 if let Some(next) =
-                    next.filter(|next| next.key == cursor.key && next.offset < after.offset)
+                    next.filter(|next| next.key == last.key && next.offset < after.offset)
                 {
                     // Anchor at the exclusive edge: a one-glyph word can end in
                     // a space hidden by a soft wrap, beyond the last visible glyph.
                     mark.anchor_edges = Some((next, next));
                     next
                 } else {
-                    self.move_select_line(cells, cursor, /*end*/ true)?
+                    self.move_select_line(cells, last, /*end*/ true)?
                 }
             }
-            CursorMotion::Character(KeyCode::Right) => cursor,
-            CursorMotion::Character(KeyCode::Left)
-            | CursorMotion::LineStart
-            | CursorMotion::WordBackward => {
-                // Backward motions exclude the character under the original caret.
+            CursorMotion::Character(code @ (KeyCode::Left | KeyCode::Right)) => {
+                let (first, after) =
+                    self.selection_endpoint_bounds(cells, cursor, SelectionUnit::Line)?;
+                let mut target = cursor;
+                // yl includes the character under the caret. yh excludes it.
+                if code == KeyCode::Left {
+                    mark.active_edges = Some((cursor, cursor));
+                }
+                for _ in usize::from(code == KeyCode::Right)..count {
+                    let Some(next) = self.move_select_character(cells, target, code) else {
+                        break;
+                    };
+                    if next.key != cursor.key
+                        || !(first.offset..after.offset).contains(&next.offset)
+                    {
+                        break;
+                    }
+                    target = next;
+                }
+                target
+            }
+            CursorMotion::LineStart | CursorMotion::WordBackward => {
                 mark.active_edges = Some((cursor, cursor));
-                match motion {
-                    CursorMotion::WordBackward => self.move_select_word(
-                        cells, cursor, /*backward*/ true, /*to_end*/ false,
-                    )?,
-                    CursorMotion::LineStart => first,
-                    _ if cursor.offset > first.offset => self.before_grapheme(cells, cursor),
-                    _ => return None,
+                if matches!(motion, CursorMotion::LineStart) {
+                    self.move_select_line(cells, cursor, /*end*/ false)?
+                } else {
+                    self.move_select_word(cells, cursor, motion, count)?
                 }
             }
             CursorMotion::Rows(rows @ (-1 | 1)) => {
                 mark.unit = SelectionUnit::Line;
-                // Endpoints include empty lines that a character motion would skip.
-                if rows < 0 {
-                    self.move_selection_endpoint(
-                        cells,
-                        first,
-                        KeyCode::Left,
-                        /*preferred_column*/ None,
-                    )
-                    .filter(|prev| *prev != first)?
-                } else if first != after
-                    && self.layout(cells, after.index)?.text()[..after.offset].ends_with('\n')
-                {
-                    after
-                } else {
-                    self.move_selection_endpoint(
-                        cells,
-                        after,
-                        KeyCode::Right,
-                        /*preferred_column*/ None,
-                    )
-                    .filter(|next| *next != after)?
-                }
+                self.logical_line_target(cells, cursor, rows * count as isize)
+                    .filter(|target| *target != cursor)?
             }
             CursorMotion::Beginning | CursorMotion::End => {
                 mark.unit = SelectionUnit::Line;

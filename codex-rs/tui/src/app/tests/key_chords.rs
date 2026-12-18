@@ -1589,7 +1589,9 @@ async fn transcript_fixed_keys_take_precedence_over_pager_chord_prefixes() -> Re
     )?)
     .expect("valid pager motion and global chord");
     app.transcript_cells = vec![std::sync::Arc::new(
-        crate::history_cell::PlainHistoryCell::new(vec!["first".into(), "second".into()]),
+        crate::history_cell::PlainHistoryCell::new(
+            (0..10).map(|row| row.to_string().into()).collect(),
+        ),
     )];
     tui.set_owned_screen(/*owned*/ true)?;
     app.render_owned_transcript(
@@ -1636,6 +1638,27 @@ async fn transcript_fixed_keys_take_precedence_over_pager_chord_prefixes() -> Re
         )
         .await?;
         assert_eq!(app.selected_transcript_text(), expected);
+    }
+    // The mark is on row 0. Start each counted motion from row 9.
+    for (expire, suffix, expected) in [
+        (false, "u", "0\n1\n2\n3\n4\n5"),
+        (false, "5k", "0\n1\n2\n3\n4"),
+        (true, "k", "0\n1\n2\n3\n4\n5\n6\n7\n8"),
+    ] {
+        for key in [plain('G'), plain('4'), KeyCode::F(6).into()] {
+            press(&mut app, &mut tui, &mut app_server, key).await?;
+        }
+        assert!(app.key_chord_matcher.is_pending());
+        if expire {
+            tokio::time::pause();
+            tokio::time::advance(crate::keymap::KEY_CHORD_TIMEOUT).await;
+            app.expire_pending_key_chord(&tui);
+            tokio::time::resume();
+        }
+        for ch in suffix.chars() {
+            press(&mut app, &mut tui, &mut app_server, plain(ch)).await?;
+        }
+        assert_eq!(app.selected_transcript_text().as_deref(), Some(expected));
     }
     tui.set_owned_screen(/*owned*/ false)?;
     app_server.shutdown().await?;

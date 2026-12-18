@@ -726,14 +726,18 @@ impl TranscriptOverlay {
             return Some(ViewAction::Changed);
         }
         if self.view.is_select_mode() && !self.view.is_search_editing() {
-            if let Some(action) = self.view.handle_select_mode_key(key, &self.cells) {
+            let close =
+                self.keymap.close.is_pressed(key) || self.keymap.close_transcript.is_pressed(key);
+            if !matches!(key.code, KeyCode::Char('1'..='9') if close)
+                && let Some(action) = self.view.handle_select_mode_key(key, &self.cells)
+            {
                 return Some(action);
             }
             if self.keymap.find.is_pressed(key) || self.find_transcript.is_pressed(key) {
                 self.view.begin_search();
                 return Some(ViewAction::Changed);
             }
-            if self.keymap.close.is_pressed(key) || self.keymap.close_transcript.is_pressed(key) {
+            if close {
                 self.is_done = true;
             }
             return Some(ViewAction::Changed);

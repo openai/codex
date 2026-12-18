@@ -338,6 +338,9 @@ impl TranscriptView {
         {
             return;
         }
+        if let Some(mode) = &mut self.select_mode {
+            mode.cancel_pending();
+        }
         let table_cell = if self.select_mode.is_none()
             && matches!(clicks, 1 | 3)
             && let Some(cell) = layout.table_cell_at(

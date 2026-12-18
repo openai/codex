@@ -191,6 +191,42 @@ fn character_motion_crosses_line_and_entry_boundaries_without_invisible_stops() 
 }
 
 #[test]
+fn count_applies_to_one_select_motion_with_or_without_a_mark() {
+    let cells = vec![
+        cell(&["a"]),
+        Arc::new(crate::history_cell::new_patch_apply_failure("error".into())),
+        cell(&["b", "c", "d", "e", "f"]),
+        cell(&["g", "h", "i", "j", "k", "last two phrases"]),
+    ];
+    for (keys, expected) in [
+        ("4kv", "h"),
+        ("4kkV3j", "g\nh\ni\nj\n"),
+        ("10kv", "c"),
+        ("2kv3$", "j\nk\nlast two phrases"),
+        ("g4$v", "b"), // Skip the disclosure control after the two patch lines.
+        ("9999kv", "a"),
+        ("3l2hv", "a"),
+        ("3l0v", "l"),
+        ("2wv", "p"),
+        ("2w2bv", "l"),
+        ("2ev", "o"),
+        ("6bv", "f"),
+        ("6b8wv", "p"),
+        ("99ev", "s"),
+        ("4zkv", "k"),
+    ] {
+        let mut view = TranscriptView::default();
+        render(&mut view, &cells);
+        assert!(view.begin_select_mode(&cells));
+        for key in keys.chars() {
+            press(&mut view, &cells, KeyCode::Char(key));
+        }
+        let selected = view.selected_text(&cells);
+        assert_eq!(selected.as_deref(), Some(expected), "{keys}");
+    }
+}
+
+#[test]
 fn vertical_motion_keeps_the_preferred_display_column() {
     let cells = vec![cell(&["abcdef", "x", "abcdef"])];
     let mut view = TranscriptView::default();
@@ -305,6 +341,7 @@ fn visual_yank_lines_expands_both_ends_of_the_displayed_revision() {
         )
         .unwrap();
         assert_eq!(view.selected_text(&updated), Some(text));
+        press(&mut view, &updated, KeyCode::Char('2'));
         assert_eq!(
             view.finish_copy(
                 &updated,
@@ -315,13 +352,23 @@ fn visual_yank_lines_expands_both_ends_of_the_displayed_revision() {
         );
         assert!(view.is_select_mode());
         assert!(!view.has_selection_range());
+        // A delayed clipboard confirmation must not cancel the next motion's count.
+        press(&mut view, &updated, KeyCode::Char('l'));
+        press(&mut view, &updated, KeyCode::Char('v'));
+        assert_eq!(view.selected_text(&updated).as_deref(), Some("n"));
     }
 }
 
 #[test]
 fn yank_at_a_caret_uses_logical_lines_and_leaves_the_caret_in_place() {
     let line = "alpha beta gamma delta epsilon zeta eta theta";
-    let cells = vec![cell(&["before", line, "after"])];
+    let cells = vec![
+        cell(&["first"]),
+        cell(&[]),
+        cell(&["before", line, "after"]),
+        cell(&[]),
+        cell(&["last"]),
+    ];
     for (keys, expected) in [
         ("Y", format!("{line}\n")),
         ("yy", format!("{line}\n")),
@@ -330,6 +377,20 @@ fn yank_at_a_caret_uses_logical_lines_and_leaves_the_caret_in_place() {
         ("y$", "zeta eta theta".into()),
         ("y0", "alpha beta gamma delta epsilon ".into()),
         ("yw", "zeta ".into()),
+        ("3yw", "zeta eta theta".into()),
+        ("y3w", "zeta eta theta".into()),
+        ("2y2w", "zeta eta theta\nafter".into()),
+        ("2y3b", "before\nalpha beta gamma delta epsilon ".into()),
+        ("y2e", "zeta eta".into()),
+        ("2yb", "delta epsilon ".into()),
+        ("y10l", "zeta eta t".into()),
+        ("99yh", "alpha beta gamma delta epsilon ".into()),
+        ("2yy", format!("{line}\nafter")),
+        ("y2y", format!("{line}\nafter")),
+        ("2Y", format!("{line}\nafter")),
+        ("y2$", "zeta eta theta\nafter".into()),
+        ("y2j", format!("{line}\nafter\nlast")),
+        ("2yk", format!("first\nbefore\n{line}\n")),
         ("ye", "zeta".into()),
         ("yb", "epsilon ".into()),
         ("yl", "z".into()),
@@ -414,7 +475,9 @@ fn pending_yank_waits_for_a_press_and_escape_only_cancels_the_operator() {
     let mut view = TranscriptView::default();
     render(&mut view, &cells);
     assert!(view.begin_select_mode(&cells));
-    press(&mut view, &cells, KeyCode::Char('y'));
+    for key in "2y3".chars() {
+        press(&mut view, &cells, KeyCode::Char(key));
+    }
     for kind in [KeyEventKind::Release, KeyEventKind::Repeat] {
         let key = KeyEvent::new_with_kind(KeyCode::Char('y'), KeyModifiers::NONE, kind);
         assert!(matches!(
@@ -473,7 +536,8 @@ fn configured_pager_page_motion_moves_the_select_cursor() {
         (0..12).map(|row| format!("line {row}").into()).collect(),
     )) as Arc<dyn HistoryCell>];
     let config = serde_json::from_value(serde_json::json!({
-        "pager": {"page_down": "c"}
+        "global": {"select_transcript": "5"},
+        "pager": {"page_down": "4", "page_up": "0", "close": "2", "close_transcript": "3"}
     }))
     .expect("keymap config");
     let keymap = crate::keymap::RuntimeKeymap::from_config(&config).expect("configured page down");
@@ -486,7 +550,12 @@ fn configured_pager_page_motion_moves_the_select_cursor() {
 
     press(&mut view, &cells, KeyCode::Char('v'));
     assert!(view.select_mode.is_some_and(|mode| mode.mark.is_some()));
-    press(&mut view, &cells, KeyCode::Char('c'));
+    // Only 4 dispatches a pager action. Each counted return to the top should undo paging.
+    for keys in ["45k", "42k3k", "4410k", "4"] {
+        for key in keys.chars() {
+            press(&mut view, &cells, KeyCode::Char(key));
+        }
+    }
 
     let cursor = view
         .select_mode
@@ -658,7 +727,10 @@ fn find_accepts_at_the_match_and_cancel_restores_the_saved_selection() {
         .cursor(view.selection.as_ref().expect("selection"));
     let accepted_position = view.position;
 
-    press(&mut view, &cells, KeyCode::Char('/'));
+    press(&mut view, &cells, KeyCode::Char('v'));
+    press(&mut view, &cells, KeyCode::Char('4'));
+    // A document can open Find directly, bypassing the selection key handler.
+    view.begin_search();
     assert!(view.paste_search("distant"));
     while view.advance_search(&cells) {}
     render(&mut view, &cells);
@@ -671,7 +743,6 @@ fn find_accepts_at_the_match_and_cancel_restores_the_saved_selection() {
             .cursor(view.selection.as_ref().expect("selection")),
         accepted_cursor
     );
-    press(&mut view, &cells, KeyCode::Char('v'));
     press(&mut view, &cells, KeyCode::Right);
     assert_eq!(view.selected_text(&cells).as_deref(), Some("ga"));
 
@@ -1168,6 +1239,10 @@ fn keyboard_table_mark_selects_cells_and_swaps_rectangle_corners() {
     let before = footer(&view);
 
     mark_markdown(&mut view, &cells);
+    let marked_cell = view.selected_text(&cells);
+    press(&mut view, &cells, KeyCode::Char('2'));
+    press(&mut view, &cells, KeyCode::Char('$'));
+    assert_eq!(view.selected_text(&cells), marked_cell);
     press(&mut view, &cells, KeyCode::Down);
     press(&mut view, &cells, KeyCode::Char('h'));
     let rectangle = "|  |  |\n|---|---|\n| alpha | Beta |\n| Gamma | delta |";

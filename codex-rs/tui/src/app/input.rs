@@ -282,7 +282,8 @@ impl App {
                     | crate::keymap::KeyChordMatch::Cancelled
             )
             && (contexts.contains(crate::keymap::KeymapContext::VimNormal)
-                || contexts.contains(crate::keymap::KeymapContext::VimOperator))
+                || contexts.contains(crate::keymap::KeymapContext::VimOperator)
+                || contexts.contains(crate::keymap::KeymapContext::Pager))
         {
             self.cancel_focused_vim_count();
         }
@@ -324,7 +325,8 @@ impl App {
             self.chat_widget.request_redraw();
             if expired_contexts == contexts
                 && (contexts.contains(crate::keymap::KeymapContext::VimNormal)
-                    || contexts.contains(crate::keymap::KeymapContext::VimOperator))
+                    || contexts.contains(crate::keymap::KeymapContext::VimOperator)
+                    || contexts.contains(crate::keymap::KeymapContext::Pager))
             {
                 self.cancel_focused_vim_count();
             }
@@ -337,6 +339,22 @@ impl App {
         {
             use crate::bottom_pane::BottomPaneView;
             view.cancel_vim_count();
+        } else if let Some(Overlay::Transcript(overlay)) = &mut self.overlay
+            && !overlay.dot_composer_focused()
+        {
+            overlay.dot_view().cancel_vim_count();
+        } else if self.overlay.is_none()
+            && self.chat_widget.no_modal_or_popup_active()
+            && self.focused_document().is_some()
+            && let Some(doc) = self.sidebar_mut().active_document()
+            && let Some((view, _)) = doc.reader()
+        {
+            view.cancel_vim_count();
+        } else if self.overlay.is_none()
+            && self.chat_widget.no_modal_or_popup_active()
+            && self.transcript_view.is_select_mode()
+        {
+            self.transcript_view.cancel_vim_count();
         } else {
             self.chat_widget.cancel_vim_count();
         }

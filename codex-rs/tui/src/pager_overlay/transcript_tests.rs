@@ -55,7 +55,8 @@ async fn select_enter_closes_and_remapped_action_marks_in_the_inline_overlay() -
 
     let mut remapped = transcript_overlay(cells());
     let config = serde_json::from_value(serde_json::json!({
-        "global": {"find_transcript": "v"}
+        "global": {"find_transcript": "v"},
+        "pager": {"close_transcript": "4"}
     }))?;
     let keymap =
         crate::keymap::RuntimeKeymap::from_config(&config).expect("configured select shortcut");
@@ -67,6 +68,9 @@ async fn select_enter_closes_and_remapped_action_marks_in_the_inline_overlay() -
         remapped.view.selected_text(&remapped.cells).as_deref(),
         Some("c")
     );
+
+    remapped.handle_event(&mut tui, TuiEvent::Key(KeyCode::Char('4').into()))?;
+    assert!(remapped.is_done());
 
     let mut find = transcript_overlay(cells());
     find.set_keymap_bindings(&keymap);

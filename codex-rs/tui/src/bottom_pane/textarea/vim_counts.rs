@@ -1,4 +1,4 @@
-//! Numeric prefixes for basic Vim motions and line/motion operators. Counts multiply across
+//! Numeric prefixes shared by Vim editing and transcript selection. Counts multiply across
 //! an operator, are discarded on completion/cancellation, and travel with semantic edits for dot.
 //! Digits 1-9 are reserved in Normal/operator/search keymaps, as are all digit chord prefixes.
 //! Bare counts expire silently after ten seconds without a digit; zero then starts a line.
@@ -17,30 +17,53 @@ use tokio::time::Instant;
 
 const MAX_COUNT: usize = 999;
 
-#[derive(Debug, Default)]
-pub(super) struct VimCounts {
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct VimCounts {
     expires: Option<Instant>,
     digits: usize,
     operator: usize,
 }
 
 impl VimCounts {
-    pub(super) fn active(&self) -> bool {
-        (self.digits != 0 || self.operator != 0)
-            && self
-                .expires
-                .is_none_or(|deadline| Instant::now() < deadline)
+    pub(crate) fn active(self) -> bool {
+        self.digits() != 0 || self.operator != 0
     }
 
-    pub(super) fn value(&self) -> usize {
-        self.digits
+    pub(crate) fn value(self) -> usize {
+        self.digits()
             .max(1)
             .saturating_mul(self.operator.max(1))
             .min(MAX_COUNT)
     }
 
-    pub(super) fn start_operator(&mut self) {
-        self.operator = std::mem::take(&mut self.digits);
+    pub(crate) fn start_operator(&mut self) {
+        self.operator = std::mem::take(self).digits();
+    }
+
+    fn digits(self) -> usize {
+        match self.expires {
+            Some(deadline) if Instant::now() >= deadline => 0,
+            _ => self.digits,
+        }
+    }
+
+    pub(crate) fn push_digit(&mut self, key: KeyEvent) -> bool {
+        let KeyCode::Char(ch @ '0'..='9') = key.code else {
+            return false;
+        };
+        let digits = self.digits();
+        if key.modifiers != KeyModifiers::NONE || (digits == 0 && ch == '0') {
+            return false;
+        }
+        self.digits = (digits * 10 + usize::from(ch as u8 - b'0')).min(MAX_COUNT);
+        self.expires = Some(Instant::now() + Duration::from_secs(10));
+        true
+    }
+
+    /// A command in progress owns its count until it completes or is cancelled.
+    pub(crate) fn freeze(&mut self) {
+        self.digits = self.digits();
+        self.expires = None;
     }
 }
 
@@ -50,32 +73,14 @@ impl TextArea {
     }
 
     pub(in crate::bottom_pane) fn consume_vim_count(&mut self, event: KeyEvent) -> bool {
-        if !self.vim_commands.counts.active() {
-            self.cancel_vim_count();
+        let consumed = self.is_vim_normal_mode()
+            && self.vim_query().is_none()
+            && matches!(self.vim_pending, VimPending::None | VimPending::Operator(_))
+            && self.vim_commands.counts.push_digit(event);
+        if !consumed || !matches!(self.vim_pending, VimPending::None) {
+            self.vim_commands.counts.freeze();
         }
-        self.vim_commands.counts.expires = None;
-        if !self.is_vim_normal_mode()
-            || self.vim_query().is_some()
-            || !matches!(self.vim_pending, VimPending::None | VimPending::Operator(_))
-            || event.modifiers != KeyModifiers::NONE
-        {
-            return false;
-        }
-        let KeyCode::Char(ch @ '0'..='9') = event.code else {
-            return false;
-        };
-        let digits = &mut self.vim_commands.counts.digits;
-        if ch == '0' && *digits == 0 {
-            return false;
-        }
-        *digits = digits
-            .saturating_mul(10)
-            .saturating_add((ch as u8 - b'0') as usize)
-            .min(MAX_COUNT);
-        if matches!(self.vim_pending, VimPending::None) {
-            self.vim_commands.counts.expires = Some(Instant::now() + Duration::from_secs(10));
-        }
-        true
+        consumed
     }
 
     pub(super) fn vim_normal_motion(&self, event: KeyEvent) -> Option<VimMotion> {
