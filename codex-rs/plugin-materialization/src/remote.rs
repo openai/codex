@@ -9,6 +9,7 @@ use codex_app_server_protocol::PluginDisabledReason;
 use codex_app_server_protocol::PluginInstallPolicy;
 use codex_app_server_protocol::PluginInstallPolicySource;
 use codex_app_server_protocol::ScheduledTaskSummary;
+use codex_core_plugin_common::plugin_id::PluginId;
 use codex_features::RuntimeAuthMode;
 use codex_http_client::ClientRouteClass;
 use codex_http_client::HttpClientFactory;
@@ -542,6 +543,8 @@ pub struct RemotePluginReleaseResponse {
     pub version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requires_local_executor: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requires_executor: Option<bool>,
     pub display_name: String,
     pub description: String,
     #[serde(flatten)]
@@ -640,6 +643,18 @@ pub struct RemotePluginDirectoryItem {
     #[serde(default)]
     pub eligible_plan_types: Option<Vec<String>>,
     pub release: RemotePluginReleaseResponse,
+}
+
+impl RemotePluginDirectoryItem {
+    pub fn local_plugin_id(&self) -> Result<PluginId, RemotePluginCatalogError> {
+        let marketplace_name = remote_plugin_canonical_marketplace_name(self)?;
+        PluginId::new(self.name.clone(), marketplace_name.to_owned()).map_err(|err| {
+            RemotePluginCatalogError::UnexpectedResponse(format!(
+                "invalid remote plugin config id for `{}` in `{marketplace_name}`: {err}",
+                self.name
+            ))
+        })
+    }
 }
 
 pub fn remote_plugin_canonical_marketplace_name(

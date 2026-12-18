@@ -110,6 +110,7 @@ async fn remote_installed_plugins_paginate_across_all_scopes_without_download_ur
     Mock::given(method("GET"))
         .and(path("/backend-api/ps/plugins/installed"))
         .and(query_param_is_missing("scope"))
+        .and(query_param_is_missing("requiresExecutor"))
         .and(query_param("limit", "200"))
         .and(query_param_is_missing("includeDownloadUrls"))
         .and(query_param_is_missing("pageToken"))
@@ -123,6 +124,7 @@ async fn remote_installed_plugins_paginate_across_all_scopes_without_download_ur
     Mock::given(method("GET"))
         .and(path("/backend-api/ps/plugins/installed"))
         .and(query_param_is_missing("scope"))
+        .and(query_param_is_missing("requiresExecutor"))
         .and(query_param("limit", "200"))
         .and(query_param_is_missing("includeDownloadUrls"))
         .and(query_param("pageToken", "next page/+"))
@@ -874,6 +876,7 @@ fn directory_plugin(id: &str, name: &str) -> RemotePluginDirectoryItem {
         release: RemotePluginReleaseResponse {
             version: None,
             requires_local_executor: None,
+            requires_executor: None,
             display_name: name.to_string(),
             description: String::new(),
             archive_download: RemotePluginArchiveDownload::default(),

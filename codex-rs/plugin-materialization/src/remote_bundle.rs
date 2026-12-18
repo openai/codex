@@ -403,6 +403,13 @@ pub struct DownloadedRemotePluginBundle {
 }
 
 impl DownloadedRemotePluginBundle {
+    pub(crate) fn stage(
+        self,
+        store: &PluginStore,
+    ) -> Result<StagedBundle, RemotePluginBundleInstallError> {
+        stage_remote_plugin_bundle(store, self.bundle, self.bytes)
+    }
+
     pub fn install(
         self,
         codex_home: PathBuf,
