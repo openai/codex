@@ -212,14 +212,15 @@ fn parse_fixture(source: &str) -> Result<Fixture, String> {
 }
 
 fn fixture_names(directory: &str) -> Vec<String> {
-    let mut names: Vec<_> = if codex_utils_cargo_bin::runfiles_available() {
-        // Bazel's manifest lists files, including on Windows where no runfiles
-        // directory is available. Resolve paths through the normal runfile helper.
+    let mut names: Vec<_> = if codex_utils_cargo_bin::runfiles_available()
+        && let Some(manifest) = std::env::var_os("RUNFILES_MANIFEST_FILE")
+    {
+        // Manifest-only runs can lack a fixture directory. Bazel workers with
+        // only a runfiles tree use the same directory lookup as Cargo below.
         let Some(package) = option_env!("BAZEL_PACKAGE") else {
             panic!("Bazel runfiles require a Bazel package");
         };
         let prefix = format!("_main/{package}/{directory}/");
-        let manifest = std::env::var_os("RUNFILES_MANIFEST_FILE").expect("Bazel runfiles manifest");
         std::fs::read_to_string(manifest)
             .unwrap()
             .lines()

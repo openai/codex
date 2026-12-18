@@ -80,8 +80,10 @@ async fn root_metadata_symlinks_cannot_reopen_approved_denials() {
         let profile =
             PermissionProfile::from_runtime_permissions(policy, NetworkSandboxPolicy::Enabled);
         let mut command = Command::new(&bwrap);
-        command
-            .args("--unshare-user --uid 0 --gid 0 --die-with-parent --tmpfs /".split_whitespace());
+        // A nested user namespace may not map parent UID 0 without CAP_SETFCAP.
+        // Map the caller to a non-root ID so the inner sandbox can create its user namespace.
+        command.args(["--unshare-user", "--uid", "65534", "--gid", "65534"]);
+        command.args(["--die-with-parent", "--tmpfs", "/"]);
         command.args(
             "--ro-bind /usr /usr --ro-bind /etc /etc --proc /proc --dev /dev".split_whitespace(),
         );

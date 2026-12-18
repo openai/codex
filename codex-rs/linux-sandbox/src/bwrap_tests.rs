@@ -1622,6 +1622,48 @@ fn helper_rejects_plans_with_synthetic_metadata_targets() -> Result<()> {
 }
 
 #[test]
+fn helper_launch_rechecks_masked_file_parent_identity() -> Result<()> {
+    let directory = TempDir::new()?;
+    let cwd = directory.path();
+    let parent = cwd.join("config");
+    let incoming = cwd.join("incoming");
+    std::fs::create_dir(&parent)?;
+    std::fs::create_dir(&incoming)?;
+    let secret = parent.join("secret");
+    std::fs::write(&secret, "private")?;
+    std::fs::hard_link(&secret, incoming.join("secret"))?;
+    let mut policy = FileSystemSandboxPolicy::read_only();
+    policy.entries.push(FileSystemSandboxEntry::new(
+        AbsolutePathBuf::from_absolute_path(&secret)?.into(),
+        FileSystemAccessMode::Deny,
+    ));
+    let plan = create_filesystem_plan(
+        &policy,
+        cwd,
+        BwrapOptions::default(),
+        /*previous*/ None,
+    )?;
+    let expected = crate::helper_mounts::MountSnapshot::from_plan(&plan.args, plan.masks)
+        .expect("stable plan")
+        .digest()
+        .expect("digest");
+    let options = BwrapOptions {
+        expected_helper_mounts: Some(&expected),
+        ..Default::default()
+    };
+
+    // Creating an unrelated sibling changes the directory's ctime but not its identity.
+    std::fs::write(parent.join("other"), "unrelated")?;
+    create_filesystem_args(&policy, cwd, options)?;
+    // Both names already refer to the same inode. Only the parent changes.
+    std::fs::rename(&parent, cwd.join("old"))?;
+    std::fs::rename(incoming, parent)?;
+    let error = create_filesystem_args(&policy, cwd, options).expect_err("stale file mask");
+    assert!(error.to_string().contains("mounts changed"), "{error}");
+    Ok(())
+}
+
+#[test]
 fn helper_launch_rechecks_globs_and_root_identity_before_mounting() -> Result<()> {
     let directory = TempDir::new()?;
     let cwd = directory.path();

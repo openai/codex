@@ -54,6 +54,8 @@ struct MountTarget {
     ino: u64,
     // File and directory masks can outlive the entry they originally covered.
     masked_change: Option<(i64, i64)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    file_mask_parent: Option<(u64, u64)>,
 }
 
 /// Cached for the lifetime of a single helper. The command includes the
@@ -183,6 +185,7 @@ impl MountSnapshot {
                     dev,
                     ino,
                     masked_change: None,
+                    file_mask_parent: None,
                 }),
                 Entry::Occupied(entry) => {
                     let target = entry.into_mut();
@@ -212,7 +215,14 @@ impl MountSnapshot {
                         read_only: true,
                     }
                 }
-                Op::FileMask => ExpectedMount::FileMask,
+                Op::FileMask => {
+                    // Moving a directory containing another hard link into place
+                    // preserves the file's inode and ctime. Track the parent identity
+                    // without invalidating the helper on unrelated sibling writes.
+                    let parent = fs::metadata(target.resolved.parent()?).ok()?;
+                    target.file_mask_parent = Some((parent.dev(), parent.ino()));
+                    ExpectedMount::FileMask
+                }
                 Op::Tmpfs(_) | Op::Dev => ExpectedMount::Tmpfs {
                     permissions: mount.op.mode().map(|mode| mode as u16),
                     read_only: false,
