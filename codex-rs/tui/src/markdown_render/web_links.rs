@@ -13,10 +13,11 @@ use ratatui::text::Span;
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::terminal_hyperlinks::HyperlinkLine;
+use crate::terminal_hyperlinks::LinkSource;
 use crate::terminal_hyperlinks::TerminalHyperlink;
-use crate::terminal_hyperlinks::annotate_web_urls_in_line;
 use crate::terminal_hyperlinks::source_text_width;
 use crate::terminal_hyperlinks::web_destination;
+use crate::terminal_hyperlinks::web_links_in_text_at;
 use crate::width::display_width;
 
 /// Give detected links the same affordance as explicit Markdown links, preserving surrounding text.
@@ -26,8 +27,9 @@ pub(super) fn style_bare_links(
     is_hidden_destination: &dyn Fn(&str) -> bool,
     prefix: &str,
 ) -> HyperlinkLine {
-    let mut line = annotate_web_urls_in_line(Line::from(span));
+    let mut line = HyperlinkLine::new(Line::from(span));
     let text = &line.line.spans[0].content;
+    line.hyperlinks = web_links_in_text_at(text, Some(prefix.len()));
     let mut previous_byte = 0;
     let mut previous_column = 0;
     for (range, file) in super::local_links::bare_file_ranges(text, prefix) {
@@ -39,7 +41,7 @@ pub(super) fn style_bare_links(
         previous_byte = range.end;
         previous_column = end;
         let mut link = TerminalHyperlink::document(start..end, file);
-        link.markdown_source = Some(prefix.len() + range.start);
+        link.source = LinkSource::markdown(prefix.len() + range.start);
         line.hyperlinks.push(link);
     }
     line.hyperlinks.sort_by_key(|link| link.columns.start);

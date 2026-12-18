@@ -543,23 +543,25 @@ impl TranscriptView {
         self.document_links
             && self
                 .raw_link_at(pointer)
-                .is_some_and(|(_, link)| link.is_document())
+                .is_some_and(TerminalHyperlink::is_document)
     }
 
     fn visible_row(&self, y: u16) -> Option<&VisibleRow> {
         self.visible.get(y.checked_sub(self.rows_area.y)? as usize)
     }
 
-    fn raw_link_at(&self, pointer: ScreenPosition) -> Option<(&VisibleRow, &TerminalHyperlink)> {
+    fn raw_link_at(&self, pointer: ScreenPosition) -> Option<&TerminalHyperlink> {
         if !self.area.contains(pointer) {
             return None;
         }
         let row = self.visible_row(pointer.y)?;
-        let link = row.layout.raw_link_at(row.row, pointer.x - self.area.x)?;
-        Some((row, link))
+        row.layout.raw_link_at(row.row, pointer.x - self.area.x)
     }
 
-    fn document_regions(&self) -> impl Iterator<Item = (&VisibleRow, &TerminalHyperlink, Rect)> {
+    fn link_regions(
+        &self,
+        include: impl Fn(&TerminalHyperlink) -> bool + Copy,
+    ) -> impl Iterator<Item = (&TerminalHyperlink, Rect)> {
         let area = self.rows_area;
         (area.top()..area.bottom())
             .zip(&self.visible)
@@ -567,13 +569,12 @@ impl TranscriptView {
                 let (inset, links) = row.layout.row_links(row.row).unwrap_or((0, &[]));
                 links
                     .iter()
-                    .filter(|link| link.is_document())
+                    .filter(move |link| include(link))
                     .filter_map(move |link| {
                         let columns = (inset + link.columns.start)
                             ..(inset + link.columns.end).min(usize::from(area.width));
                         (!columns.is_empty()).then(|| {
                             (
-                                row,
                                 link,
                                 Rect::new(
                                     area.x + columns.start as u16,
@@ -588,8 +589,18 @@ impl TranscriptView {
     }
 
     pub(crate) fn visible_document_links(&self) -> impl Iterator<Item = (Rect, &str)> {
-        self.document_regions()
-            .map(|(_, link, area)| (area, link.destination.as_str()))
+        self.link_regions(TerminalHyperlink::is_document)
+            .map(|(link, area)| (area, link.destination.as_str()))
+    }
+
+    /// Collect only the visible fragments of this occurrence, even when a URL is repeated.
+    pub(crate) fn link_areas_at(&self, pointer: ScreenPosition) -> Vec<Rect> {
+        let Some(hit_link) = self.raw_link_at(pointer) else {
+            return Vec::new();
+        };
+        self.link_regions(|link| link.same_occurrence(hit_link))
+            .map(|(_, area)| area)
+            .collect()
     }
 
     /// Only annotate the visible transcript. Preparing an OSC 8 link must never
@@ -627,22 +638,13 @@ impl TranscriptView {
     }
 
     pub(crate) fn paint_document_links(&self, buf: &mut Buffer, pointer: Option<ScreenPosition>) {
-        let Some((hit_row, hit_link)) = pointer
-            .filter(|_| self.document_links && !self.has_active_interaction())
-            .and_then(|pointer| self.raw_link_at(pointer))
-            .filter(|(_, link)| link.is_document())
-        else {
+        let Some(pointer) = pointer.filter(|&pointer| {
+            !self.has_active_interaction() && self.has_document_link_at(pointer)
+        }) else {
             return;
         };
-        for (row, link, area) in self.document_regions() {
-            if row.key == hit_row.key
-                && (std::ptr::eq(hit_link, link) && hit_row.row == row.row
-                    || hit_link.markdown_source.is_some()
-                        && hit_link.markdown_source == link.markdown_source
-                        && hit_link.destination == link.destination)
-            {
-                buf.set_style(area, ratatui::style::Style::default().bold());
-            }
+        for area in self.link_areas_at(pointer) {
+            buf.set_style(area, ratatui::style::Style::default().bold());
         }
     }
 

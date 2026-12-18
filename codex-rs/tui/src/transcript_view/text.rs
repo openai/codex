@@ -1190,7 +1190,7 @@ impl TextLayout {
                     continue;
                 }
                 let index = occurrences
-                    .entry(link.markdown_source)
+                    .entry(link.source.markdown_offset())
                     .or_insert(stops.len());
                 if let Some((ranges, previous_destination)) = stops.get_mut(*index)
                     && *previous_destination == destination
@@ -1202,7 +1202,7 @@ impl TextLayout {
                         previous.end = range.end;
                         continue;
                     }
-                    if link.markdown_source.is_some() {
+                    if link.source.markdown_offset().is_some() {
                         ranges.push(range);
                         continue;
                     }

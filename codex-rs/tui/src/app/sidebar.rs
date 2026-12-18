@@ -16,7 +16,7 @@ use crate::sidebar_chooser::ChatTabs;
 use crate::sidebar_chooser::ChooserScroll;
 use crate::sidebar_chooser::Discovery;
 use crate::sidebar_tab_strip::SidebarTab;
-use crate::terminal_hyperlinks::ReaderLink;
+use crate::transcript_view::TranscriptView;
 use crate::tui::Tui;
 use codex_app_server_protocol::ServerNotification;
 use codex_app_server_protocol::ThreadItemPayload;
@@ -144,11 +144,11 @@ impl SidebarPane {
             .take_if(|opening| opening.scrollback_origin.is_some());
     }
 
-    pub(super) fn visible_link_at(&self, column: u16, row: u16) -> Option<ReaderLink> {
+    pub(super) fn visible_link_view(&self) -> Option<&TranscriptView> {
         let SidebarContent::Document(id) = self.visible_content()? else {
             return None;
         };
-        self.documents.get(&id)?.link_at(column, row)
+        self.documents.get(&id)?.link_view()
     }
 
     pub(super) fn finish_document_copy(

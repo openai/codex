@@ -225,6 +225,8 @@ impl StreamCore {
             self.inline_visualization_context.as_ref(),
             self.render.list_spacing,
         );
+        self.render
+            .retain_link_sources(&mut rendered, /*prefix_len*/ 0);
         let remaining = rendered.split_off(self.emitted_stable_len.min(rendered.len()));
         (remaining, source)
     }

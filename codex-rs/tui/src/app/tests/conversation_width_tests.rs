@@ -70,7 +70,16 @@ async fn max_conversation_width_keeps_fullscreen_shell_links_on_continuation_row
     let size = Size::new(/*width*/ 120, /*height*/ 24);
     let mut tui = crate::tui::test_support::make_test_tui_with_size(size)?;
     tui.set_owned_screen(/*owned*/ true)?;
-    app.render_owned_transcript(&mut tui, size)?;
+    let colors = crate::terminal_probe::DefaultColors {
+        fg: (224, 224, 224),
+        bg: (20, 20, 20),
+    };
+    let render = |app: &mut App, tui: &mut tui::Tui| {
+        crate::terminal_palette::with_test_default_colors(colors, || {
+            app.render_owned_transcript(tui, size)
+        })
+    };
+    render(&mut app, &mut tui)?;
     let screen = crate::terminal_hyperlinks::strip_osc8(&transcript_composer::buffer_text(
         tui.terminal.previous_buffer(),
     ));
@@ -89,6 +98,18 @@ async fn max_conversation_width_keeps_fullscreen_shell_links_on_continuation_row
             .as_deref(),
         Some(url),
     );
+    let idle = tui.terminal.previous_buffer().clone();
+    let hover = mouse(MouseEventKind::Moved, column as u16, row as u16);
+    app.observe_pointer(&mut tui, &hover);
+    render(&mut app, &mut tui)?;
+    let hovered = tui.terminal.previous_buffer();
+    let changed = idle
+        .area
+        .positions()
+        .filter(|&p| idle[p].fg != hovered[p].fg)
+        .map(|p| crate::terminal_hyperlinks::strip_osc8(hovered[p].symbol()))
+        .collect::<String>();
+    insta::assert_snapshot!(changed, @"https://example.invalid/reports/alpha-bravo-charlie-delta-echo-foxtrot-golf");
     Ok(())
 }
 

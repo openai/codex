@@ -24,6 +24,7 @@ use crate::app_event::AppEvent;
 use crate::app_server_session::AppServerSession;
 use crate::custom_terminal::osc8_hyperlink_parts;
 use crate::terminal_hyperlinks::ReaderLink;
+use crate::transcript_view::TranscriptView;
 use crate::transcript_view::ViewAction;
 use crate::tui::PointerShape;
 use crate::tui::Tui;
@@ -48,8 +49,8 @@ impl App {
                     Some(ReaderLink::Document(_))
                 )
             })
-            || self.hover_target_area(self.hover_pointer(tui, previous), buffer)
-                != self.hover_target_area(self.hover_pointer(tui, current), buffer)
+            || self.hover_target_areas(self.hover_pointer(tui, previous), buffer)
+                != self.hover_target_areas(self.hover_pointer(tui, current), buffer)
         {
             tui.frame_requester().schedule_frame();
         }
@@ -65,11 +66,11 @@ impl App {
         })
     }
 
-    pub(super) fn hover_target_area(
+    pub(super) fn hover_target_areas(
         &self,
         mouse: Option<MouseEvent>,
         buf: &Buffer,
-    ) -> Option<Rect> {
+    ) -> Option<Vec<Rect>> {
         let mouse = mouse?;
         let point = Position::new(mouse.column, mouse.row);
         if !buf.area.contains(point) {
@@ -88,26 +89,33 @@ impl App {
                         && self.chat_widget.centered_dialog().is_none()))
                 && let Some(area) = self.transcript_view.disclosure_hover_area(point)
             {
-                return Some(area);
+                return Some(vec![area]);
             }
             if let Some(area) = self.chat_widget.warning_notice_at(point) {
-                return Some(area);
+                return Some(vec![area]);
             }
         }
         if !ordinary_input {
             return None;
         }
-        if self.chat_widget.status_line_area().contains(point)
-            || ((passive || !self.transcript_view.is_select_mode())
-                && self.transcript_link_at(mouse).is_some())
-        {
-            painted_link_area(buf, point)
-        } else {
-            None
+        if self.chat_widget.status_line_area().contains(point) {
+            return painted_link_area(buf, point).map(|area| vec![area]);
         }
+        if !passive && self.transcript_view.is_select_mode() {
+            return None;
+        }
+        let view = self.link_view_at(mouse)?;
+        view.reader_link_at(point.x, point.y)?;
+        painted_link_area(buf, point)?;
+        Some(view.link_areas_at(point))
     }
 
     pub(super) fn transcript_link_at(&self, mouse: MouseEvent) -> Option<ReaderLink> {
+        self.link_view_at(mouse)?
+            .reader_link_at(mouse.column, mouse.row)
+    }
+
+    fn link_view_at(&self, mouse: MouseEvent) -> Option<&TranscriptView> {
         if !mouse.modifiers.is_empty()
             && !mouse
                 .modifiers
@@ -119,7 +127,7 @@ impl App {
             && area.contains((mouse.column, mouse.row).into())
             && let Some(pane) = self.sidebar()
         {
-            return pane.visible_link_at(mouse.column, mouse.row);
+            return pane.visible_link_view();
         }
         let view = if let Some(panes) = self.conversation_frame.side_pane()
             && panes.passive.contains((mouse.column, mouse.row).into())
@@ -132,7 +140,7 @@ impl App {
         } else {
             &self.transcript_view
         };
-        view.reader_link_at(mouse.column, mouse.row)
+        Some(view)
     }
 
     pub(super) fn handle_passive_transcript_event(

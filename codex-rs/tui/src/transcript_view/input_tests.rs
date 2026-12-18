@@ -223,7 +223,17 @@ fn hover_links_match_wrapped_click_targets_and_refresh_after_scrolling() {
     }
     assert!(!targets.is_empty());
     assert!(targets.iter().any(|(_, row, _)| *row != targets[0].1));
+    let linked_cells = targets
+        .iter()
+        .map(|&(x, y, _)| ScreenPosition::new(x, y))
+        .collect::<Vec<_>>();
     for (column, row, url) in &targets {
+        let hovered = view
+            .link_areas_at(ScreenPosition::new(*column, *row))
+            .into_iter()
+            .flat_map(Rect::positions)
+            .collect::<Vec<_>>();
+        assert_eq!(hovered, linked_cells);
         let action = view.handle_mouse(
             MouseEvent {
                 modifiers: KeyModifiers::CONTROL,
@@ -246,6 +256,79 @@ fn hover_links_match_wrapped_click_targets_and_refresh_after_scrolling() {
             .iter()
             .any(|(column, row, _)| view.link_at(*column, *row).is_none())
     );
+}
+
+#[test]
+fn hovering_a_streamed_link_after_resize_includes_already_emitted_rows() {
+    crate::markdown_render::preferences::set_document_links(/*enabled*/ true);
+    let mut stream = crate::streaming::controller::StreamController::new(
+        /*width*/ Some(12),
+        std::path::Path::new("/"),
+        HistoryRenderMode::Rich,
+    );
+    stream.push("[x][id]\n\n[first part second part](./guide.md)\n\n[again](./guide.md)\n");
+    let first = stream.on_commit_tick_batch(/*max_lines*/ 3).0.unwrap();
+    // Resolving an earlier reference changes the link order but not the wrap.
+    stream.push("\n[id]: ./guide.md\n");
+    stream.set_width(Some(13));
+    let rest = stream.on_commit_tick_batch(usize::MAX).0.unwrap();
+
+    let cells: Vec<Arc<dyn HistoryCell>> = vec![first.into(), rest.into()];
+    let mut view = TranscriptView {
+        document_links: true,
+        ..TranscriptView::default()
+    };
+    let buf = tests::render(&mut view, &cells, /*width*/ 15, /*height*/ 8);
+    let hover = |symbol: &str| {
+        let hit = buf
+            .area
+            .positions()
+            .find(|&p| buf[p].symbol() == symbol)
+            .unwrap();
+        view.link_areas_at(hit)
+    };
+    let areas = hover("o");
+    assert_eq!(areas, hover("f"));
+    let highlighted = areas
+        .into_iter()
+        .flat_map(Rect::positions)
+        .map(|p| buf[p].symbol())
+        .collect::<String>();
+    insta::assert_snapshot!(highlighted, @"first partsecond part");
+}
+
+#[test]
+fn hovering_a_wrapped_link_only_highlights_that_occurrence() {
+    let url = "https://example.com/docs";
+    let label = format!("[first **link** wraps over two rows]({url})");
+    for text in [
+        format!("{url}\n\n{url}"),
+        format!("שלום {url} סוף\n\nשלום {url} סוף"),
+        format!("{label}\n\n{label}"),
+        format!("| URL |\n| --- |\n| {url} |\n| {url} |"),
+        format!("|{label}|A|B|\n|---|---|---|\n|1|release_notes|a|\n|2|release_notes|b|"),
+    ] {
+        let (mut view, cells) = transcript(&text, /*width*/ 20);
+        view.bidi_layout = true;
+        let mut area = view.area;
+        area.height = 40;
+        view.render(area, &mut Buffer::empty(area), &cells);
+        let links = view
+            .area
+            .positions()
+            .filter(|p| view.link_at(p.x, p.y).is_some())
+            .collect::<Vec<_>>();
+        let first = view.link_areas_at(links[0]);
+        let second = view.link_areas_at(*links.last().unwrap());
+        assert!(first[0].y < first.last().unwrap().y);
+        assert!(second[0].y < second.last().unwrap().y);
+        let hovered = first
+            .into_iter()
+            .chain(second)
+            .flat_map(Rect::positions)
+            .collect::<Vec<_>>();
+        assert_eq!(hovered, links);
+    }
 }
 
 #[test]

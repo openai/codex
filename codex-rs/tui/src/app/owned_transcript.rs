@@ -892,8 +892,10 @@ impl App {
                 frame.cursor_position = None;
                 self.conversation_frame.close_buttons = buttons;
             }
-            if let Some(area) = self.hover_target_area(hover_mouse, frame.buffer) {
-                super::link_hover::paint_hover_foreground(area, frame.buffer);
+            if let Some(areas) = self.hover_target_areas(hover_mouse, frame.buffer) {
+                for area in areas {
+                    super::link_hover::paint_hover_foreground(area, frame.buffer);
+                }
             }
             if let Some(center) = center {
                 self.paint_command_center(frame, center, available, &frames, center_hints);

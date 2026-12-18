@@ -7,6 +7,7 @@ use super::TableColumnMetrics;
 use crate::render::line_utils::line_to_static;
 use crate::render::line_utils::push_owned_lines;
 use crate::terminal_hyperlinks::HyperlinkLine;
+use crate::terminal_hyperlinks::TerminalHyperlink;
 use crate::terminal_hyperlinks::remap_wrapped_line;
 use crate::width::display_width;
 use crate::wrapping::RtOptions;
@@ -14,6 +15,7 @@ use crate::wrapping::word_wrap_line;
 use ratatui::style::Style;
 use ratatui::text::Line;
 use ratatui::text::Span;
+use std::sync::Arc;
 use unicode_segmentation::UnicodeSegmentation;
 
 const FIELD_LEADING_PADDING: usize = 1;
@@ -257,6 +259,16 @@ fn label_line(header: &TableCell, style: Style) -> HyperlinkLine {
             label.line.push_span(Span::raw(" "));
         }
         label = join_lines(label, line.clone());
+    }
+    // Each record repeats the header. Give its links fresh identities before wrapping.
+    for spans in label
+        .hyperlinks
+        .chunk_by_mut(TerminalHyperlink::same_occurrence)
+    {
+        let id = Arc::new(());
+        for link in spans {
+            link.source.id = Arc::clone(&id);
+        }
     }
     // Keep literal boundaries, but paint a split grapheme in its first span
     // so the label takes the same width as the plain text used for alignment.

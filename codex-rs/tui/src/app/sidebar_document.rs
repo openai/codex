@@ -27,7 +27,6 @@ use crate::sidebar_image::DocumentContent;
 use crate::sidebar_image::SidebarImage;
 use crate::sidebar_tab_strip::SidebarTab;
 use crate::terminal_hyperlinks::HyperlinkLine;
-use crate::terminal_hyperlinks::ReaderLink;
 use crate::terminal_hyperlinks::visible_lines;
 use crate::transcript_view::DocumentPosition;
 use crate::transcript_view::DocumentTarget;
@@ -206,12 +205,12 @@ impl Document {
         matches!(self.source, DocumentSource::Diff(_))
     }
 
-    pub(super) fn link_at(&self, column: u16, row: u16) -> Option<ReaderLink> {
+    pub(super) fn link_view(&self) -> Option<&TranscriptView> {
         if self.path_actions.scroll.is_some() {
             return None;
         }
         match &self.state {
-            State::Ready { view, .. } if !view.is_select_mode() => view.reader_link_at(column, row),
+            State::Ready { view, .. } if !view.is_select_mode() => Some(view),
             _ => None,
         }
     }

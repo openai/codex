@@ -8,14 +8,18 @@ use crate::history_cell::HistoryRenderMode;
 use crate::history_cell::raw_lines_from_source;
 use crate::inline_visualization::InlineVisualizationContext;
 use crate::inline_visualization::contains_inline_visualization;
+use crate::markdown::normalize_markdown_for_rendering;
 use crate::markdown::render_markdown_agent_with_list_spacing;
 use crate::markdown::render_streaming_markdown_agent_with_links_and_cwd;
 use crate::markdown_render::ListSpacing;
 use crate::render::highlight::syntax_theme_revision;
 use crate::terminal_hyperlinks::HyperlinkLine;
+use crate::terminal_hyperlinks::LinkOrigin;
 use crate::terminal_hyperlinks::plain_hyperlink_lines;
 use ratatui::text::Line;
+use std::collections::HashMap;
 use std::path::Path;
+use std::sync::Arc;
 
 /// Incremental render state split at source and rendered-line boundaries.
 ///
@@ -30,6 +34,10 @@ pub(super) struct StreamingRender {
     pub(super) completed_source_len: usize,
     /// Source prefix containing only completed top-level markdown blocks.
     stable_source_len: usize,
+    /// Byte length of the same prefix after removing Markdown table fences.
+    normalized_prefix_len: usize,
+    /// Already emitted rows keep their link sources when later rows are reparsed.
+    link_sources: HashMap<(usize, usize), Arc<()>>,
     /// Rendered-line boundary corresponding to `stable_source_len`.
     stable_rendered_len: usize,
     /// Reference-style link definitions can affect any earlier or later markdown block.
@@ -49,6 +57,8 @@ impl StreamingRender {
             mutable_fence_start: None,
             completed_source_len: 0,
             stable_source_len: 0,
+            normalized_prefix_len: 0,
+            link_sources: HashMap::new(),
             stable_rendered_len: 0,
             has_reference_link_definition: false,
             has_inline_visualization_directive: false,
@@ -58,6 +68,8 @@ impl StreamingRender {
 
     pub(super) fn clear(&mut self) {
         self.lines.clear();
+        self.link_sources.clear();
+        self.normalized_prefix_len = 0;
         self.pending_math_start = None;
         self.mutable_fence_start = None;
         self.completed_source_len = 0;
@@ -66,6 +78,26 @@ impl StreamingRender {
         self.has_reference_link_definition = false;
         self.has_inline_visualization_directive = false;
         self.open_code_fence = None;
+    }
+
+    /// Match links by byte within this message. Repeated headers and links in
+    /// an inline directive can share a byte, so count each distinct occurrence.
+    pub(super) fn retain_link_sources(&mut self, lines: &mut [HyperlinkLine], prefix_len: usize) {
+        let mut seen = HashMap::new();
+        for link in lines.iter_mut().flat_map(|line| &mut line.hyperlinks) {
+            let offset = prefix_len
+                + match link.source.origin {
+                    LinkOrigin::Plain => continue,
+                    LinkOrigin::Markdown(offset) | LinkOrigin::Bare(offset) => offset,
+                };
+            let id = &mut link.source.id;
+            let (last, index) = seen.entry(offset).or_insert_with(|| (Arc::clone(id), 0));
+            if !Arc::ptr_eq(last, id) {
+                *last = Arc::clone(id);
+                *index += 1;
+            }
+            *id = Arc::clone(self.link_sources.entry((offset, *index)).or_default());
+        }
     }
 
     /// Re-render the full source and reset both stable-prefix boundaries.
@@ -85,7 +117,7 @@ impl StreamingRender {
         self.mutable_fence_start = None;
         self.completed_source_len = 0;
         self.has_inline_visualization_directive = contains_inline_visualization(source);
-        self.lines = match (render_mode, inline_visualization_context) {
+        let mut lines = match (render_mode, inline_visualization_context) {
             (HistoryRenderMode::Rich, None) if !self.has_inline_visualization_directive => {
                 let rendered = render_streaming_markdown_agent_with_links_and_cwd(
                     source,
@@ -123,6 +155,9 @@ impl StreamingRender {
                 )
             }
         };
+        self.retain_link_sources(&mut lines, /*prefix_len*/ 0);
+        self.lines = lines;
+        self.normalized_prefix_len = 0;
         self.stable_source_len = 0;
         self.stable_rendered_len = 0;
     }
@@ -183,7 +218,7 @@ impl StreamingRender {
 
         let pending_source = &raw_source[self.stable_source_len..];
         let theme_revision = syntax_theme_revision();
-        let pending = render_streaming_markdown_agent_with_links_and_cwd(
+        let mut pending = render_streaming_markdown_agent_with_links_and_cwd(
             pending_source,
             width,
             Some(cwd),
@@ -207,6 +242,7 @@ impl StreamingRender {
             return;
         }
 
+        self.retain_link_sources(&mut pending.lines, self.normalized_prefix_len);
         let final_block_start = pending.last_top_level_block_start.unwrap_or(/*default*/ 0);
         self.completed_source_len = self.stable_source_len + final_block_start;
         self.open_code_fence = OpenCodeFence::detect(
@@ -227,6 +263,8 @@ impl StreamingRender {
                 self.list_spacing,
             );
             self.stable_source_len += boundary;
+            self.normalized_prefix_len +=
+                normalize_markdown_for_rendering(newly_stable_source).len();
             newly_stable_rendered_len = Some(newly_stable.len());
         }
 

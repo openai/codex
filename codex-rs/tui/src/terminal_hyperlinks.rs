@@ -17,6 +17,7 @@ pub(crate) use source::LogicalLineSource;
 use std::num::NonZeroU16;
 use std::ops::Range;
 use std::path::Path;
+use std::sync::Arc;
 
 use codex_utils_path_uri::LegacyAppPathString;
 use codex_utils_path_uri::PathUri;
@@ -46,13 +47,44 @@ use crate::wrapping::RtOptions;
 // Destinations are repeated in every linked buffer cell. Leave oversized URLs as plain text.
 const MAX_HYPERLINK_DESTINATION_BYTES: usize = 8 * 1024;
 
+/// A link's spans and wrapped fragments share an occurrence. Bare URLs also
+/// need a source byte during streaming, but keep their original Tab behavior.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(crate) struct LinkSource {
+    pub(crate) id: Arc<()>,
+    pub(crate) origin: LinkOrigin,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) enum LinkOrigin {
+    #[default]
+    Plain,
+    Markdown(usize),
+    Bare(usize),
+}
+
+impl LinkSource {
+    pub(crate) fn markdown(offset: usize) -> Self {
+        Self {
+            origin: LinkOrigin::Markdown(offset),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn markdown_offset(&self) -> Option<usize> {
+        match self.origin {
+            LinkOrigin::Markdown(offset) => Some(offset),
+            LinkOrigin::Bare(_) | LinkOrigin::Plain => None,
+        }
+    }
+}
+
 #[derive(Clone, Eq)]
 pub(crate) struct TerminalHyperlink {
     pub(crate) columns: Range<usize>,
     pub(crate) destination: String,
     destination_kind: DestinationKind,
-    /// Source offset identifying one Markdown link occurrence across wrapped rows.
-    pub(crate) markdown_source: Option<usize>,
+    pub(crate) source: LinkSource,
 }
 
 // Rendering equality excludes source provenance, which can differ between streaming and full renders.
@@ -175,12 +207,18 @@ impl TrustedWorkspaceFile {
 }
 
 impl TerminalHyperlink {
+    pub(crate) fn same_occurrence(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.source.id, &other.source.id)
+            && self.destination_kind == other.destination_kind
+            && self.destination == other.destination
+    }
+
     pub(crate) fn web(columns: Range<usize>, destination: String) -> Self {
         Self {
             columns,
             destination,
             destination_kind: DestinationKind::Web,
-            markdown_source: None,
+            source: LinkSource::default(),
         }
     }
 
@@ -220,7 +258,7 @@ impl TerminalHyperlink {
             columns,
             destination: url.into(),
             destination_kind: DestinationKind::TrustedFile,
-            markdown_source: None,
+            source: LinkSource::default(),
         })
     }
 
@@ -232,7 +270,7 @@ impl TerminalHyperlink {
             columns,
             destination: file.0.to_string(),
             destination_kind: DestinationKind::TrustedFile,
-            markdown_source: None,
+            source: LinkSource::default(),
         }
     }
 
@@ -241,7 +279,7 @@ impl TerminalHyperlink {
             columns,
             destination: id.to_string(),
             destination_kind: DestinationKind::Agent(id),
-            markdown_source: None,
+            source: LinkSource::default(),
         }
     }
 
@@ -257,7 +295,7 @@ impl TerminalHyperlink {
             columns,
             destination: link.path,
             destination_kind: DestinationKind::Document(link.location),
-            markdown_source: None,
+            source: LinkSource::default(),
         }
     }
 
@@ -279,9 +317,7 @@ impl TerminalHyperlink {
     pub(crate) fn with_columns(&self, columns: Range<usize>) -> Self {
         Self {
             columns,
-            destination: self.destination.clone(),
-            destination_kind: self.destination_kind,
-            markdown_source: self.markdown_source,
+            ..self.clone()
         }
     }
 
@@ -310,7 +346,7 @@ impl TerminalHyperlink {
             columns,
             destination: format!("codex-dot-replies:{message}"),
             destination_kind: DestinationKind::DotExchange,
-            markdown_source: None,
+            source: LinkSource::default(),
         }
     }
 
@@ -360,7 +396,7 @@ pub(crate) fn lines_with_sources_eq(left: &[HyperlinkLine], right: &[HyperlinkLi
                     .hyperlinks
                     .iter()
                     .zip(&right.hyperlinks)
-                    .all(|(left, right)| left.markdown_source == right.markdown_source)
+                    .all(|(left, right)| left.source == right.source)
         })
 }
 
@@ -791,9 +827,7 @@ fn push_link_range(line: &mut HyperlinkLine, range: Range<usize>, link: &Termina
         return;
     }
     if let Some(previous) = line.hyperlinks.last_mut()
-        && previous.destination == link.destination
-        && previous.destination_kind == link.destination_kind
-        && previous.markdown_source == link.markdown_source
+        && previous.same_occurrence(link)
         && previous.columns.end == range.start
     {
         previous.columns.end = range.end;
@@ -822,6 +856,13 @@ fn web_link_ranges(text: &str) -> impl Iterator<Item = (Range<usize>, String)> +
 }
 
 pub(crate) fn web_links_in_text(text: &str) -> Vec<TerminalHyperlink> {
+    web_links_in_text_at(text, /*markdown_offset*/ None)
+}
+
+pub(crate) fn web_links_in_text_at(
+    text: &str,
+    markdown_offset: Option<usize>,
+) -> Vec<TerminalHyperlink> {
     let mut links = Vec::new();
     let mut source_byte = 0usize;
     let mut source_column = 0usize;
@@ -831,7 +872,11 @@ pub(crate) fn web_links_in_text(text: &str) -> Vec<TerminalHyperlink> {
         source_column += source_text_width(&text[source_byte..candidate_start]);
         source_byte = candidate_start;
         let end = source_column + source_text_width(&text[range]);
-        links.push(TerminalHyperlink::web(source_column..end, destination));
+        let mut link = TerminalHyperlink::web(source_column..end, destination);
+        if let Some(offset) = markdown_offset {
+            link.source.origin = LinkOrigin::Bare(offset + candidate_start);
+        }
+        links.push(link);
     }
     links
 }
