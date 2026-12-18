@@ -2614,7 +2614,8 @@ fn remote_plugin_bundle_install_failure(
         }
         RemotePluginBundleInstallError::Io { .. } => "remote_bundle_io",
         RemotePluginBundleInstallError::InvalidBundle(_) => "remote_bundle_invalid_bundle",
-        RemotePluginBundleInstallError::Store(_) => "remote_bundle_store",
+        RemotePluginBundleInstallError::SameReleaseInstalled
+        | RemotePluginBundleInstallError::Store(_) => "remote_bundle_store",
     };
     (
         error_type,

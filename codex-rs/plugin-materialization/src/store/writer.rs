@@ -13,6 +13,7 @@ pub struct RemoteCacheGate {
 }
 
 /// The calling operation and its blocking writes share one permit.
+#[derive(Clone)]
 pub struct RemoteCacheWriter(Arc<WriterPermit>);
 
 struct WriterPermit {
@@ -30,7 +31,7 @@ impl RemoteCacheWriter {
         &self,
         write: impl FnOnce(PathBuf) -> T + Send + 'static,
     ) -> tokio::task::JoinHandle<T> {
-        let writer = Self(Arc::clone(&self.0));
+        let writer = self.clone();
         tokio::task::spawn_blocking(move || write(writer.codex_home().to_owned()))
     }
 }

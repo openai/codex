@@ -111,7 +111,8 @@ pub fn read_remote_plugin_id(path: &Path) -> io::Result<Option<String>> {
             "remote installation metadata exceeds its byte limit",
         ));
     }
-    let contents = std::str::from_utf8(&contents).map_err(io::Error::other)?;
+    let contents = std::str::from_utf8(&contents)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
     let id = parse_remote_plugin_id(contents)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
     if id.len() > MAX_REMOTE_PLUGIN_ID_BYTES {

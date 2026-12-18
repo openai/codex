@@ -279,43 +279,22 @@ fn install_with_version_uses_requested_cache_version() {
 }
 
 #[test]
-fn failed_receipt_write_does_not_activate_a_remote_bundle() {
-    let tmp = tempdir().unwrap();
-    let store = PluginStore::new(tmp.path().to_owned());
+fn local_uninstall_does_not_require_remote_staging() {
+    let home = tempdir().unwrap();
+    let store = PluginStore::new(home.path().to_owned());
     let id = PluginId::new("sample".into(), "debug".into()).unwrap();
-    write_plugin(tmp.path(), "source", "sample");
-    let source = AbsolutePathBuf::try_from(tmp.path().join("source")).unwrap();
-    let install = |version: &str, remote_id: &str| {
-        store.install_remote(source.clone(), id.clone(), version.into(), remote_id)
-    };
+    let live = store.plugin_base_root(&id);
+    fs::create_dir_all(live.as_path()).unwrap();
+    fs::write(
+        home.path().join("plugins/.remote-plugin-install-staging"),
+        "",
+    )
+    .unwrap();
 
-    // Make the staged version directory occupy the receipt path, so persisting the file fails.
-    let fail_receipt = || {
-        assert!(matches!(
-            install(REMOTE_PLUGIN_INSTALL_METADATA_FILE, "plugins~new"),
-            Err(PluginStoreError::Io {
-                context: "failed to persist remote plugin install metadata",
-                ..
-            })
-        ));
-    };
-    fail_receipt();
-    assert!(!store.plugin_base_root(&id).as_path().exists());
-
-    install("1.0.0", "plugins~old").unwrap();
-    fail_receipt();
-    assert_eq!(store.active_plugin_version(&id).as_deref(), Some("1.0.0"));
-    assert_eq!(
-        store.remote_plugin_id(&id).unwrap().as_deref(),
-        Some("plugins~old")
-    );
-
-    install("2.0.0", "plugins~new").unwrap();
-    assert_eq!(store.active_plugin_version(&id).as_deref(), Some("2.0.0"));
-    assert_eq!(
-        store.remote_plugin_id(&id).unwrap().as_deref(),
-        Some("plugins~new")
-    );
+    assert!(store.uninstall_remote(&id).is_err());
+    assert!(live.as_path().is_dir());
+    store.uninstall(&id).unwrap();
+    assert!(!live.as_path().exists());
 }
 
 #[test]
@@ -323,51 +302,19 @@ fn interrupted_cleanup_cannot_block_or_delete_a_reinstall() {
     let tmp = tempdir().unwrap();
     let store = PluginStore::new(tmp.path().to_owned());
     let id = PluginId::new("sample".into(), "debug".into()).unwrap();
-    write_plugin(tmp.path(), "source", "sample");
-    let source = AbsolutePathBuf::try_from(tmp.path().join("source")).unwrap();
-    store
-        .install_remote(source.clone(), id.clone(), "1.0.0".into(), "plugins~old")
-        .unwrap();
+    let live = store.plugin_base_root(&id);
+    let live = live.as_path();
+    write_remote_entry(live, "1", "old");
+    let staging = staging_dir(store.root().as_path()).unwrap();
+    let removed = detach(live, &staging).unwrap();
+    let detached = removed.path().join("entry");
+    fs::remove_file(detached.join(REMOTE_PLUGIN_INSTALL_METADATA_FILE)).unwrap();
+    assert!(!live.exists());
 
-    let removed = store.detach_plugin(&id).unwrap();
-    let entry = removed.path().join("entry");
-    fs::remove_file(entry.join(REMOTE_PLUGIN_INSTALL_METADATA_FILE)).unwrap();
-    assert!(entry.join("1.0.0").is_dir());
-    assert!(!store.plugin_base_root(&id).as_path().exists());
-
-    store
-        .install_remote(source, id.clone(), "1.0.0".into(), "plugins~new")
-        .unwrap();
+    write_remote_entry(live, "1", "new");
     removed.close().unwrap();
-    assert_eq!(
-        store.remote_plugin_id(&id).unwrap().as_deref(),
-        Some("plugins~new")
-    );
-}
-
-#[test]
-fn remote_version_upgrade_replaces_the_plugin_root_and_receipt() {
-    let tmp = tempdir().unwrap();
-    let store = PluginStore::new(tmp.path().to_owned());
-    let id = PluginId::new("sample".into(), "debug".into()).unwrap();
-    write_plugin(tmp.path(), "source", "sample");
-    let source = AbsolutePathBuf::try_from(tmp.path().join("source")).unwrap();
-    store
-        .install_remote(source.clone(), id.clone(), "1.0.0".into(), "plugins~sample")
-        .unwrap();
-    let marker = store.plugin_base_root(&id).join("marker");
-    fs::write(marker.as_path(), "").unwrap();
-
-    store
-        .install_remote(source, id.clone(), "2.0.0".into(), "plugins~sample")
-        .unwrap();
-    assert!(!marker.as_path().exists());
-    assert!(!store.plugin_root(&id, "1.0.0").as_path().exists());
-    assert_eq!(store.active_plugin_version(&id).as_deref(), Some("2.0.0"));
-    assert_eq!(
-        store.remote_plugin_id(&id).unwrap().as_deref(),
-        Some("plugins~sample")
-    );
+    assert_eq!(store.remote_plugin_id(&id).unwrap().as_deref(), Some("new"));
+    assert_eq!(fs::read_to_string(live.join("1/bundle")).unwrap(), "new");
 }
 
 #[test]
@@ -436,7 +383,9 @@ fn remote_plugin_install_metadata_follows_installed_cache_lifecycle() {
     store
         .write_remote_plugin_id(&plugin_id, "plugins~Plugin_sample")
         .expect("restore remote identity");
-    store.uninstall(&plugin_id).expect("uninstall plugin");
+    store
+        .uninstall_remote(&plugin_id)
+        .expect("uninstall plugin");
     assert_eq!(store.remote_plugin_id(&plugin_id).unwrap(), None);
     assert!(!metadata_path.as_path().exists());
 }
@@ -732,41 +681,31 @@ fn active_plugin_version_compares_semver_versions_semantically() {
 }
 
 #[test]
-fn install_with_new_version_keeps_existing_plugin_root_and_prunes_old_versions() {
+fn local_upgrade_keeps_the_root_but_same_version_reinstall_replaces_it() {
     let tmp = tempdir().unwrap();
-    let store = PluginStore::new(tmp.path().to_path_buf());
-    let plugin_id = PluginId::new("sample-plugin".to_string(), "debug".to_string()).unwrap();
+    let store = PluginStore::new(tmp.path().to_owned());
+    let id = PluginId::new("sample".into(), "debug".into()).unwrap();
+    let source = AbsolutePathBuf::try_from(tmp.path().join("source")).unwrap();
+    let install = |version| {
+        write_plugin_with_version(tmp.path(), "source", "sample", Some(version));
+        store
+            .install(source.clone(), id.clone())
+            .unwrap()
+            .installed_path
+    };
 
-    write_plugin_with_version(tmp.path(), "v1", "sample-plugin", Some("1.0.0"));
-    store
-        .install(
-            AbsolutePathBuf::try_from(tmp.path().join("v1")).unwrap(),
-            plugin_id.clone(),
-        )
-        .unwrap();
+    let old = install("1.0.0");
+    let marker = store.plugin_base_root(&id).join("marker");
+    fs::write(marker.as_path(), "").unwrap();
+    let new = install("2.0.0");
+    assert!(marker.as_path().exists());
+    assert!(!old.as_path().exists());
+    assert_eq!(store.active_plugin_version(&id).as_deref(), Some("2.0.0"));
 
-    write_plugin_with_version(tmp.path(), "v2", "sample-plugin", Some("2.0.0"));
-    store
-        .install(
-            AbsolutePathBuf::try_from(tmp.path().join("v2")).unwrap(),
-            plugin_id.clone(),
-        )
-        .unwrap();
-
-    assert_eq!(
-        store.active_plugin_version(&plugin_id),
-        Some("2.0.0".to_string())
-    );
-    assert!(
-        tmp.path()
-            .join("plugins/cache/debug/sample-plugin/2.0.0")
-            .is_dir()
-    );
-    assert!(
-        !tmp.path()
-            .join("plugins/cache/debug/sample-plugin/1.0.0")
-            .exists()
-    );
+    fs::write(source.join("updated").as_path(), "").unwrap();
+    install("2.0.0");
+    assert!(!marker.as_path().exists());
+    assert!(new.join("updated").as_path().is_file());
 }
 
 #[test]
@@ -857,4 +796,128 @@ async fn a_writer_blocks_only_its_own_gate_until_the_last_write_finishes() {
     assert!(futures::poll!(&mut next).is_pending());
     finish.send(()).unwrap();
     next.await.unwrap();
+}
+
+fn write_remote_entry(path: &Path, version: &str, id: &str) -> PluginStoreEntryState {
+    fs::create_dir_all(path.join(version)).unwrap();
+    fs::write(path.join(version).join("bundle"), id).unwrap();
+    PluginStore::write_remote_plugin_install_metadata(path, id).unwrap();
+    PluginStoreEntryState::read(path).unwrap()
+}
+
+fn staged_bundle() -> StagedBundle {
+    StagedBundle {
+        directory: tempdir().unwrap(),
+        id: PluginId::new("plugin".into(), "marketplace".into()).unwrap(),
+        remote_id: "slack".into(),
+        version: "1".into(),
+    }
+}
+
+#[test]
+fn valid_receipt_without_a_version_allows_reinstall_or_removal() {
+    let temp = tempdir().unwrap();
+    let live = temp.path().join("cache/marketplace/plugin");
+    write_remote_entry(&live, "1", "slack");
+    fs::remove_dir_all(live.join("1")).unwrap();
+    let before = PluginStoreEntryState::read(&live).unwrap();
+    let staged = staged_bundle();
+    write_remote_entry(&staged.directory.path().join("entry"), "1", "slack");
+
+    replace_remote_plugin_root(&live, Some(&staged), &before).unwrap();
+    assert!(live.join("1/bundle").is_file());
+    assert!(replace_remote_plugin_root(&live, /*staged*/ None, &before).is_err());
+    fs::remove_dir_all(live.join("1")).unwrap();
+    replace_remote_plugin_root(&live, /*staged*/ None, &before).unwrap();
+    assert!(!live.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn stale_cleanup_rechecks_the_link_and_preserves_its_target() {
+    use std::os::unix::fs::symlink;
+
+    let temp = tempdir().unwrap();
+    let live = temp.path().join("cache/marketplace/plugin");
+    fs::create_dir_all(live.parent().unwrap()).unwrap();
+    symlink("old", &live).unwrap();
+    let before = PluginStoreEntryState::read(&live).unwrap();
+
+    let target = tempdir().unwrap();
+    fs::write(target.path().join("bundle"), "local").unwrap();
+    fs::remove_file(&live).unwrap();
+    symlink(target.path(), &live).unwrap();
+    assert!(replace_remote_plugin_root(&live, /*staged*/ None, &before).is_err());
+    assert_eq!(fs::read_link(&live).unwrap(), target.path());
+
+    let current = PluginStoreEntryState::read(&live).unwrap();
+    replace_remote_plugin_root(&live, /*staged*/ None, &current).unwrap();
+    assert!(!live.is_symlink());
+    assert_eq!(
+        fs::read_to_string(target.path().join("bundle")).unwrap(),
+        "local"
+    );
+}
+
+#[test]
+fn failed_publication_restores_the_previous_entry() {
+    let temp = tempdir().unwrap();
+    let live = temp.path().join("cache/marketplace/plugin");
+    let before = write_remote_entry(&live, "1", "old");
+    let missing = staged_bundle();
+
+    assert!(replace_remote_plugin_root(&live, Some(&missing), &before).is_err());
+    assert_eq!(PluginStoreEntryState::read(&live).unwrap(), before);
+    assert_eq!(fs::read_to_string(live.join("1/bundle")).unwrap(), "old");
+}
+
+#[test]
+fn failed_rollback_preserves_the_backup_and_concurrent_install() {
+    let temp = tempdir().unwrap();
+    let live = temp.path().join("plugin");
+    let before = write_remote_entry(&live, "1", "old");
+    let staged = temp.path().join("staged");
+    write_remote_entry(&staged, "2", "loser");
+    let backup = detach(&live, temp.path()).unwrap();
+    let detached = backup.path().join("entry");
+    let winner = write_remote_entry(&live, "3", "winner");
+
+    let change = RootChange::Remote {
+        staged: Some(&staged),
+        before: &before,
+    };
+    assert!(replace_plugin_root(&live, Some(backup), change).is_err());
+    assert_eq!(PluginStoreEntryState::read(&detached).unwrap(), before);
+    assert_eq!(PluginStoreEntryState::read(&live).unwrap(), winner);
+    assert_eq!(fs::read_to_string(live.join("3/bundle")).unwrap(), "winner");
+}
+
+#[test]
+fn unexpected_detached_files_survive_even_if_restore_is_blocked() {
+    for occupied in [false, true] {
+        let temp = tempdir().unwrap();
+        let live = temp.path().join("plugin");
+        let before = write_remote_entry(&live, "1", "old");
+        fs::remove_dir_all(&live).unwrap();
+        fs::create_dir(&live).unwrap();
+        fs::write(live.join("local"), "keep").unwrap();
+        let backup = detach(&live, temp.path()).unwrap();
+        let detached = backup.path().join("entry");
+        if occupied {
+            write_remote_entry(&live, "2", "winner");
+        }
+
+        let change = RootChange::Remote {
+            staged: None,
+            before: &before,
+        };
+        assert!(replace_plugin_root(&live, Some(backup), change).is_err());
+        let saved = if occupied {
+            assert_eq!(fs::read_to_string(live.join("2/bundle")).unwrap(), "winner");
+            detached
+        } else {
+            live
+        };
+        assert_eq!(fs::read_to_string(saved.join("local")).unwrap(), "keep");
+    }
 }

@@ -1363,7 +1363,7 @@ fn remove_remote_plugin_cache(
             )
         })?;
     let plugin_cache_root = store.plugin_base_root(&plugin_id);
-    store.uninstall(&plugin_id).map_err(|err| {
+    store.uninstall_remote(&plugin_id).map_err(|err| {
         format!(
             "failed to remove remote plugin cache entry {}: {err}",
             plugin_cache_root.display()

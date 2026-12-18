@@ -14,6 +14,7 @@ use super::RemotePluginShareDiscoverability;
 use super::ensure_chatgpt_auth;
 use super::fetch_installed_plugins;
 use crate::remote::InstalledPluginDisplayAssets;
+use crate::remote_bundle::RemotePluginBundleInstallError;
 use crate::store::PLUGINS_CACHE_DIR;
 use crate::store::PluginStore;
 use crate::store::PluginStoreError;
@@ -247,8 +248,15 @@ pub(crate) async fn sync_remote_installed_plugin_bundles_once_with_snapshot(
                     continue;
                 }
                 // Preserve migration of older caches that predate remote install receipts.
-                Ok(None) => {
-                    if let Err(err) = store.write_remote_plugin_id(&plugin_id, &plugin.id) {
+                Ok(None)
+                    if crate::manifest::load_plugin_manifest(
+                        store.plugin_root(&plugin_id, release_version).as_path(),
+                    )
+                    .is_some_and(|manifest| manifest.name == plugin_id.plugin_name) =>
+                {
+                    if let Err(err) =
+                        store.backfill_remote_plugin_id(&plugin_id, release_version, &plugin.id)
+                    {
                         warn!(
                             remote_plugin_id = %plugin.id,
                             plugin = %plugin.name,
@@ -261,9 +269,7 @@ pub(crate) async fn sync_remote_installed_plugin_bundles_once_with_snapshot(
                     installed_plugins.push(cached_plugin);
                     continue;
                 }
-                // A conflicting or unreadable receipt cannot establish ownership, even if
-                // the catalog advertises the same name and version. Install the package instead.
-                Ok(Some(_)) | Err(_) => {}
+                _ => {}
             }
         }
 
@@ -296,6 +302,7 @@ pub(crate) async fn sync_remote_installed_plugin_bundles_once_with_snapshot(
         // by the new version. Unchanged bundles never reach this metadata-loading path.
         let mut capabilities = RemotePluginCapabilities::default();
         capabilities.include_active_bundle(&store, &plugin_id).await;
+        installed_plugins.push(cached_plugin);
         match crate::remote_bundle::download_and_install_remote_plugin_bundle(
             config,
             Some(auth),
@@ -305,25 +312,17 @@ pub(crate) async fn sync_remote_installed_plugin_bundles_once_with_snapshot(
         .await
         {
             Ok((result, _)) => {
-                let plugin_id = result.plugin_id;
-                capabilities.include_active_bundle(&store, &plugin_id).await;
-                changed_plugins.insert(
-                    plugin_id.as_key(),
-                    RemotePluginChange {
-                        plugin_id: plugin_id.as_key(),
-                        capabilities,
-                    },
-                );
                 materialized_remote_plugins.insert(
                     plugin_id.as_key(),
                     RemotePluginMaterialization {
-                        plugin_id,
+                        plugin_id: result.plugin_id,
                         scope,
                         discoverability,
                         authenticated_account_id: authenticated_account_id.clone(),
                     },
                 );
             }
+            Err(RemotePluginBundleInstallError::SameReleaseInstalled) => {}
             Err(err) => {
                 warn!(
                     remote_plugin_id = %plugin.id,
@@ -334,9 +333,17 @@ pub(crate) async fn sync_remote_installed_plugin_bundles_once_with_snapshot(
                 );
                 failed_remote_plugin_ids.insert(plugin.id.clone());
                 failed_materialization_remote_plugin_ids.insert(plugin.id);
+                continue;
             }
         }
-        installed_plugins.push(cached_plugin);
+        capabilities.include_active_bundle(&store, &plugin_id).await;
+        changed_plugins.insert(
+            plugin_id.as_key(),
+            RemotePluginChange {
+                plugin_id: plugin_id.as_key(),
+                capabilities,
+            },
+        );
     }
 
     installed_plugins.sort_by(|left, right| {
@@ -471,7 +478,7 @@ async fn remove_stale_remote_plugin_caches(
             {
                 let store = store.clone();
                 let id = id.clone();
-                tokio::task::spawn_blocking(move || store.uninstall(&id))
+                tokio::task::spawn_blocking(move || store.uninstall_remote(&id))
                     .await
                     .map_err(|err| err.to_string())?
                     .map_err(|err| format!("failed to remove stale plugin {plugin_name}: {err}"))?;
