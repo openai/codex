@@ -14,6 +14,7 @@ use crate::requests::NotesListFilesByPrefix;
 use crate::requests::NotesReadFile;
 use crate::requests::NotesSearchContents;
 use crate::requests::NotesWriteFile;
+use crate::responses;
 use codex_extension_api::ExtensionData;
 use codex_extension_api::FunctionCallError;
 use codex_extension_api::ResponsesApiTool;
@@ -53,9 +54,10 @@ pub(crate) type Executor = Arc<dyn ToolExecutor>;
 // Keep the catalog key, tool name, request type and HTTP route in one registration.
 macro_rules! register_tools {
     ($( $catalog:ident: $messages:ty => $namespace:ident {
-        $( $name:ident: $request:ty $( [parallel = $parallel:literal] )? ),+ $(,)?
+        $( $name:ident: $request:ty => $response:ty $( [parallel = $parallel:literal] )? ),+ $(,)?
     } ),+ $(,)?) => {
         $($(impl Request for $request {
+            type Response = $response;
             const NAMESPACE: Namespace = $namespace;
             const NAME: &'static str = stringify!($name);
             $(const PARALLEL: bool = $parallel;)?
@@ -84,17 +86,17 @@ macro_rules! register_tools {
 
 register_tools! {
     history: HistoryToolMessages => HISTORY {
-        list_windows: HistoryListWindows,
-        list_items: HistoryListItems,
-        read_item: HistoryReadItem,
-        search_contents: HistorySearchContents,
+        list_windows: HistoryListWindows => responses::HistoryListWindowsResult,
+        list_items: HistoryListItems => responses::HistoryListItemsResult,
+        read_item: HistoryReadItem => responses::HistoryReadItemResult,
+        search_contents: HistorySearchContents => responses::HistorySearchContentsResult,
     },
     notes: NotesToolMessages => NOTES {
-        list_files_by_prefix: NotesListFilesByPrefix,
-        read_file: NotesReadFile,
-        search_contents: NotesSearchContents,
-        append_to_file: NotesAppendToFile [parallel = false],
-        write_file: NotesWriteFile [parallel = false],
+        list_files_by_prefix: NotesListFilesByPrefix => responses::NotesListFilesByPrefixResponse,
+        read_file: NotesReadFile => responses::NotesReadFileResponse,
+        search_contents: NotesSearchContents => responses::NotesSearchContentsResponse,
+        append_to_file: NotesAppendToFile => responses::WriteResult [parallel = false],
+        write_file: NotesWriteFile => responses::WriteResult [parallel = false],
     },
 }
 
@@ -173,6 +175,10 @@ impl<R: Request, B: Handle<R>> ToolExecutor for HistoryNotesTool<R, B> {
             && let ToolSpec::Namespace(namespace) = &mut spec
             && let Some(ResponsesApiNamespaceTool::Function(tool)) = namespace.tools.first_mut()
         {
+            if self.backend.exposure() == ToolExposure::CodeModeOnly {
+                tool.output_schema =
+                    Some(schema::<R::Response>(/*option_add_null_type*/ true).into());
+            }
             // Catalog parameter overrides may predate hosted pagination.
             let properties = tool.parameters.properties.get_or_insert_default();
             match R::NAME {

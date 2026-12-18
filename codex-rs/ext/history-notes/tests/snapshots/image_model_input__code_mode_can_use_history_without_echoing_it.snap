@@ -15,8 +15,8 @@ Settings:
   stream: true
   text: {"verbosity":"low"}
   tool_choice: "auto"
-  tools (11; hash=0aa4e6812b3ae5b9):
-    - custom/exec: Run JavaScript code to orchestrate/compose tool calls - Evaluates the provided JavaScript code in...; hash=3472e24f1aee7762
+  tools (11; hash=ff2690acb272415d):
+    - custom/exec: Run JavaScript code to orchestrate/compose tool calls - Evaluates the provided JavaScript code in...; hash=728d9b2f08f6221a
     - function/wait: Waits on a yielded `exec` cell and returns new output or completion. - Use `wait` only after `exe...; args=[cell_id, max_tokens, terminate, yield_time_ms]; hash=6692d8f6c55be489
     - function/exec_command: Runs a command in a PTY, returning output or a session ID for ongoing interaction.  exec tool dec...; args=[cmd, justification, login, max_output_tokens, prefix_rule, sandbox_permissions, shell, tty, workdir, yield_time_ms]; hash=94990cc3815771cd
     - function/write_stdin: Writes characters to an existing unified exec session and returns recent output.  exec tool decla...; args=[chars, max_output_tokens, session_id, yield_time_ms]; hash=c503c63eead3d6a4
@@ -50,6 +50,12 @@ Settings:
     Read the first four history matches and save the second to notes.
 -- request 2 (turn) --
 05:custom_tool_call/exec:
+    const memento = ALL_TOOLS.filter(t => /^(history|notes)__/.test(t.name));
+    if (memento.length !== 9) throw new Error("Missing history or notes tools");
+    for (const tool of memento) {
+        const signature = tool.signature ?? tool.description;
+        if (!signature.includes("Promise<{")) throw new Error(signature);
+    }
     const query = "fixture";
     const search = await tools.history__search_contents({query});
     const items = [];

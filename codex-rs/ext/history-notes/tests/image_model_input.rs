@@ -256,6 +256,12 @@ async fn code_mode_can_use_history_without_echoing_it() -> Result<(), Box<dyn st
         .mount(&server)
         .await;
     let script = r#"
+const memento = ALL_TOOLS.filter(t => /^(history|notes)__/.test(t.name));
+if (memento.length !== 9) throw new Error("Missing history or notes tools");
+for (const tool of memento) {
+    const signature = tool.signature ?? tool.description;
+    if (!signature.includes("Promise<{")) throw new Error(signature);
+}
 const query = "fixture";
 const search = await tools.history__search_contents({query});
 const items = [];

@@ -40,6 +40,8 @@ pub(crate) struct HttpContext {
 /// Metadata shared by schema registration and the HTTP proxy. The catalog may override
 /// model-facing descriptions and parameters, while the endpoint stays harness-owned.
 pub(crate) trait Request: DeserializeOwned + JsonSchema + Send + Sync + 'static {
+    type Response: JsonSchema;
+
     const NAMESPACE: Namespace;
     const NAME: &'static str;
     const PARALLEL: bool = true;
