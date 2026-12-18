@@ -728,6 +728,7 @@ async fn submitted_sparse_updates_preserve_captured_steps_and_ordering() {
             enabled: false,
             use_history_notes_extension: false,
             history_notes_tools_in_code_mode: false,
+            history_notes_api_version: None,
             reminder_threshold_tokens: 2_000,
             reminder_message_template: "{n_remaining} tokens remain.".into(),
             guidance_message: format!("Guidance for {}.", model.slug).into(),

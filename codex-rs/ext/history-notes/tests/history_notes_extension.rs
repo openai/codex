@@ -363,7 +363,7 @@ async fn installed_extension_exposes_and_invokes_history_notes_tools() -> TestRe
         );
     }
 
-    // Plaintext backend responses must keep attachments out of text and logs too.
+    // The model receives the text and images. Logs and hooks receive null.
     server.reset().await;
     let text_result = json!({"content": "look: [image 1]", "n_chars": 15, "next_offset_chars": 15});
     let mut response = text_result.clone();
@@ -383,7 +383,11 @@ async fn installed_extension_exposes_and_invokes_history_notes_tools() -> TestRe
         .expect("history.read_item");
     let call = tool_call(tool_name, json!({"window_id": "window", "item_id": "item"}));
     let output = read_item.handle(call.clone()).await?;
-    assert_eq!(output.log_output(), text_result.to_string());
+    assert_eq!(output.log_output(), "null");
+    assert_eq!(
+        output.post_tool_use_response(&call.call_id, &call.payload),
+        Some(serde_json::Value::Null)
+    );
     assert_eq!(
         serde_json::to_value(output.to_response_item(&call.call_id, &call.payload))?,
         json!({

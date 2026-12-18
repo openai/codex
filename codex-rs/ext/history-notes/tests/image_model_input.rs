@@ -187,9 +187,28 @@ async fn history_images_reach_the_next_model_request() -> Result<(), Box<dyn std
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn code_mode_can_use_history_without_echoing_it() -> Result<(), Box<dyn std::error::Error>> {
     let server = responses::start_mock_server().await;
+    let hint = "recent-note-".repeat(400);
+    Mock::given(method("POST"))
+        .and(path("/v1/alpha/notes/v2/thread_hint"))
+        .and(wiremock::matchers::header(
+            "x-codex-memento-version",
+            "harness_v1",
+        ))
+        .and(wiremock::matchers::header("x-codex-model-slug", "gpt-5.5"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"text": hint})))
+        .mount(&server)
+        .await;
     let plain_arguments = |req: &wiremock::Request| {
-        !req.headers
-            .contains_key("x-openai-encrypted-tool-arguments")
+        req.headers
+            .get("x-codex-memento-version")
+            .is_some_and(|v| v == "harness_v1")
+            && req
+                .headers
+                .get("x-codex-model-slug")
+                .is_some_and(|v| v == "gpt-5.5")
+            && !req
+                .headers
+                .contains_key("x-openai-encrypted-tool-arguments")
     };
     let mut hits = Vec::new();
     for i in 1..=4 {
@@ -276,6 +295,7 @@ text("saved " + saved.new_line_count);
                     enabled: true,
                     use_history_notes_extension: true,
                     history_notes_tools_in_code_mode: true,
+                    history_notes_api_version: Some("harness_v1".to_string()),
                     reminder_threshold_tokens: 6_144,
                     reminder_message_template: "{n_remaining} tokens remain.".into(),
                     guidance_message: "Save state before resetting context.".into(),
@@ -294,6 +314,13 @@ text("saved " + saved.new_line_count);
             assert_eq!(calls[0].tool_by_name(namespace, name), None);
         }
     }
+    let outputs = calls[0].inputs_of_type("function_call_output");
+    let thread_hint = outputs
+        .iter()
+        .find(|item| item["namespace"] == "agent" && item["name"] == "thread_hint")
+        .and_then(|item| item["output"].as_str())
+        .ok_or("missing agent.thread_hint")?;
+    assert!(thread_hint.contains(&hint));
     let output = calls[1].custom_tool_call_output("cell")["output"].to_string();
     assert!(
         output.contains("Invalid path. Remove duplicate or trailing slashes."),

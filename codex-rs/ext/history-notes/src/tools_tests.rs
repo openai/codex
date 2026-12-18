@@ -48,6 +48,7 @@ fn preserves_encrypted_history_output() {
 fn preserves_images_as_separate_output_items_without_logging_bytes() {
     let response = json!({
         "encrypted_output": "enc_payload",
+        "content": "private text",
         "images": [
             {"data": "cG5n", "mime_type": "image/png", "detail": "original"},
             {"data": "anBlZw==", "mime_type": "image/jpeg", "detail": "low"},

@@ -4,6 +4,8 @@
 use crate::requests::Namespace;
 use crate::tools::HistoryNotesToolOutput;
 use crate::tools::ToolResponse;
+use codex_extension_api::ExtensionData;
+use codex_protocol::openai_models::ModelInfo;
 use codex_tools::ToolExposure;
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -48,6 +50,10 @@ pub(crate) trait Request: DeserializeOwned + JsonSchema + Send + Sync + 'static 
 pub(crate) trait Backend: Clone + Send + Sync + 'static {
     fn exposure(&self) -> ToolExposure;
     type Input<R: Request>: DeserializeOwned + Send;
+
+    fn uses_harness_contract(&self) -> bool {
+        false
+    }
 }
 
 /// Implements one operation. Each backend chooses its result type for this request.
@@ -63,10 +69,11 @@ pub(crate) trait Handle<R: Request>: Backend {
 
 #[derive(Clone)]
 pub(crate) struct HttpBackend {
-    pub(crate) code_mode_only: bool,
+    code_mode_only: bool,
     provider: SharedModelProvider,
     http_client_factory: HttpClientFactory,
     context: Arc<HttpContext>,
+    harness_model: Option<String>,
 }
 
 impl HttpBackend {
@@ -80,7 +87,22 @@ impl HttpBackend {
             provider,
             http_client_factory,
             context,
+            harness_model: None,
         }
+    }
+
+    pub(crate) fn for_step(&self, step: &ExtensionData) -> Self {
+        let mut backend = self.clone();
+        if let Some(model) = step.get::<ModelInfo>()
+            && let Some(messages) = &model.model_messages
+            && let Some(budget) = &messages.token_budget
+        {
+            backend.code_mode_only = budget.history_notes_tools_in_code_mode;
+            if budget.history_notes_api_version.as_deref() == Some("harness_v1") {
+                backend.harness_model = Some(model.slug.clone());
+            }
+        }
+        backend
     }
 
     pub(crate) async fn call(
@@ -133,9 +155,18 @@ impl HttpBackend {
         }
         request.body = Some(RequestBody::Json(arguments));
         request.timeout = Some(HISTORY_NOTES_BACKEND_TIMEOUT);
-        let request = setup.api_auth.apply_auth(request).await.map_err(|_| {
+        let mut request = setup.api_auth.apply_auth(request).await.map_err(|_| {
             format!("{OPERATION_ERROR_PREFIX} Could not apply backend authentication.")
         })?;
+        if let Some(model) = &self.harness_model {
+            request.headers.insert(
+                "x-codex-memento-version",
+                HeaderValue::from_static("harness_v1"),
+            );
+            let slug = HeaderValue::from_str(model)
+                .map_err(|_| format!("{OPERATION_ERROR_PREFIX} Invalid model slug."))?;
+            request.headers.insert("x-codex-model-slug", slug);
+        }
         let transport = create_transport_for_routes_async(
             setup.http_client_factory,
             ClientRouteClass::Api,
@@ -155,6 +186,10 @@ impl HttpBackend {
 }
 
 impl Backend for HttpBackend {
+    fn uses_harness_contract(&self) -> bool {
+        self.harness_model.is_some()
+    }
+
     fn exposure(&self) -> ToolExposure {
         if self.code_mode_only {
             ToolExposure::CodeModeOnly

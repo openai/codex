@@ -147,6 +147,15 @@ fn tool_spec<R: Request, S: ToolResponse>(
     })
 }
 
+pub(crate) fn add_note_offset(tool: &mut ResponsesApiTool) {
+    tool.parameters.properties.get_or_insert_default().insert(
+        "offset_chars".into(),
+        codex_tools::JsonSchema::integer(Some(
+            "Zero-based character offset within the selected lines. Pass next_offset_chars with the same path and line range until absent. Concatenate text exactly. Restart if the file changes.".into(),
+        )),
+    );
+}
+
 struct HistoryNotesTool<R, B> {
     request: PhantomData<R>,
     backend: B,
@@ -159,7 +168,35 @@ impl<R: Request, B: Handle<R>> ToolExecutor for HistoryNotesTool<R, B> {
     }
 
     fn spec(&self) -> ToolSpec {
-        self.spec.clone()
+        let mut spec = self.spec.clone();
+        if self.backend.uses_harness_contract()
+            && let ToolSpec::Namespace(namespace) = &mut spec
+            && let Some(ResponsesApiNamespaceTool::Function(tool)) = namespace.tools.first_mut()
+        {
+            // Catalog parameter overrides may predate hosted pagination.
+            let properties = tool.parameters.properties.get_or_insert_default();
+            match R::NAME {
+                "read_item" => {
+                    if let Some(id) = properties.get_mut("item_id") {
+                        id.description = Some(
+                            "Item ID from History or the value after id= in the message header."
+                                .into(),
+                        );
+                    }
+                }
+                "read_file" => add_note_offset(tool),
+                "list_windows" | "list_items" | "list_files_by_prefix" | "search_contents" => {
+                    properties.entry("cursor".into()).or_insert_with(|| {
+                        codex_tools::JsonSchema::string(Some(
+                            "Repeat this request with next_cursor until absent.".into(),
+                        ))
+                    });
+                    tool.description.push_str(" Read the results array and n_returned. Pass next_cursor as cursor to continue.");
+                }
+                _ => {}
+            }
+        }
+        spec
     }
 
     fn exposure(&self) -> ToolExposure {
@@ -256,8 +293,13 @@ impl HistoryNotesToolOutput {
             }
             FunctionCallOutputPayload::from_content_items(content)
         };
+        // Only the model receives plaintext. Logs and hooks may retain ciphertext.
+        let log_result = encrypted.map_or(
+            Value::Null,
+            |encrypted| json!({"encrypted_output": encrypted}),
+        );
         Ok(Self {
-            log_result: result,
+            log_result,
             output,
             code_mode_result: Value::Null,
         })

@@ -73,6 +73,7 @@ fn model_token_budget_config() -> ModelTokenBudgetConfig {
         enabled: false,
         use_history_notes_extension: false,
         history_notes_tools_in_code_mode: false,
+        history_notes_api_version: None,
         reminder_threshold_tokens: 6_144,
         reminder_message_template: "Model reminder: {n_remaining} tokens remain.".into(),
         guidance_message: "Use the model-owned context-window guidance.".into(),
