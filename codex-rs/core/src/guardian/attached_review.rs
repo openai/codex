@@ -206,7 +206,7 @@ impl AttachedApproval {
                         &runtime.session,
                         &config.model_info,
                         &window,
-                        collected,
+                        std::borrow::Cow::Owned(collected),
                         mode,
                     )
                     .await

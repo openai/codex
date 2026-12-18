@@ -54,7 +54,7 @@ pub(super) async fn build_guardian_prompt_items(
         &reviewer.session,
         model_info,
         reviewer_history,
-        collected,
+        Cow::Owned(collected),
         mode,
     )
     .await
@@ -98,7 +98,7 @@ pub(in crate::guardian) async fn compose_prompt(
     reviewer: &Session,
     model_info: &CatalogModel,
     reviewer_history: &ContextManager,
-    collected: CollectedGuardianPrompt,
+    collected: Cow<'_, CollectedGuardianPrompt>,
     mode: GuardianPromptMode,
 ) -> anyhow::Result<GuardianPromptItems> {
     let context_window = model_info.resolved_context_window().map(|supported| {
@@ -125,13 +125,28 @@ pub(in crate::guardian) async fn compose_prompt(
         model_info,
         mode: image_mode,
     };
+    let history_version = collected.history_version;
+    let sequence = collected.node_repl_evidence_sequence;
+    let (sections, profile, session_id) = match collected {
+        Cow::Owned(CollectedGuardianPrompt {
+            sections,
+            ref profile,
+            ref session_id,
+            ..
+        }) => (Cow::Owned(sections), profile, session_id),
+        Cow::Borrowed(prompt) => (
+            Cow::Borrowed(&prompt.sections),
+            &prompt.profile,
+            &prompt.session_id,
+        ),
+    };
     codex_guardian_reviewer::compose_guardian_prompt_with_preparation(
-        collected.sections,
-        &collected.profile,
+        sections,
+        profile,
         mode,
-        collected.history_version,
-        &collected.session_id,
-        collected.node_repl_evidence_sequence,
+        history_version,
+        session_id,
+        sequence,
         codex_guardian_context::SyncPreparation {
             elastic: config.guardian_sync_elastic_budget.as_ref(),
             reviewer_history: reviewer_history.annotated_items(),

@@ -37,6 +37,10 @@ pub struct GuardianReviewState {
 pub enum GuardianTranscriptSource {
     Retained,
     LoadedParentCheckpoint,
+    /// Assistant delivery can advance without changing the transcript cursor.
+    ShadowMail {
+        review_context_revision: u64,
+    },
 }
 
 pub struct PendingNodeReplEvidenceAdmission {

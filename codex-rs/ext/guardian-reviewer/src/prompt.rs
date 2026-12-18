@@ -44,7 +44,7 @@ pub fn compose_guardian_prompt(
 
 /// Prepares and composes any sync request after the host resolves reviewer/model facts.
 pub async fn compose_guardian_prompt_with_preparation(
-    sections: CollectedContext,
+    sections: std::borrow::Cow<'_, CollectedContext>,
     profile: &ContextProfile,
     mode: GuardianPromptMode,
     history_version: u64,

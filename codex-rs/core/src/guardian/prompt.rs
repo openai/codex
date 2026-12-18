@@ -85,10 +85,12 @@ pub(crate) async fn build_guardian_prompt_items(
 }
 
 /// Captured request sources and host cursor facts, before request-size preparation.
+#[derive(Clone)]
 pub(super) struct CollectedGuardianPrompt {
     pub(super) sections: CollectedContext,
     pub(super) profile: ContextProfile,
     pub(super) history_version: u64,
+    pub(super) review_context_revision: u64,
     pub(super) session_id: String,
     pub(super) node_repl_evidence_sequence: u64,
 }
@@ -257,6 +259,7 @@ pub(super) async fn collect_guardian_prompt_items_with_parent_turn(
         } else {
             history.review_history_version()
         },
+        review_context_revision: history.guardian_review_context_revision(),
         session_id: session.thread_id.to_string(),
         node_repl_evidence_sequence,
     })

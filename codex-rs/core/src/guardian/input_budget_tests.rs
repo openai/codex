@@ -1,6 +1,10 @@
 //! Exercises reviewer history safety at cancellation and budget boundaries.
 
 use super::*;
+use crate::guardian::GuardianInput;
+use crate::guardian::ShadowTranscript;
+use crate::guardian::prompt::CollectedGuardianPrompt;
+use codex_analytics::GuardianReviewSessionKind;
 use codex_features::Feature;
 use codex_guardian_context::ContextBudgeting;
 use codex_guardian_context::ContextPresentation;
@@ -8,12 +12,16 @@ use codex_guardian_context::ContextProfile;
 use codex_guardian_context::GuardianToolDescriptions;
 use codex_guardian_context::PlannedAction;
 use codex_guardian_context::PlannedActionKind;
+use codex_guardian_context::SectionHistory;
 use codex_guardian_context::TruncationObservation;
+use codex_guardian_reviewer::GuardianReviewState;
+use codex_guardian_reviewer::ReviewerSelection;
 use codex_login::CodexAuth;
 use codex_otel::MetricsClient;
 use codex_otel::MetricsConfig;
 use codex_protocol::error::CodexErrorDetails;
 use codex_protocol::models::FunctionCallOutputPayload;
+use codex_protocol::protocol::CodexErrorInfo;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::InternalSessionSource;
 use codex_protocol::protocol::SessionSource;
@@ -161,24 +169,21 @@ async fn finalization_exports_loss_totals_only_for_accepted_input(window: i64) {
     assert_eq!((counts, bytes), (expected_counts, expected_bytes));
 }
 
-fn required_context(text: String) -> ComposedContext {
-    let action = PlannedAction {
-        arguments_truncated: false,
-        tool_descriptions: None,
-        kind: PlannedActionKind::Command { json: text },
-        reason: None,
-    };
+fn capture_review(
+    history: &dyn SectionHistory,
+    planned_action: Option<&PlannedAction>,
+) -> CollectedGuardianPrompt {
     let profile = ContextProfile::synchronous();
-    let context =
+    let sections =
         super::super::prompt::collect_guardian_context(codex_guardian_context::SectionInput {
             target: profile.target,
-            history: &[],
+            history,
             transcript: &profile.transcript,
             is_selected_exec_output: None,
             root_conversation: &[],
             root_conversation_candidates: None,
             trusted_user_answers: &[],
-            planned_action: Some(&action),
+            planned_action,
             permissions: None,
             previous_reviews: None,
             trusted_tool: None,
@@ -186,13 +191,31 @@ fn required_context(text: String) -> ComposedContext {
             images: None,
             node_repl: None,
         })
-        .expect("collect required context");
+        .expect("capture review evidence");
+    CollectedGuardianPrompt {
+        sections,
+        profile,
+        history_version: 0,
+        review_context_revision: 0,
+        session_id: "test-parent".into(),
+        node_repl_evidence_sequence: 0,
+    }
+}
+
+fn required_context(text: String) -> ComposedContext {
+    let action = PlannedAction {
+        arguments_truncated: false,
+        tool_descriptions: None,
+        kind: PlannedActionKind::Command { json: text },
+        reason: None,
+    };
+    let capture = capture_review(&[], Some(&action));
     codex_guardian_context::prepare_context(
-        std::borrow::Cow::Owned(context),
-        &profile,
+        std::borrow::Cow::Owned(capture.sections),
+        &capture.profile,
         /*entry_number_offset*/ 0,
         ContextPresentation::SyncFull {
-            session_id: "test-parent",
+            session_id: &capture.session_id,
         },
         codex_guardian_context::ContextBudgeting::Fixed,
         &[],
@@ -339,6 +362,81 @@ fn optional_evidence(text: String) -> ResponseItem {
         output: FunctionCallOutputPayload::from_text(text),
         internal_chat_message_metadata_passthrough: None,
     }
+}
+
+#[tokio::test]
+async fn mail_can_retry_history_that_did_not_fit() -> anyhow::Result<()> {
+    let (session, turn) = crate::session::tests::make_session_and_context().await;
+    let session = Arc::new(session);
+    let step = session
+        .capture_step_context(Arc::new(turn), &tokio_util::sync::CancellationToken::new())
+        .await?;
+    let (state, _) = GuardianReviewState::for_session(
+        GuardianReviewSessionKind::TrunkNew,
+        /*snapshot*/ None,
+        ReviewerSelection::ReuseIfAvailable,
+        /*parent_compaction*/ None,
+    );
+    let evidence = optional_evidence("Staging checks passed".into());
+    let transcript = Arc::new(ShadowTranscript {
+        capture: capture_review(&[evidence], /*planned_action*/ None),
+        state: Arc::new(tokio::sync::Mutex::new(state)),
+    });
+
+    // This batch of mail fits on its own and leaves no room for the transcript.
+    let limit = effective_input_token_limit(
+        &step.settings.model_info,
+        step.turn.config.model_context_window,
+    );
+    let existing =
+        existing_review_tokens(&session, &step, Vec::new(), /*pending_call*/ None).await?;
+    let available = limit - super::super::request_budget::INPUT_TOKEN_MARGIN - existing;
+    let overflow = Err(CodexErrorInfo::ContextWindowExceeded);
+    for (mail_tokens, truncation, outcome, progress) in [
+        (
+            available + 1,
+            HistoryTruncation::Allow,
+            overflow.clone(),
+            None,
+        ),
+        (available, HistoryTruncation::Preserve, overflow, None),
+        (available, HistoryTruncation::Allow, Ok(()), None),
+        (available / 2, HistoryTruncation::Preserve, Ok(()), Some(1)),
+    ] {
+        let mut input = GuardianInput::Mail {
+            transcript: Arc::clone(&transcript),
+            mail_tokens,
+        };
+        let result = input.finalize(&session, &step, truncation).await;
+        assert_eq!(result.map_err(|e| e.to_codex_protocol_error()), outcome);
+        let cursor = transcript.state.lock().await.conversation.cursor();
+        assert_eq!(cursor.map(|c| c.transcript_entry_count), progress);
+        let history = session.clone_history().await;
+        assert_eq!(history.annotated_items().is_empty(), progress.is_none());
+    }
+    // Fill the remaining window with mail. Reusing the admitted capture should
+    // neither add an empty delta nor request compaction for its framing.
+    let window = session.clone_history().await;
+    let history = window
+        .clone()
+        .for_prompt_annotated(
+            &step.settings.model_info.input_modalities,
+            session.services.image_store.as_ref(),
+        )
+        .await;
+    let existing = existing_review_tokens(&session, &step, history, /*pending_call*/ None).await?;
+    let mut repeat = GuardianInput::Mail {
+        transcript,
+        mail_tokens: limit - super::super::request_budget::INPUT_TOKEN_MARGIN - existing,
+    };
+    repeat
+        .finalize(&session, &step, HistoryTruncation::Preserve)
+        .await?;
+    assert_eq!(
+        session.clone_history().await.annotated_items(),
+        window.annotated_items()
+    );
+    Ok(())
 }
 
 #[test]
