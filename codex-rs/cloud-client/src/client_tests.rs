@@ -817,6 +817,119 @@ async fn only_malformed_status_retries_a_read_once_on_a_new_connection() {
 }
 
 #[tokio::test]
+async fn malformed_status_diagnostics_preserve_only_correlation_ids_and_shape() {
+    struct Log(Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Log {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let writer = Arc::clone(&log);
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || Log(Arc::clone(&writer)))
+        .with_ansi(false)
+        .without_time()
+        .with_max_level(tracing::Level::WARN)
+        .finish();
+    // A parallel test can reach the warning first without a subscriber.
+    // Keep two dispatchers alive so tracing checks interest on each thread.
+    let _interest_cache_guard =
+        tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let mut trailers = http::HeaderMap::new();
+    trailers.insert("grpc-status", http::HeaderValue::from_static("0, 0"));
+    trailers.insert(
+        "grpc-message",
+        http::HeaderValue::from_static("message-secret"),
+    );
+    trailers.insert(
+        "x-request-id",
+        http::HeaderValue::from_static("req_0123456789abcdef0123456789abcdef"),
+    );
+    let mut first = response_with_trailers(vec![], trailers);
+    first.headers_mut().insert(
+        "cf-ray",
+        http::HeaderValue::from_static("0123456789abcdef-SJC"),
+    );
+    first.headers_mut().insert(
+        "x-request-id",
+        http::HeaderValue::from_static("Bearer id-secret"),
+    );
+    let second = http::Response::builder()
+        .header("content-type", "application/grpc")
+        .header("grpc-status", "status-secret")
+        .header("x-request-id", "12345678-1234-1234-1234-123456789abc")
+        .header("x-request-id", "req-fedcba9876543210abcdef0123456789")
+        .header("x-ms-request-id", "fedcba9876543210fedcba9876543210")
+        .header("cf-ray", "deadbeefdeadbeef")
+        .header("set-cookie", "cookie-secret")
+        .body(Body::empty())
+        .unwrap();
+    // Poll this stream's invalid trailers only after ReadThread changes sockets.
+    let late = response_with_trailers(
+        vec![frame(&[10, 3, 10, 1, b'n'])],
+        malformed_header().into_parts().0.headers,
+    );
+    let server = fixture_responses(vec![
+        late,
+        response(vec![], tonic::Status::unknown("server-secret")),
+        first,
+        second,
+    ])
+    .await;
+    let mut stream = server.client.attach("t").await.unwrap();
+    assert!(stream.next().await.unwrap().is_ok());
+    for _ in 0..2 {
+        assert!(server.client.read_thread_name("t").await.is_err());
+    }
+    assert!(stream.next().await.unwrap().is_err());
+
+    let logs = String::from_utf8(log.lock().unwrap().clone()).unwrap();
+    let events = logs
+        .lines()
+        .filter(|line| line.contains("malformed Cloud gRPC status"))
+        .collect::<Vec<_>>();
+    assert_eq!(events.len(), 3, "{logs}");
+    assert!(events[0].contains("location=\"trailers\""));
+    assert!(events[0].contains("contains_comma"));
+    assert!(events[0].contains("invalid_status"));
+    assert!(events[0].contains("status_bytes=4"));
+    assert!(events[0].contains("0123456789abcdef-SJC"));
+    assert!(events[0].contains("req_0123456789abcdef0123456789abcdef"));
+    assert!(events[1].contains("location=\"headers\""));
+    assert!(events[1].contains("non_numeric"));
+    assert!(events[1].contains("req-fedcba9876543210abcdef0123456789"));
+    let connection = |i: usize| {
+        events[i]
+            .split_whitespace()
+            .find_map(|field| field.strip_prefix("connection_id="))
+            .unwrap()
+    };
+    assert!(events[0].contains("ReadThread"));
+    assert!(events[2].contains("Attach"));
+    assert_ne!(connection(0), connection(1));
+    assert_eq!(connection(0), connection(2));
+    for forbidden in [
+        "secret",
+        "0, 0",
+        "12345678-1234-1234-1234-123456789abc",
+        "fedcba9876543210fedcba9876543210",
+        "deadbeefdeadbeef",
+        "synthetic-token",
+        "synthetic-account",
+        "127.0.0.1",
+    ] {
+        assert!(!logs.contains(forbidden), "{logs}");
+    }
+}
+
+#[tokio::test]
 async fn malformed_attach_status_retries_before_delivering_events() {
     let trailers = malformed_header().into_parts().0.headers;
     for failure in [malformed_header(), response_with_trailers(vec![], trailers)] {

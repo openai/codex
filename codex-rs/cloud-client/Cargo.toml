@@ -20,6 +20,7 @@ futures = { workspace = true }
 http = { workspace = true }
 http-body-util = "0.1.3"
 httpdate = { workspace = true }
+hyper-util = { workspace = true, features = ["client-legacy"] }
 prost = "0.14.3"
 prost-types = "0.14.3"
 serde = { workspace = true }
@@ -38,5 +39,5 @@ anyhow = { workspace = true }
 pretty_assertions = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 hyper = { version = "1.8.1", features = ["server", "http2"] }
-hyper-util = { version = "0.1.20", features = ["tokio"] }
 tokio-rustls = { workspace = true }
+tracing-subscriber = { workspace = true }
