@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::history_cell::new_user_prompt;
+use crate::motion::MotionMode;
 use crossterm::event::KeyCode;
 use crossterm::event::KeyEvent;
 use crossterm::event::KeyModifiers;
@@ -599,6 +600,112 @@ fn prepending_history_updates_pagination_position_before_the_next_frame() {
         (anchor.key, anchor.index),
         (EntryKey::cell(&cells[100]), 100)
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn scrolling_into_a_pending_page_holds_the_first_message_then_reveals_older_rows() {
+    let lineage = crate::history_cell::ForkedThreadHistoryCell(
+        crate::history_cell::PlainHistoryCell::new(vec!["Forked thread".into()]),
+    );
+    let current = cell("Current\nNext\nThird\nFourth\nFifth\nLast");
+    let mut cells: Vec<Arc<dyn HistoryCell>> = vec![Arc::new(lineage), current];
+    let mut view = TranscriptView {
+        history: TranscriptHistoryState::LoadingOlder,
+        ..TranscriptView::default()
+    };
+    let draw = |view: &mut TranscriptView, cells: &[_]| {
+        view.sync_turn_details(cells, /*enabled*/ true, /*active*/ None);
+        text(&render(view, cells, /*width*/ 35, /*height*/ 6))
+    };
+    draw(&mut view, &cells);
+    view.scroll(&cells, /*rows*/ -2);
+    let compact = render(&mut view, &cells, /*width*/ 25, /*height*/ 4);
+    assert_eq!(
+        text(&compact),
+        "Loading earlier messages…\nCurrent\nNext\nThird"
+    );
+    let frame = render(&mut view, &cells, /*width*/ 35, /*height*/ 6);
+    let waiting = text(&frame);
+    insta::assert_snapshot!(waiting, @"
+    ┌─────────────────────────────────┐
+    │    Loading earlier messages…    │
+    └─────────────────────────────────┘
+    Current
+    Next
+    Third
+    ");
+    let dim = |point: (u16, u16)| {
+        frame[point]
+            .modifier
+            .contains(ratatui::style::Modifier::DIM)
+    };
+    assert!(dim((0, 0)) && dim((5, 1)) && !dim((0, 3)));
+    for _ in 0..3 {
+        view.scroll(&cells, /*rows*/ -1);
+        assert_eq!(draw(&mut view, &cells), waiting);
+    }
+    // The six searches above Current occupy one row on screen.
+    for id in 1..=6 {
+        let search = crate::history_cell::new_web_search_call(
+            id.to_string(),
+            String::new(),
+            codex_app_server_protocol::WebSearchAction::Other,
+        );
+        cells.insert(id, Arc::new(search));
+    }
+    cells.insert(/*index*/ 1, cell("1\n2\n3\n4\n5\n6\n7"));
+    view.history_loaded(&cells, 1..8);
+    view.history = TranscriptHistoryState::Partial;
+    view.reveal_older_page(&cells, 1..8, MotionMode::Animated, /*active*/ None);
+    view.scroll(&cells, /*rows*/ -1);
+    assert_eq!(draw(&mut view, &cells), "\n\n\nCurrent\nNext\nThird");
+    assert!(view.advance_history_scroll(&cells));
+    let first = draw(&mut view, &cells);
+    let group = first.lines().nth(1).unwrap();
+    assert!(group.contains("6 tool calls"));
+    assert_eq!(first, format!("7\n{group}\n\nCurrent\nNext\nThird"));
+    tokio::time::advance(std::time::Duration::from_millis(/*millis*/ 120)).await;
+    assert!(view.advance_history_scroll(&cells));
+    let middle = draw(&mut view, &cells);
+    assert_eq!(middle, format!("5\n6\n7\n{group}\n\nCurrent"));
+    assert!(!view.needs_history(&cells));
+    tokio::time::advance(std::time::Duration::from_millis(/*millis*/ 120)).await;
+    assert!(!view.advance_history_scroll(&cells));
+    assert_eq!(draw(&mut view, &cells), "1\n2\n3\n4\n5\n6");
+    view.begin_search();
+    view.paste_search("Forked thread");
+    while view.advance_search(&cells) {}
+    assert!(draw(&mut view, &cells).contains("Forked thread"));
+}
+
+#[test]
+fn prefetch_and_interrupting_a_wait_preserve_the_reading_anchor() {
+    for action in ["prefetch", "scroll down", "select"] {
+        let mut cells = vec![cell("Alpha\nB\nC\nD\nE\nF")];
+        let (mut view, _) = partial_chat(&cells, /*rows*/ 3);
+        view.history = TranscriptHistoryState::LoadingOlder;
+        view.scroll(&cells, if action == "prefetch" { -1 } else { -3 });
+        let waiting = chat(&mut view, &cells, /*rows*/ 3);
+        if action == "scroll down" {
+            assert!(text(&waiting).contains("Loading…"));
+            view.scroll(&cells, /*rows*/ 1);
+        } else if action == "select" {
+            view.begin_selection(&cells, /*column*/ 0, /*row*/ 1, /*clicks*/ 1);
+            assert_eq!(chat(&mut view, &cells, /*rows*/ 3), waiting);
+        }
+        let before = chat(&mut view, &cells, /*rows*/ 3);
+        cells.insert(/*index*/ 0, cell("Earlier\nMessages"));
+        view.history_loaded(&cells, 0..1);
+        view.history = TranscriptHistoryState::Complete;
+        view.reveal_older_page(&cells, 0..1, MotionMode::Reduced, /*active*/ None);
+        let after = chat(&mut view, &cells, /*rows*/ 3);
+        if action == "select" {
+            view.extend_selection(/*column*/ 5, /*row*/ 1);
+            assert_eq!(view.selected_text(&cells).as_deref(), Some("Alpha"));
+        } else {
+            assert_eq!(after, before);
+        }
+    }
 }
 
 #[test]

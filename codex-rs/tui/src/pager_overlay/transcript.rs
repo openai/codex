@@ -213,7 +213,7 @@ impl TranscriptOverlay {
         if let Some(cursor) = self.cursor {
             frame.set_cursor_position(cursor);
         }
-        let loading = self.view.is_loading_history() && self.motion == MotionMode::Animated;
+        let loading = self.view.loading_in_footer() && self.motion == MotionMode::Animated;
         (scanning || loading).then_some(crate::tui::TARGET_FRAME_INTERVAL)
     }
 
@@ -285,7 +285,10 @@ impl TranscriptOverlay {
             self.view.cancel_primary();
             self.view.end_drag();
         }
-        if matches!(event, TuiEvent::Draw) && self.view.tick_selection(&self.cells) {
+        if matches!(event, TuiEvent::Draw)
+            && (self.view.tick_selection(&self.cells)
+                || !self.pending_select_mode && self.view.advance_history_scroll(&self.cells))
+        {
             tui.frame_requester()
                 .schedule_frame_in(crate::tui::TARGET_FRAME_INTERVAL);
         }
@@ -401,17 +404,30 @@ impl TranscriptOverlay {
         self.update_history(state).0
     }
 
-    /// Only a completed page in the active reader may finish a clipboard operation.
+    /// Finish any clipboard operation in the active reader and return the next request, if needed.
     pub(crate) fn finish_history_page(
         &mut self,
         tui: &mut tui::Tui,
+        inserted: std::ops::Range<usize>,
+        motion: MotionMode,
         state: TranscriptHistoryState,
-    ) -> TranscriptHistoryState {
+    ) -> Option<TranscriptHistoryState> {
         let (previous, action) = self.update_history(state);
+        self.view
+            .reveal_older_page(&self.cells, inserted, motion, /*active*/ None);
         if let ViewAction::Copy(_) = action {
             self.apply_action(tui, action);
         }
-        previous
+        // Continue past an empty page before drawing, just as for a jump to the beginning.
+        if state != TranscriptHistoryState::Partial {
+            return None;
+        }
+        if previous == TranscriptHistoryState::LoadingBeginning {
+            return Some(previous);
+        }
+        self.view
+            .waiting_for_older_page()
+            .then_some(TranscriptHistoryState::LoadingOlder)
     }
 
     fn update_history(

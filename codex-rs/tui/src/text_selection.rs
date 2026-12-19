@@ -48,6 +48,8 @@ impl SelectionUnit {
     }
 }
 
+pub(crate) const MULTI_CLICK_INTERVAL: Duration = Duration::from_millis(/*millis*/ 400);
+
 pub(crate) fn click_count(
     last_click: &mut Option<(Instant, u16, u16, u8)>,
     column: u16,
@@ -56,9 +58,7 @@ pub(crate) fn click_count(
     let now = Instant::now();
     let clicks = last_click
         .filter(|(at, x, y, _)| {
-            now.duration_since(*at) < Duration::from_millis(/*millis*/ 400)
-                && *x == column
-                && *y == row
+            now.duration_since(*at) < MULTI_CLICK_INTERVAL && *x == column && *y == row
         })
         .map_or(/*default*/ 1, |(_, _, _, clicks)| clicks % 3 + 1);
     *last_click = Some((now, column, row, clicks));

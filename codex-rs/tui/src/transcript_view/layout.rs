@@ -346,8 +346,11 @@ impl TranscriptView {
         let width = self.area.width.max(/*other*/ 1);
         // Session information belongs before all history, including pages not loaded yet.
         // Pinned displayed revisions above remain visible; hidden headers never enter the cache.
+        // Find scans the fork notice only once, before it starts paging.
         if self.history.has_unloaded_history()
-            && cell.as_any().is::<crate::history_cell::SessionInfoCell>()
+            && crate::history_cell::is_session_history_prefix_cell(cell.as_ref())
+            && (!self.search.is_active()
+                || cell.as_any().is::<crate::history_cell::SessionInfoCell>())
         {
             return Some(Arc::new(TextLayout::new(Vec::new(), width)));
         }

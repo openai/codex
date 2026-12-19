@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::history_cell::AgentMarkdownCell;
+use crate::motion::MotionMode;
 use crate::transcript_view::tests;
 use pretty_assertions::assert_eq;
 
@@ -128,6 +129,34 @@ fn mouse(kind: MouseEventKind, column: u16, row: u16) -> MouseEvent {
         column,
         row,
         modifiers: KeyModifiers::NONE,
+    }
+}
+
+#[test]
+fn an_older_page_between_clicks_keeps_the_last_reply_under_the_pointer() {
+    for (page, prefetch) in [("1\n2", true), ("1\n2\n3\n4\n5\n6\n7\n8", false)] {
+        let mut cells = vec![tests::cell("Alpha\nBeta")];
+        let (mut view, _) = tests::partial_chat(&cells, /*rows*/ 6);
+        view.history = TranscriptHistoryState::LoadingOlder;
+        view.scroll(&cells, /*rows*/ -1);
+        tests::chat(&mut view, &cells, /*rows*/ 6);
+        let click = |kind| mouse(kind, /*column*/ 1, /*row*/ 5);
+        let press = click(MouseEventKind::Down(MouseButton::Left));
+        view.handle_mouse(press, &cells);
+        view.handle_mouse(click(MouseEventKind::Up(MouseButton::Left)), &cells);
+        tests::chat(&mut view, &cells, /*rows*/ 6);
+        cells.insert(/*index*/ 0, tests::cell(page));
+        view.history_loaded(&cells, 0..1);
+        view.history = TranscriptHistoryState::Partial;
+        view.reveal_older_page(&cells, 0..1, MotionMode::Animated, /*active*/ None);
+        assert_eq!(view.needs_history(&cells), prefetch);
+        if prefetch {
+            view.history = TranscriptHistoryState::LoadingOlder;
+        }
+        tests::chat(&mut view, &cells, /*rows*/ 6);
+        view.last_click.as_mut().unwrap().0 = std::time::Instant::now();
+        view.handle_mouse(press, &cells);
+        assert_eq!(view.selected_text(&cells).as_deref(), Some("Beta"));
     }
 }
 

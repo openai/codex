@@ -159,8 +159,11 @@ impl App {
         if let Some(state) = request
             && let Some(thread_id) = self.chat_widget.thread_id()
             && app_server.has_older_history(thread_id)
-            && self.request_older_history_page(app_server, thread_id)
+            // A reopened reader can inherit an in-flight request from the previous one.
+            && (self.request_older_history_page(app_server, thread_id)
+                || app_server.pending_older_history_cursor(thread_id).is_some())
             && let Some(Overlay::Transcript(overlay)) = self.overlay.as_mut()
+            && overlay.history_state() != state
         {
             overlay.set_history_state(state);
             tui.frame_requester().schedule_frame();

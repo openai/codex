@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::history_cell;
+use crate::motion::MotionMode;
 use crossterm::event::KeyModifiers;
 use insta::assert_snapshot;
 use pretty_assertions::assert_eq;
@@ -534,7 +535,9 @@ async fn paged_yank_copies_once_unless_canceled_or_failed() -> Result<()> {
         overlay.prepend(vec![Arc::new(TestCell {
             lines: vec!["older".into()],
         })]);
-        overlay.finish_history_page(&mut tui, TranscriptHistoryState::Complete);
+        let complete = TranscriptHistoryState::Complete;
+        let next = overlay.finish_history_page(&mut tui, 0..1, MotionMode::Reduced, complete);
+        assert_eq!(next, None);
         let expected = if matches!(page, Page::Ready) {
             "older\nnewer"
         } else {
@@ -670,6 +673,76 @@ fn transcript_overlay_snapshots_paginated_history_states() {
     }
 
     assert_snapshot!("transcript_overlay_paginated_history_states", snapshots);
+}
+
+#[tokio::test]
+async fn reaching_the_loaded_top_reveals_only_the_next_page_with_reduced_motion() -> Result<()> {
+    let mut tui = crate::tui::test_support::make_test_tui()?;
+    let page =
+        |text: &'static str| Arc::new(history_cell::PlainHistoryCell::new(vec![text.into(); 8]));
+    let area = Rect::new(
+        /*x*/ 0, /*y*/ 0, /*width*/ 34, /*height*/ 11,
+    );
+    let state = TranscriptHistoryState::Partial;
+    let draw = |overlay: &mut TranscriptOverlay| {
+        let mut frame = Buffer::empty(area);
+        overlay.render(area, &mut frame);
+        buffer_to_text(&frame, area)
+    };
+    for (action, first, expected) in [
+        ("reveal", "recent", "earlier"),
+        ("select", "recent", "recent"),
+        ("fork", "Warning", "earlier"),
+    ] {
+        let mut cells: Vec<Arc<dyn HistoryCell>> = Vec::new();
+        if action == "fork" {
+            cells.push(Arc::new(history_cell::StartupWarningsCell::new(vec![
+                "Warning".into(),
+            ])));
+            cells.push(Arc::new(history_cell::ForkedThreadHistoryCell(
+                history_cell::PlainHistoryCell::new(vec!["Forked thread".into()]),
+            )));
+        }
+        cells.push(page("recent"));
+        let mut overlay = transcript_overlay(cells);
+        overlay.set_history_state(TranscriptHistoryState::LoadingOlder);
+        draw(&mut overlay);
+        overlay.scroll(/*rows*/ -10);
+        // A recovered message in the middle isn't part of the empty older page.
+        if action == "reveal" {
+            overlay.insert_cell(page("newer"));
+            overlay.insert_history_page(/*index*/ 1, vec![page("recovered")]);
+        }
+        let waiting = draw(&mut overlay);
+        let label = "Loading earlier messages…";
+        assert_eq!(waiting.matches(label).count(), 1);
+        assert!(waiting.lines().nth(2).unwrap().contains(label));
+        assert!(waiting.lines().nth(4).unwrap().contains(first));
+
+        let next = overlay.finish_history_page(&mut tui, 0..0, MotionMode::Reduced, state);
+        assert_eq!(next, Some(TranscriptHistoryState::LoadingOlder));
+        assert_eq!(overlay.history_state(), state);
+        overlay.set_history_state(next.unwrap());
+        assert_eq!(draw(&mut overlay), waiting);
+        let start = overlay.prepend(vec![page("earlier")]);
+        let next =
+            overlay.finish_history_page(&mut tui, start..start + 1, MotionMode::Reduced, state);
+        assert_eq!(next, None);
+        let refreshed = draw(&mut overlay);
+        assert_eq!(refreshed.lines().nth(4), waiting.lines().nth(4));
+        if action == "select" {
+            overlay.begin_select_mode();
+        }
+        overlay.prepare_event(&mut tui, &TuiEvent::Draw);
+        let loaded = draw(&mut overlay);
+        assert_eq!(loaded.lines().nth(1).unwrap().trim(), expected);
+        assert!(!loaded.contains("Loading"));
+        if action == "fork" {
+            overlay.prepend(vec![page("oldest")]);
+            assert_eq!(draw(&mut overlay).lines().nth(1), loaded.lines().nth(1));
+        }
+    }
+    Ok(())
 }
 
 #[test]

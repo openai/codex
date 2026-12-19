@@ -435,6 +435,7 @@ impl TranscriptView {
             .visible
             .iter()
             .any(|visible| visible.row == row && visible.key == self.entry_key(cells, index));
+        self.history_scroll = HistoryScroll::Idle;
         self.disclosure.focus(self.entry_key(cells, index), ids);
         if !visible {
             self.jump_to_entry(cells, index);
@@ -534,6 +535,7 @@ impl TranscriptView {
             self.disclosure.expanded.extend(ids.iter().cloned());
         }
         self.clamp_after_layout = collapsing;
+        self.history_scroll = HistoryScroll::Idle;
         self.disclosure.focus(key, ids);
         self.position = Position::Reading(anchor);
         self.cache.clear();

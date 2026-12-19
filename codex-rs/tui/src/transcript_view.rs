@@ -16,6 +16,7 @@ pub(crate) use document::DocumentTarget;
 mod dot_navigation;
 mod follow_control;
 mod footer;
+mod history_scroll;
 mod image_requests;
 mod input;
 mod layout;
@@ -51,6 +52,7 @@ use ratatui::text::Line;
 use ratatui::widgets::Clear;
 use ratatui::widgets::Widget;
 
+use history_scroll::HistoryScroll;
 use layout::LayoutCache;
 use search::Search;
 use select_mode::SelectMode;
@@ -120,6 +122,8 @@ pub(crate) struct TranscriptView {
     pub(crate) copy_on_select_clear_selection: bool,
     pub(crate) primary_selection: bool,
     position: Position,
+    history_scroll: HistoryScroll,
+    loading_area: Rect,
     follow_control: follow_control::FollowControl,
     pub(crate) show_follow_control: bool,
     copy_feedback: Option<composer_gap::CopyFeedback>,
@@ -177,6 +181,8 @@ impl Default for TranscriptView {
             copy_on_select_clear_selection: false,
             primary_selection: false,
             position: Position::Latest,
+            history_scroll: HistoryScroll::Idle,
+            loading_area: Rect::default(),
             follow_control: follow_control::FollowControl::default(),
             show_follow_control: true,
             copy_feedback: None,
@@ -276,8 +282,9 @@ impl TranscriptView {
     }
 
     fn begin_frame(&mut self, area: Rect, cells: &[Arc<dyn HistoryCell>]) -> u16 {
-        let previous_viewport_height =
-            self.area.height + u16::from(self.prompt_header_target.is_some());
+        let previous_viewport_height = self.area.height
+            + u16::from(self.prompt_header_target.is_some())
+            + self.loading_area.height;
         self.composer_tip = None;
         self.prompt_header_target = None;
         self.cache.begin_frame(area.height, self.cell_size);
@@ -298,6 +305,15 @@ impl TranscriptView {
             .measured_dot_frame
             .take()
             .unwrap_or_else(|| self.begin_frame(area, current_cells));
+        // Keep text under the pointer through a drag or multi-click, even if the page arrives.
+        let keep_inset = !std::mem::take(&mut self.loading_area).is_empty()
+            // A short conversation already has space above it. Let the new page fill that space.
+            && (self.aligned_cells.is_none() || self.is_loading_history())
+            && self.position != Position::Latest
+            && !(self.search.is_active() || self.is_select_mode())
+            && (self.last_click.is_some()
+                || self.selection.as_ref().is_some_and(|s| s.dragging)
+                || self.reveal_pending());
         let snapshot = self.snapshot_cells();
         let cells = snapshot.as_deref().unwrap_or(current_cells);
         let suppressed_prompt_header = self.suppressed_prompt_header.take();
@@ -410,7 +426,30 @@ impl TranscriptView {
             key: self.entry_key(cells, start.0),
             row: start.1,
         };
-        if matches!(self.position, Position::Reading(_))
+        let waiting =
+            self.waiting_for_older_page() && self.history == TranscriptHistoryState::LoadingOlder;
+        if area.height > 1 && (waiting || keep_inset) {
+            let labels = [history_scroll::LOADING_MESSAGE, "Loading…", "…"];
+            let message =
+                crate::footer_hint::first_fitting_line(labels.map(Line::from), area.width);
+            // Keep at least half of a short viewport available for messages.
+            let slot = Rect {
+                height: (area.height / 2).min(3),
+                ..area
+            };
+            let (region, label) = Self::loading_label(slot, message);
+            if self.is_loading_history() {
+                label.render(region, buf);
+            }
+            body.y += region.height;
+            body.height -= region.height;
+            self.area = body;
+            start = render_start(self);
+            self.loading_area = Rect {
+                height: region.height,
+                ..area
+            };
+        } else if matches!(self.position, Position::Reading(_))
             && suppressed_prompt_header.as_ref() == Some(&header_position)
         {
             // Freezing follow must preserve a header that yielded to the next visible prompt.
@@ -844,6 +883,7 @@ impl TranscriptView {
         if self.detailed == detailed && self.mode == mode {
             return;
         }
+        self.history_scroll = HistoryScroll::Idle;
         self.discard_retained_selection();
         self.cache.clear();
         self.suppressed_prompt_header = None;
@@ -876,6 +916,7 @@ impl TranscriptView {
 
     /// Hold the current reading position until every older page has arrived.
     pub(crate) fn jump_to_beginning(&mut self, cells: &[Arc<dyn HistoryCell>]) {
+        self.history_scroll = HistoryScroll::Idle;
         if !self.detailed
             && !self.is_select_mode()
             && let Some(index) = cells
@@ -917,11 +958,19 @@ impl TranscriptView {
     }
 
     pub(crate) fn scroll(&mut self, cells: &[Arc<dyn HistoryCell>], rows: isize) {
+        // The last wheel tick can arrive after the reply but before its first frame.
+        if rows < 0 && self.reveal_pending() {
+            return;
+        }
         if rows != 0 {
             self.disclosure.resume_after_approval = None;
             self.last_click = None;
             self.cancel_beginning();
         }
+        self.scroll_rows(cells, rows);
+    }
+
+    fn scroll_rows(&mut self, cells: &[Arc<dyn HistoryCell>], rows: isize) {
         if self.area.is_empty() {
             return;
         }
@@ -962,6 +1011,24 @@ impl TranscriptView {
             return;
         }
         if let Some(layout) = self.layout(cells, index) {
+            let first_row = usize::from(layout.separated);
+            let row = if rows < 0
+                && self.history.has_unloaded_history()
+                && row <= first_row
+                && !self.has_active_interaction()
+                && self.highlight.is_none()
+                && layout.dot_frame.is_none()
+                && self.next_nonempty(cells, /*index*/ 0) == Some(index)
+            {
+                // A hidden session header leaves a separator before the first message.
+                // Further wheel ticks must not bounce between it and the message.
+                if self.history_scroll == HistoryScroll::Idle {
+                    self.history_scroll = HistoryScroll::Waiting;
+                }
+                first_row
+            } else {
+                row
+            };
             self.read_from_row(cells, index, row, &layout);
             self.hold_live_reading(current_cells, layout);
         }
@@ -991,6 +1058,7 @@ impl TranscriptView {
     }
 
     pub(crate) fn jump_to_entry(&mut self, cells: &[Arc<dyn HistoryCell>], index: usize) {
+        self.last_click = None;
         self.cancel_beginning();
         self.release_live_reading();
         let snapshot = self.snapshot_cells();
@@ -1004,6 +1072,7 @@ impl TranscriptView {
     }
 
     pub(crate) fn cancel_beginning(&mut self) {
+        self.history_scroll = HistoryScroll::Idle;
         if self.history == TranscriptHistoryState::LoadingBeginning {
             // Keep the in-flight page, but let the user's new navigation supersede the jump.
             self.history = TranscriptHistoryState::LoadingOlder;
@@ -1031,12 +1100,17 @@ impl TranscriptView {
     }
 
     pub(crate) fn set_highlight(&mut self, index: Option<usize>) {
+        if index.is_some() {
+            self.history_scroll = HistoryScroll::Idle;
+        }
         self.highlight = index;
     }
 
     pub(crate) fn needs_history(&mut self, cells: &[Arc<dyn HistoryCell>]) -> bool {
         self.search.needs_history(self.history)
-            || (self.search.allows_viewport_paging() && self.near_start(cells))
+            || (self.search.allows_viewport_paging()
+                && !matches!(self.history_scroll, HistoryScroll::Revealing { .. })
+                && self.near_start(cells))
     }
 
     pub(crate) fn near_start(&mut self, cells: &[Arc<dyn HistoryCell>]) -> bool {
@@ -1104,7 +1178,7 @@ impl TranscriptView {
             cells,
             last,
             height + recap_gap,
-            -(self.area.height as isize),
+            -((self.area.height + self.loading_area.height) as isize),
         )
     }
 

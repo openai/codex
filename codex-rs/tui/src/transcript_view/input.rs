@@ -468,7 +468,7 @@ impl TranscriptView {
                 .map(ReaderLink::External)
                 .map(ViewAction::from);
         }
-        let inside = self.area.contains(point);
+        let inside = self.area.contains(point) || (is_wheel && self.loading_area.contains(point));
         let dragging = self
             .selection
             .as_ref()

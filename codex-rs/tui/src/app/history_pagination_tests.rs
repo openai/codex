@@ -101,7 +101,7 @@ async fn owned_paged_yank_only_copies_for_the_focused_thread() -> Result<()> {
             view.handle_key(KeyCode::Char(key).into(), cells);
         }
         assert_eq!(view.history, TranscriptHistoryState::LoadingBeginning);
-        target.insert_older_page(
+        let (inserted, _) = target.insert_older_page(
             overlay,
             vec![Arc::new(PlainHistoryCell::new(vec!["old".into()]))],
             Vec::new(),
@@ -109,7 +109,7 @@ async fn owned_paged_yank_only_copies_for_the_focused_thread() -> Result<()> {
             &[],
             /*has_older*/ false,
         );
-        app.finish_owned_history_page(&mut tui, &mut server, id);
+        app.finish_owned_history_page(&mut tui, &mut server, id, inserted);
         assert_eq!(tui.clipboard.copied_text(PasteSource::Clipboard), expected);
     }
     server.shutdown().await?;
