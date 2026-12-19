@@ -133,7 +133,7 @@ pub fn bound_executed_tool_calls_for_message(
     if metadata_bytes(items) > max_metadata_bytes {
         let overage_bytes = shed_result_sources(items, max_metadata_bytes);
         if overage_bytes > 0 {
-            truncate_call_arguments_to_fit(items, max_metadata_bytes, overage_bytes);
+            truncate_call_arguments_to_fit(items, overage_bytes);
         }
         remaining_bytes = metadata_bytes(items);
     }
@@ -298,46 +298,38 @@ fn shed_result_sources(items: &mut [ResponseItem], max_metadata_bytes: usize) ->
     overage_bytes
 }
 
-fn truncate_call_arguments_to_fit(
-    items: &mut [ResponseItem],
-    max_metadata_bytes: usize,
-    mut overage_bytes: usize,
-) {
-    // A large outgoing message should not lose the other tool names in a
-    // cell when replacing one call's arguments is enough to make it fit.
-    for index in 0..items.len() {
-        while overage_bytes > 0 {
-            let Some(metadata) = items[index]
-                .internal_chat_message_metadata_passthrough_mut()
-                .and_then(Option::as_mut)
-            else {
-                break;
+fn truncate_call_arguments_to_fit(items: &mut [ResponseItem], mut overage_bytes: usize) {
+    // As the overage falls, max_bytes can only grow. A marker that didn't save
+    // space earlier cannot become smaller, so each call needs just one visit.
+    for item in items {
+        let Some(metadata) = item
+            .internal_chat_message_metadata_passthrough_mut()
+            .and_then(Option::as_mut)
+        else {
+            continue;
+        };
+        for call in metadata.executed_tool_calls.iter_mut().flatten() {
+            if call.truncation().is_some() {
+                continue;
+            }
+            let original_bytes = serialized_json_bytes(&call.arguments).unwrap_or(usize::MAX);
+            let truncated = ExecutedToolCallArguments::Truncated {
+                truncation: ExecutedToolCallTruncation {
+                    original_bytes,
+                    max_bytes: original_bytes.saturating_sub(overage_bytes),
+                    omitted_calls: None,
+                    original_name_bytes: None,
+                },
             };
-            let mut arguments_changed = false;
-            for call in metadata.executed_tool_calls.iter_mut().flatten() {
-                if call.truncation().is_some() {
-                    continue;
-                }
-                let original_bytes = serialized_json_bytes(&call.arguments).unwrap_or(usize::MAX);
-                let truncated = ExecutedToolCallArguments::Truncated {
-                    truncation: ExecutedToolCallTruncation {
-                        original_bytes,
-                        max_bytes: original_bytes.saturating_sub(overage_bytes),
-                        omitted_calls: None,
-                        original_name_bytes: None,
-                    },
-                };
-                let truncated_bytes = serialized_json_bytes(&truncated).unwrap_or(usize::MAX);
-                if truncated_bytes < original_bytes {
-                    call.arguments = truncated;
-                    arguments_changed = true;
-                    break;
+            let truncated_bytes = serialized_json_bytes(&truncated).unwrap_or(usize::MAX);
+            if truncated_bytes < original_bytes {
+                call.arguments = truncated;
+                // Only the serialized value of the arguments field changes.
+                overage_bytes = overage_bytes.saturating_sub(original_bytes - truncated_bytes);
+                if overage_bytes == 0 {
+                    return;
                 }
             }
-            if !arguments_changed {
-                break;
-            }
-            overage_bytes = metadata_bytes(items).saturating_sub(max_metadata_bytes);
         }
     }
 }

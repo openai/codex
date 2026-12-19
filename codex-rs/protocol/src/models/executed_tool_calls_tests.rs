@@ -657,6 +657,48 @@ fn message_budget_preserves_call_inventory_when_arguments_are_truncated() {
 }
 
 #[test]
+fn message_budget_carries_argument_savings_across_outputs() {
+    let arguments = json!({"payload": "é\"".repeat(256)});
+    let argument_bytes = serde_json::to_vec(&arguments).unwrap().len();
+    let mut items = [output("first"), output("second")];
+    items[0].append_executed_tool_calls(vec![
+        ExecutedToolCall::new("first".to_string(), arguments.clone()),
+        ExecutedToolCall::new("small".to_string(), json!({})),
+    ]);
+    items[1].append_executed_tool_calls(vec![
+        ExecutedToolCall::new("second".to_string(), arguments.clone()),
+        ExecutedToolCall::new("kept".to_string(), arguments),
+    ]);
+    for item in &mut items {
+        item.set_tool_call_cell_id("cell");
+        item.mark_tool_calls_complete();
+    }
+
+    let mut expected = items.clone();
+    first_executed_tool_call(&mut expected[0])
+        .unwrap()
+        .set_truncation(
+            argument_bytes,
+            /*max_bytes*/ 0,
+            /*omitted_calls*/ None,
+        );
+    // Even after the first replacement, the message needs to shed 256 more bytes.
+    let remaining_overage = 256;
+    let budget = metadata_bytes(&expected) - remaining_overage;
+    first_executed_tool_call(&mut expected[1])
+        .unwrap()
+        .set_truncation(
+            argument_bytes,
+            argument_bytes - remaining_overage,
+            /*omitted_calls*/ None,
+        );
+
+    bound_executed_tool_calls_for_message(&mut items, budget);
+    assert_eq!(items, expected);
+    assert!(metadata_bytes(&items) <= budget);
+}
+
+#[test]
 fn inventory_loss_still_clears_completeness() {
     for (omitted_calls, original_name_bytes) in [(Some(1), None), (None, Some(20))] {
         let mut call = ExecutedToolCall::new("test_tool".to_string(), serde_json::json!({}));
