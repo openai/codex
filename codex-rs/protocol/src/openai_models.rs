@@ -565,6 +565,11 @@ pub struct ModelInfo {
     /// Abbreviate host skill paths when enabled. If absent, use the runtime feature setting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compress_skill_paths: Option<bool>,
+    /// Opaque refresh hint for this row. Only the catalog ETag can renew the cache.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    #[ts(skip)]
+    pub model_etag: Option<String>,
     /// Omit host skill paths when skills.read is available. If absent, use the runtime feature setting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pathless_host_skills: Option<bool>,
@@ -1380,6 +1385,7 @@ mod tests {
             multi_agent_tools_in_code_mode: None,
             code_mode_all_tools_schema: None,
             compress_skill_paths: None,
+            model_etag: None,
             pathless_host_skills: None,
         }
     }

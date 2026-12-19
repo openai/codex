@@ -1305,19 +1305,12 @@ async fn run_websocket_response_stream(
                     timing_log_context,
                 );
                 if event.kind() == "codex.response.metadata"
-                    && let Some(etag) =
-                        event
-                            .headers
-                            .as_ref()
-                            .and_then(Value::as_object)
-                            .and_then(|headers| {
-                                json_headers_to_http_headers(headers)
-                                    .get(X_MODELS_ETAG_HEADER)
-                                    .and_then(|value| value.to_str().ok())
-                                    .map(str::to_string)
-                            })
+                    && let Some(headers) = event.headers.as_ref().and_then(Value::as_object)
+                    && let Some(hint) = crate::responses_headers::model_refresh_hint(
+                        &json_headers_to_http_headers(headers),
+                    )
                 {
-                    let _ = tx_event.send(Ok(ResponseEvent::ModelsEtag(etag))).await;
+                    let _ = tx_event.send(Ok(hint)).await;
                 }
                 if let Some(response_turn_state) = event.turn_state()
                     && let Some(turn_state) = turn_state

@@ -2,6 +2,7 @@
 
 use super::*;
 use codex_http_client::OutboundProxyPolicy;
+use codex_models_manager::EtagHint;
 use codex_models_manager::manager::ModelsManager;
 use codex_models_manager::manager::OpenAiModelsManager;
 use codex_models_manager::manager::RefreshStrategy;
@@ -174,7 +175,10 @@ async fn originator_catalogs_are_isolated_and_reused_from_disk() {
                     .await,
             );
             scoped
-                .refresh_if_new_etag(format!("\"{originator}\""), client.clone())
+                .refresh_if_new_etag(
+                    EtagHint::Catalog(format!("\"{originator}\"")),
+                    client.clone(),
+                )
                 .await;
         }
         assert_eq!(actual, catalogs);

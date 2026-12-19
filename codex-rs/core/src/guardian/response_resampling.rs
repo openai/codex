@@ -91,7 +91,8 @@ impl ResponseResampling {
             | ResponseEvent::GuardianAssessment(_)
             | ResponseEvent::ServerReasoningIncluded(_)
             | ResponseEvent::RateLimits(_)
-            | ResponseEvent::ModelsEtag(_) => {}
+            | ResponseEvent::ModelsEtag(_)
+            | ResponseEvent::ModelEtag(_) => {}
         }
         Some(event)
     }

@@ -112,10 +112,10 @@ impl ModelsManager for GatedModelsManager {
 
     fn refresh_if_new_etag(
         &self,
-        etag: String,
+        hint: codex_models_manager::EtagHint,
         factory: HttpClientFactory,
     ) -> ModelsManagerFuture<'_, ()> {
-        self.inner.refresh_if_new_etag(etag, factory)
+        self.inner.refresh_if_new_etag(hint, factory)
     }
 
     fn get_model_info<'a>(

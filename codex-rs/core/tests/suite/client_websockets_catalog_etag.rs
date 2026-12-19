@@ -35,7 +35,11 @@ async fn handshake_models_etag_is_delivered_once_per_connection(warmup: bool) {
             close_after_requests: true,
         },
         WebSocketConnectionConfig {
-            requests: vec![vec![ev_response_created("resp-3"), ev_completed("resp-3")]],
+            requests: vec![vec![
+                json!({"type":"codex.response.metadata", "headers":{"x-model-etag":"single"}}),
+                ev_response_created("resp-3"),
+                ev_completed("resp-3"),
+            ]],
             response_headers: vec![("x-models-etag".into(), "reconnect-etag".into())],
             accept_delay: None,
             close_after_requests: true,
@@ -63,6 +67,7 @@ async fn handshake_models_etag_is_delivered_once_per_connection(warmup: bool) {
     }
 
     let mut etags_by_request = Vec::new();
+    let mut model_hints = Vec::new();
     for request_index in 0..3 {
         let mut stream = session
             .stream(
@@ -82,6 +87,7 @@ async fn handshake_models_etag_is_delivered_once_per_connection(warmup: bool) {
         while let Some(event) = stream.next().await {
             match event {
                 Ok(ResponseEvent::ModelsEtag(etag)) => etags.push(etag),
+                Ok(ResponseEvent::ModelEtag(etag)) => model_hints.push((request_index, etag)),
                 Ok(ResponseEvent::Completed { .. }) => break,
                 Err(error) => {
                     assert_eq!(
@@ -105,6 +111,7 @@ async fn handshake_models_etag_is_delivered_once_per_connection(warmup: bool) {
             vec!["reconnect-etag"],
         ]
     );
+    assert_eq!(model_hints, vec![(2, "single".to_string())]);
     assert_eq!(server.handshakes().len(), 2);
     server.shutdown().await;
 }

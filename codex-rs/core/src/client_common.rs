@@ -185,7 +185,8 @@ pub(crate) fn sampling_output(event: &ResponseEvent) -> SamplingOutput {
         | ResponseEvent::SafetyBuffering(_)
         | ResponseEvent::ServerReasoningIncluded(_)
         | ResponseEvent::RateLimits(_)
-        | ResponseEvent::ModelsEtag(_) => return SamplingOutput::Status,
+        | ResponseEvent::ModelsEtag(_)
+        | ResponseEvent::ModelEtag(_) => return SamplingOutput::Status,
         ResponseEvent::Created { .. }
         | ResponseEvent::TurnModerationMetadata(_)
         | ResponseEvent::GuardianAssessment(_)

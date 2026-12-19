@@ -53,11 +53,7 @@ pub fn spawn_response_stream(
     turn_state: Option<Arc<OnceLock<String>>>,
 ) -> ResponseStream {
     let rate_limit_snapshots = parse_all_rate_limits(&stream_response.headers);
-    let models_etag = stream_response
-        .headers
-        .get("X-Models-Etag")
-        .and_then(|v| v.to_str().ok())
-        .map(ToString::to_string);
+    let refresh_hint = crate::responses_headers::model_refresh_hint(&stream_response.headers);
     let server_model = stream_response
         .headers
         .get(OPENAI_MODEL_HEADER)
@@ -92,8 +88,8 @@ pub fn spawn_response_stream(
         for snapshot in rate_limit_snapshots {
             let _ = tx_event.send(Ok(ResponseEvent::RateLimits(snapshot))).await;
         }
-        if let Some(etag) = models_etag {
-            let _ = tx_event.send(Ok(ResponseEvent::ModelsEtag(etag))).await;
+        if let Some(hint) = refresh_hint {
+            let _ = tx_event.send(Ok(hint)).await;
         }
         if reasoning_included {
             let _ = tx_event
@@ -1780,6 +1776,50 @@ mod tests {
                 "first event mismatch in case {}",
                 case.name
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn etag_headers_preserve_scope_and_prefer_the_full_hint() {
+        let completed = json!({
+            "type": "response.completed",
+            "response": { "id": "resp-1" }
+        });
+        for both in [false, true] {
+            let mut headers = HeaderMap::new();
+            headers.insert("x-model-etag", HeaderValue::from_static("row"));
+            if both {
+                headers.insert("x-models-etag", HeaderValue::from_static("catalog"));
+            }
+            let sse = format!("event: response.completed\ndata: {completed}\n\n");
+            let stream = spawn_response_stream(
+                StreamResponse {
+                    status: StatusCode::OK,
+                    headers,
+                    bytes: Box::pin(stream::iter([Ok(Bytes::from(sse))])),
+                },
+                idle_timeout(),
+                /*telemetry*/ None,
+                /*turn_state*/ None,
+            );
+            let mut events = stream
+                .try_collect::<Vec<_>>()
+                .await
+                .expect("valid SSE stream");
+            events.retain(|event| !matches!(event, ResponseEvent::RateLimits(_)));
+            if both {
+                assert_matches!(
+                    events.as_slice(),
+                    [ResponseEvent::ModelsEtag(tag), ResponseEvent::Completed { .. }]
+                        if tag == "catalog"
+                );
+            } else {
+                assert_matches!(
+                    events.as_slice(),
+                    [ResponseEvent::ModelEtag(tag), ResponseEvent::Completed { .. }]
+                        if tag == "row"
+                );
+            }
         }
     }
 
