@@ -1317,6 +1317,84 @@ impl RemoteMarketplaceFixture {
     }
 }
 
+fn expected_remote_installation(enabled: bool) -> Value {
+    json!({"installed": [{
+        "pluginId": PLUGIN_KEY, "name": "sample", "marketplaceName": MARKETPLACE,
+        "version": "1.2.3", "installed": true, "enabled": enabled,
+        "source": {"source": "remote", "id": REMOTE_ID},
+        "installPolicy": "AVAILABLE", "authPolicy": "ON_USE"
+    }], "available": []})
+}
+
+#[tokio::test]
+async fn remote_plugin_list_json_reads_only_the_installed_inventory() -> Result<()> {
+    let fixture = RemoteMarketplaceFixture::new().await?;
+    fixture.server.reset().await;
+    Mock::given(path("/backend-api/ps/plugins/list"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&fixture.server)
+        .await;
+    let mut plugin = fixture.plugin.clone();
+    plugin["enabled"] = json!(true);
+    Mock::given(path("/backend-api/ps/plugins/installed"))
+        .and(query_param("scope", "GLOBAL"))
+        .and(query_param("includeDisplayAssets", "false"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "plugins": [plugin], "pagination": {"next_page_token": null}
+        })))
+        .expect(2)
+        .mount(&fixture.server)
+        .await;
+
+    let listed = fixture
+        .success(&["plugin", "list", "--marketplace", MARKETPLACE, "--json"])
+        .await?;
+    assert_eq!(
+        serde_json::from_str::<Value>(&listed)?,
+        expected_remote_installation(/*enabled*/ true)
+    );
+
+    let listed = fixture
+        .success(&[
+            "-c",
+            &format!("plugins.{PLUGIN_KEY}.enabled=false"),
+            "plugin",
+            "list",
+            "--json",
+        ])
+        .await?;
+    assert_eq!(
+        serde_json::from_str::<Value>(&listed)?,
+        expected_remote_installation(/*enabled*/ false)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn remote_plugin_list_json_falls_back_to_catalog_for_missing_version() -> Result<()> {
+    let fixture = RemoteMarketplaceFixture::new().await?;
+    let mut plugin = fixture.plugin.clone();
+    plugin["enabled"] = json!(false);
+    plugin["release"]["version"] = Value::Null;
+    Mock::given(path("/backend-api/ps/plugins/installed"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "plugins": [plugin], "pagination": {"next_page_token": null}
+        })))
+        .expect(1)
+        .mount(&fixture.server)
+        .await;
+
+    let listed = fixture
+        .success(&["plugin", "list", "-m", MARKETPLACE, "--json"])
+        .await?;
+    assert_eq!(
+        serde_json::from_str::<Value>(&listed)?,
+        expected_remote_installation(/*enabled*/ false)
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn remote_plugin_listing_replaces_local_curated_catalog() -> Result<()> {
     let fixture = RemoteMarketplaceFixture::new().await?;
@@ -1341,12 +1419,7 @@ async fn remote_plugin_listing_replaces_local_curated_catalog() -> Result<()> {
         .await?;
     assert_eq!(
         serde_json::from_str::<Value>(&listed)?,
-        json!({"installed": [{
-            "pluginId": PLUGIN_KEY, "name": "sample", "marketplaceName": MARKETPLACE,
-            "version": "1.2.3", "installed": true, "enabled": true,
-            "source": {"source": "remote", "id": REMOTE_ID},
-            "installPolicy": "AVAILABLE", "authPolicy": "ON_USE"
-        }], "available": []})
+        expected_remote_installation(/*enabled*/ true)
     );
     let table = fixture.success(&["plugin", "list"]).await?;
     insta::assert_snapshot!(table, @r"
@@ -1361,12 +1434,13 @@ async fn remote_plugin_listing_replaces_local_curated_catalog() -> Result<()> {
     let mut config = std::fs::read_to_string(&config_path)?;
     config.push_str(&format!("\n[plugins.\"{PLUGIN_KEY}\"]\nenabled = false\n"));
     std::fs::write(config_path, config)?;
-    let mut expected: Value = serde_json::from_str(&listed)?;
-    expected["installed"][0]["enabled"] = json!(false);
     let disabled = fixture
         .success(&["plugin", "list", "--available", "--json"])
         .await?;
-    assert_eq!(serde_json::from_str::<Value>(&disabled)?, expected);
+    assert_eq!(
+        serde_json::from_str::<Value>(&disabled)?,
+        expected_remote_installation(/*enabled*/ false)
+    );
     let table = fixture.success(&["plugin", "list"]).await?;
     assert!(table.contains("installed, disabled"), "{table}");
 
@@ -1387,7 +1461,7 @@ async fn remote_plugin_listing_preserves_local_curated_only_when_fetch_fails() -
     for status in [200, 403] {
         let fixture = RemoteMarketplaceFixture::new().await?;
         fixture.server.reset().await;
-        let local_plugin = fixture.write_local_curated_marketplace()?;
+        let mut local_plugin = fixture.write_local_curated_marketplace()?;
         let response = ResponseTemplate::new(status).set_body_json(json!({
             "plugins": [], "pagination": {"next_page_token": null}
         }));
@@ -1408,11 +1482,29 @@ async fn remote_plugin_listing_preserves_local_curated_only_when_fetch_fails() -
         let available = if status == 200 {
             Vec::new()
         } else {
-            vec![local_plugin]
+            vec![local_plugin.clone()]
         };
         assert_eq!(
             serde_json::from_str::<Value>(&listed)?,
             json!({"installed": [], "available": available}),
+            "catalog response status: {status}"
+        );
+
+        fixture
+            .success(&["plugin", "add", "sample@openai-curated"])
+            .await?;
+        let listed = fixture.success(&["plugin", "list", "--json"]).await?;
+        local_plugin["installed"] = json!(true);
+        local_plugin["enabled"] = json!(true);
+        local_plugin["version"] = json!("local-curated");
+        let installed = if status == 200 {
+            Vec::new()
+        } else {
+            vec![local_plugin]
+        };
+        assert_eq!(
+            serde_json::from_str::<Value>(&listed)?,
+            json!({"installed": installed, "available": []}),
             "catalog response status: {status}"
         );
     }

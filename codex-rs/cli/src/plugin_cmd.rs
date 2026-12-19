@@ -21,6 +21,7 @@ use codex_core_plugins::RemotePluginInstallRequest;
 use codex_core_plugins::allowed_configured_marketplace_names;
 use codex_core_plugins::installed_marketplaces::marketplace_install_root;
 use codex_core_plugins::installed_marketplaces::resolve_configured_marketplace_root;
+use codex_core_plugins::is_openai_curated_marketplace_name;
 use codex_core_plugins::marketplace::MarketplaceListError;
 use codex_core_plugins::marketplace::MarketplacePluginAuthPolicy;
 use codex_core_plugins::marketplace::MarketplacePluginInstallPolicy;
@@ -157,6 +158,7 @@ pub async fn run_plugin_add(overrides: &CliConfigOverrides, args: AddPluginArgs)
         let mut listing = fetch_remote_marketplaces(
             &context,
             Some(&selection.marketplace_name),
+            RemoteMarketplaceSource::Global,
             RemotePluginCatalogCacheMode::PreferFreshCache,
         )
         .await?;
@@ -171,6 +173,7 @@ pub async fn run_plugin_add(overrides: &CliConfigOverrides, args: AddPluginArgs)
             listing = fetch_remote_marketplaces(
                 &context,
                 Some(&selection.marketplace_name),
+                RemoteMarketplaceSource::Global,
                 RemotePluginCatalogCacheMode::ForceRefetch,
             )
             .await?;
@@ -266,9 +269,23 @@ impl JsonPluginAddOutput {
 
 pub async fn run_plugin_list(overrides: &CliConfigOverrides, args: ListPluginsArgs) -> Result<()> {
     let context = load_plugin_command_context(overrides, args.marketplace_name.as_deref()).await?;
+    // An unqualified list falls back to local curated installs if the global catalog fails.
+    let needs_curated_fallback = args.marketplace_name.is_none()
+        && context.plugins_input.plugins.plugins.keys().any(|key| {
+            PluginId::parse(key)
+                .is_ok_and(|id| is_openai_curated_marketplace_name(&id.marketplace_name))
+        });
+    let source = if args.json {
+        RemoteMarketplaceSource::GlobalInventory {
+            include_directory: args.available || needs_curated_fallback,
+        }
+    } else {
+        RemoteMarketplaceSource::Global
+    };
     let remote_listing = fetch_remote_marketplaces(
         &context,
         args.marketplace_name.as_deref(),
+        source,
         RemotePluginCatalogCacheMode::PreferFreshCache,
     )
     .await?;
@@ -887,6 +904,7 @@ struct RemoteMarketplaceListing {
 async fn fetch_remote_marketplaces(
     context: &PluginCommandContext,
     marketplace_name: Option<&str>,
+    source: RemoteMarketplaceSource,
     cache_mode: RemotePluginCatalogCacheMode,
 ) -> Result<RemoteMarketplaceListing> {
     if marketplace_name.is_some_and(|name| name != REMOTE_GLOBAL_MARKETPLACE_NAME) {
@@ -911,7 +929,7 @@ async fn fetch_remote_marketplaces(
         remote::fetch_remote_marketplaces(
             &service,
             auth,
-            &[RemoteMarketplaceSource::Global],
+            &[source],
             /*catalog_cache_root*/ Some(context.codex_home.as_path()),
             cache_mode,
         )

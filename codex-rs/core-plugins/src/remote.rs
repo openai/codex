@@ -164,6 +164,11 @@ pub struct RemoteMarketplace {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RemoteMarketplaceSource {
     Global,
+    /// Global installations in remote ID order, without display assets.
+    GlobalInventory {
+        /// Include available entries in catalog order. Otherwise only look up missing versions.
+        include_directory: bool,
+    },
     CreatedByMeRemote,
     WorkspaceDirectory,
     SharedWithMe,
@@ -435,6 +440,69 @@ pub async fn fetch_remote_marketplaces(
                     /*include_installed_only*/ true,
                 )? {
                     marketplaces.push(marketplace);
+                }
+            }
+            RemoteMarketplaceSource::GlobalInventory { include_directory } => {
+                let scope = RemotePluginScope::Global;
+                let directory = fetch_directory_plugins_for_scope_with_cache(
+                    catalog_cache_root,
+                    config,
+                    auth,
+                    scope,
+                    /*collection*/ None,
+                    catalog_cache_mode,
+                );
+                let installed = fetch_installed_plugins(
+                    config,
+                    auth,
+                    RemoteInstalledPluginScope::Single(scope),
+                    /*include_download_urls*/ false,
+                    InstalledPluginDisplayAssets::Skip,
+                );
+                let (directory, installed) = if *include_directory {
+                    tokio::try_join!(directory, installed)?
+                } else {
+                    let installed = installed.await?;
+                    let directory = if installed
+                        .iter()
+                        .any(|item| item.plugin.release.version.is_none())
+                    {
+                        directory.await?
+                    } else {
+                        DirectoryPluginsFetchOutcome::default()
+                    };
+                    (directory, installed)
+                };
+                if directory.cache_refresh_needed {
+                    catalog_cache_refresh_scopes.insert(scope);
+                }
+                catalog_cache_used |= directory.catalog_cache_used;
+
+                // Keep inventory metadata and order independent of directory availability and rank.
+                let mut installed_by_id = BTreeMap::new();
+                for item in installed {
+                    let summary = build_remote_plugin_summary(&item.plugin, Some(&item))?;
+                    installed_by_id.insert(item.plugin.id, summary);
+                }
+                let mut plugins = Vec::new();
+                for plugin in directory.plugins {
+                    if let Some(summary) = installed_by_id.get_mut(&plugin.id) {
+                        if summary.version.is_none() {
+                            summary.version = plugin.release.version;
+                        }
+                    } else if *include_directory {
+                        plugins.push(build_remote_plugin_summary(
+                            &plugin, /*installed_plugin*/ None,
+                        )?);
+                    }
+                }
+                plugins.extend(installed_by_id.into_values());
+                if !plugins.is_empty() {
+                    marketplaces.push(RemoteMarketplace {
+                        name: scope.marketplace_name().to_string(),
+                        display_name: scope.marketplace_display_name().to_string(),
+                        plugins,
+                    });
                 }
             }
             RemoteMarketplaceSource::CreatedByMeRemote => {
@@ -1629,6 +1697,7 @@ fn normalize_remote_default_prompt(prompt: &str) -> Option<String> {
     Some(prompt.to_string())
 }
 
+#[derive(Default)]
 struct DirectoryPluginsFetchOutcome {
     plugins: Vec<RemotePluginDirectoryItem>,
     cache_refresh_needed: bool,
