@@ -18,6 +18,17 @@ use ratatui::text::Line;
 
 const SPEND_LIMIT_WARNING_THRESHOLDS: [i32; 2] = [70, 85];
 
+pub(super) fn warnings_hidden() -> bool {
+    #[cfg(test)]
+    if crate::test_support::HIDE_USAGE_LIMIT_WARNINGS
+        .try_get()
+        .is_ok()
+    {
+        return true;
+    }
+    codex_statsig::Gate::new("codex-app-hide-usage-limit-warnings").is_enabled()
+}
+
 #[derive(Default)]
 pub(super) struct UsageNoticeState {
     primary: Option<RateLimitWindow>,
@@ -243,6 +254,7 @@ impl ChatWidget {
             && warning
                 .as_ref()
                 .is_none_or(|state| threshold > state.threshold)
+            && !warnings_hidden()
         {
             *warning = Some(SpendWarning {
                 provider_id,
@@ -273,6 +285,7 @@ impl ChatWidget {
         }
         self.usage_notice_state
             .line(width, Local::now(), self.clock_format)
+            .filter(|_| !warnings_hidden())
     }
 
     pub(crate) fn start_usage_notice_read(&mut self, request_id: u64) {

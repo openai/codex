@@ -53,6 +53,7 @@ impl App {
                 .chat_widget
                 .current_plan_type()
                 .is_some_and(PlanType::supports_thread_usage)
+            || crate::analytics::member_usage_hidden()
         {
             return;
         }
@@ -202,7 +203,9 @@ pub(super) fn usage_lines(
     if !tokens.is_empty() {
         lines.push(vec!["Tokens: ".dim(), tokens.join(" · ").into()].into());
     }
-    if let Some(estimate) = &usage.estimate {
+    if let Some(estimate) = &usage.estimate
+        && !crate::analytics::member_usage_hidden()
+    {
         let mut values = Vec::new();
         if !plan_type.is_some_and(PlanType::has_native_usd_thread_usage)
             && estimate.estimated_usage_credits_micros >= 0

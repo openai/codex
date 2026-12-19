@@ -1360,6 +1360,9 @@ impl App {
                 self.chat_widget
                     .finish_add_credits_nudge_email_request(request_id, result);
             }
+            AppEvent::OpenAnalytics { .. } if crate::analytics::member_usage_hidden() => {
+                self.chat_widget.add_error_message("Usage analytics are unavailable.".into());
+            }
             AppEvent::OpenAnalytics { view: summary_view } => {
                 tui.enter_alt_screen()?;
                 let mut view = self.retained_analytics.take().unwrap_or_else(|| {

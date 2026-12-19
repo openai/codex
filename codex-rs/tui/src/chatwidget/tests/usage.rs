@@ -22,6 +22,27 @@ async fn usage_menu_opens_analytics() {
     assert_matches!(rx.try_recv(), Ok(AppEvent::OpenAnalytics { view: None }));
 }
 
+#[tokio::test]
+async fn hidden_member_usage_keeps_resets_and_quota_available() {
+    let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+    set_chatgpt_auth(&mut chat);
+
+    crate::test_support::HIDE_MEMBER_USAGE.sync_scope((), || {
+        chat.dispatch_command(SlashCommand::Usage);
+        let menu = render_bottom_popup(&chat, /*width*/ 80);
+        insta::assert_snapshot!(menu.split_whitespace().collect::<Vec<_>>().join(" "), @"Usage › 1. Redeem reset Check availability enter open · esc back");
+        chat.handle_key_event(KeyCode::Enter.into());
+        assert_matches!(rx.try_recv(), Ok(AppEvent::OpenRateLimitResetCredits));
+
+        chat.thread_id = Some(ThreadId::new());
+        chat.plan_type = Some(PlanType::Business);
+        chat.dispatch_command(SlashCommand::Status);
+        assert_eq!(chat.active_status.upgrade().unwrap().usage_url(), None);
+        assert_matches!(rx.try_recv(), Ok(AppEvent::RefreshRateLimits { .. }));
+        assert!(rx.try_recv().is_err());
+    });
+}
+
 fn reset_credits(available_count: i64) -> RateLimitResetCreditsSummary {
     RateLimitResetCreditsSummary {
         available_count,

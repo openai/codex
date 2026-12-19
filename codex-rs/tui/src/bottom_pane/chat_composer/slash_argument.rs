@@ -40,7 +40,9 @@ pub(super) fn choices(command: SlashCommand) -> &'static [&'static str] {
     match command {
         SlashCommand::Raw => &["on", "off"],
         SlashCommand::Ide => &["on", "off", "status"],
-        SlashCommand::Usage => &["daily", "weekly", "cumulative"],
+        SlashCommand::Usage if !crate::analytics::member_usage_hidden() => {
+            &["daily", "weekly", "cumulative"]
+        }
         SlashCommand::Voice => &["settings", "mute", "stop"],
         SlashCommand::Keymap => &["debug"],
         SlashCommand::Goal => crate::bottom_pane::slash_commands::GOAL_CONTROLS,

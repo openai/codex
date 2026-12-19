@@ -15,7 +15,9 @@ const RATE_LIMIT_RESET_CONFIRMATION_VIEW_ID: &str = "rate-limit-reset-confirmati
 
 impl ChatWidget {
     pub(super) fn usage_command_available(&self) -> bool {
-        self.has_codex_backend_auth && self.rate_limit_source() == Some(RateLimitSource::Account)
+        self.has_codex_backend_auth
+            && self.rate_limit_source() == Some(RateLimitSource::Account)
+            && (self.usage_menu_supports_resets() || !crate::analytics::member_usage_hidden())
     }
 
     // A gateway can use ChatGPT sign-in, but account resets don't apply to gateway spend.
@@ -54,6 +56,7 @@ impl ChatWidget {
     }
 
     pub(super) fn usage_menu_params(&self, today: chrono::NaiveDate) -> SelectionViewParams {
+        let show_analytics = !crate::analytics::member_usage_hidden();
         let show_resets = self.usage_menu_supports_resets();
         let subtitle = if show_resets {
             "Account usage and resets."
@@ -63,9 +66,12 @@ impl ChatWidget {
         let mut menu = SelectionViewParams {
             view_id: Some(USAGE_MENU_VIEW_ID),
             title: Some("Usage".to_string()),
-            subtitle: Some(subtitle.to_string()),
+            subtitle: show_analytics.then(|| subtitle.to_string()),
             footer_hint: Some(usage_hint_line(&self.bottom_pane.list_keymap(), "open")),
-            items: vec![SelectionItem {
+            ..SelectionViewParams::picker()
+        };
+        if show_analytics {
+            menu.items.push(SelectionItem {
                 name: "View analytics".to_string(),
                 description: Some("Usage history".to_string()),
                 actions: vec![Box::new(|tx| {
@@ -73,9 +79,8 @@ impl ChatWidget {
                 })],
                 dismiss_on_select: true,
                 ..Default::default()
-            }],
-            ..SelectionViewParams::picker()
-        };
+            });
+        }
         if show_resets {
             let (enabled, description) = match self.available_rate_limit_reset_credits {
                 Some(count) if count > 0 => (true, format!("{count} available")),

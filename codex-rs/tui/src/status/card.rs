@@ -91,7 +91,8 @@ enum StatusLayout {
 
 impl StatusReport {
     pub(crate) fn usage_url(&self) -> Option<&'static str> {
-        self.show_chatgpt_usage_link.then_some(CHATGPT_USAGE_URL)
+        (self.uses_chatgpt_quota && !crate::analytics::member_usage_hidden())
+            .then_some(CHATGPT_USAGE_URL)
     }
 
     pub(crate) fn copy_text(&self) -> String {
@@ -149,7 +150,7 @@ pub(crate) struct StatusReport {
     collaboration_mode: Option<String>,
     model_provider: Option<String>,
     remote_connection: Option<RemoteConnectionStatus>,
-    show_chatgpt_usage_link: bool,
+    uses_chatgpt_quota: bool,
     thread_name: Option<String>,
     session_id: Option<String>,
     forked_from: Option<String>,
@@ -250,7 +251,7 @@ impl StatusReport {
         config: &Config,
         model_id: String,
         confirmed_permissions: Option<&ConfirmedPermissions>,
-        requires_openai_auth: bool,
+        uses_chatgpt_quota: bool,
         model_provider_id: Option<&str>,
         remote_connection: Option<&RemoteConnectionStatus>,
         account_display: Option<&StatusAccountDisplay>,
@@ -310,7 +311,6 @@ impl StatusReport {
                 )
             })
             .unwrap_or_else(|| "Unknown".into());
-        let show_chatgpt_usage_link = requires_openai_auth;
         let mut account = compose_account_display(account_display);
         let workspace_matches_provider = if remote_connection.is_some() {
             // A connected server owns the provider definitions; only the built-in ID is certain.
@@ -373,7 +373,7 @@ impl StatusReport {
             collaboration_mode: collaboration_mode.map(ToString::to_string),
             model_provider,
             remote_connection: remote_connection.cloned(),
-            show_chatgpt_usage_link,
+            uses_chatgpt_quota,
             thread_name,
             session_id,
             forked_from,
@@ -800,8 +800,14 @@ impl StatusReport {
         if self.token_usage.context_window.is_some() {
             push_label(&mut labels, &mut seen, "Context window");
         }
-        self.collect_rate_limit_labels(&rate_limit_state, &mut seen, &mut labels);
-        self.thread_usage.push_labels(&mut labels, &mut seen);
+        let show_member_usage = !crate::analytics::member_usage_hidden();
+        let show_rate_limits = !self.uses_chatgpt_quota || show_member_usage;
+        if show_rate_limits {
+            self.collect_rate_limit_labels(&rate_limit_state, &mut seen, &mut labels);
+        }
+        if show_member_usage {
+            self.thread_usage.push_labels(&mut labels, &mut seen);
+        }
 
         // The panel supplies its own gutter and limits long labels to leave room for values.
         let (max_label_width, field_indent) = if tabbed {
@@ -906,11 +912,15 @@ impl StatusReport {
             overview.push(formatter.row_with_value("Context window", spans, value));
         }
 
-        overview.extend(self.rate_limit_rows(&rate_limit_state, available_width, &formatter));
-        let thread_usage_rows = self.thread_usage.rows(&formatter, value_width);
-        if !thread_usage_rows.is_empty() {
-            overview.push(ReportRow::spacer());
-            overview.extend(thread_usage_rows);
+        if show_rate_limits {
+            overview.extend(self.rate_limit_rows(&rate_limit_state, available_width, &formatter));
+        }
+        if show_member_usage {
+            let thread_usage_rows = self.thread_usage.rows(&formatter, value_width);
+            if !thread_usage_rows.is_empty() {
+                overview.push(ReportRow::spacer());
+                overview.extend(thread_usage_rows);
+            }
         }
 
         // Leave room for the two-column title mark even in a tiny terminal.
@@ -929,12 +939,12 @@ impl StatusReport {
             );
             rendered.push(Line::default());
             // Providers such as Bedrock manage limits and billing elsewhere.
-            if self.show_chatgpt_usage_link {
+            if let Some(usage_url) = self.usage_url() {
                 rendered.extend(word_wrap_lines(
                     [
                         Line::from(vec![
                             "Visit ".fg(accent_color()),
-                            CHATGPT_USAGE_URL.fg(accent_color()).underlined(),
+                            usage_url.fg(accent_color()).underlined(),
                             " for up-to-date".fg(accent_color()),
                         ]),
                         "information on rate limits and credits"

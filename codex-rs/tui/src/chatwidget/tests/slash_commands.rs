@@ -1987,6 +1987,12 @@ async fn usage_command_on_a_chatgpt_gateway_opens_account_analytics_without_rese
     assert!(render_bottom_popup(&chat, /*width*/ 80).contains("Redeem reset"));
     chat.set_model_provider("gateway");
     assert!(chat.no_modal_or_popup_active());
+    crate::test_support::HIDE_MEMBER_USAGE.sync_scope((), || {
+        submit_composer_text(&mut chat, "/usage");
+        assert!(chat.no_modal_or_popup_active());
+        let cells = drain_insert_history(&mut rx);
+        assert!(lines_to_single_string(&cells[0]).contains("Usage analytics are unavailable."));
+    });
 
     let request_id = chat.start_rate_limit_reset_startup_check();
     chat.finish_rate_limit_reset_hint_refresh(

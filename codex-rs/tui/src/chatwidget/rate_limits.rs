@@ -486,7 +486,7 @@ impl ChatWidget {
 
             self.cache_rate_limit_snapshot(limit_id, &snapshot, source);
 
-            if !warnings.is_empty() {
+            if !warnings.is_empty() && !usage_notice::warnings_hidden() {
                 for mut warning in warnings {
                     if !matches!(source, RateLimitSnapshotSource::ProviderTurn) {
                         warning.push_str(" Run /status for a breakdown.");
@@ -605,6 +605,7 @@ impl ChatWidget {
             .notices
             .hide_rate_limit_model_nudge
             .unwrap_or(false)
+            || usage_notice::warnings_hidden()
     }
 
     pub(super) fn maybe_show_pending_rate_limit_prompt(&mut self) {

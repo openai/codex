@@ -1584,6 +1584,43 @@ async fn rate_limit_switch_prompt_skips_when_on_lower_cost_model() {
 }
 
 #[tokio::test]
+async fn hidden_usage_limit_warnings_skip_history_footer_and_model_switch() {
+    let (mut chat, mut events, _) = make_chatwidget_manual(Some("gpt-5")).await;
+    chat.has_chatgpt_account = true;
+    crate::test_support::HIDE_USAGE_LIMIT_WARNINGS.sync_scope((), || {
+        chat.on_rate_limit_snapshot(Some(snapshot(/*percent*/ 95.0)));
+        assert!(chat.usage_notice(/*width*/ 88).is_none());
+        assert!(drain_insert_history_transcript(&mut events).is_empty());
+        assert!(matches!(
+            chat.rate_limit_switch_prompt,
+            RateLimitSwitchPromptState::Idle
+        ));
+    });
+}
+
+#[tokio::test]
+async fn hidden_usage_limit_warnings_keep_tracking_monthly_usage() {
+    let (mut chat, mut events, _) = make_chatwidget_manual(/*model_override*/ None).await;
+    chat.config.model_provider_id = "gateway".into();
+    let mut usage = snapshot(/*percent*/ 0.0);
+    crate::test_support::HIDE_USAGE_LIMIT_WARNINGS.sync_scope((), || {
+        usage.individual_limit = Some(SpendControlLimitSnapshot {
+            unit: SpendControlUnit::Usd,
+            used: "85.00".into(),
+            limit: "100.00".into(),
+            remaining_percent: 15,
+            resets_at: (chrono::Local::now() + chrono::Duration::days(/*days*/ 10)).timestamp(),
+        });
+        chat.on_provider_usage_read(&usage);
+        assert!(chat.usage_notice(/*width*/ 88).is_none());
+        assert!(drain_insert_history_transcript(&mut events).is_empty());
+    });
+
+    let notice = chat.usage_notice(/*width*/ 88).unwrap().to_string();
+    insta::assert_snapshot!(notice, @"⚠ monthly spend limit: 15% left · /status");
+}
+
+#[tokio::test]
 async fn provider_monthly_spend_warns_once_per_threshold_and_refreshes_the_notice() {
     let (mut chat, mut events, _) = make_chatwidget_manual(/*model_override*/ None).await;
     chat.config.model_provider_id = "gateway".into();
@@ -2442,13 +2479,14 @@ async fn workspace_member_usage_limit_prompts_and_sends_usage_limit() {
     let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
     let mut limits = snapshot(/*percent*/ 100.0);
     limits.rate_limit_reached_type = Some(RateLimitReachedType::WorkspaceMemberUsageLimitReached);
-    chat.on_rate_limit_snapshot(Some(limits));
-
-    chat.on_rate_limit_error(
-        RateLimitErrorKind::UsageLimit,
-        "Usage limit reached.".to_string(),
-    );
-    let popup = render_bottom_popup(&chat, /*width*/ 100);
+    let popup = crate::test_support::HIDE_USAGE_LIMIT_WARNINGS.sync_scope((), || {
+        chat.on_rate_limit_snapshot(Some(limits));
+        chat.on_rate_limit_error(
+            RateLimitErrorKind::UsageLimit,
+            "Usage limit reached.".to_string(),
+        );
+        render_bottom_popup(&chat, /*width*/ 100)
+    });
     assert_chatwidget_snapshot!("workspace_member_usage_limit_prompt", popup);
 
     chat.handle_key_event(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));

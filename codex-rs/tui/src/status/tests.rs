@@ -775,7 +775,7 @@ async fn status_uses_server_provider_id_and_auth_requirement() {
         &config,
         config.model.clone().unwrap_or_default(),
         /*confirmed_permissions*/ None,
-        /*requires_openai_auth*/ false,
+        /*uses_chatgpt_quota*/ false,
         Some("server-ollama"),
         /*remote_connection*/ None,
         test_status_account_display().as_ref(),
@@ -808,7 +808,7 @@ async fn status_uses_server_provider_id_and_auth_requirement() {
         &config,
         config.model.clone().unwrap_or_default(),
         /*confirmed_permissions*/ None,
-        /*requires_openai_auth*/ true,
+        /*uses_chatgpt_quota*/ true,
         Some("server-openai"),
         /*remote_connection*/ None,
         test_status_account_display().as_ref(),
@@ -1201,6 +1201,15 @@ async fn status_snapshot_includes_enterprise_monthly_credit_limit() {
         "status_snapshot_wraps_enterprise_monthly_credit_details_in_narrow_terminal",
         sanitized
     );
+
+    crate::test_support::HIDE_MEMBER_USAGE.sync_scope((), || {
+        let [overview, ..] = composite.tabs(/*width*/ 92);
+        assert_snapshot!(
+            "status_enterprise_member_usage_hidden",
+            render_lines(&overview.lines).join("\n")
+        );
+        assert!(!composite.copy_text().contains("Monthly credit limit"));
+    });
 }
 
 #[tokio::test]
@@ -1399,7 +1408,7 @@ async fn status_wraps_long_paths_and_session_ids_without_losing_text() {
         &config,
         config.model.clone().unwrap_or_default(),
         /*confirmed_permissions*/ None,
-        /*requires_openai_auth*/ true,
+        /*uses_chatgpt_quota*/ true,
         /*model_provider_id*/ None,
         /*remote_connection*/ None,
         /*account_display*/ None,
@@ -1668,7 +1677,7 @@ async fn status_snapshot_uses_default_reasoning_when_config_empty() {
             &config,
             config.model.clone().unwrap_or_default(),
             /*confirmed_permissions*/ None,
-            /*requires_openai_auth*/ true,
+            /*uses_chatgpt_quota*/ true,
             /*model_provider_id*/ None,
             remote_connection.as_ref(),
             account_display.as_ref(),

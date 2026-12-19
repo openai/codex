@@ -346,7 +346,10 @@ impl ChatWidget {
     }
 
     pub(super) fn estimated_thread_usage(&self) -> Option<&ThreadUsage> {
-        self.thread_usage.estimate.as_ref()
+        self.thread_usage
+            .estimate
+            .as_ref()
+            .filter(|_| !crate::analytics::member_usage_hidden())
     }
 
     fn request_thread_usage(&mut self) {
@@ -379,6 +382,7 @@ impl ChatWidget {
             && !self.thread_usage.feature_disabled
             && self.thread_id.is_some()
             && self.plan_type.is_some_and(PlanType::supports_thread_usage)
+            && !crate::analytics::member_usage_hidden()
     }
 
     fn has_native_usd_thread_usage(&self) -> bool {

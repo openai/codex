@@ -1,0 +1,7 @@
+---
+source: tui/src/status/tests.rs
+expression: "render_lines(&overview.lines).join(\"\\n\")"
+---
+Model:           gpt-5.1-codex-max (reasoning none, summaries auto)
+Token usage:     1.2K total  (800 input + 400 output)
+Context window:  [████████████████████] 100% left (1.2K used / 272K)

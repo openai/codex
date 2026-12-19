@@ -49,7 +49,11 @@ impl BackendBanner {
             }
             "add_credits" | "buy_credits" => format!("{USAGE_URL}?credits_modal=true"),
             "buy_reset" => "https://chatgpt.com/codex/purchase/reset".to_string(),
-            "view_usage" | "request_increase_usage_settings" => USAGE_URL.to_string(),
+            "view_usage" | "request_increase_usage_settings"
+                if !crate::analytics::member_usage_hidden() =>
+            {
+                USAGE_URL.to_string()
+            }
             "view_workspace_usage" | "increase_spend_cap" => WORKSPACE_USAGE_URL.to_string(),
             "open_plus_pricing_web" => "https://chatgpt.com/explore/plus".to_string(),
             "open_pro_pricing_web" => "https://chatgpt.com/explore/pro".to_string(),
