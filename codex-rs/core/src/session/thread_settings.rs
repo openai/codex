@@ -7,8 +7,13 @@ use super::session::SessionSettingsUpdate;
 use super::step_settings::StepSettingsUpdate;
 use crate::WithTurnExtensionData;
 use crate::config::ConstraintResult;
+use codex_code_mode::normalize_code_mode_identifier;
 use codex_history::RolloutItem;
 use codex_protocol::capabilities::SelectedCapabilityRoot;
+use codex_protocol::dynamic_tools::DynamicToolFunctionSpec;
+use codex_protocol::dynamic_tools::DynamicToolNamespaceSpec;
+use codex_protocol::dynamic_tools::DynamicToolNamespaceTool;
+use codex_protocol::dynamic_tools::DynamicToolSpec;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::Result as CodexResult;
 use codex_protocol::protocol::Event;
@@ -18,6 +23,9 @@ use codex_protocol::protocol::ThreadSettingsOverrides;
 use codex_protocol::protocol::ThreadSettingsSnapshot;
 use codex_thread_store::ThreadStoreError;
 use codex_thread_store::ThreadStoreResult;
+use codex_tools::ToolName;
+use codex_tools::code_mode_name_for_tool_name;
+use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::OwnedSemaphorePermit;
 use tokio::sync::SemaphorePermit;
@@ -26,7 +34,7 @@ impl Session {
     /// Persist before publishing so a failed write cannot change the running catalog.
     pub(crate) async fn replace_dynamic_tools(
         &self,
-        tools: Vec<codex_protocol::dynamic_tools::DynamicToolSpec>,
+        tools: Vec<DynamicToolSpec>,
     ) -> CodexResult<()> {
         if self.tool_policy.dynamic_tools_only {
             return Err(CodexErr::UnsupportedOperation(
@@ -40,6 +48,19 @@ impl Session {
                 return Err(CodexErr::UnsupportedOperation(
                     "The host has disabled dynamic tool updates for persistent threads.".into(),
                 ));
+            }
+            {
+                let mut state = self.state.lock().await;
+                if !state.dynamic_tools_write_pending
+                    && DynamicToolCatalog(&state.persisted_dynamic_tools)
+                        == DynamicToolCatalog(&tools)
+                {
+                    // Keep the persisted order and undo any temporary resume override.
+                    state.session_configuration.dynamic_tools =
+                        Arc::clone(&state.persisted_dynamic_tools);
+                    return Ok(());
+                }
+                state.dynamic_tools_write_pending = true;
             }
             let persistence_error = |error: ThreadStoreError| match error {
                 ThreadStoreError::Unsupported { .. } => {
@@ -58,6 +79,7 @@ impl Session {
         }
         let tools = Arc::from(tools);
         let mut state = self.state.lock().await;
+        state.dynamic_tools_write_pending = false;
         state.persisted_dynamic_tools = Arc::clone(&tools);
         state.session_configuration.dynamic_tools = tools;
         Ok(())
@@ -73,6 +95,64 @@ impl Session {
             live_thread.flush().await?;
         }
         Ok(())
+    }
+}
+
+/// A borrowed catalog whose equality ignores order when tool names are unambiguous.
+struct DynamicToolCatalog<'a>(&'a [DynamicToolSpec]);
+
+impl PartialEq for DynamicToolCatalog<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        if self.0 == other.0 {
+            return true;
+        }
+        if self.0.len() != other.0.len() {
+            return false;
+        }
+
+        self.index()
+            .is_some_and(|index| other.index() == Some(index))
+    }
+}
+
+#[derive(Default, PartialEq)]
+struct CatalogIndex<'a> {
+    namespaces: HashMap<&'a str, &'a str>,
+    functions: HashMap<String, (Option<&'a str>, &'a DynamicToolFunctionSpec)>,
+}
+
+impl<'a> DynamicToolCatalog<'a> {
+    // Code Mode takes the first function with a given normalized name. A reorder
+    // can change the winner, so collisions prevent an order-independent comparison.
+    fn index(&self) -> Option<CatalogIndex<'a>> {
+        let mut catalog = CatalogIndex::default();
+        let mut add = |namespace: Option<&'a str>, tool: &'a DynamicToolFunctionSpec| {
+            let name = ToolName::new(namespace.map(str::to_owned), &tool.name);
+            let key = normalize_code_mode_identifier(&code_mode_name_for_tool_name(&name));
+            catalog
+                .functions
+                .insert(key, (namespace, tool))
+                .is_none()
+                .then_some(())
+        };
+        for spec in self.0 {
+            match spec {
+                DynamicToolSpec::Function(tool) => add(None, tool)?,
+                DynamicToolSpec::Namespace(DynamicToolNamespaceSpec {
+                    name,
+                    description,
+                    tools,
+                }) => {
+                    if catalog.namespaces.insert(name, description).is_some() {
+                        return None;
+                    }
+                    for DynamicToolNamespaceTool::Function(tool) in tools {
+                        add(Some(name), tool)?;
+                    }
+                }
+            }
+        }
+        Some(catalog)
     }
 }
 
