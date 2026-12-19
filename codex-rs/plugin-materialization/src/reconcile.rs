@@ -11,7 +11,8 @@ use crate::remote::RemotePluginServiceConfig;
 use crate::remote::fetch_installed_plugins;
 use crate::remote::is_valid_remote_plugin_id;
 use crate::remote_bundle::RemotePluginBundleInstallError;
-use crate::remote_bundle::download_remote_plugin_bundle;
+use crate::remote_bundle::UnverifiedBundle;
+use crate::remote_bundle::ValidatedRemotePluginBundle;
 use crate::remote_bundle::validate_remote_plugin_bundle;
 use crate::store::InstallManifest;
 use crate::store::PluginStore;
@@ -28,13 +29,26 @@ use codex_core_plugin_common::installed::MAX_REMOTE_PLUGIN_ID_BYTES;
 use codex_core_plugin_common::plugin_id::PluginId;
 use codex_login::CodexAuth;
 use codex_utils_absolute_path::AbsolutePathBuf;
+use futures::future::join_all;
 use sha2::Digest;
 use sha2::Sha256;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::collections::VecDeque;
 use std::io;
 use std::path::Path;
+
+const MAX_PARALLEL_DOWNLOADS: usize = 8;
+const MAX_BATCH_BYTES: u64 = 16 * 1024 * 1024;
+
+fn download_limit() -> usize {
+    std::env::var("CODEX_MAX_PARALLEL_PLUGIN_DOWNLOADS")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(1)
+        .clamp(1, MAX_PARALLEL_DOWNLOADS)
+}
 
 #[derive(Clone, Copy)]
 pub enum BundleSelection<'a> {
@@ -62,6 +76,17 @@ enum PendingUpdate {
         remote_id: String,
         version: String,
     },
+}
+
+enum HookTrustPlan {
+    Skip,
+    InstallAndVerify,
+    VerifyOnly,
+}
+
+struct StagingContext {
+    before: PluginStoreEntryState,
+    hook_trust: HookTrustPlan,
 }
 
 pub struct PreparedReconcile {
@@ -169,6 +194,21 @@ fn has_matching_workspace_release(
         .unwrap_or(false)
 }
 
+fn log_staging_error(id: &PluginId, err: &RemotePluginBundleInstallError) {
+    let category = match err {
+        RemotePluginBundleInstallError::MissingBundleDownloadUrl { .. } => {
+            Some("missing_download_url".to_owned())
+        }
+        _ => err.sub_error_type(),
+    };
+    tracing::warn!(
+        plugin_id = %id.as_key(),
+        category,
+        download_failure = err.download_failure_reason(),
+        "failed to stage remote plugin"
+    );
+}
+
 impl PreparedReconcile {
     pub async fn prepare(
         writer: RemoteCacheWriter,
@@ -212,43 +252,87 @@ impl PreparedReconcile {
                 cleanup_error: None,
             },
         };
-        let selected = plan.rows.iter().filter(|(_, row)| {
-            matches!(selection, BundleSelection::All(_))
-                || row.plugin.release.requires_executor != Some(false)
-        });
+        let mut limit = download_limit();
+        let mut selected = plan
+            .rows
+            .iter()
+            .filter(|(_, row)| {
+                matches!(selection, BundleSelection::All(_))
+                    || row.plugin.release.requires_executor != Some(false)
+            })
+            .map(|(id, row)| (id, row))
+            .collect::<VecDeque<_>>();
+        let mut retries = VecDeque::new();
         let mut failed_releases = Vec::new();
-        for (id, row) in selected {
-            let plugin = &row.plugin;
-            if plugin.id.len() > MAX_REMOTE_PLUGIN_ID_BYTES
-                || !is_valid_remote_plugin_id(&plugin.id)
+        while !retries.is_empty() || !selected.is_empty() {
+            let mut batch = Vec::new();
+            if let Some(retry) = retries.pop_front() {
+                batch.push(retry);
+            }
+            let mut remaining = MAX_BATCH_BYTES;
+            while batch.len() < limit
+                && let Some(&(id, row)) = selected.front()
             {
-                plan.changes.failed_ids.insert(plugin.id.clone());
-                continue;
-            }
-            if plan.is_staged(id, row) {
-                continue;
-            }
-            match plan.stage(config, auth, id, row, selection).await {
-                Ok(Some(staged)) => {
-                    plan.pending_updates.insert(id.clone(), staged);
+                let size = row.plugin.release.archive_download.bundle_size_bytes;
+                if !batch.is_empty()
+                    && (size.is_none_or(|bytes| bytes > remaining)
+                        || batch.iter().any(|(pending, _, _, _)| *pending == id))
+                {
+                    break;
                 }
-                Ok(None) => {
-                    plan.pending_updates.remove(id);
+                selected.pop_front();
+                if row.plugin.id.len() > MAX_REMOTE_PLUGIN_ID_BYTES
+                    || !is_valid_remote_plugin_id(&row.plugin.id)
+                {
+                    plan.changes.failed_ids.insert(row.plugin.id.clone());
+                    continue;
                 }
-                Err(err) => {
-                    let category = match &err {
-                        RemotePluginBundleInstallError::MissingBundleDownloadUrl { .. } => {
-                            Some("missing_download_url".to_owned())
-                        }
-                        _ => err.sub_error_type(),
-                    };
-                    tracing::warn!(
-                        plugin_id = %id.as_key(),
-                        category,
-                        download_failure = err.download_failure_reason(),
-                        "failed to stage remote plugin"
-                    );
-                    failed_releases.push((id, row));
+                if plan.is_staged(id, row) {
+                    continue;
+                }
+                match Self::plan(&plan.store, &mut plan.pending_updates, id, row, selection) {
+                    Ok(Some((bundle, context))) => {
+                        batch.push((id, row, bundle, context));
+                        remaining = remaining.saturating_sub(size.unwrap_or(MAX_BATCH_BYTES));
+                    }
+                    Ok(None) => {}
+                    Err(err) => {
+                        log_staging_error(id, &err);
+                        failed_releases.push((id, row));
+                    }
+                }
+            }
+            let parallel = batch.len() > 1;
+            let mut downloads = Vec::with_capacity(batch.len());
+            for (id, row, bundle, context) in batch {
+                let size = row
+                    .plugin
+                    .release
+                    .archive_download
+                    .bundle_size_bytes
+                    .filter(|_| parallel);
+                downloads
+                    .push(async move { (id, row, context, bundle.download(config, size).await) });
+            }
+            for (id, row, context, result) in join_all(downloads).await {
+                let result = match result.map_err(|failure| *failure) {
+                    Err((bundle, RemotePluginBundleInstallError::DownloadTooLarge { .. }))
+                        if parallel =>
+                    {
+                        limit = 1;
+                        retries.push_back((id, row, bundle, context));
+                        continue;
+                    }
+                    other => other.map_err(|(_, err)| err),
+                };
+                match Self::stage(&plan.store, config, auth, result, context, selection).await {
+                    Ok(update) => {
+                        plan.pending_updates.insert(id.clone(), update);
+                    }
+                    Err(err) => {
+                        log_staging_error(id, &err);
+                        failed_releases.push((id, row));
+                    }
                 }
             }
         }
@@ -287,35 +371,37 @@ impl PreparedReconcile {
         })
     }
 
-    async fn stage(
-        &self,
-        config: &RemotePluginServiceConfig,
-        auth: &CodexAuth,
+    fn plan(
+        store: &PluginStore,
+        pending_updates: &mut HashMap<PluginId, PendingUpdate>,
         id: &PluginId,
         row: &RemotePluginInstalledItem,
         selection: BundleSelection<'_>,
-    ) -> Result<Option<PendingUpdate>, RemotePluginBundleInstallError> {
+    ) -> Result<Option<(ValidatedRemotePluginBundle, StagingContext)>, RemotePluginBundleInstallError>
+    {
         let plugin = &row.plugin;
         let version = plugin.release.version.as_deref().map(str::trim);
         let check_hooks = matches!(selection, BundleSelection::All(Some(plugins))
             if id.marketplace_name == REMOTE_WORKSPACE_MARKETPLACE_NAME
                 && row.enabled
                 && plugins.allows_plugin(&id.as_key()));
-        let root = self.store.plugin_base_root(id);
+        let root = store.plugin_base_root(id);
         let (before, linked) = read_entry_and_link_target(root.as_path())?;
-        let verify_hooks = match linked.as_ref().unwrap_or(&before) {
+        let hook_trust = match linked.as_ref().unwrap_or(&before) {
             PluginStoreEntryState::Remote {
                 id: remote_id,
                 version: Some(local),
             } if *remote_id == plugin.id && Some(local.as_str()) == version => {
                 if !check_hooks {
+                    pending_updates.remove(id);
                     return Ok(None);
                 }
                 let marker = root.join(pending_hook_trust_file(remote_id, local));
                 if !marker.as_path().is_file() {
+                    pending_updates.remove(id);
                     return Ok(None);
                 }
-                true
+                HookTrustPlan::VerifyOnly
             }
             // Local plugins must not share a marketplace and name with a remote plugin.
             PluginStoreEntryState::MissingReceipt { version: local }
@@ -327,16 +413,26 @@ impl PreparedReconcile {
                     )
                     .is_ok() =>
             {
-                return Ok(Some(PendingUpdate::BackfillReceipt {
-                    remote_id: plugin.id.clone(),
-                    version: local.clone(),
-                }));
+                pending_updates.insert(
+                    id.clone(),
+                    PendingUpdate::BackfillReceipt {
+                        remote_id: plugin.id.clone(),
+                        version: local.clone(),
+                    },
+                );
+                return Ok(None);
             }
             PluginStoreEntryState::Remote { .. }
             | PluginStoreEntryState::Symlink { .. }
             | PluginStoreEntryState::MissingReceipt { .. }
             | PluginStoreEntryState::Replaceable { .. }
-            | PluginStoreEntryState::Absent => false,
+            | PluginStoreEntryState::Absent => {
+                if check_hooks {
+                    HookTrustPlan::InstallAndVerify
+                } else {
+                    HookTrustPlan::Skip
+                }
+            }
         };
         let bundle = validate_remote_plugin_bundle(
             &plugin.id,
@@ -347,11 +443,23 @@ impl PreparedReconcile {
             &plugin.release.archive_download,
             plugin.release.app_manifest.clone(),
         )?;
-        let download = download_remote_plugin_bundle(config, Some(auth), bundle).await?;
-        let store = self.store.clone();
+        Ok(Some((bundle, StagingContext { before, hook_trust })))
+    }
+
+    async fn stage(
+        store: &PluginStore,
+        config: &RemotePluginServiceConfig,
+        auth: &CodexAuth,
+        result: Result<UnverifiedBundle, RemotePluginBundleInstallError>,
+        context: StagingContext,
+        selection: BundleSelection<'_>,
+    ) -> Result<PendingUpdate, RemotePluginBundleInstallError> {
+        let download = result?.verify(config, Some(auth)).await?;
+        let StagingContext { before, hook_trust } = context;
+        let store = store.clone();
         let executor = matches!(selection, BundleSelection::RequiresExecutor);
-        let bundle = tokio::task::spawn_blocking(move || {
-            let mut bundle = download.stage(&store)?;
+        let mut bundle = tokio::task::spawn_blocking(move || {
+            let bundle = download.stage(&store)?;
             if executor && bundle.hook_root.is_some() {
                 let marker = pending_hook_trust_file(&bundle.remote_id, &bundle.version);
                 std::fs::File::create_new(bundle.directory.path().join("entry").join(marker))
@@ -359,18 +467,18 @@ impl PreparedReconcile {
                         PluginStoreError::io("failed to stage pending hook trust", err)
                     })?;
             }
-            if !check_hooks {
-                bundle.hook_root = None;
-            }
             Ok::<_, RemotePluginBundleInstallError>(bundle)
         })
         .await
         .map_err(|_| PluginStoreError::Invalid("plugin staging task failed".into()))??;
-        Ok(Some(if verify_hooks {
-            PendingUpdate::VerifyHooks(bundle)
-        } else {
-            PendingUpdate::Install { bundle, before }
-        }))
+        Ok(match hook_trust {
+            HookTrustPlan::Skip => {
+                bundle.hook_root = None;
+                PendingUpdate::Install { bundle, before }
+            }
+            HookTrustPlan::InstallAndVerify => PendingUpdate::Install { bundle, before },
+            HookTrustPlan::VerifyOnly => PendingUpdate::VerifyHooks(bundle),
+        })
     }
 
     async fn find_removals(&mut self) -> io::Result<()> {

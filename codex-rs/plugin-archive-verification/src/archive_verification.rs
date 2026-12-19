@@ -59,6 +59,12 @@ pub struct RemotePluginArchiveDownload {
     #[serde(default)]
     pub bundle_download_url: Option<String>,
     #[serde(
+        default,
+        skip_serializing,
+        deserialize_with = "deserialize_bundle_size"
+    )]
+    pub bundle_size_bytes: Option<u64>,
+    #[serde(
         flatten,
         deserialize_with = "deserialize_download_error",
         skip_serializing
@@ -73,6 +79,14 @@ pub struct RemotePluginArchiveDownload {
     release_id: Option<PluginReleaseId>,
     #[serde(default, skip_serializing)]
     signing: ArchiveVerification,
+}
+
+fn deserialize_bundle_size<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<u64>, D::Error> {
+    Ok(Value::deserialize(deserializer)?
+        .as_u64()
+        .filter(|size| *size > 0))
 }
 
 // The download URL can contain credentials. Keep it out of nested catalog debug output.

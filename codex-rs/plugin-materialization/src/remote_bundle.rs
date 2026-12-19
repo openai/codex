@@ -418,35 +418,74 @@ pub async fn download_remote_plugin_bundle(
     auth: Option<&CodexAuth>,
     bundle: ValidatedRemotePluginBundle,
 ) -> Result<DownloadedRemotePluginBundle, RemotePluginBundleInstallError> {
-    let bytes = download_remote_plugin_bundle_with_limit(
-        config,
-        &bundle.bundle_download_url,
-        /*max_bytes*/ REMOTE_PLUGIN_BUNDLE_MAX_DOWNLOAD_BYTES,
-    )
-    .await?;
-    let (bytes, verification) = bundle
-        .archive_download
-        .verify(
-            bytes,
-            bundle.scope.telemetry_label(),
-            &config.chatgpt_base_url,
-            &config.signing_key_cache,
-            |url| prepare_signing_key_request(config, url, auth),
+    bundle
+        .download(config, /*limit*/ None)
+        .await
+        .map_err(|failure| failure.1)?
+        .verify(config, auth)
+        .await
+}
+
+pub(crate) struct UnverifiedBundle {
+    bundle: ValidatedRemotePluginBundle,
+    bytes: Vec<u8>,
+}
+
+impl ValidatedRemotePluginBundle {
+    pub(crate) async fn download(
+        self,
+        config: &RemotePluginServiceConfig,
+        limit: Option<u64>,
+    ) -> Result<UnverifiedBundle, Box<(Self, RemotePluginBundleInstallError)>> {
+        match download_remote_plugin_bundle_with_limit(
+            config,
+            &self.bundle_download_url,
+            limit
+                .unwrap_or(REMOTE_PLUGIN_BUNDLE_MAX_DOWNLOAD_BYTES)
+                .min(REMOTE_PLUGIN_BUNDLE_MAX_DOWNLOAD_BYTES),
         )
         .await
-        .map_err(
-            |source| RemotePluginBundleInstallError::ArchiveVerification {
-                plugin_id: bundle.plugin_id.as_key(),
-                plugin_version: bundle.plugin_version.clone(),
-                plugin_release_id: bundle.archive_download.release_id().cloned(),
-                source,
-            },
-        )?;
-    Ok(DownloadedRemotePluginBundle {
-        bundle,
-        bytes,
-        verification,
-    })
+        {
+            Ok(bytes) => Ok(UnverifiedBundle {
+                bundle: self,
+                bytes,
+            }),
+            Err(err) => Err(Box::new((self, err))),
+        }
+    }
+}
+
+impl UnverifiedBundle {
+    pub(crate) async fn verify(
+        self,
+        config: &RemotePluginServiceConfig,
+        auth: Option<&CodexAuth>,
+    ) -> Result<DownloadedRemotePluginBundle, RemotePluginBundleInstallError> {
+        let Self { bundle, bytes } = self;
+        let (bytes, verification) = bundle
+            .archive_download
+            .verify(
+                bytes,
+                bundle.scope.telemetry_label(),
+                &config.chatgpt_base_url,
+                &config.signing_key_cache,
+                |url| prepare_signing_key_request(config, url, auth),
+            )
+            .await
+            .map_err(
+                |source| RemotePluginBundleInstallError::ArchiveVerification {
+                    plugin_id: bundle.plugin_id.as_key(),
+                    plugin_version: bundle.plugin_version.clone(),
+                    plugin_release_id: bundle.archive_download.release_id().cloned(),
+                    source,
+                },
+            )?;
+        Ok(DownloadedRemotePluginBundle {
+            bundle,
+            bytes,
+            verification,
+        })
+    }
 }
 
 async fn download_remote_plugin_bundle_with_limit(
