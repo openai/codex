@@ -12,7 +12,7 @@ expression: "frames.join(\"\\n\")"
 "  └ existing details                                        "
 
 24 columns:
-"Working (0s • esc to in…"
+"Working (esc to stop)   "
 "  └ checking 日本語 ｶﾞ… " Hidden by multi-width symbols: [(14, " "), (16, " "), (18, " "), (21, " ")]
 "  └ existing details    "
 

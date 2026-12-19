@@ -357,8 +357,7 @@ impl ChatComposer {
             }
             let escape = KeyEvent::from(KeyCode::Esc);
             if let Some(key) = options.stream_interrupt_key
-                && !(matches!(key, key_hint::ShortcutHint::Single(binding) if binding.parts().0 == KeyCode::Esc)
-                    && self.is_agent_command())
+                && self.can_show_interrupt_hint(key)
             {
                 let label = if key.is_press(escape) && self.should_handle_vim_insert_escape(escape)
                 {

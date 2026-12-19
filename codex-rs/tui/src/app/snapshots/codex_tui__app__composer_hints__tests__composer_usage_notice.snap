@@ -31,7 +31,7 @@ Conversation
 32 columns, 10 rows, running=true, queued=false
   Run /status for a breakdown.
 
-• Working (0s • esc to interrup…
+• Working (esc to stop)
 
                   ⚠ 5h <1% left
 
@@ -43,7 +43,7 @@ Conversation
 18 columns, 10 rows, running=true, queued=false
   a breakdown.
 
-• Working (0s • e…
+• W… (esc to stop)
 
      ⚠ 5h 5% left
 

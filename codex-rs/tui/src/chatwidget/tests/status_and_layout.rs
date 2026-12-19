@@ -2829,12 +2829,16 @@ async fn streaming_final_answer_keeps_task_running_state() {
     chat.thread_id = Some(ThreadId::new());
 
     chat.on_task_started();
-    chat.on_agent_message_delta("Final answer line\n".to_string());
+    start_agent_message(&mut chat, "", Some(MessagePhase::FinalAnswer));
+    handle_agent_message_delta(&mut chat, "Final answer line\n");
     chat.on_commit_tick();
     drain_insert_history(&mut rx);
 
     assert!(chat.bottom_pane.is_task_running());
-    assert!(!chat.bottom_pane.status_indicator_visible());
+    assert!(chat.bottom_pane.status_indicator_visible());
+    let narrow = hook_status_frame(&chat, /*width*/ 26);
+    assert!(narrow.contains("Working (esc to stop)"), "{narrow}");
+    assert_chatwidget_snapshot!("streaming_final_answer_narrow", narrow);
 
     chat.bottom_pane
         .set_composer_text("queued submission".to_string(), Vec::new(), Vec::new());
@@ -2856,16 +2860,14 @@ async fn streaming_final_answer_keeps_task_running_state() {
 }
 
 #[tokio::test]
-async fn answer_phase_controls_working_status_snapshot() {
-    for (phase, working_visible, snapshot) in [
+async fn single_line_answer_keeps_working_until_turn_completion_snapshot() {
+    for (phase, snapshot) in [
         (
             MessagePhase::FinalAnswer,
-            false,
-            "single_line_final_answer_hides_working_status",
+            "single_line_final_answer_after_turn_completion",
         ),
         (
             MessagePhase::PartialAnswer,
-            true,
             "single_line_partial_answer_keeps_working_status",
         ),
     ] {
@@ -2874,10 +2876,17 @@ async fn answer_phase_controls_working_status_snapshot() {
 
         complete_user_message(&mut chat, "user-1", "count to 1");
         chat.on_task_started();
+        let final_answer = phase == MessagePhase::FinalAnswer;
         complete_assistant_message(&mut chat, "msg-final-single-line", "1", Some(phase));
 
         assert!(chat.bottom_pane.is_task_running());
-        assert_eq!(chat.bottom_pane.status_indicator_visible(), working_visible);
+        assert!(chat.bottom_pane.status_indicator_visible());
+        // Keep the snapshot focused on the answer, excluding the separate timing summary.
+        let history = drain_insert_history(&mut rx);
+        if final_answer {
+            handle_turn_completed(&mut chat, "turn-1", /*duration_ms*/ None);
+            assert!(!chat.bottom_pane.status_indicator_visible());
+        }
 
         let width: u16 = 40;
         let vt_height: u16 = 10;
@@ -2888,7 +2897,7 @@ async fn answer_phase_controls_working_status_snapshot() {
             crate::custom_terminal::Terminal::with_options(backend).expect("terminal");
         terminal.set_viewport_area(viewport);
 
-        for lines in drain_insert_history(&mut rx) {
+        for lines in history {
             crate::insert_history::insert_history_lines(&mut terminal, lines)
                 .expect("insert history lines");
         }
@@ -3051,6 +3060,22 @@ async fn unphased_stream_keeps_activity_visible_until_turn_completion() {
     chat.on_agent_message_delta("Checking the workbook.\n".to_string());
     chat.on_commit_tick();
     chat.on_commit_tick();
+    assert!(chat.bottom_pane.status_indicator_visible());
+    let working_row = |chat: &ChatWidget| {
+        hook_status_frame(chat, /*width*/ 60)
+            .lines()
+            .find(|line| line.contains("Working"))
+            .expect("visible working row")
+            .to_owned()
+    };
+    chat.bottom_pane.set_vim_enabled(/*enabled*/ true);
+    chat.handle_key_event(KeyCode::Insert.into());
+    let mut hints = vec![working_row(&chat)];
+    chat.handle_key_event(KeyCode::Esc.into());
+    hints.push(working_row(&chat));
+    chat.bottom_pane.set_vim_enabled(/*enabled*/ false);
+    // A suppressed status row must still leave the interrupt shortcut in the footer.
+    chat.bottom_pane.hide_status_indicator();
     let footer = |chat: &ChatWidget, width| {
         hook_status_frame(chat, width)
             .lines()
@@ -3059,7 +3084,7 @@ async fn unphased_stream_keeps_activity_visible_until_turn_completion() {
             .to_owned()
     };
     assert!(!chat.bottom_pane.status_indicator_visible());
-    let mut hints = vec![footer(&chat, 60)];
+    hints.push(footer(&chat, 60));
     chat.apply_external_edit("Follow up".into());
     hints.push(footer(&chat, 60));
     hints.push(footer(&chat, 26));
@@ -3138,7 +3163,8 @@ async fn final_answer_completion_restores_status_indicator_for_pending_steer() {
     chat.on_commit_tick();
     drain_insert_history(&mut rx);
 
-    assert_eq!(chat.bottom_pane.status_indicator_visible(), false);
+    assert!(chat.bottom_pane.status_indicator_visible());
+    chat.bottom_pane.hide_status_indicator();
     assert_eq!(chat.bottom_pane.is_task_running(), true);
 
     chat.bottom_pane.set_composer_text(
@@ -3182,31 +3208,145 @@ async fn final_answer_completion_restores_status_indicator_for_pending_steer() {
     assert_eq!(chat.bottom_pane.is_task_running(), true);
 }
 
-#[tokio::test]
-async fn commentary_completion_restores_status_indicator_before_exec_begin() {
-    let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
-
-    chat.on_task_started();
-    assert_eq!(chat.bottom_pane.status_indicator_visible(), true);
-
-    chat.on_agent_message_delta("Preamble line\n".to_string());
-    chat.on_commit_tick();
-    drain_insert_history(&mut rx);
-
-    assert_eq!(chat.bottom_pane.status_indicator_visible(), false);
-
-    complete_assistant_message(
-        &mut chat,
-        "msg-commentary",
-        "Preamble line\n",
-        Some(MessagePhase::Commentary),
+fn streaming_status_frame(chat: &mut ChatWidget, now: Instant, with_tip: bool) -> String {
+    let tip = with_tip.then(|| crate::turn_tip::TurnTip {
+        line: Line::from("  └ Tip: Try /help.").into(),
+        rendered: Default::default(),
+    });
+    if let Some(row) = chat.bottom_pane.status_widget_mut() {
+        row.prepare_frame(now);
+    }
+    let view = chat.as_renderable_with_options(
+        crate::bottom_pane::ComposerRenderOptions {
+            working_tip: tip.as_ref(),
+            ..Default::default()
+        },
+        /*backdrop_right_inset*/ 0,
+        std::iter::empty(),
     );
+    let width = 159;
+    let mut terminal = Terminal::new(TestBackend::new(width, view.desired_height(width))).unwrap();
+    terminal
+        .draw(|f| view.render(f.area(), f.buffer_mut()))
+        .unwrap();
+    normalized_backend_snapshot(terminal.backend())
+}
 
-    assert_eq!(chat.bottom_pane.status_indicator_visible(), true);
-    assert_eq!(chat.bottom_pane.is_task_running(), true);
+#[tokio::test]
+async fn commentary_keeps_working_through_next_command() {
+    for with_tip in [false, true] {
+        for (initial, phase) in [
+            ("", None),
+            ("Checking", None),
+            ("", Some(MessagePhase::Commentary)),
+            ("Checking", Some(MessagePhase::Commentary)),
+        ] {
+            let (mut chat, mut rx, _ops) = make_chatwidget_manual(/*model_override*/ None).await;
+            handle_turn_started(&mut chat, "turn-1");
+            let now = Instant::now();
+            chat.bottom_pane
+                .reset_status_timer(Duration::from_secs(/*secs*/ 49));
+            let check_frame = |chat: &mut ChatWidget| {
+                let frame = streaming_status_frame(chat, now, with_tip);
+                assert!(
+                    frame.contains("Working (49s • esc to interrupt)"),
+                    "{frame}"
+                );
+                assert_eq!(frame.matches("to interrupt").count(), 1, "{frame}");
+                assert_eq!(frame.contains("Tip: Try /help."), with_tip, "{frame}");
+                frame
+            };
+            check_frame(&mut chat);
+            let phased = phase.is_some();
+            start_agent_message(&mut chat, initial, phase);
+            check_frame(&mut chat);
+            if initial.is_empty() {
+                handle_agent_message_delta(&mut chat, "Checking");
+            }
+            assert!(check_frame(&mut chat).contains("Checking"));
+            handle_agent_message_delta(&mut chat, " files.\n");
+            check_frame(&mut chat);
+            chat.on_commit_tick();
+            check_frame(&mut chat);
+            assert!(
+                lines_to_single_string(&drain_insert_history(&mut rx).concat())
+                    .contains("Checking files.")
+            );
+            let mut message = String::from("Checking files.\n");
+            if phased {
+                let more = "Checking the rest.\n";
+                handle_agent_message_delta(&mut chat, more);
+                message.push_str(more);
+                check_frame(&mut chat);
+                chat.on_commit_tick();
+                check_frame(&mut chat);
+            }
+            complete_assistant_message(
+                &mut chat,
+                "msg-1",
+                &message,
+                Some(MessagePhase::Commentary),
+            );
+            check_frame(&mut chat);
+            chat.on_commit_tick();
+            check_frame(&mut chat);
+            begin_exec(&mut chat, "call-1", "echo hi");
+            check_frame(&mut chat);
+            chat.handle_key_event(KeyCode::Esc.into());
+            assert_eq!(
+                std::iter::from_fn(|| rx.try_recv().ok())
+                    .filter(|ev| matches!(ev, AppEvent::CodexOp(Op::Interrupt)))
+                    .count(),
+                1
+            );
+            handle_turn_interrupted(&mut chat, "turn-1");
+            chat.on_commit_tick();
+            assert!(!chat.bottom_pane.is_task_running());
+            assert!(!chat.bottom_pane.status_indicator_visible());
+        }
+    }
+}
 
-    begin_exec(&mut chat, "call-1", "echo hi");
-    assert_eq!(chat.bottom_pane.status_indicator_visible(), true);
+#[tokio::test]
+async fn long_answer_keeps_working_until_turn_completion() {
+    for with_tip in [false, true] {
+        let (mut chat, _rx, _ops) = make_chatwidget_manual(/*model_override*/ None).await;
+        handle_turn_started(&mut chat, "turn-1");
+        let now = Instant::now();
+        let text = "A long answer with several words. ".repeat(20);
+        for delta in [text.as_str(), "."] {
+            handle_agent_message_delta(&mut chat, delta);
+            let frame = streaming_status_frame(&mut chat, now, with_tip);
+            assert!(frame.contains("Working"), "{frame}");
+            assert_eq!(frame.contains("Tip: Try /help."), with_tip);
+            assert_eq!(frame.matches("esc to interrupt").count(), 1);
+        }
+        complete_assistant_message(
+            &mut chat,
+            "msg-1",
+            &format!("{text}."),
+            Some(MessagePhase::FinalAnswer),
+        );
+        assert!(chat.bottom_pane.status_indicator_visible());
+        handle_turn_completed(&mut chat, "turn-1", /*duration_ms*/ None);
+        assert!(!chat.bottom_pane.is_task_running());
+        assert!(!streaming_status_frame(&mut chat, now, with_tip).contains("to interrupt"));
+    }
+}
+
+#[tokio::test]
+async fn final_answer_phase_after_queue_drain_keeps_working() {
+    let (mut chat, mut rx, _ops) = make_chatwidget_manual(/*model_override*/ None).await;
+    handle_turn_started(&mut chat, "turn-1");
+    handle_agent_message_delta(&mut chat, "Done.\n");
+    chat.on_commit_tick();
+    assert!(!drain_insert_history(&mut rx).is_empty());
+    assert!(chat.stream_controllers_idle());
+    assert!(chat.bottom_pane.status_indicator_visible());
+    complete_assistant_message(&mut chat, "msg-1", "Done.", Some(MessagePhase::FinalAnswer));
+    chat.on_commit_tick();
+    assert!(chat.bottom_pane.status_indicator_visible());
+    assert!(chat.bottom_pane.is_task_running());
 }
 
 // Snapshot test: ChatWidget at very small heights (idle)
@@ -3754,7 +3894,7 @@ async fn stream_error_restores_hidden_status_indicator() {
     chat.on_agent_message_delta("Preamble line\n".to_string());
     chat.on_commit_tick();
     drain_insert_history(&mut rx);
-    assert!(!chat.bottom_pane.status_indicator_visible());
+    chat.bottom_pane.hide_status_indicator();
 
     let msg = "Reconnecting... 2/5";
     let details = "Idle timeout waiting for SSE";
@@ -5726,7 +5866,10 @@ async fn unterminated_prose_is_visible_before_completion() {
         }
 
         assert!(draw_rx.try_recv().is_ok());
-        assert!(!chat.bottom_pane.status_indicator_visible());
+        assert_eq!(
+            chat.bottom_pane.status_indicator_visible(),
+            mode != ModeKind::Plan
+        );
         let snapshot = if mode == ModeKind::Plan {
             assert_eq!(
                 chat.plan_stream_controller.as_ref().unwrap().queued_lines(),
@@ -5790,7 +5933,7 @@ async fn newline_agent_delta_redraws_stream_tail_after_noop_catch_up() {
     chat.on_task_started();
     chat.handle_streaming_delta("Earlier line\n".to_string());
     chat.on_commit_tick();
-    assert!(!chat.bottom_pane.status_indicator_visible());
+    assert!(chat.bottom_pane.status_indicator_visible());
     while draw_rx.try_recv().is_ok() {}
 
     chat.handle_streaming_delta("Intro line\n| Step | Owner |\n".to_string());
@@ -5918,7 +6061,7 @@ async fn reasoning_delta_restores_recreated_status_indicator_header() {
     chat.on_agent_message_delta("Preamble line\n".to_string());
     chat.on_commit_tick();
     drain_insert_history(&mut rx);
-    assert!(!chat.bottom_pane.status_indicator_visible());
+    chat.bottom_pane.hide_status_indicator();
 
     begin_unified_exec_startup(&mut chat, "call-1", "proc-1", "sleep 2");
     let status = chat

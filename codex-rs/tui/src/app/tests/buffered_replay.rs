@@ -701,7 +701,7 @@ async fn switching_back_to_a_long_running_turn_preserves_steering() {
     before_switch.handle_key_event(KeyEvent::from(KeyCode::Tab));
     store.input_state = before_switch.capture_thread_input_state();
     store.push_notification(agent_message_delta_notification(
-        thread_id, "running", "answer", "Working",
+        thread_id, "running", "answer", "Checking",
     ));
     app.replay_thread_snapshot(store.snapshot(), /*resume_restored_queue*/ true);
 
@@ -722,7 +722,7 @@ async fn switching_back_to_a_long_running_turn_preserves_steering() {
     }
     insta::assert_snapshot!(
         "steers_after_returning_to_a_running_turn",
-        normalize_snapshot_paths(render_bottom_popup(&app.chat_widget, /*width*/ 80))
+        normalize_working_snapshot(render_bottom_popup(&app.chat_widget, /*width*/ 80))
     );
 }
 

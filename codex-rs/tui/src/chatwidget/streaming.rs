@@ -149,11 +149,6 @@ impl ChatWidget {
             } else {
                 ConsolidationScrollbackReflow::IfResizeReflowRan
             };
-            // Match newline-committed streaming behavior: once assistant output is ready to be
-            // committed into history, hide the inline status row so transcript content replaces it.
-            if cell.is_some() {
-                self.bottom_pane.hide_status_indicator();
-            }
             let deferred_history_cell = match scrollback_reflow {
                 ConsolidationScrollbackReflow::Required
                 | ConsolidationScrollbackReflow::VerifyTableRows => cell,
@@ -252,9 +247,8 @@ impl ChatWidget {
     /// Restore the status indicator only after message completion is pending,
     /// the turn is still running, and all stream queues have drained.
     ///
-    /// This gate prevents flicker while normal output is still actively
-    /// streaming, but still restores a visible "working" affordance when a
-    /// message ends before the turn itself has completed.
+    /// Plan output and replay can suppress the row. Live assistant text normally
+    /// leaves it visible, but recovery can still require restoring its header.
     pub(super) fn maybe_restore_status_indicator_after_stream_idle(&mut self) {
         if !self.status_state.pending_status_indicator_restore
             || !self.bottom_pane.is_task_running()
@@ -690,7 +684,13 @@ impl ChatWidget {
             if !unrelated_activity {
                 self.prepare_assistant_message();
                 self.mark_safety_buffering_agent_message_started();
-                self.bottom_pane.hide_status_indicator();
+                // A running Cloud turn replays its answer prefix before live deltas resume.
+                // Only historical messages should replace the activity row.
+                let active_answer =
+                    cloud && self.is_agent_turn_running() && self.last_turn_id() == Some(turn_id);
+                if from_replay && !active_answer {
+                    self.bottom_pane.hide_status_indicator();
+                }
             }
             let mut cell = history_cell::AgentMarkdownCell::from_parsed_message(
                 parsed.visible_markdown.clone(),
@@ -810,9 +810,8 @@ impl ChatWidget {
 
     /// Runs a commit tick for the current stream queue snapshot.
     ///
-    /// `scope` selects paced, catch-up, or replay draining. While lines are actively streaming
-    /// we hide the status row to avoid duplicate "in progress" affordances. We only re-show
-    /// the row after message completion once stream queues are idle.
+    /// `scope` selects paced, catch-up, or replay draining. Only proposed plans
+    /// replace the status row. Live answers keep it until the turn ends.
     pub(crate) fn run_commit_tick_with_scope(&mut self, scope: CommitTickScope) {
         let now = Instant::now();
         let outcome = run_commit_tick(
@@ -823,7 +822,9 @@ impl ChatWidget {
             now,
         );
         for cell in outcome.cells {
-            self.bottom_pane.hide_status_indicator();
+            if cell.as_any().is::<history_cell::ProposedPlanStreamCell>() {
+                self.bottom_pane.hide_status_indicator();
+            }
             self.add_boxed_history(cell);
         }
         if scope == CommitTickScope::AnyMode || outcome.has_controller {
@@ -938,7 +939,6 @@ impl ChatWidget {
                 return self.clear_active_stream_tail();
             }
 
-            self.bottom_pane.hide_status_indicator();
             let cell = history_cell::StreamingAgentTailCell::new(
                 tail_lines,
                 controller.tail_starts_stream(),

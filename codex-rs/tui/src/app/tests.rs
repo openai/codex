@@ -164,6 +164,7 @@ use codex_utils_absolute_path::test_support::PathExt;
 use crate::chatwidget::ChatWidgetInit;
 use crate::chatwidget::create_initial_user_message;
 use crate::chatwidget::tests::helpers::normalize_snapshot_paths;
+use crate::chatwidget::tests::helpers::normalize_working_snapshot;
 use crate::chatwidget::tests::helpers::render_bottom_popup;
 use crate::chatwidget::tests::helpers::set_active_cell;
 use crate::chatwidget::tests::make_chatwidget_manual_with_sender;
@@ -5033,10 +5034,8 @@ async fn handle_start_side_seeds_navigation_before_thread_started() -> Result<()
     keys!(prefix, zoom);
     keys!(prefix, KeyCode::Char('=').into());
     let equalized = side_frame(&mut app, &mut tui, even)?;
-    assert_app_snapshot!(
-        "keyboard_pane_widths",
-        format!("Zoomed\n{zoomed}\nRestored\n{restored}\nEqualized\n{equalized}")
-    );
+    let panes = format!("Zoomed\n{zoomed}\nRestored\n{restored}\nEqualized\n{equalized}");
+    assert_app_snapshot!("keyboard_pane_widths", normalize_working_snapshot(panes));
     assert_eq!(divider_at(&tui, 0), 99);
 
     // Minimize and maximize the side, move left, then maximize and minimize the main pane.

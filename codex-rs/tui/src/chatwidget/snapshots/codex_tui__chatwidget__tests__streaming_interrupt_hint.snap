@@ -2,6 +2,8 @@
 source: tui/src/chatwidget/tests/status_and_layout.rs
 expression: "hints.join(\"\\n\")"
 ---
+"• Working (0s • esc twice to interrupt)                     "
+"• Working (0s • esc to interrupt)                           "
 "  esc to interrupt                                          "
 "  tab to queue message · esc to interrupt                   "
 "  tab to queue            "

@@ -4,10 +4,10 @@ assertion_line: 387
 expression: "crate::chatwidget::tests::helpers::normalize_snapshot_paths(screens.join(\"\\n\\n\"))"
 ---
 working=true, response rows=1, 80x12
+› Show a response.
 
 
 Response row 0
-
 • Working (0s • esc to interrupt)
   └ Tip: Try /help.
 

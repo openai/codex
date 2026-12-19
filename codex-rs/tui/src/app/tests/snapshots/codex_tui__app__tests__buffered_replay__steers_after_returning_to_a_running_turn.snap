@@ -1,8 +1,10 @@
 ---
 source: tui/src/app/tests/buffered_replay.rs
-expression: "normalize_snapshot_paths(render_bottom_popup(&app.chat_widget, 80))"
+expression: "normalize_working_snapshot(render_bottom_popup(&app.chat_widget, 80))"
 ---
-• Working
+• Checking
+
+• Working (0s)
 
 • Messages to be submitted after next tool call (press esc to interrupt and send
   immediately)

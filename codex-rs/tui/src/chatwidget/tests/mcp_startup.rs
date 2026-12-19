@@ -157,10 +157,14 @@ async fn mcp_startup_header_booting_snapshot() {
 }
 
 #[tokio::test]
-async fn mcp_startup_updates_preserve_streaming_status_suppression() {
+async fn mcp_startup_updates_preserve_plan_stream_status_suppression() {
     let (mut chat, _rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+    chat.set_feature_enabled(Feature::CollaborationModes, /*enabled*/ true);
+    let plan_mask = collaboration_modes::mask_for_kind(chat.model_catalog.as_ref(), ModeKind::Plan)
+        .expect("expected plan collaboration mask");
+    chat.set_collaboration_mask(plan_mask);
     handle_turn_started(&mut chat, "turn-1");
-    chat.on_agent_message_delta("Partial response\n".into());
+    chat.on_plan_delta("- Step 1\n".to_string());
     chat.on_commit_tick();
     assert!(!chat.bottom_pane.status_indicator_visible());
 

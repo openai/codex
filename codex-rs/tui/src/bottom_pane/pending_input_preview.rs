@@ -7,7 +7,9 @@ use ratatui::style::Stylize;
 use ratatui::text::Line;
 
 use crate::key_hint;
+use crate::render::renderable::FlexRenderable;
 use crate::render::renderable::Renderable;
+use crate::status_indicator_widget::StatusIndicator;
 use crate::wrapping::RtOptions;
 use crate::wrapping::adaptive_wrap_lines;
 
@@ -238,6 +240,39 @@ impl Renderable for PendingInputPreview {
         self.layout(width, QuestionPresence::Absent)
             .0
             .desired_height(width)
+    }
+}
+
+/// Reserve the status row first, but paint it after the previews. Only a complete
+/// steer header in this frame can take over the interrupt shortcut.
+pub(super) struct StatusWithSteers<'a> {
+    pub(super) status: StatusIndicator<'a>,
+    pub(super) previews: FlexRenderable<'a>,
+    pub(super) input: &'a PendingInputPreview,
+}
+
+impl Renderable for StatusWithSteers<'_> {
+    fn desired_height(&self, width: u16) -> u16 {
+        self.status
+            .without_interrupt_hint()
+            .desired_height(width)
+            .saturating_add(self.previews.desired_height(width))
+    }
+
+    fn render(&self, mut area: Rect, buf: &mut Buffer) {
+        let compact = self.status.without_interrupt_hint();
+        let height = compact.desired_height(area.width).min(area.height);
+        let status_area = Rect { height, ..area };
+        area.y += height;
+        area.height -= height;
+        self.input.painted_steer_hint.set(false);
+        self.previews.render(area, buf);
+        let status = if self.input.painted_steer_hint.get() {
+            compact
+        } else {
+            self.status
+        };
+        status.render(status_area, buf);
     }
 }
 

@@ -2790,11 +2790,19 @@ impl BottomPane {
             {
                 flex.push(/*flex*/ 0, RenderableItem::Borrowed(banner));
             }
+            let mut steer_status = None;
             if let Some(status) = self.status_widget() {
-                flex.push(
-                    /*flex*/ 0,
-                    RenderableItem::Owned(Box::new(status.with_timer(&self.status_timer))),
+                let mut status = status.with_timer(&self.status_timer).with_insert_escape(
+                    self.composer_should_handle_vim_insert_escape(KeyCode::Esc.into()),
                 );
+                status.interrupt_binding = status
+                    .interrupt_binding
+                    .filter(|key| self.composer.can_show_interrupt_hint(*key));
+                if self.pending_input_preview.pending_steers.is_empty() {
+                    flex.push(/*flex*/ 0, RenderableItem::Owned(Box::new(status)));
+                } else {
+                    steer_status = Some(status);
+                }
             }
             if self.status.is_none()
                 && let Some(message) = &self.hook_status_message
@@ -2829,11 +2837,10 @@ impl BottomPane {
                 || !self.unified_exec_footer.is_empty();
             let has_inline_previews =
                 has_pending_thread_approvals || has_outgoing || options.question_preview;
-            if !has_inline_previews
-                && question_editor.is_none()
-                && self.status_widget().is_some()
-                && let Some(tip) = options.working_tip
-            {
+            let working_tip = options.working_tip.filter(|_| {
+                !has_inline_previews && question_editor.is_none() && self.status_widget().is_some()
+            });
+            if let Some(tip) = working_tip {
                 flex.push(/*flex*/ 1, RenderableItem::Borrowed(tip));
             }
             // Reserve activity and approval rows before the question; let spacing yield first.
@@ -2877,20 +2884,31 @@ impl BottomPane {
             {
                 options.command_popup_placement = CommandPopupPlacement::AboveComposer;
             }
+            let activity: Box<dyn Renderable + 'a> = if let Some(status) = steer_status {
+                Box::new(pending_input_preview::StatusWithSteers {
+                    status,
+                    previews: flex,
+                    input: &self.pending_input_preview,
+                })
+            } else {
+                flex.into()
+            };
             let mut flex2 = FlexRenderable::new();
             // Clip spacing and hints before activity and previews when the composer is tall.
             let above_composer = if let Some(gap) = options.composer_gap {
                 let mut column = FlexRenderable::new();
-                if has_status_or_footer {
+                // A working tip uses the spare row in the activity block. This keeps
+                // the block the same height as the completion summary that replaces it.
+                if has_status_or_footer && working_tip.is_none() {
                     column.push(/*flex*/ 1, RenderableItem::Owned("".into()));
                 }
-                column.push(/*flex*/ 0, RenderableItem::Owned(flex.into()));
+                column.push(/*flex*/ 0, RenderableItem::Owned(activity));
                 if !options.question_preview {
                     column.push(/*flex*/ 1, RenderableItem::Borrowed(gap));
                 }
                 column.into()
             } else {
-                flex.into()
+                activity
             };
             flex2.push(/*flex*/ 1, RenderableItem::Owned(above_composer));
             let composer: RenderableItem<'_> = if let Some(questions) = question_editor {
@@ -4401,6 +4419,11 @@ mod tests {
             !pane.composer.popup_active(),
             "expected command popup to be hidden after entering `/subagents `"
         );
+        let frame = render_snapshot(&pane, Rect::new(0, 0, 80, 8));
+        assert!(
+            frame.contains("Working") && !frame.contains("esc to interrupt"),
+            "{frame}"
+        );
 
         pane.handle_key_event(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
 
@@ -4496,6 +4519,78 @@ mod tests {
     }
 
     #[test]
+    fn narrow_status_keeps_the_complete_vim_interrupt_hint() {
+        let (tx, _rx) = unbounded_channel();
+        let mut pane = test_pane(AppEventSender::new(tx));
+        pane.set_task_running(/*running*/ true);
+        pane.set_vim_enabled(/*enabled*/ true);
+        pane.handle_key_event(KeyCode::Insert.into());
+
+        let mut rows = Vec::new();
+        for (label, context) in [
+            ("Working", None),
+            ("Checking the repository", Some("1 background terminal")),
+            ("日本語の長い見出し", None),
+        ] {
+            pane.status_widget_mut()
+                .unwrap()
+                .update_inline_message(context.map(str::to_string));
+            pane.update_status(
+                label.to_string(),
+                /*details*/ None,
+                StatusDetailsCapitalization::Preserve,
+                STATUS_DETAILS_DEFAULT_MAX_LINES,
+            );
+            let frame = render_snapshot(&pane, Rect::new(0, 0, 26, 8));
+            assert!(frame.contains("(esc twice to stop)"), "{frame}");
+            rows.push(frame.lines().next().unwrap().trim_end().to_owned());
+        }
+        assert_snapshot!("narrow_vim_status_interrupt_hint", rows.join("\n"));
+    }
+
+    #[test]
+    fn clipped_steer_preview_keeps_the_status_interrupt_hint() {
+        let (tx, _rx) = unbounded_channel();
+        let mut pane = test_pane(AppEventSender::new(tx));
+        pane.set_task_running(/*running*/ true);
+        pane.set_pending_input_preview(Vec::new(), vec!["Go ahead".into()], Vec::new());
+        pane.status_timer.pause_at(Instant::now());
+        pane.status_timer.reset(Duration::ZERO);
+        let width = 36;
+        let full = pane.desired_height(width);
+        let status_only = pane.composer.desired_height(width) + 1;
+        let short = status_only + 2;
+        for height in [short, full, status_only, full, short] {
+            let frame = render_snapshot(&pane, Rect::new(0, 0, width, height));
+            assert_eq!(
+                frame.contains("Messages to be submitted"),
+                height != status_only,
+                "{frame}"
+            );
+            let status = frame.lines().find(|line| line.contains("Working")).unwrap();
+            assert_eq!(
+                status.contains("esc to interrupt"),
+                height != full,
+                "{frame}"
+            );
+            assert_eq!(
+                pane.pending_input_preview.painted_steer_hint.get(),
+                height == full,
+                "{frame}"
+            );
+        }
+        let clipped = render_snapshot(&pane, Rect::new(0, 0, width, short));
+        assert_snapshot!(
+            "clipped_steer_preview",
+            clipped
+                .lines()
+                .map(str::trim_end)
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+    }
+
+    #[test]
     fn remapped_interrupt_turn_uses_configured_key_including_agent_drafts() {
         let (tx_raw, mut rx) = unbounded_channel::<AppEvent>();
         let tx = AppEventSender::new(tx_raw);
@@ -4505,6 +4600,8 @@ mod tests {
         pane.set_keymap_bindings(&keymap);
         pane.set_task_running(/*running*/ true);
         pane.insert_str("/subagents ");
+        let frame = render_snapshot(&pane, Rect::new(0, 0, 80, 8));
+        assert!(frame.contains("f12 to interrupt"), "{frame}");
 
         pane.handle_key_event(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         assert!(

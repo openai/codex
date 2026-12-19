@@ -52,9 +52,9 @@ pub(crate) fn normalize_working_snapshot(text: String) -> String {
     let text = normalize_snapshot_paths(text)
         .replace("◦ Working", "• Working")
         .replace("◦ Wor…", "• Wor…");
-    regex_lite::Regex::new(r"• Working \(\d+s")
+    regex_lite::Regex::new(r"Working \((?:\d+h )?(?:\d+m )?\d+s")
         .expect("valid working timer pattern")
-        .replace_all(&text, "• Working (0s")
+        .replace_all(&text, "Working (0s")
         .into_owned()
 }
 
@@ -646,6 +646,27 @@ pub(super) fn handle_model_verification(
                 .unwrap_or_else(|| "turn-1".to_string()),
             verifications,
         }),
+        /*replay_kind*/ None,
+    );
+}
+
+pub(super) fn start_agent_message(chat: &mut ChatWidget, text: &str, phase: Option<MessagePhase>) {
+    chat.handle_server_notification(
+        ServerNotification::ItemStarted(ItemStartedNotification::new(
+            thread_id(chat),
+            "turn-1".into(),
+            AppServerThreadItemPayload::AgentMessage {
+                file_environment: None,
+                moderation: None,
+                id: "msg-1".into(),
+                text: text.into(),
+                phase,
+                memory_citation: None,
+                delivery: None,
+                questions: None,
+            },
+            /*started_at_ms*/ 0,
+        )),
         /*replay_kind*/ None,
     );
 }

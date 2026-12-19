@@ -1,0 +1,7 @@
+---
+source: tui/src/bottom_pane/mod.rs
+expression: "rows.join(\"\\n\")"
+---
+• Wor… (esc twice to stop)
+• Che… (esc twice to stop)
+• 日 … (esc twice to stop)

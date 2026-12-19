@@ -1492,6 +1492,11 @@ impl ChatComposer {
         self.draft.textarea.is_vim_enabled()
     }
 
+    pub(super) fn can_show_interrupt_hint(&self, key: ShortcutHint) -> bool {
+        !matches!(key, ShortcutHint::Single(binding)
+            if binding.parts().0 == KeyCode::Esc && self.is_agent_command())
+    }
+
     pub(super) fn is_agent_command(&self) -> bool {
         !self.draft.is_bash_mode
             && parse_slash_name(self.draft.textarea.text())
