@@ -1832,7 +1832,13 @@ async fn mcp_status_list_rediscovers_tools_for_the_current_request_auth_owner() 
     let page = HashSet::from([oauth.clone(), owned.clone(), public.clone()]);
     let mut snapshot = fixture
         .codex
-        .matching_mcp_status_snapshot(&status_config, auth.as_ref(), &page, &context)
+        .matching_mcp_status_snapshot(
+            &status_config,
+            auth.as_ref(),
+            &page,
+            McpSnapshotDetail::ToolsAndAuthOnly,
+            &context,
+        )
         .await;
     assert_eq!(snapshot.server_keys, HashSet::from([oauth, public.clone()]));
 
@@ -1840,7 +1846,13 @@ async fn mcp_status_list_rediscovers_tools_for_the_current_request_auth_owner() 
     switched.mcp_oauth_credentials_store_mode = OAuthCredentialsStoreMode::File;
     let after_switch = fixture
         .codex
-        .matching_mcp_status_snapshot(&switched, auth.as_ref(), &page, &context)
+        .matching_mcp_status_snapshot(
+            &switched,
+            auth.as_ref(),
+            &page,
+            McpSnapshotDetail::ToolsAndAuthOnly,
+            &context,
+        )
         .await;
     assert_eq!(after_switch.server_keys, HashSet::from([public.clone()]));
 

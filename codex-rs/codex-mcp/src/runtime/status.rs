@@ -67,12 +67,13 @@ impl McpRuntime {
         Ok((config, snapshot))
     }
 
-    /// Reads tools for unchanged, connected registrations on the requested page.
+    /// Reads inventory for unchanged, connected registrations on the requested page.
     pub async fn matching_status_snapshot(
         &self,
         expected: &McpConfig,
         auth: Option<&CodexAuth>,
         keys: &HashSet<McpServerKey>,
+        detail: McpSnapshotDetail,
         runtime_context: &McpRuntimeContext,
     ) -> McpServerStatusSnapshot {
         let current = self.current.load_full();
@@ -117,12 +118,7 @@ impl McpRuntime {
             }
         }
         current
-            .status_snapshot(
-                config,
-                connected,
-                McpSnapshotDetail::ToolsAndAuthOnly,
-                runtime_context,
-            )
+            .status_snapshot(config, connected, detail, runtime_context)
             .await
     }
 }

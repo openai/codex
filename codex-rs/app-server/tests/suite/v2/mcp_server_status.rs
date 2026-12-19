@@ -244,12 +244,12 @@ required = true"#,
     Ok(())
 }
 
-#[test_case("http_headers = { Authorization = \"Bearer fixed-test-token\" }", 1; "fixed authorization")]
-#[test_case("", 2; "stored OAuth authority")]
+#[test_case("http_headers = { Authorization = \"Bearer fixed-test-token\" }", true; "fixed authorization")]
+#[test_case("", false; "stored OAuth authority")]
 #[tokio::test]
 async fn mcp_server_status_discovers_thread_inventory(
     headers: &str,
-    expected_lightweight_initializations: usize,
+    reuse_bulk_connection: bool,
 ) -> Result<()> {
     let (server, tool) = recording_widget_server(Duration::ZERO).await;
     let codex_home = TempDir::new()?;
@@ -278,23 +278,20 @@ async fn mcp_server_status_discovers_thread_inventory(
     )
     .await??;
 
-    for (detail, server_name, initializations) in [
+    let mut initializations = 1;
+    let mut resource_lists = 0;
+    for (detail, server_name) in [
         (
-            McpServerStatusDetail::ToolsAndAuthOnly,
+            Some(McpServerStatusDetail::ToolsAndAuthOnly),
             Some("widget".to_owned()),
-            1,
         ),
-        (
-            McpServerStatusDetail::ToolsAndAuthOnly,
-            None,
-            expected_lightweight_initializations,
-        ),
-        (
-            McpServerStatusDetail::Full,
-            None,
-            expected_lightweight_initializations + 1,
-        ),
+        (Some(McpServerStatusDetail::ToolsAndAuthOnly), None),
+        (Some(McpServerStatusDetail::Full), None),
+        (None, None),
     ] {
+        if server_name.is_none() && !reuse_bulk_connection {
+            initializations += 1;
+        }
         let response: ListMcpServerStatusResponse = app
             .request(|request_id| ClientRequest::McpServerStatusList {
                 request_id,
@@ -303,7 +300,7 @@ async fn mcp_server_status_discovers_thread_inventory(
                     environment_id: None,
                     thread_id: Some(thread.id.clone()),
                     server_name,
-                    detail: Some(detail),
+                    detail,
                     cursor: None,
                     limit: None,
                 },
@@ -331,14 +328,15 @@ async fn mcp_server_status_discovers_thread_inventory(
         };
         assert_eq!(count("initialize"), initializations);
         assert_eq!(count("tools/list"), initializations);
-        match detail {
+        match detail.unwrap_or(McpServerStatusDetail::Full) {
             McpServerStatusDetail::ToolsAndAuthOnly => {
                 assert_eq!(count("resources/list"), 0);
                 assert_eq!(count("resources/templates/list"), 0);
             }
             McpServerStatusDetail::Full => {
-                assert_eq!(count("resources/list"), 1);
-                assert_eq!(count("resources/templates/list"), 1);
+                resource_lists += 1;
+                assert_eq!(count("resources/list"), resource_lists);
+                assert_eq!(count("resources/templates/list"), resource_lists);
                 let [resource] = status.resources.as_slice() else {
                     anyhow::bail!("expected the widget resource");
                 };
@@ -1295,15 +1293,18 @@ MCP_TEST_PID_FILE = {}
 }
 
 #[tokio::test]
-async fn dormant_thread_status_returns_live_inventory_without_waking_the_thread() -> Result<()> {
+async fn thread_status_reuses_connected_stdio_without_waking_dormant_threads() -> Result<()> {
     let server = create_mock_responses_server_sequence_unchecked(Vec::new()).await;
     let codex_home = TempDir::new()?;
+    let starts = codex_home.path().join("starts");
     mock_responses_config(&server.uri())
         .disable_feature(Feature::McpConnectionSharing)
         .enable_feature(Feature::McpLazyStdioStartup)
         .with_extra_config(&format!(
-            "[mcp_servers.memo]\ncommand = {}\nenabled_tools = [\"echo\"]",
+            "[mcp_servers.memo]\ncommand = {}\nenabled_tools = [\"echo\"]\n\
+             [mcp_servers.memo.env]\nMCP_TEST_PROCESS_START_LOG = {}",
             toml::Value::String(stdio_server_bin()?),
+            toml::Value::String(starts.to_string_lossy().into_owned()),
         ))
         .write(codex_home.path())?;
     let mut app = TestAppServer::builder()
@@ -1329,16 +1330,17 @@ async fn dormant_thread_status_returns_live_inventory_without_waking_the_thread(
     )
     .await??;
     let second: ThreadStartResponse = app.request(start).await?;
-    for detail in [
-        McpServerStatusDetail::ToolsAndAuthOnly,
-        McpServerStatusDetail::Full,
+    for (thread, detail) in [
+        (&first.thread, McpServerStatusDetail::Full),
+        (&second.thread, McpServerStatusDetail::ToolsAndAuthOnly),
+        (&second.thread, McpServerStatusDetail::Full),
     ] {
         let response: ListMcpServerStatusResponse = app
             .request(|request_id| ClientRequest::McpServerStatusList {
                 request_id,
                 params: ListMcpServerStatusParams {
                     connector_id: None,
-                    thread_id: Some(second.thread.id.clone()),
+                    thread_id: Some(thread.id.clone()),
                     server_name: None,
                     environment_id: None,
                     detail: Some(detail),
@@ -1350,10 +1352,18 @@ async fn dormant_thread_status_returns_live_inventory_without_waking_the_thread(
         let [row] = response.data.as_slice() else {
             anyhow::bail!("expected the memo server");
         };
-        assert_eq!(
-            row.runtime_status,
-            Some(McpServerConnectionStatus::NotStarted)
-        );
+        if thread.id == first.thread.id {
+            assert_eq!(
+                row.runtime_status,
+                Some(McpServerConnectionStatus::Connected)
+            );
+            assert_eq!(std::fs::read_to_string(&starts)?.lines().count(), 1);
+        } else {
+            assert_eq!(
+                row.runtime_status,
+                Some(McpServerConnectionStatus::NotStarted)
+            );
+        }
         assert_eq!(
             row.tools["echo"].annotations,
             Some(json!({"readOnlyHint": true}))

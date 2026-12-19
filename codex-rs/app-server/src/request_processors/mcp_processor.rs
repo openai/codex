@@ -502,10 +502,7 @@ impl McpRequestProcessor {
             let auth = mcp_manager.auth_manager().auth().await;
             let runtime_auth = mcp_manager.runtime_auth_for_config(&config);
             let (mcp_config, runtime_context) = match thread.as_ref() {
-                Some(thread) if detail == McpSnapshotDetail::ToolsAndAuthOnly => {
-                    thread.mcp_status_config_and_context(&config).await
-                }
-                Some(thread) => thread.runtime_mcp_config_and_context(&config).await,
+                Some(thread) => thread.mcp_status_config_and_context(&config).await,
                 None => (
                     mcp_manager
                         .runtime_config(McpServerContributionContext::global(&config))
@@ -533,14 +530,13 @@ impl McpRequestProcessor {
             )?;
             let page: HashSet<_> = keys.iter().cloned().collect();
             let mut snapshot = match &thread {
-                Some(thread)
-                    if detail == McpSnapshotDetail::ToolsAndAuthOnly && !page.is_empty() =>
-                {
+                Some(thread) if !page.is_empty() => {
                     thread
                         .matching_mcp_status_snapshot(
                             &mcp_config,
                             auth.as_ref(),
                             &page,
+                            detail,
                             &runtime_context,
                         )
                         .await
