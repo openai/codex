@@ -558,7 +558,7 @@ impl App {
                 .entry(thread_id)
                 .or_default();
         }
-        let startup_restored = self.track_agents_overview_notification(&notification);
+        let refresh_overview = self.track_agents_overview_notification(&notification);
         if let ServerNotification::ThreadSettingsUpdated(settings) = &notification
             && let Ok(thread_id) = ThreadId::from_string(&settings.thread_id)
         {
@@ -569,7 +569,7 @@ impl App {
             }
             self.update_retained_blank_settings(key, settings).await;
         }
-        if startup_restored
+        if refresh_overview
             || matches!(
                 &notification,
                 ServerNotification::ThreadStarted(_)

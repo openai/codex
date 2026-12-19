@@ -178,6 +178,7 @@ pub(crate) struct AgentsOverviewDiscovery {
     cloud_frontier: Option<(i64, String)>,
     cloud_refresh: Option<SourcePage>,
     pub(super) listed_startup: Option<ThreadId>,
+    pub(super) listed_local_tasks: Vec<ThreadId>,
     pub(super) fresh_cloud_page_ids: Vec<ThreadId>,
     pub(super) unavailable_cloud_pins: Vec<ThreadId>,
 }
@@ -755,6 +756,7 @@ impl App {
             {
                 continue;
             }
+            self.threads.overview.established_tasks.insert(id);
             self.threads.overview.retain_listed_startup(backend_id, id);
             if self.threads.overview.removed_threads.contains(&id) && !archived {
                 continue;

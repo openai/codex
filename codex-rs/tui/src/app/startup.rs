@@ -1723,9 +1723,14 @@ See the Codex keymap documentation for supported actions and examples."
                         ),
                     ));
                 }
-                if managed_worktree.is_none() {
-                    app.release_abandoned_startup(&mut backends).await;
+                if managed_worktree.is_some()
+                    && let Some((_, id)) = app.threads.overview.unused_startup_thread.take()
+                {
+                    // The startup session owns the explicitly requested worktree.
+                    app.threads.overview.established_tasks.insert(id);
+                    app.repaint_agents_overview();
                 }
+                app.release_abandoned_startup(&mut backends).await;
                 let displayed_owner = app.selected_backend_id();
                 let displayed_session = backends.registered_slot(displayed_owner);
                 app.refresh_model_policy(backends.session_at(displayed_session));
@@ -1967,8 +1972,10 @@ See the Codex keymap documentation for supported actions and examples."
                 let has_queued_thread_events = app.ready_thread_event().is_some();
                 let can_read_terminal =
                     app.can_read_terminal_after_thread_switch(tui, &app_event_rx);
+                let current_root = app.task_root;
                 let thread_view = app.thread_views.current_mut();
                 let control = select! {
+                    () = app.threads.overview.wait_for_blank_release(current_root) => AppRunControl::Continue,
                     (key, result) = app.agents_overview.cloud_rows.next() => {
                         crate::boxed_future!(app.finish_cloud_row(tui, &mut backends, key, result)).await;
                         AppRunControl::Continue

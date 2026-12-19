@@ -10377,7 +10377,7 @@ pub(super) fn test_turn(turn_id: &str, status: TurnStatus, items: Vec<ThreadItem
     }
 }
 
-fn turn_started_notification(thread_id: ThreadId, turn_id: &str) -> ServerNotification {
+pub(super) fn turn_started_notification(thread_id: ThreadId, turn_id: &str) -> ServerNotification {
     ServerNotification::TurnStarted(TurnStartedNotification {
         thread_id: thread_id.to_string(),
         turn: Turn {

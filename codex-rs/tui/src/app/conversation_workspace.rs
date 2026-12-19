@@ -185,8 +185,9 @@ impl App {
         view.dock_focused = Some(false);
         view.hint_focus = crate::footer_hint::HintFocus::Inactive;
         view.dock_motion = Some((self.command_center_motion(), tui.frame_requester()));
-        view.starting_task = Some(StartingTask {
-            name: name.unwrap_or_default().to_owned(),
+        let name = name.filter(|name| !name.trim().is_empty());
+        view.starting_task = name.map(|name| StartingTask {
+            name: name.to_owned(),
             started_at: Instant::now(),
             cwd: self.chat_widget.config_ref().cwd.to_path_buf(),
         });
@@ -505,6 +506,12 @@ impl App {
         frames: &crate::tui::FrameRequester,
         hint_focus: crate::footer_hint::HintFocus,
     ) {
+        if let Some(id) = self.current_displayed_thread_id() {
+            let has_draft = self.has_overview_draft();
+            if self.threads.overview.update_draft(id, has_draft) {
+                self.repaint_agents_overview();
+            }
+        }
         let center_focused = self.workspace_center_owns_input();
         frame
             .image_placements

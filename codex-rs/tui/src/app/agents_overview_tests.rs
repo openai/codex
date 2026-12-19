@@ -1467,6 +1467,7 @@ async fn shared_overview_seeds_once_and_retains_locally_resumed_history() -> Res
     let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel();
     app.app_event_tx = crate::app_event_sender::AppEventSender::new(event_tx);
     app.backend_registry.connect(&app_server);
+    app_server.start_thread(&config).await?;
     app.refresh_agents_overview_threads(&app_server);
     finish_overview_refresh(&mut app, &app_server, &mut event_rx).await;
     let recent_ids: HashSet<_> = ids[2..].iter().copied().collect();
@@ -1496,7 +1497,7 @@ async fn shared_overview_seeds_once_and_retains_locally_resumed_history() -> Res
     let retained: HashSet<_> = app.threads.overview.threads.keys().copied().collect();
     assert_eq!(retained, expected);
 
-    // A creation notification adds a session without attaching a local view.
+    // Neither initial discovery nor another window's start notification retains its blank.
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             let event = app_server.next_event().await.expect("server notification");
@@ -1506,7 +1507,6 @@ async fn shared_overview_seeds_once_and_retains_locally_resumed_history() -> Res
             if is_created { break; }
         }
     }).await.expect("creation notification received");
-    expected.insert(created);
     let retained: HashSet<_> = app.threads.overview.threads.keys().copied().collect();
     assert_eq!(retained, expected);
 
@@ -1639,7 +1639,6 @@ async fn delayed_activity_restores_a_hidden_startup_task_on_either_backend() -> 
         )
         .expect("materialize startup task"),
     )?;
-    assert!(app.backend_registry.observe(owner, startup));
     let turn =
         ServerNotification::TurnStarted(codex_app_server_protocol::TurnStartedNotification {
             thread_id: startup.to_string(),
@@ -1658,7 +1657,14 @@ async fn delayed_activity_restores_a_hidden_startup_task_on_either_backend() -> 
             thread_id: startup.to_string(),
         },
     );
+    let pin = ServerNotification::ThreadSectionChanged(
+        codex_app_server_protocol::ThreadSectionChangedNotification {
+            thread_id: startup.to_string(),
+            section_id: Some("pinned".into()),
+        },
+    );
     for (displayed, notification) in [
+        (BackendId::new(), pin),
         (owner, turn),
         (BackendId::new(), rename),
         (owner, unarchive),
@@ -1685,6 +1691,49 @@ async fn delayed_activity_restores_a_hidden_startup_task_on_either_backend() -> 
         let row = app.threads.overview.threads[&startup].as_ref().unwrap();
         insta::allow_duplicates! {
             insta::assert_snapshot!(row.preview, @"Started in another client");
+        }
+    }
+    // Once established, section changes still need to refresh the shared order.
+    for displayed in [owner, BackendId::new()] {
+        app.bind_test_backend(displayed);
+        for pinned in [true, false] {
+            let section_id = pinned.then(|| codex_state::PINNED_THREAD_SECTION_ID.to_string());
+            server
+                .request_handle()
+                .request_typed::<codex_app_server_protocol::ThreadSectionMoveResponse>(
+                    ClientRequest::ThreadSectionMove {
+                        request_id: RequestId::String(Uuid::new_v4().to_string()),
+                        params: codex_app_server_protocol::ThreadSectionMoveParams {
+                            thread_id: startup.to_string(),
+                            section_id: section_id.clone(),
+                            before_thread_id: None,
+                        },
+                    },
+                )
+                .await?;
+            let changed = ServerNotification::ThreadSectionChanged(
+                codex_app_server_protocol::ThreadSectionChangedNotification {
+                    thread_id: startup.to_string(),
+                    section_id,
+                },
+            );
+            app.handle_polled_backend_event(
+                &server,
+                crate::app_server_session::AppServerSessionEvent {
+                    backend_id: owner,
+                    event: AppServerEvent::ServerNotification(Box::new(changed)),
+                },
+            )
+            .await;
+            assert_eq!(
+                app.agents_overview.active_refresh.map(|(_, id)| id),
+                Some(owner)
+            );
+            finish_overview_refresh(&mut app, &server, &mut events).await;
+            assert_eq!(
+                app.agents_overview.pins_by_backend[&owner].shared,
+                SharedPins::Listed(pinned.then_some(startup).into_iter().collect())
+            );
         }
     }
     server.shutdown().await?;
@@ -2849,11 +2898,7 @@ async fn new_session_highlights_the_pending_task_until_the_real_row_is_ready() -
         app.draft_command_center(&tui, /*name*/ None),
     );
     draft.show(&mut tui)?;
-    insta::assert_snapshot!(task_lines(&tui), @r"
-    › ○ Untitled task
-    ◌ Starting…
-    ○ Previous task
-    ");
+    insta::assert_snapshot!(task_lines(&tui), @"› ○ Previous task");
     assert_eq!(app.overview_selected_thread_id(), Some(previous_id));
     draft
         .handoff_after_navigation(
@@ -2895,6 +2940,7 @@ async fn new_session_highlights_the_pending_task_until_the_real_row_is_ready() -
     // The queued thread/started predates the successful rename.
     let mut thread = server.thread_read(new_id, /*include_turns*/ false).await?;
     thread.name = None;
+    thread.updated_at = *OVERVIEW_TIMESTAMP + 1;
     let stale = thread.clone();
     let started = ServerNotification::ThreadStarted(ThreadStartedNotification { thread });
     Box::pin(app.handle_app_server_event(
@@ -2952,6 +2998,19 @@ async fn new_session_highlights_the_pending_task_until_the_real_row_is_ready() -
     app.open_agents_overview(&server);
     Box::pin(app.new_agents_overview_session(&mut tui, &mut server, /*cwd*/ None)).await?;
     assert_ne!(app.current_displayed_thread_id(), Some(new_id));
+    let displayed = app.current_displayed_thread_id().expect("new dock task");
+    assert!(!app.agents_overview.visible_thread_ids.contains(&displayed));
+    let size = Size::new(/*width*/ 100, /*height*/ 24);
+    app.chat_widget.insert_str("x");
+    app.render_chat_widget_frame(&mut tui, size)?;
+    insta::assert_snapshot!(task_lines(&tui), @"› ○ Untitled task\n○ Revised title\n○ Previous task");
+    app.save_active_thread_state().await;
+    app.chat_widget.handle_key_event(KeyCode::Backspace.into());
+    app.render_chat_widget_frame(&mut tui, size)?;
+    insta::assert_snapshot!(task_lines(&tui), @"› ○ Revised title\n○ Previous task");
+    let turn = crate::app::tests::turn_started_notification(displayed, "first");
+    let event = AppServerEvent::ServerNotification(Box::new(turn));
+    Box::pin(app.handle_app_server_event(&server, event)).await;
     assert_eq!(
         app.overview_selected_thread_id(),
         app.current_displayed_thread_id()
@@ -2961,7 +3020,6 @@ async fn new_session_highlights_the_pending_task_until_the_real_row_is_ready() -
 
     // Read receipts follow the visible conversation, including while the wide dock has focus.
     app.open_agents_overview(&server);
-    let displayed = app.current_displayed_thread_id().expect("new dock task");
     for (width, visible) in [(100, Some(displayed)), (50, None)] {
         let size = Size::new(width, /*height*/ 24);
         tui.terminal.resize(size)?;
@@ -2970,6 +3028,37 @@ async fn new_session_highlights_the_pending_task_until_the_real_row_is_ready() -
     }
     server.shutdown().await?;
     Ok(())
+}
+
+#[tokio::test]
+async fn blank_release_rechecks_foreground_and_pins_after_a_slow_reply() {
+    use crate::app::backend_sessions::BackendSessions;
+
+    let mut app = make_test_app().await;
+    let owner = BackendId::new();
+    let (server, _commands, _events) = overview_session_stub(owner, ThreadParamsMode::Cloud);
+    app.bind_test_backend(owner);
+    let mut backends = BackendSessions::new(server);
+    let pinned = ThreadId::new();
+    let reopened = ThreadId::new();
+    for id in [pinned, reopened] {
+        assert!(app.backend_registry.observe(owner, id));
+        app.threads.overview.threads.insert(id, None);
+        app.threads
+            .overview
+            .pending_blank_releases
+            .insert(owner.thread(id), BlankRelease::Released);
+    }
+    app.bind_task_root(reopened);
+    app.agents_overview
+        .pins_by_backend
+        .insert(owner, OverviewPins::shared(vec![pinned]));
+    app.release_abandoned_startup(&mut backends).await;
+    assert!(app.threads.overview.pending_blank_releases.is_empty());
+    assert_eq!(
+        app.threads.overview.threads,
+        HashMap::from([(pinned, None), (reopened, None)])
+    );
 }
 
 #[tokio::test]
@@ -3009,7 +3098,7 @@ async fn root_switch_loads_local_preferences_from_disk() -> Result<()> {
     )?;
     std::fs::write(
         app.local_settings.user_config_path.as_path(),
-        "[features]\ntui_workspace = true\n[tui]\nanimations = false\ntheme = \"dracula\"\nresume_cwd = \"session\"\n[history]\npersistence = \"none\"\n",
+        "thread_unload_delay_secs = 0\n[features]\ntui_workspace = true\n[tui]\nanimations = false\ntheme = \"dracula\"\nresume_cwd = \"session\"\n[history]\npersistence = \"none\"\n",
     )?;
     let config = Box::pin(app.rebuild_config_for_cwd(app.config.cwd.to_path_buf())).await?;
     let wide = Size::new(/*width*/ 100, /*height*/ 24);
@@ -3060,6 +3149,20 @@ async fn root_switch_loads_local_preferences_from_disk() -> Result<()> {
         crate::app::backend_sessions::BackendSessions::from_initial(app_server, Vec::new());
     app.release_abandoned_startup(&mut backends).await;
     let server = backends.session_at_mut(backends.registered_slot(app.selected_backend_id()));
+    let thread = server.thread_read(startup, /*include_turns*/ false).await?;
+    let live = Box::pin(app.live_blank_session(&mut tui, server, startup, &thread)).await;
+    assert!(live.is_none());
+    let current = app.task_root;
+    let overview = &mut app.threads.overview;
+    assert!(overview.blank_sessions.contains_key(&startup));
+    tokio::time::timeout(
+        Duration::from_secs(/*secs*/ 5),
+        overview.wait_for_blank_release(current),
+    )
+    .await?;
+    assert!(!overview.blank_sessions.contains_key(&startup));
+    app.release_abandoned_startup(&mut backends).await;
+    let server = backends.session_at_mut(backends.registered_slot(app.selected_backend_id()));
     app.open_agents_overview(server);
     assert_eq!(app.overview_selected_thread_id(), Some(target_thread_id));
     let rows = &app.threads.overview.threads;
@@ -3081,6 +3184,43 @@ async fn root_switch_loads_local_preferences_from_disk() -> Result<()> {
     }).await?;
     let read = server.thread_read(startup, /*include_turns*/ false).await;
     assert!(read.is_err());
+
+    // A call on another task must not keep abandoned editors subscribed.
+    crate::chatwidget::activate_voice_for_thread(&mut app.chat_widget, target_thread_id);
+    tui.pause_events();
+    Box::pin(app.new_agents_overview_session(&mut tui, server, /*cwd*/ None)).await?;
+    let slot = backends.registered_slot(app.selected_backend_id());
+    for _ in 0..3 {
+        let abandoned = app.root_thread_id().unwrap();
+        let server = backends.session_at_mut(slot);
+        Box::pin(app.handle_event(&mut tui, server, AppEvent::NewSession { name: None })).await?;
+        assert_eq!(app.voice_owner_thread_id(), Some(target_thread_id));
+        app.release_abandoned_startup(&mut backends).await;
+        assert!(app.threads.overview.blank_sessions.contains_key(&abandoned));
+        let current = app.task_root;
+        tokio::time::timeout(
+            Duration::from_secs(/*secs*/ 5),
+            app.threads.overview.wait_for_blank_release(current),
+        )
+        .await?;
+        app.release_abandoned_startup(&mut backends).await;
+        assert!(!app.threads.overview.blank_sessions.contains_key(&abandoned));
+        let server = backends.session_at_mut(slot);
+        tokio::time::timeout(Duration::from_secs(/*secs*/ 5), async {
+            loop {
+                let event = server.next_event().await.expect("server still running");
+                let closed = matches!(&event.event, AppServerEvent::ServerNotification(n)
+                    if matches!(n.as_ref(), ServerNotification::ThreadClosed(c) if c.thread_id == abandoned.to_string()));
+                app.handle_backend_event(server, event).await;
+                if closed { break; }
+            }
+        }).await?;
+        let overview = &app.threads.overview;
+        assert!(!overview.threads.contains_key(&abandoned));
+        assert!(!overview.removed_threads.contains(&abandoned));
+        assert!(!overview.dispatched_requests.contains_key(&abandoned));
+        assert!(!overview.refresh_thread_ids.contains(&abandoned));
+    }
     backends.shutdown().await?;
     Ok(())
 }

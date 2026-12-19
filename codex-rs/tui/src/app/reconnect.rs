@@ -660,6 +660,13 @@ impl App {
             self.cancel_agents_overview_refresh(owner);
         }
         let reconnecting = app_server.backend_id();
+        // The old connection owned these subscriptions. Finish local cleanup without
+        // unsubscribing any thread that was just resumed on the new connection.
+        for (key, release) in &mut self.threads.overview.pending_blank_releases {
+            if key.backend_id == reconnecting {
+                *release = agents_overview::BlankRelease::Released;
+            }
+        }
         self.threads.forget_parked_stores(reconnecting);
         // The displayed task was resumed above. Keep offscreen selections pending until those
         // tasks can be resumed from the server too; their old confirmations cannot arrive.

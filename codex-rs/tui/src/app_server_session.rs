@@ -277,6 +277,12 @@ fn bootstrap_request_error(context: &'static str, err: TypedRequestError) -> col
     color_eyre::Report::new(err).wrap_err(message)
 }
 
+pub(crate) fn is_detached_cloud_thread_read(error: &TypedRequestError) -> bool {
+    matches!(error, TypedRequestError::Server { method, source }
+        if method == "thread/read"
+            && source.message == "Open this cloud conversation before reading its transcript.")
+}
+
 pub(crate) fn is_method_not_found(error: &TypedRequestError) -> bool {
     let TypedRequestError::Server { method, source } = error else {
         return false;

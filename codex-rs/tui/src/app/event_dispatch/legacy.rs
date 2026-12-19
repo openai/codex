@@ -245,12 +245,9 @@ impl App {
                     }
                     Err(err)
                         if app_server.thread_params_mode() == crate::ThreadParamsMode::Cloud
-                            && matches!(
-                                err.downcast_ref::<TypedRequestError>(),
-                                Some(TypedRequestError::Server { method, source })
-                                    if method == "thread/read"
-                                        && source.message == "Open this cloud conversation before reading its transcript."
-                            ) =>
+                            && err
+                                .downcast_ref::<TypedRequestError>()
+                                .is_some_and(crate::app_server_session::is_detached_cloud_thread_read) =>
                     {
                         self.chat_widget.add_error_message(
                             "Run /resume without an ID and select the Cloud chat from the picker."

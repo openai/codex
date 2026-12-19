@@ -1114,14 +1114,18 @@ impl App {
         thread: &codex_app_server_protocol::Thread,
     ) -> Option<AppServerStartedThread> {
         // Admission can precede the first turn notification and history page.
-        // A parked turn needs a live resume even if readback still looks blank.
-        if !matches!(thread.status, codex_app_server_protocol::ThreadStatus::Idle) {
+        // A parked turn or an in-flight unsubscribe needs a live resume. A queued
+        // release still has its subscription and may have no rollout to resume.
+        let key = app_server.backend_id().thread(thread_id);
+        if !matches!(thread.status, codex_app_server_protocol::ThreadStatus::Idle)
+            || matches!(
+                self.threads.overview.pending_blank_releases.get(&key),
+                Some(agents_overview::BlankRelease::Unsubscribing(_))
+            )
+        {
             return None;
         }
-        if let Some(parked) = self
-            .threads
-            .parked_stores
-            .get(&app_server.backend_id().thread(thread_id))
+        if let Some(parked) = self.threads.parked_stores.get(&key)
             && parked.store.lock().await.has_parked_turn()
         {
             return None;

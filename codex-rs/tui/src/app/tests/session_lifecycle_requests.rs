@@ -5160,6 +5160,7 @@ pub(super) enum HistoryCapabilities {
     LegacyDynamicToolsAndHistory,
     ForkHydrationFails,
     ReadAfterResumeFails,
+    FirstOverviewReadFails,
     ItemsListFails,
     ItemsAndSummaryTurnsFail,
     ThreadListFails,
@@ -5299,6 +5300,7 @@ pub(super) async fn start_recording_app_server_with_realtime_speech(
         let mut inventories = usize::from(failed_thread_name == Some("background"));
         let mut reject_detach = false;
         let mut reject_thread_list = history_capabilities == HistoryCapabilities::ThreadListFails;
+        let mut reject_overview_read = false;
         loop {
             let frame = tokio::select! {
                 frame = websocket.next() => frame,
@@ -5360,6 +5362,10 @@ pub(super) async fn start_recording_app_server_with_realtime_speech(
                     }
                     let request_id = request.id.clone();
                     let params = request.params.as_ref();
+                    if request.method == "thread/loaded/list" {
+                        reject_overview_read =
+                            history_capabilities == HistoryCapabilities::FirstOverviewReadFails;
+                    }
                     let legacy_history = matches!(
                         history_capabilities,
                         HistoryCapabilities::LegacyOnly
@@ -5415,6 +5421,8 @@ pub(super) async fn start_recording_app_server_with_realtime_speech(
                         || (history_capabilities == HistoryCapabilities::ItemsAndSummaryTurnsFail
                             && request.method == "thread/turns/list"
                             && params.is_some_and(|params| params["itemsView"] == "summary"))))
+                        || (request.method == "thread/read"
+                            && std::mem::take(&mut reject_overview_read))
                         || (history_capabilities == HistoryCapabilities::ReadAfterResumeFails
                             && request.method == "thread/read"
                             && request_sink
@@ -9098,6 +9106,10 @@ async fn agents_overview_seeds_loaded_threads_when_recent_listing_is_unavailable
             vec!["recency_at", "recency_at", "updated_at", "updated_at"],
         ),
         (
+            HistoryCapabilities::FirstOverviewReadFails,
+            vec!["recency_at", "recency_at"],
+        ),
+        (
             HistoryCapabilities::ThreadListFails,
             vec!["recency_at", "recency_at", "recency_at"],
         ),
@@ -9112,7 +9124,34 @@ async fn agents_overview_seeds_loaded_threads_when_recent_listing_is_unavailable
             LoaderOverrides::default(),
         )
         .await?;
-        let started = app_server.start_thread(&app.config).await?;
+        if capabilities == HistoryCapabilities::ThreadListFails {
+            // Saved turns alone do not establish a task during discovery.
+            for mode in [ThreadHistoryMode::Legacy, ThreadHistoryMode::Paginated] {
+                let hidden = create_history_rollout(&app.config, mode, /*preview*/ "")?;
+                let model = app.resume_model_settings(&app.config);
+                app_server
+                    .resume_thread(&app.local_settings, app.config.clone(), hidden, model)
+                    .await?;
+            }
+        }
+        let fail_read = capabilities == HistoryCapabilities::FirstOverviewReadFails;
+        let id = if fail_read {
+            // A name makes this editor a task, even without a preview in recent history.
+            let id = app_server
+                .start_thread(&app.config)
+                .await?
+                .session
+                .thread_id;
+            app_server.thread_set_name(id, "Named task".into()).await?;
+            id
+        } else {
+            let id = create_history_rollout(&app.config, ThreadHistoryMode::Legacy, "Saved task")?;
+            let model = app.resume_model_settings(&app.config);
+            app_server
+                .resume_thread(&app.local_settings, app.config.clone(), id, model)
+                .await?;
+            id
+        };
         app.app_server_target = AppServerTarget::LocalDaemon {
             allow_embedded_fallback: true,
             endpoint: crate::RemoteAppServerEndpoint::UnixSocket {
@@ -9122,8 +9161,11 @@ async fn agents_overview_seeds_loaded_threads_when_recent_listing_is_unavailable
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         app.app_event_tx = AppEventSender::new(tx);
         for attempt in 0..2 {
-            if attempt == 0 {
+            if attempt == 0 && !fail_read {
                 app.refresh_agents_overview_threads(&app_server);
+            } else if attempt == 1 && fail_read {
+                // A failed read must retry without a notification or reopening the overview.
+                assert!(app.agents_overview.active_refresh.is_some());
             } else {
                 app.open_agents_overview(&app_server);
             }
@@ -9133,6 +9175,10 @@ async fn agents_overview_seeds_loaded_threads_when_recent_listing_is_unavailable
                 panic!("expected overview result")
             };
             app.apply_agents_overview_thread_refresh(&app_server, request_id, result);
+            if fail_read && attempt == 0 {
+                assert!(app.threads.overview.threads.is_empty());
+                continue;
+            }
             assert_eq!(
                 app.threads
                     .overview
@@ -9140,7 +9186,7 @@ async fn agents_overview_seeds_loaded_threads_when_recent_listing_is_unavailable
                     .keys()
                     .copied()
                     .collect::<Vec<_>>(),
-                vec![started.session.thread_id]
+                vec![id]
             );
             let initial_list_failed =
                 attempt == 0 && capabilities == HistoryCapabilities::ThreadListFails;
@@ -9160,7 +9206,7 @@ async fn agents_overview_seeds_loaded_threads_when_recent_listing_is_unavailable
                     AppServerEvent::ServerNotification(Box::new(
                         ServerNotification::ThreadStatusChanged(
                             codex_app_server_protocol::ThreadStatusChangedNotification {
-                                thread_id: started.session.thread_id.to_string(),
+                                thread_id: id.to_string(),
                                 status: codex_app_server_protocol::ThreadStatus::Idle,
                             },
                         ),
@@ -9169,6 +9215,21 @@ async fn agents_overview_seeds_loaded_threads_when_recent_listing_is_unavailable
                 .await;
                 assert!(app.agents_overview.active_refresh.is_none());
             }
+        }
+        if capabilities == HistoryCapabilities::ThreadListFails {
+            let rows = &app.threads.overview.threads;
+            let titles = app
+                .agents_overview
+                .visible_thread_ids
+                .iter()
+                .map(|id| rows[id].as_ref().unwrap().preview.as_str())
+                .collect::<Vec<_>>();
+            insta::assert_snapshot!(format!("{titles:?}"), @r#"["Saved task"]"#);
+        }
+        if fail_read {
+            assert_eq!(recorded_params(&requests, "thread/loaded/list").len(), 1);
+            assert_eq!(app.agents_overview.visible_thread_ids, [id]);
+            assert_eq!(recorded_params(&requests, "thread/read").len(), 2);
         }
         let list_requests = recorded_params(&requests, "thread/list");
         let mut sort_keys = list_requests
@@ -10643,7 +10704,7 @@ fn fresh_session_keeps_its_name_and_draft_when_cycling_backends() -> Result<()> 
                     codex_app_server_protocol::ThreadStartedNotification { thread: thread.clone() },
                 ));
                 let retained_thread = ThreadId::new();
-                let mut retained = thread;
+                let mut retained = thread.clone();
                 retained.id = retained_thread.to_string();
                 retained.name = Some("Other conversation".to_string());
                 app.threads.overview.threads.insert(retained_thread, Some(retained));
@@ -10682,6 +10743,8 @@ fn fresh_session_keeps_its_name_and_draft_when_cycling_backends() -> Result<()> 
                     Ok(saved["tui"]["default_hosts"].clone().try_into()?)
                 };
                 assert!(app.backend_draft().is_some());
+                let stale_request = uuid::Uuid::new_v4();
+                app.agents_overview.active_refresh = Some((stale_request, source));
                 app.start_new_session_on_other_backend(
                     &mut tui,
                     &mut backends,
@@ -10690,6 +10753,19 @@ fn fresh_session_keeps_its_name_and_draft_when_cycling_backends() -> Result<()> 
                 )
                 .await
                 .expect("switch the named conversation with its draft");
+                // The source's response may already be queued when the switch succeeds.
+                app.apply_agents_overview_thread_refresh(
+                    backends.session_at(backends.registered_slot(source)),
+                    stale_request,
+                    Ok(crate::app_event::AgentsOverviewThreadRefresh {
+                        cleared_unread: Vec::new(),
+                        threads: [(thread_id, Some((thread, false, None)))].into(),
+                        last_messages: Default::default(),
+                        recent_seed_complete: true,
+                        discovery: None,
+                        pinned_thread_ids: None,
+                    }),
+                );
                 assert_eq!(app.selected_backend_id(), destination);
                 expected_defaults.get_mut(&project_key).unwrap().insert(
                     "chatgpt:user-a".to_string(), "remote.work".to_string(),

@@ -2059,6 +2059,7 @@ async fn check_resumed_backend_handoff(running: bool) -> Result<()> {
         .thread_read(resumed_id, /*include_turns*/ false)
         .await?;
     app.claim_thread_owner(destination_id.thread(resumed_id))?;
+    app.threads.overview.established_tasks.insert(resumed_id);
     app.threads
         .overview
         .threads

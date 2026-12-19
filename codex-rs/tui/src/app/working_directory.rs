@@ -720,6 +720,8 @@ impl App {
             selected_profile,
         };
         if managed_worktree.is_some() {
+            let id = attach.started.session.thread_id;
+            self.threads.overview.established_tasks.insert(id);
             // Let the large synchronous ChatWidget constructor run on a fresh event-loop stack.
             // Keep the old config paired with the old widget until the continuation runs.
             self.startup_protected_input_boundary = true;

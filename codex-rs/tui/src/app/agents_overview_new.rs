@@ -242,6 +242,7 @@ impl App {
                 self.agents_overview_retained_worktree_error(checkout, /*title*/ None, error);
                 return Ok(AppRunControl::Continue);
             }
+            self.threads.overview.established_tasks.insert(thread_id);
         }
         self.threads
             .overview

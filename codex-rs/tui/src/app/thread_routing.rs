@@ -220,14 +220,27 @@ impl App {
             pane.cancel_hidden_document_primary(/*visible*/ false);
         }
         let input_state = self.chat_widget.capture_thread_input_state();
-        if self.threads.overview.is_unused_startup(active_id)
-            && (input_state
+        let has_draft = self.chat_widget.has_pending_submission()
+            || input_state
                 .as_ref()
-                .is_some_and(ThreadInputState::has_unsent_input)
+                .is_some_and(ThreadInputState::has_unsent_input);
+        let key = self.thread_view_key(active_id);
+        let overview = &mut self.threads.overview;
+        overview.update_draft(active_id, has_draft);
+        if overview.blank_sessions.contains_key(&active_id)
+            && !(has_draft
                 || self.chat_widget.thread_name().is_some()
-                || self.backend_draft() != Some(active_id))
+                || self.voice_owner_thread_id() == Some(active_id)
+                || self.current_blank_editor() != Some(active_id))
         {
-            self.threads.overview.unused_startup_thread = None;
+            self.threads
+                .overview
+                .pending_blank_releases
+                .entry(key)
+                .or_default();
+        } else {
+            self.threads.overview.clear_unused_startup(active_id);
+            self.threads.overview.pending_blank_releases.remove(&key);
         }
         let recap_progress = self.recap.progress();
         if let Some(channel) = self.threads.thread_event_channels.get_mut(&active_id) {
@@ -1839,6 +1852,9 @@ impl App {
                 super::sidebar_subagents::OutcomeReplay::History,
             );
             self.queue_sidebar_agent_discovery();
+        }
+        if !turns.is_empty() {
+            self.threads.overview.established_tasks.insert(thread_id);
         }
         self.threads.overview.hidden_threads.remove(&thread_id);
         self.threads.overview.threads.entry(thread_id).or_default();
