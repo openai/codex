@@ -48,7 +48,7 @@ impl Session {
         let environments = self.services.turn_environments.snapshot_now();
         // Remote identities/configuration are not persisted across daemon restarts.
         // TODO(anp): Persist and restore the full selection when recovering interrupted turns.
-        if environments.environments.len() != 1 {
+        if environments.registrations().len() != 1 {
             return None;
         }
         let environment = environments.single_local_environment()?.selection();

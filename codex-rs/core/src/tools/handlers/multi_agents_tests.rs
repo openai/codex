@@ -10,7 +10,6 @@ use crate::config::DEFAULT_AGENT_MAX_DEPTH;
 use crate::config::PermissionProfileSnapshot;
 use crate::environment_selection::EnvironmentAttachment;
 use crate::environment_selection::EnvironmentConfigOrigin;
-use crate::environment_selection::TurnEnvironmentState;
 use crate::function_tool::FunctionCallError;
 use crate::init_state_db;
 use crate::local_agent_graph_store_from_state_db;
@@ -291,14 +290,14 @@ async fn spawn_agent_rejects_empty_message() {
 #[tokio::test]
 async fn spawn_agent_rejects_local_attachments_with_multiple_selected_environments() {
     let (session, mut turn) = make_session_and_context().await;
-    let environments = &mut turn.initial_environments.environments;
-    let mut selection = environments[0].selection().clone();
+    let mut selection = turn
+        .initial_environments
+        .resolve_env(/*target*/ None)
+        .unwrap()
+        .selection
+        .clone();
     selection.environment_id = "other".to_string();
-    environments.push(TurnEnvironmentState::Failed {
-        selection,
-        required_skills: Vec::new(),
-        error: "offline".to_string(),
-    });
+    turn.initial_environments.push_failed(selection, "offline");
     let invocation = invocation(
         Arc::new(session),
         Arc::new(turn),
@@ -2380,14 +2379,7 @@ async fn spawn_agent_reapplies_runtime_sandbox_after_role_config() {
     crate::agent::role::apply_role_to_config(&mut role_config, Some(role_name.as_str()))
         .await
         .expect("non-empty role config should apply");
-    let TurnEnvironmentState::Ready(environment) = turn
-        .initial_environments
-        .environments
-        .first_mut()
-        .expect("parent environment should exist")
-    else {
-        panic!("parent environment should be ready");
-    };
+    let environment = turn.initial_environments.ready_mut(/*index*/ 0);
     let (attachment, _guard, _) = EnvironmentAttachment::new(
         &environment.selection.environment_id,
         environment_manager
@@ -4725,7 +4717,7 @@ async fn build_agent_spawn_config_uses_captured_step_settings_and_turn_context_v
                 .is_ok()
     })
     .unwrap_or(base_profile);
-    turn.initial_environments.environments.clear();
+    turn.initial_environments = Default::default();
     Arc::make_mut(&mut turn.config)
         .permissions
         .set_permission_profile(permission_profile)
@@ -4847,14 +4839,7 @@ async fn build_agent_resume_config_clears_base_instructions() {
         } else {
             PermissionProfile::read_only()
         };
-    let TurnEnvironmentState::Ready(environment) = turn
-        .initial_environments
-        .environments
-        .first_mut()
-        .expect("parent environment should exist")
-    else {
-        panic!("parent environment should be ready");
-    };
+    let environment = turn.initial_environments.ready_mut(/*index*/ 0);
     environment.config_mut().permission_profile =
         PermissionProfileSnapshot::legacy(environment_permission_profile);
 

@@ -42,7 +42,8 @@ fn delegated_media_source<'a>(
     environments: &'a ToolEnvironments,
 ) -> Result<(&'a PathUri, impl EnvironmentAccess + 'a), String> {
     // Delegated attachments have no environment_id argument to disambiguate the path.
-    if matches!(environments, ToolEnvironments::All) && step.environments.environments.len() > 1 {
+    if matches!(environments, ToolEnvironments::All) && step.environments.registrations().len() > 1
+    {
         return Err("Local attachments require exactly one selected environment.".to_string());
     }
     let environment =

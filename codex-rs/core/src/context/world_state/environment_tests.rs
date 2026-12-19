@@ -697,23 +697,22 @@ fn failure_context_limits_total_detail_bytes_at_utf8_boundaries() {
     use codex_protocol::protocol::EnvironmentConfigState;
     use codex_protocol::protocol::TurnEnvironmentSelection;
     let long_error = "界".repeat(300);
-    let snapshot = TurnEnvironmentSnapshot {
-        environments: [long_error.as_str(), &long_error, &long_error, "abc", "d"]
-            .into_iter()
-            .enumerate()
-            .map(|(index, error)| TurnEnvironmentState::Failed {
-                required_skills: Vec::new(),
-                selection: TurnEnvironmentSelection {
-                    selected_capability_roots: Default::default(),
-                    environment_id: format!("remote-{index}"),
-                    cwd: PathUri::parse("file:///workspace").unwrap(),
-                    workspace_roots: Vec::new(),
-                    config: EnvironmentConfigState::FromThread,
-                },
-                error: error.to_owned(),
-            })
-            .collect(),
-    };
+    let mut snapshot = TurnEnvironmentSnapshot::default();
+    for (index, error) in [long_error.as_str(), &long_error, &long_error, "abc", "d"]
+        .into_iter()
+        .enumerate()
+    {
+        snapshot.push_failed(
+            TurnEnvironmentSelection {
+                selected_capability_roots: Default::default(),
+                environment_id: format!("remote-{index}"),
+                cwd: PathUri::parse("file:///workspace").unwrap(),
+                workspace_roots: Vec::new(),
+                config: EnvironmentConfigState::FromThread,
+            },
+            error,
+        );
+    }
     let states: Vec<_> = environment_states(
         &snapshot,
         /*per_environment*/ false,
@@ -735,7 +734,7 @@ fn failure_context_limits_total_detail_bytes_at_utf8_boundaries() {
     );
 
     // The same failure that didn't fit inline is still available on demand.
-    let state = EnvironmentState::for_lookup(&snapshot.environments[2]);
+    let state = EnvironmentState::for_lookup(snapshot.get("remote-2").unwrap());
     let id = RegisteredEnvironmentId::new("remote-2");
     let info = state.into_info(&id, /*domains*/ None);
     assert_eq!(

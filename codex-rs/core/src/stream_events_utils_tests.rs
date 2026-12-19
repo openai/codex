@@ -7,7 +7,6 @@ use super::handle_output_item_done;
 use super::last_assistant_message_from_item;
 use super::response_item_may_include_external_context;
 use crate::environment_selection::TurnEnvironmentSnapshot;
-use crate::environment_selection::TurnEnvironmentState;
 use crate::session::session::Session;
 use crate::session::step_context::StepContext;
 use crate::session::tests::make_session_and_context;
@@ -190,9 +189,7 @@ fn remote_message_step(turn: &TurnContext, cwd: &str, roots: &[&str]) -> TurnEnv
         .iter()
         .map(|root| PathUri::parse(root).unwrap())
         .collect();
-    TurnEnvironmentSnapshot {
-        environments: vec![TurnEnvironmentState::Ready(remote)],
-    }
+    TurnEnvironmentSnapshot::from_ready([remote])
 }
 
 #[tokio::test]
@@ -270,8 +267,13 @@ async fn message_file_environment_uses_the_step_snapshot_at_start_and_completion
         turn_context.initial_environments.message_file_environment(),
         None
     );
-    step.environments
-        .extend_from_slice(&turn_context.initial_environments.environments);
+    step.push_ready(
+        turn_context
+            .initial_environments
+            .resolve_env(/*target*/ None)
+            .unwrap()
+            .clone(),
+    );
     assert_eq!(step.message_file_environment(), None);
 }
 

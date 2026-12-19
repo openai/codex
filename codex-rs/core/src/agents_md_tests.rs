@@ -4,7 +4,6 @@ use crate::config::PermissionProfileSnapshot;
 use crate::context::ContextualUserFragment;
 use crate::environment_selection::EnvironmentConfigOrigin;
 use crate::environment_selection::TurnEnvironmentSnapshot;
-use crate::environment_selection::TurnEnvironmentState;
 use crate::session::turn_context::TurnEnvironment;
 use codex_config::ConfigLayerEntry;
 use codex_config::ConfigLayerStack;
@@ -399,44 +398,38 @@ async fn read_agents_md(
 fn resolved_local_environments<const N: usize>(
     environments: [(&str, AbsolutePathBuf); N],
 ) -> TurnEnvironmentSnapshot {
-    TurnEnvironmentSnapshot {
-        environments: environments
-            .into_iter()
-            .map(|(environment_id, cwd)| {
-                TurnEnvironmentState::Ready(TurnEnvironment::new(
-                    TurnEnvironmentSelection {
-                        selected_capability_roots: Default::default(),
-                        environment_id: environment_id.to_string(),
-                        cwd: PathUri::from_abs_path(&cwd),
-                        workspace_roots: Vec::new(),
-                        config: EnvironmentConfigState::Ready(EnvironmentConfig {
-                            environment_hooks: Default::default(),
-                            allow_login_shell: true,
-                            workspace_roots: Vec::new(),
-                            windows_sandbox_level: WindowsSandboxLevel::Disabled,
-                            windows_sandbox_type: codex_protocol::sandbox::SandboxType::None,
-                            use_legacy_landlock: false,
-                            permission_profile: PermissionProfileSnapshot::legacy(
-                                PermissionProfile::read_only(),
-                            ),
-                            shell_environment_policy: Default::default(),
-                            exec_policy: None,
-                            plugins: Default::default(),
-                            mcp_policy: None,
-                            network_policy: None,
-                            selected_capability_roots: Vec::new(),
-                        }),
-                    },
-                    EnvironmentConfigOrigin::Thread,
-                    Arc::new(
-                        Environment::create_for_tests(/*exec_server_url*/ None)
-                            .expect("local environment"),
+    TurnEnvironmentSnapshot::from_ready(environments.into_iter().map(|(environment_id, cwd)| {
+        TurnEnvironment::new(
+            TurnEnvironmentSelection {
+                selected_capability_roots: Default::default(),
+                environment_id: environment_id.to_string(),
+                cwd: PathUri::from_abs_path(&cwd),
+                workspace_roots: Vec::new(),
+                config: EnvironmentConfigState::Ready(EnvironmentConfig {
+                    environment_hooks: Default::default(),
+                    allow_login_shell: true,
+                    workspace_roots: Vec::new(),
+                    windows_sandbox_level: WindowsSandboxLevel::Disabled,
+                    windows_sandbox_type: codex_protocol::sandbox::SandboxType::None,
+                    use_legacy_landlock: false,
+                    permission_profile: PermissionProfileSnapshot::legacy(
+                        PermissionProfile::read_only(),
                     ),
-                    /*shell*/ None,
-                ))
-            })
-            .collect(),
-    }
+                    shell_environment_policy: Default::default(),
+                    exec_policy: None,
+                    plugins: Default::default(),
+                    mcp_policy: None,
+                    network_policy: None,
+                    selected_capability_roots: Vec::new(),
+                }),
+            },
+            EnvironmentConfigOrigin::Thread,
+            Arc::new(
+                Environment::create_for_tests(/*exec_server_url*/ None).expect("local environment"),
+            ),
+            /*shell*/ None,
+        )
+    }))
 }
 
 fn project_provenance(path: AbsolutePathBuf, cwd: AbsolutePathBuf) -> InstructionProvenance {

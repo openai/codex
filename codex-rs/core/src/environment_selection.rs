@@ -1355,34 +1355,28 @@ impl ThreadEnvironments {
 
     fn snapshot_state(state: &Mutex<ThreadEnvironmentsState>) -> TurnEnvironmentSnapshot {
         // Keep the startup results, but not the senders that would keep removed Pending work alive.
-        let environments = state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .environments
-            .iter()
-            .map(|environment| {
-                TurnEnvironmentState::Starting(StartingTurnEnvironment {
-                    selection: environment.selection.clone(),
-                    config_origin: environment.config_origin,
-                    resolution: environment.resolution.clone(),
-                    attachment: Arc::clone(&environment.attachment),
-                    owner_config_result: if matches!(
-                        environment.selection.config,
-                        EnvironmentConfigState::Pending
-                    ) {
-                        environment.owner_config_result.clone().or_else(|| {
-                            environment
-                                .pending_completion
-                                .as_ref()
-                                .map(pending_configuration)
-                        })
-                    } else {
-                        None
-                    },
-                })
-            })
-            .collect();
-        TurnEnvironmentSnapshot { environments }
+        let state = state.lock().unwrap_or_else(PoisonError::into_inner);
+        TurnEnvironmentSnapshot::from_starting(state.environments.iter().map(|environment| {
+            StartingTurnEnvironment {
+                selection: environment.selection.clone(),
+                config_origin: environment.config_origin,
+                resolution: environment.resolution.clone(),
+                attachment: Arc::clone(&environment.attachment),
+                owner_config_result: if matches!(
+                    environment.selection.config,
+                    EnvironmentConfigState::Pending
+                ) {
+                    environment.owner_config_result.clone().or_else(|| {
+                        environment
+                            .pending_completion
+                            .as_ref()
+                            .map(pending_configuration)
+                    })
+                } else {
+                    None
+                },
+            }
+        }))
     }
 
     /// Applies the same startup policy to an already captured selection without adopting newer ones.
@@ -1390,7 +1384,7 @@ impl ThreadEnvironments {
         name = "environments.snapshot",
         skip_all,
         fields(
-            environment_count = snapshot.environments.len(),
+            environment_count = snapshot.registrations().len(),
             non_blocking = non_blocking_snapshots,
         )
     )]

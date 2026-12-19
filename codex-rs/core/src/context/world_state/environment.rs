@@ -648,14 +648,28 @@ pub(crate) struct EnvironmentState {
 
 impl EnvironmentState {
     pub(crate) fn for_lookup(selection: &TurnEnvironmentState) -> Self {
-        // Failures in other environments must not consume this lookup's error budget.
-        project_environment(
+        let mut info = project_environment(
             selection,
             /*per_environment*/ true,
             /*legacy_environment*/ None,
             FileSystemFormat::Full,
-            &mut ErrorContextBudget::default(),
-        )
+        );
+        info.include_readiness(selection, &mut ErrorContextBudget::default());
+        info
+    }
+
+    fn include_readiness(
+        &mut self,
+        selection: &TurnEnvironmentState,
+        budget: &mut ErrorContextBudget,
+    ) {
+        let readiness = selection.readiness();
+        self.status = readiness.unwrap_or(EnvironmentStatus::Failed);
+        self.error = readiness
+            .err()
+            .map(|error| budget.take(error))
+            .filter(|detail| !detail.is_empty())
+            .map(str::to_owned);
     }
 }
 
@@ -778,14 +792,15 @@ fn environment_states<'a>(
     filesystem_format: FileSystemFormat,
 ) -> impl Iterator<Item = EnvironmentState> + 'a {
     let mut error_budget = ErrorContextBudget::default();
-    snapshot.environments.iter().map(move |state| {
-        project_environment(
+    snapshot.registrations().map(move |state| {
+        let mut info = project_environment(
             state,
             per_environment,
             legacy_environment,
             filesystem_format,
-            &mut error_budget,
-        )
+        );
+        info.include_readiness(state, &mut error_budget);
+        info
     })
 }
 
@@ -794,14 +809,14 @@ fn project_environment(
     per_environment: bool,
     legacy_environment: Option<&TurnEnvironment>,
     filesystem_format: FileSystemFormat,
-    error_budget: &mut ErrorContextBudget,
 ) -> EnvironmentState {
-    match state {
-        TurnEnvironmentState::Ready(environment) => {
+    // The caller fills in readiness after projecting the captured metadata.
+    match state.resolved() {
+        Some(environment) => {
             let permissions = environment.permission_profile();
             EnvironmentState {
                 cwd: environment.cwd().clone(),
-                status: EnvironmentStatus::attached(environment.environment()),
+                status: EnvironmentStatus::Available,
                 error: None,
                 shell: environment
                     .shell
@@ -826,29 +841,15 @@ fn project_environment(
                 }),
             }
         }
-        TurnEnvironmentState::Starting(environment) => EnvironmentState {
-            cwd: environment.selection.cwd.clone(),
-            status: EnvironmentStatus::Starting,
+        None => EnvironmentState {
+            cwd: state.selection().cwd.clone(),
+            status: EnvironmentStatus::Available,
             error: None,
             shell: None,
             legacy_designation: false,
             filesystem: None,
             network_access: None,
         },
-        TurnEnvironmentState::Failed {
-            selection, error, ..
-        } => {
-            let detail = error_budget.take(error);
-            EnvironmentState {
-                cwd: selection.cwd.clone(),
-                status: EnvironmentStatus::Failed,
-                shell: None,
-                error: (!detail.is_empty()).then(|| detail.to_owned()),
-                legacy_designation: false,
-                filesystem: None,
-                network_access: None,
-            }
-        }
     }
 }
 

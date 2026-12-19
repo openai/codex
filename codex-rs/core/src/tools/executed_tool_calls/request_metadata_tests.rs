@@ -13,7 +13,6 @@ use pretty_assertions::assert_eq;
 use serde_json::json;
 
 use super::*;
-use crate::environment_selection::TurnEnvironmentState;
 use crate::tools::executed_tool_calls::direct_tests::connector_result_turn;
 use crate::tools::registry::ToolRegistry;
 use crate::tools::router::ToolRouter;
@@ -114,11 +113,7 @@ async fn nested_arguments_follow_matching_blockers_before_completion(
             feature_enabled: true,
             ..HooksConfig::default()
         })));
-    let TurnEnvironmentState::Ready(environment) =
-        &mut Arc::make_mut(&mut step).environments.environments[0]
-    else {
-        panic!("fixture environment must be ready");
-    };
+    let environment = Arc::make_mut(&mut step).environments.ready_mut(/*index*/ 0);
     environment.config_mut().environment_hooks = serde_json::from_value(json!({
         "PreToolUse": [{"matcher": matcher, "hooks": [{
             "type": "command", "command": "echo", "async": async_hook

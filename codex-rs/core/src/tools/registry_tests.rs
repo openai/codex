@@ -1458,11 +1458,7 @@ async fn intercepted_patch_hook_cancellation_reports_execution_outcome(
         cancel_on_allow: matches!(point, PatchCancellationPoint::OnAllow).then(|| token.clone()),
     });
     let (mut session, mut turn) = crate::session::tests::make_session_and_context().await;
-    let crate::environment_selection::TurnEnvironmentState::Ready(environment) =
-        &mut turn.initial_environments.environments[0]
-    else {
-        panic!("primary environment should be ready");
-    };
+    let environment = turn.initial_environments.ready_mut(/*index*/ 0);
     environment.config_mut().permission_profile = crate::config::PermissionProfileSnapshot::legacy(
         codex_protocol::models::PermissionProfile::Disabled,
     );

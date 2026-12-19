@@ -8,8 +8,6 @@ use serde::Deserialize;
 use serde_json::json;
 use std::collections::BTreeMap;
 
-use crate::environment_selection::EnvironmentStatus;
-use crate::environment_selection::TurnEnvironmentState;
 use crate::function_tool::FunctionCallError;
 use crate::tools::context::ToolInvocation;
 use crate::tools::context::ToolPayload;
@@ -134,32 +132,19 @@ impl ToolExecutor<ToolInvocation> for WaitForEnvironmentHandler {
             };
             let args: WaitForEnvironmentArgs = parse_arguments(&arguments)?;
             let environment_id = args.environment_id;
-            let selected = step_context
-                .environments
-                .environments
-                .iter()
-                .find(|state| state.selection().environment_id == environment_id);
-            let environment = match selected {
-                Some(TurnEnvironmentState::Ready(environment)) => {
-                    environment.environment().as_ref()
-                }
-                Some(TurnEnvironmentState::Starting(environment)) => environment
-                    .wait_until_ready()
-                    .await
-                    .map_err(|error| environment_failure(&environment_id, &error.to_string()))?,
-                Some(TurnEnvironmentState::Failed { error, .. }) => {
-                    return Err(environment_failure(&environment_id, error));
-                }
-                None => {
-                    return Err(FunctionCallError::RespondToModel(format!(
-                        "environment `{environment_id}` is neither ready nor starting"
-                    )));
-                }
+            let Some(selected) = step_context.environments.get(&environment_id) else {
+                return Err(FunctionCallError::RespondToModel(format!(
+                    "environment `{environment_id}` is neither ready nor starting"
+                )));
             };
+            let status = selected
+                .wait_for_readiness()
+                .await
+                .map_err(|e| environment_failure(&environment_id, &e))?;
 
             Ok(boxed_tool_output(JsonToolOutput::new(json!({
                 "environment_id": environment_id,
-                "status": EnvironmentStatus::attached(environment).as_str(),
+                "status": status.as_str(),
             }))))
         })
     }

@@ -630,11 +630,7 @@ async fn guardian_allows_exec_command_additional_permissions_requests_past_polic
         .permissions
         .set_permission_profile(codex_protocol::models::PermissionProfile::Disabled)
         .expect("test setup should allow disabling the permission profile");
-    let TurnEnvironmentState::Ready(environment) =
-        &mut turn_context_raw.initial_environments.environments[0]
-    else {
-        panic!("default environment should be ready");
-    };
+    let environment = turn_context_raw.initial_environments.ready_mut(/*index*/ 0);
     environment.config_mut().permission_profile =
         config.permissions.permission_profile_state().snapshot();
     config.codex_linux_sandbox_exe = codex_linux_sandbox_exe_or_skip!();
@@ -750,11 +746,7 @@ async fn strict_auto_review_turn_grant_forces_guardian_for_exec_command_policy_s
             network: NetworkSandboxPolicy::Restricted,
         })
         .expect("test setup should allow external sandbox permissions");
-    let TurnEnvironmentState::Ready(environment) =
-        &mut turn_context_raw.initial_environments.environments[0]
-    else {
-        panic!("default environment should be ready");
-    };
+    let environment = turn_context_raw.initial_environments.ready_mut(/*index*/ 0);
     environment.config_mut().permission_profile =
         config.permissions.permission_profile_state().snapshot();
     config.approvals_reviewer = ApprovalsReviewer::User;

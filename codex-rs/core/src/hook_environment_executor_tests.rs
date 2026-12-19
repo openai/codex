@@ -4,7 +4,6 @@
 use super::EnvironmentCommandExecutor;
 use crate::config::PermissionProfileSnapshot;
 use crate::environment_selection::TurnEnvironmentSnapshot;
-use crate::environment_selection::TurnEnvironmentState;
 use crate::hook_environment_executor::hook_workspace_roots;
 use crate::session::tests::make_session_and_context;
 use codex_hooks::HookEnvironmentExecutor;
@@ -124,9 +123,7 @@ async fn hook_roots_use_owner_grants_and_cache_only_within_event(session_grant: 
     };
     turn.record_granted_permissions(&owner_id, grant.clone(), /*strict_auto_review*/ false);
     let event = EnvironmentCommandExecutor {
-        environments: TurnEnvironmentSnapshot {
-            environments: vec![TurnEnvironmentState::Ready(owner.clone())],
-        },
+        environments: TurnEnvironmentSnapshot::from_ready([owner.clone()]),
         session: Arc::clone(&session),
         turn: Arc::clone(&turn),
         workspace_roots: Mutex::default(),

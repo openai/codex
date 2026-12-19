@@ -479,7 +479,6 @@ async fn network_denial_fallback_message_names_sandbox_network_proxy() {
 async fn late_network_denial_grace_observes_cancellation_after_exit() -> anyhow::Result<()> {
     use crate::environment_selection::EnvironmentAttachment;
     use crate::environment_selection::TurnEnvironmentSnapshot;
-    use crate::environment_selection::TurnEnvironmentState;
     use crate::guardian::GuardianNetworkAccessTrigger;
     use crate::tools::network_approval::NetworkApprovalSpec;
     use crate::tools::network_approval::begin_network_approval;
@@ -517,9 +516,7 @@ async fn late_network_denial_grace_observes_cancellation_after_exit() -> anyhow:
         },
         /*managed_allowed_domains_only*/ false,
     ));
-    let environments = TurnEnvironmentSnapshot {
-        environments: vec![TurnEnvironmentState::Ready(remote)],
-    };
+    let environments = TurnEnvironmentSnapshot::from_ready([remote]);
     let remote = environments
         .resolve_env(/*target*/ None)
         .expect("remote environment");

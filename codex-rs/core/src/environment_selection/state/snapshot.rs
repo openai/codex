@@ -25,6 +25,7 @@ use codex_utils_path_uri::LegacyAppPathString;
 use codex_utils_path_uri::PathUri;
 use futures::FutureExt;
 
+use super::Lifecycle;
 use super::ResolveEnvError;
 use super::TurnEnvironmentState;
 use crate::environment_selection::StartingTurnEnvironment;
@@ -35,7 +36,7 @@ use crate::session::turn_context::TurnEnvironment;
 #[derive(Clone, Debug, Default)]
 pub struct TurnEnvironmentSnapshot {
     // Keep every selected environment, including failures, in its original order.
-    pub(crate) environments: Vec<TurnEnvironmentState>,
+    environments: Vec<TurnEnvironmentState>,
 }
 
 /// A lossy native path could resolve a relative link in a different directory.
@@ -45,9 +46,30 @@ fn message_file_path(path: &PathUri) -> Option<LegacyAppPathString> {
 }
 
 impl TurnEnvironmentSnapshot {
-    pub(crate) fn registered_ids(&self) -> impl Iterator<Item = RegisteredEnvironmentId> + '_ {
+    pub(in crate::environment_selection) fn from_starting(
+        environments: impl IntoIterator<Item = StartingTurnEnvironment>,
+    ) -> Self {
+        Self {
+            environments: environments
+                .into_iter()
+                .map(TurnEnvironmentState::starting)
+                .collect(),
+        }
+    }
+
+    /// All registrations in captured order, including those without an executor.
+    pub(crate) fn registrations(&self) -> impl ExactSizeIterator<Item = &TurnEnvironmentState> {
+        self.environments.iter()
+    }
+
+    /// Preserve the captured order and bindings when restricting a resumed child.
+    pub(crate) fn retain_ids(&mut self, ids: &[String]) {
         self.environments
-            .iter()
+            .retain(|env| ids.contains(&env.selection().environment_id));
+    }
+
+    pub(crate) fn registered_ids(&self) -> impl Iterator<Item = RegisteredEnvironmentId> + '_ {
+        self.registrations()
             .map(|state| RegisteredEnvironmentId::new(&state.selection().environment_id))
     }
 
@@ -86,9 +108,9 @@ impl TurnEnvironmentSnapshot {
             self.refresh_readiness()
                 .environments
                 .iter()
-                .map(|environment| match environment {
-                    TurnEnvironmentState::Ready(environment) => &environment.selection.config,
-                    TurnEnvironmentState::Starting(_) | TurnEnvironmentState::Failed { .. } => {
+                .map(|environment| match &environment.lifecycle {
+                    Lifecycle::Ready(environment) => &environment.selection.config,
+                    Lifecycle::Starting(_) | Lifecycle::Failed { .. } => {
                         &EnvironmentConfigState::Pending
                     }
                 }),
@@ -100,34 +122,25 @@ impl TurnEnvironmentSnapshot {
         let environments = self
             .environments
             .iter()
-            .map(|environment| match environment {
-                TurnEnvironmentState::Ready(environment) => {
-                    TurnEnvironmentState::Ready(environment.clone())
-                }
-                TurnEnvironmentState::Starting(environment) => {
-                    TurnEnvironmentState::from_resolution(
-                        environment.clone(),
-                        environment.resolution.clone().now_or_never(),
-                    )
-                }
-                TurnEnvironmentState::Failed { .. } => environment.clone(),
+            .map(|state| match &state.lifecycle {
+                Lifecycle::Starting(environment) => TurnEnvironmentState::from_resolution(
+                    environment.clone(),
+                    environment.resolution.clone().now_or_never(),
+                ),
+                Lifecycle::Ready(_) | Lifecycle::Failed { .. } => state.clone(),
             })
             .collect();
         Self { environments }
     }
 
     pub(crate) fn turn_environments(&self) -> impl Iterator<Item = &TurnEnvironment> {
-        self.environments.iter().filter_map(|environment| {
-            let TurnEnvironmentState::Ready(environment) = environment else {
-                return None;
-            };
-            Some(environment)
-        })
+        self.registrations()
+            .filter_map(TurnEnvironmentState::resolved)
     }
 
     pub(crate) fn starting(&self) -> impl Iterator<Item = &StartingTurnEnvironment> {
         self.environments.iter().filter_map(|environment| {
-            let TurnEnvironmentState::Starting(environment) = environment else {
+            let Lifecycle::Starting(environment) = &environment.lifecycle else {
                 return None;
             };
             Some(environment)
@@ -150,13 +163,16 @@ impl TurnEnvironmentSnapshot {
         self.environments
             .iter()
             .map(|state| {
-                let handle = match state {
-                    TurnEnvironmentState::Ready(env) => Some(env.environment().clone()),
-                    TurnEnvironmentState::Starting(_) | TurnEnvironmentState::Failed { .. } => None,
-                };
+                let handle = state.resolved().map(|env| Arc::clone(env.environment()));
                 (state.selection().environment_id.clone(), handle)
             })
             .collect()
+    }
+
+    /// Select by identity before checking readiness. Never consult the live registry here.
+    pub(crate) fn get(&self, id: &str) -> Option<&TurnEnvironmentState> {
+        self.registrations()
+            .find(|env| env.selection().environment_id == id)
     }
 
     /// Index captured states once so a child can consume them in its own selection order.
@@ -169,25 +185,18 @@ impl TurnEnvironmentSnapshot {
             .collect()
     }
 
-    /// Select by identity before checking readiness. Never consult the live registry here.
     pub(crate) fn resolve_env(
         &self,
         target: Option<&str>,
     ) -> Result<&TurnEnvironment, ResolveEnvError> {
-        let state = match (target, self.environments.as_slice()) {
-            (Some(id), selections) => selections
-                .iter()
-                .find(|state| state.selection().environment_id == id)
-                .ok_or_else(|| ResolveEnvError::NotSelected(id.to_owned()))?,
-            (None, []) => return Err(ResolveEnvError::NoSelection),
-            (None, [only]) => only,
-            (None, _) => return Err(ResolveEnvError::TargetRequired),
-        };
-        match state {
-            TurnEnvironmentState::Ready(environment) => Ok(environment),
-            TurnEnvironmentState::Starting(_) | TurnEnvironmentState::Failed { .. } => Err(
-                ResolveEnvError::Unavailable(state.selection().environment_id.clone()),
-            ),
+        match (target, self.environments.as_slice()) {
+            (Some(id), _) => self
+                .get(id)
+                .ok_or_else(|| ResolveEnvError::NotSelected(id.to_owned()))?
+                .for_execution(),
+            (None, []) => Err(ResolveEnvError::NoSelection),
+            (None, [only]) => only.for_execution(),
+            (None, _) => Err(ResolveEnvError::TargetRequired),
         }
     }
 
@@ -244,20 +253,18 @@ impl TurnEnvironmentSnapshot {
     pub(crate) fn local_selection(&self) -> Option<&TurnEnvironmentSelection> {
         self.environments
             .iter()
-            .find_map(|environment| match environment {
-                TurnEnvironmentState::Ready(environment)
-                    if !environment.environment().is_remote() =>
-                {
+            .find_map(|environment| match &environment.lifecycle {
+                Lifecycle::Ready(environment) if !environment.environment().is_remote() => {
                     Some(&environment.selection)
                 }
-                TurnEnvironmentState::Ready(_) => None,
-                TurnEnvironmentState::Starting(environment)
+                Lifecycle::Ready(_) => None,
+                Lifecycle::Starting(environment)
                     if environment.selection.environment_id
                         == codex_exec_server::LOCAL_ENVIRONMENT_ID =>
                 {
                     Some(&environment.selection)
                 }
-                TurnEnvironmentState::Starting(_) | TurnEnvironmentState::Failed { .. } => None,
+                Lifecycle::Starting(_) | Lifecycle::Failed { .. } => None,
             })
     }
 
@@ -278,16 +285,16 @@ impl TurnEnvironmentSnapshot {
     /// Captures requirements from the selected registration even when connection setup fails.
     pub(crate) fn required_skills(&self) -> impl Iterator<Item = EnvironmentSkillRequirements<'_>> {
         self.environments.iter().filter_map(|environment| {
-            let (selection, required) = match environment {
-                TurnEnvironmentState::Ready(environment) => (
+            let (selection, required) = match &environment.lifecycle {
+                Lifecycle::Ready(environment) => (
                     &environment.selection,
                     environment.environment().required_skills(),
                 ),
-                TurnEnvironmentState::Starting(environment) => (
+                Lifecycle::Starting(environment) => (
                     &environment.selection,
                     environment.attachment.environment.required_skills(),
                 ),
-                TurnEnvironmentState::Failed {
+                Lifecycle::Failed {
                     selection,
                     required_skills,
                     ..
@@ -314,7 +321,7 @@ impl TurnEnvironmentSnapshot {
                 return Err(format!("duplicate environment id `{id}`"));
             }
             let environment = ready.resolve_env(Some(id)).map_err(|err| err.to_string())?;
-            environments.push(TurnEnvironmentState::Ready(environment.clone()));
+            environments.push(TurnEnvironmentState::ready(environment.clone()));
         }
         Ok(Self { environments })
     }
@@ -323,14 +330,14 @@ impl TurnEnvironmentSnapshot {
     pub(crate) fn inheritable_requests(&self) -> Vec<TurnEnvironmentRequest> {
         self.environments
             .iter()
-            .filter_map(|environment| match environment {
-                TurnEnvironmentState::Ready(environment) => Some(environment.selection()),
-                TurnEnvironmentState::Starting(environment) => Some(
+            .filter_map(|environment| match &environment.lifecycle {
+                Lifecycle::Ready(environment) => Some(environment.selection()),
+                Lifecycle::Starting(environment) => Some(
                     environment
                         .config_origin
                         .into_input_selection(environment.selection.clone()),
                 ),
-                TurnEnvironmentState::Failed { .. } => None,
+                Lifecycle::Failed { .. } => None,
             })
             .map(TurnEnvironmentSelection::into_request)
             .collect()
@@ -340,12 +347,12 @@ impl TurnEnvironmentSnapshot {
     pub(crate) fn all_selections(&self) -> Vec<TurnEnvironmentSelection> {
         self.environments
             .iter()
-            .map(|environment| match environment {
-                TurnEnvironmentState::Ready(environment) => environment.selection(),
-                TurnEnvironmentState::Starting(environment) => environment
+            .map(|environment| match &environment.lifecycle {
+                Lifecycle::Ready(environment) => environment.selection(),
+                Lifecycle::Starting(environment) => environment
                     .config_origin
                     .into_input_selection(environment.selection.clone()),
-                TurnEnvironmentState::Failed { selection, .. } => selection.clone(),
+                Lifecycle::Failed { selection, .. } => selection.clone(),
             })
             .collect()
     }
@@ -362,3 +369,7 @@ impl TurnEnvironmentSnapshot {
         self.single_local_environment()?.cwd().to_abs_path().ok()
     }
 }
+
+#[cfg(test)]
+#[path = "snapshot_tests.rs"]
+mod tests;

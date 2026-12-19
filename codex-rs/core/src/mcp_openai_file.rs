@@ -308,7 +308,6 @@ async fn build_uploaded_argument_value(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::environment_selection::TurnEnvironmentState;
     use crate::session::tests::make_session_and_context;
     use crate::session::turn_context::TurnContext;
     use codex_utils_absolute_path::AbsolutePathBuf;
@@ -320,11 +319,7 @@ mod tests {
 
     fn set_environment_cwd(turn_context: &mut TurnContext, cwd: &Path) {
         let cwd = AbsolutePathBuf::try_from(cwd).expect("absolute path");
-        let TurnEnvironmentState::Ready(environment) =
-            &mut turn_context.initial_environments.environments[0]
-        else {
-            panic!("expected ready environment");
-        };
+        let environment = turn_context.initial_environments.ready_mut(/*index*/ 0);
         environment.selection.cwd = PathUri::from_abs_path(&cwd);
         environment.selection.workspace_roots.clear();
         environment.config_mut().workspace_roots.clear();

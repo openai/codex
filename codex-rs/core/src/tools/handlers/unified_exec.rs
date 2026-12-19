@@ -44,7 +44,7 @@ pub(crate) fn terminal_session_for_input(
         };
         let args: TerminalSessionArgs = parse_arguments(arguments)?;
         let snapshot = &invocation.step_context.environments;
-        if snapshot.environments.len() <= 1 {
+        if snapshot.registrations().len() <= 1 {
             snapshot.resolve_env(/*target*/ None)?;
         }
         let terminal = invocation

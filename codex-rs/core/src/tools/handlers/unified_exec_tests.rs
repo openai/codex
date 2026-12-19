@@ -9,7 +9,6 @@ use codex_utils_path_uri::PathUri;
 use pretty_assertions::assert_eq;
 use std::sync::Arc;
 
-use crate::environment_selection::TurnEnvironmentState;
 use crate::function_tool::FunctionCallError;
 use crate::session::step_context::StepContext;
 use crate::session::tests::make_session_and_context;
@@ -361,14 +360,7 @@ fn test_get_command_rejects_explicit_login_when_disallowed() -> anyhow::Result<(
 async fn exec_command_rejects_login_when_selected_environment_disallows_it() {
     let (session, mut turn) = make_session_and_context().await;
     assert!(turn.config.permissions.allow_login_shell);
-    let TurnEnvironmentState::Ready(environment) = turn
-        .initial_environments
-        .environments
-        .first_mut()
-        .expect("default environment")
-    else {
-        panic!("default environment should be ready");
-    };
+    let environment = turn.initial_environments.ready_mut(/*index*/ 0);
     environment.config_mut().allow_login_shell = false;
 
     let turn = Arc::new(turn);
@@ -440,14 +432,7 @@ async fn exec_command_reuses_foreign_windows_grant() {
     );
     {
         let turn = Arc::get_mut(&mut turn).expect("turn should be uniquely owned");
-        let TurnEnvironmentState::Ready(environment) = turn
-            .initial_environments
-            .environments
-            .first_mut()
-            .expect("default environment")
-        else {
-            panic!("default environment should be ready");
-        };
+        let environment = turn.initial_environments.ready_mut(/*index*/ 0);
         environment.selection.environment_id = codex_exec_server::REMOTE_ENVIRONMENT_ID.to_string();
         environment.selection.cwd = cwd.clone();
         environment.selection.workspace_roots = vec![cwd.clone()];
@@ -525,13 +510,14 @@ async fn exec_command_pre_tool_use_payload_uses_raw_command() {
 #[tokio::test]
 async fn exec_command_pre_tool_use_cwd_resolves_selected_environment() {
     let (session, mut turn) = make_session_and_context().await;
-    let mut selected = turn.initial_environments.environments[0].clone();
-    let TurnEnvironmentState::Ready(environment) = &mut selected else {
-        panic!("ready environment");
-    };
+    let mut environment = turn
+        .initial_environments
+        .resolve_env(/*target*/ None)
+        .unwrap()
+        .clone();
     environment.selection.environment_id = "other".to_string();
     environment.selection.cwd = PathUri::parse("file:///C:/repo-B").unwrap();
-    turn.initial_environments.environments.push(selected);
+    turn.initial_environments.push_ready(environment);
     let turn = Arc::new(turn);
     let mut invocation = ToolInvocation {
         session: session.into(),

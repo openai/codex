@@ -2940,9 +2940,7 @@ impl ThreadManagerState {
             }
             // On resume, limit the parent's environments to those granted to the child.
             if let Some(snapshot) = &mut inherited_environments {
-                snapshot
-                    .environments
-                    .retain(|env| limit.contains(&env.selection().environment_id));
+                snapshot.retain_ids(&limit);
             }
             config.spawn_environment_ids = Some(limit);
         }

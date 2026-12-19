@@ -9,7 +9,6 @@ use crate::config::PermissionProfileSnapshot;
 use crate::config::test_config;
 use crate::context::ContextualUserFragment;
 use crate::environment_selection::EnvironmentAttachment;
-use crate::environment_selection::TurnEnvironmentState;
 use crate::guardian::review::guardian_review_session_config;
 use crate::guardian_review::ReviewRetrieval;
 use crate::session::session::Session;
@@ -543,10 +542,7 @@ async fn build_guardian_prompt_includes_parent_turn_denied_reads() -> anyhow::Re
         ]),
         NetworkSandboxPolicy::Restricted,
     );
-    let TurnEnvironmentState::Ready(environment) = &mut turn.initial_environments.environments[0]
-    else {
-        panic!("parent environment should be ready");
-    };
+    let environment = turn.initial_environments.ready_mut(/*index*/ 0);
     environment.config_mut().permission_profile =
         PermissionProfileSnapshot::legacy(environment_permission_profile);
     environment.config_mut().workspace_roots = vec![
@@ -651,10 +647,8 @@ async fn approval_permissions_use_the_owning_environment() -> anyhow::Result<()>
             ]),
             NetworkSandboxPolicy::Restricted,
         ));
-    turn.initial_environments.environments.extend([
-        TurnEnvironmentState::Ready(secondary),
-        TurnEnvironmentState::Ready(windows),
-    ]);
+    turn.initial_environments.push_ready(secondary);
+    turn.initial_environments.push_ready(windows);
     let turn = Arc::new(turn);
     let context = GuardianReviewContext::from(&turn);
     let network_request = |environment_id: &str| GuardianApprovalRequest::NetworkAccess {
@@ -668,7 +662,7 @@ async fn approval_permissions_use_the_owning_environment() -> anyhow::Result<()>
         trigger: None,
     };
     let mut host_only = context.clone();
-    host_only.environments.environments.clear();
+    host_only.environments = Default::default();
     assert_eq!(
         super::permissions::for_environment(&context, /*environment_id*/ None)?,
         super::permissions::for_environment(&host_only, /*environment_id*/ None)?,
@@ -690,7 +684,7 @@ async fn approval_permissions_use_the_owning_environment() -> anyhow::Result<()>
         },
     ];
     let mut missing_context = context.clone();
-    missing_context.environments.environments.truncate(1);
+    missing_context.environments.truncate(/*len*/ 1);
     for request in requests {
         let action = runtime::ReviewAction::from(request.clone());
         assert!(runtime::validate(&action, &context).is_ok());
@@ -776,23 +770,15 @@ async fn guardian_mcp_uses_thread_permissions_for_an_unavailable_captured_enviro
     let permissions = &mut Arc::make_mut(&mut turn.config).permissions;
     permissions.set_permission_profile(thread_profile)?;
     permissions.set_workspace_roots(vec![original_root.clone()]);
-    let TurnEnvironmentState::Ready(original) = &mut turn.initial_environments.environments[0]
-    else {
-        panic!("initial environment should be ready");
-    };
+    let original = turn.initial_environments.ready_mut(/*index*/ 0);
     original.config_mut().permission_profile =
         PermissionProfileSnapshot::legacy(PermissionProfile::Disabled);
     let mut selection = original.selection();
     selection.cwd = PathUri::from_abs_path(&captured_root);
     selection.workspace_roots = vec![selection.cwd.clone()];
     selection.config = codex_protocol::protocol::EnvironmentConfigState::Failed("offline".into());
-    let captured = crate::environment_selection::TurnEnvironmentSnapshot {
-        environments: vec![TurnEnvironmentState::Failed {
-            required_skills: Vec::new(),
-            selection,
-            error: "offline".into(),
-        }],
-    };
+    let mut captured = crate::environment_selection::TurnEnvironmentSnapshot::default();
+    captured.push_failed(selection, "offline");
     let turn = Arc::new(turn);
     let context = GuardianReviewContext::from_resolved_settings(
         Arc::clone(&turn),
@@ -1177,9 +1163,7 @@ async fn guardian_exec_command_uses_executor_cwd_convention(
         .clone();
     executor.selection.environment_id = codex_exec_server::REMOTE_ENVIRONMENT_ID.to_string();
     executor.executor_platform_os = platform_os.map(str::to_owned);
-    turn.initial_environments
-        .environments
-        .push(TurnEnvironmentState::Ready(executor));
+    turn.initial_environments.push_ready(executor);
     let context = GuardianReviewContext::from(Arc::new(turn));
     let cwd = PathUri::parse("file:///C:/workspace").expect("valid executor cwd");
     let action = crate::tools::sandboxing::ApprovalAction::ExecCommand {

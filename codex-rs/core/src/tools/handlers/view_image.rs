@@ -291,7 +291,6 @@ impl ToolOutput for ViewImageOutput {
 mod tests {
     use super::*;
     use crate::config::PermissionProfileSnapshot;
-    use crate::environment_selection::TurnEnvironmentState;
     use crate::session::step_context::StepContext;
     use crate::session::tests::make_session_and_context;
     use crate::session::turn_context::TurnEnvironment;
@@ -326,13 +325,12 @@ mod tests {
         let mut selection = current.selection;
         selection.cwd = PathUri::from_abs_path(&cwd);
         selection.workspace_roots.clear();
-        turn.initial_environments.environments[0] =
-            TurnEnvironmentState::Ready(TurnEnvironment::from_attachment(
-                selection,
-                current.config_origin,
-                current.attachment,
-                current.shell,
-            ));
+        *turn.initial_environments.ready_mut(/*index*/ 0) = TurnEnvironment::from_attachment(
+            selection,
+            current.config_origin,
+            current.attachment,
+            current.shell,
+        );
     }
 
     fn tiny_png() -> Vec<u8> {
@@ -395,11 +393,7 @@ mod tests {
             .permissions
             .set_permission_profile(PermissionProfile::Disabled)
             .expect("set thread permission profile");
-        let TurnEnvironmentState::Ready(environment) =
-            &mut turn.initial_environments.environments[0]
-        else {
-            panic!("default environment should be ready");
-        };
+        let environment = turn.initial_environments.ready_mut(/*index*/ 0);
         environment.config_mut().permission_profile =
             PermissionProfileSnapshot::legacy(PermissionProfile::from_runtime_permissions(
                 &FileSystemSandboxPolicy::restricted(vec![FileSystemSandboxEntry::new(
@@ -476,11 +470,7 @@ mod tests {
         replace_default_environment_cwd(&mut turn, image_cwd.clone());
         let image_path = image_cwd.join("image.png");
         std::fs::write(image_path.as_path(), tiny_png()).expect("write test image");
-        let TurnEnvironmentState::Ready(environment) =
-            &mut turn.initial_environments.environments[0]
-        else {
-            panic!("default environment should be ready");
-        };
+        let environment = turn.initial_environments.ready_mut(/*index*/ 0);
         environment.config_mut().permission_profile =
             PermissionProfileSnapshot::legacy(PermissionProfile::Disabled);
         let turn = Arc::new(turn);
@@ -515,11 +505,7 @@ mod tests {
         let image_path = image_cwd.join("not-an-image.txt");
         std::fs::write(image_path.as_path(), b"arbitrary file contents")
             .expect("write invalid image");
-        let TurnEnvironmentState::Ready(environment) =
-            &mut turn.initial_environments.environments[0]
-        else {
-            panic!("default environment should be ready");
-        };
+        let environment = turn.initial_environments.ready_mut(/*index*/ 0);
         environment.config_mut().permission_profile =
             PermissionProfileSnapshot::legacy(PermissionProfile::Disabled);
         let turn = Arc::new(turn);

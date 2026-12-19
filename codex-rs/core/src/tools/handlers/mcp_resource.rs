@@ -95,7 +95,7 @@ fn resolve_resource_server<'a>(
     ensure_model_can_access_mcp_server(&step.turn, key.name())?;
     if catalog.exposure().environment_id(key).is_some()
         && environment_id.is_none()
-        && step.environments.environments.len() > 1
+        && step.environments.registrations().len() > 1
     {
         return Err(FunctionCallError::RespondToModel(format!(
             "environment_id is required for MCP server '{server}' when multiple environments are selected"

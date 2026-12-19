@@ -332,14 +332,20 @@ async fn capability_roots_follow_attachments_through_configuration_changes() {
     parent.update_selections(&[local.clone(), other.clone()]);
     let snapshot = parent.snapshot().await;
     assert_eq!(snapshot.selected_capability_roots(), roots);
-    assert!(matches!(
-        &snapshot.environments[0],
-        TurnEnvironmentState::Starting(_)
-    ));
-    assert!(matches!(
-        &snapshot.environments[1],
-        TurnEnvironmentState::Failed { .. }
-    ));
+    let pending = snapshot.get(&local.environment_id).unwrap();
+    assert_eq!(pending.readiness(), Ok(EnvironmentStatus::Starting));
+    assert_eq!(
+        snapshot
+            .resolve_env(Some(&local.environment_id))
+            .unwrap_err(),
+        ResolveEnvError::Unavailable(local.environment_id.clone())
+    );
+    let failed = snapshot.get(&other.environment_id).unwrap();
+    assert_eq!(failed.readiness(), Err("offline"));
+    assert_eq!(
+        failed.for_execution().unwrap_err(),
+        ResolveEnvError::Unavailable(other.environment_id.clone())
+    );
     let starting = Arc::clone(&snapshot.starting().next().unwrap().attachment);
 
     let child = ThreadEnvironments::new(
@@ -360,10 +366,13 @@ async fn capability_roots_follow_attachments_through_configuration_changes() {
     local.config = EnvironmentConfigState::Ready(tests::test_environment_config());
     parent.update_selections(&[local.clone(), other.clone()]);
     let ready = parent.snapshot().await;
-    assert!(matches!(
-        &ready.environments[0],
-        TurnEnvironmentState::Ready(_)
-    ));
+    assert!(
+        ready
+            .get(&local.environment_id)
+            .unwrap()
+            .for_execution()
+            .is_ok()
+    );
     assert_eq!(ready.selected_capability_roots(), roots);
 
     local.cwd = cwd.join("changed-cwd").expect("changed cwd");
@@ -450,10 +459,13 @@ async fn unpolled_snapshot_does_not_delay_canceling_a_removed_environment(shared
             .to_string()
             .contains("environment configuration was canceled")
     );
-    assert!(matches!(
-        held_snapshot.await.environments.as_slice(),
-        [TurnEnvironmentState::Failed { .. }]
-    ));
+    assert_eq!(
+        held_snapshot
+            .await
+            .resolve_env(/*target*/ None)
+            .unwrap_err(),
+        ResolveEnvError::Unavailable(selection.environment_id.clone())
+    );
 
     environments.update_selections(&[selection]);
     let snapshot = environments.snapshot_now();

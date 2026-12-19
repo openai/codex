@@ -1489,7 +1489,7 @@ fn standalone_web_search_enabled(turn_context: &TurnContext, model_info: &ModelI
 
 fn tool_environment_mode(environments: &TurnEnvironmentSnapshot) -> ToolEnvironmentMode {
     // Keep environment selectors stable as selected attachments change readiness.
-    ToolEnvironmentMode::from_count(environments.environments.len())
+    ToolEnvironmentMode::from_count(environments.registrations().len())
 }
 
 fn should_include_windows_shell_guidance(environments: &TurnEnvironmentSnapshot) -> bool {
