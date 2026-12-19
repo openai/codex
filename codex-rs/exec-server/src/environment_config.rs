@@ -31,6 +31,8 @@ use crate::EnvironmentConnectionState;
 use crate::EnvironmentReadyInfo;
 use crate::ExecServerError;
 
+pub(crate) const DISCOVERY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ReadEnvironmentConfigError {
     #[error("{0}")]
@@ -172,7 +174,8 @@ impl Environment {
         })
     }
 
-    /// Reuse a completed read when available. A miss gets the full RPC timeout after `timeout_start`.
+    /// On a cache miss, bound connection setup immediately. A queued config RPC keeps its
+    /// full timeout after host discovery finishes.
     pub async fn discover_http_mcp_servers(
         &self,
         cwd: PathUri,
@@ -191,7 +194,7 @@ impl Environment {
         }
 
         let request = async {
-            let capabilities = self.info().await?.capabilities;
+            let capabilities = self.info_for_discovery().await?.capabilities;
             if !capabilities.environment_config_read {
                 return Ok((None, false));
             }
@@ -290,7 +293,7 @@ async fn mcp_discovery_with_timeout<T>(
 ) -> Result<T, ExecServerError> {
     let deadline = async {
         timeout_start.await;
-        tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+        tokio::time::sleep(DISCOVERY_TIMEOUT).await;
     };
     tokio::select! {
         biased;

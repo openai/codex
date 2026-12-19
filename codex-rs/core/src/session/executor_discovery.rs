@@ -10,6 +10,7 @@ use crate::config::Config;
 use crate::environment_selection::TurnEnvironmentSnapshot;
 use codex_exec_server::DiscoverV2CapabilitiesRequest;
 use codex_exec_server::Environment;
+use codex_exec_server::ExecServerError;
 use codex_exec_server::ExecutorCapabilityDiscoveryV2Cache;
 use codex_exec_server::ExecutorCapabilityDiscoveryV2Snapshot;
 use codex_exec_server::supports_capability_discovery_v2;
@@ -127,12 +128,32 @@ impl Session {
                 continue;
             }
             let environment_id = &selected.selection.environment_id;
-            let info = match selected.environment().info().await {
+            let info = match selected.environment().info_for_discovery().await {
                 Ok(info) => info,
-                Err(_) => {
+                Err(error) => {
+                    let (phase, timeout) = match error {
+                        ExecServerError::EnvironmentInfoTimedOut { timeout } => {
+                            ("connection_or_cache", timeout)
+                        }
+                        ExecServerError::RpcTimedOut { timeout, .. } => ("rpc", timeout),
+                        _ => {
+                            tracing::warn!(
+                                environment_id,
+                                "could not read executor discovery V2 support"
+                            );
+                            continue;
+                        }
+                    };
+                    self.services.session_telemetry.counter(
+                        "codex.executor_discovery_v2.metadata_timeout",
+                        /*inc*/ 1,
+                        &[("phase", phase)],
+                    );
                     tracing::warn!(
                         environment_id,
-                        "could not read executor discovery V2 support"
+                        phase,
+                        timeout_ms = timeout.as_millis(),
+                        "executor discovery V2 metadata lookup timed out"
                     );
                     continue;
                 }

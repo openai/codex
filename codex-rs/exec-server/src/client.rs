@@ -702,6 +702,42 @@ impl LazyRemoteExecServerClient {
     pub(crate) async fn environment_info(&self) -> Result<EnvironmentInfo, ExecServerError> {
         Ok(self.get().await?.environment_info().await?.as_ref().clone())
     }
+
+    pub(crate) async fn environment_info_with_timeout(
+        &self,
+        lookup_timeout: Duration,
+    ) -> Result<EnvironmentInfo, ExecServerError> {
+        // Only the reader that sent environment/info may retire a stalled transport.
+        // Connecting and waiting on another reader share the same deadline.
+        let mut probe = None;
+        let lookup = async {
+            let client = self.get().await?;
+            let info = client
+                .inner
+                .environment_info
+                .get_or_try_init(|| async {
+                    let rpc = client.rpc_client().await?;
+                    probe = Some((client.clone(), Arc::clone(&rpc)));
+                    client
+                        .call_rpc(&rpc, ENVIRONMENT_INFO_METHOD, &())
+                        .await
+                        .map(Arc::new)
+                })
+                .await?;
+            Ok(info.as_ref().clone())
+        };
+        if let Ok(result) = timeout(lookup_timeout, lookup).await {
+            return result;
+        }
+        let Some((client, rpc)) = probe else {
+            return Err(ExecServerError::EnvironmentInfoTimedOut {
+                timeout: lookup_timeout,
+            });
+        };
+        Err(client
+            .rpc_timeout_error(rpc, ENVIRONMENT_INFO_METHOD, lookup_timeout)
+            .await)
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -722,6 +758,10 @@ pub enum ExecServerError {
     WebSocketConfiguration(String),
     #[error("timed out waiting for exec-server initialize handshake after {timeout:?}")]
     InitializeTimedOut { timeout: Duration },
+    #[error(
+        "exec-server metadata lookup timed out after {timeout:?} before sending environment/info"
+    )]
+    EnvironmentInfoTimedOut { timeout: Duration },
     #[error(
         "exec-server protocol error: timed out waiting for exec-server `{method}` response after {timeout:?}"
     )]
@@ -1532,19 +1572,28 @@ impl ExecServerClient {
         // Bound sending as well as receiving: a stuck transport can fill the outbound queue.
         match timeout(call_timeout, rpc_client.call(method, params)).await {
             Ok(result) => self.map_rpc_call_result(result),
-            Err(_) => {
-                let error = ExecServerError::RpcTimedOut {
-                    method: method.to_string(),
-                    timeout: call_timeout,
-                };
-                if self.inner.reconnect_strategy.is_some() {
-                    // Retire only the connection we probed; recovery ignores a stale client.
-                    rpc_client.close_transport().await;
-                    self.inner.request_recovery(rpc_client, error.to_string());
-                }
-                Err(error)
-            }
+            Err(_) => Err(self
+                .rpc_timeout_error(rpc_client, method, call_timeout)
+                .await),
         }
+    }
+
+    async fn rpc_timeout_error(
+        &self,
+        rpc_client: Arc<RpcClient>,
+        method: &str,
+        timeout: Duration,
+    ) -> ExecServerError {
+        let error = ExecServerError::RpcTimedOut {
+            method: method.to_string(),
+            timeout,
+        };
+        if self.inner.reconnect_strategy.is_some() {
+            // Retire only the connection we probed; recovery ignores a stale client.
+            rpc_client.close_transport().await;
+            self.inner.request_recovery(rpc_client, error.to_string());
+        }
+        error
     }
 
     async fn call_rpc<P, T>(
@@ -2954,6 +3003,52 @@ mod tests {
 
         drop(client);
         server.await.expect("server task should finish");
+    }
+
+    #[tokio::test]
+    async fn stalled_discovery_metadata_recovers_the_probed_connection() -> anyhow::Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("ws://{}", listener.local_addr()?);
+        let client = LazyRemoteExecServerClient::new(
+            ExecServerTransportParams::websocket_url(
+                url,
+                DEFAULT_REMOTE_EXEC_SERVER_CONNECT_TIMEOUT,
+            ),
+            HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault),
+        );
+        let reader = client.clone();
+        let lookup_timeout = Duration::from_secs(15);
+        let lookup =
+            tokio::spawn(async move { reader.environment_info_with_timeout(lookup_timeout).await });
+        let mut socket = accept_websocket(&listener).await;
+        complete_websocket_initialize(
+            &mut socket,
+            "session",
+            /*expected_resume_session_id*/ None,
+        )
+        .await;
+        let JSONRPCMessage::Request(request) = read_jsonrpc_websocket(&mut socket).await else {
+            panic!("expected metadata request");
+        };
+        assert_eq!(request.method, "environment/info");
+        // Keep real time while the OS delivers the request. A paused Tokio
+        // clock can expire the socket read before the frame reaches the server.
+        tokio::time::pause();
+        // A shorter wait on the same cache entry must not retire the reader's transport.
+        let wait_timeout = Duration::from_secs(1);
+        assert!(matches!(
+            client.environment_info_with_timeout(wait_timeout).await,
+            Err(ExecServerError::EnvironmentInfoTimedOut { timeout }) if timeout == wait_timeout
+        ));
+        tokio::time::advance(lookup_timeout).await;
+        assert!(
+            matches!(lookup.await?, Err(ExecServerError::RpcTimedOut { method, timeout })
+                if method == "environment/info" && timeout == lookup_timeout)
+        );
+        tokio::time::resume();
+        let mut replacement = timeout(Duration::from_secs(5), accept_websocket(&listener)).await?;
+        complete_websocket_initialize(&mut replacement, "session", Some("session")).await;
+        Ok(())
     }
 
     #[test_case::test_case(Some(EnvironmentInfo::local()); "from_initialize")]

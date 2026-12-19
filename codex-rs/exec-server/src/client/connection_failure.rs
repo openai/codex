@@ -41,6 +41,7 @@ impl ExecServerError {
             | Self::WebSocketConnectTimeout { .. }
             | Self::WebSocketConfiguration(_)
             | Self::InitializeTimedOut { .. }
+            | Self::EnvironmentInfoTimedOut { .. }
             | Self::RpcTimedOut { .. }
             | Self::Closed
             | Self::Disconnected(_)
