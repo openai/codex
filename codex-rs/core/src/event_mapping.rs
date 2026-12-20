@@ -180,6 +180,8 @@ fn parse_agent_message(
         memory_citation: None,
         delivery: None,
         questions: None,
+        content_format: None,
+        rendering: None,
     }
 }
 

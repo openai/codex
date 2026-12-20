@@ -11,6 +11,7 @@ use crate::session::step_settings::ResolvedStepSettings;
 use crate::session::turn_context::TurnContext;
 use crate::session::turn_context::TurnEnvironment;
 use crate::tools::router::ToolRouter;
+use codex_extension_api::AgentMessageRenderer;
 use codex_extension_api::ExtensionData;
 use codex_features::Feature;
 use codex_file_system::EnvironmentAccess;
@@ -22,6 +23,7 @@ use codex_otel::SessionTelemetry;
 use codex_plugin::ExecutorPluginHookSource;
 use codex_prompts::ResolvedModelMessages;
 use codex_protocol::config_types::ModeKind;
+use codex_protocol::items::AgentMessageFormat;
 use codex_protocol::items::ModelInvocationContext;
 use codex_protocol::openai_models::PersistentTurnBudget;
 use codex_protocol::openai_models::ReasoningEffort;
@@ -80,6 +82,8 @@ pub(crate) struct StepContext {
     pub(crate) tool_router: Arc<ToolRouter>,
     /// The canonical AGENTS.md value observed with this environment snapshot.
     pub(crate) loaded_agents_md: Option<Arc<LoadedAgentsMd>>,
+    /// Selected after prompt preparation and shared across retries of this request.
+    pub(crate) renderer: Option<Arc<AgentMessageRenderer>>,
 }
 
 impl StepContext {
@@ -157,5 +161,9 @@ impl StepContext {
                 .effective_reasoning_effort()
                 .map(|effort| effort.to_string()),
         }
+    }
+
+    pub(crate) fn message_renderer_format(&self) -> Option<AgentMessageFormat> {
+        self.renderer.as_ref().map(|renderer| renderer.format)
     }
 }

@@ -55,6 +55,8 @@ async fn hidden_cloud_reply_preserves_only_this_turns_committed_notification() {
             memory_citation: None,
             delivery: None,
             questions: None,
+            content_format: None,
+            rendering: None,
         };
         chat.on_agent_message_item_completed(item, turn, from_replay);
     };

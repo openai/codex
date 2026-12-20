@@ -164,6 +164,8 @@ fn projects_completed_canonical_turn_items() {
             cwd: Some(LegacyAppPathString::from_string("/workspace/repo/src")),
             workspace_roots: vec![LegacyAppPathString::from_string("/workspace")],
         }),
+        content_format: None,
+        rendering: None,
     });
 
     let user_changes = project(item_completed(thread_id, "turn-1", user_item.clone()));

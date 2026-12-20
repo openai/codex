@@ -893,6 +893,8 @@ impl ChatWidget {
                         }),
                         delivery,
                         questions,
+                        content_format: None,
+                        rendering: None,
                     },
                     &turn_id,
                     from_replay,

@@ -2295,6 +2295,11 @@ pub struct AgentMessageContentDeltaEvent {
     pub turn_id: String,
     pub item_id: String,
     pub delta: String,
+    /// Lets App Server withhold raw source even if it missed the item start.
+    #[serde(skip)]
+    #[ts(skip)]
+    #[schemars(skip)]
+    pub content_format: Option<crate::items::AgentMessageFormat>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, TS, JsonSchema)]

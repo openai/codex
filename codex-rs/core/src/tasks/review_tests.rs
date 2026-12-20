@@ -45,6 +45,8 @@ async fn formatted_review_uses_the_file_environment_of_the_matching_reply() {
                     memory_citation: None,
                     delivery: None,
                     questions: None,
+                    content_format: None,
+                    rendering: None,
                 }),
             )
             .await;
@@ -75,17 +77,13 @@ async fn formatted_review_uses_the_file_environment_of_the_matching_reply() {
                     item: TurnItem::AgentMessage(item),
                     ..
                 }) => {
-                    replies.push(("started", agent_message_text(&item), item.file_environment));
+                    replies.push(("started", item.source_text(), item.file_environment));
                 }
                 EventMsg::ItemCompleted(ItemCompletedEvent {
                     item: TurnItem::AgentMessage(item),
                     ..
                 }) => {
-                    replies.push((
-                        "completed",
-                        agent_message_text(&item),
-                        item.file_environment,
-                    ));
+                    replies.push(("completed", item.source_text(), item.file_environment));
                 }
                 EventMsg::AgentMessage(message) => {
                     replies.push(("legacy", message.message, message.file_environment));

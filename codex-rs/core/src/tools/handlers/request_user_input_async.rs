@@ -138,6 +138,8 @@ impl ToolExecutor<ToolInvocation> for RequestUserInputAsyncHandler {
                 memory_citation: None,
                 delivery: Some(AgentMessageDelivery::Async),
                 questions: Some(args.questions),
+                content_format: None,
+                rendering: None,
             });
             session.emit_turn_item_started(turn.as_ref(), &item).await;
             session.emit_turn_item_completed(turn.as_ref(), item).await;

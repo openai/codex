@@ -23,7 +23,6 @@ use tokio_util::sync::CancellationToken;
 use crate::codex_delegate::run_codex_thread_one_shot;
 use crate::config::Constrained;
 use crate::session::session::Session;
-use crate::session::turn::agent_message_text;
 use crate::session::turn_context::TurnContext;
 use crate::state::TaskKind;
 use codex_features::Feature;
@@ -155,7 +154,7 @@ async fn process_review_events(
                 item: TurnItem::AgentMessage(message),
                 ..
             }) => {
-                let text = agent_message_text(&message);
+                let text = message.source_text();
                 if message.delivery.is_none() && !text.trim().is_empty() {
                     last_reply = message
                         .file_environment

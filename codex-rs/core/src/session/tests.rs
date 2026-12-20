@@ -350,6 +350,7 @@ impl StepContext {
                 &[],
             )),
             loaded_agents_md: None,
+            renderer: None,
         })
     }
 

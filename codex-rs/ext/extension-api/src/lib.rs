@@ -1,3 +1,4 @@
+mod agent_message_renderer;
 mod capabilities;
 mod catalog_refresh;
 mod contributors;
@@ -9,6 +10,7 @@ mod tool_policy;
 mod turn_admission;
 mod user_instructions;
 
+pub use agent_message_renderer::AgentMessageRenderer;
 pub use message_lifecycle::MessageLifecycleContributor;
 pub use message_lifecycle::MessageLifecycleInput;
 pub use session_isolation::IsolatedSessionExtensions;

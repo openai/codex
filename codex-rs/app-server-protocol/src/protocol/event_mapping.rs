@@ -546,6 +546,8 @@ mod tests {
                 delivery: None,
                 questions: None,
                 file_environment: None,
+                content_format: None,
+                rendering: None,
             },
         );
         let payload = ThreadItemPayload::from(item.clone());

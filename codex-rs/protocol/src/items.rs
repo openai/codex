@@ -220,6 +220,27 @@ pub struct MessageFileEnvironment {
     pub workspace_roots: Vec<LegacyAppPathString>,
 }
 
+/// A format that needs processing before clients can display the model's text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentMessageFormat {
+    IntelligentUi,
+    #[serde(other)]
+    Unknown,
+}
+
+/// Display outputs stored alongside the original assistant message in the rollout.
+/// Either output can succeed independently. Neither is part of the model input.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenderedAgentMessage {
+    /// Renderers that can provide a Markdown fallback should store it here.
+    /// Search, copy, and text-only clients can then use it without decoding
+    /// the renderer's payload.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub markdown: Option<String>,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize, TS, JsonSchema)]
 /// Assistant-authored message payload used in turn-item streams.
 ///
@@ -251,6 +272,26 @@ pub struct AgentMessageItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub file_environment: Option<MessageFileEnvironment>,
+    #[serde(skip)]
+    #[ts(skip)]
+    #[schemars(skip)]
+    pub content_format: Option<AgentMessageFormat>,
+    #[serde(skip)]
+    #[ts(skip)]
+    #[schemars(skip)]
+    pub rendering: Option<std::sync::Arc<RenderedAgentMessage>>,
+}
+
+impl AgentMessageItem {
+    /// Original text, including any control markup used by the host.
+    pub fn source_text(&self) -> String {
+        self.content
+            .iter()
+            .map(|part| match part {
+                AgentMessageContent::Text { text } => text.as_str(),
+            })
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, TS, JsonSchema)]

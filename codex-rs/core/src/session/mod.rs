@@ -354,7 +354,6 @@ pub(crate) use self::step_activation::SettingsOutcome;
 use self::turn::AssistantMessageStreamParsers;
 use self::turn::PreparedToolRecommendations;
 use self::turn::RealtimeEventText;
-use self::turn::agent_message_text;
 #[cfg(test)]
 use self::turn::collect_explicit_app_ids_from_skill_items;
 use self::turn::realtime_text_for_event;
@@ -3236,7 +3235,7 @@ impl Session {
                         .register_handoff_stream_item(
                             item.id.clone(),
                             item.phase.clone(),
-                            agent_message_text(item),
+                            item.source_text(),
                         )
                         .await;
                 }
@@ -5332,6 +5331,7 @@ impl Session {
             mcp,
             tool_router,
             loaded_agents_md,
+            renderer: None,
         });
         if let Some(id) = preparation_id {
             step.extension_data.insert(PreparationId(id));

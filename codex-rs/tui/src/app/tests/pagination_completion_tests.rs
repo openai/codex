@@ -86,6 +86,8 @@ pub(super) async fn completed_history_app(
                 memory_citation: None,
                 delivery: None,
                 questions: None,
+                content_format: None,
+                rendering: None,
             }),
         ];
         events.extend(items.into_iter().map(|item| {

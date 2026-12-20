@@ -87,6 +87,8 @@ async fn turn_timing_state_records_ttfm_independently_of_ttft() {
                 memory_citation: None,
                 delivery: None,
                 questions: None,
+                content_format: None,
+                rendering: None,
             }))
             .await
             .is_some()
@@ -102,6 +104,8 @@ async fn turn_timing_state_records_ttfm_independently_of_ttft() {
                 memory_citation: None,
                 delivery: None,
                 questions: None,
+                content_format: None,
+                rendering: None,
             }))
             .await,
         None

@@ -63,6 +63,7 @@ fn assistant_delta(item_id: &str, delta: &str) -> EventMsg {
         turn_id: "turn-1".to_string(),
         item_id: item_id.to_string(),
         delta: delta.to_string(),
+        content_format: None,
     })
 }
 
@@ -241,6 +242,8 @@ fn promotes_backing_agent_artifacts_once_without_a_client_request() {
         memory_citation: None,
         delivery: None,
         questions: None,
+        content_format: None,
+        rendering: None,
     }));
     assert!(state.observe(&completed).items.is_empty());
 
@@ -322,6 +325,8 @@ fn promotes_distinct_visualizations_once_and_ignores_markdown_fences() {
         memory_citation: None,
         delivery: None,
         questions: None,
+        content_format: None,
+        rendering: None,
     }));
     assert!(state.observe(&completed).items.is_empty());
 }

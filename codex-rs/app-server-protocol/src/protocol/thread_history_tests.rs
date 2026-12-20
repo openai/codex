@@ -921,6 +921,8 @@ fn preserves_agent_message_metadata_in_legacy_history() {
         delivery: Some(AgentMessageDelivery::Async),
         questions: Some(questions.clone()),
         file_environment: Some(environment.clone()),
+        content_format: None,
+        rendering: None,
     };
     let wire = serde_json::to_vec(&message.as_legacy_events()).unwrap();
     let items = serde_json::from_slice::<Vec<EventMsg>>(&wire)

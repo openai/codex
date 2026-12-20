@@ -292,7 +292,7 @@ impl TurnItemContributor for RewriteAgentMessageContributor {
             if let TurnItem::AgentMessage(agent_message) = item {
                 agent_message.phase = Some(codex_protocol::models::MessagePhase::Commentary);
                 agent_message.content = vec![AgentMessageContent::Text {
-                    text: "plan contributed assistant text".to_string(),
+                    text: "<proposed_plan>\n- Verify the cache\n</proposed_plan>\nplan contributed assistant text".to_string(),
                 }];
             }
             Ok(())
@@ -339,7 +339,12 @@ fn post_sampling_token_estimate_is_disabled_by_always_on_sinks() {
 
 #[tokio::test]
 async fn plan_mode_uses_contributed_turn_item_for_last_agent_message() {
-    let (mut session, turn_context) = crate::session::tests::make_session_and_context().await;
+    let (mut session, mut turn_context) = crate::session::tests::make_session_and_context().await;
+    crate::session::tests::update_turn_settings_for_test(&mut turn_context, |settings| {
+        crate::session::tests::update_selected_settings_for_test(settings, |selected| {
+            selected.collaboration_mode.mode = ModeKind::Plan;
+        });
+    });
     let mut builder = codex_extension_api::ExtensionRegistryBuilder::new();
     builder.turn_item_contributor(Arc::new(RewriteAgentMessageContributor));
     session.services.extensions = Arc::new(builder.build());
