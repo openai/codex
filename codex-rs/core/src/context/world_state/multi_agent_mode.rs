@@ -56,6 +56,10 @@ impl WorldStateSection for MultiAgentModeState {
     const ID: &'static str = "multi_agent_mode";
     type Snapshot = Self;
 
+    fn can_defer(&self) -> bool {
+        false
+    }
+
     fn matches_legacy_fragment(role: &str, text: &str) -> bool {
         role == "developer" && MultiAgentModeInstructions::matches_text(text)
     }

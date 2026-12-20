@@ -1,5 +1,8 @@
 //! Multi-turn Astra scenarios snapshot the model-visible request history of shipped features.
 
+#[path = "scenarios_model_context.rs"]
+mod model_context;
+
 #[path = "scenarios_bundled_app_hooks.rs"]
 mod bundled_app_hooks;
 

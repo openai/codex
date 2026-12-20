@@ -29,7 +29,6 @@ use crate::agent::helper_daybreak::turn::DaybreakTurnAdmission;
 use crate::agent::helper_daybreak::turn::SavedProgramResolution;
 use crate::context::ContextualUserFragment;
 use crate::context::GuardianSenderMessages;
-use crate::context::world_state::AdditionalContextState;
 use crate::realtime_history::RealtimeHistoryState;
 use crate::state::ActiveTurn;
 use crate::state::RunningTask;
@@ -854,6 +853,11 @@ async fn start_if_idle(
     // Only recovery reuses a turn ID. ContinueIfIdle starts a fresh chain.
     if recovering {
         turn_context.turn_metadata_state.sampling.mark_unknown();
+        if session.enabled(Feature::AdditionalContextGetter)
+            && let Some(snapshot) = session.state.lock().await.history.world_state_baseline()
+        {
+            snapshot.restore_deferred_values(session.thread_id(), &turn_context);
+        }
     }
     turn_context
         .turn_metadata_state
@@ -926,23 +930,17 @@ impl Session {
         else {
             return;
         };
-        let section = AdditionalContextState::new(
-            &BTreeMap::from([(
-                key.to_owned(),
-                AdditionalContextEntry::new(value, AdditionalContextKind::Untrusted),
-            )]),
-            self.enabled(Feature::UntrustedAsToolOutput),
-            &task.turn_context.session_telemetry,
-            &self.context_ids,
-        )
-        .extending();
+        let context = SubmittedAdditionalContext(BTreeMap::from([(
+            key.to_owned(),
+            AdditionalContextEntry::new(value, AdditionalContextKind::Untrusted),
+        )]));
         // Tool-produced context belongs after tool results and before the next prompt.
         task.turn_context
             .extension_data
             .get_or_init(super::turn_recording::PendingToolContext::default)
             .lock()
             .await
-            .push(section);
+            .push(context);
     }
 
     /// Called under the active-turn lock when registering a task (or a realtime transcript turn).

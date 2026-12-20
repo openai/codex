@@ -9,12 +9,12 @@ use crate::agent::host::AgentRuntimeServices;
 use crate::agent::host::AgentSessionReader;
 use crate::connectors;
 use crate::context::TokenBudgetContext;
-use crate::context::world_state::AdditionalContextState;
 use crate::context::world_state::AgentsMdState;
 use crate::context::world_state::AppsInstructionsState;
 use crate::context::world_state::CollaborationModeState;
 use crate::context::world_state::CompactPermissionsState;
 use crate::context::world_state::ContextWindowGuidanceState;
+use crate::context::world_state::DeferredWorldStateKeys;
 use crate::context::world_state::EnvironmentContextMode;
 use crate::context::world_state::EnvironmentsInstructionsState;
 use crate::context::world_state::EnvironmentsState;
@@ -61,16 +61,13 @@ impl Session {
         &self,
         turn_context: &TurnContext,
         model_info: &ModelInfo,
-        section: Option<AdditionalContextState>,
+        input: Option<WorldState>,
     ) {
-        let input = turn_context.extension_data.remove::<WorldState>();
-        if input.is_none() && section.is_none() {
+        let step = turn_context.extension_data.remove::<WorldState>();
+        if step.is_none() && input.is_none() {
             return;
         }
-        let mut input = input.map(WorldState::for_input).unwrap_or_default();
-        if let Some(section) = section {
-            input.add_section(section);
-        }
+        let input = input.unwrap_or_default().with_input_step(step);
         self.record_input_world_state(turn_context, model_info, input)
             .await;
     }
@@ -86,7 +83,7 @@ impl Session {
             .lock()
             .await
             .history
-            .render_input_world_state(&input);
+            .render_input_world_state(&input, self.thread_id(), turn_context);
         input.resolve_host_roster(&mut updates).await;
         let items = crate::context_manager::updates::merge_world_state_updates(updates)
             .into_iter()
@@ -699,6 +696,8 @@ impl Session {
                 world_state.add_section(PersistentTurnBudgetState::default());
             }
         }
+        world_state.add_section(DeferredWorldStateKeys::Unchanged);
+        world_state.defer_sections(turn_context).await;
         Ok(world_state)
     }
 }

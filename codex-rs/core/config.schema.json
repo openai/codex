@@ -825,6 +825,9 @@
           "default": null,
           "description": "Optional feature toggles scoped to this profile.",
           "properties": {
+            "additional_context_getter": {
+              "type": "boolean"
+            },
             "agent_message_board": {
               "type": "boolean"
             },
@@ -8644,6 +8647,9 @@
       "default": null,
       "description": "Centralized feature flags (new). Prefer this over individual toggles.",
       "properties": {
+        "additional_context_getter": {
+          "type": "boolean"
+        },
         "agent_message_board": {
           "type": "boolean"
         },

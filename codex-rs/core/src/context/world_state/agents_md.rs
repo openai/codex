@@ -37,6 +37,10 @@ impl WorldStateSection for AgentsMdState {
     const ID: &'static str = "agents_md";
     type Snapshot = AgentsMdSnapshot;
 
+    fn can_defer(&self) -> bool {
+        false
+    }
+
     fn matches_legacy_fragment(role: &str, text: &str) -> bool {
         role == "user" && UserInstructions::matches_text(text)
     }

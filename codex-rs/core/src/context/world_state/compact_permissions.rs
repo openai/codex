@@ -28,6 +28,10 @@ impl WorldStateSection for CompactPermissionsState {
     const ID: &'static str = "approved_command_prefixes";
     type Snapshot = BTreeSet<Vec<String>>;
 
+    fn can_defer(&self) -> bool {
+        false
+    }
+
     fn matches_legacy_fragment(role: &str, text: &str) -> bool {
         role == "developer"
             && text

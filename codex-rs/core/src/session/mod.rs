@@ -4760,7 +4760,7 @@ impl Session {
 
         self.commit_world_state(world_state_snapshot, world_state_item)
             .await;
-        Ok(Arc::new(world_state))
+        Ok(Self::share_step_context(step_context, world_state))
     }
 
     async fn commit_world_state(
@@ -6376,6 +6376,9 @@ impl Session {
 
     fn share_step_context(step: &StepContext, mut state: WorldState) -> Arc<WorldState> {
         let with_input = std::mem::take(&mut state.with_input);
+        if let Some(deferred) = state.deferred.take() {
+            step.turn.extension_data.insert(deferred);
+        }
         let state = Arc::new(state);
         if with_input {
             step.turn.extension_data.insert_arc(Arc::clone(&state));

@@ -80,6 +80,10 @@ impl WorldStateSection for PersistentModeState {
     const ID: &'static str = "persistent_mode";
     type Snapshot = PersistentModeSnapshot;
 
+    fn can_defer(&self) -> bool {
+        false
+    }
+
     fn matches_legacy_fragment(role: &str, text: &str) -> bool {
         role == "developer" && Self::matches_text(text)
     }
@@ -153,6 +157,10 @@ impl PersistentTurnBudgetState {
 impl WorldStateSection for PersistentTurnBudgetState {
     const ID: &'static str = "persistent_turn_budget";
     type Snapshot = PersistentTurnBudgetSnapshot;
+
+    fn can_defer(&self) -> bool {
+        false
+    }
 
     fn render_diff(
         &self,

@@ -139,6 +139,10 @@ impl WorldStateSection for PermissionsState {
     const ID: &'static str = "permissions";
     type Snapshot = PermissionsSnapshot;
 
+    fn can_defer(&self) -> bool {
+        false
+    }
+
     fn matches_legacy_fragment(role: &str, text: &str) -> bool {
         role == "developer" && PermissionsInstructions::matches_text(text)
     }

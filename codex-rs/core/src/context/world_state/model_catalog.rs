@@ -132,6 +132,10 @@ impl WorldStateSection for ModelCatalogState {
     const ID: &'static str = "model_catalog";
     type Snapshot = WorldStateHash;
 
+    fn can_defer(&self) -> bool {
+        false
+    }
+
     fn matches_legacy_fragment(role: &str, text: &str) -> bool {
         role == "developer" && Self::matches_text(text)
     }
@@ -174,6 +178,10 @@ impl ModelCatalogChange {
 impl WorldStateSection for ModelCatalogChange {
     const ID: &'static str = "model_catalog_change";
     type Snapshot = WorldStateHash;
+
+    fn can_defer(&self) -> bool {
+        false
+    }
 
     fn render_diff(
         &self,

@@ -160,6 +160,10 @@ impl WorldStateSection for ToolsState {
     // Object-valued entries let RFC 7386 patches add and remove namespaces individually.
     type Snapshot = BTreeMap<String, String>;
 
+    fn can_defer(&self) -> bool {
+        false
+    }
+
     fn should_persist(&self) -> bool {
         !self.deferred_namespaces.is_empty()
     }

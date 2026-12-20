@@ -1,5 +1,7 @@
 //! Renders client input as standalone items. WorldState tracks their fingerprints and history IDs.
 
+use super::DEFERRED_VALUES;
+use super::INPUT_SECTIONS;
 use super::PreviousSectionState;
 use super::SectionTransition;
 use super::WorldStateHash;
@@ -172,10 +174,12 @@ impl WorldStateSection for AdditionalContextState {
 }
 
 impl WorldStateSnapshot {
-    /// Steps have no new client submission. Carry the delivered section forward unchanged.
+    /// Steps have no new client submission. Carry the delivered sections forward unchanged.
     pub(crate) fn retain_input_context(&mut self, previous: &Self) {
-        if let Some(context) = previous.section(AdditionalContextState::ID) {
-            self.insert_section(AdditionalContextState::ID, context.clone());
+        for id in INPUT_SECTIONS.into_iter().chain([DEFERRED_VALUES]) {
+            if let Some(context) = previous.section(id) {
+                self.insert_section(id, context.clone());
+            }
         }
     }
 }
@@ -186,15 +190,19 @@ pub(crate) struct ActiveInputContext<'a>(HashMap<ResponseItemId, &'a ResponseIte
 
 impl<'a> ActiveInputContext<'a> {
     pub(crate) fn from_history(history: &'a crate::context_manager::ContextManager) -> Self {
-        let Some(context) = history
-            .world_state_baseline()
-            .and_then(|baseline| baseline.section(AdditionalContextState::ID))
-            .and_then(|section| Snapshot::deserialize(section).ok())
-        else {
+        let Some(baseline) = history.world_state_baseline() else {
             return Self::default();
         };
-        let mut active: std::collections::HashSet<_> =
-            context.into_values().map(|(_, id)| id).collect();
+        let mut active: std::collections::HashSet<_> = INPUT_SECTIONS
+            .into_iter()
+            .filter_map(|id| baseline.section(id))
+            .filter_map(|section| Snapshot::deserialize(section).ok())
+            .flat_map(BTreeMap::into_values)
+            .map(|(_, id)| id)
+            .collect();
+        if active.is_empty() {
+            return Self::default();
+        }
         Self(
             history
                 .annotated_items()

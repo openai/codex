@@ -31,6 +31,10 @@ impl WorldStateSection for ContextWindowGuidanceState {
     const ID: &'static str = "context_window_guidance";
     type Snapshot = String;
 
+    fn can_defer(&self) -> bool {
+        false
+    }
+
     fn matches_legacy_fragment(role: &str, text: &str) -> bool {
         role == "developer" && ContextWindowGuidance::matches_text(text)
     }

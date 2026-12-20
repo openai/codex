@@ -100,6 +100,10 @@ impl WorldStateSection for CollaborationModeState {
     const ID: &'static str = "collaboration_mode";
     type Snapshot = CollaborationModeSnapshot;
 
+    fn can_defer(&self) -> bool {
+        false
+    }
+
     fn matches_legacy_fragment(role: &str, text: &str) -> bool {
         role == "developer" && CollaborationModeInstructions::matches_text(text)
     }

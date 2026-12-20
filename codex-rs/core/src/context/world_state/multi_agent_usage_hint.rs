@@ -36,6 +36,10 @@ impl WorldStateSection for MultiAgentUsageHintState {
     const ID: &'static str = "multi_agent_usage_hint";
     type Snapshot = WorldStateHash;
 
+    fn can_defer(&self) -> bool {
+        false
+    }
+
     fn matches_current_legacy_fragment(&self, role: &str, text: &str) -> bool {
         role == self.instructions.role()
             && text == self.instructions.render().into_text().unwrap_or_default()

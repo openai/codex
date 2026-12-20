@@ -5,6 +5,7 @@ mod current_time;
 mod dynamic;
 mod environment_info;
 pub(crate) mod extension_tools;
+pub(crate) mod get_additional_context;
 mod get_context_remaining;
 pub(crate) mod get_context_remaining_spec;
 pub(crate) mod list_agent_models;

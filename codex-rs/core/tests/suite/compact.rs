@@ -1170,10 +1170,12 @@ async fn local_compaction_orders_active_context_before_pending_mail() -> Result<
     Ok(())
 }
 
-#[test_case::test_case(false; "local_messages")]
-#[test_case::test_case(true; "remote_tool_outputs")]
+#[test_case::test_case(false, false; "local_messages")]
+#[test_case::test_case(true, false; "remote_tool_outputs")]
+#[test_case::test_case(false, true; "local_getter")]
+#[test_case::test_case(true, true; "remote_getter")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn additional_context_survives_compaction(remote: bool) -> Result<()> {
+async fn additional_context_survives_compaction(remote: bool, getter: bool) -> Result<()> {
     skip_if_no_network!(Ok(()));
 
     let server = start_mock_server().await;
@@ -1210,6 +1212,10 @@ async fn additional_context_survives_compaction(remote: bool) -> Result<()> {
                 .features
                 .set_enabled(Feature::UntrustedAsToolOutput, remote)
                 .expect("set context tool-output format");
+            config
+                .features
+                .set_enabled(Feature::AdditionalContextGetter, getter)
+                .expect("set context getter");
             config
                 .features
                 .enable(Feature::RetainClientDeveloperMessages)
@@ -1263,6 +1269,43 @@ async fn additional_context_survives_compaction(remote: bool) -> Result<()> {
     let follow_up = &requests[3];
     assert!(!follow_up.body_contains_text("closed tab"));
     assert!(!follow_up.body_contains_text("old selection"));
+    if getter {
+        let input = follow_up.input();
+        let indexes = input
+            .iter()
+            .enumerate()
+            .filter_map(|(position, item)| {
+                let output = if remote {
+                    if item["name"] != "deferred_world_state_keys" {
+                        return None;
+                    }
+                    item["output"].as_str()?
+                } else {
+                    if item["role"] != "user" {
+                        return None;
+                    }
+                    item["content"][0]["text"]
+                        .as_str()?
+                        .strip_prefix("<external_deferred_world_state_keys>")?
+                        .strip_suffix("</external_deferred_world_state_keys>")?
+                };
+                Some((position, output))
+            })
+            .collect::<Vec<_>>();
+        let [(position, output)] = indexes.as_slice() else {
+            panic!("expected the active key list once, got {indexes:?}");
+        };
+        let index: Value = serde_json::from_str(output)?;
+        assert_eq!(index, json!({"keys": ["app", "page"]}));
+        // The retained announcement belongs to the second submission, before its user message.
+        assert!(
+            input[*position + 1..]
+                .iter()
+                .any(|item| item["content"][0]["text"] == "second")
+        );
+        assert!(!follow_up.body_contains_text("current selection"));
+        return Ok(());
+    }
     let app_messages = follow_up
         .message_input_texts("developer")
         .into_iter()

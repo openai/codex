@@ -21,6 +21,10 @@ impl WorldStateSection for EnvironmentsInstructionsState {
     const ID: &'static str = "environments_instructions";
     type Snapshot = bool;
 
+    fn can_defer(&self) -> bool {
+        false
+    }
+
     fn matches_legacy_fragment(role: &str, text: &str) -> bool {
         role == "developer" && EnvironmentsInstructions::matches_text(text)
     }

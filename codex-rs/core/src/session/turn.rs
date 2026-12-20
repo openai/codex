@@ -673,7 +673,7 @@ pub(crate) async fn run_turn(
         sess.record_submission_context(
             &turn_context,
             &turn_context.capture_current_model_info(),
-            /*section*/ None,
+            /*input*/ None,
         )
         .await;
         turn_context

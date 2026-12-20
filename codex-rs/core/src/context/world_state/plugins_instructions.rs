@@ -78,6 +78,10 @@ impl WorldStateSection for PluginsInstructionsState {
     const ID: &'static str = "plugins_instructions";
     type Snapshot = PluginsInstructionsSnapshot;
 
+    fn can_defer(&self) -> bool {
+        false
+    }
+
     fn matches_legacy_fragment(role: &str, text: &str) -> bool {
         role == "developer" && AvailablePluginsInstructions::matches_text(text)
     }

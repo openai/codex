@@ -54,6 +54,10 @@ impl WorldStateSection for CommandSessionsState {
     const ID: &'static str = "command_sessions";
     type Snapshot = Self;
 
+    fn can_defer(&self) -> bool {
+        false
+    }
+
     fn has_retained_fragment_matcher() -> bool {
         true
     }

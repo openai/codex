@@ -111,6 +111,10 @@ impl WorldStateSection for ManagedDeveloperInstructionsState {
     const ID: &'static str = "managed_developer_instructions";
     type Snapshot = ManagedDeveloperInstructionsSnapshot;
 
+    fn can_defer(&self) -> bool {
+        false
+    }
+
     fn matches_legacy_fragment(role: &str, text: &str) -> bool {
         role == "developer" && ManagedDeveloperInstructions::matches_text(text)
     }

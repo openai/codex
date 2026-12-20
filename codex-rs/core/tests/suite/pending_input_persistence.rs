@@ -861,6 +861,92 @@ async fn trigger_during_final_flush_keeps_its_own_lineage() -> anyhow::Result<()
     Ok(())
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn additional_context_is_replaced_when_a_steer_reopens_the_turn() -> anyhow::Result<()> {
+    use codex_protocol::protocol::AdditionalContextEntry;
+    use codex_protocol::protocol::AdditionalContextKind;
+    use std::collections::BTreeMap;
+
+    let server = responses::start_mock_server().await;
+    let model = responses::mount_sse_sequence(
+        &server,
+        vec![
+            responses::sse(vec![
+                responses::ev_assistant_message("answer", "done"),
+                responses::ev_completed("first"),
+            ]),
+            responses::sse(vec![responses::ev_completed("second")]),
+        ],
+    )
+    .await;
+    let store = synchronous_store();
+    let test = test_codex()
+        .with_pre_build_hook(|home| {
+            std::fs::write(home.join("AGENTS.md"), "Use concise answers.")
+                .expect("write global instructions");
+        })
+        .with_config(|config| {
+            config
+                .features
+                .enable(Feature::AdditionalContextGetter)
+                .expect("enable context getter");
+        })
+        .with_thread_store(store.clone())
+        .with_history_mode(ThreadHistoryMode::Legacy)
+        .build_with_auto_env(&server)
+        .await?;
+    let input = |key: &str| {
+        TurnInputRequest::user_input(vec![UserInput::Text {
+            text: format!("Read {key}."),
+            text_elements: Vec::new(),
+        }])
+        .with_additional_context(BTreeMap::from([(
+            key.to_owned(),
+            AdditionalContextEntry::new("private".into(), AdditionalContextKind::Untrusted),
+        )]))
+    };
+    let flush = Arc::new(Barrier::new(/*n*/ 2));
+    *store.next_flush.lock().await = Some(Arc::clone(&flush));
+    let TurnInputSubmission::Started {
+        turn_id,
+        root_turn_id,
+    } = test.codex.start_or_steer_turn(input("one")).await?
+    else {
+        anyhow::bail!("expected a new turn");
+    };
+    timeout(Duration::from_secs(10), flush.wait()).await?;
+    let steer = timeout(
+        Duration::from_secs(10),
+        test.codex.start_or_steer_turn(input("two")),
+    )
+    .await;
+    flush.wait().await;
+    assert_eq!(
+        steer??,
+        TurnInputSubmission::Steered {
+            turn_id,
+            root_turn_id
+        }
+    );
+    wait_for_successful_turn(&test.codex).await;
+
+    let requests = model.requests();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[0].body_contains_text("Use concise answers."));
+    let keys = requests[1]
+        .inputs_of_type("function_call_output")
+        .into_iter()
+        .filter(|item| item["name"] == "deferred_world_state_keys")
+        .map(|item| item["output"].clone())
+        .collect::<Vec<_>>();
+    assert_eq!(keys.len(), 2);
+    for (index, expected) in keys.iter().zip(["one", "two"]) {
+        let index: serde_json::Value = serde_json::from_str(index.as_str().unwrap())?;
+        assert_eq!(index, json!({"keys": [expected]}));
+    }
+    Ok(())
+}
+
 #[test_case(false; "read_only_steer")]
 #[test_case(true; "steer_with_patch")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -68,6 +68,10 @@ impl WorldStateSection for ModelInstructionsState {
     const ID: &'static str = "model";
     type Snapshot = ModelInstructionsSnapshot;
 
+    fn can_defer(&self) -> bool {
+        false
+    }
+
     fn matches_legacy_fragment(role: &str, text: &str) -> bool {
         role == "developer" && ModelSwitchInstructions::matches_text(text)
     }

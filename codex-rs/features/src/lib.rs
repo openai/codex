@@ -157,6 +157,8 @@ pub enum Feature {
     ContentItemKinds,
     /// Render client-supplied untrusted context as standalone named tool outputs.
     UntrustedAsToolOutput,
+    /// Defer WorldState sections and additional context to a turn-scoped getter.
+    AdditionalContextGetter,
     /// Record model-attempted tool calls in internal Responses metadata.
     ExecutedToolCallMetadata,
     /// Record executed tool calls and attach eligible connector results to their metadata.
@@ -1495,6 +1497,13 @@ pub const FEATURES: &[FeatureSpec] = &[
         key: "content_item_kinds",
         stage: Stage::Stable,
         default_enabled: true,
+    },
+    FeatureSpec {
+        id: Feature::AdditionalContextGetter,
+        audience: Audience::General,
+        key: "additional_context_getter",
+        stage: Stage::UnderDevelopment,
+        default_enabled: false,
     },
     FeatureSpec {
         id: Feature::UntrustedAsToolOutput,
