@@ -268,6 +268,9 @@ async fn reconnect_daemon_command_center_after_socket_replacement_without_a_conv
             crate::connect_remote_app_server(endpoint).await?,
             ThreadParamsMode::Embedded,
         );
+        let network = crate::app_server_session::NetworkPolicy::new(/*rules*/ None);
+        app.config.application_network_policy = network.policy();
+        session.network_policy = Some(network);
         app.bind_test_backend(session.backend_id());
         app.backend_registry.connect(&session);
         let parked =
@@ -363,6 +366,10 @@ async fn reconnect_daemon_command_center_after_socket_replacement_without_a_conv
             assert_eq!(draft(&app), "Keep this task draft!");
         }
         let connected = app.prepare_reconnect(&session).await?;
+        // Restoring Agents Overview can request the Dot catalog immediately.
+        app.config
+            .application_network_policy
+            .acquire(&"https://chatgpt.com".parse()?)?;
         let old_event_tx = app.app_event_tx.channel();
         app.agents_overview.active_refresh = Some((Uuid::new_v4(), parked_owner));
         crate::boxed_future!(app.finish_reconnect(

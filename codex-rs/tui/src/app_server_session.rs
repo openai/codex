@@ -15,6 +15,8 @@ mod external_agent_config;
 pub(crate) mod fs;
 mod history;
 mod models;
+mod network_policy;
+pub(crate) use network_policy::NetworkPolicy;
 pub(crate) mod provider_selection;
 #[cfg(test)]
 #[path = "app_server_session/provider_selection_tests.rs"]
@@ -428,6 +430,7 @@ pub(crate) struct AppServerSession {
     /// Owns events and the connection lifetime for live sessions. Request-only views share the
     /// request handle below and have no connection owner.
     connection_owner: Option<AppServerClient>,
+    pub(crate) network_policy: Option<NetworkPolicy>,
     request_handle: AppServerRequestHandle,
     request_id_namespace: Option<Uuid>,
     next_request_id: i64,
@@ -739,6 +742,7 @@ impl AppServerSession {
         Self {
             backend_id,
             connection_owner,
+            network_policy: None,
             request_handle,
             request_id_namespace: None,
             next_request_id: 1,
@@ -1306,8 +1310,15 @@ impl AppServerSession {
     }
 
     pub(crate) async fn next_event(&mut self) -> Option<AppServerSessionEvent> {
+        use codex_app_server_protocol::AccountUpdateReason;
         let event = loop {
-            let mut event = self.connection_owner.as_mut()?.next_event().await?;
+            let event = self.connection_owner.as_mut()?.next_event().await;
+            if matches!(event, None | Some(AppServerEvent::Disconnected { .. }))
+                && let Some(network) = &self.network_policy
+            {
+                network.policy().invalidate();
+            }
+            let mut event = event?;
             if let AppServerEvent::ServerNotification(notification) = &mut event
                 && let ServerNotification::AgentMessageDelta(delta) = notification.as_mut()
             {
@@ -1322,7 +1333,13 @@ impl AppServerSession {
         };
         if let codex_app_server_client::AppServerEvent::ServerNotification(notification) = &event {
             match notification.as_ref() {
-                codex_app_server_protocol::ServerNotification::AccountUpdated(_) => {
+                codex_app_server_protocol::ServerNotification::AccountUpdated(update) => {
+                    if let Some(network) = &self.network_policy {
+                        if update.reason != Some(AccountUpdateReason::WorkspaceRoutingReady) {
+                            network.policy().invalidate();
+                        }
+                        tokio::spawn(network.refresh(self.request_handle()));
+                    }
                     self.chatgpt_identity = None;
                     self.default_model = None;
                     self.available_models.clear();

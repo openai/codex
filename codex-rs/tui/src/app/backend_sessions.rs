@@ -27,7 +27,8 @@ type CloudDiscovery =
 pub(crate) struct InitialBackendSessions {
     pub(super) initial: AppServerSession,
     pub(super) others: Vec<AppServerSession>,
-    pub(crate) cloud_discovery: Option<CloudDiscovery>,
+    // Daemon recovery revokes the old Cloud permit, so discovery must be repeatable.
+    pub(crate) discover_cloud: Option<Box<dyn FnMut() -> CloudDiscovery>>,
 }
 
 impl InitialBackendSessions {
@@ -35,7 +36,7 @@ impl InitialBackendSessions {
         Self {
             initial,
             others: Vec::new(),
-            cloud_discovery: None,
+            discover_cloud: None,
         }
     }
 }
@@ -62,6 +63,7 @@ pub(super) struct BackendSessions {
     entries: Vec<SessionEntry>,
     pub(super) settings: HashMap<BackendId, BackendSettings>,
     pub(super) background_reconnects: HashMap<BackendId, AbortOnDropHandle<Result<Reconnected>>>,
+    pub(super) rediscover_cloud: bool,
     next_source: usize,
 }
 
@@ -79,6 +81,7 @@ impl BackendSessions {
             entries: Vec::new(),
             settings: HashMap::new(),
             background_reconnects: HashMap::new(),
+            rediscover_cloud: true,
             next_source: 0,
         };
         sessions.insert(session);
@@ -232,6 +235,8 @@ impl BackendSessions {
             .iter_mut()
             .find(|entry| entry.session.backend_id() == owner)
         {
+            // Both foreground and background daemon recovery revoke the old Cloud permit.
+            self.rediscover_cloud |= entry.session.network_policy.is_some();
             entry.listening = true;
             entry.pending_events.clear();
             entry.side_startup.clear();

@@ -29,6 +29,7 @@ async fn read_version_probe_message(
 enum FeatureOverride {
     Enable,
     Disable,
+    None,
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -41,9 +42,15 @@ async fn incompatible_daemon_can_run_embedded_for_explicitly_disabled_feature() 
     FeatureOverride::Disable.check_embedded_fallback().await
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn failed_handshake_after_compatibility_check_falls_back_to_embedded() -> Result<()> {
+    FeatureOverride::None.check_embedded_fallback().await
+}
+
 impl FeatureOverride {
     async fn check_embedded_fallback(self) -> Result<()> {
         let enabled = matches!(self, Self::Enable);
+        let fail_handshake = matches!(self, Self::None);
         // The startup screen displays the cwd, so a checkout named "warning" can match early.
         let workspace = tempfile::tempdir_in("/tmp")?;
         let cwd = workspace.path().canonicalize()?;
@@ -101,6 +108,16 @@ impl FeatureOverride {
                     .send(Message::Text(response.to_string().into()))
                     .await?;
             }
+            if fail_handshake {
+                // The compatibility check succeeded. Reject the actual session handshake.
+                let (mut stream, _) = listener.accept().await?;
+                tokio::io::AsyncWriteExt::write_all(
+                    &mut stream,
+                    b"HTTP/1.1 503 Service Unavailable\r\n\r\n",
+                )
+                .await?;
+                return Ok(listener.into_std()?);
+            }
             // Recovery checks the daemon version on a new connection before offering a choice.
             let (stream, _) = listener.accept().await?;
             let mut probe = tokio_tungstenite::accept_async(stream).await?;
@@ -126,6 +143,13 @@ impl FeatureOverride {
             );
             Ok::<_, anyhow::Error>(listener.into_std()?)
         });
+        if fail_handshake {
+            let mut terminal = PtyCodex::start(&cwd, home, &[])?;
+            terminal.wait_for_startup()?;
+            terminal.wait_for_screen(" · Ready")?;
+            tokio::time::timeout(std::time::Duration::from_secs(/*secs*/ 5), server).await???;
+            return Ok(());
+        }
         let feature = format!("features.api_key_model_discovery={enabled}");
         let mut terminal = PtyCodex::start(&cwd, home, &["-c", &feature])?;
         terminal.wait_for_screen("Background server has incompatible feature settings")?;
@@ -137,6 +161,7 @@ impl FeatureOverride {
         terminal.wait_for_screen("warning")?;
         terminal.write_input(b"\x14")?;
         let (snapshot, warning_end) = match self {
+            Self::None => unreachable!(),
             Self::Enable => (
                 "daemon_feature_mismatch",
                 "api_key_model_discovery to be enabled.",

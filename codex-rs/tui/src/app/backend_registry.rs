@@ -282,24 +282,35 @@ impl App {
     pub(super) fn register_discovered_cloud(
         &mut self,
         backends: &mut BackendSessions,
+        owner: BackendId,
         client: AppServerClient,
         config: Config,
     ) {
-        let owner = BackendId::new();
         let session = AppServerSession::new(owner, client, ThreadParamsMode::Cloud);
-        self.backend_registry.cloud_backends.insert(owner);
-        self.backend_registry.connect(&session);
-        backends.settings.insert(
-            owner,
-            BackendSettings {
-                target: AppServerTarget::Cloud,
-                config,
-                local_settings: self.local_settings.clone(),
-                runtime: Default::default(),
-            },
-        );
-        backends.insert(session);
-        backends.set_preference_key(owner, "cloud");
+        if let Some(slot) = backends.slot(owner) {
+            // Keep thread ownership and local choices, but retire the revoked Cloud handles.
+            self.disconnect_backend(owner);
+            self.cancel_agents_overview_refresh(owner);
+            self.agents_overview.cloud_rows.reset();
+            let old = std::mem::replace(backends.session_at_mut(slot), session);
+            backends.resume_events(owner);
+            tokio::spawn(old.shutdown());
+        } else {
+            self.backend_registry.cloud_backends.insert(owner);
+            backends.settings.insert(
+                owner,
+                BackendSettings {
+                    target: AppServerTarget::Cloud,
+                    config,
+                    local_settings: self.local_settings.clone(),
+                    runtime: Default::default(),
+                },
+            );
+            backends.insert(session);
+            backends.set_preference_key(owner, "cloud");
+        }
+        self.backend_registry
+            .connect(backends.session_at(backends.registered_slot(owner)));
         if (self.agents_overview.workspace.is_open() || self.agents_overview_present())
             && let Some(handle) = self.backend_registry.request_handle(owner)
         {

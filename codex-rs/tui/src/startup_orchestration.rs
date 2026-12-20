@@ -788,6 +788,7 @@ pub(super) async fn run_main_inner(
         daemon_exclusion = Some(daemon_startup::WSL_DRVFS_EXCLUSION);
     }
     let mut managed_daemon = false;
+    let mut daemon_start = None;
     if auto_start_daemon && daemon_exclusion.is_none() {
         let output = startup_draft
             .run_until(async {
@@ -797,7 +798,9 @@ pub(super) async fn run_main_inner(
                 let result =
                     codex_app_server_daemon::start_with_features_classified(&Default::default())
                         .await;
-                daemon_telemetry::record_start(&config, &result).await;
+                if result.is_err() {
+                    daemon_telemetry::record_start(&config, &result).await;
+                }
                 match result.map_err(|err| err.error) {
                     Ok(output) => Ok(Some(output)),
                     #[cfg(windows)]
@@ -815,10 +818,11 @@ pub(super) async fn run_main_inner(
             managed_daemon = output.backend.is_some();
             app_server_target = AppServerTarget::LocalDaemon {
                 endpoint: RemoteAppServerEndpoint::UnixSocket {
-                    socket_path: AbsolutePathBuf::from_absolute_path_checked(output.socket_path)?,
+                    socket_path: AbsolutePathBuf::from_absolute_path_checked(&output.socket_path)?,
                 },
                 allow_embedded_fallback: false,
             };
+            daemon_start = Some(Ok(output));
         } else {
             app_server_target = AppServerTarget::Embedded;
             daemon_exclusion = Some("this Windows launcher");
@@ -836,8 +840,38 @@ pub(super) async fn run_main_inner(
         app_server_target = AppServerTarget::Embedded;
         daemon_exclusion = Some("daemon feature settings");
     }
-    if app_server_target.uses_embedded_network_policy() {
-        embedded_network_policy.activate(&mut config);
+    // Resolve fallback before creating HTTP clients. Native Cloud has its own transport.
+    let connect_now = matches!(
+        app_server_target,
+        AppServerTarget::LocalDaemon { .. } | AppServerTarget::Remote { .. }
+    );
+    if connect_now && cli.resume_picker {
+        draw_loading_sessions(startup_draft.tui_mut())?;
+    }
+    let connection = if connect_now
+        && let Some(client) = startup_draft
+            .run_until(connect_or_fallback(&mut app_server_target, &config))
+            .await?
+            .inspect_err(|_| clear_inline_loading(startup_draft.tui_mut(), &cli))
+            .map_err(startup_io_error)?
+    {
+        let rules = config.config_layer_stack.requirements_toml();
+        let network = app_server_session::NetworkPolicy::new(rules.application.as_ref());
+        startup_draft
+            .run_until(network.refresh(client.request_handle()))
+            .await?;
+        config.application_network_policy = network.policy();
+        Some((client, network))
+    } else {
+        if app_server_target == AppServerTarget::Embedded {
+            embedded_network_policy.activate(&mut config);
+        }
+        None
+    };
+    if let Some(result) = daemon_start {
+        startup_draft
+            .run_until(daemon_telemetry::record_start(&config, &result))
+            .await?;
     }
     let daemon_startup_warning = elevated_warning
         .map(str::to_string)
@@ -857,11 +891,7 @@ pub(super) async fn run_main_inner(
     );
     let environment_manager = Arc::new(
         prepared_environment_manager
-            .build(
-                Some(local_runtime_paths),
-                app_server_target
-                    .environment_http_client_factory(&config, &embedded_network_policy),
-            )
+            .build(Some(local_runtime_paths), config.http_client_factory())
             .map_err(std::io::Error::other)?,
     );
 
@@ -1148,6 +1178,7 @@ pub(super) async fn run_main_inner(
         loader_overrides,
         strict_config,
         app_server_target,
+        connection,
         remote_cwd_override,
         config,
         local_settings,

@@ -44,6 +44,7 @@ impl App {
             ReconnectPresentation::Background,
             session.model_provider_override.clone(),
         );
+        let attempt = with_network_policy(session, attempt);
         backends.stop_events(slot);
         backends
             .background_reconnects

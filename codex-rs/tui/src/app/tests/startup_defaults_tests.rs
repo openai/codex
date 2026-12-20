@@ -93,7 +93,11 @@ async fn agents_overview_startup_restores_saved_grouping_and_lists_late_cloud_th
     config.tui_agents_overview_grouping = codex_config::types::AgentsOverviewGrouping::Project;
     let (discover, pending) = tokio::sync::oneshot::channel();
     let mut backends = InitialBackendSessions::singleton(server);
-    backends.cloud_discovery = Some(Box::pin(async move { pending.await.ok() }));
+    let mut pending = Some(pending);
+    backends.discover_cloud = Some(Box::new(move || {
+        let pending = pending.take().unwrap();
+        Box::pin(async move { pending.await.ok() })
+    }));
     let cloud_config = config.clone();
     let run = run_startup_for_test(
         &mut tui,
@@ -1433,7 +1437,11 @@ async fn startup_failure_shuts_down_every_initial_backend() -> Result<()> {
     let mut initial_backends = InitialBackendSessions::singleton(first);
     initial_backends.others.push(second);
     let (discover, pending) = tokio::sync::oneshot::channel();
-    initial_backends.cloud_discovery = Some(Box::pin(async move { pending.await.ok() }));
+    let mut pending = Some(pending);
+    initial_backends.discover_cloud = Some(Box::new(move || {
+        let pending = pending.take().unwrap();
+        Box::pin(async move { pending.await.ok() })
+    }));
     let mut tui = crate::tui::test_support::make_test_tui()?;
     let (result, ()) = tokio::join!(
         run_startup_for_test(

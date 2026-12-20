@@ -40,11 +40,27 @@ async fn late_cloud_discovery_preserves_the_local_draft_and_owns_shutdown() -> R
     let (client, mut commands, _events) = CloudClient::channel(/*capacity*/ 1);
     let mut cloud_config = app.config.clone();
     cloud_config.model_reasoning_effort = Some(ReasoningEffortConfig::High);
-    app.register_discovered_cloud(&mut backends, AppServerClient::Cloud(client), cloud_config);
-
-    let owner = backends
-        .next_listening_backend(local_id)
-        .expect("Cloud host");
+    let owner = BackendId::new();
+    app.register_discovered_cloud(
+        &mut backends,
+        owner,
+        AppServerClient::Cloud(client),
+        cloud_config,
+    );
+    let tui = crate::tui::test_support::make_test_tui()?;
+    app.update_cloud_rows(&tui, &backends);
+    assert!(app.agents_overview.cloud_rows.manages(owner));
+    // Daemon recovery replaces the revoked client without adding a second Cloud host.
+    let (replacement, mut new_commands, _new_events) = CloudClient::channel(/*capacity*/ 1);
+    app.register_discovered_cloud(
+        &mut backends,
+        owner,
+        AppServerClient::Cloud(replacement),
+        app.config.clone(),
+    );
+    assert!(!app.agents_overview.cloud_rows.manages(owner));
+    assert_eq!(backends.next_listening_backend(local_id), Some(owner));
+    assert_eq!(backends.next_listening_backend(owner), Some(local_id));
     assert_eq!(app.selected_backend_id(), local_id);
     assert_eq!(
         app.chat_widget.composer_text_with_pending(),
@@ -63,15 +79,17 @@ async fn late_cloud_discovery_preserves_the_local_draft_and_owns_shutdown() -> R
         Some(ReasoningEffortConfig::High)
     );
     let (shutdown, ()) = tokio::join!(backends.shutdown(), async {
-        let command = commands.recv().await.expect("Cloud shutdown");
-        assert!(matches!(
-            command.operation,
-            codex_app_server_client::CloudOperation::Shutdown
-        ));
-        command
-            .response
-            .send(Ok(Ok(serde_json::Value::Null)))
-            .unwrap();
+        for commands in [&mut commands, &mut new_commands] {
+            let command = commands.recv().await.expect("Cloud shutdown");
+            assert!(matches!(
+                command.operation,
+                codex_app_server_client::CloudOperation::Shutdown
+            ));
+            command
+                .response
+                .send(Ok(Ok(serde_json::Value::Null)))
+                .unwrap();
+        }
     });
     shutdown?;
     proxy.await??;

@@ -479,7 +479,7 @@ impl App {
         let super::backend_sessions::InitialBackendSessions {
             initial: mut app_server,
             others: mut other_backends,
-            mut cloud_discovery,
+            mut discover_cloud,
         } = initial_backends;
         // Preserve singleton error propagation while releasing all sessions on multi-backend exits.
         macro_rules! startup_try {
@@ -1679,6 +1679,8 @@ See the Codex keymap documentation for supported actions and examples."
             backends.set_preference_key(app.selected_backend_id(), "local");
         }
 
+        let discovered_cloud_id = crate::backend_id::BackendId::new();
+        let mut cloud_discovery = None;
         let mut parked_side_completions = HashMap::<_, Vec<AppEvent>>::new();
         let mut previous_owner = app.selected_backend_id();
         let mut previous_view = app.chat_widget.view_id().clone();
@@ -1702,6 +1704,9 @@ See the Codex keymap documentation for supported actions and examples."
             // Leave the hint for stderr if startup fails or the user exits from Agents.
             let mut awaiting_first_chat = true;
             loop {
+                if std::mem::take(&mut backends.rediscover_cloud) {
+                    cloud_discovery = discover_cloud.as_mut().map(|discover| discover());
+                }
                 if awaiting_first_chat && app.ready_for_migration_hint() {
                     awaiting_first_chat = false;
                     if let Some(hint) = crate::startup_recovery::take_migration_hint() {
@@ -1886,7 +1891,9 @@ See the Codex keymap documentation for supported actions and examples."
                     let presentation = app.reconnect.presentation;
                     let wait_for_drain =
                         app.pending_startup_thread_start && backends.is_listening(displayed_owner);
-                    let attempt = app.prepare_reconnect(backends.session_at(displayed_session));
+                    let attempt = crate::boxed_future!(
+                        app.prepare_reconnect(backends.session_at(displayed_session))
+                    );
                     let future = Box::pin(async move {
                         if let reconnect::ReconnectPresentation::Startup(deadline) = presentation
                             && wait_for_drain
@@ -2040,7 +2047,7 @@ See the Codex keymap documentation for supported actions and examples."
                         cloud_discovery = None;
                         if let Some(backend) = result {
                             let (client, config) = *backend;
-                            app.register_discovered_cloud(&mut backends, client, config);
+                            app.register_discovered_cloud(&mut backends, discovered_cloud_id, client, config);
                         }
                         AppRunControl::Continue
                     }
@@ -2344,7 +2351,7 @@ See the Codex keymap documentation for supported actions and examples."
                         reconnect = None;
                         match result {
                             Ok(connected) => {
-                                if let Err(err) = Box::pin(app.finish_reconnect(tui, backends.session_at_mut(displayed_session), &mut app_event_rx, connected, CODEX_CLI_VERSION)).await {
+                                if let Err(err) = crate::boxed_future!(app.finish_reconnect(tui, backends.session_at_mut(displayed_session), &mut app_event_rx, connected, CODEX_CLI_VERSION)).await {
                                     break Err(err);
                                 }
                                 backends.resume_events(displayed_owner);
