@@ -1621,6 +1621,73 @@ async fn finish_overview_refresh(
 }
 
 #[tokio::test]
+async fn overview_restores_unarchived_session_without_search() -> Result<()> {
+    let (mut app, mut events, _) = make_test_app_with_channels().await;
+    crate::app::test_support::enable_side_retention(&mut app)?;
+    let id = ThreadId::from_string(
+        &app_test_support::create_fake_rollout(
+            &app.config.codex_home,
+            "2025-01-05T12-00-00",
+            "2025-01-05T12:00:00Z",
+            "Saved task",
+            Some(&app.config.model_provider_id),
+            /*git_info*/ None,
+        )
+        .expect("materialize saved task"),
+    )?;
+    let mut server = crate::start_embedded_app_server_for_picker(&app.config).await?;
+    app.open_agents_overview(&server);
+    finish_overview_refresh(&mut app, &server, &mut events).await;
+    assert_eq!(app.agents_overview.visible_thread_ids, [id]);
+
+    // Bypass the overview actions so only the server notifications update the open view.
+    let mut apply_lifecycle = async |app: &mut App, server: &mut AppServerSession| {
+        tokio::time::timeout(Duration::from_secs(/*secs*/ 5), async {
+            loop {
+                let event = server.next_event().await.expect("server notification");
+                if let AppServerEvent::ServerNotification(notification) = &event.event
+                    && matches!(
+                        notification.as_ref(),
+                        ServerNotification::ThreadArchived(_)
+                            | ServerNotification::ThreadUnarchived(_)
+                    )
+                {
+                    app.handle_backend_event(server, event).await;
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("archive or unarchive notification");
+        finish_overview_refresh(app, server, &mut events).await;
+    };
+    server.thread_archive(id).await?;
+    apply_lifecycle(&mut app, &mut server).await;
+    assert!(app.agents_overview.visible_thread_ids.is_empty());
+
+    server.thread_unarchive(id).await?;
+    apply_lifecycle(&mut app, &mut server).await;
+    assert_eq!(app.agents_overview.visible_thread_ids, [id]);
+    let view = app.agents_overview.workspace.view.as_ref().unwrap();
+    let screen = command_center::screen(view, /*width*/ 36, /*height*/ 10)
+        .replace(&test_path_display("/"), "/");
+    insta::assert_snapshot!(screen, @r"
+    Command Center  by Project  ⌃g
+     All 1   Needs you 0           ›
+    ────────────────────────────────
+        Tasks
+    /  1
+    › ○ Saved task
+        Inactive
+
+
+    ? help · ↑/↓ move · enter open …
+    ");
+    server.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn delayed_activity_restores_a_hidden_startup_task_on_either_backend() -> Result<()> {
     let (mut app, mut events, _) = make_test_app_with_channels().await;
     let server = crate::start_embedded_app_server_for_picker(&app.config).await?;

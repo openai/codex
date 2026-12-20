@@ -93,6 +93,7 @@ impl App {
         }
         self.threads.overview.archived_pins.retain(|pin| *pin != id);
         overview.pin_refresh_requested = true;
+        self.threads.overview.refresh_thread_ids.insert(id);
         if let Some(search) = &mut overview
             .view_state
             .lock()
@@ -100,7 +101,6 @@ impl App {
             .history
         {
             search.archive_changes.insert(id);
-            self.threads.overview.refresh_thread_ids.insert(id);
         }
     }
 }
