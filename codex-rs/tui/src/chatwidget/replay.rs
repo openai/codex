@@ -862,6 +862,7 @@ impl ChatWidget {
                         memory_citation: memory_citation.clone(),
                         delivery,
                         questions: questions.clone(),
+                        intelligent_ui: None,
                     },
                     from_replay,
                 ) {

@@ -36,6 +36,7 @@ async fn cached_history_is_scrollable_and_back_discards_preparation() -> Result<
                 moderation: None,
                 memory_citation: None,
                 questions: None,
+                intelligent_ui: None,
             })
         })
         .collect();

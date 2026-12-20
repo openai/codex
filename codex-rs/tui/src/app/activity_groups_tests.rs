@@ -205,6 +205,7 @@ async fn every_page_split_folds_reasoning_before_answer_and_completion_boundarie
                     memory_citation: None,
                     delivery: None,
                     questions: None,
+                    intelligent_ui: None,
                 });
             }
             let current = turn(items);

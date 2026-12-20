@@ -158,6 +158,7 @@ async fn cloud_recovery_fills_an_earlier_gap_without_replacing_the_active_copy()
                 turn_id: "Current".into(),
                 item_id: "pending".into(),
                 delta: "Final".into(),
+                delta_encoded: None,
             },
         ),
         /*replay_kind*/ None,

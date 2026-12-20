@@ -377,6 +377,7 @@ pub fn item_event_to_server_notification(
                 turn_id,
                 item_id,
                 delta,
+                delta_encoded: None,
             })
         }
         EventMsg::PlanDelta(event) => ServerNotification::PlanDelta(PlanDeltaNotification {

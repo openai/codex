@@ -70,6 +70,7 @@ fn thread_event_store_coalesces_only_adjacent_matching_agent_message_deltas() {
             turn_id: turn_id.to_string(),
             item_id: item_id.to_string(),
             delta: text.to_string(),
+            delta_encoded: None,
         })
     };
     let approval =
@@ -79,6 +80,7 @@ fn thread_event_store_coalesces_only_adjacent_matching_agent_message_deltas() {
         turn_id: "turn-2".to_string(),
         item_id: "item-2".to_string(),
         delta: "other thread".to_string(),
+        delta_encoded: None,
     });
     let snapshot_events = |store: &ThreadEventStore| {
         store

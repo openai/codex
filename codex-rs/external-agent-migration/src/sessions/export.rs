@@ -275,6 +275,7 @@ mod tests {
                 memory_citation: None,
                 delivery: None,
                 questions: None,
+                intelligent_ui: None,
             })
         );
     }
@@ -311,6 +312,7 @@ mod tests {
                 memory_citation: None,
                 delivery: None,
                 questions: None,
+                intelligent_ui: None,
             })
         );
         let last_turn_complete = imported

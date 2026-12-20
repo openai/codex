@@ -1016,6 +1016,7 @@ async fn question_drafts_survive_navigation_and_snapshot_replay() {
         memory_citation: None,
         delivery: None,
         questions: Some(vec![question("Buffered?", /*options*/ None)]),
+        intelligent_ui: None,
     };
     for kind in [
         ReplayKind::ResumeInitialMessages,
@@ -1302,6 +1303,7 @@ async fn async_question_markdown_matches_loaded_history() {
                 /*options*/ None,
             ),
         ]),
+        intelligent_ui: None,
     };
     drain_insert_history(&mut rx);
     crate::terminal_palette::with_test_default_colors(

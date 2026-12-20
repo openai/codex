@@ -7922,6 +7922,7 @@ session_picker_view = "dense"
                         memory_citation: None,
                         delivery: None,
                         questions: None,
+                        intelligent_ui: None,
                     }),
                     ThreadItem::untimed(ThreadItemPayload::Plan {
                         id: String::from("plan-1"),

@@ -58,6 +58,7 @@ pub(super) fn test_agent_message(id: &str, text: &str) -> ThreadItemPayload {
         questions: None,
         memory_citation: None,
         delivery: None,
+        intelligent_ui: None,
     }
 }
 
@@ -1013,6 +1014,7 @@ async fn retained_caption_consumes_only_one_matching_answer_fallback_on_reattach
         questions: None,
         memory_citation: None,
         delivery: None,
+        intelligent_ui: None,
     };
     app.threads.pending_realtime_speech_replay.insert(
         source,
@@ -1445,6 +1447,7 @@ async fn inactive_caption_precedes_later_buffered_turn_without_start_event() {
                             turn_id: "later-turn".into(),
                             item_id: "later-answer".into(),
                             delta: "Later typed question".into(),
+                            delta_encoded: None,
                         },
                     ),
                 )));

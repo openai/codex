@@ -47,6 +47,7 @@ fn agent_status_uses_bounded_buffered_activity() {
                 memory_citation: None,
                 delivery: None,
                 questions: None,
+                intelligent_ui: None,
             },
             /*started_at_ms*/ None,
             /*completed_at_ms*/ 2,

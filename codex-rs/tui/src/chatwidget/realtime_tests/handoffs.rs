@@ -80,6 +80,7 @@ async fn delegated_voice_work_speaks_only_the_completed_final_answer_once() {
             turn_id: turn_id.to_string(),
             item_id: "last-final".to_string(),
             delta: "Lucali".to_string(),
+            delta_encoded: None,
         }),
         /*replay_kind*/ None,
     );
@@ -192,6 +193,7 @@ async fn delegated_async_question_stays_local_and_expires_when_its_turn_ends() {
         }]),
         memory_citation: None,
         delivery: None,
+        intelligent_ui: None,
     };
     start_item(&mut chat, thread_id, turn_id, answer.clone());
     complete_item(&mut chat, thread_id, turn_id, answer.clone());

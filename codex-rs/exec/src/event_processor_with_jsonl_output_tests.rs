@@ -24,6 +24,7 @@ fn failed_turn_does_not_overwrite_output_last_message_file() {
                 memory_citation: None,
                 delivery: None,
                 questions: None,
+                intelligent_ui: None,
             },
             /*started_at_ms*/ None,
             /*completed_at_ms*/ 0,

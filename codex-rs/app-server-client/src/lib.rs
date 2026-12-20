@@ -1169,6 +1169,7 @@ mod tests {
                 turn_id: "turn".to_string(),
                 item_id: "item".to_string(),
                 delta: delta.to_string(),
+                delta_encoded: None,
             },
         )
     }
@@ -1187,6 +1188,7 @@ mod tests {
                     memory_citation: None,
                     delivery: None,
                     questions: None,
+                    intelligent_ui: None,
                 },
                 /*started_at_ms*/ None,
                 /*completed_at_ms*/ 0,

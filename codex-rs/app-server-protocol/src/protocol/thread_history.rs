@@ -574,6 +574,7 @@ impl ThreadHistoryBuilder {
             delivery: payload.delivery,
             questions: payload.questions.clone(),
             file_environment: payload.file_environment.clone(),
+            intelligent_ui: None,
         });
     }
 

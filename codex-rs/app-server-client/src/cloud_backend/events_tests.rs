@@ -111,6 +111,7 @@ fn completed_reply_preserves_message_metadata_and_executor_paths() -> Result<()>
                     title: "Which?".into(),
                     options: Some(vec!["One".into(), "Two".into()]),
                 }]),
+                intelligent_ui: None,
             },
             /*started_at_ms*/ None,
             /*completed_at_ms*/ 45

@@ -51,6 +51,7 @@ async fn replay_resolves_visualizations_only_for_messages_that_can_use_them() ->
         delivery: None,
         questions: None,
         moderation: None,
+        intelligent_ui: None,
     });
     for (item, expected) in messages.iter().zip([0, 0, 1, 0, 1]) {
         chat.replay_thread_item(item.clone(), "turn".into(), ReplayKind::ThreadSnapshot);

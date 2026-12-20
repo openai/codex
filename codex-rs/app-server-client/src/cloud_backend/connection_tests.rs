@@ -1401,6 +1401,7 @@ async fn retained_native_reply_continues_across_selection_until_its_turn_finishe
             turn_id: "u".into(),
             item_id: "i".into(),
             delta: "d".into(),
+            delta_encoded: None,
         }
     );
     replies.admit_turn("other", &output)?;

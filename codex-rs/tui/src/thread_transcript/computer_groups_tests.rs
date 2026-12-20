@@ -173,6 +173,7 @@ fn joins_respect_actual_turns_and_intervening_items() {
         memory_citation: None,
         delivery: None,
         questions: None,
+        intelligent_ui: None,
     });
     assert!(join_computer_groups(&older[0], &newer[0], &turns).is_none());
 }

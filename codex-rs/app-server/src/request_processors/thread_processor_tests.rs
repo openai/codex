@@ -353,6 +353,7 @@ mod thread_processor_behavior_tests {
             delivery: None,
             questions: None,
             moderation: None,
+            intelligent_ui: None,
         };
         live.observe(&ServerNotification::ItemCompleted(
             codex_app_server_protocol::ItemCompletedNotification::new(

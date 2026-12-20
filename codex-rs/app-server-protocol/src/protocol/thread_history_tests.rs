@@ -221,6 +221,7 @@ fn builds_multiple_turns_with_reasoning_items() {
             delivery: None,
             questions: None,
             file_environment: None,
+            intelligent_ui: None,
         }
     );
     assert_eq!(
@@ -258,6 +259,7 @@ fn builds_multiple_turns_with_reasoning_items() {
             delivery: None,
             questions: None,
             file_environment: None,
+            intelligent_ui: None,
         }
     );
 }
@@ -943,6 +945,7 @@ fn preserves_agent_message_metadata_in_legacy_history() {
             delivery: Some(AgentMessageDelivery::Async),
             questions: Some(questions),
             file_environment: Some(environment),
+            intelligent_ui: None,
         }
     );
 }
@@ -1167,6 +1170,7 @@ fn marks_turn_as_interrupted_when_aborted() {
             delivery: None,
             questions: None,
             file_environment: None,
+            intelligent_ui: None,
         }
     );
 
@@ -1195,6 +1199,7 @@ fn marks_turn_as_interrupted_when_aborted() {
             delivery: None,
             questions: None,
             file_environment: None,
+            intelligent_ui: None,
         }
     );
 }
@@ -1266,6 +1271,7 @@ fn drops_last_turns_on_thread_rollback() {
                 delivery: None,
                 questions: None,
                 file_environment: None,
+                intelligent_ui: None,
             },
         ]
     );
@@ -1289,6 +1295,7 @@ fn drops_last_turns_on_thread_rollback() {
                 delivery: None,
                 questions: None,
                 file_environment: None,
+                intelligent_ui: None,
             },
         ]
     );

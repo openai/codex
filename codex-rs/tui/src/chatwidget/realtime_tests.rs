@@ -104,6 +104,7 @@ fn agent_item(item_id: &str, text: &str, phase: Option<MessagePhase>) -> ThreadI
         questions: None,
         memory_citation: None,
         delivery: None,
+        intelligent_ui: None,
     }
 }
 

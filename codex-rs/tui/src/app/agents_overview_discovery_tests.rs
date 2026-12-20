@@ -357,6 +357,7 @@ async fn open_discovered_cloud_thread(scenario: CloudOpen) -> Result<()> {
             memory_citation: None,
             delivery: None,
             questions: None,
+            intelligent_ui: None,
         }],
     )];
     let mut newer_thread = overview_thread(

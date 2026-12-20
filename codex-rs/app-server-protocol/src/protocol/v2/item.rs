@@ -26,7 +26,6 @@ use codex_protocol::approvals::ExecApprovalKind as CoreExecApprovalKind;
 use codex_protocol::approvals::GuardianAssessmentAction as CoreGuardianAssessmentAction;
 use codex_protocol::approvals::GuardianAssessmentDecisionSource as CoreGuardianAssessmentDecisionSource;
 use codex_protocol::approvals::GuardianCommandSource as CoreGuardianCommandSource;
-use codex_protocol::items::AgentMessageContent as CoreAgentMessageContent;
 pub use codex_protocol::items::AgentMessageDelivery;
 pub use codex_protocol::items::AgentMessageDisplay;
 use codex_protocol::items::AgentMessageModeration as CoreAgentMessageModeration;
@@ -260,6 +259,18 @@ impl CommandAction {
     }
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct IntelligentUi {}
+
+/// Encoded changes to an assistant message, sent alongside the plain text delta.
+#[serde_with::skip_serializing_none]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/", optional_fields)]
+pub struct AgentMessageDeltaExtension {
+    // Public builds omit all encoded fields and skip delta_encoded on the wire.
+}
+
 /// A thread item and its recorded lifecycle times. The payload stays flat on the wire.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]
@@ -380,6 +391,8 @@ pub enum ThreadItemPayload {
         /// File location captured with this message. Older history may lack this information.
         #[serde(default)]
         file_environment: Option<MessageFileEnvironment>,
+        #[serde(skip)]
+        intelligent_ui: Option<IntelligentUi>,
     },
     #[serde(rename_all = "camelCase")]
     #[ts(rename_all = "camelCase")]
@@ -1027,13 +1040,7 @@ impl From<CoreTurnItem> for ThreadItemPayload {
                     .collect(),
             },
             CoreTurnItem::AgentMessage(agent) => {
-                let text = agent
-                    .content
-                    .into_iter()
-                    .map(|entry| match entry {
-                        CoreAgentMessageContent::Text { text } => text,
-                    })
-                    .collect::<String>();
+                let text = agent.source_text();
                 Self::AgentMessage {
                     moderation: agent.moderation.map(Into::into),
                     id: agent.id,
@@ -1043,6 +1050,7 @@ impl From<CoreTurnItem> for ThreadItemPayload {
                     delivery: agent.delivery,
                     questions: agent.questions,
                     file_environment: agent.file_environment,
+                    intelligent_ui: None,
                 }
             }
             CoreTurnItem::FunctionCallOutput(output) => Self::FunctionCallOutput {
@@ -1636,6 +1644,7 @@ pub struct RawResponseItemCompletedNotification {
 }
 
 // Item-specific progress notifications
+#[serde_with::skip_serializing_none]
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "v2/")]
@@ -1644,6 +1653,8 @@ pub struct AgentMessageDeltaNotification {
     pub turn_id: String,
     pub item_id: String,
     pub delta: String,
+    #[serde(skip)]
+    pub delta_encoded: Option<AgentMessageDeltaExtension>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]

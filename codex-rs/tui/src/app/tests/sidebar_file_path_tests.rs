@@ -48,6 +48,7 @@ async fn split_links(remote: Option<PaneFocus>) -> Result<SplitLinks> {
         moderation: None,
         delivery: None,
         questions: None,
+        intelligent_ui: None,
     };
     app.enqueue_primary_thread_session(
         main.session,

@@ -68,6 +68,7 @@ pub(super) fn transcript(
                 turn_id: delta.turn_id,
                 item_id: delta.item_id,
                 delta: delta.delta,
+                delta_encoded: None,
             })
         }
         cloud::TranscriptUpdate::ItemStarted(item) => {
@@ -189,6 +190,7 @@ pub(super) fn item_summary(item: cloud::ItemSummary) -> Option<protocol::ThreadI
                     })
                     .collect()
             }),
+            intelligent_ui: None,
         },
         cloud::ItemSummary::Reasoning { .. }
         | cloud::ItemSummary::CommandExecution(_)

@@ -651,6 +651,7 @@ fn sidebar_files_respect_page_boundaries_for_typed_voice_and_review_items() {
             moderation: None,
             delivery: None,
             questions: None,
+            intelligent_ui: None,
         })
     };
     let mut files = Files::new(

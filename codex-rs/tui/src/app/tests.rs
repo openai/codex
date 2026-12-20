@@ -5162,6 +5162,7 @@ async fn handle_start_side_seeds_navigation_before_thread_started() -> Result<()
         memory_citation: None,
         delivery: None,
         questions: None,
+        intelligent_ui: None,
     };
     // The transport may drop ItemCompleted and the last delta; TurnCompleted still carries the answer.
     app.enqueue_thread_notification(
@@ -7224,6 +7225,7 @@ async fn active_thread_file_change_approval_recovers_buffered_changes() {
                     memory_citation: None,
                     delivery: None,
                     questions: None,
+                    intelligent_ui: None,
                 },
                 /*started_at_ms*/ None,
                 /*completed_at_ms*/ 0,
@@ -10448,6 +10450,7 @@ fn agent_message_delta_notification(
         turn_id: turn_id.to_string(),
         item_id: item_id.to_string(),
         delta: delta.to_string(),
+        delta_encoded: None,
     })
 }
 
@@ -12240,6 +12243,7 @@ async fn replay_thread_snapshot_replays_turn_history_in_order() {
                             memory_citation: None,
                             delivery: None,
                             questions: None,
+                            intelligent_ui: None,
                         }),
                     ],
                     status: TurnStatus::Completed,

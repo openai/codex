@@ -2165,6 +2165,7 @@ async fn cloud_async_question_reply_uses_cloud_admission() -> Result<()> {
                     memory_citation: None,
                     delivery: None,
                     questions: Some(questions),
+                    intelligent_ui: None,
                 },
                 /*started_at_ms*/ None,
                 /*completed_at_ms*/ 1,
@@ -3487,6 +3488,7 @@ async fn cloud_resume_picker_case(prefix: Option<&'static str>) -> Result<()> {
                 })
                 .to_vec()
         }),
+        intelligent_ui: None,
     };
     let stored = agent_item("stored-item", "Canonical response", None);
     let commentary = agent_item(

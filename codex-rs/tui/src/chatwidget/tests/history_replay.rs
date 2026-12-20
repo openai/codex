@@ -583,6 +583,7 @@ async fn replayed_nested_review_prompts_do_not_render_or_seed_composer_history()
                         memory_citation: None,
                         delivery: None,
                         questions: None,
+                        intelligent_ui: None,
                     }),
                 ],
                 ..app_server_turn(
@@ -1183,6 +1184,7 @@ async fn prompt_edit_stops_streaming_without_submitting_queued_input() {
                 memory_citation: None,
                 delivery: None,
                 questions: None,
+                intelligent_ui: None,
             }),
             ThreadItem::untimed(AppServerThreadItemPayload::UserMessage {
                 id: "voice-steer".to_string(),
@@ -1202,6 +1204,7 @@ async fn prompt_edit_stops_streaming_without_submitting_queued_input() {
                 memory_citation: None,
                 delivery: None,
                 questions: None,
+                intelligent_ui: None,
             }),
         ],
         ..app_server_turn(

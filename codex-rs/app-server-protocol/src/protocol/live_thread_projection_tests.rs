@@ -36,6 +36,7 @@ fn snapshots_include_accumulated_agent_message_text() {
             turn_id: "turn-1".to_string(),
             item_id: "message-1".to_string(),
             delta: "hello".to_string(),
+            delta_encoded: None,
         },
     ));
 
@@ -147,6 +148,7 @@ fn replay_preserves_item_order_after_removal() {
             turn_id: "turn-1".into(),
             item_id: "63".into(),
             delta: "last".into(),
+            delta_encoded: None,
         },
     ));
     let items = state.in_progress_items();
@@ -477,6 +479,7 @@ fn agent_message(id: &str, text: &str) -> ThreadItemPayload {
         delivery: None,
         questions: None,
         file_environment: None,
+        intelligent_ui: None,
     }
 }
 

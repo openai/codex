@@ -478,6 +478,7 @@ fn turn_items_for_thread_returns_matching_turn_items() {
                         memory_citation: None,
                         delivery: None,
                         questions: None,
+                        intelligent_ui: None,
                     },
                 )],
                 status: codex_app_server_protocol::TurnStatus::Completed,
@@ -516,6 +517,7 @@ fn turn_items_for_thread_returns_matching_turn_items() {
                 memory_citation: None,
                 delivery: None,
                 questions: None,
+                intelligent_ui: None,
             }
         )])
     );

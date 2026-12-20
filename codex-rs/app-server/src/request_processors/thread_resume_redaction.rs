@@ -84,6 +84,7 @@ mod tests {
                 memory_citation: None,
                 delivery: None,
                 questions: None,
+                intelligent_ui: None,
             },
             ThreadItemPayload::McpToolCall {
                 id: "mcp-1".to_string(),
@@ -150,6 +151,7 @@ mod tests {
                 memory_citation: None,
                 delivery: None,
                 questions: None,
+                intelligent_ui: None,
             }
         );
         assert_eq!(

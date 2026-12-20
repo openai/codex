@@ -524,6 +524,7 @@ async fn delegated_reasoning_never_enters_live_history() {
             turn_id: turn_id.into(),
             item_id: "late-commentary".into(),
             delta: "private commentary stream".into(),
+            delta_encoded: None,
         }),
         /*replay_kind*/ None,
     );

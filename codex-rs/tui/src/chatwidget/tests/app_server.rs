@@ -1226,6 +1226,7 @@ async fn live_app_server_turn_completed_clears_working_status_after_answer_item(
         memory_citation: None,
         delivery: None,
         questions: None,
+        intelligent_ui: None,
     };
     chat.handle_server_notification(
         ServerNotification::ItemCompleted(ItemCompletedNotification::new(
@@ -2054,6 +2055,7 @@ async fn live_app_server_turn_completion_repairs_dropped_message_deltas() {
             title: "Which way?".into(),
             options: None,
         }]),
+        intelligent_ui: None,
     })];
     chat.handle_server_notification(
         ServerNotification::TurnCompleted(TurnCompletedNotification {
@@ -2251,6 +2253,7 @@ async fn live_app_server_stream_recovery_restores_previous_status_header() {
                 turn_id: "turn-1".to_string(),
                 item_id: "item-1".to_string(),
                 delta: "hello".to_string(),
+                delta_encoded: None,
             },
         ),
         /*replay_kind*/ None,

@@ -3496,6 +3496,7 @@ fn core_turn_item_into_thread_item_converts_supported_variants() {
             delivery: None,
             questions: None,
             file_environment: None,
+            intelligent_ui: None,
         }
     );
 
@@ -3549,6 +3550,7 @@ fn core_turn_item_into_thread_item_converts_supported_variants() {
             delivery: None,
             questions: None,
             file_environment: None,
+            intelligent_ui: None,
         }
     );
 

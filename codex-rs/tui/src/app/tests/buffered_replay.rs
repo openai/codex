@@ -15,6 +15,7 @@ fn delta(thread: &str, turn: &str, item: &str) -> ServerNotification {
         turn_id: turn.into(),
         item_id: item.into(),
         delta: "Partial **answer**\n".into(),
+        delta_encoded: None,
     })
 }
 
@@ -31,6 +32,7 @@ fn completed(thread: &str) -> ServerNotification {
             memory_citation: None,
             delivery: None,
             questions: None,
+            intelligent_ui: None,
         },
         /*started_at_ms*/ None,
         /*completed_at_ms*/ 0,
@@ -261,6 +263,7 @@ fn evicted_voice_delegation_marker_still_suppresses_private_replay() {
             memory_citation: None,
             delivery: None,
             questions: None,
+            intelligent_ui: None,
         },
         /*started_at_ms*/ None,
         /*completed_at_ms*/ 0,
@@ -400,6 +403,7 @@ fn snapshot_keeps_typed_output_before_voice_handoff_in_the_same_turn() {
         questions: None,
         memory_citation: None,
         delivery: None,
+        intelligent_ui: None,
     };
     let marker = ThreadItemPayload::UserMessage {
         id: "voice".into(),
@@ -476,6 +480,7 @@ fn snapshot_keeps_typed_item_completed_after_voice_handoff() {
         questions: None,
         memory_citation: None,
         delivery: None,
+        intelligent_ui: None,
     };
     let private = ThreadItemPayload::AgentMessage {
         file_environment: None,
@@ -486,6 +491,7 @@ fn snapshot_keeps_typed_item_completed_after_voice_handoff() {
         questions: None,
         memory_citation: None,
         delivery: None,
+        intelligent_ui: None,
     };
     let marker = ThreadItemPayload::UserMessage {
         id: "voice".into(),
@@ -661,6 +667,7 @@ async fn voice_handoff_replay_keeps_public_reasoning_and_hides_private_reasoning
                 memory_citation: None,
                 delivery: None,
                 questions: None,
+                intelligent_ui: None,
             },
             /*started_at_ms*/ None,
             /*completed_at_ms*/ 0,

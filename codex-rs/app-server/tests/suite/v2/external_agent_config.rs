@@ -2240,6 +2240,7 @@ env_key = "TEST_CATALOG_KEY""#
             memory_citation: None,
             delivery: None,
             questions: None,
+            intelligent_ui: None,
         })
     );
 

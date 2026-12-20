@@ -330,6 +330,7 @@ async fn active_patch_approval_preserves_deferred_startup_protection() -> Result
                     memory_citation: None,
                     delivery: None,
                     questions: None,
+                    intelligent_ui: None,
                 },
                 /*started_at_ms*/ None,
                 /*completed_at_ms*/ 0,
