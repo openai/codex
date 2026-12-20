@@ -798,7 +798,7 @@ impl ChatComposer {
 
         let mut this = Self {
             enhanced_keys_supported,
-            draft: DraftState::new(default_keymap.clone()),
+            draft: DraftState::new(default_keymap.clone(), app_event_tx.ambiguous_width),
             popups: Box::default(),
             picker_usage: PickerUsage::default(),
             app_event_tx,

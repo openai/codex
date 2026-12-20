@@ -223,7 +223,8 @@ impl StartupDraftPump {
             motion: crate::system_motion::mode(),
             max_conversation_width: None,
             bottom_pane: startup_draft_bottom_pane(
-                AppEventSender::new(app_event_tx),
+                AppEventSender::new(app_event_tx)
+                    .with_ambiguous_width(tui.terminal.ambiguous_width),
                 tui.frame_requester(),
                 tui.enhanced_keys_supported(),
             ),

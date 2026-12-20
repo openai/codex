@@ -288,6 +288,8 @@ fn is_herdr_pane(terminal: &TerminalInfo) -> bool {
 }
 
 /// Measure the console only for a local terminal that shares its width policy with ConPTY.
+/// Probe once before entering the alternate screen. Creating even an inactive console buffer
+/// while it is active can leave Windows Terminal displaying the alternate screen after exit.
 pub(crate) fn ambiguous_width() -> crate::width::AmbiguousWidth {
     #[cfg(windows)]
     if !is_ssh_session() {

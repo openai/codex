@@ -425,8 +425,13 @@ async fn first_startup_frame_caps_the_draft_without_resizing_the_viewport() -> a
         let mut snapshots = Vec::new();
         for (mode, owned) in [("inline", false), ("owned", true)] {
             let mut tui = crate::tui::test_support::make_test_tui_with_size(size)?;
+            tui.terminal.ambiguous_width = crate::width::AmbiguousWidth::Wide;
             tui.set_owned_screen(owned)?;
-            let mut pump = quiet_startup_test_pump();
+            let mut pump = StartupDraftPump::new(
+                &tui,
+                StartupDraftInitialScreen::Composer,
+                StartupDraftSessionAction::New,
+            );
             pump.motion = crate::motion::MotionMode::Reduced;
             pump.max_conversation_width = Some(80);
             for (text, line) in [("", "Ask Codex"), (&draft, "› draft")] {
@@ -466,6 +471,11 @@ async fn first_startup_frame_caps_the_draft_without_resizing_the_viewport() -> a
                     ));
                 }
             }
+            // The composer must use the terminal's startup measurement even on the alternate screen.
+            let x = tui.terminal.last_known_cursor_pos.x;
+            pump.bottom_pane.insert_str("①");
+            pump.show(&mut tui)?;
+            assert_eq!(tui.terminal.last_known_cursor_pos.x, x + 2);
             tui.set_owned_screen(/*owned*/ false)?;
         }
         insta::assert_snapshot!("startup_composer_width", snapshots.join("\n"));

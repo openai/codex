@@ -39,6 +39,7 @@ pub(crate) struct AppEventSender {
     channel: Arc<Mutex<UnboundedSender<AppEvent>>>,
     pub(crate) system_sleep: crate::system_sleep::SystemSleepSender,
     pub(crate) pasted_images: Arc<crate::clipboard_paste::PastedImages>,
+    pub(crate) ambiguous_width: crate::width::AmbiguousWidth,
     pub(crate) voice_only: Arc<AtomicBool>,
     pub(crate) backend_id: Option<crate::backend_id::BackendId>,
     generation: Option<uuid::Uuid>,
@@ -74,11 +75,17 @@ impl AppEventSender {
             channel: Arc::new(Mutex::new(app_event_tx)),
             voice_only: Arc::default(),
             pasted_images: Arc::default(),
+            ambiguous_width: crate::width::AmbiguousWidth::Narrow,
             backend_id: None,
             generation: None,
             view_routing: ViewRouting::Direct,
             view: ThreadViewId::default(),
         }
+    }
+
+    pub(crate) fn with_ambiguous_width(mut self, width: crate::width::AmbiguousWidth) -> Self {
+        self.ambiguous_width = width;
+        self
     }
 
     pub(crate) fn channel(&self) -> UnboundedSender<AppEvent> {
@@ -166,6 +173,7 @@ impl AppEventSender {
             voice_only: Arc::default(),
             system_sleep: self.system_sleep.clone(),
             pasted_images: self.pasted_images.clone(),
+            ambiguous_width: self.ambiguous_width,
             backend_id: None,
             generation: None,
             view_routing: self.view_routing,
