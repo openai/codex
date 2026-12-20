@@ -31,6 +31,8 @@ pub struct TurnStartInput<'a> {
     pub thread_store: &'a ExtensionData,
     /// Store scoped to this turn runtime.
     pub turn_store: &'a ExtensionData,
+    /// Whether a JSON Schema constrains this turn's final assistant message.
+    pub has_output_schema: bool,
 }
 
 /// Inputs for refreshing catalogs before a model step.

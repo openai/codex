@@ -38,6 +38,7 @@ impl Session {
                     session_store: &self.services.session_extension_data,
                     thread_store: &self.services.thread_extension_data,
                     turn_store: turn_context.extension_data.as_ref(),
+                    has_output_schema: turn_context.final_output_json_schema.is_some(),
                 })
                 .await;
         }

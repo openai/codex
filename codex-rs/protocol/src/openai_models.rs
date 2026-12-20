@@ -638,6 +638,7 @@ impl ModelInfo {
 ///
 /// `instructions_template`: Formerly a personality template, now literal text. The name is
 /// retained for model catalog compatibility.
+#[serde_with::serde_as]
 #[derive(Debug, Default, Serialize, Deserialize, Clone, PartialEq, Eq, TS, JsonSchema)]
 pub struct ModelMessages {
     /// Optional framing for the conversation retained after async compaction.
@@ -679,6 +680,10 @@ pub struct ModelMessages {
     /// Replacement confirmation-policy documents forwarded in actor MCP request metadata.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirmation_policies: Option<ConfirmationPolicies>,
+    /// Guide for models that can produce interactive replies on an eligible Desktop turn.
+    #[serde_as(deserialize_as = "serde_with::DefaultOnError")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intelligent_ui_instructions: Option<CodexCachedStr>,
 }
 
 /// Literal developer messages around the items appended since the summary's snapshot.
@@ -1974,6 +1979,22 @@ mod tests {
     }
 
     #[test]
+    fn models_response_ignores_a_malformed_intelligent_ui_guide() {
+        let catalog = ModelsResponse {
+            models: vec![test_model(Some(ModelMessages {
+                instructions_template: Some("Keep the model instructions.".into()),
+                ..Default::default()
+            }))],
+        };
+        let mut value = serde_json::to_value(&catalog).expect("serialize catalog");
+        value["models"][0]["model_messages"]["intelligent_ui_instructions"] =
+            serde_json::json!({"unexpected": "object"});
+
+        let decoded: ModelsResponse = serde_json::from_value(value).expect("decode catalog");
+        assert_eq!(decoded, catalog);
+    }
+
+    #[test]
     fn models_response_prefers_template_and_preserves_message_siblings() {
         let messages = ModelMessages {
             async_compaction: Some(AsyncCompactionMessages {
@@ -2059,6 +2080,7 @@ mod tests {
                 }),
                 ..Default::default()
             }),
+            intelligent_ui_instructions: Some("Use interactive controls when helpful.".into()),
         };
         let mut value = serde_json::to_value(ModelsResponse {
             models: vec![test_model(Some(messages.clone()))],

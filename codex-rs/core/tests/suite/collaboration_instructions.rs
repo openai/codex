@@ -91,6 +91,7 @@ fn model_with_collaboration_messages(
         token_budget: None,
         confirmation_policies: None,
         guardian_v2: None,
+        intelligent_ui_instructions: None,
     });
     model_messages.collaboration_modes = Some(CollaborationModeMessages {
         initial: None,

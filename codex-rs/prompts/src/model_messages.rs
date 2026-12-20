@@ -12,6 +12,7 @@ use codex_protocol::openai_models::ModelMessages;
 use codex_protocol::openai_models::PersistentTurnBudget;
 use codex_protocol::openai_models::ToolDescriptionPrefixes;
 use codex_protocol::openai_models::ToolMessage;
+use codex_utils_cached_str::CodexCachedStr;
 use permissions::ResolvedApprovalMessages;
 use permissions::ResolvedPermissionMessages;
 
@@ -322,6 +323,16 @@ impl<'a> ResolvedModelMessages<'a> {
     /// Selects wait's parameter schema. Exec uses a harness-owned freeform grammar.
     pub fn code_mode_wait_parameters_override(&self) -> Option<&'a str> {
         self.code_mode()?.wait.as_ref()?.parameters.as_deref()
+    }
+
+    /// Treat a blank or oversized guide as absent. Reject the whole guide because
+    /// truncation can leave the model with incomplete component instructions.
+    pub fn intelligent_ui_instructions(&self) -> Option<&'a CodexCachedStr> {
+        const MAX_GUIDE_BYTES: usize = 32 * 1024;
+        self.catalog_messages?
+            .intelligent_ui_instructions
+            .as_ref()
+            .filter(|guide| guide.len() <= MAX_GUIDE_BYTES && !guide.trim().is_empty())
     }
 
     pub fn persistent_turn_budget(&self) -> Option<&'a PersistentTurnBudget> {

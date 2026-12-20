@@ -127,6 +127,7 @@ fn base_instruction_override_is_literal_and_preserves_catalog_messages() {
         token_budget: Some(token_budget),
         confirmation_policies: Some(confirmation_policies),
         guardian_v2: Some(guardian_v2),
+        intelligent_ui_instructions: None,
     };
     model.model_messages = Some(messages.clone());
     let config = ModelsManagerConfig {

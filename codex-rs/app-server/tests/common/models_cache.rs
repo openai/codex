@@ -47,6 +47,7 @@ fn preset_to_info(preset: &ModelPreset, priority: i32) -> ModelInfo {
             token_budget: None,
             confirmation_policies: None,
             guardian_v2: None,
+            intelligent_ui_instructions: None,
         }),
         skill_catalog_layout: None,
         defer_skill_tools: None,

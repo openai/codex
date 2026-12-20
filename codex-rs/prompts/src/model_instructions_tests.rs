@@ -140,3 +140,26 @@ fn missing_and_empty_templates_render_empty_but_retain_presence() {
         );
     }
 }
+
+#[test]
+fn intelligent_ui_requires_a_complete_nonblank_guide_within_the_byte_limit() {
+    // A multibyte string distinguishes a UTF-8 byte budget from a character count.
+    let at_limit = "é".repeat(16 * 1024);
+    for (guide, expected) in [
+        (at_limit.clone(), Some(at_limit.as_str())),
+        (format!("{at_limit}x"), None),
+        ("  \n".to_string(), None),
+    ] {
+        let model = test_model(Some(ModelMessages {
+            intelligent_ui_instructions: Some(guide.into()),
+            ..Default::default()
+        }));
+        let messages = ResolvedModelMessages::from_model(&model);
+        assert_eq!(
+            messages
+                .intelligent_ui_instructions()
+                .map(codex_utils_cached_str::CodexCachedStr::as_str),
+            expected
+        );
+    }
+}

@@ -275,6 +275,7 @@ async fn create_goal_resets_baseline_before_turn_stop_accounting() -> anyhow::Re
                 session_store: &harness.session_store,
                 thread_store: &harness.thread_store,
                 turn_store: &ExtensionData::new("missing-baseline"),
+                has_output_schema: false,
             })
             .await;
     }
@@ -1828,6 +1829,7 @@ impl GoalExtensionHarness {
                     session_store: &self.session_store,
                     thread_store: &self.thread_store,
                     turn_store: &turn_store,
+                    has_output_schema: false,
                 })
                 .await;
         }

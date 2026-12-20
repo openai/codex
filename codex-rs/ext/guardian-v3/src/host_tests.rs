@@ -686,6 +686,7 @@ async fn shadow_intake_enrolls_only_new_opted_in_roots(
         session_store: &session,
         thread_store: thread,
         turn_store: &turn,
+        has_output_schema: false,
     };
     let turns = &registry.turn_lifecycle_contributors()[0];
     // Force the first lookup to fail, then retry with the live manager on a turn.

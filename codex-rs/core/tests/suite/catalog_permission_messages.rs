@@ -70,6 +70,7 @@ async fn catalog_permission_message_loaded_from_remote_models_is_sent(
         token_budget: None,
         confirmation_policies: None,
         guardian_v2: None,
+        intelligent_ui_instructions: None,
     });
     let models_mock = mount_models_once(
         &server,
