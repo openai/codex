@@ -80,3 +80,48 @@ test("unrelated errors do not delay uploads", async (t) => {
   await waitForArtifactDns(env);
   assert.deepEqual(delays, []);
 });
+
+test("the macOS uploader can resolve after a cached negative answer expires", async (t) => {
+  let elapsed = 0;
+  let refreshed = false;
+  t.mock.method(performance, "now", () => elapsed);
+  t.mock.method(timers, "setTimeout", async (ms) => {
+    elapsed += ms;
+  });
+  t.mock.method(Math, "random", () => 0);
+  t.mock.method(dns, "lookup", async () => {
+    if (refreshed) return;
+    // The lookup that prompts a refresh can still return the stale answer.
+    refreshed = elapsed >= 75_000;
+    throw Object.assign(new Error(), { code: "ENOTFOUND" });
+  });
+
+  await waitForArtifactDns({ ...env, RUNNER_OS: "macOS" });
+  await dns.lookup("results.invalid");
+});
+
+test("persistent macOS lookup failures leave time for the uploader", async (t) => {
+  const { delays } = stub(t, Array(100).fill("ENOTFOUND"));
+  const elapsed = () => delays.reduce((total, ms) => total + ms, 0);
+  t.mock.method(performance, "now", elapsed);
+
+  await waitForArtifactDns({ ...env, RUNNER_OS: "macOS" });
+  assert.equal(elapsed(), 160_000);
+  assert.ok(delays.length < 100);
+});
+
+test("a slow macOS lookup does not add a backoff after the deadline", async (t) => {
+  let elapsed = 0;
+  t.mock.method(performance, "now", () => elapsed);
+  const lookup = t.mock.method(dns, "lookup", async () => {
+    elapsed += 30_000;
+    throw Object.assign(new Error(), { code: "EAI_AGAIN" });
+  });
+  const sleep = t.mock.method(timers, "setTimeout", async (ms) => {
+    elapsed += ms;
+  });
+  t.mock.method(Math, "random", () => 0.5);
+  await waitForArtifactDns({ ...env, RUNNER_OS: "macOS" });
+  assert.equal(lookup.mock.callCount(), 4);
+  assert.equal(sleep.mock.callCount(), 3);
+});

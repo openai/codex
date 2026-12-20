@@ -1,5 +1,8 @@
+const { spawnSync } = require("node:child_process");
 const dns = require("node:dns/promises");
 const timers = require("node:timers/promises");
+
+const MAC_WAIT_MS = 160_000;
 
 // Match the HTTPS bypass rules in upload-artifact's @actions/http-client.
 // Only probe when the uploader itself would resolve the host locally.
@@ -27,20 +30,49 @@ async function waitForArtifactDns(env) {
 
   // upload-artifact treats ENOTFOUND from CreateArtifact as terminal. Back
   // off before creating anything; the final lookup belongs to the uploader.
-  for (const seconds of [5, 10, 20]) {
+  // On macOS a brief negative answer can stay cached for about 75 seconds.
+  // Even the lookup that triggers a refresh can return the stale answer.
+  // Limit further probes by elapsed time within the three-minute step.
+  const mac = env.RUNNER_OS === "macOS";
+  const deadline = mac ? performance.now() + MAC_WAIT_MS : Infinity;
+  const backoff = [5, 10, 20];
+  while ((mac || backoff.length) && performance.now() < deadline) {
     try {
       await dns.lookup(url.hostname);
       return;
     } catch (error) {
       if (error.code !== "ENOTFOUND" && error.code !== "EAI_AGAIN") return;
+      const seconds = backoff.shift() ?? 5;
       const delay = seconds + Math.floor(Math.random() * seconds);
-      console.log(`Artifact DNS ${error.code}; waiting ${delay}s.`);
-      await timers.setTimeout(delay * 1000);
+      const ms = Math.min(
+        delay * 1000,
+        Math.ceil(deadline - performance.now()),
+      );
+      if (ms <= 0) return;
+      console.log(`Artifact DNS ${error.code}; waiting ${ms / 1000}s.`);
+      await timers.setTimeout(ms);
     }
   }
 }
 
-module.exports = { waitForArtifactDns };
-if (require.main === module) {
-  waitForArtifactDns(process.env);
+function main() {
+  if (process.env.RUNNER_OS !== "macOS" || process.argv[2] === "--probe") {
+    return waitForArtifactDns(process.env);
+  }
+  // dns.lookup() cannot cancel an in-flight system lookup. Run the Mac
+  // probe in a child so this limit covers the lookup as well as the backoff.
+  const result = spawnSync(process.execPath, [__filename, "--probe"], {
+    stdio: "inherit",
+    timeout: MAC_WAIT_MS,
+    killSignal: "SIGKILL",
+  });
+  if (result.error?.code === "ETIMEDOUT") {
+    console.log("Artifact DNS check timed out. Proceeding to the upload.");
+    return;
+  }
+  if (result.error) throw result.error;
+  process.exitCode = result.status ?? 1;
 }
+
+module.exports = { waitForArtifactDns };
+if (require.main === module) main();

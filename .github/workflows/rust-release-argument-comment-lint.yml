@@ -107,6 +107,12 @@ jobs:
             (cd "${RUNNER_TEMP}" && tar -czf "$GITHUB_WORKSPACE/$archive_path" argument-comment-lint)
           fi
 
+      - name: Wait for artifact service DNS before uploading the macOS lint archive
+        if: runner.os == 'macOS'
+        uses: ./.github/actions/wait-for-artifact-dns
+        timeout-minutes: 3
+        continue-on-error: true
+
       - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
         with:
           name: argument-comment-lint-${{ matrix.target }}
