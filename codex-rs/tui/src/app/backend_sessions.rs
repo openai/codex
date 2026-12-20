@@ -192,6 +192,13 @@ impl BackendSessions {
         &mut self.entries[slot.0].session
     }
 
+    pub(super) fn local_slot(&self) -> Option<SessionSlot> {
+        self.entries
+            .iter()
+            .position(|entry| entry.listening && !entry.session.uses_remote_workspace())
+            .map(SessionSlot)
+    }
+
     pub(super) fn listening_slot(&self, owner: BackendId) -> Option<SessionSlot> {
         self.slot(owner)
             .filter(|slot| self.entries[slot.0].listening)

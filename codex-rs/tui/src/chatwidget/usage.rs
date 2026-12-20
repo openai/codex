@@ -71,9 +71,15 @@ impl ChatWidget {
             ..SelectionViewParams::picker()
         };
         if show_analytics {
+            let description = if self.has_local_app_server {
+                "Usage history"
+            } else {
+                "Requires a local app server"
+            };
             menu.items.push(SelectionItem {
                 name: "View analytics".to_string(),
-                description: Some("Usage history".to_string()),
+                description: Some(description.into()),
+                is_disabled: !self.has_local_app_server,
                 actions: vec![Box::new(|tx| {
                     tx.send(AppEvent::OpenAnalytics { view: None });
                 })],

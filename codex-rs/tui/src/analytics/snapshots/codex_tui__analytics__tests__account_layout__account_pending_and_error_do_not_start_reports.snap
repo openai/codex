@@ -1,0 +1,14 @@
+---
+source: tui/src/analytics/account_layout_tests.rs
+expression: "screen(&mut view, 80, 10)"
+---
+" Usage                                                                          "
+"                                                                                "
+" ────────────────────────────────────────────────────────────────────────────── "
+"                                                                                "
+"                                                                                "
+"                                                                                "
+" Analytics is unavailable for this connection.                                  "
+"                                                                                "
+" esc back                                                                       "
+" R retry                                                                        "

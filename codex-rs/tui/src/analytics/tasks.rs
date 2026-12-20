@@ -100,7 +100,6 @@ pub(super) async fn read(
         .into_iter()
         .map(|threads| async move {
             session
-                .backend
                 .request(|client| {
                     let threads = threads.clone();
                     async move { client.get_task_usage(&threads).await }

@@ -1782,6 +1782,8 @@ See the Codex keymap documentation for supported actions and examples."
                     .then(|| backends.next_listening_backend(displayed_owner))
                     .flatten();
                 app.chat_widget.has_alternate_backend = alternate.is_some();
+                let local_session = backends.local_slot();
+                app.chat_widget.has_local_app_server = local_session.is_some();
                 let draft = multi_backend.then(|| app.backend_draft()).flatten();
                 let next_backend = draft.and(alternate);
                 let current_label = next_backend.and_then(|_| {
@@ -2146,6 +2148,8 @@ See the Codex keymap documentation for supported actions and examples."
                                 if cell.as_any().is::<history_cell::SessionInfoCell>()
                         );
                         let event_session = match &event {
+                            // Account-wide reports use the local server even while viewing a Cloud thread.
+                            AppEvent::OpenAnalytics { .. } => local_session.unwrap_or(displayed_session),
                             AppEvent::SideCreated { backend_id, .. } if *backend_id != displayed_owner => {
                                 parked_side_completions.entry(*backend_id).or_default().push(event);
                                 continue;

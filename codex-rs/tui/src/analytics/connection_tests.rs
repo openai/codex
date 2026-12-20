@@ -1,8 +1,5 @@
-//! Exercise local Analytics plan discovery and report recovery while connected to an app-server.
-
-use super::tests::live;
-use super::tests::sign_in;
-use codex_app_server_client::AppServerRequestHandle;
+//! Exercise Analytics plan discovery and report recovery while connected to an app-server.
+use super::tests::connected_view;
 use codex_app_server_client::RemoteAppServerClient;
 use codex_app_server_client::RemoteAppServerConnectArgs;
 use codex_app_server_client::RemoteAppServerEndpoint;
@@ -13,6 +10,7 @@ use serde_json::Value;
 use serde_json::json;
 use tokio::net::TcpListener;
 use tokio::net::TcpStream;
+use tokio::sync::watch;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 use wiremock::Mock;
@@ -25,10 +23,28 @@ async fn read(socket: &mut WebSocketStream<TcpStream>) -> Value {
     serde_json::from_str(frame.to_text().unwrap()).unwrap()
 }
 
-async fn remote() -> (RemoteAppServerClient, tokio::task::JoinHandle<()>) {
+pub(in crate::analytics) fn sign_in(
+    status: &watch::Sender<Value>,
+    account: &str,
+    user: &str,
+    plan: &str,
+) {
+    status.send_replace(json!({
+        "authMethod": "chatgpt", "authToken": "test-access-token",
+        "user": user, "workspace": account, "plan": plan
+    }));
+}
+
+pub(crate) async fn test_server(
+    origin: String,
+    plan: &str,
+) -> (watch::Sender<Value>, RemoteAppServerClient) {
+    let (login, status) = watch::channel(Value::Null);
+    sign_in(&login, "account-a", "user-a", plan);
+
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move {
+    tokio::spawn(async move {
         let (stream, _) = listener.accept().await.unwrap();
         let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
         let initialize = read(&mut socket).await;
@@ -44,8 +60,46 @@ async fn remote() -> (RemoteAppServerClient, tokio::task::JoinHandle<()>) {
             .await
             .unwrap();
         assert_eq!(read(&mut socket).await["method"], "initialized");
-        // Analytics uses the local account without requesting connected-server account data.
-        assert!(socket.next().await.unwrap().unwrap().is_close());
+        while let Some(Ok(message)) = socket.next().await {
+            if message.is_close() {
+                break;
+            }
+            let rpc: Value = serde_json::from_str(message.to_text().unwrap()).unwrap();
+            let result = match rpc["method"].as_str().unwrap() {
+                "account/read" => {
+                    let auth = status.borrow();
+                    json!({"account":{"type":"chatgpt","email":"analytics@example.test","planType":"plus"},
+                        "requiresOpenaiAuth":true,"userId":auth["user"],
+                        "workspaceRouting":{"chatgptAccountId":auth["workspace"],
+                            "backendOrigin":origin,"accountRoutingOverride":"NO_CONSTRAINT"}})
+                }
+                "account/rateLimits/read" => {
+                    assert_eq!(rpc["params"]["excludeResetCreditDetails"], true);
+                    let auth = status.borrow();
+                    json!({"accountId":auth.get("usageAccount").unwrap_or(&auth["workspace"]),
+                        "rateLimits":{"planType":auth["plan"]}})
+                }
+                "getAuthStatus" => {
+                    assert_eq!(rpc["params"]["includeToken"], true);
+                    let mut auth = status.borrow().clone();
+                    if rpc["params"]["refreshToken"] == true {
+                        auth["authToken"] = json!("recovered-access-token");
+                    }
+                    auth
+                }
+                "thread/list" => json!({"data": [], "nextCursor": null}),
+                method => panic!("unexpected Analytics request {method}"),
+            };
+            if socket
+                .send(Message::Text(
+                    json!({"id":rpc["id"],"result":result}).to_string().into(),
+                ))
+                .await
+                .is_err()
+            {
+                break;
+            }
+        }
     });
     let client = RemoteAppServerClient::connect(RemoteAppServerConnectArgs {
         required_human_approval: true,
@@ -62,18 +116,15 @@ async fn remote() -> (RemoteAppServerClient, tokio::task::JoinHandle<()>) {
     })
     .await
     .unwrap();
-    (client, server)
+    (login, client)
 }
 
 #[tokio::test]
-async fn local_reports_share_an_account_and_recover_profile_errors() {
-    use crate::analytics::AnalyticsView;
+async fn connected_reports_share_an_account_and_recover_profile_errors() {
     use crate::analytics::data::Load;
     use crate::analytics::sections::Section;
 
     let http = crate::analytics::test_support::server().await;
-    let (home, local) = live(&http, "enterprise").await;
-    let (client, server) = remote().await;
     let failed_profile = Mock::given(method("GET"))
         .and(wiremock::matchers::path("/backend-api/wham/profiles/me"))
         .and(header("chatgpt-account-id", "account-a"))
@@ -81,13 +132,7 @@ async fn local_reports_share_an_account_and_recover_profile_errors() {
         .expect(/*r*/ 1)
         .mount_as_scoped(&http)
         .await;
-    let mut view = AnalyticsView::new(crate::keymap::RuntimeKeymap::default_list());
-    view.open(
-        AppServerRequestHandle::Remote(client.request_handle()),
-        crate::tui::FrameRequester::test_dummy(),
-        Vec::new(),
-        std::sync::Arc::clone(&local.config),
-    );
+    let (login, _server, mut view) = connected_view(&http, "enterprise").await;
     crate::analytics::test_support::settle(&mut view).await;
     assert_eq!(
         view.visible_sections(),
@@ -131,17 +176,7 @@ async fn local_reports_share_an_account_and_recover_profile_errors() {
             "account-a"
         );
     }
-    Mock::given(method("GET"))
-        .and(wiremock::matchers::path("/backend-api/wham/accounts/check"))
-        .and(header("chatgpt-account-id", "account-b"))
-        .respond_with(ResponseTemplate::new(/*s*/ 200).set_body_json(json!({
-            "accounts": [{"id": "account-b", "plan_type": "enterprise"}]
-        })))
-        .with_priority(/*p*/ 1)
-        .expect(/*r*/ 1)
-        .mount(&http)
-        .await;
-    sign_in(home.path(), "account-b", "user-b", "enterprise");
+    sign_in(&login, "account-b", "user-b", "enterprise");
     assert!(
         view.live
             .as_ref()
@@ -175,55 +210,21 @@ async fn local_reports_share_an_account_and_recover_profile_errors() {
     }
     http.verify().await;
     view.cancel_loads();
-    client.shutdown().await.unwrap();
-    server.await.unwrap();
 }
 
 #[tokio::test]
 async fn account_lookup_failure_recovers_on_refresh_with_the_server_plan() {
-    use crate::analytics::AnalyticsView;
     use crate::analytics::data::Load;
     use crate::analytics::sections::Section;
 
     let http = crate::analytics::test_support::server().await;
-    let (_home, local) = live(&http, "plus").await;
-    let (client, server) = remote().await;
-    Mock::given(method("GET"))
-        .and(wiremock::matchers::path("/backend-api/wham/accounts/check"))
-        .respond_with(ResponseTemplate::new(/*s*/ 503))
-        .with_priority(/*p*/ 1)
-        .expect(/*r*/ 1)
-        .up_to_n_times(/*n*/ 1)
-        .mount(&http)
-        .await;
-    let mut view = AnalyticsView::new(crate::keymap::RuntimeKeymap::default_list());
-    view.open(
-        AppServerRequestHandle::Remote(client.request_handle()),
-        crate::tui::FrameRequester::test_dummy(),
-        Vec::new(),
-        std::sync::Arc::clone(&local.config),
-    );
+    let (login, _server, mut view) = connected_view(&http, "plus").await;
+    login.send_modify(|auth| auth["usageAccount"] = json!("other-workspace"));
+    view.refresh();
     crate::analytics::test_support::settle(&mut view).await;
     assert!(matches!(view.account, Load::Error(_)));
-    assert_eq!(
-        http.received_requests()
-            .await
-            .unwrap()
-            .iter()
-            .map(|request| request.url.path())
-            .collect::<Vec<_>>(),
-        ["/backend-api/wham/accounts/check"]
-    );
-    Mock::given(method("GET"))
-        .and(wiremock::matchers::path("/backend-api/wham/accounts/check"))
-        .and(header("chatgpt-account-id", "account-a"))
-        .respond_with(ResponseTemplate::new(/*s*/ 200).set_body_json(json!({
-            "accounts": [{"id": "account-a", "plan_type": "enterprise"}]
-        })))
-        .with_priority(/*p*/ 1)
-        .expect(/*r*/ 1)
-        .mount(&http)
-        .await;
+    assert!(http.received_requests().await.unwrap().is_empty());
+    sign_in(&login, "account-a", "user-a", "enterprise");
     Mock::given(method("GET"))
         .and(wiremock::matchers::path("/backend-api/wham/profiles/me"))
         .respond_with(ResponseTemplate::new(/*s*/ 200).set_body_json(json!({"stats": {}})))
@@ -255,6 +256,4 @@ async fn account_lookup_failure_recovers_on_refresh_with_the_server_plan() {
     }
     http.verify().await;
     view.cancel_loads();
-    client.shutdown().await.unwrap();
-    server.await.unwrap();
 }

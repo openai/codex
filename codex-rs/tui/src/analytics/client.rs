@@ -1,25 +1,37 @@
-//! Local account report loading with backend-owned authentication and identity checks.
-//! Cached responses belong to one local account and user, independently of the connected server.
+//! Account reports are scoped to the connected app server's account and user.
 //! Every report uses the view's captured end date until refresh replaces the session.
 
 use super::models::AccountAnalyticsGrouping as Grouping;
 use super::models::AccountAnalyticsReport as Report;
 use super::models::AccountKind;
 use super::report_data::AnalyticsData;
-use crate::legacy_core::config::Config;
+use crate::app_server_session::account;
+use codex_app_server_client::AppServerRequestHandle;
+use codex_app_server_protocol::Account;
+use codex_app_server_protocol::AccountRoutingOverride;
+use codex_app_server_protocol::AuthMode;
+use codex_app_server_protocol::GetAccountRateLimitsParams;
+use codex_app_server_protocol::RequestId;
+use codex_app_server_protocol::WorkspaceRouting;
 use codex_backend_client::AnalyticsReport;
-use codex_backend_client::AnalyticsSession;
+use codex_backend_client::Client;
 use codex_backend_client::RequestError;
-use codex_features::Feature;
+use codex_http_client::HttpClientFactory;
 use codex_protocol::account::PlanType;
 use std::collections::HashMap;
+#[cfg(test)]
 use std::sync::Arc;
 use tokio::sync::Mutex;
 use tokio::sync::OnceCell;
 
+const UNAVAILABLE: &str = "Analytics is unavailable for this connection.";
+const PLAN_ERROR: &str = "Couldn't load account plan. Press R to retry Analytics.";
+const CHANGED: &str = "Account changed. Press R to refresh Analytics.";
+
 pub(super) struct Live {
     pub(super) identity_invalidated: std::sync::atomic::AtomicBool,
-    config: Arc<Config>,
+    server: AppServerRequestHandle,
+    http: HttpClientFactory,
     end_date: chrono::NaiveDate,
     session: OnceCell<Session>,
     token_models: std::sync::RwLock<Vec<String>>,
@@ -28,16 +40,75 @@ pub(super) struct Live {
 
 pub(super) struct Session {
     pub(super) kind: AccountKind,
-    pub(super) backend: AnalyticsSession,
+    server: AppServerRequestHandle,
+    client: Client,
+    user_id: String,
+    routing: WorkspaceRouting,
+    email: Option<String>,
+    pub(super) plan: PlanType,
     credit_groups: Vec<usize>,
     cache: Mutex<HashMap<(AnalyticsReport, String, String), AnalyticsData>>,
 }
 
+fn request_id() -> RequestId {
+    RequestId::String(uuid::Uuid::new_v4().to_string())
+}
+
+// The server owns sign-in and refresh. Never store a bearer in the report cache.
+async fn token(server: &AppServerRequestHandle, refresh: bool) -> Option<String> {
+    let status = account::read_auth_status_with_token(server, refresh)
+        .await
+        .ok()?;
+    let (AuthMode::Chatgpt | AuthMode::ChatgptAuthTokens) = status.auth_method? else {
+        return None;
+    };
+    status.auth_token.filter(|t| !t.trim().is_empty())
+}
+
+impl Session {
+    async fn is_current(&self) -> bool {
+        account::read_account(&self.server, request_id())
+            .await
+            .is_ok_and(|account| {
+                account.user_id.as_ref() == Some(&self.user_id)
+                    && account.workspace_routing.as_ref() == Some(&self.routing)
+                    && matches!(account.account, Some(Account::Chatgpt { .. }))
+            })
+    }
+
+    pub(super) async fn request<T, F>(&self, send: impl Fn(Client) -> F) -> Result<T, RequestError>
+    where
+        F: std::future::Future<Output = Result<T, RequestError>>,
+    {
+        if !self.is_current().await {
+            return Err(anyhow::anyhow!(CHANGED).into());
+        }
+        let bearer = token(&self.server, /*refresh*/ false)
+            .await
+            .ok_or_else(|| anyhow::anyhow!(UNAVAILABLE))?;
+        let client = self.client.clone().with_bearer_token(bearer.clone())?;
+        let result = send(client).await;
+        if result.as_ref().is_err_and(RequestError::is_unauthorized)
+            && let Some(fresh) = token(&self.server, /*refresh*/ true).await
+            && fresh != bearer
+            && let Ok(client) = self.client.clone().with_bearer_token(fresh)
+        {
+            return send(client).await;
+        }
+        result
+    }
+}
+
 impl Live {
-    pub(super) fn new(config: Arc<Config>, end_date: chrono::NaiveDate) -> Self {
+    pub(super) fn new(
+        server: AppServerRequestHandle,
+        http: HttpClientFactory,
+        end_date: chrono::NaiveDate,
+    ) -> Self {
         Self {
             identity_invalidated: std::sync::atomic::AtomicBool::new(/*v*/ false),
-            config,
+            server,
+            http,
             end_date,
             session: OnceCell::new(),
             token_models: std::sync::RwLock::new(Vec::new()),
@@ -46,8 +117,7 @@ impl Live {
     }
 
     pub(super) fn account_label(&self) -> Option<String> {
-        let session = self.session.get()?;
-        session.backend.account().email.clone()
+        self.session.get()?.email.clone()
     }
 
     pub(super) fn credit_groups(&self) -> &[usize] {
@@ -68,19 +138,64 @@ impl Live {
             .clone()
     }
 
+    // Only open a view if the connected server permits direct bearer requests.
+    async fn report_client(&self, routing: &WorkspaceRouting) -> Option<Client> {
+        let origin = &routing.backend_origin;
+        let url = url::Url::parse(origin).ok()?;
+        let host = url.host_str()?;
+        let trusted = (url.scheme() == "https"
+            && url.port().is_none()
+            && codex_http_client::is_allowed_chatgpt_host(host))
+            || (cfg!(test) && url.scheme() == "http" && host == "127.0.0.1");
+        let workspace = &routing.chatgpt_account_id;
+        if !trusted
+            || url.origin().ascii_serialization() != *origin
+            || routing.account_routing_override != AccountRoutingOverride::NoConstraint
+            || workspace.trim().is_empty()
+            || http::HeaderValue::from_str(workspace).is_err()
+        {
+            return None;
+        }
+        token(&self.server, /*refresh*/ false).await?;
+        Some(
+            Client::new_without_redirects(format!("{origin}/backend-api"), self.http.clone())
+                .with_chatgpt_account_id(workspace),
+        )
+    }
+
     pub(super) async fn session(&self) -> Result<&Session, String> {
         self.session
             .get_or_try_init(|| async {
-                let session = AnalyticsSession::from_config(
-                    self.config.as_ref(),
-                    self.config.http_client_factory(),
-                    self.config
-                        .features
-                        .enabled(Feature::RuntimeAgentInstances)
-                        .then_some(self.config.runtime_auth_mode),
+                let response = account::read_account(&self.server, request_id())
+                    .await
+                    .map_err(|_| UNAVAILABLE)?;
+                let Some(Account::Chatgpt { email, .. }) = response.account else {
+                    return Err(UNAVAILABLE.into());
+                };
+                let user_id = response
+                    .user_id
+                    .filter(|id| !id.trim().is_empty())
+                    .ok_or(UNAVAILABLE)?;
+                let routing = response.workspace_routing.ok_or(UNAVAILABLE)?;
+                let client = self.report_client(&routing).await.ok_or(UNAVAILABLE)?;
+                let usage = account::read_rate_limits(
+                    &self.server,
+                    request_id(),
+                    Some(GetAccountRateLimitsParams {
+                        exclude_reset_credit_details: true,
+                        ..Default::default()
+                    }),
                 )
-                .await?;
-                let credit_groups = Grouping::credit_groupings(session.account().plan_type)
+                .await
+                .map_err(|_| PLAN_ERROR)?;
+                if usage
+                    .account_id
+                    .is_some_and(|id| id != routing.chatgpt_account_id)
+                {
+                    return Err(PLAN_ERROR.into());
+                }
+                let plan = usage.rate_limits.plan_type.ok_or(PLAN_ERROR)?;
+                let credit_groups = Grouping::credit_groupings(Some(plan))
                     .iter()
                     .filter_map(|group| {
                         super::data::GROUPINGS
@@ -89,9 +204,14 @@ impl Live {
                     })
                     .collect();
                 Ok(Session {
-                    kind: AccountKind::from(session.account().plan_type),
+                    kind: AccountKind::from(Some(plan)),
                     credit_groups,
-                    backend: session,
+                    server: self.server.clone(),
+                    client,
+                    routing,
+                    user_id,
+                    email,
+                    plan,
                     cache: Mutex::new(HashMap::new()),
                 })
             })
@@ -101,7 +221,8 @@ impl Live {
     /// Every report shares the same privacy boundary, including cached report loads.
     pub(super) async fn ensure_identity(&self) -> Result<(), String> {
         let identity = match self.session().await {
-            Ok(session) => session.backend.ensure_identity().await,
+            Ok(session) if session.is_current().await => Ok(()),
+            Ok(_) => Err(CHANGED.into()),
             Err(error) => Err(error),
         };
         if identity.is_err() {
@@ -117,7 +238,6 @@ impl Live {
             return Ok(None);
         }
         let history = session
-            .backend
             .request(|client| async move { client.get_plan_limit_history().await })
             .await;
         self.ensure_identity().await?;
@@ -151,7 +271,6 @@ impl Live {
             .and_then(|offset| end.checked_sub_days(chrono::Days::new(u64::from(offset))))
             .ok_or("Invalid analytics date range.")?;
         let session = self.session().await?;
-        self.ensure_identity().await?;
         let enterprise_tokens = report == Report::Usage
             && matches!(
                 session.kind,
@@ -163,10 +282,9 @@ impl Live {
             } else {
                 grouping
             };
-        let route =
-            route(report, grouping, session.backend.account().plan_type).ok_or_else(|| {
-                "This credit breakdown is not supported for this account type.".to_string()
-            })?;
+        let route = route(report, grouping, Some(session.plan)).ok_or_else(|| {
+            "This credit breakdown is not supported for this account type.".to_string()
+        })?;
         // Credit events have no range parameters. Other grouping changes reuse the same payload.
         let key = if route == AnalyticsReport::Credits {
             (route, String::new(), String::new())
@@ -178,7 +296,6 @@ impl Live {
             Ok(response)
         } else {
             session
-                .backend
                 .request(|client| {
                     let (_, start, end) = key.clone();
                     async move { client.get_account_analytics(route, &start, &end).await }
@@ -280,12 +397,8 @@ pub(super) mod tests;
 
 #[cfg(test)]
 #[path = "connection_tests.rs"]
-mod connection_tests;
+pub(super) mod connection_tests;
 
 #[cfg(test)]
 #[path = "account_plan_tests.rs"]
 mod account_plan_tests;
-
-#[cfg(test)]
-#[path = "runtime_auth_tests.rs"]
-mod runtime_auth_tests;

@@ -17,9 +17,17 @@ const TEST_OVERLAY_VIEW_ID: &str = "usage-test-overlay";
 async fn usage_menu_opens_analytics() {
     let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
     set_chatgpt_auth(&mut chat);
+    chat.remote_connection = crate::status::remote_connection::remote_connection_status_value(
+        &crate::AppServerTarget::Cloud,
+        /*server_version*/ None,
+    );
     chat.dispatch_command(SlashCommand::Usage);
     chat.handle_key_event(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
     assert_matches!(rx.try_recv(), Ok(AppEvent::OpenAnalytics { view: None }));
+    chat.has_local_app_server = false;
+    let menu = chat.usage_menu_params(chrono::Local::now().date_naive());
+    assert!(menu.items[0].is_disabled);
+    insta::assert_snapshot!(menu.items[0].description.as_deref().unwrap(), @"Requires a local app server");
 }
 
 #[tokio::test]

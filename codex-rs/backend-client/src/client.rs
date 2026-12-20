@@ -20,6 +20,8 @@ use codex_http_client::RouteAwareClientPool;
 use codex_http_client::RouteAwareRequestError;
 use codex_login::CodexAuth;
 use codex_login::default_client::get_codex_user_agent;
+use codex_login::token_data::IdTokenInfoError;
+use codex_login::token_data::parse_chatgpt_jwt_claims;
 use codex_model_provider::ClientAuth;
 use codex_protocol::account::PlanType as AccountPlanType;
 use codex_protocol::protocol::CreditsSnapshot;
@@ -347,9 +349,20 @@ impl Client {
     }
 
     pub fn with_bearer_token(self, token: String) -> Result<Self> {
-        self.with_auth_provider(std::sync::Arc::new(
-            codex_model_provider::BearerAuthProvider::new(token),
-        ))
+        let mut auth = codex_model_provider::BearerAuthProvider::new(token);
+        // Custom config servers issue their own OAuth tokens.
+        if self.config_server_base_url.is_none()
+            && let Some(token) = &auth.token
+        {
+            match parse_chatgpt_jwt_claims(token) {
+                Ok(claims) => auth.is_fedramp_account |= claims.is_fedramp_account(),
+                Err(IdTokenInfoError::Json(err)) if err.is_data() => {
+                    anyhow::bail!("Invalid ChatGPT access token claims")
+                }
+                Err(_) => {} // Opaque bearer tokens have no routing claims.
+            }
+        }
+        self.with_auth_provider(Arc::new(auth))
     }
 
     pub fn with_user_agent(mut self, ua: impl Into<String>) -> Self {

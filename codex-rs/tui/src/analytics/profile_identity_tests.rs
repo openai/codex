@@ -8,12 +8,12 @@ async fn profile_rejects_account_change_during_success_or_error_response() {
     for status in [200, 404, 503] {
         server.reset().await;
         let (home, live) = live(&server, "plus").await;
-        let home_path = home.path().to_path_buf();
+        let login = home.status.clone();
         Mock::given(method("GET"))
             .and(path("/backend-api/wham/profiles/me"))
             .and(header("chatgpt-account-id", "account-a"))
             .respond_with(move |_: &wiremock::Request| {
-                sign_in(&home_path, "account-a", "user-b", "plus");
+                sign_in(&login, "account-a", "user-b", "plus");
                 ResponseTemplate::new(status)
                     .set_body_json(json!({"stats":{"lifetime_tokens":123}}))
             })

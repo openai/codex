@@ -1363,6 +1363,11 @@ impl App {
             AppEvent::OpenAnalytics { .. } if crate::analytics::member_usage_hidden() => {
                 self.chat_widget.add_error_message("Usage analytics are unavailable.".into());
             }
+            AppEvent::OpenAnalytics { .. }
+                if app_server.uses_remote_workspace() || !self.chat_widget.has_local_app_server =>
+            {
+                self.chat_widget.add_error_message("Analytics is only available with a local app server.".into());
+            }
             AppEvent::OpenAnalytics { view: summary_view } => {
                 tui.enter_alt_screen()?;
                 let mut view = self.retained_analytics.take().unwrap_or_else(|| {
@@ -1376,7 +1381,7 @@ impl App {
                     app_server.request_handle(),
                     tui.frame_requester(),
                     self.model_catalog.try_list_models()?,
-                    std::sync::Arc::new(self.config.clone()),
+                    self.environment_manager.http_client_factory().clone(),
                 );
                 self.overlay = Some(Overlay::Analytics(view));
                 tui.frame_requester().schedule_frame();

@@ -189,10 +189,6 @@ impl AccountEntry {
         self.is_fedramp_compliant_workspace
             || self.workspace_backend_origin.as_deref() == Some("https://gov.chatgpt.com")
     }
-
-    pub(crate) fn analytics_plan_type(self) -> Option<codex_protocol::account::PlanType> {
-        self.plan_type.map(Into::into)
-    }
 }
 
 #[derive(Deserialize)]

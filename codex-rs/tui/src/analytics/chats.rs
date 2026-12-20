@@ -42,7 +42,7 @@ pub(super) async fn read(
     live: Arc<Live>,
 ) -> Result<Option<Chats>, String> {
     let session = live.session().await?;
-    if !super::models::thread_usage_supported(session.backend.account().plan_type) {
+    if !super::models::thread_usage_supported(Some(session.plan)) {
         return Ok(None);
     }
     live.ensure_identity().await?;
@@ -196,7 +196,6 @@ async fn estimates(session: &Session, ids: &[&str]) -> Result<Vec<ThreadUsage>, 
     for _ in 0..15 {
         let Some(ids) = pending.pop() else { break };
         match session
-            .backend
             .request(|client| async move { client.get_threads_usage(ids).await })
             .await
         {

@@ -10,6 +10,8 @@ mod chat_panel;
 mod chats;
 mod chrome;
 mod client;
+#[cfg(test)]
+pub(crate) use client::connection_tests::test_server;
 mod controls;
 mod dashboard;
 mod data;
@@ -78,7 +80,7 @@ pub(crate) struct AnalyticsView {
     account: Load<codex_protocol::account::PlanType>,
     reports_started: bool,
     connection: Option<(
-        std::sync::Arc<crate::legacy_core::config::Config>,
+        codex_http_client::HttpClientFactory,
         AppServerRequestHandle,
         FrameRequester,
     )>,
@@ -153,13 +155,13 @@ impl AnalyticsView {
         handle: AppServerRequestHandle,
         frame: FrameRequester,
         models: Vec<codex_protocol::openai_models::ModelPreset>,
-        config: std::sync::Arc<crate::legacy_core::config::Config>,
+        http: codex_http_client::HttpClientFactory,
     ) {
         self.model_names = models
             .into_iter()
             .map(|model| (model.model, model.display_name))
             .collect();
-        self.connection = Some((config, handle, frame));
+        self.connection = Some((http, handle, frame));
         self.is_done = false;
         self.show_help = false;
         self.refresh();
@@ -168,9 +170,10 @@ impl AnalyticsView {
     pub(crate) fn refresh(&mut self) {
         self.invalidate_mouse_targets();
         self.end_date = chrono::Utc::now().date_naive();
-        self.live = self.connection.as_ref().map(|(config, _, _)| {
+        self.live = self.connection.as_ref().map(|(http, handle, _)| {
             std::sync::Arc::new(client::Live::new(
-                std::sync::Arc::clone(config),
+                handle.clone(),
+                http.clone(),
                 self.end_date,
             ))
         });
@@ -187,17 +190,7 @@ impl AnalyticsView {
         self.account = if let (Some((_, _, frame)), Some(live)) = (&self.connection, &self.live) {
             let live = std::sync::Arc::clone(live);
             Load::start(
-                async move {
-                    live.session().await.map(|session| {
-                        Some(
-                            session
-                                .backend
-                                .account()
-                                .plan_type
-                                .unwrap_or(codex_protocol::account::PlanType::Unknown),
-                        )
-                    })
-                },
+                async move { live.session().await.map(|session| Some(session.plan)) },
                 frame.clone(),
             )
         } else {

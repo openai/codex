@@ -19,7 +19,6 @@ impl Live {
     pub(super) async fn profile(&self) -> Result<Option<AccountProfile>, String> {
         let session = self.session().await?;
         let profile = session
-            .backend
             .request(|client| async move { client.get_account_profile().await })
             .await;
         self.ensure_identity().await?;
