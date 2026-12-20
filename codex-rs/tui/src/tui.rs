@@ -817,7 +817,7 @@ impl Tui {
         enhanced_keys_supported: bool,
         stderr_guard: terminal_stderr::TerminalStderrGuard,
     ) -> Self {
-        terminal.tracks_stdout_cursor = true;
+        terminal.uses_stdout = true;
         let (draw_tx, _) = broadcast::channel(1);
         let frame_requester = FrameRequester::new(draw_tx.clone());
 

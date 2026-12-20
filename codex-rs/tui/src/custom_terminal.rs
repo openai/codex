@@ -23,6 +23,8 @@
 // SOFTWARE.
 use std::io;
 use std::io::Write;
+#[cfg(target_os = "macos")]
+use std::os::fd::AsRawFd;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 
@@ -162,7 +164,8 @@ where
     last_cursor_style: Option<SetCursorStyle>,
     /// Once we set a shape, keep the existing reset behavior even across cache invalidation.
     cursor_style_changed: bool,
-    pub(crate) tracks_stdout_cursor: bool,
+    /// Only the live stdout TUI can use the process terminal for size and cursor state.
+    pub(crate) uses_stdout: bool,
     /// Area of the viewport
     pub viewport_area: Rect,
     /// Last known size of the terminal. Used to detect if the internal buffers have to be resized.
@@ -251,7 +254,7 @@ where
             hidden_cursor: false,
             last_cursor_style: None,
             cursor_style_changed: false,
-            tracks_stdout_cursor: false,
+            uses_stdout: false,
             viewport_area: Rect::new(
                 /*x*/ 0,
                 cursor_pos.y,
@@ -592,11 +595,11 @@ where
         let first_override =
             !self.cursor_style_changed && style != SetCursorStyle::DefaultUserShape;
         // Publish the first override under the same stdout lock as panic cleanup.
-        let _lock = (first_override && self.tracks_stdout_cursor).then(|| io::stdout().lock());
+        let _lock = (first_override && self.uses_stdout).then(|| io::stdout().lock());
         queue!(self.backend, style)?;
         if first_override {
             self.cursor_style_changed = true;
-            if self.tracks_stdout_cursor {
+            if self.uses_stdout {
                 STDOUT_CURSOR_STYLED.store(true, Ordering::Relaxed);
             }
         }
@@ -718,6 +721,28 @@ where
         #[cfg(test)]
         if let Some(size) = self.screen_size_override {
             return Ok(size);
+        }
+        #[cfg(target_os = "macos")]
+        if self.uses_stdout {
+            return self.size_from_fd_or_backend(&io::stdout());
+        }
+        self.backend.size()
+    }
+
+    // Crossterm opens /dev/tty on each query. On macOS that open can stall
+    // fullscreen editing, so query the already-open output terminal first.
+    #[cfg(target_os = "macos")]
+    fn size_from_fd_or_backend(&self, output: &impl AsRawFd) -> io::Result<Size> {
+        let mut size = libc::winsize {
+            ws_row: 0,
+            ws_col: 0,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        // SAFETY: output stays open for the call and TIOCGWINSZ writes one winsize.
+        let result = unsafe { libc::ioctl(output.as_raw_fd(), libc::TIOCGWINSZ, &raw mut size) };
+        if result == 0 && size.ws_col != 0 && size.ws_row != 0 {
+            return Ok(Size::new(size.ws_col, size.ws_row));
         }
         self.backend.size()
     }
@@ -1450,6 +1475,60 @@ mod tests {
 
         › Ask Codex to do anything
         ");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn terminal_size_tracks_pty_resizes_and_falls_back_for_non_terminals() -> io::Result<()> {
+        use std::os::fd::FromRawFd;
+        use std::os::fd::OwnedFd;
+
+        let terminal =
+            Terminal::with_options(CaptureBackend::new(/*width*/ 80, /*height*/ 24))?;
+        let mut master = -1;
+        let mut slave = -1;
+        let mut size = libc::winsize {
+            ws_row: 31,
+            ws_col: 101,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        // SAFETY: openpty initializes both descriptors and reads the supplied size.
+        let result = unsafe {
+            libc::openpty(
+                &mut master,
+                &mut slave,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut size,
+            )
+        };
+        assert_eq!(result, 0, "openpty: {}", io::Error::last_os_error());
+        // SAFETY: successful openpty returned two distinct, owned descriptors.
+        let (_master, slave) =
+            unsafe { (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) };
+        assert_eq!(
+            terminal.size_from_fd_or_backend(&slave)?,
+            Size::new(/*width*/ 101, /*height*/ 31)
+        );
+        size.ws_col = 72;
+        // SAFETY: the slave is open and TIOCSWINSZ reads one winsize.
+        assert_eq!(
+            unsafe { libc::ioctl(slave.as_raw_fd(), libc::TIOCSWINSZ, &raw const size) },
+            0
+        );
+        assert_eq!(
+            terminal.size_from_fd_or_backend(&slave)?,
+            Size::new(/*width*/ 72, /*height*/ 31)
+        );
+        // Construction is the only backend query so far.
+        assert_eq!(terminal.backend().size_call_count.get(), 1);
+        assert_eq!(
+            terminal.size_from_fd_or_backend(&tempfile::tempfile()?)?,
+            Size::new(/*width*/ 80, /*height*/ 24)
+        );
+        assert_eq!(terminal.backend().size_call_count.get(), 2);
+        Ok(())
     }
 
     #[test]
