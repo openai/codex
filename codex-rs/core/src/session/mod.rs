@@ -3915,7 +3915,8 @@ impl Session {
         &self,
         turn_context: &TurnContext,
         call_id: String,
-        changes: HashMap<PathBuf, FileChange>,
+        changes: HashMap<String, FileChange>,
+        environment_cwd: Option<codex_utils_path_uri::RegisteredPath>,
         reason: Option<String>,
         grant_root: Option<PathBuf>,
     ) -> ReviewDecision {
@@ -3949,11 +3950,11 @@ impl Session {
         }
 
         let event = EventMsg::ApplyPatchApprovalRequest(ApplyPatchApprovalRequestEvent {
-            environment_cwd: None,
             call_id,
             turn_id: turn_context.sub_id.clone(),
             started_at_ms: now_unix_timestamp_ms(),
             changes,
+            environment_cwd,
             reason,
             grant_root,
         });

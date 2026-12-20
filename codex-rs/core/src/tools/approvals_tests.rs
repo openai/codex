@@ -5,6 +5,7 @@ use codex_mcp::McpServerKey;
 use codex_models_manager::model_info::model_info_from_slug;
 use codex_protocol::approvals::NetworkPolicyAmendment;
 use pretty_assertions::assert_eq;
+use std::path::PathBuf;
 
 #[test]
 fn approval_resolution_rejects_denied_network_policy_amendment() {

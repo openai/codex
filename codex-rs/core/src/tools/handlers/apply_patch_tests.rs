@@ -13,7 +13,6 @@ use core_test_support::PathExt;
 use pretty_assertions::assert_eq;
 use serde_json::json;
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::Arc;
 use tempfile::TempDir;
 use tokio::sync::Mutex;
@@ -100,24 +99,30 @@ async fn post_tool_use_payload_uses_patch_input_and_tool_output() {
     );
 }
 
-#[test]
-fn diff_consumer_streams_apply_patch_changes() {
+#[tokio::test]
+async fn diff_consumer_streams_apply_patch_changes() {
+    let (_session, turn) = make_session_and_context().await;
+    let step = StepContext::for_test(Arc::new(turn));
     let mut consumer = ApplyPatchArgumentDiffConsumer::default();
     assert!(
         consumer
-            .push_delta("call-1".to_string(), "*** Begin Patch\n")
+            .push_delta(&step, "call-1".to_string(), "*** Begin Patch\n")
             .is_none()
     );
 
     let event = consumer
-        .push_delta("call-1".to_string(), "*** Add File: hello.txt\n+hello")
+        .push_delta(
+            &step,
+            "call-1".to_string(),
+            "*** Add File: hello.txt\n+hello",
+        )
         .expect("progress event");
     assert_eq!(
         (event.call_id, event.changes),
         (
             "call-1".to_string(),
             HashMap::from([(
-                PathBuf::from("hello.txt"),
+                "hello.txt".to_owned(),
                 FileChange::Add {
                     content: String::new(),
                 },
@@ -127,12 +132,12 @@ fn diff_consumer_streams_apply_patch_changes() {
 
     assert!(
         consumer
-            .push_delta("call-1".to_string(), "\n+world")
+            .push_delta(&step, "call-1".to_string(), "\n+world")
             .is_none()
     );
     assert!(
         consumer
-            .push_delta("call-1".to_string(), "\n*** End Patch")
+            .push_delta(&step, "call-1".to_string(), "\n*** End Patch")
             .is_none()
     );
 
@@ -145,7 +150,7 @@ fn diff_consumer_streams_apply_patch_changes() {
         (
             "call-1".to_string(),
             HashMap::from([(
-                PathBuf::from("hello.txt"),
+                "hello.txt".to_owned(),
                 FileChange::Add {
                     content: "hello\nworld\n".to_string(),
                 },
@@ -154,12 +159,15 @@ fn diff_consumer_streams_apply_patch_changes() {
     );
 }
 
-#[test]
-fn diff_consumer_streams_apply_patch_changes_with_environment_header() {
+#[tokio::test]
+async fn diff_consumer_streams_apply_patch_changes_with_environment_header() {
+    let (_session, turn) = make_session_and_context().await;
+    let step = StepContext::for_test(Arc::new(turn));
     let mut consumer = ApplyPatchArgumentDiffConsumer::default();
     assert!(
         consumer
             .push_delta(
+                &step,
                 "call-1".to_string(),
                 "*** Begin Patch\n*** Environment ID: remote\n",
             )
@@ -167,12 +175,18 @@ fn diff_consumer_streams_apply_patch_changes_with_environment_header() {
     );
 
     let event = consumer
-        .push_delta("call-1".to_string(), "*** Add File: hello.txt\n+hello")
+        .push_delta(
+            &step,
+            "call-1".to_string(),
+            "*** Add File: hello.txt\n+hello",
+        )
         .expect("progress event");
+    // The header named an unselected environment. Do not use the local cwd.
+    assert_eq!(event.environment_cwd, None);
     assert_eq!(
         event.changes,
         HashMap::from([(
-            PathBuf::from("hello.txt"),
+            "hello.txt".to_owned(),
             FileChange::Add {
                 content: String::new(),
             },
@@ -180,17 +194,23 @@ fn diff_consumer_streams_apply_patch_changes_with_environment_header() {
     );
 }
 
-#[test]
-fn diff_consumer_sends_next_update_after_buffer_interval() {
+#[tokio::test]
+async fn diff_consumer_sends_next_update_after_buffer_interval() {
+    let (_session, turn) = make_session_and_context().await;
+    let step = StepContext::for_test(Arc::new(turn));
     let mut consumer = ApplyPatchArgumentDiffConsumer::default();
-    consumer.push_delta("call-1".to_string(), "*** Begin Patch\n");
+    consumer.push_delta(&step, "call-1".to_string(), "*** Begin Patch\n");
     let first = consumer
-        .push_delta("call-1".to_string(), "*** Add File: hello.txt\n+hello")
+        .push_delta(
+            &step,
+            "call-1".to_string(),
+            "*** Add File: hello.txt\n+hello",
+        )
         .expect("first progress event");
     assert_eq!(
         first.changes,
         HashMap::from([(
-            PathBuf::from("hello.txt"),
+            "hello.txt".to_owned(),
             FileChange::Add {
                 content: String::new(),
             },
@@ -200,12 +220,12 @@ fn diff_consumer_sends_next_update_after_buffer_interval() {
     consumer.last_sent_at =
         Some(std::time::Instant::now() - APPLY_PATCH_ARGUMENT_DIFF_BUFFER_INTERVAL);
     let second = consumer
-        .push_delta("call-1".to_string(), "\n+world")
+        .push_delta(&step, "call-1".to_string(), "\n+world")
         .expect("second progress event");
     assert_eq!(
         second.changes,
         HashMap::from([(
-            PathBuf::from("hello.txt"),
+            "hello.txt".to_owned(),
             FileChange::Add {
                 content: "hello\n".to_string(),
             },

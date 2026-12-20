@@ -710,7 +710,8 @@ async fn unified_exec_intercepts_apply_patch_exec_command() -> Result<()> {
                 begin
                     .changes
                     .keys()
-                    .any(|path| path.file_name() == Some(OsStr::new("uexec_apply.txt"))),
+                    .any(|path| std::path::Path::new(path).file_name()
+                        == Some(OsStr::new("uexec_apply.txt"))),
                 "expected apply_patch changes to target uexec_apply.txt",
             );
             false

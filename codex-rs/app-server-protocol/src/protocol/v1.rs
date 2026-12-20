@@ -149,7 +149,7 @@ pub struct ApplyPatchApprovalParams {
     /// Use to correlate this with [codex_protocol::protocol::PatchApplyBeginEvent]
     /// and [codex_protocol::protocol::PatchApplyEndEvent].
     pub call_id: String,
-    pub file_changes: HashMap<PathBuf, FileChange>,
+    pub file_changes: HashMap<String, FileChange>,
     /// Optional explanatory reason (e.g. request for extra write access).
     pub reason: Option<String>,
     /// When set, the agent is asking the user to allow writes under this root

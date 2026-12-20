@@ -711,7 +711,7 @@ impl App {
                         let full_path = tabs
                             .file(pane.choice)
                             .filter(|_| pane.showing_file_path)
-                            .map(|file| file.path.as_str());
+                            .map(crate::sidebar_chooser::FileRow::as_str);
                         let footer = if let Some(hint) = resize_hint {
                             let row = crate::sidebar_chooser::body_row(*sidebar, sidebar.y);
                             crate::sidebar_chooser::resize_hint(hint, row.width)

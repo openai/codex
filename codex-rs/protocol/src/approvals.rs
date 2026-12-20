@@ -513,7 +513,7 @@ pub struct ApplyPatchApprovalRequestEvent {
     pub turn_id: String,
     #[ts(type = "number")]
     pub started_at_ms: i64,
-    pub changes: HashMap<PathBuf, FileChange>,
+    pub changes: HashMap<String, FileChange>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub environment_cwd: Option<codex_utils_path_uri::RegisteredPath>,

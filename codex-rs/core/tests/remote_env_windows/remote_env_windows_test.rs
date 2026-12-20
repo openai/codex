@@ -183,9 +183,9 @@ async fn windows_exec_server_runs_with_native_shell_and_cwd() -> Result<()> {
             assert!(
                 patch_end
                     .changes
-                    .contains_key(&std::path::PathBuf::from(format!(
+                    .contains_key(&format!(
                         r"C:\codex-home\apply-patch-smoke\nested\{PATCH_FILE}"
-                    ))),
+                    )),
                 "apply_patch should retain the Windows cwd: {:?}",
                 patch_end.changes
             );

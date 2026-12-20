@@ -22,24 +22,43 @@ fn foreign_server_paths_can_be_previewed_by_the_app_server() {
     } else {
         ("env://local/D:/work/report.png", r"D:\work\report.png")
     };
-    let path = server_path(Path::new("report.png"), Some(registered(wire).path()));
+    let path = server_path(
+        Path::new("report.png"),
+        Some(registered(wire).path()),
+        /*cwd*/ None,
+    );
     assert_eq!(path.as_deref(), Some(native));
 }
 
 #[test]
 fn posix_drive_names_are_local_but_network_shares_stay_display_only() {
-    let path = server_path(Path::new("/C:/a.md"), /*registered*/ None);
+    let path = server_path(
+        Path::new("/C:/a.md"),
+        /*registered*/ None,
+        /*cwd*/ None,
+    );
     assert_eq!(path.as_deref(), Some("/C:/a.md"));
     let mixed = registered("env://local/%5Cserver/share/a.md");
-    assert_eq!(server_path(Path::new("a.md"), Some(mixed.path())), None);
+    assert_eq!(
+        server_path(Path::new("a.md"), Some(mixed.path()), /*cwd*/ None),
+        None
+    );
     for wire in ["env://local//server/share/a.md", "env://local/C:/NUL.txt"] {
         assert_eq!(
-            server_path(Path::new("/work/a.md"), Some(registered(wire).path())),
+            server_path(
+                Path::new("/work/a.md"),
+                Some(registered(wire).path()),
+                /*cwd*/ None
+            ),
             None
         );
     }
     assert_eq!(
-        server_path(Path::new(r"C:\NUL.txt"), /*registered*/ None),
+        server_path(
+            Path::new(r"C:\NUL.txt"),
+            /*registered*/ None,
+            /*cwd*/ None
+        ),
         None
     );
 }
@@ -52,40 +71,44 @@ fn sidebar_files_chooser_matches_the_grouped_file_inventory() -> color_eyre::eyr
     let cwd = PathUri::from_abs_path(&codex_utils_absolute_path::AbsolutePathBuf::try_from(
         workspace.path(),
     )?);
+    let unowned = workspace
+        .path()
+        .join("a-very-long-release-notes-filename-for-the-previous-workspace.md");
+    std::fs::write(&unowned, "local")?;
+    let mut history = codex_app_server_protocol::ThreadHistoryBuilder::new();
+    history.handle_event(&serde_json::from_value(serde_json::json!({
+        "type": "task_started", "turn_id": "turn"
+    }))?);
+    history.handle_event(&serde_json::from_value(serde_json::json!({
+        "type": "patch_apply_end", "call_id": "patch", "turn_id": "turn",
+        "stdout": "", "stderr": "", "success": true, "status": "completed",
+        "changes": { (unowned.to_str().unwrap()): { "type": "add", "content": "recorded\n" } }
+    }))?);
+    let turns = history.finish();
+    let item = &turns[0].items[0].payload;
+    let ThreadItemPayload::FileChange { changes, .. } = item else {
+        panic!("expected a replayed patch")
+    };
+    assert_eq!(changes[0].diff, "recorded\n");
     let mut entries = Vec::new();
+    item_entries(Some(&cwd), item, &mut entries);
     item_entries(
         Some(&cwd),
         &ThreadItemPayload::FileChange {
-            id: "patch".into(),
-            changes: [
-                (
-                    "src/lib.rs",
-                    PatchChangeKind::Update {
-                        move_path: None,
-                        move_path_uri: None,
-                    },
-                ),
-                ("./notes/guide.md", PatchChangeKind::Add),
-                ("removed.md", PatchChangeKind::Delete),
-            ]
-            .into_iter()
-            .map(|(path, kind)| FileUpdateChange {
-                path: path.into(),
-                path_uri: None,
-                kind,
-                diff: String::new(),
-            })
-            .chain([FileUpdateChange {
+            id: "remote".into(),
+            changes: vec![FileUpdateChange {
                 path: "src/remote.rs".into(),
                 path_uri: Some(registered("env://build/src/remote.rs")),
                 kind: PatchChangeKind::Add,
                 diff: String::new(),
-            }])
-            .collect(),
+            }],
             status: PatchApplyStatus::Completed,
         },
         &mut entries,
     );
+    // A matching path is not proof that the edit happened on this computer.
+    let recorded = FileRow::Unowned(unowned.to_str().unwrap().to_owned());
+    assert_eq!(entries.as_slice(), std::slice::from_ref(&recorded));
     item_entries(
         Some(&cwd),
         &ThreadItemPayload::Plan {
@@ -158,7 +181,7 @@ fn sidebar_files_chooser_matches_the_grouped_file_inventory() -> color_eyre::eyr
     ○ Reviewer
     Completed
 
-    Files  4
+    Files  5
 
     › · Makefile
     Project root
@@ -168,16 +191,16 @@ fn sidebar_files_chooser_matches_the_grouped_file_inventory() -> color_eyre::eyr
     src
     · guide.md
     notes
+    · a-very-long-release-…previous-workspace.md
+    Unknown computer
     ");
+    let historical = pane.chat_tabs().choice_count() - 1;
     let long_path =
         "/Users/example/workspaces/really-long-project-name/codex-rs/tui/src/app/guide.md";
     pane.files
         .as_mut()
         .expect("file inventory")
-        .extend([FileLink {
-            path: long_path.into(),
-            location: None,
-        }]);
+        .extend([FileRow::Link(long_path.into())]);
     let wide = Rect::new(
         /*x*/ 0, /*y*/ 0, /*width*/ 75, /*height*/ 24,
     );
@@ -205,13 +228,18 @@ fn sidebar_files_chooser_matches_the_grouped_file_inventory() -> color_eyre::eyr
         .content
         .chunks(usize::from(wide.width))
         .map(|cells| cells.iter().map(Cell::symbol).collect::<String>())
-        .filter(|line| line.contains("guide.md") || line.contains("Makefile"))
+        .filter(|line| {
+            line.contains("guide.md")
+                || line.contains("Makefile")
+                || line.contains("Unknown computer")
+        })
         .map(|line| line.trim_end().to_owned())
         .collect::<Vec<_>>()
         .join("\n");
     insta::assert_snapshot!(file_rows, @"
      › · Makefile  Project root
        · guide.md  notes
+       · a-very-long-release-note…he-previous-workspace.md  Unknown computer
        · guide.md  /Users/example/workspaces/re…ct-name/codex-rs/tui/src/app
     ");
     let right_padding = usize::from(sidebar_chooser::body_row(wide, wide.y).right() - 1);
@@ -306,6 +334,8 @@ fn sidebar_files_chooser_matches_the_grouped_file_inventory() -> color_eyre::eyr
     let tabs = pane.chat_tabs();
     let targets: Vec<_> =
         sidebar_chooser::row_targets(area, tabs, pane.choice, NewChatState::Available).collect();
+    assert_eq!(tabs.file(historical), Some(&recorded));
+    assert!(targets.iter().all(|(index, _)| *index != historical));
     for row in (10..=12).chain(15..=17) {
         assert!(
             targets
@@ -328,6 +358,18 @@ fn sidebar_files_chooser_matches_the_grouped_file_inventory() -> color_eyre::eyr
             .and_then(|(index, _)| tabs.file(*index)),
         tabs.file(pane.choice),
     );
+    // A later real link must not promote or take the selection of the unowned row.
+    pane.choice = historical;
+    let link = FileRow::Link(unowned.to_str().unwrap().to_owned());
+    promote_files(&mut pane, [link.clone()]);
+    let tabs = pane.chat_tabs();
+    assert_eq!(tabs.file(tabs.file_start()), Some(&link));
+    assert_eq!(tabs.preview_unavailable(tabs.file_start()), None);
+    assert_eq!(tabs.file(pane.choice), Some(&recorded));
+    assert_eq!(
+        tabs.preview_unavailable(pane.choice),
+        Some("Unknown computer")
+    );
     Ok(())
 }
 
@@ -337,10 +379,7 @@ fn sidebar_files_follow_latest_mentions_and_preserve_selection() {
     pane.files = Some(Files::new(
         /*cwd*/ None, /*next*/ None, /*inspect_local_paths*/ false,
     ));
-    let link = |path: &str| FileLink {
-        path: path.into(),
-        location: None,
-    };
+    let link = |path: &str| FileRow::Link(path.into());
     promote_files(&mut pane, [link("dog.png"), link("guide.md")]);
     pane.choice = pane.chat_tabs().file_start() + 1;
     promote_files(&mut pane, [link("guide.md"), link("new.rs")]);
@@ -368,10 +407,7 @@ fn sidebar_files_scrolls_the_body_without_wrapping_or_moving_the_wheel_selection
     let mut files = Files::new(
         /*cwd*/ None, /*next*/ None, /*inspect_local_paths*/ false,
     );
-    files.extend((1..=8).map(|number| FileLink {
-        path: format!("file{number}.rs"),
-        location: None,
-    }));
+    files.extend((1..=8).map(|number| FileRow::Link(format!("file{number}.rs"))));
     pane.files = Some(files);
     let area = Rect::new(
         /*x*/ 0, /*y*/ 0, /*width*/ 72, /*height*/ 8,
@@ -485,10 +521,7 @@ fn sidebar_files_scrolls_the_body_without_wrapping_or_moving_the_wheel_selection
 
 #[test]
 fn files_from_missed_pages_precede_older_cached_paths_and_reader_opens() {
-    let link = |path: &str| FileLink {
-        path: path.into(),
-        location: None,
-    };
+    let link = |path: &str| FileRow::Link(path.into());
     let mut files = Files::new(
         /*cwd*/ None, /*next*/ None, /*inspect_local_paths*/ false,
     );
@@ -518,12 +551,17 @@ fn sidebar_files_keeps_remote_paths_for_the_owning_reader() {
     let cwd = LegacyAppPathString::from_string("/remote/workspace")
         .to_inferred_path_uri()
         .expect("remote working directory");
+    let source = "[Source](./src/lib.rs#L12C4)";
+    assert_eq!(
+        crate::markdown_render::file_links(source, /*cwd*/ None)[0].location,
+        Some(SourceLocation::single(/*line*/ 12, Some(4)))
+    );
     let mut entries = Vec::new();
     item_entries(
         Some(&cwd),
         &ThreadItemPayload::Plan {
             id: "plan".into(),
-            text: "[Source](./src/lib.rs#L12C4)".into(),
+            text: source.into(),
         },
         &mut entries,
     );
@@ -537,24 +575,16 @@ fn sidebar_files_keeps_remote_paths_for_the_owning_reader() {
         .to_inferred_path_uri()
         .expect("remote document path")
         .inferred_native_path_string();
-    assert!(!files.extend([FileLink {
-        path: path.clone(),
-        location: None,
-    }]));
-    assert_eq!(
-        files.entries,
-        vec![FileLink {
-            path,
-            location: Some(SourceLocation::single(/*line*/ 12, Some(4))),
-        }],
-    );
+    assert!(!files.extend([FileRow::Link(path.clone())]));
+    assert_eq!(files.entries, [FileRow::Link(path)]);
 }
 
 #[test]
 fn sidebar_files_skip_local_directories_and_keep_extensionless_files()
 -> color_eyre::eyre::Result<()> {
     let workspace = tempfile::tempdir()?;
-    std::fs::create_dir(workspace.path().join("folder.with-dot"))?;
+    let directory = workspace.path().join("folder.with-dot");
+    std::fs::create_dir(&directory)?;
     std::fs::write(workspace.path().join("Makefile"), "")?;
     let cwd = PathUri::from_abs_path(&codex_utils_absolute_path::AbsolutePathBuf::try_from(
         workspace.path(),
@@ -573,18 +603,16 @@ fn sidebar_files_skip_local_directories_and_keep_extensionless_files()
         /*next*/ None,
         /*inspect_local_paths*/ true,
     );
+    // Only the Markdown link should be filtered by a matching local directory.
+    let historical = FileRow::Unowned(directory.to_str().unwrap().to_owned());
+    entries.push(historical.clone());
     files.extend(entries);
-    assert_eq!(
-        files.entries,
-        vec![FileLink {
-            path: workspace
-                .path()
-                .join("Makefile")
-                .to_string_lossy()
-                .into_owned(),
-            location: None,
-        }]
-    );
+    let makefile = workspace
+        .path()
+        .join("Makefile")
+        .to_string_lossy()
+        .into_owned();
+    assert_eq!(files.entries, [FileRow::Link(makefile), historical]);
     Ok(())
 }
 
@@ -657,7 +685,7 @@ fn sidebar_files_respect_page_boundaries_for_typed_voice_and_review_items() {
                 id: "edit".into(),
                 changes: vec![FileUpdateChange {
                     path: "src/lib.rs".into(),
-                    path_uri: None,
+                    path_uri: Some(registered("env://local/src/lib.rs")),
                     kind: PatchChangeKind::Update {
                         move_path: None,
                         move_path_uri: None
@@ -674,8 +702,8 @@ fn sidebar_files_respect_page_boundaries_for_typed_voice_and_review_items() {
         files
             .entries
             .iter()
-            .map(|file| file.path.as_str())
+            .map(FileRow::as_str)
             .collect::<Vec<_>>(),
-        ["./typed.md", "src/lib.rs"],
+        ["./typed.md", "/src/lib.rs"],
     );
 }

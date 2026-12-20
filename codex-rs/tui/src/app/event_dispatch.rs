@@ -2084,14 +2084,14 @@ impl App {
                     && pane.files.as_ref().and_then(|files| files.scan.as_ref())
                         .is_some_and(|(id, _)| *id == request)
                 {
-                    let selected = pane.chat_tabs().file(pane.choice).map(|file| file.path.clone());
+                    let selected = pane.chat_tabs().file(pane.choice).cloned();
                     let Some(files) = pane.files.as_mut() else {
                         return Ok(Dispatch::Done(AppRunControl::Continue));
                     };
                     files.scan = None;
                     if let Some(page) = page {
                         if files.apply_page(page) {
-                            pane.restore_file_selection(selected.as_deref());
+                            pane.restore_file_selection(selected.as_ref());
                             pane.tabs_revision += 1;
                         }
                         self.start_sidebar_files_scan(app_server, parent);

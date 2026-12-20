@@ -37,6 +37,7 @@ async fn patch_approval_cancel_only_interrupts_its_requesting_turn() -> anyhow::
                     &origin,
                     CALL_ID.into(),
                     HashMap::new(),
+                    /*environment_cwd*/ None,
                     /*reason*/ None,
                     /*grant_root*/ None,
                 )

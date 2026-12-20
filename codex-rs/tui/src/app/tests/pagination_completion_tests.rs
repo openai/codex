@@ -735,7 +735,7 @@ async fn closing_the_first_preview_restores_the_draft_and_keeps_the_file_availab
         .entries
         .iter()
         .map(|file| {
-            std::path::Path::new(&file.path)
+            std::path::Path::new(file.as_str())
                 .file_name()
                 .and_then(|name| name.to_str())
         })
@@ -801,7 +801,7 @@ async fn sidebar_files_load_older_items_without_advancing_transcript_history() -
                 files
                     .entries
                     .iter()
-                    .any(|entry| entry.path.ends_with("earlier.md"))
+                    .any(|entry| entry.as_str().ends_with("earlier.md"))
             })
     };
     assert!(!has_earlier_file(&app));

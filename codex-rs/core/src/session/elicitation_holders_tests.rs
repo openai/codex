@@ -168,6 +168,7 @@ async fn patch_approval_holds_an_elicitation_until_response(capture: bool) {
                     turn_context.as_ref(),
                     "call-1".to_string(),
                     HashMap::new(),
+                    /*environment_cwd*/ None,
                     /*reason*/ None,
                     /*grant_root*/ None,
                 )

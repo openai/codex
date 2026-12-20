@@ -474,7 +474,7 @@ fn intercepted_exec_records_patch_without_a_terminal() -> anyhow::Result<()> {
     trace.flush()?;
     let before = replay_bundle(&bundle)?.tool_calls["patch-call"].clone();
     let changes = HashMap::from([(
-        PathBuf::from("hello.txt"),
+        "hello.txt".to_string(),
         FileChange::Add {
             content: "hello\n".to_string(),
         },

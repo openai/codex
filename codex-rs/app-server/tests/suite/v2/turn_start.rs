@@ -4315,12 +4315,11 @@ async fn turn_start_file_change_approval_v2() -> Result<()> {
     assert_eq!(params.turn_id, turn.id);
     let resolved_request_id = request_id.clone();
     let expected_readme_path = workspace.join("README.md");
-    let expected_readme_path = expected_readme_path.to_string_lossy().into_owned();
     pretty_assertions::assert_eq!(
         started_changes,
         vec![codex_app_server_protocol::FileUpdateChange {
-            path_uri: None,
-            path: expected_readme_path.clone(),
+            path_uri: Some(super::local_file(&expected_readme_path)),
+            path: expected_readme_path.to_string_lossy().into_owned(),
             kind: PatchChangeKind::Add,
             diff: "new line\n".to_string(),
         }]
@@ -5929,12 +5928,11 @@ async fn run_turn_start_file_change_approval_rejection_v2(
     assert_eq!(params.thread_id, thread.id);
     assert_eq!(params.turn_id, turn.id);
     let expected_readme_path = workspace.join("README.md");
-    let expected_readme_path_str = expected_readme_path.to_string_lossy().into_owned();
     pretty_assertions::assert_eq!(
         started_changes,
         vec![codex_app_server_protocol::FileUpdateChange {
-            path_uri: None,
-            path: expected_readme_path_str.clone(),
+            path_uri: Some(super::local_file(&expected_readme_path)),
+            path: expected_readme_path.to_string_lossy().into_owned(),
             kind: PatchChangeKind::Add,
             diff: "new line\n".to_string(),
         }]

@@ -101,7 +101,7 @@ impl App {
                         };
                         pane.file_path_scroll = sidebar_chooser::scroll_file_path(
                             sidebar_chooser::file_path_areas(area)[0],
-                            &file.path,
+                            file.as_str(),
                             pane.file_path_scroll,
                             action,
                         );
@@ -140,7 +140,7 @@ impl App {
                     {
                         pane.file_path_scroll = sidebar_chooser::scroll_file_path(
                             sidebar_chooser::file_path_areas(area)[0],
-                            &file.path,
+                            file.as_str(),
                             pane.file_path_scroll,
                             action,
                         );
@@ -242,8 +242,7 @@ impl App {
                 && chooser_area.is_some_and(|area| {
                     !sidebar_chooser::choice_is_visible(area, pane.chat_tabs(), index)
                 })
-                || pane.chat_tabs().file(index).is_some()
-                    && pane.file_preview_unavailable.is_some())
+                || pane.chat_tabs().preview_unavailable(index).is_some())
         {
             return true;
         }
@@ -274,8 +273,12 @@ impl App {
                         OpenTarget::Agent(agent.id)
                     } else if tabs.retry_row(index) {
                         OpenTarget::Retry
-                    } else if let Some(link) = tabs.file(index) {
-                        OpenTarget::Document(link.clone())
+                    } else if let Some(sidebar_chooser::FileRow::Link(path)) = tabs.file(index) {
+                        // The chooser opens the file. Transcript and reader links carry coordinates.
+                        OpenTarget::Document(crate::markdown_render::FileLink {
+                            path: path.clone(),
+                            location: None,
+                        })
                     } else if let Some(id) = tabs.choice(index) {
                         OpenTarget::Chat(id)
                     } else {
@@ -358,9 +361,7 @@ impl App {
                     }
                 }
             }
-        } else if let Some(OpenTarget::Document(mut link)) = target {
-            // The chooser opens the file. Transcript and reader links carry coordinates.
-            link.location = None;
+        } else if let Some(OpenTarget::Document(link)) = target {
             if let Some(source) = self.current_displayed_thread_id() {
                 self.queue_document_open(server, source, link);
             }

@@ -337,16 +337,7 @@ impl EnvironmentManager {
             skills,
         } in environments
         {
-            if id.is_empty() {
-                return Err(ExecServerError::Protocol(
-                    "environment id cannot be empty".to_string(),
-                ));
-            }
-            if id == LOCAL_ENVIRONMENT_ID {
-                return Err(ExecServerError::Protocol(format!(
-                    "environment id `{LOCAL_ENVIRONMENT_ID}` is reserved for EnvironmentManager"
-                )));
-            }
+            validate_environment_id(&id)?;
             let environment = Environment::remote_with_transport(
                 transport,
                 /*local_runtime_paths*/ None,
@@ -681,6 +672,11 @@ fn validate_environment_id(environment_id: &str) -> Result<(), ExecServerError> 
         return Err(ExecServerError::Protocol(format!(
             "environment id `{LOCAL_ENVIRONMENT_ID}` is reserved for EnvironmentManager"
         )));
+    }
+    if !codex_utils_path_uri::EnvironmentPathUri::supports_remote_owner(environment_id) {
+        tracing::warn!(
+            "This environment ID cannot be used in env:// file links. Use a lowercase UUID or a lowercase name outside the reserved namespaces."
+        );
     }
     Ok(())
 }

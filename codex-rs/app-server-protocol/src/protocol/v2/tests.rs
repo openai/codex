@@ -3860,7 +3860,7 @@ fn core_turn_item_into_thread_item_converts_supported_variants() {
         environment_cwd: None,
         id: "patch-1".to_string(),
         changes: [(
-            PathBuf::from("README.md"),
+            "README.md".into(),
             codex_protocol::protocol::FileChange::Add {
                 content: "hello\n".to_string(),
             },

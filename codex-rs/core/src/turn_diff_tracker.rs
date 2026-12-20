@@ -9,6 +9,7 @@ use codex_app_server_protocol::ThreadTurnMetadataFileEdit;
 use codex_apply_patch::AppliedPatchChange;
 use codex_apply_patch::AppliedPatchDelta;
 use codex_apply_patch::AppliedPatchFileChange;
+use codex_exec_server::LOCAL_ENVIRONMENT_ID;
 use codex_utils_path_uri::PathUri;
 use codex_utils_path_uri::RegisteredPath;
 
@@ -48,7 +49,6 @@ pub struct TurnDiffTracker {
     next_revision: u64,
     rendered_diffs: HashMap<DiffCacheKey, Option<RenderedDiff>>,
     count_edits: bool,
-    edit_environment: Option<String>,
     unified_diff: Option<String>,
     #[cfg(test)]
     rendered_diff_count: std::cell::Cell<usize>,
@@ -65,7 +65,6 @@ impl Default for TurnDiffTracker {
             next_revision: 0,
             rendered_diffs: HashMap::new(),
             count_edits: false,
-            edit_environment: None,
             unified_diff: None,
             #[cfg(test)]
             rendered_diff_count: std::cell::Cell::new(0),
@@ -107,14 +106,8 @@ impl TurnDiffTracker {
             return;
         }
 
-        // A canceled edit can disappear from the diff but still share a patch path.
-        if self.count_edits {
-            self.count_edits = self
-                .edit_environment
-                .get_or_insert_with(|| environment_id.to_owned())
-                .as_str()
-                == environment_id;
-        }
+        // Compact edit rows have no owner. Keep nonlocal files in the full patch.
+        self.count_edits &= environment_id == LOCAL_ENVIRONMENT_ID;
         for change in delta.changes() {
             self.apply_change(environment_id, change);
         }

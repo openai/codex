@@ -47,8 +47,8 @@ use codex_tools::ToolName;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_path_uri::PathConvention;
 use codex_utils_path_uri::PathUri;
+use codex_utils_path_uri::RegisteredPath;
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 use tracing::error;
@@ -128,7 +128,7 @@ pub(crate) enum ApprovalAction {
         files: Vec<PathUri>,
         patch: String,
         #[serde(skip_serializing)]
-        changes: Arc<HashMap<PathBuf, FileChange>>,
+        changes: Arc<HashMap<String, FileChange>>,
         permissions_preapproved: bool,
     },
     McpToolCall {
@@ -934,6 +934,8 @@ impl Session {
             }
             ApprovalAction::ApplyPatch {
                 changes,
+                environment_id,
+                cwd,
                 permissions_preapproved,
                 ..
             } => {
@@ -941,34 +943,37 @@ impl Session {
                     .retry_reason
                     .clone()
                     .or_else(|| ctx.approval_reason.clone());
-                if *permissions_preapproved && reason.is_none() {
-                    ReviewDecision::Approved
-                } else if reason.is_some() {
+                let needs_prompt = reason.is_some();
+                let ask = || async {
+                    let directory = RegisteredPath::new(environment_id.clone(), cwd.clone());
+                    // An owner or a native filename may have no env:// spelling.
+                    // In that case show where the executor will apply the patch.
+                    let reason = if changes
+                        .keys()
+                        .all(|path| directory.resolve_uri(path).is_some())
+                    {
+                        reason
+                    } else {
+                        let action = reason.as_deref().unwrap_or("Apply proposed file edits");
+                        Some(format!("{action} on {environment_id:?} in {cwd}"))
+                    };
                     self.request_patch_approval(
                         ctx.review_context.turn(),
                         ctx.call_id.clone(),
                         changes.as_ref().clone(),
+                        Some(directory),
                         reason,
                         /*grant_root*/ None,
                     )
                     .await
+                };
+                if needs_prompt {
+                    ask().await
+                } else if *permissions_preapproved {
+                    ReviewDecision::Approved
                 } else {
-                    with_cached_approval(
-                        &self.services,
-                        "apply_patch",
-                        action.cache_keys(),
-                        || async {
-                            self.request_patch_approval(
-                                ctx.review_context.turn(),
-                                ctx.call_id.clone(),
-                                changes.as_ref().clone(),
-                                /*reason*/ None,
-                                /*grant_root*/ None,
-                            )
-                            .await
-                        },
-                    )
-                    .await
+                    with_cached_approval(&self.services, "apply_patch", action.cache_keys(), ask)
+                        .await
                 }
             }
             ApprovalAction::McpToolCall { .. } => {

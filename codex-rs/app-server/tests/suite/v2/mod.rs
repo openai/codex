@@ -199,3 +199,9 @@ mod workspace_routing;
 
 mod user_verification;
 mod user_verification_mcp;
+
+fn local_file(path: &std::path::Path) -> codex_utils_path_uri::EnvironmentPathUri {
+    let path =
+        codex_utils_path_uri::PathUri::from_host_native_path(path).expect("absolute test path");
+    codex_utils_path_uri::EnvironmentPathUri::new("local".into(), path).expect("local file URI")
+}

@@ -36,3 +36,15 @@ impl RegisteredPath {
         EnvironmentPathUri::new(self.environment_id.to_string(), path).ok()
     }
 }
+
+impl PathUri {
+    /// Unlike `relative_path_from`, this can reach a sibling through `..`.
+    /// Only return text that resolves to the exact file, even under a byte-valued cwd.
+    pub fn relative_path_to(&self, path: &PathUri) -> Option<String> {
+        let mut dir = self.to_url();
+        dir.path_segments_mut().ok()?.pop_if_empty().push("");
+        let relative = dir.make_relative(&path.0)?;
+        let name = urlencoding::decode(&relative).ok()?;
+        (!name.is_empty() && self.join(&name).ok()?.0 == path.0).then(|| name.into_owned())
+    }
+}

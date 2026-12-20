@@ -6580,7 +6580,7 @@ async fn thread_resume_replays_pending_file_change_request_approval() -> Result<
     let expected_file_change = ThreadItemPayload::FileChange {
         id: "patch-call".to_string(),
         changes: vec![codex_app_server_protocol::FileUpdateChange {
-            path_uri: None,
+            path_uri: Some(super::local_file(&expected_readme_path)),
             path: expected_readme_path.to_string_lossy().into_owned(),
             kind: PatchChangeKind::Add,
             diff: "new line\n".to_string(),

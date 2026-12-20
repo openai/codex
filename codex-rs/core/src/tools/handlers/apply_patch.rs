@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 use std::io;
 use std::path::Path;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
@@ -18,7 +17,6 @@ use crate::safety::PatchPolicyMatcher;
 use crate::safety::PatchSandboxRoute;
 use crate::session::session::Session;
 use crate::session::step_context::StepContext;
-use crate::session::turn_context::TurnContext;
 use crate::session::turn_context::TurnEnvironment;
 use crate::tools::context::ApplyPatchToolOutput;
 use crate::tools::context::SharedTurnDiffTracker;
@@ -62,6 +60,7 @@ use codex_sandboxing::policy_transforms::normalize_additional_permissions_with_c
 use codex_tools::ToolName;
 use codex_tools::ToolSpec;
 use codex_utils_path_uri::PathUri;
+use codex_utils_path_uri::RegisteredPath;
 
 const APPLY_PATCH_ARGUMENT_DIFF_BUFFER_INTERVAL: Duration = Duration::from_millis(500);
 
@@ -88,11 +87,12 @@ struct ApplyPatchArgumentDiffConsumer {
 impl ToolArgumentDiffConsumer for ApplyPatchArgumentDiffConsumer {
     fn consume_diff(
         &mut self,
-        turn: &TurnContext,
+        step: &StepContext,
         call_id: String,
         diff: &str,
     ) -> Option<EventMsg> {
-        if !turn
+        if !step
+            .turn
             .config
             .features
             .enabled(Feature::ApplyPatchStreamingEvents)
@@ -100,7 +100,7 @@ impl ToolArgumentDiffConsumer for ApplyPatchArgumentDiffConsumer {
             return None;
         }
 
-        self.push_delta(call_id, diff)
+        self.push_delta(step, call_id, diff)
             .map(EventMsg::PatchApplyUpdated)
     }
 
@@ -111,14 +111,29 @@ impl ToolArgumentDiffConsumer for ApplyPatchArgumentDiffConsumer {
 }
 
 impl ApplyPatchArgumentDiffConsumer {
-    fn push_delta(&mut self, call_id: String, delta: &str) -> Option<PatchApplyUpdatedEvent> {
+    fn push_delta(
+        &mut self,
+        step: &StepContext,
+        call_id: String,
+        delta: &str,
+    ) -> Option<PatchApplyUpdatedEvent> {
         let hunks = self.parser.push_delta(delta).ok()?;
         if hunks.is_empty() {
             return None;
         }
         let changes = convert_apply_patch_hunks_to_protocol(&hunks);
+        let environment_cwd = step
+            .environments
+            .resolve_env(self.parser.environment_id())
+            .ok()
+            .map(|environment| {
+                RegisteredPath::new(
+                    environment.selection.environment_id.clone(),
+                    environment.cwd().clone(),
+                )
+            });
         let event = PatchApplyUpdatedEvent {
-            environment_cwd: None,
+            environment_cwd,
             call_id,
             changes,
         };
@@ -153,11 +168,11 @@ impl ApplyPatchArgumentDiffConsumer {
     }
 }
 
-fn convert_apply_patch_hunks_to_protocol(hunks: &[Hunk]) -> HashMap<PathBuf, FileChange> {
+fn convert_apply_patch_hunks_to_protocol(hunks: &[Hunk]) -> HashMap<String, FileChange> {
     hunks
         .iter()
         .map(|hunk| {
-            let path = hunk_source_path(hunk).to_path_buf();
+            let path = hunk_source_path(hunk).to_string_lossy().into_owned();
             let change = match hunk {
                 Hunk::AddFile { contents, .. } => FileChange::Add {
                     content: contents.clone(),
@@ -667,7 +682,7 @@ fn prepare_verified_patch(
         &matching,
         &action,
     )?;
-    let changes = convert_apply_patch_to_protocol(&action);
+    let changes = convert_apply_patch_to_protocol(&action)?;
     Ok(ApplyPatchRequest {
         turn_environment,
         action,
@@ -683,14 +698,17 @@ async fn execute_prepared_patch(
     tracker: Option<&SharedTurnDiffTracker>,
     tool_ctx: ToolCtx,
 ) -> Result<String, FunctionCallError> {
-    let emitter = ToolEmitter::apply_patch_for_environment(
-        request.changes.as_ref().clone(),
-        matches!(
+    let emitter = ToolEmitter::ApplyPatch {
+        changes: Arc::clone(&request.changes),
+        auto_approved: matches!(
             request.exec_approval_requirement,
             ExecApprovalRequirement::Skip { .. }
         ),
-        request.turn_environment.selection.environment_id.clone(),
-    );
+        cwd: RegisteredPath::new(
+            request.turn_environment.selection.environment_id.clone(),
+            request.action.cwd.clone(),
+        ),
+    };
     let event_ctx = ToolEventCtx::new(
         tool_ctx.session.as_ref(),
         tool_ctx.step_context.turn.as_ref(),
@@ -710,13 +728,6 @@ async fn execute_prepared_patch(
         Ok(output) => (Ok(output.exec_output), Some(output.delta)),
         Err(error) => (Err(error), Some(runtime.committed_delta().clone())),
     };
-    let event_ctx = ToolEventCtx::new(
-        tool_ctx.session.as_ref(),
-        tool_ctx.step_context.turn.as_ref(),
-        &tool_ctx.step_context.settings.model_info,
-        &tool_ctx.call_id,
-        tracker,
-    );
     emitter.finish(event_ctx, result, delta.as_ref()).await
 }
 

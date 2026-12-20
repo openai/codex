@@ -45,6 +45,7 @@ use codex_protocol::user_input::UserInput;
 use codex_sandboxing::linux::CODEX_LINUX_SANDBOX_ARG0;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_path_uri::PathUri;
+use codex_utils_path_uri::RegisteredPath;
 use core_test_support::TestTargetOs;
 use core_test_support::assert_regex_match;
 use core_test_support::is_wine_exec_test_environment;
@@ -1813,6 +1814,11 @@ async fn apply_patch_custom_tool_streaming_emits_updated_changes() -> Result<()>
     })
     .await;
 
+    let selected = test.executor_environment().selection();
+    let cwd = RegisteredPath::new(selected.environment_id.clone(), selected.cwd.clone());
+    for update in &updates {
+        assert_eq!(update.environment_cwd.as_ref(), Some(&cwd));
+    }
     assert_eq!(
         updates
             .iter()
@@ -1825,7 +1831,7 @@ async fn apply_patch_custom_tool_streaming_emits_updated_changes() -> Result<()>
             .first()
             .expect("first update")
             .changes
-            .get(&std::path::PathBuf::from("streamed.txt")),
+            .get("streamed.txt"),
         Some(&codex_protocol::protocol::FileChange::Add {
             content: String::new(),
         })
@@ -1835,7 +1841,7 @@ async fn apply_patch_custom_tool_streaming_emits_updated_changes() -> Result<()>
             .last()
             .expect("last update")
             .changes
-            .get(&std::path::PathBuf::from("streamed.txt")),
+            .get("streamed.txt"),
         Some(&codex_protocol::protocol::FileChange::Add {
             content: "hello\nworld\n".to_string(),
         })
@@ -1878,6 +1884,13 @@ async fn apply_patch_exec_command_heredoc_with_cd_emits_turn_diff() -> Result<()
 
     submit_without_wait(&harness, "apply via shell heredoc with cd").await?;
 
+    let patch_cwd = RegisteredPath::new(
+        test.executor_environment()
+            .selection()
+            .environment_id
+            .clone(),
+        test.workspace_path_uri("sub")?,
+    );
     let mut saw_turn_diff = None;
     let mut saw_patch_begin = false;
     let mut patch_end_success = None;
@@ -1885,10 +1898,12 @@ async fn apply_patch_exec_command_heredoc_with_cd_emits_turn_diff() -> Result<()
         EventMsg::PatchApplyBegin(begin) => {
             saw_patch_begin = true;
             assert_eq!(begin.call_id, call_id);
+            assert_eq!(begin.environment_cwd.as_ref(), Some(&patch_cwd));
             false
         }
         EventMsg::PatchApplyEnd(end) => {
             assert_eq!(end.call_id, call_id);
+            assert_eq!(end.environment_cwd.as_ref(), Some(&patch_cwd));
             patch_end_success = Some(end.success);
             false
         }

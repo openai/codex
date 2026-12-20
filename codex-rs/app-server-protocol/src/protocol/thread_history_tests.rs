@@ -1663,7 +1663,7 @@ fn reconstructs_declined_exec_and_patch_items() {
             stderr: "patch rejected by user".into(),
             success: false,
             changes: [(
-                PathBuf::from("README.md"),
+                "README.md".into(),
                 codex_protocol::protocol::FileChange::Add {
                     content: "hello\n".into(),
                 },
@@ -2137,7 +2137,7 @@ fn patch_apply_begin_records_file_change() {
             turn_id: turn_id.to_string(),
             auto_approved: false,
             changes: [(
-                PathBuf::from("README.md"),
+                "README.md".into(),
                 codex_protocol::protocol::FileChange::Add {
                     content: "hello\n".into(),
                 },
@@ -2192,7 +2192,7 @@ fn apply_patch_approval_request_records_file_change() {
             turn_id: turn_id.to_string(),
             started_at_ms: 1_250,
             changes: [(
-                PathBuf::from("README.md"),
+                "README.md".into(),
                 codex_protocol::protocol::FileChange::Add {
                     content: "hello\n".into(),
                 },
