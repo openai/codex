@@ -1,8 +1,11 @@
-//! Account details shared by startup and fresh threads, resolved by the connected server.
+//! Account requests and display details for the connected app server.
 
 use super::*;
 use crate::config_update::EffectiveConfig;
 use codex_app_server_protocol::ConfigReadParams;
+use codex_app_server_protocol::GetAccountRateLimitsParams;
+use codex_app_server_protocol::GetAuthStatusParams;
+use codex_app_server_protocol::GetAuthStatusResponse;
 use codex_model_provider_info::OPENAI_PROVIDER_ID;
 use codex_model_provider_info::built_in_model_providers;
 
@@ -111,4 +114,43 @@ impl AppServerSession {
         }
         Ok(response.into())
     }
+}
+
+pub(crate) async fn read_account(
+    server: &AppServerRequestHandle,
+    request_id: RequestId,
+) -> Result<GetAccountResponse, TypedRequestError> {
+    server
+        .request_typed(ClientRequest::GetAccount {
+            request_id,
+            params: GetAccountParams {
+                refresh_token: false,
+            },
+        })
+        .await
+}
+
+pub(crate) async fn read_auth_status_with_token(
+    server: &AppServerRequestHandle,
+    refresh_token: bool,
+) -> Result<GetAuthStatusResponse, TypedRequestError> {
+    server
+        .request_typed(ClientRequest::GetAuthStatus {
+            request_id: RequestId::String(Uuid::new_v4().to_string()),
+            params: GetAuthStatusParams {
+                include_token: Some(true),
+                refresh_token: Some(refresh_token),
+            },
+        })
+        .await
+}
+
+pub(crate) async fn read_rate_limits(
+    server: &AppServerRequestHandle,
+    request_id: RequestId,
+    params: Option<GetAccountRateLimitsParams>,
+) -> Result<GetAccountRateLimitsResponse, TypedRequestError> {
+    server
+        .request_typed(ClientRequest::GetAccountRateLimits { request_id, params })
+        .await
 }

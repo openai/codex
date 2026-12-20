@@ -1143,11 +1143,10 @@ async fn fetch_account_rate_limits(
 ) -> Result<GetAccountRateLimitsResponse, RateLimitReadError> {
     let request_id = RequestId::String(format!("account-rate-limits-{}", Uuid::new_v4()));
     let read = |params| {
-        request_handle.request_typed::<GetAccountRateLimitsResponse>(
-            ClientRequest::GetAccountRateLimits {
-                request_id: request_id.clone(),
-                params,
-            },
+        crate::app_server_session::account::read_rate_limits(
+            &request_handle,
+            request_id.clone(),
+            params,
         )
     };
     let response = match read(Some(params)).await {

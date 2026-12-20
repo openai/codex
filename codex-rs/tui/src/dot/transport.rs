@@ -25,10 +25,7 @@ use chrono::DateTime;
 use chrono::Utc;
 use codex_app_server_client::AppServerRequestHandle;
 use codex_app_server_protocol::AuthMode;
-use codex_app_server_protocol::ClientRequest;
-use codex_app_server_protocol::GetAuthStatusParams;
 use codex_app_server_protocol::GetAuthStatusResponse;
-use codex_app_server_protocol::RequestId;
 use codex_backend_client::AccountsCheckResponse;
 use codex_http_client::ClientRouteClass;
 use codex_http_client::RequestBuilder;
@@ -371,16 +368,11 @@ impl Client {
     }
 
     async fn check_server_login(&self, server: &AppServerRequestHandle) -> Result<()> {
-        let status: GetAuthStatusResponse = server
-            .request_typed(ClientRequest::GetAuthStatus {
-                request_id: RequestId::String(Uuid::new_v4().to_string()),
-                params: GetAuthStatusParams {
-                    include_token: Some(true),
-                    refresh_token: Some(false),
-                },
-            })
-            .await
-            .context("Could not check the active account")?;
+        let status = crate::app_server_session::account::read_auth_status_with_token(
+            server, /*refresh_token*/ false,
+        )
+        .await
+        .context("Could not check the active account")?;
         if status.requires_openai_auth == Some(false) {
             bail!("The active model provider does not expose the app-server's ChatGPT login");
         }
