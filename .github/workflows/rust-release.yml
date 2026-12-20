@@ -122,8 +122,6 @@ jobs:
             artifact_name: x86_64-apple-darwin-app-server
             binaries: "codex-app-server codex-code-mode-host codex-exec-server"
             build_dmg: "false"
-          # Pin the toolchain and static musl packages to the pre-amd64v3 image.
-          # Both bundles must run on x86-64 machines without AVX or BMI2.
           - runner: ubuntu-24.04
             target: x86_64-unknown-linux-musl
             bundle: primary
@@ -136,6 +134,10 @@ jobs:
             artifact_name: x86_64-unknown-linux-musl-app-server
             binaries: "codex-app-server codex-code-mode-host codex-exec-server"
             build_dmg: "false"
+          # Override both Cargo bundles. Optional Bazel builds keep the standard runner.
+          - target: x86_64-unknown-linux-musl
+            build-system: cargo
+            runner: ${{ github.repository == 'openai/codex' && 'codex-linux-x64-xl' || 'ubuntu-24.04' }}
           - runner: ${{ github.event.repository.name }}-linux-arm64
             target: aarch64-unknown-linux-musl
             bundle: primary
@@ -153,6 +155,18 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
+      - name: Require Ubuntu 24.04 for Linux x86-64 musl
+        if: matrix.target == 'x86_64-unknown-linux-musl' && matrix.build-system == 'cargo'
+        shell: bash
+        run: |
+          # Newer images may ship amd64v3 static libraries requiring AVX or BMI2.
+          unset ID VERSION_ID
+          source /etc/os-release
+          echo "Runner distribution: ${ID:-unknown} ${VERSION_ID:-unknown}"
+          if [[ "${ID:-}" != ubuntu || "${VERSION_ID:-}" != 24.04 ]]; then
+            echo "::error::Linux x86-64 musl releases require Ubuntu 24.04."
+            exit 1
+          fi
       - name: Print runner specs (Linux)
         if: ${{ runner.os == 'Linux' }}
         shell: bash
@@ -338,6 +352,37 @@ jobs:
               exit 1
             fi
             grep -q 'Not logged in' "$CODEX_HOME/exec.log"
+          done
+
+      - name: Check x86-64 app-server startup without AVX or BMI2
+        if: matrix.target == 'x86_64-unknown-linux-musl' && matrix.bundle == 'app-server' && matrix.build-system == 'cargo'
+        shell: bash
+        run: |
+          sudo apt-get install -y --no-install-recommends qemu-user
+          cd target/x86_64-unknown-linux-musl/release
+          # Strip qemu64 to the x86-64 baseline. Both Intel models support SSE4.2 and POPCNT.
+          for cpu in qemu64,-sse3,-cx16,-lahf-lm,-svm Nehalem SandyBridge; do
+            echo "Checking codex-app-server on $cpu"
+            CODEX_HOME="$(mktemp -d "$HOME/codex-smoke.XXXXXX")"
+            export CODEX_HOME
+            timeout 60 python3 - "$cpu" <<'PY'
+          import json
+          import subprocess
+          import sys
+
+          command = ["qemu-x86_64", "-cpu", sys.argv[1], "./codex-app-server"]
+          with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as server:
+              request = {"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "smoke", "version": "0"}}}
+              print(json.dumps(request), file=server.stdin, flush=True)
+              # Keep stdin open until the response. EOF triggers shutdown.
+              replies = map(json.loads, server.stdout)
+              reply = next((r for r in replies if r.get("id") == 1), {})
+              if not reply.get("result", {}).get("userAgent"):
+                  sys.exit(f"Unexpected initialize response: {reply}")
+              server.communicate()
+              if server.returncode:
+                  sys.exit(f"Unexpected app-server exit status: {server.returncode}")
+          PY
           done
 
       - name: Suffix Bazel artifact filenames
