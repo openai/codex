@@ -107,6 +107,12 @@ pub(crate) async fn record_completed_response_item_with_finalized_facts(
     if let Some(handoff) = crate::agent::control::guardian_mcp_handoff(sess, step_context, item) {
         metadata.get_or_insert_default().guardian_mcp_handoff = Some(handoff);
     }
+    if let ResponseItem::Message { role, .. } = item
+        && role == "assistant"
+        && let Some(format) = step_context.message_renderer_format()
+    {
+        metadata.get_or_insert_default().content_format = Some(format);
+    }
     sess.record_annotated_conversation_items(
         turn_context,
         &step_context.settings.model_info,

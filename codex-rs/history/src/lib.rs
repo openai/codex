@@ -221,6 +221,10 @@ pub struct CodexHarnessMetadata {
     /// Sender context captured by the host when this task message was accepted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sender_user_messages: Option<Box<SenderUserMessages>>,
+    /// Format of the original assistant text, before rendering.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub content_format: Option<codex_protocol::items::AgentMessageFormat>,
 }
 
 /// Facts that connect an ordinary accepted input to its originating realtime frames.
