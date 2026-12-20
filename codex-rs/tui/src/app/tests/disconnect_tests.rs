@@ -16,6 +16,9 @@ use serde_json::json;
 use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::Message;
 
+#[path = "background_reconnect_tests.rs"]
+mod background_reconnect;
+
 pub(super) fn normalize_reconnect_status(popup: &str) -> String {
     let status =
         regex_lite::Regex::new(r"(?m)^[•◦] (Reconnecting to server…) \([\dhms ]+\)").unwrap();

@@ -1666,16 +1666,22 @@ impl App {
     ) {
         let preserve_in_flight_turn = !self.chat_widget.is_read_only_view()
             && self.active_turn_id_for_thread(thread_id).await.is_some();
-        self.reconcile_saved_session_input(thread_id, &mut input)
+        let confirmed = self
+            .reconcile_saved_session_input(thread_id, &mut input)
             .await;
-        // Missing receipts must not turn a previously submitted steer into unsent input.
-        input.reconnect_pending |= !preserve_in_flight_turn && !input.pending_steers.is_empty();
-        self.chat_widget.restore_thread_input_state(
-            Some(input),
-            ThreadInputStateRestoreMode {
-                preserve_in_flight_turn,
-            },
-        );
+        if input.reconnect_pending {
+            self.chat_widget
+                .restore_reconnected_input(Some(input), &confirmed);
+        } else {
+            // Missing receipts must not turn a previously submitted steer into unsent input.
+            input.reconnect_pending |= !preserve_in_flight_turn && !input.pending_steers.is_empty();
+            self.chat_widget.restore_thread_input_state(
+                Some(input),
+                ThreadInputStateRestoreMode {
+                    preserve_in_flight_turn,
+                },
+            );
+        }
         if let Some(settings) = pending_settings {
             self.chat_widget.on_thread_settings_updated(settings);
         }

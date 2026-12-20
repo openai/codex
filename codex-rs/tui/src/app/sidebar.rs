@@ -63,6 +63,7 @@ pub(super) enum CreationState {
 }
 
 pub(super) struct SideCreation {
+    pub(super) saved: Option<tokio::sync::oneshot::Receiver<super::ThreadSessionState>>,
     pub(super) owner: crate::backend_id::BackendId,
     pub(super) state: CreationState,
     pub(super) message: Option<crate::chatwidget::UserMessage>,
@@ -538,7 +539,7 @@ impl SidebarPane {
         }
     }
 
-    fn add_tab(&mut self, id: ThreadId) {
+    pub(super) fn add_tab(&mut self, id: ThreadId) {
         if !self.tabs.contains(&SidebarTab::Chat(id)) {
             if self.chat_tabs().choice_index(id).is_none() {
                 let selection = self.input_state().choice;

@@ -931,21 +931,25 @@ impl App {
                 );
                 return Ok(AppRunControl::Continue);
             };
-            let Some(destination_slot) = backends.listening_slot(owner) else {
+            let Some(destination_slot) = backends.slot(owner) else {
                 self.add_session_picker_error(
                     "The connection for this conversation is unavailable. Open the session picker again.".into(),
                 );
                 return Ok(AppRunControl::Continue);
             };
+            let available = backends.accepts_requests(destination_slot);
             let destination = backends.session_at_mut(destination_slot);
             self.cancel_cloud_inventory_refresh(destination).await;
-            let enabled_at_startup = self.chat_widget.statusline_feature_enabled;
-            let warm = match self
-                .prepare_loaded_root(tui, destination, key, &settings, /*picker*/ true)
-                .await
-            {
-                Ok(warm) => warm,
-                Err(control) => return Ok(control),
+            let warm = if available {
+                match self
+                    .prepare_loaded_root(tui, destination, key, &settings, /*picker*/ true)
+                    .await
+                {
+                    Ok(warm) => warm,
+                    Err(control) => return Ok(control),
+                }
+            } else {
+                None
             };
             if let Some(prepared) = warm
                 && let Some(_handoff) = self
@@ -967,24 +971,20 @@ impl App {
                 self.bind_backend_workspace(destination, self.config.cwd.to_path_buf());
                 return Ok(AppRunControl::Continue);
             }
-            let prepare = async {
-                let mut bootstrap = destination.bootstrap(&settings.config).await?;
-                bootstrap
-                    .check_managed_statusline(destination, enabled_at_startup)
-                    .await;
-                Ok::<_, color_eyre::Report>(bootstrap)
-            };
-            let bootstrap = match self.wait_for_opening_task(tui, prepare).await {
+            let bootstrap = match self
+                .bootstrap_for_backend_switch(tui, backends, destination_slot, &settings)
+                .await
+            {
                 Ok(bootstrap) => bootstrap,
                 Err(error) if error.is::<super::cloud_open::Canceled>() => {
                     return Ok(AppRunControl::Continue);
                 }
                 Err(error) => {
-                    let message = format!("Failed to prepare the conversation: {error}");
-                    self.add_session_picker_error(message);
+                    self.add_session_picker_error(error.to_string());
                     return Ok(AppRunControl::Continue);
                 }
             };
+            let destination = backends.session_at_mut(destination_slot);
             let prepared = match self
                 .prepare_target_session(tui, destination, &target, ResumeSource::Backend(&settings))
                 .await

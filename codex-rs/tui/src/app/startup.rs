@@ -1680,9 +1680,9 @@ See the Codex keymap documentation for supported actions and examples."
         }
 
         let mut parked_side_completions = HashMap::<_, Vec<AppEvent>>::new();
+        let mut previous_owner = app.selected_backend_id();
         let mut previous_view = app.chat_widget.view_id().clone();
         let update_shutdown = CancellationToken::new();
-        let mut notice_owner = app.selected_backend_id();
         let mut notice_poll_at = tokio::time::Instant::now() + Duration::from_secs(60);
         let mut notice_fetch: Option<
             futures::future::BoxFuture<
@@ -1691,7 +1691,7 @@ See the Codex keymap documentation for supported actions and examples."
             >,
         > = Some(Box::pin(crate::gateway_organization_notice::read(
             backends
-                .session_at(backends.registered_slot(notice_owner))
+                .session_at(backends.registered_slot(previous_owner))
                 .request_handle(),
         )));
         let mut displayed_notice = None;
@@ -1734,8 +1734,12 @@ See the Codex keymap documentation for supported actions and examples."
                 let displayed_owner = app.selected_backend_id();
                 let displayed_session = backends.registered_slot(displayed_owner);
                 app.refresh_model_policy(backends.session_at(displayed_session));
-                if notice_owner != displayed_owner {
-                    notice_owner = displayed_owner;
+                if previous_owner != displayed_owner {
+                    let slot = backends.registered_slot(previous_owner);
+                    if reconnect.take().is_some() || !backends.accepts_requests(slot) {
+                        app.backend_disconnected(&mut backends, previous_owner);
+                    }
+                    previous_owner = displayed_owner;
                     app.chat_widget
                         .sync_gateway_organization_notice(/*notice*/ None);
                     displayed_notice = None;
@@ -1743,6 +1747,11 @@ See the Codex keymap documentation for supported actions and examples."
                     notice_fetch = Some(Box::pin(crate::gateway_organization_notice::read(
                         backends.session_at(displayed_session).request_handle(),
                     )));
+                }
+                if app.chat_widget.view_id() != &previous_view
+                    && let Some(parent) = app.sidebar_parent()
+                {
+                    app.recover_parked_fork(parent).await;
                 }
                 if let Some(params) = app
                     .chat_widget
@@ -1889,7 +1898,7 @@ See the Codex keymap documentation for supported actions and examples."
                         }
                         attempt.await
                     });
-                    reconnect = Some((displayed_owner, future));
+                    reconnect = Some(future);
                 }
                 if let Err(err) = app.protect_new_view_input(&mut previous_view, tui, &app_event_rx)
                 {
@@ -2248,16 +2257,25 @@ See the Codex keymap documentation for supported actions and examples."
                             app.handle_exit_mode(backends.session_at_mut(displayed_session), ExitMode::ShutdownFirst).await
                         }
                     }
-                    (owner, app_server_event) = backends.next_event(displayed_owner, paused_backend) => {
+                    update = backends.next_update(displayed_owner, paused_backend) => {
+                        use super::backend_sessions::BackendUpdate;
+                        let (owner, app_server_event) = match update {
+                            BackendUpdate::Reconnected(owner, result) => {
+                                if let Ok(connected) = result {
+                                    app.finish_background_reconnect(&mut backends, owner, *connected).await;
+                                    tui.frame_requester().schedule_frame();
+                                }
+                                continue;
+                            }
+                            BackendUpdate::Event(owner, event) => (owner, event),
+                        };
                         match app_server_event {
                             Some(event) if app.defer_side_startup_notification(&event) => {
                                 backends.defer_side_startup(event);
                             }
                             Some(event) if owner != displayed_owner || !app.reconnect.offline => {
                                 if matches!(&event.event, codex_app_server_client::AppServerEvent::Disconnected { .. }) {
-                                    app.disconnect_backend(owner);
-                                    app.cancel_dynamic_tools_for_backend(owner);
-                                    app.cancel_agents_overview_refresh(owner);
+                                    app.backend_disconnected(&mut backends, owner);
                                 }
                                 if let Some(slot) = backends.slot(owner) {
                                     match event {
@@ -2282,10 +2300,7 @@ See the Codex keymap documentation for supported actions and examples."
                             }
                             Some(_) => {}
                             None => {
-                                app.disconnect_backend(owner);
-                                app.cancel_dynamic_tools_for_backend(owner);
-                                app.cancel_agents_overview_refresh(owner);
-                                app.reset_agents_overview_discovery(owner);
+                                app.backend_disconnected(&mut backends, owner);
                                 if owner == displayed_owner {
                                     if app.reconnect.offline && app.pending_startup_thread_start {
                                         reconnect = None;
@@ -2325,13 +2340,9 @@ See the Codex keymap documentation for supported actions and examples."
                             Err(err) => break Err(err),
                         }
                     }
-                    (reconnect_owner, result) = async { match reconnect.as_mut() { Some((owner, future)) => (*owner, future.await), None => std::future::pending().await } }, if reconnect.is_some() && !has_pending_app_events => {
+                    result = async { match reconnect.as_mut() { Some(future) => future.await, None => std::future::pending().await } }, if reconnect.is_some() && !has_pending_app_events => {
                         reconnect = None;
                         match result {
-                            Ok(connected) if reconnect_owner != displayed_owner => {
-                                let _ = connected.session.shutdown().await;
-                            }
-                            Err(_) if reconnect_owner != displayed_owner => {}
                             Ok(connected) => {
                                 if let Err(err) = Box::pin(app.finish_reconnect(tui, backends.session_at_mut(displayed_session), &mut app_event_rx, connected, CODEX_CLI_VERSION)).await {
                                     break Err(err);

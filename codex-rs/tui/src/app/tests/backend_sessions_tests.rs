@@ -106,6 +106,7 @@ async fn backend_sessions_parked_request_does_not_hide_disconnect() -> Result<()
     let mut app = make_test_app().await;
     app.bind_test_backend(displayed_id);
     app.sidebar_mut().creation = Some(sidebar::SideCreation {
+        saved: None,
         owner: background_id,
         state: sidebar::CreationState::Waiting {
             request: uuid::Uuid::new_v4(),

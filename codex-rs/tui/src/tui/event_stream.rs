@@ -405,6 +405,44 @@ impl<S: EventSource + Default + Unpin> TuiEventStream<S> {
         cancel: impl Fn(crossterm::event::KeyEvent) -> bool,
         sends: impl Fn(crossterm::event::KeyEvent) -> bool,
     ) {
+        self.wait_for_cancel_key(|key, _| cancel(key), sends).await;
+    }
+
+    /// Never let Escape overtake an earlier Enter or paste and replay it into the old editor.
+    pub(crate) async fn wait_for_selection_escape(&mut self) {
+        use crossterm::event::KeyCode;
+        use crossterm::event::KeyEventKind;
+
+        self.wait_for_cancel_key(
+            |key, pending| {
+                key.kind == KeyEventKind::Press
+                    && crate::key_hint::plain(KeyCode::Esc).is_press(key)
+                    && pending.iter().all(|input| match input {
+                        TerminalInput::Event(Event::Key(key)) => key.kind == KeyEventKind::Release,
+                        TerminalInput::Event(Event::Mouse(mouse)) => {
+                            mouse.kind == MouseEventKind::Moved
+                        }
+                        TerminalInput::Event(
+                            Event::FocusGained
+                            | Event::FocusLost
+                            | Event::Resize(..)
+                            | Event::CellSize(..),
+                        ) => true,
+                        TerminalInput::Event(Event::Paste(_)) | TerminalInput::SelectMention => {
+                            false
+                        }
+                    })
+            },
+            |_| false,
+        )
+        .await;
+    }
+
+    async fn wait_for_cancel_key(
+        &mut self,
+        cancel: impl Fn(crossterm::event::KeyEvent, &VecDeque<TerminalInput<Event>>) -> bool,
+        sends: impl Fn(crossterm::event::KeyEvent) -> bool,
+    ) {
         std::future::poll_fn(|cx| {
             let mut state = self
                 .broker
@@ -426,7 +464,7 @@ impl<S: EventSource + Default + Unpin> TuiEventStream<S> {
                     return Poll::Pending;
                 }
                 if let Poll::Ready(Some(Ok(event))) = std::mem::replace(next, Poll::Pending) {
-                    if matches!(event, Event::Key(key) if cancel(key)) {
+                    if matches!(event, Event::Key(key) if cancel(key, &state.pending_input)) {
                         // A previous Enter must not submit the restored draft.
                         state.pending_input.retain_mut(|e| {
                             let TerminalInput::Event(Event::Key(key)) = e else {
@@ -805,6 +843,39 @@ mod tests {
         ];
         reports.retain(|kind| should_forward_mouse(*kind, /*capture_disabled*/ true));
         assert_eq!(reports, [Kind::ScrollUp, Kind::ScrollDown]);
+    }
+
+    #[tokio::test]
+    async fn selection_escape_does_not_overtake_input() {
+        use crossterm::event::KeyEventKind;
+        use futures::FutureExt;
+
+        let (broker, handle, _draw_tx, draw_rx, focused) = setup();
+        let mut stream = make_stream(broker, draw_rx, focused);
+        let mut release = KeyEvent::from(KeyCode::Enter);
+        release.kind = KeyEventKind::Release;
+        let escape = KeyEvent::from(KeyCode::Esc);
+        handle.send(Ok(Event::Key(release)));
+        handle.send(Ok(Event::Key(escape)));
+        assert_eq!(stream.wait_for_selection_escape().now_or_never(), Some(()));
+        assert!(matches!(stream.next().await, Some(TuiEvent::Key(k)) if k == release));
+
+        for event in [
+            Event::Key(KeyCode::Enter.into()),
+            Event::Paste("draft".into()),
+        ] {
+            handle.send(Ok(event.clone()));
+            handle.send(Ok(Event::Key(escape)));
+            assert_eq!(stream.wait_for_selection_escape().now_or_never(), None);
+            match (event, stream.next().await) {
+                (Event::Key(expected), Some(TuiEvent::Key(actual))) => assert_eq!(expected, actual),
+                (Event::Paste(expected), Some(TuiEvent::Paste(actual))) => {
+                    assert_eq!(expected, actual)
+                }
+                _ => panic!("lost input before Escape"),
+            }
+            assert!(matches!(stream.next().await, Some(TuiEvent::Key(k)) if k == escape));
+        }
     }
 
     #[tokio::test]

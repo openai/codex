@@ -2334,6 +2334,7 @@ async fn sidebar_chooser_preserves_the_parent_draft_and_starts_a_side_chat() -> 
         .insert(sibling, crate::app::side::SideThreadState::new(parent));
     let request = uuid::Uuid::new_v4();
     app.sidebar_mut().creation = Some(crate::app::sidebar::SideCreation {
+        saved: None,
         owner: server.backend_id(),
         state: crate::app::sidebar::CreationState::Waiting {
             request,

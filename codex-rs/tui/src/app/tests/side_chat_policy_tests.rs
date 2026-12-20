@@ -396,7 +396,8 @@ async fn fork_saved_chat(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_parked_side_chat_finishes_on_its_original_backend() -> Result<()> {
-    check_background_side_chat(SideDeparture::Parent).await
+    check_background_side_chat(SideDeparture::Parent).await?;
+    check_background_side_chat(SideDeparture::ParkedFork).await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -415,6 +416,7 @@ async fn leaving_a_selected_side_for_another_root_preserves_its_editor() -> Resu
 }
 
 enum SideDeparture {
+    ParkedFork,
     Parent,
     Child,
     Lagged,
@@ -424,6 +426,7 @@ enum SideDeparture {
 async fn check_background_side_chat(departure: SideDeparture) -> Result<()> {
     use crate::app::backend_sessions::BackendSessions;
 
+    let parked = matches!(departure, SideDeparture::ParkedFork);
     let reconnected = matches!(departure, SideDeparture::Reconnected);
     let lagged = matches!(departure, SideDeparture::Lagged);
     let (mut app, mut events, _ops) = make_test_app_with_channels().await;
@@ -459,6 +462,23 @@ async fn check_background_side_chat(departure: SideDeparture) -> Result<()> {
         let event = time::timeout(Duration::from_secs(5), events.recv())
             .await?
             .expect("side creation");
+        if parked && matches!(event, AppEvent::SideCreated { .. }) {
+            app.bind_test_backend(other_owner);
+            let mut old = source.request_view();
+            app.install_reconnected_session(&mut old, source, /*archived_thread*/ None)
+                .await;
+            source = old;
+            app.bind_test_backend(owner);
+            app.recover_parked_fork(parent).await;
+            boxed_future!(app.handle_event(&mut tui, &mut source, event)).await?;
+            let child = app.side_thread_for_parent(parent).expect("recovered side");
+            assert_eq!(app.active_thread_id(), Some(parent));
+            assert!(app.should_attach_live_thread_for_selection(child));
+            app.step_sidebar_tab(&mut tui, &mut source, /*step*/ 1)
+                .await?;
+            assert!(!app.should_attach_live_thread_for_selection(child));
+            break;
+        }
         boxed_future!(app.handle_event(&mut tui, &mut source, event)).await?;
     }
     let child = app.side_thread_for_parent(parent).unwrap();

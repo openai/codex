@@ -2386,11 +2386,13 @@ impl App {
                     let reconcile_input = refreshing_history
                         || !input.pending_steers.is_empty()
                         || input.has_unconfirmed_messages();
+                    let reconnect_pending = input.reconnect_pending;
                     if reconcile_input {
                         input.reconcile_confirmed_messages(&confirmed_message_ids);
                         input.reconnect_pending |= refreshing_history || !resumed_turn_running;
                     }
                     if refreshing_history
+                        || reconnect_pending
                         || (reconcile_input && view.is_interactive() && !resumed_turn_running)
                     {
                         self.chat_widget
