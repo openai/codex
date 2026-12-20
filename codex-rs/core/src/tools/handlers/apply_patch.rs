@@ -698,16 +698,30 @@ async fn execute_prepared_patch(
     tracker: Option<&SharedTurnDiffTracker>,
     tool_ctx: ToolCtx,
 ) -> Result<String, FunctionCallError> {
+    let environment_id = &request.turn_environment.selection.environment_id;
+    if let Some(tracker) = tracker {
+        let step = &tool_ctx.step_context;
+        let needs_root = {
+            let mut diff = tracker.lock().await;
+            diff.update_environment_count(step.environments.turn_environments().count());
+            diff.needs_display_root(environment_id)
+        };
+        if needs_root {
+            let roots = crate::session::turn::turn_diff_display_roots(step, environment_id)
+                .or_cancel(&tool_ctx.cancellation_token)
+                .await
+                .map_err(|_| FunctionCallError::Blocked("tool call cancelled".to_string()))?;
+            tracker.lock().await.update_environment_display_roots(roots);
+        }
+    }
+
     let emitter = ToolEmitter::ApplyPatch {
         changes: Arc::clone(&request.changes),
         auto_approved: matches!(
             request.exec_approval_requirement,
             ExecApprovalRequirement::Skip { .. }
         ),
-        cwd: RegisteredPath::new(
-            request.turn_environment.selection.environment_id.clone(),
-            request.action.cwd.clone(),
-        ),
+        cwd: RegisteredPath::new(environment_id.clone(), request.action.cwd.clone()),
     };
     let event_ctx = ToolEventCtx::new(
         tool_ctx.session.as_ref(),

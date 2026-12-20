@@ -111,6 +111,9 @@ async fn invalidated_tracker_suppresses_existing_diff() {
     tracker.track_delta("local", &add);
 
     tracker.invalidate();
+    tracker.update_environment_count(/*count*/ 2);
+    assert!(!tracker.needs_display_root("remote"));
+    tracker.track_delta("remote", &add);
     assert_eq!(tracker.file_edits(), None);
 
     assert_eq!(tracker.get_unified_diff(), None);
@@ -199,6 +202,10 @@ fn displays_foreign_paths_relative_to_their_environment_root() {
     );
 
     assert_eq!(tracker.display_path(&path), r"src\main.rs");
+
+    tracker.update_environment_count(/*count*/ 2);
+    tracker.update_environment_count(/*count*/ 1);
+    assert_eq!(tracker.display_path(&path), r"windows/src\main.rs");
 }
 
 #[tokio::test]
