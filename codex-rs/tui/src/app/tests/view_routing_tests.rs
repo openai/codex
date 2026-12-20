@@ -1993,7 +1993,7 @@ async fn parked_image_links_use_the_originating_workspace() -> Result<()> {
         let image = history_cell::new_view_image_tool_call(
             "view".into(),
             LegacyAppPathString::from_path(&path),
-            /*owner*/ None,
+            Some(&crate::test_support::local_image_uri(&path)),
         );
         let view = app.thread_views.get(key).unwrap();
         let event = view

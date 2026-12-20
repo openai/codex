@@ -259,6 +259,7 @@ async fn generated_image_from_an_older_page_follows_its_answer() {
         let image: ThreadItemPayload = serde_json::from_value(serde_json::json!({
             "type": "imageGeneration", "id": "image", "status": "completed",
             "revisedPrompt": "A drawing", "result": "", "savedPath": path,
+            "savedPathUri": crate::test_support::local_image_uri(&path),
         }))
         .unwrap();
         turn.items

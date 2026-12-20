@@ -65,6 +65,15 @@ fn generated_images_keep_the_label_without_linking_a_different_machine() {
             .iter()
             .any(|line| !line.hyperlinks.is_empty())
     };
+    let unowned = serde_json::from_value(serde_json::json!({
+        "id": "old", "status": "completed", "result": "",
+        "savedPath": if cfg!(windows) { "D:/work/report.png" } else { "/work/report.png" }
+    }))
+    .unwrap();
+    let unowned = new_image_generation_call(unowned, Some(PathConvention::native()));
+    assert!(!linked(&unowned));
+    assert_eq!(unowned.image_path(), None);
+
     let remote = saved("env://build/work/report.png", PathConvention::native());
     assert!(!linked(&remote));
     assert_eq!(remote.image_path(), None);
@@ -130,6 +139,7 @@ fn viewed_image_retains_original_path_in_details() {
             LegacyAppPathString::from_string(path),
             /*owner*/ None,
         );
+        assert_eq!(cell.image_path(), None);
         assert_eq!(
             cell.display_lines(/*width*/ 80)
                 .iter()
@@ -160,7 +170,7 @@ fn viewed_image_narrow_summary() {
     let mut cell = new_view_image_tool_call(
         "view".into(),
         LegacyAppPathString::from_path(&path),
-        /*owner*/ None,
+        Some(&crate::test_support::local_image_uri(&path)),
     );
     cell.link_local_image();
     let compact = cell.compact_hyperlink_lines(/*width*/ 32);

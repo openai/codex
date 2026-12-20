@@ -6,6 +6,7 @@ use codex_extension_api::ExtensionData;
 use codex_extension_api::ExtensionFuture;
 use codex_extension_api::ExtensionMetrics;
 use codex_extension_api::ExtensionRegistryBuilder;
+use codex_extension_api::LocalEnvironmentName;
 use codex_extension_api::ThreadLifecycleContributor;
 use codex_extension_api::ThreadOriginator;
 use codex_extension_api::ThreadStartInput;
@@ -93,9 +94,9 @@ impl<C> ToolContributor for ImageGenerationExtension<C> {
             ),
             config.save_root.clone(),
             thread_store.level_id().to_string(),
-            settings.gif_enabled,
+            settings,
             exposure,
-            settings.per_environment_context,
+            step_store.get::<LocalEnvironmentName>(),
             step_store
                 .get::<Arc<dyn ExtensionMetrics>>()
                 .map(|metrics| Arc::clone(metrics.as_ref())),

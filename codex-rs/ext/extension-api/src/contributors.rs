@@ -425,6 +425,10 @@ pub struct AccessedSelectedCapabilityRoot<'a> {
     pub fs: &'a dyn codex_file_system::EnvironmentAccess,
 }
 
+/// Name the model can use for host artifacts, only when the host is selected and ready.
+#[derive(Debug)]
+pub struct LocalEnvironmentName(pub String);
+
 /// Runtime inputs shared by preparation, tool construction, and later context consumers.
 #[derive(Clone, Copy)]
 pub struct StepPreparationInput<'a> {

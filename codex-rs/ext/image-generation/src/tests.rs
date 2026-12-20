@@ -37,6 +37,7 @@ use super::ImagegenArgs;
 use super::PreparedImageRequest;
 use super::imagegen_tool_spec;
 use super::request_for_call_args;
+use super::save_image_generation_result;
 use super::usage_limit_failure;
 use crate::IMAGE_GEN_NAMESPACE;
 use crate::IMAGEGEN_TOOL_NAME;
@@ -137,7 +138,13 @@ async fn referenced_files_record_the_exact_bytes_read_for_each_request() {
             input_images: inputs
                 .iter()
                 .map(|(path, bytes)| ImageGenerationInputImage {
-                    path_uri: None,
+                    path_uri: Some(
+                        codex_utils_path_uri::EnvironmentPathUri::new(
+                            environment.environment_id.clone(),
+                            PathUri::from_abs_path(path),
+                        )
+                        .expect("valid registered file"),
+                    ),
                     path: (*path).clone().into(),
                     sha256: format!("{:x}", Sha256::digest(bytes)),
                 })
@@ -565,8 +572,7 @@ async fn recent_image_fallback_requires_requested_count() {
 
 #[test]
 fn generated_output_returns_image_input_and_output_hint() {
-    let output_hint =
-        image_generation_output_hint("/tmp", "/tmp/call-1.png").expect("hint should fit");
+    let output_hint = image_generation_output_hint("/tmp/call-1.png").expect("hint should fit");
     let output = GeneratedImageOutput {
         result: Arc::from(RESULT),
         output_hint: Some(output_hint.clone()),
@@ -617,7 +623,7 @@ fn generated_output_omits_oversized_output_hint() {
     let long_path = "x".repeat(1024);
     let output = GeneratedImageOutput {
         result: Arc::from(RESULT),
-        output_hint: image_generation_output_hint("/tmp", long_path),
+        output_hint: image_generation_output_hint(long_path),
     };
 
     assert_eq!(
@@ -687,5 +693,46 @@ fn expected_edit_request(prompt: &str, images: &[&str]) -> ImageEditRequest {
 fn function_payload() -> ToolPayload {
     ToolPayload::Function {
         arguments: "{}".to_string(),
+    }
+}
+
+#[tokio::test]
+async fn saved_image_hint_requires_access_to_the_actual_output_owner() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = AbsolutePathBuf::from_absolute_path(directory.path()).unwrap();
+    let access = FileSystemEnvironmentAccessor::unrestricted(&LOCAL_FS);
+    let cwd = PathUri::from_abs_path(&root);
+    let remote = ToolEnvironment::new("build".into(), cwd, &access);
+    // A configured output directory is local, even on a remote turn.
+    for (save_root, owner) in [(Some(&root), "local"), (None, "build")] {
+        let saved =
+            save_image_generation_result(save_root, Some(&remote), "session", owner, RESULT)
+                .await
+                .unwrap();
+        assert_eq!(std::fs::read(&saved.path).unwrap(), b"png");
+        let (native, uri) = saved.paths();
+        assert_eq!(uri.unwrap().environment_id(), owner);
+        let hint = saved.output_hint(Some("build"), Some("env731"));
+        assert!(hint.contains(saved.path.to_str().unwrap()));
+        assert_eq!(hint.contains("env731"), owner == "local");
+        assert_eq!(
+            saved.output_hint(Some("other"), /*local_name*/ None),
+            super::IMAGE_DISPLAY_HINT
+        );
+        assert_eq!(native.unwrap().as_str(), saved.path.to_str().unwrap());
+    }
+
+    let custom = super::SavedImage {
+        owner: "ccarenv_b64_AbC".into(),
+        path: root.join("result.png"),
+    };
+    assert_eq!(custom.paths(), (Some(custom.path.into()), None));
+    #[cfg(unix)]
+    {
+        let remote = super::SavedImage {
+            owner: "build".into(),
+            path: AbsolutePathBuf::from_absolute_path("/C:/work/image.png").unwrap(),
+        };
+        assert_eq!(remote.paths(), (Some(remote.path.into()), None));
     }
 }

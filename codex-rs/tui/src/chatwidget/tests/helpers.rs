@@ -904,9 +904,11 @@ pub(super) fn handle_image_generation_end(
                 },
                 transparent_background: None,
                 failure: None,
+                saved_path_uri: saved_path
+                    .as_ref()
+                    .map(|path| Box::new(crate::test_support::local_image_uri(path.as_path()))),
                 saved_path: saved_path.map(Into::into),
                 saved_path_display: None,
-                saved_path_uri: None,
                 input_images: Vec::new(),
                 imagegen_request_id: None,
                 generation_id: None,

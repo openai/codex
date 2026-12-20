@@ -313,8 +313,8 @@ async fn inspected_photo_requires_its_own_local_workspace_even_with_a_cached_nam
     for (local, expected) in [(true, 1), (false, 0)] {
         let cells: [Arc<dyn HistoryCell>; 1] = [Arc::new(new_view_image_tool_call(
             "view-call".into(),
-            LegacyAppPathString::from_string(photo.to_string_lossy().into_owned()),
-            /*owner*/ None,
+            LegacyAppPathString::from_path(&photo),
+            Some(&crate::test_support::local_image_uri(&photo)),
         ))];
         view.render(area, &mut buf, &cells);
         assert!(view.image_placements().is_empty());
@@ -412,8 +412,8 @@ async fn fullscreen_image_previews_follow_layout_without_entering_text_surfaces(
     let cells: Vec<Arc<dyn HistoryCell>> = vec![
         Arc::new(new_view_image_tool_call(
             "view-call".to_string(),
-            LegacyAppPathString::from_string(path.to_string_lossy().into_owned()),
-            /*owner*/ None,
+            LegacyAppPathString::from_path(&path),
+            Some(&crate::test_support::local_image_uri(&path)),
         )),
         Arc::new(
             crate::history_cell::AgentMarkdownCell::new(

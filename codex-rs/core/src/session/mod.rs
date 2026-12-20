@@ -5059,6 +5059,13 @@ impl Session {
             }
             let extension_data =
                 codex_extension_api::ExtensionData::new(turn_context.sub_id.clone());
+            if turn_context.config.include_environment_context
+                && let Some(local) = environments.local()
+            {
+                extension_data.insert(codex_extension_api::LocalEnvironmentName(
+                    local.selection.environment_id.clone(),
+                ));
+            }
             extension_data.insert(extension_metrics::from_session_telemetry(
                 session_telemetry.clone(),
             ));

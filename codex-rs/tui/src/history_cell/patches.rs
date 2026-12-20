@@ -273,7 +273,8 @@ fn image_preview(
 }
 
 pub(crate) fn saved_image_preview(item: &ImageGenerationItem) -> Option<PathUri> {
-    image_preview(item.saved_path.as_ref(), item.saved_path_uri.as_deref())
+    // A legacy output path may belong to an executor with the same filename.
+    image_preview(/*path*/ None, item.saved_path_uri.as_deref())
 }
 
 pub(crate) fn new_view_image_tool_call(
@@ -299,7 +300,8 @@ pub(crate) fn new_view_image_tool_call(
         activity_id: format!("image-view:{id}"),
         filename,
         path_label,
-        local_path: preview.and_then(|uri| uri.to_abs_path().ok()),
+        // Older inspections recorded an executor path without its owner. Keep it as a label only.
+        local_path: owner.and(preview).and_then(|uri| uri.to_abs_path().ok()),
         link: None,
     }
 }
@@ -310,11 +312,14 @@ pub(crate) fn new_image_generation_call(
 ) -> ImageGenerationHistoryCell {
     let preview = saved_image_preview(&item).filter(|uri| uri.infer_path_convention() == server);
     let label = match (item.saved_path_uri, item.saved_path) {
-        (Some(uri), _) => Some(uri.to_string()),
-        (None, Some(path)) => {
-            let url = preview.as_ref().and_then(|_| file_url(path.as_path()));
-            Some(url.map(String::from).unwrap_or_else(|| path.into_string()))
+        (Some(uri), _) => {
+            let url = preview
+                .as_ref()
+                .and_then(reader_path)
+                .and_then(|path| file_url(path.as_ref()));
+            Some(url.map_or_else(|| uri.to_string(), String::from))
         }
+        (None, Some(path)) => Some(path.into_string()),
         (None, None) => item.saved_path_display.map(String::from),
     };
     let detail = item.revised_prompt.unwrap_or_else(|| item.id.clone());

@@ -86,6 +86,11 @@ where
 
 pub(crate) use crate::boxed_future;
 
+pub(crate) fn local_image_uri(path: &std::path::Path) -> codex_utils_path_uri::EnvironmentPathUri {
+    let uri = codex_utils_path_uri::PathUri::from_host_native_path(path).unwrap();
+    codex_utils_path_uri::EnvironmentPathUri::new("local".into(), uri).unwrap()
+}
+
 pub(crate) fn image_generation_cell(
     id: String,
     status: &str,
@@ -95,6 +100,7 @@ pub(crate) fn image_generation_cell(
     let item = serde_json::from_value(serde_json::json!({
         "id": id, "status": status, "result": "",
         "revisedPrompt": revised_prompt, "savedPath": saved_path,
+        "savedPathUri": saved_path.as_ref().map(|p| local_image_uri(p.as_path())),
     }))
     .unwrap();
     crate::history_cell::new_image_generation_call(

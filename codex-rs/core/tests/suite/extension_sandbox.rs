@@ -48,6 +48,7 @@ use codex_protocol::request_permissions::RequestPermissionProfile;
 use codex_protocol::request_permissions::RequestPermissionsResponse;
 use codex_protocol::user_input::UserInput;
 use codex_utils_absolute_path::AbsolutePathBuf;
+use codex_utils_path_uri::EnvironmentPathUri;
 use codex_utils_path_uri::PathUri;
 use core_test_support::responses;
 use core_test_support::skip_if_no_network;
@@ -227,19 +228,33 @@ async fn image_edits_read_each_reference_from_its_named_environment(windows: boo
     test.codex.flush_rollout().await?;
     let rollout = test.codex.rollout_path().context("rollout path")?;
     let (items, _, _) = codex_rollout::RolloutRecorder::load_rollout_items(&rollout).await?;
-    let recorded_input =
-        items.iter().find_map(|item| {
-            let EventMsg::ItemCompleted(event) = item.event_msg()? else {
-                return None;
-            };
-            match &event.item {
-                codex_protocol::items::TurnItem::Extension(ExtensionItem::ImageGeneration(
-                    image,
-                )) if image.id == "edit" => Some(image.input_images.first()?.path.as_str()),
-                _ => None,
-            }
-        });
-    assert_eq!(recorded_input, Some(remote_name.as_str()));
+    let recorded_inputs = |id: &str| {
+        items
+            .iter()
+            .find_map(|item| {
+                let EventMsg::ItemCompleted(event) = item.event_msg()? else {
+                    return None;
+                };
+                match &event.item {
+                    codex_protocol::items::TurnItem::Extension(ExtensionItem::ImageGeneration(
+                        image,
+                    )) if image.id == id => Some(image.input_images.as_slice()),
+                    _ => None,
+                }
+            })
+            .context("missing recorded image inputs")
+    };
+    assert_eq!(recorded_inputs("edit")?[0].path.as_str(), remote_name);
+    assert_eq!(
+        recorded_inputs("combine")?
+            .iter()
+            .map(|image| image
+                .path_uri
+                .as_ref()
+                .map(EnvironmentPathUri::environment_id))
+            .collect::<Vec<_>>(),
+        [Some("remote"), Some("remote"), Some("local")]
+    );
     let _ = shutdown.send(());
     executor.await?;
     Ok(())
