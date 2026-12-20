@@ -1344,7 +1344,7 @@ pub(crate) async fn apply_bespoke_event_handling(
     }
 }
 
-async fn track_and_send_thread_notification(
+pub(crate) async fn track_and_send_thread_notification(
     thread_state: &Arc<Mutex<ThreadState>>,
     outgoing: &ThreadScopedOutgoingMessageSender,
     notification: ServerNotification,

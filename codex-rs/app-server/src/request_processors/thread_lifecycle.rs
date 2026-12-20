@@ -544,6 +544,16 @@ async fn start_listener(
         let mut replays = JoinSet::new();
         let mut mcp_turn_id = String::new();
         let mut mcp_result_ids = Vec::new();
+        let sender_for_current_subscribers = async || {
+            let subscribers = thread_state_manager
+                .subscribed_connection_ids(conversation_id)
+                .await;
+            ThreadScopedOutgoingMessageSender::new(
+                Arc::clone(&outgoing_for_task),
+                subscribers,
+                conversation_id,
+            )
+        };
         let shutdown_complete = loop {
             tokio::select! {
                 biased;
@@ -609,14 +619,7 @@ async fn start_listener(
                     {
                         continue;
                     }
-                    let subscribed_connection_ids = thread_state_manager
-                        .subscribed_connection_ids(conversation_id)
-                        .await;
-                    let thread_outgoing = ThreadScopedOutgoingMessageSender::new(
-                        outgoing_for_task.clone(),
-                        subscribed_connection_ids,
-                        conversation_id,
-                    );
+                    let thread_outgoing = sender_for_current_subscribers().await;
 
                     // Publish the committed receipt before turn/completed so completion
                     // remains the last notification for this terminal result.
