@@ -569,9 +569,9 @@ pub struct ListTurnsParams {
 /// Store-owned turn representation used by turn pagination APIs.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct StoredTurn {
-    /// Verified projection position captured alongside the returned summary.
+    /// Source rollout and verified completion ordinal captured alongside the returned summary.
     #[serde(skip)]
-    pub metadata_position: Option<i64>,
+    pub metadata_source: Option<(ThreadId, i64)>,
     /// Inclusive turn cursor for listing metadata across turns.
     #[serde(skip)]
     pub cursor: Option<String>,

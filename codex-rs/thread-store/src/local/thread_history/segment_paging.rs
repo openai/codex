@@ -3,7 +3,6 @@ use sqlx::FromRow;
 use sqlx::QueryBuilder;
 use sqlx::Row;
 use sqlx::Sqlite;
-use sqlx::sqlite::SqliteRow;
 
 use super::super::rollout_lineage::LineageWalk;
 use super::super::rollout_lineage::RolloutLineageSegment;
@@ -216,6 +215,7 @@ pub(super) async fn page_turn_rows(
     final_agent_item_id,
 "#,
         );
+        let include_metadata = include_metadata && segment.metadata_eligible;
         if include_metadata {
             // Match metadata to the same projected history as the turn summary.
             query.push(
@@ -223,9 +223,15 @@ pub(super) async fn page_turn_rows(
                   AND NOT EXISTS (SELECT 1 FROM thread_realtime_items WHERE thread_id = thread_turns.thread_id)
                   AND NOT EXISTS (SELECT 1 FROM thread_items
                                   WHERE thread_id = thread_turns.thread_id AND turn_id = thread_turns.turn_id
-                                    AND updated_at_ordinal > thread_turns.rollout_end_ordinal)
-                  THEN rollout_end_ordinal END",
+                                    AND updated_at_ordinal > thread_turns.rollout_end_ordinal)",
             );
+            // The range filter checks the start. Cached facts cover the whole turn.
+            if let Some(end) = segment.end_ordinal() {
+                query
+                    .push(" AND rollout_end_ordinal < ")
+                    .push_bind(sqlite_integer(end)?);
+            }
+            query.push(" THEN rollout_end_ordinal END");
         } else {
             query.push("NULL");
         }
@@ -311,7 +317,11 @@ LEFT JOIN thread_items AS final_agent
         if read_revision && let Some(row) = segment_rows.first() {
             items_revision = row.try_get("items_revision")?;
         }
-        rows.extend(segment_rows);
+        rows.extend(
+            segment_rows
+                .into_iter()
+                .map(|row| (segment.rollout_id(), row)),
+        );
         if turn_id.is_some() && !rows.is_empty() {
             break;
         }
@@ -321,13 +331,13 @@ LEFT JOIN thread_items AS final_agent
         CursorScope::Turns,
         rows,
         page_size,
-        |row| {
+        |(rollout, row)| {
             let summary_items = if matches!(items_view, StoredTurnItemsView::Summary) {
                 StoredSummaryColumns::from_row(&row)?.into_stored_items()?
             } else {
                 Vec::new()
             };
-            let mut turn = stored_turn_row(row)?;
+            let mut turn = stored_turn_row(rollout, row)?;
             turn.summary_items = summary_items;
             Ok(turn)
         },
@@ -640,12 +650,12 @@ fn remaining_limit(page_size: usize, row_count: usize) -> ThreadStoreResult<i64>
     i64::try_from(limit).map_err(|_| page_size_too_large())
 }
 
-fn finish_page<T: HasPosition>(
+fn finish_page<R, T: HasPosition>(
     requested_thread_id: ThreadId,
     scope: CursorScope,
-    mut rows: Vec<SqliteRow>,
+    mut rows: Vec<R>,
     page_size: usize,
-    decode: impl Fn(SqliteRow) -> ThreadStoreResult<T>,
+    decode: impl Fn(R) -> ThreadStoreResult<T>,
 ) -> ThreadStoreResult<SegmentPage<T>> {
     let has_more = rows.len() > page_size;
     // A lookahead payload can use a newer schema than the requested page.

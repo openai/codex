@@ -91,6 +91,7 @@ async fn resolves_nested_lineage_with_empty_intermediate_segments() {
                 rollout_path: root_path.clone(),
                 start_ordinal: 1,
                 end: Some(root_end),
+                metadata_eligible: false,
                 hides_parent: false,
             },
             RolloutLineageSegment {
@@ -98,6 +99,7 @@ async fn resolves_nested_lineage_with_empty_intermediate_segments() {
                 rollout_path: middle_path.clone(),
                 start_ordinal: 5,
                 end: Some(middle_end),
+                metadata_eligible: false,
                 hides_parent: false,
             },
             RolloutLineageSegment {
@@ -105,6 +107,7 @@ async fn resolves_nested_lineage_with_empty_intermediate_segments() {
                 rollout_path: child_path,
                 start_ordinal: 6,
                 end: None,
+                metadata_eligible: false,
                 hides_parent: false,
             },
         ]
@@ -463,6 +466,7 @@ async fn resolves_lineage_at_explicit_history_position() {
                 rollout_path: root_path.clone(),
                 start_ordinal: 1,
                 end: Some(root_end),
+                metadata_eligible: false,
                 hides_parent: false,
             },
             RolloutLineageSegment {
@@ -470,6 +474,7 @@ async fn resolves_lineage_at_explicit_history_position() {
                 rollout_path: child_path.clone(),
                 start_ordinal: 5,
                 end: Some(end),
+                metadata_eligible: false,
                 hides_parent: false,
             },
         ]

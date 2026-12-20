@@ -32,7 +32,7 @@ type FactKey = (i64, i64);
 #[derive(Serialize, Deserialize)]
 enum Cursor {
     /// History validates the thread scope in its own cursor.
-    Thread(String, Option<FactKey>),
+    Thread(String, Option<FactKey>, #[serde(default)] Option<ThreadId>),
     Turn(ThreadId, String, FactKey),
 }
 
@@ -46,7 +46,7 @@ impl Cursor {
 
 impl TurnCache {
     pub(crate) async fn open_reader(&self, turns: &[StoredTurn]) -> Option<PoolConnection<Sqlite>> {
-        turns.iter().find_map(|turn| turn.metadata_position)?;
+        turns.iter().find_map(|turn| turn.metadata_source)?;
         let checkout = async {
             let pool = self
                 .reader
@@ -75,15 +75,15 @@ impl TurnCache {
             }
         })?;
         let limit = params.limit.unwrap_or(PAGE_RECORDS).clamp(1, PAGE_RECORDS) as usize;
-        let (anchor, after) = match params.cursor.as_deref().map(serde_json::from_str) {
-            None => (None, None),
-            Some(Ok(Cursor::Thread(anchor, key))) if params.turn_id.is_none() => {
-                (Some(anchor), key)
+        let (anchor, after, source) = match params.cursor.as_deref().map(serde_json::from_str) {
+            None => (None, None, None),
+            Some(Ok(Cursor::Thread(anchor, key, rollout))) if params.turn_id.is_none() => {
+                (Some(anchor), key, Some(rollout.unwrap_or(thread)))
             }
             Some(Ok(Cursor::Turn(id, turn, key)))
                 if id == thread && params.turn_id.as_ref() == Some(&turn) =>
             {
-                (None, Some(key))
+                (None, Some(key), None)
             }
             _ => {
                 return Err(ThreadStoreError::InvalidRequest {
@@ -108,7 +108,14 @@ impl TurnCache {
         let mut db = self.open_reader(&page.turns).await;
         let mut response = ThreadMetadataListResponse::default();
         for turn in page.turns {
-            let after = after.filter(|_| anchor == turn.cursor);
+            // A replacement turn can reuse the discarded turn's ordinal.
+            let after = after.filter(|_| {
+                anchor == turn.cursor
+                    && source.is_none_or(|id| {
+                        turn.metadata_source
+                            .is_some_and(|(rollout, _)| rollout == id)
+                    })
+            });
             let remaining = limit - response.data.len();
             if let Some(records) =
                 Self::records(db.as_deref_mut(), thread, &turn, after, remaining).await
@@ -124,7 +131,7 @@ impl TurnCache {
         }
         response.next_cursor = page
             .next_cursor
-            .map(|next| Cursor::Thread(next, None).encode())
+            .map(|next| Cursor::Thread(next, None, None).encode())
             .transpose()?;
         Ok(response)
     }
@@ -136,7 +143,7 @@ impl TurnCache {
         mut after: Option<FactKey>,
         limit: usize,
     ) -> Option<ThreadTurnMetadataPage> {
-        let position = turn.metadata_position?;
+        let (rollout, position) = turn.metadata_source?;
         let (ordinal, index) = after.unwrap_or((i64::MIN, -1));
         // An absent turn is unavailable. A matched turn with no facts has a single NULL join row.
         type Row = (Option<i64>, Option<i64>, Option<Vec<u8>>, Option<String>);
@@ -151,7 +158,7 @@ impl TurnCache {
         )
         .bind(ordinal)
         .bind(index)
-        .bind(thread.to_string())
+        .bind(rollout.to_string())
         .bind(&turn.turn_id)
         .bind(position)
         .bind(limit as i64 + 1)
@@ -162,7 +169,7 @@ impl TurnCache {
             let Some(ordinal) = ordinal else { break };
             if page.data.len() == limit {
                 let cursor = match &turn.cursor {
-                    Some(anchor) => Cursor::Thread(anchor.clone(), after),
+                    Some(anchor) => Cursor::Thread(anchor.clone(), after, Some(rollout)),
                     None => Cursor::Turn(thread, turn.turn_id.clone(), after?),
                 };
                 page.next_cursor = Some(cursor.encode().ok()?);

@@ -1971,7 +1971,7 @@ async fn terminal_turn_does_not_change_after_later_records() {
         })
         .await
         .expect("append terminal turn");
-    let metadata_position = async || {
+    let metadata_source = async || {
         store
             .list_turns_with_sources(
                 ListTurnsParams {
@@ -1988,9 +1988,9 @@ async fn terminal_turn_does_not_change_after_later_records() {
             .await
             .unwrap()
             .turns[0]
-            .metadata_position
+            .metadata_source
     };
-    assert_eq!(metadata_position().await, Some(2));
+    assert_eq!(metadata_source().await, Some((thread_id, 2)));
     // Persist the edit before projecting it, as can happen while the writer is busy.
     let (recorder, _, _) = crate::local::live_writer::live_writer_parts(&store, thread_id)
         .await
@@ -2011,12 +2011,12 @@ async fn terminal_turn_does_not_change_after_later_records() {
         .await
         .expect("append later records");
     recorder.flush().await.expect("flush unprojected history");
-    assert_eq!(metadata_position().await, Some(2));
+    assert_eq!(metadata_source().await, Some((thread_id, 2)));
     store
         .persist_thread(thread_id, PersistContext::Standard)
         .await
         .expect("project later records");
-    assert_eq!(metadata_position().await, None);
+    assert_eq!(metadata_source().await, None);
 
     let pool = codex_state::open_thread_history_db(&codex_state::SqliteConfig::new_for_testing(
         home.path().abs(),

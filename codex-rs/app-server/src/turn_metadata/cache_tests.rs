@@ -139,7 +139,7 @@ async fn reader_recovers_after_cache_creation_and_stays_available_during_writes(
     let dir = tempfile::tempdir()?;
     let cache = TurnCache::new(SqliteConfig::new_for_testing(dir.path().abs()));
     let turns = [StoredTurn {
-        metadata_position: Some(1),
+        metadata_source: Some((ThreadId::default(), 1)),
         cursor: None,
         turn_id: "turn".into(),
         client_turn_id: None,

@@ -116,6 +116,80 @@ async fn resumed_summary_continues_into_metadata_list() -> Result<()> {
     Ok(())
 }
 
+#[tokio::test]
+async fn repeated_reverts_keep_metadata_only_for_visible_turns() -> Result<()> {
+    let replies = (0..5)
+        .map(|i| {
+            let id = format!("search-{i}");
+            responses::sse(vec![
+                responses::ev_response_created(&id),
+                responses::ev_web_search_call_done(&id, "completed", &id),
+                responses::ev_web_search_call_done(&format!("{id}-more"), "completed", &id),
+                responses::ev_assistant_message(&format!("answer-{i}"), "Found it."),
+                responses::ev_completed(&id),
+            ])
+        })
+        .collect();
+    let model = create_mock_responses_server_sequence_unchecked(replies).await;
+    let home = TempDir::new()?;
+    MockResponsesConfig::new(&model.uri()).write(home.path())?;
+    let mut server = TestAppServer::builder()
+        .with_codex_home(home.path())
+        .with_args(&["-c", "web_search=\"live\""])
+        .build_initialized()
+        .await?;
+    let thread = server
+        .start_thread(ThreadStartParams {
+            history_mode: Some(ThreadHistoryMode::Paginated),
+            ..Default::default()
+        })
+        .await?
+        .thread
+        .id;
+    let mut kept = vec![complete_with_metadata(&mut server, &thread).await?];
+    let page = rpc(
+        &mut server,
+        METADATA_LIST,
+        &json!({"threadId": thread, "limit": 1}),
+    )
+    .await?;
+    for _ in 0..2 {
+        let (discard, _) = complete_with_metadata(&mut server, &thread).await?;
+        rpc(
+            &mut server,
+            "thread/revert",
+            &json!({"threadId": thread, "beforeTurnId": discard}),
+        )
+        .await?;
+        kept.push(complete_with_metadata(&mut server, &thread).await?);
+    }
+    drop(server);
+    let mut server = TestAppServer::builder()
+        .with_codex_home(home.path())
+        .build_initialized()
+        .await?;
+    let summary = rpc(
+        &mut server,
+        LIST,
+        &json!({"threadId": thread, "itemsView": "summary", "sortDirection": "desc"}),
+    )
+    .await?;
+    let turns = summary["data"].as_array().unwrap();
+    assert_eq!(turns.len(), kept.len());
+    for (row, (id, saved)) in turns.iter().zip(kept.iter().rev()) {
+        assert_eq!(row["id"], *id);
+        assert_eq!(row["metadata"]["data"], saved["data"]);
+    }
+    let rest = rpc(
+        &mut server,
+        METADATA_LIST,
+        &json!({"threadId": thread, "cursor": page["nextCursor"]}),
+    )
+    .await?;
+    assert_eq!(rest["data"], json!([kept[0].1["data"][1]]));
+    Ok(())
+}
+
 const DELEGATION: &str = "<codex_delegation>
     <source_thread_id>11111111-1111-4111-8111-111111111111</source_thread_id>
     <input>Check the build.</input>
