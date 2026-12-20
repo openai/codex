@@ -810,5 +810,6 @@ fn test_remote_model(slug: &str, priority: i32) -> ModelInfo {
         compress_skill_paths: None,
         model_etag: None,
         pathless_host_skills: None,
+        injected_additional_context_keys: None,
     }
 }

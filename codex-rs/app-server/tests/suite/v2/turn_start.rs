@@ -797,6 +797,83 @@ async fn turn_start_steers_active_turn_and_returns_active_turn_id() -> Result<()
     Ok(())
 }
 
+#[test_case::test_case(false, None, true; "disabled")]
+#[test_case::test_case(true, None, false; "omitted")]
+#[test_case::test_case(true, Some(Value::Null), false; "null")]
+#[test_case::test_case(true, Some(json!([])), false; "empty")]
+#[test_case::test_case(true, Some(json!(["automation_run"])), true; "eager")]
+#[tokio::test]
+async fn additional_context_selection_applies_to_scheduled_prompts(
+    enabled: bool,
+    keys: Option<Value>,
+    eager: bool,
+) -> Result<()> {
+    let server = create_mock_responses_server_sequence_unchecked(vec![
+        create_final_assistant_message_sse_response("Done")?,
+    ])
+    .await;
+    let home = TempDir::new()?;
+    let catalog = home.path().join("models.json");
+    let mut model = codex_models_manager::model_info::model_info_from_slug("mock-model");
+    model.supports_search_tool = true;
+    let mut model = serde_json::to_value(model)?;
+    if let Some(keys) = keys {
+        model["injected_additional_context_keys"] = keys;
+    }
+    std::fs::write(&catalog, serde_json::to_vec(&json!({"models":[model]}))?)?;
+    MockResponsesConfig::new(&server.uri())
+        .with_root_config(&format!(
+            "model_catalog_json = {}",
+            serde_json::to_string(&catalog)?
+        ))
+        .with_features(&std::collections::BTreeMap::from([(
+            Feature::AdditionalContextGetter,
+            enabled,
+        )]))
+        .write(home.path())?;
+    let mut app = TestAppServer::builder()
+        .with_codex_home(home.path())
+        .build_initialized()
+        .await?;
+    let ThreadStartResponse { thread, .. } = app.start_thread(ThreadStartParams::default()).await?;
+    let prompt = "Read the weekly timesheet.";
+    app.start_turn_and_wait_for_completion(TurnStartParams {
+        thread_id: thread.id,
+        turn_trigger: Some("automation_cron_scheduled".into()),
+        additional_context: Some(HashMap::from([(
+            "automation_run".into(),
+            AdditionalContextEntry {
+                kind: AdditionalContextKind::Untrusted,
+                name: None,
+                value: prompt.into(),
+            },
+        )])),
+        ..Default::default()
+    })
+    .await?;
+
+    let requests = server.received_requests().await.context("requests")?;
+    let request = requests
+        .iter()
+        .find(|r| r.url.path().ends_with("/responses"))
+        .context("sampling request")?
+        .body_json::<Value>()?;
+    let input = &request["input"];
+    assert_eq!(input.to_string().contains(prompt), eager);
+    let index = input
+        .as_array()
+        .context("input")?
+        .iter()
+        .find(|item| item["name"] == "deferred_world_state_keys");
+    assert_eq!(index.is_some(), !eager);
+    if let Some(index) = index {
+        assert_eq!(index["namespace"], "agent");
+        let index: Value = serde_json::from_str(index["output"].as_str().context("index")?)?;
+        assert_eq!(index, json!({"keys": ["automation_run"]}));
+    }
+    Ok(())
+}
+
 #[test_case::test_case(TurnItemsView::Full; "full")]
 #[test_case::test_case(TurnItemsView::Summary; "summary")]
 #[tokio::test]

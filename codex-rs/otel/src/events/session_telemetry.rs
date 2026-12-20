@@ -114,6 +114,8 @@ pub struct SessionTelemetryMetadata {
     pub(crate) user_id: Option<String>,
     pub(crate) account_email: Option<String>,
     pub(crate) originator: String,
+    pub(crate) client_name: Option<String>,
+    pub(crate) client_version: Option<String>,
     pub(crate) product_sku: Option<&'static str>,
     pub(crate) service_name: Option<String>,
     pub(crate) session_source: String,
@@ -166,6 +168,12 @@ impl SessionTelemetry {
 
     pub fn with_auth_env(mut self, auth_env: AuthEnvTelemetryMetadata) -> Self {
         self.metadata.auth_env = auth_env;
+        self
+    }
+
+    pub fn with_app_server_client(mut self, name: Option<String>, version: Option<String>) -> Self {
+        self.metadata.client_name = name;
+        self.metadata.client_version = version;
         self
     }
 
@@ -657,6 +665,8 @@ impl SessionTelemetry {
                 user_id: None,
                 account_email,
                 originator: sanitize_metric_tag_value(originator.as_str()),
+                client_name: None,
+                client_version: None,
                 product_sku: None,
                 service_name: None,
                 session_source: session_source.to_string(),

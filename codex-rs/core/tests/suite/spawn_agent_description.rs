@@ -110,6 +110,7 @@ fn test_model_info(
         compress_skill_paths: None,
         model_etag: None,
         pathless_host_skills: None,
+        injected_additional_context_keys: None,
         priority: 1,
         additional_speed_tiers: Vec::new(),
         service_tiers,

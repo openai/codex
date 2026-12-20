@@ -234,6 +234,7 @@ pub struct TurnStartParams {
     #[ts(optional = nullable)]
     pub responsesapi_client_metadata_patch: Option<HashMap<String, String>>,
     /// Client-provided context fragments keyed by an opaque source identifier.
+    /// `deferred_world_state_keys` is reserved for Core. Clients must not supply it.
     /// Omit this field or pass `null` to keep the current set. Pass a map to
     /// replace the set when the input is delivered, or `{}` to clear it.
     /// Clearing the set leaves previously recorded messages in the conversation history.
@@ -358,6 +359,7 @@ pub struct TurnSteerParams {
     #[ts(optional = nullable)]
     pub responsesapi_client_metadata_patch: Option<HashMap<String, String>>,
     /// Client-provided context fragments keyed by an opaque source identifier.
+    /// `deferred_world_state_keys` is reserved for Core. Clients must not supply it.
     /// Omit this field or pass `null` to keep the current set. Pass a map to
     /// replace the set when the input is delivered, or `{}` to clear it.
     /// Clearing the set leaves previously recorded messages in the conversation history.

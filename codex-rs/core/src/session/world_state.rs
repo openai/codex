@@ -697,7 +697,7 @@ impl Session {
             }
         }
         world_state.add_section(DeferredWorldStateKeys::Unchanged);
-        world_state.defer_sections(turn_context).await;
+        world_state.defer_unlisted(turn_context, model_info).await;
         Ok(world_state)
     }
 }

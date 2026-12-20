@@ -573,6 +573,10 @@ pub struct ModelInfo {
     /// Omit host skill paths when skills.read is available. If absent, use the runtime feature setting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pathless_host_skills: Option<bool>,
+    /// WorldState section IDs and individual additional context keys to inject eagerly.
+    /// When the context getter is enabled, an absent, null, or empty list defers every eligible key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub injected_additional_context_keys: Option<Vec<String>>,
 }
 
 /// Where model metadata was obtained during local catalog resolution.
@@ -1392,6 +1396,7 @@ mod tests {
             compress_skill_paths: None,
             model_etag: None,
             pathless_host_skills: None,
+            injected_additional_context_keys: None,
         }
     }
     #[test]

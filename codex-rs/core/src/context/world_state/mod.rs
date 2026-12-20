@@ -31,10 +31,12 @@ use codex_extension_api::PreviousWorldStateSection;
 use codex_extension_api::RenderedWorldStateFragment;
 use codex_extension_api::WorldStateSectionContribution;
 use codex_features::Feature;
+use codex_otel::AdditionalContextKeyEvent;
 use codex_protocol::ThreadId;
 use codex_protocol::models::ContentItem;
 use codex_protocol::models::ContentItemKind;
 use codex_protocol::models::ResponseItem;
+use codex_protocol::openai_models::ModelInfo;
 use codex_protocol::protocol::AdditionalContextEntry;
 use codex_protocol::protocol::AdditionalContextKind;
 use codex_thread_context_ids::ThreadContextIds;
@@ -585,6 +587,38 @@ impl DeferredWorldState {
     }
 }
 
+/// Report catalog membership and eligibility independently, even with the getter off.
+fn should_defer_key(
+    turn: &TurnContext,
+    model: &ModelInfo,
+    log_key: bool,
+    key: &str,
+    can_defer: bool,
+    submitted_value_bytes: Option<usize>,
+) -> bool {
+    let listed = model
+        .injected_additional_context_keys
+        .as_ref()
+        .map(|keys| keys.iter().any(|listed| listed == key));
+    let getter_enabled = turn
+        .config
+        .features
+        .enabled(Feature::AdditionalContextGetter);
+    if log_key {
+        turn.session_telemetry
+            .additional_context_key(AdditionalContextKeyEvent {
+                turn_id: &turn.sub_id,
+                slug: &model.slug,
+                getter_enabled,
+                key,
+                listed,
+                can_defer,
+                submitted_value_bytes,
+            });
+    }
+    getter_enabled && can_defer && listed != Some(true)
+}
+
 const INPUT_SECTIONS: [&str; 2] = [AdditionalContextState::ID, DeferredWorldStateKeys::ID];
 const DEFERRED_VALUES: &str = "deferred_world_state_values";
 
@@ -846,15 +880,24 @@ impl WorldState {
         }
     }
 
-    pub(crate) async fn defer_sections(&mut self, turn: &TurnContext) {
+    pub(crate) async fn defer_unlisted(&mut self, turn: &TurnContext, model: &ModelInfo) {
+        let sections = self
+            .sections
+            .extract_if(.., |key, section| {
+                should_defer_key(
+                    turn,
+                    model,
+                    /*log_key*/ true,
+                    key,
+                    section.can_defer(),
+                    /*submitted_value_bytes*/ None,
+                )
+            })
+            .collect::<Vec<_>>();
         let Some(mut deferred) = DeferredWorldState::current(turn) else {
             return;
         };
         deferred.step.clear();
-        let sections = self
-            .sections
-            .extract_if(.., |_, section| section.can_defer())
-            .collect::<Vec<_>>();
         for (key, section) in sections {
             // The getter needs the full value even when this step has no diff.
             let (_, mut updates) =
@@ -881,19 +924,39 @@ impl WorldState {
 
     pub(crate) fn input_state(
         turn: &TurnContext,
+        model: &ModelInfo,
         input: &SubmittedAdditionalContext,
         ids: &ThreadContextIds,
         extend: bool,
     ) -> Self {
-        let eager = BTreeMap::new();
-        let (mut state, entries) = if let Some(mut deferred) = DeferredWorldState::current(turn) {
-            if !extend {
-                deferred.input.clear();
+        let mut deferred = DeferredWorldState::current(turn);
+        if !extend && let Some(state) = &mut deferred {
+            state.input.clear();
+        }
+        let mut eager = BTreeMap::new();
+        for (key, entry) in &input.0 {
+            let defer = should_defer_key(
+                turn,
+                model,
+                /*log_key*/ !extend,
+                key,
+                /*can_defer*/ true,
+                Some(entry.value.len()),
+            );
+            if let Some(state) = &mut deferred {
+                if defer {
+                    state
+                        .input
+                        .insert(key.clone(), Arc::from(entry.value.as_str()));
+                } else {
+                    state.input.remove(key);
+                    eager.insert(key.clone(), entry.clone());
+                }
             }
-            for (key, entry) in &input.0 {
-                deferred
-                    .input
-                    .insert(key.clone(), Arc::from(entry.value.as_str()));
+        }
+        let (mut state, entries) = if let Some(deferred) = deferred {
+            if !deferred.is_empty() {
+                eager.remove(DeferredWorldStateKeys::ID);
             }
             let state = deferred.index_state(turn, ids);
             turn.extension_data.insert(deferred);

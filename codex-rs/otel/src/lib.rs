@@ -5,6 +5,7 @@ pub(crate) mod metrics;
 pub(crate) mod provider;
 pub(crate) mod trace_context;
 
+mod additional_context;
 mod agent_response;
 mod guardian_assessment;
 mod headers_helper;
@@ -21,6 +22,7 @@ use codex_protocol::auth::AuthMode;
 use serde::Serialize;
 use strum_macros::Display;
 
+pub use crate::additional_context::AdditionalContextKeyEvent;
 pub use crate::agent_response::AgentResponseContext;
 pub use crate::agent_response::AgentResponseLogger;
 pub use crate::config::OtelExporter;

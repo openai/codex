@@ -170,6 +170,31 @@ let manager = SessionTelemetry::new(
 manager.user_prompt(&prompt_items);
 ```
 
+### Additional context key logs
+
+`codex.additional_context_key` records one event per submitted key on each
+accepted request or steer (`key_source=additional_context`) and one per
+registered section on each WorldState build (`key_source=world_state`).
+Both paths log with the getter on or off. A submitted key and a section can
+have the same name. The generated key index does not count as a submission.
+
+Extension sections always report `can_defer=false` so their checkpoints
+can advance even when they emit no text.
+
+For coverage gaps, filter to `can_defer=true` and group by `slug` and
+`selection`. Protected sections report `can_defer=false` and always use
+normal rendering, even if the catalog omits them. `listed` and `unlisted`
+describe membership in a configured list. `missing_list` means the field
+was absent or null. Only eligible, unlisted or unconfigured keys can be
+deferred when `getter_enabled=true`.
+
+`value_bytes` is the exact UTF-8 length of a submitted value before
+truncation, including zero for an empty value. WorldState sections have no
+submitted value and omit the field. Logging never renders a section.
+The event includes the key, client and session metadata, and available user
+and account IDs. It omits values, entry names and emails. Keys stay out of
+metric labels.
+
 ### Skill invocation logs
 
 `codex.skill_invocation` records explicit skill injection and detected implicit use,

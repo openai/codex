@@ -130,6 +130,7 @@ pub(crate) async fn run_hooks_and_record_input_entries(
         for context in contexts {
             let input = WorldState::input_state(
                 turn_context,
+                model_info,
                 &context,
                 &sess.context_ids,
                 /*extend*/ true,
@@ -357,6 +358,7 @@ pub(crate) async fn record_delivered_additional_context(
 ) {
     let input = WorldState::input_state(
         turn_context,
+        model_info,
         context,
         &sess.context_ids,
         /*extend*/ false,

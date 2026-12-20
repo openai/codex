@@ -620,7 +620,7 @@ pub(crate) async fn run_turn(
         };
 
         // New and overlapping review requests both arrive as pending mail.
-        let mail_step = if !pending_input.is_empty()
+        let mut input_step = if !pending_input.is_empty()
             && crate::guardian::is_basic_session_source(&turn_context.session_source)
             && let Some(review) = GuardianInput::mail(&sess, &pending_input)
         {
@@ -652,10 +652,50 @@ pub(crate) async fn run_turn(
         } else {
             None
         };
+        let mut capture_step = async || {
+            if !pending_input.is_empty() {
+                let pending_user_input =
+                    input_for_extensions(pending_input.iter().map(|entry| &entry.input));
+                if allow_plugin_mentions {
+                    required_plugins.extend(crate::plugins::collect_explicit_plugin_ids(
+                        &pending_user_input,
+                    ));
+                }
+                let (pending_required_servers, _) = required_mcp_servers_for_input(
+                    &sess,
+                    turn_context.as_ref(),
+                    &pending_user_input,
+                )
+                .or_cancel(&cancellation_token)
+                .await?;
+                required_servers.extend(pending_required_servers);
+                required_servers.sort_unstable();
+                required_servers.dedup();
+            }
+            sess.capture_step_context_with_required_mcp_servers(
+                Arc::clone(&turn_context),
+                &cancellation_token,
+                required_servers,
+                required_plugins,
+            )
+            .await
+        };
+        // A settings update during UserPromptSubmit must not split selection from sampling.
+        if input_step.is_none()
+            && pending_input
+                .iter()
+                .any(|entry| entry.additional_context.is_some())
+        {
+            input_step = Some(capture_step().await);
+        }
+        let input_model = match &input_step {
+            Some(Ok(step)) => Arc::clone(&step.settings.model_info),
+            _ => turn_context.capture_current_model_info(),
+        };
         if run_hooks_and_record_input_entries(
             &sess,
             &turn_context,
-            &turn_context.capture_current_model_info(),
+            &input_model,
             /*initial_input*/ None,
             &pending_input,
             Recording::Live(PersistContext::SteeredUserInput),
@@ -667,7 +707,7 @@ pub(crate) async fn run_turn(
         }
 
         // Record drained mail before returning an error so its waiters receive the turn failure.
-        let mail_step = mail_step.transpose()?;
+        let input_step = input_step.transpose()?;
 
         // A continuation can sample without any input to carry instructions.
         sess.record_submission_context(
@@ -691,44 +731,10 @@ pub(crate) async fn run_turn(
         .await;
 
         // Capture once so context, advertised tools, and tool calls share one request view.
-        let step_context = match (mail_step, next_step_context.take()) {
+        let step_context = match (input_step, next_step_context.take()) {
             (Some(step), _) => step,
             (None, Some(step)) if pending_input.is_empty() => step,
-            (None, None) if pending_input.is_empty() => {
-                sess.capture_step_context_with_required_mcp_servers(
-                    Arc::clone(&turn_context),
-                    &cancellation_token,
-                    required_servers,
-                    required_plugins,
-                )
-                .await?
-            }
-            (None, _) => {
-                let pending_user_input =
-                    input_for_extensions(pending_input.iter().map(|entry| &entry.input));
-                if allow_plugin_mentions {
-                    required_plugins.extend(crate::plugins::collect_explicit_plugin_ids(
-                        &pending_user_input,
-                    ));
-                }
-                let (pending_required_servers, _) = required_mcp_servers_for_input(
-                    &sess,
-                    turn_context.as_ref(),
-                    &pending_user_input,
-                )
-                .or_cancel(&cancellation_token)
-                .await?;
-                required_servers.extend(pending_required_servers);
-                required_servers.sort_unstable();
-                required_servers.dedup();
-                sess.capture_step_context_with_required_mcp_servers(
-                    Arc::clone(&turn_context),
-                    &cancellation_token,
-                    required_servers,
-                    required_plugins,
-                )
-                .await?
-            }
+            (None, _) => capture_step().await?,
         };
         // A decision can arrive while the model is writing a text-only reply.
         let prompt_pending_before_sampling = turn_context

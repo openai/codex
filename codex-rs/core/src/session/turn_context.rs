@@ -1201,7 +1201,12 @@ impl Session {
         skills_snapshot: HostSkillsSnapshot,
     ) -> TurnContext {
         let model_info = &step_settings.model_info;
-        let session_telemetry_for_context = step_settings.telemetry(session_telemetry);
+        let session_telemetry_for_context = step_settings
+            .telemetry(session_telemetry)
+            .with_app_server_client(
+                session_configuration.app_server_client_name.clone(),
+                session_configuration.app_server_client_version.clone(),
+            );
         let session_source = session_configuration.session_source.clone();
         let available_models = models_manager.try_list_models().unwrap_or_default();
 
