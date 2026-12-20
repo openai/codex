@@ -1,4 +1,4 @@
-//! Match pointer and foreground feedback to the last painted click targets.
+//! Match pointer feedback and destination previews to the last painted click targets.
 //! Recheck on repaint so scrolling and live output cannot leave hover on stale content.
 //! Keep passive link drags with their original view.
 
@@ -17,12 +17,18 @@ use ratatui::buffer::CellWidth;
 use ratatui::layout::Position;
 use ratatui::layout::Rect;
 use ratatui::style::Modifier;
+use ratatui::widgets::Clear;
+use ratatui::widgets::Widget;
 
 use super::App;
+use super::sidebar::SidebarLayout;
 use super::thread_views::ThreadView;
 use crate::app_event::AppEvent;
 use crate::app_server_session::AppServerSession;
+use crate::custom_terminal::Frame;
 use crate::custom_terminal::osc8_hyperlink_parts;
+use crate::line_truncation::line_width;
+use crate::line_truncation::truncate_line_with_ellipsis_if_overflow;
 use crate::terminal_hyperlinks::ReaderLink;
 use crate::transcript_view::TranscriptView;
 use crate::transcript_view::ViewAction;
@@ -43,12 +49,6 @@ impl App {
         let buffer = tui.terminal.previous_buffer();
         if self.hovered_sidebar_target(previous_position)
             != self.hovered_sidebar_target(current_position)
-            || [previous, current].into_iter().flatten().any(|mouse| {
-                matches!(
-                    self.transcript_link_at(mouse),
-                    Some(ReaderLink::Document(_))
-                )
-            })
             || self.hover_target_areas(self.hover_pointer(tui, previous), buffer)
                 != self.hover_target_areas(self.hover_pointer(tui, current), buffer)
         {
@@ -70,7 +70,7 @@ impl App {
         &self,
         mouse: Option<MouseEvent>,
         buf: &Buffer,
-    ) -> Option<Vec<Rect>> {
+    ) -> Option<(Vec<Rect>, Option<ReaderLink>)> {
         let mouse = mouse?;
         let point = Position::new(mouse.column, mouse.row);
         if !buf.area.contains(point) {
@@ -79,7 +79,8 @@ impl App {
         let passive = self
             .conversation_frame
             .side_pane()
-            .is_some_and(|panes| panes.passive.contains(point));
+            .is_some_and(|panes| panes.passive.contains(point))
+            || self.conversation_frame.panel_covers_transcript();
         let ordinary_input = self.chat_widget.no_modal_or_popup_active();
         if !passive {
             // Inline approvals allow disclosure in the transcript above the prompt.
@@ -89,25 +90,108 @@ impl App {
                         && self.chat_widget.centered_dialog().is_none()))
                 && let Some(area) = self.transcript_view.disclosure_hover_area(point)
             {
-                return Some(vec![area]);
+                return Some((vec![area], None));
             }
             if let Some(area) = self.chat_widget.warning_notice_at(point) {
-                return Some(vec![area]);
+                return Some((vec![area], None));
             }
         }
         if !ordinary_input {
             return None;
         }
-        if self.chat_widget.status_line_area().contains(point) {
-            return painted_link_area(buf, point).map(|area| vec![area]);
+        if !passive && self.chat_widget.status_line_area().contains(point) {
+            let (area, url) = painted_link(buf, point)?;
+            return Some((vec![area], Some(ReaderLink::External(url.to_owned()))));
         }
         if !passive && self.transcript_view.is_select_mode() {
             return None;
         }
         let view = self.link_view_at(mouse)?;
-        view.reader_link_at(point.x, point.y)?;
-        painted_link_area(buf, point)?;
-        Some(view.link_areas_at(point))
+        let destination = view.reader_link_at(point.x, point.y)?;
+        Some((view.link_areas_at(point), Some(destination)))
+    }
+
+    pub(super) fn paint_hover(&self, mouse: MouseEvent, main: Rect, frame: &mut Frame<'_>) {
+        let Some((areas, link)) = self.hover_target_areas(Some(mouse), frame.buffer) else {
+            return;
+        };
+        let point = Position::new(mouse.column, mouse.row);
+        if link.is_none() || painted_link(frame.buffer, point).is_some() {
+            for &area in &areas {
+                paint_hover_foreground(area, frame.buffer);
+            }
+        } else if let Some(ReaderLink::External(url)) = &link
+            && crate::thread_links::thread_id(url).is_none()
+        {
+            // Internal actions such as “2 replies” have no painted URL to preview.
+            return;
+        }
+
+        let Some(destination) = link else { return };
+        // Leave search, selection and prompt navigation in control of their hints.
+        let selection = &self.chat_widget.rendered_selection;
+        let view = self.link_view_at(mouse);
+        if self.backtrack.overlay_preview_active
+            || selection.borrow().view.has_active_interaction()
+            || view.is_some_and(TranscriptView::has_active_interaction)
+        {
+            return;
+        }
+        // Use one row for the entire wrapped link, even as the mouse crosses lines.
+        let row = |pane: Rect| {
+            pane.rows().rev().take(2).find(|row| {
+                !areas.iter().any(|part| row.intersects(*part))
+                    && frame.cursor_position.is_none_or(|p| !row.contains(p))
+            })
+        };
+        let main_footer = row(main)
+            .filter(|_| !self.conversation_frame.panel_covers_transcript())
+            .filter(|_| !self.transcript_view.has_active_interaction())
+            .and_then(|row| self.chat_widget.link_preview_area(row));
+        let preview = match &self.conversation_frame.sidebar {
+            Some(SidebarLayout::Panel { sidebar, .. }) if sidebar.contains(point) => {
+                // Only use empty space below the document. Other rows can contain
+                // clickable links, file actions or feedback from those actions.
+                let top = view.map_or(sidebar.bottom(), |view| view.remaining_area().y);
+                sidebar
+                    .rows()
+                    .rev()
+                    .take_while(|row| row.y >= top)
+                    .find(|row| row.positions().all(|p| frame.buffer[p].symbol() == " "))
+                    .or(main_footer)
+            }
+            Some(SidebarLayout::Chat(panes)) if panes.passive.contains(point) => row(Rect {
+                width: self.local_settings.conversation_width(panes.passive.width),
+                ..panes.passive
+            }),
+            _ => main_footer,
+        };
+        let Some(row) = preview else { return };
+        Clear.render(row, frame.buffer);
+        let area = crate::bottom_pane::inset_footer_hint_area(row);
+        let width = usize::from(area.width);
+        let mut label = destination.into_destination();
+        if let Ok(url) = url::Url::parse(&label)
+            && matches!(url.scheme(), "http" | "https")
+        {
+            // Skip userinfo. If even the origin would be clipped, keep the end of
+            // the host and port. HTTP(S) hosts serialize as ASCII, including IDNs.
+            let host = &url[url::Position::BeforeHost..url::Position::BeforePath];
+            label = if url.scheme().len() + 3 + host.len() >= width {
+                let start = host.len().saturating_sub(width.saturating_sub(1));
+                format!("…{}", &host[start..])
+            } else {
+                format!("{}://{}", url.scheme(), &url[url::Position::BeforeHost..])
+            };
+        }
+        let line = truncate_line_with_ellipsis_if_overflow(label.into(), width);
+        let width = (line_width(&line) + 4).min(usize::from(row.width)) as u16;
+        let mut style = crate::style::shortcut_hud_style();
+        if style.bg.is_none() {
+            style = style.reversed();
+        }
+        frame.buffer.set_style(Rect { width, ..row }, style);
+        line.render(area, frame.buffer);
     }
 
     pub(super) fn transcript_link_at(&self, mouse: MouseEvent) -> Option<ReaderLink> {
@@ -318,7 +402,7 @@ impl App {
 }
 
 /// Read a single visible link fragment from the OSC 8 markers attached by the renderer.
-fn painted_link_area(buf: &Buffer, point: Position) -> Option<Rect> {
+fn painted_link(buf: &Buffer, point: Position) -> Option<(Rect, &str)> {
     let mut column = buf.area.left();
     let mut start = column;
     let mut destination = None;
@@ -340,10 +424,10 @@ fn painted_link_area(buf: &Buffer, point: Position) -> Option<Rect> {
         // A wide glyph carries the link on its first column only.
         column = column.saturating_add(cell.cell_width().max(1)).min(right);
     }
-    destination.map(|_| Rect::new(start, point.y, column - start, /*height*/ 1))
+    destination.map(|url| (Rect::new(start, point.y, column - start, /*height*/ 1), url))
 }
 
-pub(super) fn paint_hover_foreground(area: Rect, buf: &mut Buffer) {
+fn paint_hover_foreground(area: Rect, buf: &mut Buffer) {
     for point in area.intersection(buf.area).positions() {
         let cell = &mut buf[point];
         if !cell.modifier.contains(Modifier::REVERSED)

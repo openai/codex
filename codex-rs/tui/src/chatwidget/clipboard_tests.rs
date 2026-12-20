@@ -29,6 +29,7 @@ async fn image_job_typing_submission_timeout_and_stale_completion() {
     insta::assert_snapshot!(hint(&chat), @"Paste pending.");
     chat.handle_key_event(KeyCode::Enter.into());
     insta::assert_snapshot!(hint(&chat), @"Paste pending. Review the draft before sending.");
+    assert!(!chat.bottom_pane.can_preview_link());
     chat.handle_paste("after".into());
     assert_eq!(chat.composer_text_with_pending(), "before after");
     let first = tempfile::NamedTempFile::new().unwrap().into_temp_path();
@@ -45,6 +46,7 @@ async fn image_job_typing_submission_timeout_and_stale_completion() {
         chat.bottom_pane.composer_local_image_paths(),
         accepted_paths
     );
+    assert!(chat.bottom_pane.can_preview_link());
     assert_eq!(
         chat.composer_text_with_pending(),
         "before [Image #1][Image #2]after"

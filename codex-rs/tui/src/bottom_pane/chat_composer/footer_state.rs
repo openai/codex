@@ -218,7 +218,7 @@ impl super::ChatComposer {
             .is_some_and(|expires_at| Instant::now() < expires_at)
     }
 
-    pub(super) fn custom_footer_height(&self) -> Option<u16> {
+    pub(in crate::bottom_pane) fn custom_footer_height(&self) -> Option<u16> {
         if self.draft.textarea.vim_query().is_some() || self.footer.flash_visible() {
             return Some(1);
         }

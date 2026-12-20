@@ -2937,6 +2937,12 @@ impl BottomPane {
         }
     }
 
+    pub(crate) fn can_preview_link(&self) -> bool {
+        !self.image_paste_is_current()
+            && self.composer.custom_footer_height().is_none()
+            && self.composer.empty_state_composer().is_some()
+    }
+
     pub(crate) fn show_footer_flash(&mut self, line: Line<'static>, duration: Duration) {
         if self.warnings_active()
             && let Some(view) = &mut self.warnings_view

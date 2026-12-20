@@ -134,7 +134,12 @@ async fn clicking_a_file_in_the_other_chat_opens_the_file_under_the_pointer() ->
         ..
     } = boxed_future!(split_links(/*remote*/ None)).await?;
     let first = app.config.codex_home.join("parent/first.md");
+    std::fs::write(&first, "# Main chat file\n\n[Next](./second.md)")?;
     let size = tui.terminal.last_known_screen_size;
+    app.observe_pointer(&mut tui, &mouse(MouseEventKind::Moved, column, row));
+    let hover = side_frame(&mut app, &mut tui, size)?;
+    let (passive, _) = hover.lines().next_back().unwrap().split_once('│').unwrap();
+    insta::assert_snapshot!(passive.trim(), @"./first.md");
     let left = MouseButton::Left;
     let down = mouse(MouseEventKind::Down(left), column, row);
     let up = mouse(MouseEventKind::Up(left), column, row);
@@ -156,6 +161,16 @@ async fn clicking_a_file_in_the_other_chat_opens_the_file_under_the_pointer() ->
     assert_eq!(app.focused_document().unwrap().path.to_abs_path()?, first);
     let frame = side_frame(&mut app, &mut tui, size)?;
     assert!(frame.contains("Main chat file"), "{frame}");
+    let view = app.sidebar().unwrap().visible_link_view().unwrap();
+    let gap = usize::from(view.remaining_area().bottom());
+    let (area, _) = view.visible_document_links().next().unwrap();
+    app.observe_pointer(&mut tui, &mouse(MouseEventKind::Moved, area.x, area.y));
+    let hover = side_frame(&mut app, &mut tui, size)?;
+    let (_, preview) = hover.lines().nth(gap).unwrap().split_once('│').unwrap();
+    insta::assert_snapshot!(preview.trim(), @"./second.md");
+    for (before, after) in frame.lines().zip(hover.lines()).skip(gap + 1) {
+        assert_eq!(before.rsplit('│').next(), after.rsplit('│').next());
+    }
 
     // Switch chats while a second request is queued and the first is resolving.
     app.sidebar_mut()

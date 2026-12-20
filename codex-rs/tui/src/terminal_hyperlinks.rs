@@ -125,13 +125,25 @@ pub(crate) enum ReaderLink {
     Document(FileLink),
 }
 
-#[cfg(test)]
 impl ReaderLink {
     pub(crate) fn into_destination(self) -> String {
         match self {
             Self::Agent(id) => format!("codex-agent:{id}"),
             Self::External(url) => url,
-            Self::Document(link) => link.path,
+            Self::Document(mut link) => {
+                if let Some(location) = link.location {
+                    for (separator, point) in [(':', Some(location.start)), ('-', location.end)] {
+                        let Some(point) = point else { break };
+                        link.path.push(separator);
+                        link.path.push_str(&point.line.to_string());
+                        if let Some(column) = point.column {
+                            link.path.push(':');
+                            link.path.push_str(&column.to_string());
+                        }
+                    }
+                }
+                link.path
+            }
         }
     }
 }

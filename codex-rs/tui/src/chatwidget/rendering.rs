@@ -221,6 +221,16 @@ impl BlockedThreadNotice<'_> {
 }
 
 impl ChatWidget {
+    /// Leave temporary hints and clickable warnings visible.
+    pub(crate) fn link_preview_area(&self, mut row: Rect) -> Option<Rect> {
+        if let Some(warning) = self.bottom_pane.warning_notice_area()
+            && row.intersects(warning)
+        {
+            row.width = warning.x.saturating_sub(row.x).saturating_sub(1);
+        }
+        self.bottom_pane.can_preview_link().then_some(row)
+    }
+
     pub(crate) fn prepare_composer_images(
         &mut self,
         protocol: Option<crate::pets::ImageProtocol>,
