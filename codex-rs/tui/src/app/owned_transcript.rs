@@ -1028,7 +1028,7 @@ impl App {
             Some(crate::bottom_pane::TranscriptFooter {
                 text: side_pane::RESIZE_HINT.into(),
                 cursor_column: None,
-                is_interactive: true,
+                focus: crate::bottom_pane::TranscriptFocus::Keyboard,
             })
         } else {
             self.prompt_navigation_footer(area.width.saturating_sub(/*rhs*/ 2))

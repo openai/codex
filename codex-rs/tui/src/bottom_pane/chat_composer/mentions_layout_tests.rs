@@ -87,7 +87,7 @@ fn mention_scopes_overlay_history_without_moving_composer_or_footer() {
     let footer = TranscriptFooter {
         text: "TRANSCRIPT STATUS".into(),
         cursor_column: None,
-        is_interactive: false,
+        focus: TranscriptFocus::Passive,
     };
     for (width, height) in [(80, 32), (40, 32), (80, 12), (80, 7), (80, 6), (80, 5)] {
         let mut composer = composer();
@@ -156,7 +156,7 @@ fn mention_menu_reserves_height_above_composer_and_owns_cursor_over_interactive_
     let footer = TranscriptFooter {
         text: "Find: needle".into(),
         cursor_column: Some(6),
-        is_interactive: true,
+        focus: TranscriptFocus::Keyboard,
     };
     let options = composer.resolve_render_options(ComposerRenderOptions {
         footer: Some(&footer),
@@ -192,7 +192,7 @@ fn fallback_completions_keep_the_draft_cursor_and_footer_anchored() {
     let footer = TranscriptFooter {
         text: "TRANSCRIPT STATUS".into(),
         cursor_column: None,
-        is_interactive: false,
+        focus: TranscriptFocus::Passive,
     };
     for (width, height) in [(80, 24), (40, 16), (20, 5)] {
         for token in ["$", "@"] {

@@ -23,6 +23,7 @@
 //! input dismisses transient searches and restores the draft they temporarily replaced.
 pub(crate) use chat_composer::CommandPopupPlacement;
 pub(crate) use chat_composer::ComposerRenderOptions;
+pub(crate) use chat_composer::TranscriptFocus;
 pub(crate) use chat_composer::TranscriptFooter;
 pub(crate) use chat_composer::composer_layout::FooterLayout;
 pub(crate) use chat_composer::find_next_mention_token_range;

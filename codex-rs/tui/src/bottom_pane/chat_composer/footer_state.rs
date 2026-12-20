@@ -4,7 +4,8 @@
 //! Slash-command and unified mention suggestions preserve passive footer content while keeping input.
 //! Interactive transcript footers keep focus over nonempty composer hints. Their owner projects
 //! actual pending chord hints; unrelated hints resume when the transcript interaction closes.
-//! While the transcript owns input, the composer is dimmed and yields its cursor to the footer.
+//! Mouse and Ctrl+Space selections keep the draft cursor because paste still targets the draft.
+//! Modes that take keyboard focus dim the composer and take over its cursor.
 //! Hidden suggestions retain their query and selection until their input owner returns.
 //! A pending quit contributes a derived release hint without changing stored footer state.
 //! Warning notices use the passive hint row, including while typing, and yield to input controls.
@@ -57,7 +58,24 @@ pub(super) struct ComposerLayout {
 pub(crate) struct TranscriptFooter {
     pub(crate) text: Text<'static>,
     pub(crate) cursor_column: Option<u16>,
-    pub(crate) is_interactive: bool,
+    pub(crate) focus: TranscriptFocus,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TranscriptFocus {
+    Passive,
+    NonModalSelection,
+    Keyboard,
+}
+
+impl TranscriptFooter {
+    pub(super) fn is_interactive(&self) -> bool {
+        self.focus != TranscriptFocus::Passive
+    }
+
+    pub(super) fn has_keyboard_focus(&self) -> bool {
+        self.focus == TranscriptFocus::Keyboard
+    }
 }
 
 /// Whether composer suggestions reserve space, cover transcript rows, or stay hidden.
@@ -259,19 +277,19 @@ impl super::ChatComposer {
         options.footer = options.footer.filter(|footer| {
             if (self.popups.active.is_above_composer()
                 && options.command_popup_placement != CommandPopupPlacement::Hidden
-                && footer.is_interactive)
+                && footer.is_interactive())
                 || self
                     .footer
                     .hint_override
                     .as_ref()
-                    .is_some_and(|items| items.is_empty() || !footer.is_interactive)
+                    .is_some_and(|items| items.is_empty() || !footer.is_interactive())
                 || self.history_search.is_some()
                 || self.draft.textarea.vim_query().is_some()
                 || self.quit_shortcut_hint_visible()
             {
                 return false;
             }
-            footer.is_interactive || self.footer_mode().shows_passive_line(self.is_task_running)
+            footer.is_interactive() || self.footer_mode().shows_passive_line(self.is_task_running)
         });
         options
     }
@@ -386,7 +404,7 @@ impl super::ChatComposer {
         {
             *line = flash.line.clone();
         }
-        if !footer.is_interactive
+        if !footer.is_interactive()
             && !self.footer.flash_visible()
             && self.footer_mode() == FooterMode::ComposerEmpty
             && !self.is_in_paste_burst()
@@ -414,7 +432,7 @@ impl super::ChatComposer {
         {
             // Keep the usual fit decision. A wide separator before the scrolled
             // timer can push its final character past the last column.
-            if !footer.is_interactive
+            if !footer.is_interactive()
                 && !self.footer.flash_visible()
                 && self.footer.has_persistent_timer()
             {

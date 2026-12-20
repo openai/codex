@@ -476,6 +476,7 @@ pub(crate) use self::footer_state::CommandPopupPlacement;
 use self::footer_state::ComposerLayout;
 pub(crate) use self::footer_state::ComposerRenderOptions;
 use self::footer_state::FooterState;
+pub(crate) use self::footer_state::TranscriptFocus;
 pub(crate) use self::footer_state::TranscriptFooter;
 use self::history_search::HistorySearchSession;
 use self::popup_state::ActivePopup;
@@ -4681,7 +4682,9 @@ impl ChatComposer {
         &self,
         options: ComposerRenderOptions<'_>,
     ) -> SetCursorStyle {
-        if options.footer.is_some_and(|footer| footer.is_interactive)
+        if options
+            .footer
+            .is_some_and(TranscriptFooter::has_keyboard_focus)
             || self.draft.textarea.uses_vim_insert_cursor()
         {
             SetCursorStyle::SteadyBar
@@ -4886,7 +4889,7 @@ impl ChatComposer {
         }
         if let Some(selection) = options.rendered_selection
             && !self.popup_active()
-            && options.footer.is_none_or(|footer| !footer.is_interactive)
+            && options.footer.is_none_or(|footer| !footer.is_interactive())
         {
             let revision = (options.warning_count, self.footer_props().is_task_running);
             let changed = self.footer.selection_revision.replace(revision) != revision;
@@ -5083,7 +5086,10 @@ impl ChatComposer {
         );
         if options.unfocused {
             buf.set_style(composer_rect, crate::style::quiet_workspace_style());
-        } else if options.footer.is_some_and(|footer| footer.is_interactive) {
+        } else if options
+            .footer
+            .is_some_and(TranscriptFooter::has_keyboard_focus)
+        {
             buf.set_style(composer_rect, Style::default().dim());
         }
     }

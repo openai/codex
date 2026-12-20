@@ -4,6 +4,7 @@
 use crate::style::accent_color;
 use std::collections::HashSet;
 
+use crate::bottom_pane::TranscriptFocus;
 use crate::bottom_pane::TranscriptFooter;
 use crate::key_hint::KeyBindingListExt;
 use crate::keymap::ListAction;
@@ -586,7 +587,7 @@ impl TranscriptView {
         Some(TranscriptFooter {
             text: text.into(),
             cursor_column: None,
-            is_interactive: true,
+            focus: TranscriptFocus::Keyboard,
         })
     }
 }

@@ -431,7 +431,7 @@ fn thumbnails_fit_after_basic_footer_rows_and_before_extra_status() {
     let search = TranscriptFooter {
         text: "Find: abc".into(),
         cursor_column: Some(9),
-        is_interactive: true,
+        focus: TranscriptFocus::Keyboard,
     };
     for separate_status_line in [false, true] {
         let options = ComposerRenderOptions {
@@ -701,7 +701,7 @@ fn passive_activity_keeps_shortcuts_only_when_the_complete_hint_fits() {
     let mut footer = TranscriptFooter {
         text: line.into(),
         cursor_column: None,
-        is_interactive: false,
+        focus: TranscriptFocus::Passive,
     };
     for (width, expected) in [
         (80, "ctrl+o t/f4 inspect activity · ? shortcuts"),
@@ -710,13 +710,13 @@ fn passive_activity_keeps_shortcuts_only_when_the_complete_hint_fits() {
         let (text, _) = render(&composer, width, Some(&footer));
         assert_eq!(text.lines().last().map(str::trim), Some(expected));
     }
-    footer.is_interactive = true;
+    footer.focus = TranscriptFocus::Keyboard;
     let (text, _) = render(&composer, /*width*/ 80, Some(&footer));
     assert_eq!(
         text.lines().last().map(str::trim),
         Some("ctrl+o t/f4 inspect activity")
     );
-    footer.is_interactive = false;
+    footer.focus = TranscriptFocus::Passive;
     composer.footer.toggle_shortcuts_key = None;
     let (text, _) = render(&composer, /*width*/ 80, Some(&footer));
     assert_eq!(
@@ -732,7 +732,7 @@ fn paging_keeps_the_persistent_timer_on_one_row() {
     let footer = TranscriptFooter {
         text: Line::from(vec!["New activity · ".dim(), "enter/esc latest".into()]).into(),
         cursor_column: None,
-        is_interactive: false,
+        focus: TranscriptFocus::Passive,
     };
     let width = 83;
     for seconds in [292, 293] {
@@ -793,7 +793,7 @@ fn fullscreen_plan_indicator_keeps_the_cycle_hint_when_it_fits() {
     let footer = TranscriptFooter {
         text: "Search: verify".into(),
         cursor_column: Some(8),
-        is_interactive: true,
+        focus: TranscriptFocus::Keyboard,
     };
     let (search, _) = render(&composer, /*width*/ 100, Some(&footer));
     assert!(search.contains("Search: verify"), "{search}");
@@ -1193,7 +1193,7 @@ fn transcript_search_keeps_status_and_query_cursor() {
         ]
         .into(),
         cursor_column: Some(8),
-        is_interactive: true,
+        focus: TranscriptFocus::Keyboard,
     };
     let options = ComposerRenderOptions {
         separate_status_line: true,
@@ -1300,7 +1300,7 @@ fn slash_popup_preserves_footer_and_selection_style() {
     let footer = TranscriptFooter {
         text: "transcript status".into(),
         cursor_column: None,
-        is_interactive: false,
+        focus: TranscriptFocus::Passive,
     };
     let options = composer.resolve_render_options(ComposerRenderOptions {
         footer: Some(&footer),

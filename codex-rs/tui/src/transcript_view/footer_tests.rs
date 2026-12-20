@@ -189,7 +189,10 @@ fn loading_preserves_selected_content_and_copy_action() {
         let footer = view
             .footer(/*width*/ 80, MotionMode::Reduced)
             .expect("loading selection footer");
-        assert_eq!((footer.cursor_column, footer.is_interactive), (None, true));
+        assert_eq!(
+            (footer.cursor_column, footer.focus),
+            (None, TranscriptFocus::NonModalSelection)
+        );
         insta::allow_duplicates! {
             insta::assert_snapshot!(footer.text.to_string(), @"↑ Loading earlier messages… · ⌃c copy · enter copy & follow · esc clear");
         }
@@ -259,7 +262,7 @@ fn loading_and_failure_preserve_search_query_and_caret() {
                 (footer.text.lines[0].clone(), footer.cursor_column),
                 (editor.0.clone(), Some(editor.1)),
             );
-            assert!(footer.is_interactive);
+            assert_eq!(footer.focus, TranscriptFocus::Keyboard);
             let hint = &footer.text.lines[1];
             assert!(hint.width() <= usize::from(width));
             hints.push(format!("{width} columns, {state:?}: {hint}"));
@@ -299,7 +302,10 @@ fn reading_a_find_result_shows_history_loading_and_failure() {
     ] {
         view.history = history;
         let footer = view.footer(/*width*/ 80, MotionMode::Reduced).unwrap();
-        assert_eq!((footer.cursor_column, footer.is_interactive), (None, false));
+        assert_eq!(
+            (footer.cursor_column, footer.focus),
+            (None, TranscriptFocus::Passive)
+        );
         hints.push(footer.text.to_string());
     }
     insta::assert_snapshot!(hints.join("\n"), @"
@@ -515,7 +521,7 @@ fn activity_focus_keeps_controls_without_passive_hints() {
     hints.push(format!("focused\n{:?}", render_live(&mut view)));
     for width in [20, 32, 80] {
         let footer = view.footer(width, MotionMode::Reduced).unwrap();
-        assert!(footer.is_interactive);
+        assert_eq!(footer.focus, TranscriptFocus::Keyboard);
         hints.push(format!("focused, {width} columns: {}", footer.text));
     }
     view.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &cells);

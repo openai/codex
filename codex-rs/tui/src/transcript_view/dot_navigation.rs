@@ -1,5 +1,6 @@
 //! Message focus uses stable room identities, while the shared selection owns the frozen caret.
 use super::*;
+use crate::bottom_pane::TranscriptFocus;
 use crate::bottom_pane::TranscriptFooter;
 use crate::dot::MessageAction;
 use crate::dot::ReplyFocus;
@@ -603,7 +604,7 @@ impl TranscriptView {
         Some(TranscriptFooter {
             text: line.into(),
             cursor_column: None,
-            is_interactive: true,
+            focus: TranscriptFocus::Keyboard,
         })
     }
 

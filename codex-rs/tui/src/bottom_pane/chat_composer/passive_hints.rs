@@ -266,7 +266,9 @@ pub(super) fn hint_area(area: Rect) -> Rect {
 impl ChatComposer {
     pub(super) fn passive_hints(&self, options: ComposerRenderOptions<'_>) -> Option<Hints> {
         let mut hints = Hints::default();
-        if self.image_paste_is_current() && !options.footer.is_some_and(|f| f.is_interactive) {
+        if self.image_paste_is_current()
+            && !options.footer.is_some_and(TranscriptFooter::is_interactive)
+        {
             let reminder = self
                 .footer
                 .image_submit_blocked

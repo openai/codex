@@ -1,6 +1,7 @@
 //! A persistent mode label and responsive hints, using the configured action for details.
 
 use super::*;
+use crate::bottom_pane::TranscriptFocus;
 use crate::bottom_pane::TranscriptFooter;
 use crate::footer_hint::first_fitting_line;
 use ratatui::style::Stylize;
@@ -65,7 +66,7 @@ impl App {
         Some(TranscriptFooter {
             text: line.into(),
             cursor_column: None,
-            is_interactive: true,
+            focus: TranscriptFocus::Keyboard,
         })
     }
 }

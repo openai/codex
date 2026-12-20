@@ -1317,6 +1317,8 @@ async fn keyboard_select_mode_preserves_the_draft_and_absorbs_enter_repeat() -> 
     .await?;
     assert!(app.transcript_view.is_select_mode());
     assert!(!app.transcript_view.is_search_editing());
+    app.render_owned_transcript(&mut tui, Size::new(/*width*/ 80, /*height*/ 24))?;
+    assert!(tui.terminal.hidden_cursor);
     for event in [
         TuiEvent::Paste("ignored".to_string()),
         TuiEvent::Key(KeyCode::Esc.into()),
@@ -2371,15 +2373,23 @@ async fn fullscreen_composer_mouse_copy_and_input_ownership() -> Result<()> {
         mouse(Up(Left), x + 3, y),
     ] {
         app.handle_owned_transcript_event(&mut tui, &mut server, &event)?;
+        app.render_owned_transcript(&mut tui, size)?;
+        let caret = tui.terminal.last_known_cursor_pos;
+        // The selection hint can move the draft by one row.
+        let mut draft = app.chat_widget.composer_text_with_pending();
+        if !tui.terminal.hidden_cursor && caret.y == row_containing(&tui, &draft) {
+            draft.insert(usize::from(caret.x - x), '│');
+        }
+        insta::allow_duplicates! {
+            insta::assert_snapshot!(draft, @"hellox│ world");
+        }
     }
-    assert!(app.transcript_view.has_active_interaction());
+    assert!(app.transcript_view.has_selection_range());
     for event in &copy_events {
         assert!(!app.handle_composer_copy_event(&mut tui, event, |_, _| unreachable!()));
     }
 
-    // The selection hint can move the draft by one row.
-    app.render_owned_transcript(&mut tui, size)?;
-    let y = row_containing(&tui, "hellox world");
+    let y = tui.terminal.last_known_cursor_pos.y;
     // A fresh composer click takes ownership away from the transcript selection.
     app.handle_owned_transcript_event(&mut tui, &mut server, &mouse(Down(Left), x, y))?;
     assert!(!app.transcript_view.has_active_interaction());

@@ -71,7 +71,7 @@ fn retained_command_suggestions_yield_paint_and_cursor_to_find() {
         ]
         .into(),
         cursor_column: Some(8),
-        is_interactive: true,
+        focus: TranscriptFocus::Keyboard,
     };
     let options = composer.resolve_render_options(ComposerRenderOptions {
         footer: Some(&footer),
@@ -116,7 +116,7 @@ fn copying_from_find_preserves_the_query_above_selection_feedback() {
         ]
         .into(),
         cursor_column: None,
-        is_interactive: true,
+        focus: TranscriptFocus::Keyboard,
     };
     composer.show_footer_flash(
         "Copied selection to clipboard".into(),
@@ -140,7 +140,7 @@ fn interactive_query_keeps_focus_over_underlying_hints_but_empty_override_wins()
         ]
         .into(),
         cursor_column: Some(12),
-        is_interactive: true,
+        focus: TranscriptFocus::Keyboard,
     };
     let expected = render(&composer, Some(&footer));
     composer.set_footer_hint_override(Some(vec![("ctrl+c".to_string(), "quit".to_string())]));

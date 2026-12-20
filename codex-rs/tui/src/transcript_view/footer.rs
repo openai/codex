@@ -4,6 +4,7 @@
 //! Known navigation labels style keys separately from prose; transcript and query text stay untouched.
 
 use super::*;
+use crate::bottom_pane::TranscriptFocus;
 use crate::bottom_pane::TranscriptFooter;
 use crate::footer_hint::first_fitting_line;
 use crate::key_hint::key_label_spans;
@@ -37,7 +38,7 @@ impl TranscriptView {
                 ]
                 .into(),
                 cursor_column: None,
-                is_interactive: true,
+                focus: TranscriptFocus::Keyboard,
             });
         }
         // A mouse-down anchor owns the gesture, but has no text to copy yet. Compare
@@ -58,7 +59,7 @@ impl TranscriptView {
                 ]
                 .into(),
                 cursor_column: Some(cursor),
-                is_interactive: true,
+                focus: TranscriptFocus::Keyboard,
             });
         }
         if !self.select_mode.is_some_and(|mode| mode.yank.is_some())
@@ -167,7 +168,7 @@ impl TranscriptView {
                 )
                 .into(),
                 cursor_column: None,
-                is_interactive: true,
+                focus: TranscriptFocus::Keyboard,
             });
         }
         let pending = self.loading_in_footer() || self.history == TranscriptHistoryState::Failed;
@@ -192,14 +193,14 @@ impl TranscriptView {
                 }
                 .into(),
                 cursor_column: None,
-                is_interactive: true,
+                focus: TranscriptFocus::NonModalSelection,
             });
         }
         if self.search.is_reading() && !pending && !self.is_activity_focused() {
             return Some(TranscriptFooter {
                 text: self.search.status_line(width, self.history).into(),
                 cursor_column: None,
-                is_interactive: false,
+                focus: TranscriptFocus::Passive,
             });
         }
         if self.is_activity_focused() && !pending {
@@ -264,7 +265,7 @@ impl TranscriptView {
                 )
                 .into(),
                 cursor_column: None,
-                is_interactive: false,
+                focus: TranscriptFocus::Passive,
             }
         })
     }

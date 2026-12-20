@@ -111,7 +111,7 @@ fn warning_notice_respects_shortcuts_and_interactive_hints() {
     let interactive = TranscriptFooter {
         text: Line::from("Find: needle").into(),
         cursor_column: Some(6),
-        is_interactive: true,
+        focus: TranscriptFocus::Keyboard,
     };
     let options = composer.resolve_render_options(ComposerRenderOptions {
         warning_count: 2,
@@ -148,7 +148,7 @@ fn warnings_yield_to_queue_controls_and_complete_navigation_hints() {
     let footer = TranscriptFooter {
         text: "esc latest".into(),
         cursor_column: None,
-        is_interactive: false,
+        focus: TranscriptFocus::Passive,
     };
     let options = composer.resolve_render_options(ComposerRenderOptions {
         footer: Some(&footer),

@@ -205,7 +205,7 @@ impl ChatComposer {
         options: ComposerRenderOptions<'_>,
     ) -> Option<(u16, u16)> {
         let layout = self.layout_with_options(area, options);
-        if let Some(footer) = options.footer.filter(|footer| footer.is_interactive) {
+        if let Some(footer) = options.footer.filter(|footer| footer.has_keyboard_focus()) {
             let area = inset_footer_hint_area(layout.footer);
             return footer
                 .cursor_column
@@ -292,7 +292,7 @@ impl ChatComposer {
         } else {
             0
         };
-        let editing_hint = options.footer.is_some_and(|footer| footer.is_interactive)
+        let editing_hint = options.footer.is_some_and(TranscriptFooter::is_interactive)
             || matches!(
                 self.footer_mode(),
                 FooterMode::HistorySearch
