@@ -3056,11 +3056,12 @@ async fn maybe_complete_plan_item_from_message(
 /// Emit a completed agent message in plan mode, respecting deferred starts.
 async fn emit_agent_message_in_plan_mode(
     sess: &Session,
-    turn_context: &TurnContext,
+    step_context: &StepContext,
     agent_message: codex_protocol::items::AgentMessageItem,
     content_token_count: Option<u64>,
     state: &mut PlanModeStreamState,
 ) {
+    let turn_context = &step_context.turn;
     let agent_message_id = agent_message.id.clone();
     let text = agent_message.source_text();
     if text.trim().is_empty() {
@@ -3103,6 +3104,7 @@ async fn emit_agent_message_in_plan_mode(
         TurnItem::AgentMessage(agent_message),
         content_token_count,
         /*user_input_extension_data*/ None,
+        step_context.message_renderer(),
     )
     .await;
     state.started_agent_message_items.remove(&agent_message_id);
@@ -3111,17 +3113,18 @@ async fn emit_agent_message_in_plan_mode(
 /// Emit completion for a plan-mode turn item, handling agent messages specially.
 async fn emit_turn_item_in_plan_mode(
     sess: &Session,
-    turn_context: &TurnContext,
+    step_context: &StepContext,
     turn_item: TurnItem,
     content_token_count: Option<u64>,
     previously_active_item: Option<&TurnItem>,
     state: &mut PlanModeStreamState,
 ) {
+    let turn_context = &step_context.turn;
     match turn_item {
         TurnItem::AgentMessage(agent_message) => {
             emit_agent_message_in_plan_mode(
                 sess,
-                turn_context,
+                step_context,
                 agent_message,
                 content_token_count,
                 state,
@@ -3174,7 +3177,7 @@ async fn handle_assistant_item_done_in_plan_mode(
                 .remember_sampled_assistant_item(&finalized_turn_item.turn_item);
             emit_turn_item_in_plan_mode(
                 sess,
-                turn_context,
+                step_context,
                 finalized_turn_item.turn_item,
                 finalized_turn_item.content_token_count,
                 previously_active_item,

@@ -413,6 +413,16 @@ pub fn item_event_to_server_notification(
             })
         }
         EventMsg::ItemStarted(item_started_event) => {
+            // Starts can include the whole source. Wait for a rendered update
+            // before showing anything, even on a mid-turn resume.
+            let mut item_started_event = item_started_event;
+            if let codex_protocol::items::TurnItem::AgentMessage(message) =
+                &mut item_started_event.item
+                && message.content_format.is_some()
+            {
+                message.content.clear();
+                message.content_format = None;
+            }
             ServerNotification::ItemStarted(ItemStartedNotification::new(
                 thread_id,
                 turn_id,

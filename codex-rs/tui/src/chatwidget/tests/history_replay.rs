@@ -1899,6 +1899,7 @@ async fn cloud_final_answer_replay_keeps_working_until_turn_completion() {
             memory_citation: None,
             delivery: None,
             questions: None,
+            intelligent_ui: None,
         },
     ));
     chat.replay_backend_thread_turns(

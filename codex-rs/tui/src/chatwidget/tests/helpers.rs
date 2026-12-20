@@ -664,6 +664,7 @@ pub(super) fn start_agent_message(chat: &mut ChatWidget, text: &str, phase: Opti
                 memory_citation: None,
                 delivery: None,
                 questions: None,
+                intelligent_ui: None,
             },
             /*started_at_ms*/ 0,
         )),

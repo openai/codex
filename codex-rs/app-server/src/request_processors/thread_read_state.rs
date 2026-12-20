@@ -112,9 +112,9 @@ pub(super) async fn publish(
     let final_text = match summary
         .last_agent_message
         .as_ref()
-        .map(|message| &message.payload)
+        .map(|message| &message.item)
     {
-        Some(ThreadItemPayload::AgentMessage { text, .. }) => Some(text.as_str()),
+        Some(codex_protocol::items::TurnItem::AgentMessage(message)) => Some(message.source_text()),
         _ => None,
     };
     let visible = match &event.msg {

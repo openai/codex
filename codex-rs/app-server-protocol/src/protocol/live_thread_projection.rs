@@ -20,13 +20,13 @@ use std::collections::HashSet;
 const COMMAND_OUTPUT_CHAR_LIMIT: usize = 20_000;
 const TRUNCATED_OUTPUT_PREFIX: &str = "[output truncated]\n";
 
-/// Controls how much completed assistant text remains in a live turn snapshot.
+/// Controls how much completed assistant content remains in a live turn snapshot.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CompletedAgentMessageRetention {
     /// Keep every completed assistant message unchanged.
     #[default]
     KeepAll,
-    /// Clear older completed assistant messages after a newer one completes.
+    /// Keep the text and UI program only for the latest completed assistant message.
     KeepLatestText,
 }
 
@@ -367,13 +367,16 @@ impl LiveTurn {
             } else if let Some(previous) = self
                 .evictable_agent_message_id
                 .replace(item.id().to_owned())
-                && let Some(ThreadItem {
-                    payload: ThreadItemPayload::AgentMessage { text, .. },
+                && let Some(previous_item) = self.item_mut(&previous)
+                && let ThreadItemPayload::AgentMessage {
+                    text,
+                    intelligent_ui,
                     ..
-                }) = self.item_mut(&previous)
-                && !text.is_empty()
+                } = &mut previous_item.payload
+                && (!text.is_empty() || intelligent_ui.is_some())
             {
                 *text = String::new();
+                *intelligent_ui = None;
                 self.evicted_agent_message_ids.insert(previous);
             }
         }

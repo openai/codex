@@ -166,4 +166,8 @@ impl StepContext {
     pub(crate) fn message_renderer_format(&self) -> Option<AgentMessageFormat> {
         self.renderer.as_ref().map(|renderer| renderer.format)
     }
+
+    pub(crate) fn message_renderer(&self) -> Option<(&AgentMessageRenderer, &CancellationToken)> {
+        Some((self.renderer.as_deref()?, &self.turn_cancellation))
+    }
 }

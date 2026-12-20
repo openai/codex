@@ -80,6 +80,7 @@ use codex_connectors::connector_runtime_context_key;
 use codex_context_fragments::RenderedFragment;
 use codex_exec_server::EnvironmentManager;
 use codex_execpolicy::prefix_rule_migration;
+use codex_extension_api::AgentMessageRenderer;
 use codex_extension_api::ConversationHistorySnapshot;
 use codex_extension_api::ExtensionDataInit;
 use codex_extension_api::PromptSlot;
@@ -3485,6 +3486,7 @@ impl Session {
             item,
             /*content_token_count*/ None,
             /*user_input_extension_data*/ None,
+            /*rendering*/ None,
         )
         .await;
     }
@@ -3495,8 +3497,9 @@ impl Session {
         item: TurnItem,
         content_token_count: Option<u64>,
         user_input_extension_data: Option<&BTreeMap<String, Value>>,
+        rendering: Option<(&AgentMessageRenderer, &CancellationToken)>,
     ) {
-        let event = self
+        let mut event = self
             .prepare_item_completed(
                 turn_context,
                 item,
@@ -3504,6 +3507,15 @@ impl Session {
                 user_input_extension_data,
             )
             .await;
+        if let TurnItem::AgentMessage(message) = &mut event.item
+            && let Some((renderer, cancellation)) = rendering
+        {
+            message.rendering = cancellation
+                .run_until_cancelled((renderer.render)(message))
+                .await
+                .flatten()
+                .map(Arc::new);
+        }
         self.send_event(turn_context, EventMsg::ItemCompleted(event))
             .await;
     }
@@ -6878,6 +6890,7 @@ impl Session {
             turn_item,
             /*content_token_count*/ None,
             Some(&metadata.extension_data),
+            /*rendering*/ None,
         )
         .await;
         self.ensure_rollout_materialized(persist_context).await;

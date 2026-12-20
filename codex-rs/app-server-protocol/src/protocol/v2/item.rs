@@ -1040,7 +1040,9 @@ impl From<CoreTurnItem> for ThreadItemPayload {
                     .collect(),
             },
             CoreTurnItem::AgentMessage(agent) => {
-                let text = agent.source_text();
+                // Only the rollout keeps the raw source. Live completion, the turn
+                // summary and SQLite all get the same display-ready message.
+                let (text, intelligent_ui) = (agent.source_text(), None);
                 Self::AgentMessage {
                     moderation: agent.moderation.map(Into::into),
                     id: agent.id,
@@ -1050,7 +1052,7 @@ impl From<CoreTurnItem> for ThreadItemPayload {
                     delivery: agent.delivery,
                     questions: agent.questions,
                     file_environment: agent.file_environment,
-                    intelligent_ui: None,
+                    intelligent_ui,
                 }
             }
             CoreTurnItem::FunctionCallOutput(output) => Self::FunctionCallOutput {

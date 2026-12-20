@@ -7,6 +7,7 @@ use crate::notification_media::without_notification_media;
 use crate::thread_state::ListenerStateCandidate;
 use crate::thread_state::SubscriptionRetention;
 use crate::thread_state::SubscriptionState;
+use codex_app_server_protocol::IntelligentUi;
 use codex_app_server_protocol::McpToolCallStatus;
 use codex_app_server_protocol::ThreadItem;
 use codex_app_server_protocol::ThreadQueueChangedNotification;
@@ -1500,10 +1501,10 @@ pub(super) async fn restore_evicted_payloads<'a>(
     stored: impl Iterator<Item = &'a mut Turn>,
 ) -> Result<(), JSONRPCErrorError> {
     restore_evicted_mcp_results(store, thread_id, turn).await?;
-    restore_evicted_agent_text(store, thread_id, turn, evicted_agent_ids, stored).await
+    restore_evicted_agent_content(store, thread_id, turn, evicted_agent_ids, stored).await
 }
 
-async fn restore_evicted_agent_text<'a>(
+async fn restore_evicted_agent_content<'a>(
     store: &dyn ThreadStore,
     thread_id: ThreadId,
     turn: &mut Turn,
@@ -1517,8 +1518,13 @@ async fn restore_evicted_agent_text<'a>(
         .items
         .iter_mut()
         .filter_map(|item| match &mut item.payload {
-            ThreadItemPayload::AgentMessage { id, text, .. } if evicted_agent_ids.contains(id) => {
-                Some((HistoryItemId(Cow::Borrowed(id)), text))
+            ThreadItemPayload::AgentMessage {
+                id,
+                text,
+                intelligent_ui,
+                ..
+            } if evicted_agent_ids.contains(id) => {
+                Some((HistoryItemId(Cow::Borrowed(id)), (text, intelligent_ui)))
             }
             _ => None,
         })
@@ -1527,7 +1533,7 @@ async fn restore_evicted_agent_text<'a>(
         return Ok(());
     }
     for stored in stored.filter(|stored| stored.id == turn.id) {
-        fill_agent_text(&mut missing, std::mem::take(&mut stored.items));
+        fill_agent_content(&mut missing, std::mem::take(&mut stored.items));
         if missing.is_empty() {
             return Ok(());
         }
@@ -1536,7 +1542,7 @@ async fn restore_evicted_agent_text<'a>(
     let ids: Vec<_> = missing.keys().cloned().collect();
     for chunk in ids.chunks(THREAD_ITEMS_MAX_LIMIT) {
         let saved = read_evicted_items(store, thread_id, &turn.id, chunk).await?;
-        fill_agent_text(&mut missing, saved.data.into_iter().map(|entry| entry.item));
+        fill_agent_content(&mut missing, saved.data.into_iter().map(|entry| entry.item));
     }
     if missing.is_empty() {
         Ok(())
@@ -1548,16 +1554,22 @@ async fn restore_evicted_agent_text<'a>(
     }
 }
 
-fn fill_agent_text(
-    missing: &mut HashMap<HistoryItemId<'_>, &mut String>,
+fn fill_agent_content(
+    missing: &mut HashMap<HistoryItemId<'_>, (&mut String, &mut Option<IntelligentUi>)>,
     items: impl IntoIterator<Item = ThreadItem>,
 ) {
     for item in items {
-        if let ThreadItemPayload::AgentMessage { id, text, .. } = item.payload
-            && !text.is_empty()
-            && let Some(slot) = missing.remove(&HistoryItemId(Cow::Owned(id)))
+        if let ThreadItemPayload::AgentMessage {
+            id,
+            text,
+            intelligent_ui,
+            ..
+        } = item.payload
+            && (!text.is_empty() || intelligent_ui.is_some())
+            && let Some((live_text, live_ui)) = missing.remove(&HistoryItemId(Cow::Owned(id)))
         {
-            *slot = text;
+            *live_text = text;
+            *live_ui = intelligent_ui;
         }
     }
 }

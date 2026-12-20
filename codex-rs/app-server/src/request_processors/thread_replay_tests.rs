@@ -1,5 +1,5 @@
 #![cfg(test)]
-//! Checks stalled thread resume replay against the bounded outbound router.
+//! Checks restoration of evicted replies and replay on thread resume.
 
 use super::super::thread_processor::ThreadResumeTarget;
 use super::listener_shutdown_tests::test_processor;

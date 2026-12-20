@@ -8,7 +8,6 @@ use codex_app_server_protocol::LiveThreadProjection;
 use codex_app_server_protocol::RequestId;
 use codex_app_server_protocol::ServerNotification;
 use codex_app_server_protocol::ThreadGoal;
-use codex_app_server_protocol::ThreadItem;
 use codex_app_server_protocol::ThreadItemEntry;
 use codex_app_server_protocol::ThreadSettings;
 use codex_app_server_protocol::Turn;
@@ -117,7 +116,8 @@ pub(crate) struct TurnSummary {
     pub(crate) awaiting_review_delegate: bool,
     pub(crate) started_at: Option<i64>,
     pub(crate) last_error: Option<TurnError>,
-    pub(crate) last_agent_message: Option<ThreadItem>,
+    // Keep the original control markup until we decide whether to notify.
+    pub(crate) last_agent_message: Option<codex_protocol::protocol::ItemCompletedEvent>,
 }
 
 pub(crate) struct ThreadState {
@@ -323,7 +323,7 @@ impl ThreadState {
             })
             && let Some(summary) = self.turn_summaries.get_mut(event_turn_id)
         {
-            summary.last_agent_message = Some(ThreadItem::from(payload));
+            summary.last_agent_message = Some(payload.clone());
         }
         if matches!(event, EventMsg::TurnAborted(_) | EventMsg::TurnComplete(_)) {
             self.last_terminal_turn_id = Some(event_turn_id.to_string());

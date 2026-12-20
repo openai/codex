@@ -678,6 +678,7 @@ async fn streaming_keeps_the_working_row_and_composer_stable() -> Result<()> {
                         turn_id: "1".into(),
                         item_id: id.into(),
                         delta: text.into(),
+                        delta_encoded: None,
                     },
                 )
             };

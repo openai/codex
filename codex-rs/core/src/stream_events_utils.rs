@@ -293,13 +293,7 @@ pub(crate) async fn finalize_non_tool_response_item(
     let (memory_citation, last_agent_message, defers_mailbox_delivery_to_next_turn) =
         match &turn_item {
             TurnItem::AgentMessage(agent_message) => {
-                let combined = agent_message
-                    .content
-                    .iter()
-                    .map(|entry| match entry {
-                        codex_protocol::items::AgentMessageContent::Text { text } => text.as_str(),
-                    })
-                    .collect::<String>();
+                let combined = agent_message.source_text();
                 let has_text = !combined.trim().is_empty();
                 let is_final_answer =
                     assistant_message_is_final(agent_message.phase.as_ref(), || has_text);
@@ -447,6 +441,7 @@ pub(crate) async fn handle_output_item_done(
                         finalized_turn_item.turn_item,
                         finalized_turn_item.content_token_count,
                         /*user_input_extension_data*/ None,
+                        ctx.step_context.message_renderer(),
                     )
                     .await;
             }
@@ -545,13 +540,7 @@ pub(crate) async fn finalize_turn_item(
     if let TurnItem::AgentMessage(agent_message) = &mut *turn_item {
         agent_message.content_format = step_context.message_renderer_format();
         let plan_mode = step_context.turn.mode() == ModeKind::Plan;
-        let combined = agent_message
-            .content
-            .iter()
-            .map(|entry| match entry {
-                codex_protocol::items::AgentMessageContent::Text { text } => text.as_str(),
-            })
-            .collect::<String>();
+        let combined = agent_message.source_text();
         let (stripped, memory_citation) =
             strip_hidden_assistant_markup_and_parse_memory_citation(&combined, plan_mode);
         agent_message.content =
