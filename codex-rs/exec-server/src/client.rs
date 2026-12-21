@@ -2600,16 +2600,27 @@ mod tests {
     #[cfg(windows)]
     #[tokio::test]
     async fn connect_stdio_command_initializes_json_rpc_client_on_windows() {
+        let fixture = tempfile::tempdir().expect("create stdio server fixture");
+        // Use the built-in command interpreter. Read the initialize request before responding,
+        // then keep stdin open until the client closes it; no separate sleeping process is needed.
+        std::fs::write(
+            fixture.path().join("server.cmd"),
+            concat!(
+                "@echo off\r\n",
+                "set /p request= || exit /b 1\r\n",
+                "echo {\"id\":1,\"result\":{\"sessionId\":\"stdio-test\"}}\r\n",
+                ":drain\r\n",
+                "set /p message= || exit /b 0\r\n",
+                "goto drain\r\n",
+            ),
+        )
+        .expect("write stdio server fixture");
         let client = ExecServerClient::connect_stdio_command(StdioExecServerConnectArgs {
             command: StdioExecServerCommand {
-                program: "powershell".to_string(),
-                args: vec![
-                    "-NoProfile".to_string(),
-                    "-Command".to_string(),
-                    "$null = [Console]::In.ReadLine(); [Console]::Out.WriteLine('{\"id\":1,\"result\":{\"sessionId\":\"stdio-test\"}}'); $null = [Console]::In.ReadLine(); Start-Sleep -Seconds 60".to_string(),
-                ],
+                program: "cmd.exe".to_string(),
+                args: ["/d", "/q", "/c", "server.cmd"].map(str::to_owned).into(),
                 env: HashMap::new(),
-                cwd: None,
+                cwd: Some(fixture.path().to_path_buf()),
             },
             client_name: "stdio-test-client".to_string(),
             initialize_timeout: DEFAULT_REMOTE_EXEC_SERVER_INITIALIZE_TIMEOUT,

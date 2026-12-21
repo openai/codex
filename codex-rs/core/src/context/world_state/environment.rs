@@ -34,6 +34,7 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::path::PathBuf;
+use std::process::Output;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::LazyLock;
@@ -756,6 +757,20 @@ async fn powershell_version(shell_path: &Path) -> Option<String> {
         return version;
     }
 
+    let mut command = powershell_version_command(shell_path);
+    let version = tokio::time::timeout(Duration::from_secs(2), command.output())
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .and_then(parse_powershell_version);
+    POWERSHELL_VERSIONS
+        .lock()
+        .await
+        .insert(shell_path.to_owned(), version.clone());
+    version
+}
+
+fn powershell_version_command(shell_path: &Path) -> Command {
     let mut command = Command::new(shell_path);
     command
         .args([
@@ -769,23 +784,17 @@ async fn powershell_version(shell_path: &Path) -> Option<String> {
         .kill_on_drop(true);
     #[cfg(windows)]
     command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    command
+}
 
-    let version = tokio::time::timeout(Duration::from_secs(2), command.output())
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .filter(|output| output.status.success() && output.stdout.len() <= 64)
-        .and_then(|output| {
-            let mut components = std::str::from_utf8(&output.stdout).ok()?.trim().split('.');
-            let major = components.next()?.parse::<u16>().ok()?;
-            let minor = components.next()?.parse::<u16>().ok()?;
-            Some(format!("{major}.{minor}"))
-        });
-    POWERSHELL_VERSIONS
-        .lock()
-        .await
-        .insert(shell_path.to_owned(), version.clone());
-    version
+fn parse_powershell_version(output: Output) -> Option<String> {
+    if !output.status.success() || output.stdout.len() > 64 {
+        return None;
+    }
+    let mut components = std::str::from_utf8(&output.stdout).ok()?.trim().split('.');
+    let major = components.next()?.parse::<u16>().ok()?;
+    let minor = components.next()?.parse::<u16>().ok()?;
+    Some(format!("{major}.{minor}"))
 }
 
 /// Project every selection in order, so either set of IDs can be paired with the result.

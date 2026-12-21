@@ -2841,11 +2841,23 @@ async fn omits_environment_context_when_configured_off() {
 #[cfg(windows)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn powershell_shell_version_is_model_visible_only_when_enabled() -> anyhow::Result<()> {
-    core_test_support::skip_if_remote!(Ok(()), "requires local Windows PowerShell execution");
+    core_test_support::skip_if_remote!(Ok(()), "shell version is only probed for local shells");
 
-    let shell_path = codex_shell_command::powershell::try_find_powershell_executable_blocking()
-        .ok_or_else(|| anyhow::anyhow!("Windows PowerShell is unavailable"))?
-        .to_path_buf();
+    // Exercise the real version probe and rendering without depending on how quickly the host
+    // can cold-start Windows PowerShell within the production probe's best-effort deadline.
+    let fixture = TempDir::new()?;
+    let shell_path = fixture.path().join("powershell.cmd");
+    std::fs::write(
+        &shell_path,
+        concat!(
+            "@echo off\r\n",
+            "if not \"%~1\"==\"-NoProfile\" exit /b 1\r\n",
+            "if not \"%~2\"==\"-NonInteractive\" exit /b 1\r\n",
+            "if not \"%~3\"==\"-Command\" exit /b 1\r\n",
+            "if not \"%~4\"==\"$PSVersionTable.PSVersion.ToString()\" exit /b 1\r\n",
+            "echo 7.42.1\r\n",
+        ),
+    )?;
     for enabled in [false, true] {
         let server = MockServer::start().await;
         let response = mount_sse_once(&server, sse(vec![ev_completed("done")])).await;
@@ -2871,8 +2883,13 @@ async fn powershell_shell_version_is_model_visible_only_when_enabled() -> anyhow
             "user",
             "<shell>powershell</shell>"
         ));
+        let version_marker = if enabled {
+            "<shell_version>7.42</shell_version>"
+        } else {
+            "<shell_version"
+        };
         assert_eq!(
-            message_input_text_contains(&request, "user", "<shell_version>5.1</shell_version>"),
+            message_input_text_contains(&request, "user", version_marker),
             enabled,
             "PowerShell shell version must follow its feature flag"
         );

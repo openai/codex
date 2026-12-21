@@ -18,7 +18,6 @@ use codex_sandboxing::SandboxType;
 use codex_utils_path_uri::PathUri;
 use codex_utils_pty::Command;
 use pretty_assertions::assert_eq;
-#[cfg(windows)]
 use tokio::io::AsyncReadExt;
 use tokio::io::AsyncWriteExt;
 
@@ -92,8 +91,10 @@ async fn noisy_failing_helper_preserves_exit_status_and_bounded_stderr() {
     let stderr = drain_helper_stderr(&mut child);
 
     let error = tokio::time::timeout(Duration::from_secs(/*secs*/ 8), async {
-        // Cleanup starts after the response, not during slow helper startup.
         read_helper_response(stdout).await?;
+        // Cleanup accepts the reply if it has to kill a helper that is slow to exit.
+        let status = child.wait().await.expect("noisy helper should exit");
+        assert_eq!(status.code(), Some(7));
         reap_helper_after_response(child, stderr).await
     })
     .await
@@ -115,7 +116,7 @@ async fn helper_stderr_is_drained_before_the_response() {
     let mut command = {
         let mut command = Command::new("sh");
         command.arg("-c").arg(
-            "printf 'expected pre-response diagnostic' >&2; i=0; while [ \"$i\" -lt 1024 ]; do printf '%0128d' 0 >&2; i=$((i + 1)); done; printf 'completed after noisy stderr\\n'",
+            "printf R; printf 'expected pre-response diagnostic' >&2; i=0; while [ \"$i\" -lt 1024 ]; do printf '%0128d' 0 >&2; i=$((i + 1)); done; printf 'completed after noisy stderr\\n'",
         );
         command
     };
@@ -129,13 +130,19 @@ async fn helper_stderr_is_drained_before_the_response() {
             .join("powershell.exe");
         let mut command = Command::new(powershell);
         command.arg("-NoProfile").arg("-Command").arg(
-            "[Console]::Error.Write('expected pre-response diagnostic' + ('x' * 131072)); [Console]::Out.WriteLine('completed after noisy stderr')",
+            "[Console]::Out.Write('R'); [Console]::Out.Flush(); [Console]::Error.Write('expected pre-response diagnostic' + ('x' * 131072)); [Console]::Out.WriteLine('completed after noisy stderr')",
         );
         command
     };
     command.envs(std::env::vars_os());
     let mut child = command.spawn().expect("noisy helper process");
-    let stdout = child.stdout.take().expect("helper stdout");
+    let mut stdout = child.stdout.take().expect("helper stdout");
+    // Start draining and timing the response only after the helper shell has started.
+    let ready = tokio::time::timeout(Duration::from_secs(/*secs*/ 8), stdout.read_u8())
+        .await
+        .expect("noisy helper should start")
+        .expect("helper readiness byte");
+    assert_eq!(ready, b'R');
     let stderr = drain_helper_stderr(&mut child);
 
     let response = tokio::time::timeout(

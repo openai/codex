@@ -12,6 +12,18 @@ use codex_protocol_test_support::ContentItemTestExt;
 use pretty_assertions::assert_eq;
 use serde_json::json;
 
+#[cfg(windows)]
+#[tokio::test]
+async fn reads_the_installed_powershell_version() {
+    let shell = which::which("powershell.exe").expect("Windows PowerShell is unavailable");
+    // The real query checks availability in one launch, outside the two-second probe deadline.
+    let output = powershell_version_command(shell.as_path())
+        .output()
+        .await
+        .expect("start Windows PowerShell");
+    parse_powershell_version(output).expect("Windows PowerShell must report a parseable version");
+}
+
 #[test]
 fn snapshots() -> Result<()> {
     use PreviousSectionState::Absent;
