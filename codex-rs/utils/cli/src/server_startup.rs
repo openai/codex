@@ -8,6 +8,12 @@ use toml::Value;
 
 #[derive(clap::Args, Debug, Default, PartialEq)]
 pub struct ServerStartupOptions {
+    /// Select a built-in or locally configured model provider at server startup.
+    ///
+    /// A provider required by managed policy takes precedence.
+    #[arg(long, value_name = "ID", value_parser = clap::builder::NonEmptyStringValueParser::new())]
+    model_provider: Option<String>,
+
     /// Load the model catalog from a JSON file.
     ///
     /// Relative paths resolve from the server's launch directory.
@@ -62,6 +68,11 @@ impl ServerStartupOptions {
                  For a trusted project's threads, set model_catalog_json in its .codex/config.toml \
                  instead (paths are relative to .codex). By default, model/list uses the launch catalog",
                 self.model_catalog_file.map(Value::String),
+            ),
+            (
+                "model_provider",
+                "--model-provider <ID>",
+                self.model_provider.map(Value::String),
             ),
         ]
     }
@@ -131,9 +142,17 @@ impl OverrideUsage {
                 } else {
                     ""
                 };
+                let config_hint = if key == "model_catalog_json" {
+                    "config.toml. A trusted project's catalog takes precedence over --profile NAME. \
+                     To override that catalog, keep using -c for now."
+                } else {
+                    "config.toml on the client or server that uses it. Restart a shared server \
+                     after changing its startup settings. For a separate local launch, use a \
+                     named profile (--profile NAME)."
+                };
                 let _ = writeln!(
                     std::io::stderr(),
-                    "Warning: -c/--config for {key} is deprecated. Set {key} in config.toml.{path_hint}"
+                    "Warning: -c/--config for {key} is deprecated. Set {key} in {config_hint}{path_hint}"
                 );
             }
         }

@@ -230,6 +230,30 @@ fn app_server_loads_the_catalog_relative_to_the_launch_directory() -> Result<()>
 }
 
 #[test]
+fn app_server_selects_a_configured_model_provider() -> Result<()> {
+    let home = TempDir::new()?;
+    std::fs::write(
+        home.path().join("config.toml"),
+        r#"
+model_provider = "missing"
+[model_providers."123"]
+name = "Example"
+base_url = "https://example.invalid/v1"
+"#,
+    )?;
+    codex_command(home.path())?
+        .args([
+            "app-server",
+            "--model-provider",
+            "123",
+            "--print-startup-config",
+        ])
+        .assert()
+        .success();
+    Ok(())
+}
+
+#[test]
 fn app_server_log_dir_is_relative_to_the_launch_directory() -> Result<()> {
     let home = TempDir::new()?;
     let launch_dir = TempDir::new()?;
@@ -359,7 +383,9 @@ fn exec_explains_how_to_keep_the_same_paths() -> Result<()> {
         .current_dir(home.path())
         .assert()
         .stderr(contains("Use an absolute path to keep the same location.").count(2))
-        .stderr(contains("directory containing config.toml").count(2));
+        .stderr(contains("directory containing config.toml").count(2))
+        .stderr(contains("takes precedence over --profile NAME.").count(1))
+        .stderr(contains("To override that catalog, keep using -c for now.").count(1));
     Ok(())
 }
 
