@@ -613,8 +613,9 @@ pub(crate) async fn run_turn(
             Vec::new()
         };
 
-        // New and overlapping review requests both arrive as pending mail.
-        let mut input_step = if !pending_input.is_empty()
+        // A tool continuation may have unread subscribed posts even without review mail.
+        // A compaction retry keeps its original inputs and leaves new posts unread.
+        let mut input_step = if !guardian_budget_compacted
             && crate::guardian::is_basic_session_source(&turn_context.session_source)
             && let Some(review) = GuardianInput::mail(&sess, &pending_input)
         {

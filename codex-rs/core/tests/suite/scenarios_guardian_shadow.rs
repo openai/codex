@@ -243,7 +243,7 @@ async fn persistent_shadow_returns_each_verdict_to_its_caller() -> Result<()> {
     };
     let first_post = format!("Update A {}", "x".repeat(34_000));
     publish(&first_post).await?;
-    // Acceptance of beta confirms Core also processed the earlier post submission.
+    // The next scheduled call should see both the post and beta.
     test.submit_text_turn("Check beta").await?;
     queued.next().await?;
     // Confirm both live outcomes while the shadow is still blocked.

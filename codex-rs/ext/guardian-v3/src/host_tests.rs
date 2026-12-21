@@ -466,6 +466,7 @@ async fn committed_posts_reach_current_subscribers_once_across_channel_retries()
     assert!(host.notifications.lock().unwrap().is_empty());
 
     let policy = TruncationPolicy::Bytes(64 * 1024);
+    let render = |post: &crate::inbox::InboxPost, text: &str| post.evidence(text, policy);
     let first = json!({"id":{"ordinal":2}, "original":large});
     let next = json!({"id":{"ordinal":3}, "original":"stop the release"});
     let expected = |source| {
@@ -478,13 +479,13 @@ async fn committed_posts_reach_current_subscribers_once_across_channel_retries()
     let replay = [expected(first)?, expected(next)?];
     let first_cost = review_input_tokens(&replay[0]);
     let partial = inbox
-        .read_posts(subscriber, &reader, 0..inbox.len(), policy, first_cost)
+        .read_posts(subscriber, &reader, 0..inbox.len(), first_cost, render)
         .await?;
     assert!(partial.has_more);
     assert_eq!(partial.items, &replay[..1]);
     for range in [0..through, through..inbox.len(), 0..inbox.len()] {
         let inputs = inbox
-            .read_posts(subscriber, &reader, range.clone(), policy, usize::MAX)
+            .read_posts(subscriber, &reader, range.clone(), usize::MAX, render)
             .await?;
         assert!(!inputs.has_more);
         assert_eq!(inputs.items, &replay[range]);

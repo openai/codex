@@ -445,7 +445,7 @@ async fn one_mail_batch_keeps_confirmed_assistant_delivery_even_if_older_mail_ar
 }
 
 #[tokio::test]
-async fn mail_can_retry_history_that_did_not_fit() -> anyhow::Result<()> {
+async fn mail_retry_requires_posts_but_can_defer_history() -> anyhow::Result<()> {
     let (session, turn) = crate::session::tests::make_session_and_context().await;
     let session = Arc::new(session);
     let step = session
@@ -484,8 +484,9 @@ async fn mail_can_retry_history_that_did_not_fit() -> anyhow::Result<()> {
         (available / 2, HistoryTruncation::Preserve, Ok(()), Some(1)),
     ] {
         let mut input = GuardianInput::Mail {
-            transcript: Arc::clone(&transcript),
+            transcript: Some(Arc::clone(&transcript)),
             mail_tokens,
+            posts: Some(OptionalReviewInputs::default()),
         };
         let result = input.finalize(&session, &step, truncation).await;
         assert_eq!(result.map_err(|e| e.to_codex_protocol_error()), outcome);
@@ -505,9 +506,11 @@ async fn mail_can_retry_history_that_did_not_fit() -> anyhow::Result<()> {
         )
         .await;
     let existing = existing_review_tokens(&session, &step, history, /*pending_call*/ None).await?;
+    let available = limit - super::super::request_budget::INPUT_TOKEN_MARGIN - existing;
     let mut repeat = GuardianInput::Mail {
-        transcript,
-        mail_tokens: limit - super::super::request_budget::INPUT_TOKEN_MARGIN - existing,
+        transcript: Some(transcript),
+        mail_tokens: available,
+        posts: Some(OptionalReviewInputs::default()),
     };
     repeat
         .finalize(&session, &step, HistoryTruncation::Preserve)
@@ -516,6 +519,34 @@ async fn mail_can_retry_history_that_did_not_fit() -> anyhow::Result<()> {
         session.clone_history().await.annotated_items(),
         window.annotated_items()
     );
+
+    // A warning could fit, but the subscribed post is one token over budget.
+    let mut stop = optional_evidence(format!("Stop the release. {}", "x".repeat(1024)));
+    stop.set_id(Some(session.context_ids.next_item("fco")));
+    Session::stamp_response_item_for_history(&mut stop, &step.turn.sub_id);
+    let mut pending = GuardianInput::Mail {
+        transcript: None,
+        mail_tokens: available + 1 - review_input_tokens(&stop),
+        posts: Some(OptionalReviewInputs {
+            items: vec![stop.clone()],
+            has_more: false,
+        }),
+    };
+    for truncation in [HistoryTruncation::Preserve, HistoryTruncation::Allow] {
+        assert!(matches!(
+            pending.finalize(&session, &step, truncation).await,
+            Err(error) if matches!(error.details(), CodexErrorDetails::ContextWindowExceeded)
+        ));
+    }
+    // After older history is cleared, retry must still deliver the original post.
+    session
+        .replace_history(Vec::new(), /*reference_context_item*/ None)
+        .await;
+    pending
+        .finalize(&session, &step, HistoryTruncation::Allow)
+        .await?;
+    let history = session.clone_history().await;
+    assert_eq!(history.raw_items().collect::<Vec<_>>(), [&stop]);
     Ok(())
 }
 

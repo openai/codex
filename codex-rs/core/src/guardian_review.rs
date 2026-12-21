@@ -223,13 +223,24 @@ pub trait ShadowMail: Send + Sync {
     >;
 }
 
-/// Supplies the acting agent’s history for newly delivered review requests.
-/// Called before Core records the incoming mail, in mailbox order.
-pub trait ShadowTranscriptSource: Send + Sync {
+/// Supplies evidence for an already scheduled persistent Guardian call.
+pub trait ShadowEvidenceSource: Send + Sync {
+    /// Select the acting agent's capture for the admitted requests, in mailbox order.
     fn transcript(
         &self,
         mail: &[&codex_protocol::protocol::InterAgentCommunication],
     ) -> Option<Arc<ShadowTranscript>>;
+
+    /// Check for pending posts without reading their text or budgeting a request.
+    fn has_unread(&self, recorded: usize) -> bool;
+
+    /// Return whole subscribed posts within the available token budget, starting
+    /// after the recorded prefix. Reads are repeatable. New posts never schedule a call.
+    fn unread(
+        &self,
+        recorded: usize,
+        available: usize,
+    ) -> codex_extension_api::ExtensionFuture<'_, anyhow::Result<OptionalReviewInputs>>;
 }
 
 // Leave space for the envelope when Core retains unsampled mail during compaction.

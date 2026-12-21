@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use crate::LiveRetrievalBinding;
 use crate::inbox::ActorInbox;
-use crate::persistent::PostRecipient;
+use crate::persistent::PersistentEvidence;
 use crate::persistent::Replies;
 use codex_analytics::GuardianReviewSessionKind;
 use codex_core::CodexThread;
@@ -12,7 +12,7 @@ use codex_core::config::Config;
 use codex_core::guardian_review::GuardianReviewSession;
 use codex_core::guardian_review::OptionalReviewInputs;
 use codex_core::guardian_review::PreparedGuardianContext;
-use codex_core::guardian_review::ShadowTranscriptSource;
+use codex_core::guardian_review::ShadowEvidenceSource;
 use codex_extension_api::ExtensionRegistryBuilder;
 use codex_extension_api::IsolatedSessionExtensions;
 use codex_extension_api::SessionIsolation;
@@ -55,8 +55,8 @@ impl Conversation {
                 actor,
                 board,
                 self.delivered..through,
-                self.policy,
                 self.window,
+                |post, text| post.evidence(text, self.policy),
             )
             .await
     }
@@ -113,7 +113,7 @@ impl Conversation {
             .thread_extension_init
             .insert(SessionIsolation::Isolated);
         let inbox = Arc::clone(&binding.inbox);
-        options.thread_extension_init.insert(binding);
+        options.thread_extension_init.insert(binding.clone());
         options.thread_extension_init.insert(ToolPolicy {
             allowed_tools: Some(allowed),
             ..Default::default()
@@ -145,11 +145,11 @@ impl Conversation {
             .await;
         let data = spawned.thread.thread_extension_data();
         if let Some(replies) = data.get::<Replies>() {
-            data.insert::<Arc<dyn ShadowTranscriptSource>>(replies.clone());
-            inbox.bind_recipient(PostRecipient {
-                thread: Arc::downgrade(&spawned.thread),
+            data.insert::<Arc<dyn ShadowEvidenceSource>>(Arc::new(PersistentEvidence {
+                replies: Arc::clone(&replies),
+                binding,
                 policy,
-            })?;
+            }));
             owner
                 .lifetime
                 .tasks

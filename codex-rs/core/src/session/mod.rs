@@ -5370,7 +5370,13 @@ impl Session {
         communication: &crate::PendingAgentMessage,
         config: &Config,
     ) -> ResponseItem {
-        let mut response_item = communication.to_model_input_item();
+        Self::annotate_agent_message(communication.to_model_input_item(), config)
+    }
+
+    pub(crate) fn annotate_agent_message(
+        mut response_item: ResponseItem,
+        config: &Config,
+    ) -> ResponseItem {
         if let ResponseItem::AgentMessage {
             content,
             internal_chat_message_metadata_passthrough,
