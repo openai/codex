@@ -53,6 +53,7 @@ fn followups_preserve_literal_and_malformed_source() {
         format!(r"\{directive}"),
         format!("<!-- {directive} -->"),
         format!("[{directive}](https://example.com)"),
+        format!("[ref]: /first\n[ref]: /second '{directive}'"),
         ":codex-followup[Add charts]{prompt=\"unfinished".to_string(),
         ":codex-followup[Add charts".to_string(),
         ":codex-followup[Add charts]{prompt=one prompt=two}".to_string(),

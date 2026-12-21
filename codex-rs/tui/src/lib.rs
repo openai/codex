@@ -267,6 +267,8 @@ mod transcript_mode;
 mod transcript_reflow;
 mod transcript_view;
 mod tui;
+#[cfg(test)]
+mod turn_end_questions;
 mod turn_tip;
 mod ui_consts;
 mod ui_tree;

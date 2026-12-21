@@ -388,6 +388,21 @@ fn unicode_math_pending_display_tracks_original_offset() {
         MathMarkdown::new("echo $$\n", Options::empty(), Some(80)).pending_start,
         None
     );
+    let duplicate = "- [ref]: /first\n- [ref]: /second 'example\n  $$\n  end'";
+    assert_eq!(
+        MathMarkdown::new(duplicate, Options::empty(), Some(80)).pending_start,
+        None
+    );
+    let following = "- [ref]: /first\n\\[";
+    assert_eq!(
+        MathMarkdown::new(following, Options::empty(), Some(80)).pending_start,
+        following.find("\\[")
+    );
+    let excess_cells = "a|\n-|\nb|$$\nc|]: $$\n\n$$\nx\n$$";
+    assert_eq!(
+        MathMarkdown::new(excess_cells, Options::ENABLE_TABLES, Some(80)).pending_start,
+        None
+    );
 }
 
 #[test]

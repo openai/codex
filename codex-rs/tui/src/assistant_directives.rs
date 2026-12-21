@@ -206,7 +206,7 @@ fn spend_scan_budget(remaining: &mut usize, scanned: usize) -> Option<()> {
     (scanned <= available).then_some(())
 }
 
-fn is_name_byte(byte: u8) -> bool {
+pub(crate) fn is_name_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-')
 }
 

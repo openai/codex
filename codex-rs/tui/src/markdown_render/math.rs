@@ -7,7 +7,6 @@
 use itertools::Either;
 use pulldown_cmark::Event;
 use pulldown_cmark::Options;
-use pulldown_cmark::Parser;
 use pulldown_cmark::Tag;
 use render::MathMode;
 use std::borrow::Cow;
@@ -35,6 +34,16 @@ impl<'a> MathMarkdown<'a> {
         width: Option<usize>,
         render_math: bool,
     ) -> Self {
+        Self::scan(input, options, width, render_math, |_| {})
+    }
+
+    pub(super) fn scan(
+        input: &'a str,
+        options: Options,
+        width: Option<usize>,
+        render_math: bool,
+        mut on_standalone_display: impl FnMut(Range<usize>),
+    ) -> Self {
         let mut result = Self {
             markdown: Cow::Borrowed(input),
             pending_start: None,
@@ -44,27 +53,12 @@ impl<'a> MathMarkdown<'a> {
         if !input.contains('$') && !input.contains("\\(") && !input.contains("\\[") {
             return result;
         }
-        let parser = Parser::new_ext(input, options);
-        let mut protected: Vec<_> = parser
-            .reference_definitions()
-            .iter()
-            .map(|(_, def)| def.span.clone())
-            .collect();
         let mut containers = Vec::new();
-        protected.extend(parser.into_offset_iter().filter_map(|(event, range)| {
-            if matches!(event, Event::Start(Tag::List(_) | Tag::BlockQuote)) {
-                containers.push(range.clone());
+        let protected = super::literal_ranges(input, options, |tag, range| {
+            if matches!(tag, Tag::List(_) | Tag::BlockQuote) {
+                containers.push(range);
             }
-            matches!(
-                event,
-                Event::Code(_)
-                    | Event::Html(_)
-                    | Event::InlineHtml(_)
-                    | Event::Start(Tag::CodeBlock(_) | Tag::Link { .. } | Tag::Image { .. })
-            )
-            .then_some(range)
-        }));
-        protected.sort_unstable_by_key(|range| range.start);
+        });
         let mut protected = protected.iter().peekable();
         containers.sort_unstable_by_key(|range| range.start);
         let mut containers = containers.into_iter().peekable();
@@ -161,9 +155,11 @@ impl<'a> MathMarkdown<'a> {
                 Some(end)
             });
             if display && (!rejected_display || end.is_some() || body.len() < MAX_MATH_BYTES) {
-                result
-                    .display_ranges
-                    .push(start..end.map_or(input.len(), |end| end + close.len()));
+                let span = start..end.map_or(input.len(), |end| end + close.len());
+                if !rejected_display && !rejected_close {
+                    on_standalone_display(span.clone());
+                }
+                result.display_ranges.push(span);
             }
             // Retain rejected pairing only within the lookahead window, so shell PID dollars
             // cannot keep the entire streamed response mutable in the rendering cache.

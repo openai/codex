@@ -64,25 +64,9 @@ impl<'a> InlineDirectives<'a> {
             return prepared;
         }
 
-        let parser = Parser::new_ext(input, options);
-        let mut literal_ranges: Vec<_> = parser
-            .reference_definitions()
-            .iter()
-            .map(|(_, definition)| definition.span.clone())
-            .collect();
-        literal_ranges.extend(parser.into_offset_iter().filter_map(|(event, range)| {
-            matches!(
-                event,
-                Event::Code(_)
-                    | Event::Html(_)
-                    | Event::InlineHtml(_)
-                    | Event::Start(Tag::CodeBlock(_) | Tag::Link { .. } | Tag::Image { .. })
-            )
-            .then_some(range)
-        }));
-        // Reference definitions arrive separately; visit all literal ranges in source order.
-        literal_ranges.sort_unstable_by_key(|range| range.start);
-        let mut literal_ranges = literal_ranges.into_iter().peekable();
+        let mut literal_ranges = super::literal_ranges(input, options, |_, _| {})
+            .into_iter()
+            .peekable();
 
         let mut directive_end = 0;
         // Share separate preferred/fallback allowances across offsets, so fallback retries
