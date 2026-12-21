@@ -24,6 +24,8 @@ use lru::LruCache;
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::ffi::OsString;
+use std::hash::Hash;
+use std::hash::Hasher;
 use std::io;
 use std::num::NonZeroUsize;
 use std::path::Path;
@@ -123,6 +125,15 @@ pub struct SandboxExecRequest {
     pub windows_sandbox_level: WindowsSandboxLevel,
     pub permission_profile: PermissionProfile,
     pub arg0: Option<String>,
+}
+
+impl Hash for SandboxExecRequest {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        // The arguments include the platform policy. Derived equality checks every
+        // launch field, including the environment, even when the arguments match.
+        self.command.hash(state);
+        self.sandbox_policy_cwd.hash(state);
+    }
 }
 
 impl SandboxExecRequest {

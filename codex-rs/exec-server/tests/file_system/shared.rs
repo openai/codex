@@ -1495,6 +1495,27 @@ async fn file_system_copy_rejects_copying_directory_into_descendant(
     Ok(())
 }
 
+// Probe independently of the helper handshake. A broken handshake must fail
+// the reuse assertions on hosts that can identify mount roots.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn supports_helper_reuse() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        use rustix::fs::AtFlags;
+        use rustix::fs::CWD;
+        use rustix::fs::StatxAttributes;
+        use rustix::fs::StatxFlags;
+        use rustix::fs::statx;
+
+        statx(CWD, "/", AtFlags::empty(), StatxFlags::MNT_ID).is_ok_and(|stat| {
+            stat.stx_mask & StatxFlags::MNT_ID.bits() != 0
+                && stat.stx_attributes.contains(StatxAttributes::MOUNT_ROOT)
+        })
+    }
+    #[cfg(target_os = "macos")]
+    true
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn track_helper_spawns() -> (tracing::subscriber::DefaultGuard, impl Fn() -> usize) {
     use std::sync::atomic::AtomicUsize;
@@ -1574,9 +1595,257 @@ async fn scoped_reads_pick_up_retargeted_deny_path() -> Result<()> {
 
     assert_eq!(
         spawns(),
-        3,
-        "each change to the resolved deny path should retire the previous helper"
+        2,
+        "returning to the first resolved Seatbelt policy should reuse its helper"
     );
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn helpers_reuse_distinct_read_plans_in_one_workspace() -> Result<()> {
+    let context = create_file_system_context(FileSystemImplementation::Local).await?;
+    let directory = TempDir::new()?;
+    let root = directory.path().canonicalize()?;
+    let public = root.join("public");
+    std::fs::create_dir(&public)?;
+    std::fs::write(root.join("private.txt"), b"private")?;
+    std::fs::write(public.join("public.txt"), b"public")?;
+    let private_file = PathUri::from_host_native_path(root.join("private.txt"))?;
+    let public_file = PathUri::from_host_native_path(public.join("public.txt"))?;
+    let wide = read_only_sandbox(root);
+    let mut narrow = wide.clone();
+    narrow.permissions = read_only_sandbox(public).permissions;
+    let wide = FileSystemEnvironmentAccessor::new(&context.file_system, wide);
+    let narrow = FileSystemEnvironmentAccessor::new(&context.file_system, narrow);
+    let (_guard, spawns) = track_helper_spawns();
+    let read = |path| wide.read_file(path, Default::default());
+    for _ in 0..2 {
+        // Both cold and warm concurrent reads should share the wide plan.
+        let (private, public) = tokio::try_join!(read(&private_file), read(&public_file))?;
+        assert_eq!((private, public), (b"private".to_vec(), b"public".to_vec()));
+        assert!(
+            narrow
+                .read_file(&private_file, Default::default())
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            narrow.read_file(&public_file, Default::default()).await?,
+            b"public"
+        );
+    }
+    assert_eq!(spawns(), if supports_helper_reuse() { 2 } else { 8 });
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn stalled_read_allows_one_shot_fallback() -> Result<()> {
+    let context = create_file_system_context(FileSystemImplementation::Local).await?;
+    let directory = TempDir::new()?;
+    let root = directory.path().canonicalize()?;
+    std::fs::write(root.join("file"), b"content")?;
+    let path = PathUri::from_host_native_path(root.join("file"))?;
+    let access = FileSystemEnvironmentAccessor::new(&context.file_system, read_only_sandbox(root));
+    let (_guard, spawns) = track_helper_spawns();
+    let read = || access.read_file(&path, Default::default());
+
+    // Suspend the first caller after spawn while it still owns the plan lock.
+    let mut first = read();
+    std::future::poll_fn(|cx| {
+        assert!(first.as_mut().poll(cx).is_pending());
+        if spawns() == 0 {
+            std::task::Poll::Pending
+        } else {
+            std::task::Poll::Ready(())
+        }
+    })
+    .await;
+    let fallback = tokio::time::timeout(std::time::Duration::from_secs(5), read()).await??;
+    assert_eq!(fallback, b"content");
+    assert_eq!(spawns(), 2);
+    assert_eq!(first.await?, b"content");
+    assert_eq!(read().await?, b"content");
+    assert_eq!(spawns(), if supports_helper_reuse() { 2 } else { 3 });
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn helper_reuses_unchanged_deny_globs_and_blocks_new_matches() -> Result<()> {
+    let context = create_file_system_context(FileSystemImplementation::Local).await?;
+    let directory = TempDir::new()?;
+    let root = directory.path().canonicalize()?;
+    let sandbox = read_only_sandbox(root.clone());
+    check_deny_globs(&context.file_system, sandbox, &root).await?;
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn check_deny_globs<'a>(
+    fs: &'a Arc<dyn ExecutorFileSystem>,
+    mut sandbox: FileSystemSandboxContext,
+    root: &Path,
+) -> Result<FileSystemEnvironmentAccessor<'a>> {
+    let public = root.join("public.txt");
+    let secret = root.join("secret.env");
+    let path = PathUri::from_host_native_path(&public)?;
+    let denied = PathUri::from_host_native_path(&secret)?;
+    let mut policy = sandbox.permissions.file_system_sandbox_policy();
+    policy.entries.push(FileSystemSandboxEntry::new(
+        FileSystemPath::GlobPattern {
+            pattern: format!("{}/*.env", root.display()),
+        },
+        FileSystemAccessMode::Deny,
+    ));
+    sandbox.permissions =
+        PermissionProfile::from_runtime_permissions(&policy, NetworkSandboxPolicy::Restricted);
+    let access = FileSystemEnvironmentAccessor::new(fs, sandbox);
+    let (_guard, spawns) = track_helper_spawns();
+    let read = |path| access.read_file(path, Default::default());
+    std::fs::write(&public, b"first")?;
+    assert_eq!(read(&path).await?, b"first");
+    std::fs::write(root.join("other.txt"), b"other")?;
+    assert_eq!(read(&path).await?, b"first");
+    let initial = spawns();
+
+    std::fs::write(&secret, b"private")?;
+    assert!(read(&denied).await.is_err());
+    assert!(read(&denied).await.is_err());
+    let matched = spawns();
+
+    std::fs::rename(&secret, &public)?;
+    assert_eq!(read(&path).await?, b"private");
+    let counts = (initial, matched, spawns());
+    #[cfg(target_os = "macos")]
+    assert_eq!(counts, (1, 1, 1));
+    #[cfg(target_os = "linux")]
+    assert_eq!(
+        counts,
+        if supports_helper_reuse() {
+            (1, 2, 3)
+        } else {
+            (2, 4, 5)
+        }
+    );
+    Ok(access)
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn helper_reuses_reads_with_writable_roots_and_deny_globs() -> Result<()> {
+    let context = create_file_system_context(FileSystemImplementation::Local).await?;
+    let directory = TempDir::new()?;
+    let root = directory.path().canonicalize()?;
+    let sandbox = workspace_write_sandbox(root.clone());
+    std::fs::create_dir(root.join(".git"))?;
+    let access = check_deny_globs(&context.file_system, sandbox, &root).await?;
+    let (_guard, spawns) = track_helper_spawns();
+    for name in [".agents", ".codex", ".aws"] {
+        let path = root.join(name);
+        let uri = PathUri::from_host_native_path(&path)?;
+        let error = access
+            .get_metadata(&uri, Default::default())
+            .await
+            .expect_err("reads must not synthesize metadata directories");
+        assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+        std::fs::create_dir(&path)?;
+        assert!(
+            access
+                .get_metadata(&uri, Default::default())
+                .await?
+                .is_directory
+        );
+    }
+    assert_eq!(spawns(), if supports_helper_reuse() { 0 } else { 6 });
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn helper_preserves_canonical_writable_bind() -> Result<()> {
+    let context = create_file_system_context(FileSystemImplementation::Local).await?;
+    let directory = TempDir::new()?;
+    let repo = directory.path().canonicalize()?.join("repo");
+    let link = directory.path().join("link");
+    std::fs::create_dir(&repo)?;
+    std::os::unix::fs::symlink(&repo, &link)?;
+    std::fs::write(repo.join("note"), b"note")?;
+    let access =
+        FileSystemEnvironmentAccessor::new(&context.file_system, workspace_write_sandbox(link));
+    let note = PathUri::from_host_native_path(repo.join("note"))?;
+    assert_eq!(access.read_file(&note, Default::default()).await?, b"note");
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn helper_preserves_writable_bind_under_dev() -> Result<()> {
+    if !Path::new("/dev/shm").is_dir() {
+        return Ok(());
+    }
+    let directory = TempDir::new_in("/dev/shm")?;
+    let context = create_file_system_context(FileSystemImplementation::Local).await?;
+    let root = directory.path();
+    let mut sandbox = workspace_write_sandbox(root.to_owned());
+    let mut policy = sandbox.permissions.file_system_sandbox_policy();
+    policy.entries.extend([
+        FileSystemSandboxEntry::new(
+            FileSystemPath::Special {
+                value: FileSystemSpecialPath::Root,
+            },
+            FileSystemAccessMode::Read,
+        ),
+        FileSystemSandboxEntry::new(
+            FileSystemPath::GlobPattern {
+                pattern: format!("{}/*.secret", root.display()),
+            },
+            FileSystemAccessMode::Deny,
+        ),
+    ]);
+    sandbox.permissions =
+        PermissionProfile::from_runtime_permissions(&policy, NetworkSandboxPolicy::Restricted);
+    let access = FileSystemEnvironmentAccessor::new(&context.file_system, sandbox);
+    std::fs::write(root.join("note"), b"note")?;
+    let note = PathUri::from_host_native_path(root.join("note"))?;
+    assert_eq!(access.read_file(&note, Default::default()).await?, b"note");
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn helper_preserves_writable_child_inside_denied_directory() -> Result<()> {
+    let context = create_file_system_context(FileSystemImplementation::Local).await?;
+    let directory = TempDir::new()?;
+    let root = directory.path().canonicalize()?;
+    let parent = root.join("private");
+    let child = parent.join("public");
+    std::fs::create_dir_all(&child)?;
+    std::fs::write(parent.join("secret"), b"private")?;
+    std::fs::write(child.join("note"), b"public")?;
+    let mut sandbox = read_only_sandbox(root);
+    let mut policy = sandbox.permissions.file_system_sandbox_policy();
+    policy.entries.extend([
+        FileSystemSandboxEntry::new(
+            absolute_path(parent.clone()).into(),
+            FileSystemAccessMode::Deny,
+        ),
+        FileSystemSandboxEntry::new(
+            absolute_path(child.clone()).into(),
+            FileSystemAccessMode::Write,
+        ),
+    ]);
+    sandbox.permissions =
+        PermissionProfile::from_runtime_permissions(&policy, NetworkSandboxPolicy::Restricted);
+    let access = FileSystemEnvironmentAccessor::new(&context.file_system, sandbox);
+    let note = PathUri::from_host_native_path(child.join("note"))?;
+    let secret = PathUri::from_host_native_path(parent.join("secret"))?;
+    assert_eq!(
+        access.read_file(&note, Default::default()).await?,
+        b"public"
+    );
+    assert!(access.read_file(&secret, Default::default()).await.is_err());
     Ok(())
 }
 
@@ -1608,13 +1877,11 @@ async fn helper_rechecks_deny_mask_after_parent_replacement() -> Result<()> {
     let (_guard, spawns) = track_helper_spawns();
     assert!(access.read_file(&path, Default::default()).await.is_err());
     assert!(access.read_file(&path, Default::default()).await.is_err());
-    // Either one verified helper, or a rejected handshake plus two one-shot reads.
-    let before = spawns();
-    assert!(matches!(before, 1 | 3), "unexpected launches: {before}");
+    assert_eq!(spawns(), if supports_helper_reuse() { 1 } else { 2 });
     std::fs::rename(&parent, root.join("old"))?;
     std::fs::rename(replacement, parent)?;
     assert!(access.read_file(&path, Default::default()).await.is_err());
-    assert_eq!(spawns(), if before == 1 { 2 } else { 5 });
+    assert_eq!(spawns(), if supports_helper_reuse() { 2 } else { 3 });
     Ok(())
 }
 
@@ -1639,13 +1906,11 @@ async fn helper_rechecks_recreated_denied_directory() -> Result<()> {
     let (_guard, spawns) = track_helper_spawns();
     assert!(access.read_directory(&path).await.is_err());
     assert!(access.read_directory(&path).await.is_err());
-    // Either one verified helper, or a rejected handshake plus two one-shot reads.
-    let before = spawns();
-    assert!(matches!(before, 1 | 3), "unexpected launches: {before}");
+    assert_eq!(spawns(), if supports_helper_reuse() { 1 } else { 2 });
     std::fs::remove_dir(&denied)?;
     std::fs::create_dir(&denied)?;
     std::fs::write(denied.join("secret"), b"private")?;
     assert!(access.read_directory(&path).await.is_err());
-    assert_eq!(spawns(), if before == 1 { 2 } else { 5 });
+    assert_eq!(spawns(), if supports_helper_reuse() { 2 } else { 3 });
     Ok(())
 }

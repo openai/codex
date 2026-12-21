@@ -1725,7 +1725,7 @@ fn helper_rejects_plans_with_synthetic_metadata_targets() -> Result<()> {
         &policy,
         workspace,
         BwrapOptions::default(),
-        /*previous*/ None,
+        MountPlanning::Launch,
     )?;
     assert!(!plan.args.synthetic_mount_targets.is_empty());
     assert!(plan.args.preserved_files.is_empty());
@@ -1751,12 +1751,7 @@ fn helper_launch_rechecks_masked_file_parent_identity() -> Result<()> {
         AbsolutePathBuf::from_absolute_path(&secret)?.into(),
         FileSystemAccessMode::Deny,
     ));
-    let plan = create_filesystem_plan(
-        &policy,
-        cwd,
-        BwrapOptions::default(),
-        /*previous*/ None,
-    )?;
+    let plan = create_filesystem_plan(&policy, cwd, BwrapOptions::default(), RECHECK)?;
     let expected = crate::helper_mounts::MountSnapshot::from_plan(&plan.args, plan.masks)
         .expect("stable plan")
         .digest()
@@ -1790,12 +1785,7 @@ fn helper_launch_rechecks_globs_and_root_identity_before_mounting() -> Result<()
         ),
         unreadable_glob_entry(format!("{}/*.env", root.display())),
     ]);
-    let plan = create_filesystem_plan(
-        &policy,
-        cwd,
-        BwrapOptions::default(),
-        /*previous*/ None,
-    )?;
+    let plan = create_filesystem_plan(&policy, cwd, BwrapOptions::default(), RECHECK)?;
     let expected = crate::helper_mounts::MountSnapshot::from_plan(&plan.args, plan.masks)
         .expect("stable plan")
         .digest()
@@ -1816,6 +1806,36 @@ fn helper_launch_rechecks_globs_and_root_identity_before_mounting() -> Result<()
     std::fs::create_dir(&root)?;
     let error = create_filesystem_args(&policy, cwd, options).expect_err("stale mount plan");
     assert!(error.to_string().contains("mounts changed"), "{error}");
+    Ok(())
+}
+
+const RECHECK: MountPlanning<'static> = MountPlanning::Reuse {
+    previous: None,
+    cancelled: &|| false,
+};
+
+#[test]
+fn cancelled_helper_scan_stops_even_without_matches() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    for i in 0..16 {
+        fs::write(root.path().join(format!("file-{i}")), "")?;
+    }
+    let polls = std::cell::Cell::new(0);
+    let cancelled = || {
+        polls.set(polls.get() + 1);
+        polls.get() >= 5
+    };
+    let result = expand_globs(
+        &[format!("{}/**/*.env", root.path().display())],
+        root.path(),
+        /*max_depth*/ None,
+        MountPlanning::Reuse {
+            previous: None,
+            cancelled: &cancelled,
+        },
+    );
+    assert!(result.is_err());
+    assert_eq!(polls.get(), 5);
     Ok(())
 }
 
@@ -1939,14 +1959,17 @@ fn unreadable_glob_traversal_errors_fail_closed() {
     // on whether parallel walks report errors at the depth boundary.
     let results =
         [("*.env", None), ("**/*.env", None), ("**/*.env", Some(2))].map(|(glob, max_depth)| {
-            expand_unreadable_globs(
-                &[format!("{}/{glob}", temp.path().display())],
-                temp.path(),
-                max_depth,
-            )
+            [MountPlanning::Launch, RECHECK].map(|scan| {
+                expand_globs(
+                    &[format!("{}/{glob}", temp.path().display())],
+                    temp.path(),
+                    max_depth,
+                    scan,
+                )
+            })
         });
     fs::set_permissions(&denied, fs::Permissions::from_mode(0o700)).expect("restore traversal");
-    for result in results {
+    for result in results.into_iter().flatten() {
         let error = result.expect_err("incomplete scans must fail").to_string();
         assert!(error.contains(&denied.display().to_string()));
         assert!(error.contains(&io::Error::from_raw_os_error(libc::EACCES).to_string()));
@@ -1992,13 +2015,16 @@ fn unreadable_globs_follow_symlink_roots() {
         .collect::<Vec<_>>();
 
     for glob in ["*.env", "**/*.env"] {
-        let paths = expand_unreadable_globs(
-            &[format!("{}/{glob}", link.display())],
-            temp_dir.path(),
-            /*max_depth*/ None,
-        )
-        .expect("expand deny glob");
-        assert_eq!(paths, expected);
+        for scan in [MountPlanning::Launch, RECHECK] {
+            let paths = expand_globs(
+                &[format!("{}/{glob}", link.display())],
+                temp_dir.path(),
+                /*max_depth*/ None,
+                scan,
+            )
+            .expect("expand deny glob");
+            assert_eq!(paths, expected);
+        }
     }
 }
 

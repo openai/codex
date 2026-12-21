@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -5,6 +6,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use codex_exec_server_protocol::JSONRPCErrorError;
+use codex_protocol::models::ManagedFileSystemPermissions;
+use codex_protocol::models::PermissionProfile;
+use codex_protocol::permissions::FileSystemAccessMode;
 use codex_protocol::permissions::FileSystemPath;
 use codex_protocol::permissions::FileSystemSpecialPath;
 use codex_sandboxing::SandboxCommand;
@@ -76,7 +80,25 @@ impl FileSystemSandboxRunner {
         sandbox: &FileSystemSandboxContext,
         request: FsHelperRequest,
     ) -> Result<FsHelperPayload, JSONRPCErrorError> {
-        let command = self.prepare_command(sandbox).await?;
+        // Use the same read view on cache hits and one-shot fallback. Without writable
+        // binds Bubblewrap need not create missing metadata directories to protect them.
+        let mut view = Cow::Borrowed(sandbox);
+        if cfg!(target_os = "linux")
+            && request.is_read_only()
+            && !sandbox.use_legacy_landlock
+            && can_drop_writable_binds(sandbox).await
+            && let PermissionProfile::Managed {
+                file_system: ManagedFileSystemPermissions::Restricted { entries, .. },
+                ..
+            } = &mut view.to_mut().permissions
+        {
+            for entry in entries {
+                if entry.access.can_write() {
+                    entry.access = FileSystemAccessMode::Read;
+                }
+            }
+        }
+        let command = self.prepare_command(&view).await?;
         let request_json = serde_json::to_vec(&request).map_err(json_error)?;
         if let Some(response) = self
             .helpers
@@ -200,6 +222,55 @@ impl FileSystemSandboxRunner {
         request.sandbox_override = sandbox.sandbox_override;
         Ok(request)
     }
+}
+
+// Writable binds can reopen a denied subtree, expose host paths under private
+// mounts, or bind a symlink's target instead of its logical name.
+async fn can_drop_writable_binds(sandbox: &FileSystemSandboxContext) -> bool {
+    let policy = sandbox.permissions.file_system_sandbox_policy();
+    if !policy.entries.iter().any(|entry| entry.access.can_write())
+        || policy.entries.iter().any(|entry| {
+            entry.access == FileSystemAccessMode::Deny
+                && !matches!(
+                    entry.path,
+                    FileSystemPath::GlobPattern { .. }
+                        | FileSystemPath::Special {
+                            value: FileSystemSpecialPath::Root
+                        }
+                )
+        })
+    {
+        return false;
+    }
+    let temporary_dirs = crate::EnvironmentInfo::local_temporary_directories();
+    let mut context = sandbox.policy_context();
+    context.temporary_directories = Some(&temporary_dirs);
+    let entries = policy.resolved_entries(&context);
+    tokio::task::spawn_blocking(move || {
+        entries
+            .into_iter()
+            .filter(|(_, access)| access.can_write())
+            .all(|(uri, _)| {
+                let Ok(root) = uri.to_abs_path() else {
+                    return false;
+                };
+                let path = root.as_path();
+                if path == Path::new("/") || path.starts_with("/dev") || path.starts_with("/proc") {
+                    return false;
+                }
+                // Missing metadata grants are common. Check the closest existing ancestor.
+                for ancestor in path.ancestors() {
+                    match ancestor.canonicalize() {
+                        Ok(target) => return target == ancestor,
+                        Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                        Err(_) => return false,
+                    }
+                }
+                false
+            })
+    })
+    .await
+    .unwrap_or(false)
 }
 
 fn helper_env() -> HashMap<String, String> {

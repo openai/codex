@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use crate::bwrap::BwrapArgs;
 use crate::bwrap::BwrapOptions;
+use crate::bwrap::MountPlanning;
 use crate::bwrap::WSL_INTEROP_DIR;
 use crate::bwrap::WSLG_DISTRO_ROOT;
 use crate::bwrap::create_filesystem_plan;
@@ -21,6 +22,7 @@ use crate::mounts::Source;
 use clap::Parser;
 use codex_protocol::protocol::FileSystemSandboxPolicy;
 use rustix::fs::AtFlags;
+use rustix::fs::CWD;
 use rustix::fs::Mode;
 use rustix::fs::OFlags;
 use rustix::fs::StatVfsMountFlags;
@@ -85,21 +87,29 @@ impl HelperMounts {
     }
 
     /// Resolve the current helper view using the launcher's own plan.
-    pub fn prepare(command: &[String], previous: Option<&Arc<Self>>) -> Option<Arc<Self>> {
+    pub fn prepare(
+        command: &[String],
+        previous: Option<&Arc<Self>>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Option<Arc<Self>> {
+        if cancelled() {
+            return None;
+        }
         let previous = previous.filter(|cached| cached.launch.command == command);
         let distro = Path::new(WSLG_DISTRO_ROOT);
         let mask_wslg_distro = crate::wslg::is_duplicate_root(distro).ok()?;
         let launch = if let Some(previous) = previous {
             Arc::clone(&previous.launch)
         } else {
+            // Without mount IDs the child cannot verify any plan. Avoid a
+            // speculative glob walk followed by the identical one-shot walk.
+            mount_id(&statx(CWD, "/", AtFlags::empty(), StatxFlags::MNT_ID).ok()?).ok()?;
             let args = LinuxSandboxCommand::try_parse_from(command).ok()?;
             if args.use_legacy_landlock {
                 return None;
             }
             let permissions = args.permission_profile?;
             let policy = permissions.profile.file_system_sandbox_policy();
-            // Writable roots require reading workspace-controlled Git metadata.
-            // Leave that work in the one-shot sandbox launcher.
             if policy.has_full_disk_write_access()
                 || policy.entries.iter().any(|entry| entry.access.can_write())
             {
@@ -130,7 +140,10 @@ impl HelperMounts {
             &launch.policy,
             &launch.cwd,
             options,
-            previous.map(|cached| &cached.snapshot.masks),
+            MountPlanning::Reuse {
+                previous: previous.map(|cached| &cached.snapshot.masks),
+                cancelled,
+            },
         )
         .ok()?;
         let snapshot = MountSnapshot::from_plan(&plan.args, plan.masks)?;
