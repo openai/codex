@@ -90,7 +90,7 @@ impl HelperMounts {
     pub fn prepare(
         command: &[String],
         previous: Option<&Arc<Self>>,
-        cancelled: &dyn Fn() -> bool,
+        cancelled: &(dyn Fn() -> bool + Sync),
     ) -> Option<Arc<Self>> {
         if cancelled() {
             return None;

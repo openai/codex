@@ -428,7 +428,7 @@ pub(crate) enum MountPlanning<'a> {
     Launch,
     Reuse {
         previous: Option<&'a Arc<DaemonMasks>>,
-        cancelled: &'a dyn Fn() -> bool,
+        cancelled: &'a (dyn Fn() -> bool + Sync),
     },
 }
 
@@ -1756,15 +1756,10 @@ fn glob_files(
 
     let paths = Mutex::new(Ok(Vec::new()));
 
-    // Rechecks already run on blocking workers. Don't start a pool per read.
     let rechecking = matches!(planning, MountPlanning::Reuse { .. });
-    let threads = if rechecking {
-        1
-    } else {
-        std::thread::available_parallelism()
-            .map_or(1, usize::from)
-            .min(12)
-    };
+    let threads = std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(12);
     // Include hidden and ignored files, and follow explicit symlink roots.
     // Skip child symlinks and only return regular files.
     let mut walker = ignore::WalkBuilder::new(search_root);
@@ -1779,8 +1774,9 @@ fn glob_files(
         walker.overrides(overrides.clone());
     }
     let visit = |entry: std::result::Result<ignore::DirEntry, ignore::Error>| {
-        let path = match entry {
-            Ok(entry) => {
+        let path = match (planning.check_cancelled(), entry) {
+            (Err(err), _) => Err(err),
+            (Ok(()), Ok(entry)) => {
                 if !entry.file_type().is_some_and(|kind| kind.is_file())
                     || (rechecking
                         && overrides
@@ -1792,7 +1788,7 @@ fn glob_files(
                 AbsolutePathBuf::from_absolute_path_checked(entry.into_path())
                     .map_err(CodexErr::from)
             }
-            Err(err) => Err(CodexErr::Fatal(format!(
+            (Ok(()), Err(err)) => Err(CodexErr::Fatal(format!(
                 "failed to enumerate unreadable glob paths under {}: {err}",
                 search_root.display()
             ))),
@@ -1822,7 +1818,6 @@ fn glob_files(
     };
     if threads == 1 {
         for entry in walker.build() {
-            planning.check_cancelled()?;
             if visit(entry) == WalkState::Quit {
                 break;
             }

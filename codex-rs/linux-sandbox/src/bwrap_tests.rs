@@ -1816,15 +1816,15 @@ const RECHECK: MountPlanning<'static> = MountPlanning::Reuse {
 
 #[test]
 fn cancelled_helper_scan_stops_even_without_matches() -> Result<()> {
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::Ordering;
+
     let root = tempfile::tempdir()?;
     for i in 0..16 {
         fs::write(root.path().join(format!("file-{i}")), "")?;
     }
-    let polls = std::cell::Cell::new(0);
-    let cancelled = || {
-        polls.set(polls.get() + 1);
-        polls.get() >= 5
-    };
+    let polls = AtomicUsize::new(0);
+    let cancelled = || polls.fetch_add(1, Ordering::Relaxed) >= 4;
     let result = expand_globs(
         &[format!("{}/**/*.env", root.path().display())],
         root.path(),
@@ -1834,8 +1834,10 @@ fn cancelled_helper_scan_stops_even_without_matches() -> Result<()> {
             cancelled: &cancelled,
         },
     );
-    assert!(result.is_err());
-    assert_eq!(polls.get(), 5);
+    let error = result.expect_err("cancellation must not return a partial scan");
+    assert!(
+        matches!(error.details(), codex_protocol::error::CodexErrorDetails::Io(err) if err.kind() == io::ErrorKind::Interrupted)
+    );
     Ok(())
 }
 
