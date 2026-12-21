@@ -854,18 +854,20 @@ async fn only_the_local_writer_with_a_writable_database_externalizes_images() ->
         2
     );
     assert!(!crate::image_db_path(other.path()).exists());
-    // A damaged database must not prevent replay or persist a missing-image projection.
-    let db = crate::image_db_path(home.path());
-    let offline = home.path().join("offline");
-    fs::rename(&db, &offline)?;
-    fs::create_dir(&db)?;
+    // Keep a reader open: Windows cannot rename the database while SQLite holds it.
+    // A non-file journal makes the store unavailable without moving the database.
+    let _reader = crate::RolloutImageDb::open_read_only(home.path()).await?;
+    let journal = crate::image_db_path(home.path())
+        .with_file_name(format!("{}-journal", crate::IMAGE_DB_FILENAME));
+    fs::create_dir(&journal)?;
     let (items, _, _) = RolloutRecorder::load_rollout_items(&path).await?;
     assert!(!serde_json::to_string(&items)?.contains(crate::images::IMAGE_REFERENCE_PREFIX));
     assert!(!serde_json::to_string(&items[2])?.contains("aW1hZ2U="));
-    fs::remove_dir(&db)?;
-    fs::rename(offline, db)?;
+    assert_eq!(fs::read_to_string(&path)?, persisted);
+    fs::remove_dir(&journal)?;
     let (items, _, _) = RolloutRecorder::load_rollout_items(&path).await?;
     assert!(serde_json::to_string(&items[2])?.contains("aW1hZ2U="));
+    assert_eq!(fs::read_to_string(&path)?, persisted);
     Ok(())
 }
 
