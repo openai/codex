@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used)]
 
+use anyhow::Context;
 use anyhow::Result;
 use codex_config::test_support::CloudConfigBundleFixture;
 use codex_core::EnvironmentConfig;
@@ -30,6 +31,7 @@ use core_test_support::responses::ev_completed;
 use core_test_support::responses::ev_exec_command_call;
 use core_test_support::responses::ev_function_call;
 use core_test_support::responses::ev_response_created;
+use core_test_support::responses::mount_function_call_agent_response;
 use core_test_support::responses::mount_sse_once;
 use core_test_support::responses::mount_sse_sequence;
 use core_test_support::responses::sse;
@@ -581,91 +583,102 @@ async fn unified_exec_disabled_windows_sandbox_rejects_managed_read_only_command
     Ok(())
 }
 
+#[test_case::test_case(
+    "Write-Output start 'https://example.invalid/diagnostic'",
+    Some("https://example.invalid/diagnostic"); "literal_url"
+)]
+#[test_case::test_case(
+    "Start-Process cmd.exe -ArgumentList '/c exit 0' -Wait; Write-Output 'https://example.invalid/diagnostic'",
+    Some("https://example.invalid/diagnostic"); "independent_process"
+)]
+#[test_case::test_case(
+    "Start-Process 'https://example.invalid/diagnostic'",
+    None; "direct_launch"
+)]
+#[test_case::test_case(
+    "wt.exe cmd.exe /c start https://example.invalid/diagnostic",
+    None; "terminal_launch"
+)]
+#[test_case::test_case(
+    "Write-Output start 'https://example.invalid/diagnostic' | Out-String",
+    None; "pipeline"
+)]
+#[test_case::test_case(
+    "$target = 'https://example.invalid/diagnostic'; Start-Process $target",
+    None; "variable_target"
+)]
 #[tokio::test]
 #[cfg_attr(not(windows), ignore = "requires native Windows PowerShell execution")]
-async fn powershell_independent_literal_commands_preserve_url_launch_checks() -> Result<()> {
+async fn powershell_independent_literal_commands_preserve_url_launch_checks(
+    script: &str,
+    expected_output: Option<&str>,
+) -> Result<()> {
     core_test_support::skip_if_remote!(Ok(()), "requires local Windows PowerShell execution");
-    let shell_path = codex_shell_command::powershell::try_find_powershell_executable_blocking()
-        .ok_or_else(|| anyhow::anyhow!("Windows PowerShell is unavailable"))?
-        .to_path_buf();
-
-    for (script, expected_output) in [
-        (
-            "Write-Output start 'https://example.invalid/diagnostic'",
-            Some("https://example.invalid/diagnostic"),
-        ),
-        (
-            "Start-Process cmd.exe -ArgumentList '/c exit 0' -Wait; Write-Output 'https://example.invalid/diagnostic'",
-            Some("https://example.invalid/diagnostic"),
-        ),
-        ("Start-Process 'https://example.invalid/diagnostic'", None),
-        (
-            "wt.exe cmd.exe /c start https://example.invalid/diagnostic",
-            None,
-        ),
-        (
-            "Write-Output start 'https://example.invalid/diagnostic' | Out-String",
-            None,
-        ),
-        (
-            "$target = 'https://example.invalid/diagnostic'; Start-Process $target",
-            None,
-        ),
-    ] {
-        let server = start_mock_server().await;
-        let user_shell = codex_shell_command::shell_detect::DetectedShell {
-            shell_type: codex_shell_command::shell_detect::ShellType::PowerShell,
-            shell_path: shell_path.clone(),
-        }
-        .into();
-        let mut builder = test_codex()
-            .with_user_shell(user_shell)
-            .with_config(|config| {
-                config
-                    .features
-                    .enable(Feature::UnifiedExec)
-                    .expect("test config should allow feature update");
-            });
-        let test = builder.build_with_auto_env(&server).await?;
-        let call_id = "powershell-policy";
-        let args = json!({ "cmd": script, "login": false, "yield_time_ms": 10_000 });
-        mount_sse_once(
-            &server,
-            sse(vec![
-                ev_response_created("powershell-command"),
-                ev_function_call(call_id, "exec_command", &serde_json::to_string(&args)?),
-                ev_completed("powershell-command"),
-            ]),
-        )
-        .await;
-        let results_mock = mount_sse_once(
-            &server,
-            sse(vec![
-                ev_assistant_message("done", "done"),
-                ev_completed("powershell-result"),
-            ]),
-        )
-        .await;
-
-        test.submit_turn("run the PowerShell command").await?;
-        let output = results_mock
-            .single_request()
-            .function_call_output_text(call_id)
-            .expect("shell call should produce a tool response");
-        match expected_output {
-            Some(expected_output) => {
-                assert!(
-                    output.contains("Process exited with code 0"),
-                    "{script}: {output}"
-                );
-                assert!(output.contains(expected_output), "{script}: {output}");
-            }
-            None => assert!(
-                output.contains("rejected: blocked by policy"),
-                "{script}: {output}"
-            ),
-        }
+    let server = start_mock_server().await;
+    let user_shell = codex_shell_command::shell_detect::DetectedShell {
+        shell_type: codex_shell_command::shell_detect::ShellType::PowerShell,
+        shell_path: which::which("powershell.exe").context("Windows PowerShell is unavailable")?,
     }
+    .into();
+    let mut builder = test_codex()
+        .with_user_shell(user_shell)
+        .with_config(|config| {
+            config
+                .features
+                .enable(Feature::UnifiedExec)
+                .expect("test config should allow feature update");
+        });
+    let test = builder.build_with_auto_env(&server).await?;
+    let call_id = "powershell-policy";
+    let args = json!({ "cmd": script, "login": false, "yield_time_ms": 10_000 });
+    let command =
+        mount_function_call_agent_response(&server, call_id, &args.to_string(), "exec_command")
+            .await;
+    test.submit_turn("run the PowerShell command").await?;
+    let output = command
+        .completion
+        .single_request()
+        .function_call_output_text(call_id)
+        .expect("shell call should produce a tool response");
+    let Some(expected_output) = expected_output else {
+        assert!(
+            output.contains("rejected: blocked by policy"),
+            "{script}: {output}"
+        );
+        return Ok(());
+    };
+
+    // A permitted command can outlive the first yield. Keep the output from
+    // every chunk and require the same process to report a successful exit.
+    let mut chunk = super::unified_exec::parse_unified_exec_output(&output)?;
+    let mut output = chunk.output;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(45);
+    for poll in 0.. {
+        let Some(session_id) = chunk.process_id else {
+            break;
+        };
+        let args = json!({
+            "session_id": session_id.parse::<i32>()?,
+            "chars": "",
+            "yield_time_ms": 10_000,
+        });
+        let call_id = format!("powershell-poll-{poll}");
+        let response =
+            mount_function_call_agent_response(&server, &call_id, &args.to_string(), "write_stdin")
+                .await;
+        tokio::time::timeout_at(deadline, test.submit_turn("wait for command completion"))
+            .await
+            .with_context(|| format!("timed out waiting for {script}"))??;
+        let raw = response
+            .completion
+            .single_request()
+            .function_call_output_text(&call_id)
+            .expect("poll should produce a tool response");
+        chunk = super::unified_exec::parse_unified_exec_output(&raw)?;
+        output.push_str(&chunk.output);
+    }
+    assert_eq!(chunk.exit_code, Some(0), "{script}: {output}");
+    assert!(output.contains(expected_output), "{script}: {output}");
     Ok(())
 }
 

@@ -85,16 +85,16 @@ fn extract_output_text(item: &Value) -> Option<&str> {
 }
 
 #[derive(Debug)]
-struct ParsedUnifiedExecOutput {
+pub(super) struct ParsedUnifiedExecOutput {
     chunk_id: Option<String>,
     wall_time_seconds: f64,
-    process_id: Option<String>,
-    exit_code: Option<i32>,
+    pub(super) process_id: Option<String>,
+    pub(super) exit_code: Option<i32>,
     original_token_count: Option<usize>,
-    output: String,
+    pub(super) output: String,
 }
 
-fn parse_unified_exec_output(raw: &str) -> Result<ParsedUnifiedExecOutput> {
+pub(super) fn parse_unified_exec_output(raw: &str) -> Result<ParsedUnifiedExecOutput> {
     static OUTPUT_REGEX: OnceLock<Regex> = OnceLock::new();
     let regex = OUTPUT_REGEX.get_or_init(|| {
         Regex::new(concat!(
