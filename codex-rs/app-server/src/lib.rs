@@ -580,7 +580,7 @@ pub async fn run_main_with_transport_options(
         arg0_paths.clone(),
         Arc::new(NoopThreadConfigLoader),
     )
-    .with_mcp_launch_cwds(runtime_options.plugin_mcp_launch.into_cwds()?);
+    .with_mcp_launch_settings(runtime_options.plugin_mcp_launch.into_settings()?);
     let startup = config_manager
         .load_managed_startup_config(startup_cwd.clone(), /*previous*/ None)
         .await?;

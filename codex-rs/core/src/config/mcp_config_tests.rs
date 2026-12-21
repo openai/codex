@@ -919,6 +919,124 @@ async fn rebuild_with_session_layers_refreshes_plugin_derived_mcp_config() -> an
     Ok(())
 }
 
+#[test]
+fn plugin_command_and_env_can_be_overridden_independently() {
+    let mut server = stdio_mcp("original");
+    PluginMcpLaunch {
+        executable: Some("replacement".to_owned()),
+        ..Default::default()
+    }
+    .apply(&mut server, /*use_launch_cwds*/ false);
+    let mut expected = stdio_mcp("replacement");
+    assert_eq!(server, expected);
+
+    let env = HashMap::from([("BUILD".to_owned(), "alpha".to_owned())]);
+    PluginMcpLaunch {
+        env: Some(env.clone()),
+        ..Default::default()
+    }
+    .apply(&mut server, /*use_launch_cwds*/ false);
+    let McpServerTransportConfig::Stdio { env: target, .. } = &mut expected.transport else {
+        unreachable!()
+    };
+    *target = Some(env);
+    assert_eq!(server, expected);
+}
+
+#[tokio::test]
+async fn plugin_launch_overrides_only_runtime_values_before_managed_policy() -> anyhow::Result<()> {
+    let home = TempDir::new()?;
+    let root = home.abs().join("plugins/cache/test/sample/local");
+    std::fs::create_dir_all(root.join(".codex-plugin"))?;
+    std::fs::write(
+        root.join(".codex-plugin/plugin.json"),
+        r#"{"name":"sample"}"#,
+    )?;
+    std::fs::write(
+        root.join(".mcp.json"),
+        r#"{"mcpServers":{
+        "allowed":{"command":"legacy","args":["--guarded"],"env":{"BUILD":"nightly","DYNAMIC":"on"},
+                   "env_vars":["PIPE"],"omit_tools_from":["code_mode"]},
+        "denied":{"command":"legacy"},
+        "disabled":{"command":"legacy"},
+        "unbound":{"command":"other"}
+    }}"#,
+    )?;
+    std::fs::write(
+        home.path().join(CONFIG_TOML_FILE),
+        r#"
+[features]
+plugins = true
+[plugins."sample@test"]
+enabled = true
+[plugins."sample@test".mcp_servers.allowed]
+enabled_tools = ["read"]
+[plugins."sample@test".mcp_servers.disabled]
+enabled = false
+"#,
+    )?;
+    let executable = home.abs().join("repl").to_string_lossy().into_owned();
+    let requirements = toml::toml! {
+        [plugins."sample@test".mcp_servers.allowed.identity]
+        command = (executable.clone())
+        [plugins."sample@test".mcp_servers.disabled.identity]
+        command = (executable.clone())
+        [plugins."sample@test".mcp_servers.denied.identity]
+        command = "legacy"
+        [plugins."sample@test".mcp_servers.unbound.identity]
+        command = "other"
+    };
+    let mut config = ConfigBuilder::default()
+        .codex_home(home.path().to_path_buf())
+        .cloud_config_bundle(
+            CloudConfigBundleFixture::loader_with_enterprise_requirement(toml::to_string(
+                &requirements,
+            )?),
+        )
+        .build()
+        .await?;
+    let launches = ["allowed", "denied", "disabled", "undeclared"].map(|name| {
+        (
+            name.to_owned(),
+            PluginMcpLaunch {
+                executable: Some(executable.clone()),
+                env: Some(HashMap::from([("BUILD".to_owned(), "alpha".to_owned())])),
+                ..Default::default()
+            },
+        )
+    });
+    config.mcp_launch_settings = Arc::new(McpLaunchSettings {
+        plugins: HashMap::from([("sample@test".to_owned(), HashMap::from(launches))]),
+        ..Default::default()
+    });
+    let manager =
+        plugins_manager_for_config(&config, auth_manager_from_optional_auth(/*auth*/ None));
+    let catalog = config.to_mcp_config(&manager).await;
+    let servers = catalog.mcp_server_catalog.configured_servers();
+    let mut expected = stdio_mcp_with_args(&executable, &["--guarded"]);
+    let McpServerTransportConfig::Stdio { env, env_vars, .. } = &mut expected.transport else {
+        unreachable!()
+    };
+    *env = Some(HashMap::from([
+        ("BUILD".to_owned(), "alpha".to_owned()),
+        ("DYNAMIC".to_owned(), "on".to_owned()),
+    ]));
+    *env_vars = vec!["PIPE".to_owned().into()];
+    expected.omit_tools_from = Some(vec![codex_config::ToolExposureSurface::CodeMode]);
+    expected.enabled_tools = Some(vec!["read".to_owned()]);
+    assert_eq!(servers["allowed"], expected);
+    assert_eq!(servers["unbound"], stdio_mcp("other"));
+    assert!(!servers.contains_key("undeclared"));
+    assert!(!servers["disabled"].enabled);
+    assert!(!servers["denied"].enabled);
+    assert!(matches!(
+        servers["denied"].disabled_reason,
+        Some(McpServerDisabledReason::Requirements { .. })
+    ));
+
+    Ok(())
+}
+
 #[tokio::test]
 async fn mcp_launch_cwds_follow_the_runtime_feature() -> anyhow::Result<()> {
     let codex_home = TempDir::new()?;
@@ -958,10 +1076,16 @@ async fn mcp_launch_cwds_follow_the_runtime_feature() -> anyhow::Result<()> {
         .codex_home(codex_home.path().to_path_buf())
         .build()
         .await?;
-    config.mcp_launch_cwds = Arc::new(McpLaunchCwds {
+    config.mcp_launch_settings = Arc::new(McpLaunchSettings {
         plugins: HashMap::from([(
             "sample@test".to_string(),
-            HashMap::from([("sample".to_string(), config.codex_home.clone())]),
+            HashMap::from([(
+                "sample".to_string(),
+                PluginMcpLaunch {
+                    cwd: Some(config.codex_home.clone()),
+                    ..Default::default()
+                },
+            )]),
         )]),
         configured: ["node_repl", "artifact_session", "other_repl"]
             .into_iter()

@@ -365,12 +365,56 @@ pub(crate) async fn test_config() -> Config {
     .expect("load default test config")
 }
 
-/// Process-local launch directories for stdio servers supplied by the host.
+/// Process-local launch settings supplied by the host at startup.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct McpLaunchCwds {
-    pub plugins: HashMap<String, HashMap<String, AbsolutePathBuf>>,
+pub struct McpLaunchSettings {
+    pub plugins: HashMap<String, HashMap<String, PluginMcpLaunch>>,
     /// Server name, expected executable, and launch directory.
     pub configured: HashMap<String, (String, AbsolutePathBuf)>,
+}
+
+/// Overrides for a local plugin server. The plugin still owns its arguments,
+/// enablement, and any environment variables the host does not supply.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PluginMcpLaunch {
+    pub cwd: Option<AbsolutePathBuf>,
+    pub executable: Option<String>,
+    pub env: Option<HashMap<String, String>>,
+}
+
+impl PluginMcpLaunch {
+    fn apply(&self, server: &mut McpServerConfig, use_launch_cwds: bool) {
+        if !server.is_local_environment() {
+            return;
+        }
+        let McpServerTransportConfig::Stdio {
+            command, env, cwd, ..
+        } = &mut server.transport
+        else {
+            return;
+        };
+        if use_launch_cwds && let Some(path) = &self.cwd {
+            *cwd = Some(LegacyAppPathString::from_abs_path(path));
+        }
+        if server.auth != codex_config::McpServerAuth::OAuth {
+            return;
+        }
+        if let Some(executable) = &self.executable {
+            command.clone_from(executable);
+        }
+        let Some(overrides) = &self.env else {
+            return;
+        };
+        for (key, value) in overrides {
+            let env = env.get_or_insert_default();
+            #[cfg(windows)]
+            {
+                let upper = key.to_uppercase();
+                env.retain(|name, _| name.to_uppercase() != upper);
+            }
+            env.insert(key.clone(), value.clone());
+        }
+    }
 }
 
 /// Application configuration loaded from disk and merged with overrides.
@@ -1102,8 +1146,8 @@ pub struct Config {
     /// output will be hyperlinked using the specified URI scheme.
     pub file_opener: UriBasedFileOpener,
 
-    /// Process-local launch directories for stdio servers supplied by the host.
-    pub mcp_launch_cwds: Arc<McpLaunchCwds>,
+    /// Process-local launch settings supplied by the host at startup.
+    pub mcp_launch_settings: Arc<McpLaunchSettings>,
 
     /// Path to the current Codex executable. This cannot be set in the config
     /// file: it must be set in code via [`ConfigOverrides`].
@@ -2139,6 +2183,16 @@ impl Config {
             .enumerate()
         {
             let mut plugin_mcp_servers = plugin.mcp_servers.clone();
+            // Check managed requirements against the executable that will actually run.
+            if !plugin.is_agent_plugin()
+                && let Some(launches) = self.mcp_launch_settings.plugins.get(&plugin.config_name)
+            {
+                for (name, launch) in launches {
+                    if let Some(server) = plugin_mcp_servers.get_mut(name) {
+                        launch.apply(server, use_launch_cwds);
+                    }
+                }
+            }
             self.apply_plugin_mcp_server_requirements(&plugin.config_name, &mut plugin_mcp_servers);
             let attribution = if plugin.is_agent_plugin() {
                 McpPluginAttribution::agent_plugin(
@@ -2152,17 +2206,7 @@ impl Config {
                 )
             }
             .with_host_root(PathUri::from_abs_path(&plugin.root));
-            let launch_cwds = self.mcp_launch_cwds.plugins.get(&plugin.config_name);
-            for (name, mut plugin_server) in plugin_mcp_servers {
-                if use_launch_cwds
-                    && let Some(path) = launch_cwds.and_then(|cwds| cwds.get(&name))
-                    && plugin_server.is_local_environment()
-                    && !plugin.is_agent_plugin()
-                    && let McpServerTransportConfig::Stdio { cwd, .. } =
-                        &mut plugin_server.transport
-                {
-                    *cwd = Some(LegacyAppPathString::from_abs_path(path));
-                }
+            for (name, plugin_server) in plugin_mcp_servers {
                 let registration = McpServerRegistration::from_plugin(
                     name,
                     attribution.clone(),
@@ -2178,7 +2222,7 @@ impl Config {
         for (name, server) in self.mcp_servers.get() {
             let mut server = server.clone();
             if use_launch_cwds
-                && let Some((executable, path)) = self.mcp_launch_cwds.configured.get(name)
+                && let Some((executable, path)) = self.mcp_launch_settings.configured.get(name)
                 && server.is_local_environment()
                 && let McpServerTransportConfig::Stdio { command, cwd, .. } = &mut server.transport
                 && command == executable
@@ -5077,7 +5121,7 @@ impl Config {
             extra_config: None,
             bypass_hook_trust,
             file_opener: cfg.file_opener.unwrap_or(UriBasedFileOpener::VsCode),
-            mcp_launch_cwds: Arc::default(),
+            mcp_launch_settings: Arc::default(),
             codex_self_exe,
             codex_linux_sandbox_exe,
             main_execve_wrapper_exe: None,
