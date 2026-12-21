@@ -8,6 +8,13 @@ use toml::Value;
 
 #[derive(clap::Args, Debug, Default, PartialEq)]
 pub struct ServerStartupOptions {
+    /// Load the model catalog from a JSON file.
+    ///
+    /// Relative paths resolve from the server's launch directory.
+    /// Keep the file available while the server is running.
+    #[arg(long, value_name = "PATH", value_hint = clap::ValueHint::FilePath, value_parser = startup_path)]
+    model_catalog_file: Option<String>,
+
     /// Select a login method, subject to managed login restrictions.
     ///
     /// This server ignores saved credentials that use a different method.
@@ -49,6 +56,13 @@ impl ServerStartupOptions {
                 "--forced-login-method <METHOD>",
                 self.forced_login_method.map(Value::String),
             ),
+            (
+                "model_catalog_json",
+                "--model-catalog-file <PATH> to select a catalog from the launch directory. \
+                 For a trusted project's threads, set model_catalog_json in its .codex/config.toml \
+                 instead (paths are relative to .codex). By default, model/list uses the launch catalog",
+                self.model_catalog_file.map(Value::String),
+            ),
         ]
     }
 
@@ -70,6 +84,8 @@ impl ServerStartupOptions {
         warnings
     }
 }
+
+const PATH_KEYS: [&str; 2] = ["log_dir", "model_catalog_json"];
 
 impl OverrideUsage {
     /// Group explicit overrides being migrated into one client-local launch notice.
@@ -94,8 +110,15 @@ impl OverrideUsage {
         if keys != ["model"] {
             hint.push_str(" Save defaults in config.toml.");
         }
-        if self.contains("log_dir") {
-            hint.push_str(" Use an absolute path for log_dir. Relative paths start in the folder containing config.toml.");
+        let paths = PATH_KEYS
+            .into_iter()
+            .filter(|key| self.contains(key))
+            .collect::<Vec<_>>()
+            .join(" and ");
+        if !paths.is_empty() {
+            hint.push_str(&format!(
+                " Use an absolute path for {paths}. Relative paths start in the folder containing config.toml."
+            ));
         }
         Some(hint)
     }
@@ -103,7 +126,7 @@ impl OverrideUsage {
     pub fn warn_about_server_options(&self) {
         for (key, _, _) in ServerStartupOptions::default().options() {
             if self.contains(key) {
-                let path_hint = if key == "log_dir" {
+                let path_hint = if PATH_KEYS.contains(&key) {
                     " Use an absolute path to keep the same location. Relative paths resolve from the directory containing config.toml."
                 } else {
                     ""

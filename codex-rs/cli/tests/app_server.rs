@@ -208,6 +208,28 @@ fn managed_daemon_rejects_the_server_login_method() -> Result<()> {
 }
 
 #[test]
+fn app_server_loads_the_catalog_relative_to_the_launch_directory() -> Result<()> {
+    let home = TempDir::new()?;
+    let launch_dir = TempDir::new()?;
+    std::fs::write(
+        launch_dir.path().join("empty catalog.json"),
+        r#"{"models":[]}"#,
+    )?;
+    codex_command(home.path())?
+        .current_dir(launch_dir.path())
+        .args([
+            "app-server",
+            "--model-catalog-file",
+            "empty catalog.json",
+            "--print-startup-config",
+        ])
+        .assert()
+        .failure()
+        .stdout(contains("must contain at least one model"));
+    Ok(())
+}
+
+#[test]
 fn app_server_log_dir_is_relative_to_the_launch_directory() -> Result<()> {
     let home = TempDir::new()?;
     let launch_dir = TempDir::new()?;
@@ -298,10 +320,15 @@ base_url = "http://127.0.0.1:1/v1"
 #[test]
 fn tui_groups_model_and_file_guidance_into_one_warning() -> Result<()> {
     let home = TempDir::new()?;
+    std::fs::write(
+        home.path().join("models.json"),
+        serde_json::to_vec(&codex_models_manager::bundled_models_response()?)?,
+    )?;
     let output = codex_command(home.path())?
         .env("TERM", "xterm-256color")
         .env_remove("CODEX_EXEC_SERVER_URL")
         .args(["--config", "model=private-model", "-c", "log_dir=logs"])
+        .args(["-c", "model_catalog_json=models.json"])
         .current_dir(home.path())
         .output()?;
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -318,20 +345,21 @@ fn tui_groups_model_and_file_guidance_into_one_warning() -> Result<()> {
     let without_restart =
         hints.strip_suffix(" If logs stay in the old folder, restart the Codex background server.");
     assert_eq!(without_restart.is_some(), !elevated);
-    insta::assert_snapshot!(without_restart.unwrap_or(&hints), @"Warning: -c/--config is deprecated for model, log_dir. Use --model <MODEL> for new conversations. Save defaults in config.toml. Use an absolute path for log_dir. Relative paths start in the folder containing config.toml.");
+    insta::assert_snapshot!(without_restart.unwrap_or(&hints), @"Warning: -c/--config is deprecated for model, log_dir, model_catalog_json. Use --model <MODEL> for new conversations. Save defaults in config.toml. Use an absolute path for log_dir and model_catalog_json. Relative paths start in the folder containing config.toml.");
     Ok(())
 }
 
 #[test]
-fn exec_explains_how_to_keep_the_same_log_dir() -> Result<()> {
+fn exec_explains_how_to_keep_the_same_paths() -> Result<()> {
     let home = TempDir::new()?;
     codex_command(home.path())?
         .args(["exec", "--config", "log_dir=logs"])
+        .args(["-c", "model_catalog_json=models.json"])
         .write_stdin("")
         .current_dir(home.path())
         .assert()
-        .stderr(contains("Use an absolute path to keep the same location."))
-        .stderr(contains("directory containing config.toml"));
+        .stderr(contains("Use an absolute path to keep the same location.").count(2))
+        .stderr(contains("directory containing config.toml").count(2));
     Ok(())
 }
 
