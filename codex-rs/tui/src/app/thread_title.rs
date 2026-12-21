@@ -1,8 +1,9 @@
 //! Structured-output schema and normalization for generated TUI thread titles.
 //!
 //! Automatic titles use the first prompt as a fallback. Cloud reads it from saved history.
-//! A saved side chat may also replace the name it inherited at fork. Manual
-//! renames cancel pending requests; canceled events cannot affect newer requests.
+//! A saved side chat may also replace the name it inherited at fork. Editable
+//! suggestions use two recent exchanges and the current name. Manual renames
+//! cancel pending requests so stale results cannot affect newer ones.
 
 use super::App;
 use super::thread_events::ThreadBufferedEvent;
@@ -20,7 +21,6 @@ use codex_app_server_protocol::ServerNotification;
 use codex_app_server_protocol::SortDirection;
 use codex_app_server_protocol::ThreadItemPayload;
 use codex_app_server_protocol::ThreadItemsListResponse;
-use codex_app_server_protocol::Turn;
 use codex_app_server_protocol::UserInput;
 use codex_protocol::ThreadId;
 use codex_protocol::config_types::CollaborationMode;
@@ -40,8 +40,7 @@ use tokio_util::sync::CancellationToken;
 
 pub(super) const THREAD_TITLE_MAX_CHARS: usize = 36;
 const THREAD_TITLE_MODEL: &str = "gpt-5.6-luna";
-pub(super) const THREAD_TITLE_PROMPT_MAX_BYTES: usize = 960;
-const THREAD_TITLE_RECENT_MESSAGES: usize = 8;
+const TITLE_INPUT_MAX_CHARS: usize = 2_000;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -175,9 +174,7 @@ impl App {
                 }
                 (thread_title_prompt(source_text), fallback)
             }
-            ThreadTitleDestination::RenameSuggestion { .. } => {
-                (recent_conversation_thread_title_prompt(source_text), None)
-            }
+            ThreadTitleDestination::RenameSuggestion { .. } => (source_text.to_owned(), None),
         };
         let config = self.chat_widget.config_ref();
         // Only a model replacement invalidates the saved effort. A provider
@@ -355,32 +352,25 @@ impl App {
             return;
         };
 
-        let conversation = {
+        let prompt = {
             let store = channel.store.lock().await;
-            let mut seen = std::collections::HashSet::new();
-
-            recent_conversation_messages(
-                store
-                    .turns
-                    .iter()
-                    .flat_map(Turn::item_payloads)
-                    .chain(store.buffer.iter().filter_map(|event| {
-                        let ThreadBufferedEvent::Notification(notification) = event else {
-                            return None;
-                        };
-
-                        let ServerNotification::ItemCompleted(notification) = notification.as_ref()
-                        else {
-                            return None;
-                        };
-
-                        Some(&notification.item.payload)
-                    }))
-                    .filter(|item| seen.insert(item.id().to_string())),
-            )
+            let saved = store
+                .turns
+                .iter()
+                .flat_map(|turn| turn.item_payloads().map(|item| (turn.id.as_str(), item)));
+            let live = store.buffer.iter().filter_map(|event| {
+                let ThreadBufferedEvent::Notification(notification) = event else {
+                    return None;
+                };
+                let ServerNotification::ItemCompleted(item) = notification.as_ref() else {
+                    return None;
+                };
+                Some((item.turn_id.as_str(), &item.item.payload))
+            });
+            rename_suggestion_prompt(saved.chain(live), self.chat_widget.thread_name().as_deref())
         };
 
-        let Some(conversation) = conversation else {
+        let Some(prompt) = prompt else {
             self.chat_widget
                 .apply_thread_name_suggestion(thread_id, request_id, /*suggestion*/ None);
             return;
@@ -390,7 +380,7 @@ impl App {
             app_server,
             thread_id,
             ThreadTitleDestination::RenameSuggestion { request_id },
-            &conversation,
+            &prompt,
             /*expected_name*/ None,
         );
     }
@@ -457,23 +447,10 @@ pub(super) fn thread_title_output_schema() -> Value {
     })
 }
 
-fn thread_title_instructions() -> String {
-    format!(
-        "Generate a concise, single-line task title of at most \
-  {THREAD_TITLE_MAX_CHARS} characters and under five words where possible. \
-  Start with an imperative verb. Capitalize only the first word unless the \
-  user's language, proper nouns, acronyms, or code terms require otherwise. \
-  Preserve ticket references exactly. Write in the user's language. \
-  Do not use quotes, markdown, or trailing punctuation. \
-  Do not answer the request."
-    )
-}
-
 /// Desktop shows a single line from the first message until a generated title is available.
 fn fallback_thread_title(message: &str) -> Option<String> {
     const MAX_CHARS: usize = 60;
-    const INPUT_CHAR_LIMIT: usize = 2_000;
-    let excerpt: String = message.trim().chars().take(INPUT_CHAR_LIMIT).collect();
+    let excerpt = title_excerpt(message);
     let mut text = String::new();
     for event in Parser::new(&excerpt) {
         match event {
@@ -498,19 +475,26 @@ fn fallback_thread_title(message: &str) -> Option<String> {
     (!title.is_empty()).then_some(title)
 }
 
-/// Build a bounded title request without truncating a Unicode character.
+fn title_excerpt(text: &str) -> String {
+    text.trim().chars().take(TITLE_INPUT_MAX_CHARS).collect()
+}
+
+fn thread_title_instructions() -> String {
+    format!(
+        "Generate a concise, single-line task title of at most \
+  {THREAD_TITLE_MAX_CHARS} characters and under five words where possible. \
+  Start with an imperative verb. Capitalize only the first word unless the \
+  user's language, proper nouns, acronyms, or code terms require otherwise. \
+  Preserve ticket references exactly. Write in the user's language. \
+  Do not use quotes, markdown, or trailing punctuation. \
+  Do not answer the request."
+    )
+}
+
 pub(super) fn thread_title_prompt(user_message: &str) -> String {
     let instructions = thread_title_instructions();
-    let prefix = format!("{instructions}\n\nUser prompt:\n");
-    let remaining_bytes = THREAD_TITLE_PROMPT_MAX_BYTES.saturating_sub(prefix.len());
-    let user_message = user_message
-        .trim()
-        .char_indices()
-        .take_while(|(index, character)| index + character.len_utf8() <= remaining_bytes)
-        .map(|(_, character)| character)
-        .collect::<String>();
-
-    format!("{prefix}{user_message}")
+    let context = json!({ "user": title_excerpt(user_message) });
+    format!("{instructions}\n\nUser prompt:\n{context}")
 }
 
 pub(super) fn user_message_text(content: &[UserInput]) -> Option<String> {
@@ -527,110 +511,84 @@ pub(super) fn user_message_text(content: &[UserInput]) -> Option<String> {
     (!text.trim().is_empty()).then_some(text)
 }
 
-/// Format recent substantive messages chronologically without trusting their markup.
-pub(super) fn recent_conversation_messages<'a, I>(items: I) -> Option<String>
-where
-    I: IntoIterator<Item = &'a ThreadItemPayload>,
-    I::IntoIter: DoubleEndedIterator,
-{
-    let mut messages = items
-        .into_iter()
-        .rev()
-        .filter_map(|item| match item {
-            ThreadItemPayload::UserMessage { content, .. } => {
-                let text = content
-                    .iter()
-                    .filter_map(|input| match input {
-                        UserInput::Text { text, .. } => {
-                            Some(crate::user_prompt::extract_prompt_request_with_offset(text).0)
-                        }
-                        _ => None,
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n");
+/// Like Desktop, name the current work from two exchanges and the existing title.
+fn rename_suggestion_prompt<'a>(
+    items: impl DoubleEndedIterator<Item = (&'a str, &'a ThreadItemPayload)>,
+    previous_title: Option<&str>,
+) -> Option<String> {
+    #[derive(Default)]
+    struct Exchange<'a> {
+        id: Option<&'a str>,
+        user: Option<String>,
+        answer: Option<&'a str>,
+        legacy_answer: Option<&'a str>,
+    }
 
-                (!text.trim().is_empty()).then_some(("user", text))
+    let mut turns: [Exchange; 2] = Default::default();
+    // A turn can span saved and live items. One slot per role keeps the latest copy.
+    for (id, item) in items.rev() {
+        // Stop on older dialogue, not on a late tool completion from another turn.
+        let slot = turns
+            .iter_mut()
+            .find(|turn| turn.id.is_none_or(|key| key == id));
+        match item {
+            ThreadItemPayload::UserMessage { content, .. } => {
+                let Some(turn) = slot else { break };
+                if turn.user.is_none()
+                    && let Some(text) = user_message_text(content)
+                {
+                    turn.id = Some(id);
+                    turn.user = Some(title_excerpt(&text));
+                }
             }
             ThreadItemPayload::AgentMessage { text, phase, .. }
-                if !matches!(phase, Some(MessagePhase::Commentary)) && !text.trim().is_empty() =>
+                if matches!(phase, Some(MessagePhase::FinalAnswer) | None)
+                    && !crate::chatwidget::is_private_realtime_agent_item(item)
+                    && !text.trim().is_empty() =>
             {
-                Some(("assistant", text.clone()))
+                let Some(turn) = slot else { break };
+                // A late request can reopen a turn after an earlier final answer.
+                if turn.user.is_some() {
+                    continue;
+                }
+                turn.id = Some(id);
+                if phase.is_some() {
+                    turn.answer.get_or_insert(text);
+                } else {
+                    turn.legacy_answer.get_or_insert(text);
+                }
             }
-            _ => None,
-        })
-        .take(THREAD_TITLE_RECENT_MESSAGES)
-        .map(|(role, text)| {
-            let escaped = text
-                .trim()
-                .replace('&', "&amp;")
-                .replace('<', "&lt;")
-                .replace('>', "&gt;");
-
-            (role, escaped)
+            _ => continue,
+        }
+        if turns.iter().all(|turn| turn.user.is_some()) {
+            break;
+        }
+    }
+    let turns = turns
+        .iter()
+        .rev()
+        .filter(|turn| turn.id.is_some())
+        .map(|turn| {
+            json!({
+                "assistant": turn.answer.or(turn.legacy_answer).map(title_excerpt),
+                "user": turn.user,
+            })
         })
         .collect::<Vec<_>>();
-
-    if messages.is_empty() {
+    if turns.is_empty() {
         return None;
     }
-
-    messages.reverse();
-
-    let conversation_bytes = THREAD_TITLE_PROMPT_MAX_BYTES
-        .saturating_sub(recent_conversation_thread_title_prompt("").len());
-    let markup_bytes = "<conversation>\n".len()
-        + "\n</conversation>".len()
-        + messages.len().saturating_sub(/*rhs*/ 1)
-        + messages
-            .iter()
-            .map(|(role, _)| "<message role=\"\"></message>".len() + role.len())
-            .sum::<usize>();
-    let message_bytes = conversation_bytes.saturating_sub(markup_bytes) / messages.len();
-    let content_bytes = messages.iter().map(|(_, text)| text.len()).sum::<usize>();
-    let should_truncate = content_bytes > conversation_bytes.saturating_sub(markup_bytes);
-    let messages = messages
-        .into_iter()
-        .map(|(role, mut text)| {
-            if should_truncate && text.len() > message_bytes {
-                let mut end = message_bytes;
-                while !text.is_char_boundary(end) {
-                    end -= 1;
-                }
-                if let Some(entity_start) = text[..end].rfind('&')
-                    && !text[entity_start..end].contains(';')
-                {
-                    end = entity_start;
-                }
-                text.truncate(end);
-            }
-
-            format!("<message role=\"{role}\">{text}</message>")
-        })
-        .collect::<Vec<_>>();
-
-    Some(format!(
-        "<conversation>\n{}\n</conversation>",
-        messages.join("\n")
-    ))
-}
-
-/// Bound the entire suggestion prompt while preserving complete Unicode characters.
-pub(super) fn recent_conversation_thread_title_prompt(conversation: &str) -> String {
     let instructions = thread_title_instructions();
-    let prefix = format!(
+    let context = json!({
+        "previousTitle": previous_title.map(title_excerpt),
+        "turns": turns,
+    });
+    Some(format!(
         "{instructions}\n\
-Prioritize the current task and latest substantive user request.\n\n\
-Recent conversation messages:\n"
-    );
-    let conversation = conversation.trim();
-    let remaining_bytes = THREAD_TITLE_PROMPT_MAX_BYTES.saturating_sub(prefix.len());
-    let mut start = conversation.len().saturating_sub(remaining_bytes);
-    while !conversation.is_char_boundary(start) {
-        start += 1;
-    }
-    let conversation = &conversation[start..];
-
-    format!("{prefix}{conversation}")
+         Prioritize the current task and latest substantive user request. \
+         Use the previous title as a hint only if it still describes the subject.\n\n\
+         Recent conversation messages:\n{context}"
+    ))
 }
 
 /// Normalize a generated title and truncate it without splitting Unicode characters.
