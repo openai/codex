@@ -5738,6 +5738,42 @@ fn thread_settings_update_params_preserve_explicit_null_service_tier() {
 }
 
 #[test]
+fn thread_start_disables_implicit_project_trust_only_when_requested() {
+    for input in [json!({}), json!({ "disableImplicitProjectTrust": false })] {
+        let params: ThreadStartParams = serde_json::from_value(input).unwrap();
+        assert_eq!(params, ThreadStartParams::default());
+        assert_eq!(
+            crate::experimental_api::ExperimentalApi::experimental_reason(&params),
+            None
+        );
+        assert!(
+            serde_json::to_value(params)
+                .unwrap()
+                .get("disableImplicitProjectTrust")
+                .is_none()
+        );
+    }
+
+    let params: ThreadStartParams = serde_json::from_value(json!({
+        "disableImplicitProjectTrust": true,
+        "sessionStartSource": "clear",
+    }))
+    .unwrap();
+    assert_eq!(
+        params,
+        ThreadStartParams {
+            disable_implicit_project_trust: true,
+            session_start_source: Some(ThreadStartSource::Clear),
+            ..Default::default()
+        }
+    );
+    assert_eq!(
+        crate::experimental_api::ExperimentalApi::experimental_reason(&params),
+        Some("thread/start.disableImplicitProjectTrust")
+    );
+}
+
+#[test]
 fn thread_settings_update_params_preserve_field_level_experimental_gates() {
     let permissions = ThreadSettingsUpdateParams {
         thread_id: "thread_123".to_string(),

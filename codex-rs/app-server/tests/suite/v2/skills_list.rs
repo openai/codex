@@ -1378,6 +1378,7 @@ async fn skills_changed_notification_is_emitted_after_skill_change() -> Result<(
             allow_provider_model_fallback: false,
             service_tier: None,
             cwd: None,
+            disable_implicit_project_trust: false,
             runtime_workspace_roots: None,
             approval_policy: None,
             approvals_reviewer: None,

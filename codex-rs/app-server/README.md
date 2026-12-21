@@ -442,6 +442,17 @@ discovery finds no project-root marker, Git checkout, or project-local `.codex`
 directory. Starting a task there does not preapprove project configuration added
 later. Existing trust decisions and permission checks for projects are unchanged.
 
+Clients with `experimentalApi` can set `disableImplicitProjectTrust: true` on
+`thread/start`. If the effective permissions would implicitly grant project
+trust, the server rejects the request before granting trust or creating the
+thread. Omitting the field or setting it to `false` preserves normal behavior.
+
+For example, a client preparing a thread while the user types can wait until
+submission to retry a rejected start without the flag. Verify server support
+first because older servers can ignore this field. An accepted start uses the
+usual permissions, instructions and hooks for the requested `sessionStartSource`.
+An unused thread can still run `SessionEnd` hooks.
+
 ## Isolated dynamic tools (experimental)
 
 For a fresh reviewer, send `thread/start` with `isolatedDynamicTools: true`,

@@ -90,6 +90,11 @@ pub struct ThreadStartParams {
     pub service_tier: Option<Option<String>>,
     #[ts(optional = nullable)]
     pub cwd: Option<String>,
+    /// Reject the start before creating a thread if it would implicitly grant project trust.
+    /// Omit or set to false to use the usual trust behavior.
+    #[experimental("thread/start.disableImplicitProjectTrust")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disable_implicit_project_trust: bool,
     /// Replace the thread's runtime workspace roots. Paths must be absolute.
     #[experimental("thread/start.runtimeWorkspaceRoots")]
     #[ts(optional = nullable)]

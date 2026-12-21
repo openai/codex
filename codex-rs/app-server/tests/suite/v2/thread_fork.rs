@@ -656,6 +656,7 @@ async fn paginated_thread_fork_previews_only_retained_prompts(
             allow_provider_model_fallback: false,
             service_tier: None,
             cwd: None,
+            disable_implicit_project_trust: false,
             runtime_workspace_roots: None,
             approval_policy: None,
             approvals_reviewer: None,

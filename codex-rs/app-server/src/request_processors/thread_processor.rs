@@ -1427,6 +1427,7 @@ impl ThreadRequestProcessor {
             allow_provider_model_fallback,
             service_tier,
             cwd,
+            disable_implicit_project_trust,
             runtime_workspace_roots,
             approval_policy,
             approvals_reviewer,
@@ -1544,6 +1545,7 @@ impl ThreadRequestProcessor {
                 client_mcp_extensions,
                 config,
                 typesafe_overrides,
+                disable_implicit_project_trust,
                 dynamic_tools,
                 explicit_instructions,
                 selected_capability_roots.unwrap_or_default(),
@@ -1635,6 +1637,7 @@ impl ThreadRequestProcessor {
         client_mcp_extensions: ClientMcpExtensions,
         config_overrides: Option<HashMap<String, serde_json::Value>>,
         typesafe_overrides: ConfigOverrides,
+        disable_implicit_project_trust: bool,
         dynamic_tools: Option<Vec<DynamicToolSpec>>,
         explicit_instructions: Option<ExplicitSessionInstructions>,
         selected_capability_roots: Vec<SelectedCapabilityRoot>,
@@ -1680,6 +1683,11 @@ impl ThreadRequestProcessor {
             && !config.config_layer_stack.is_projectless()
             && effective_permissions_trust_project
         {
+            if disable_implicit_project_trust {
+                return Err(invalid_request(
+                    "thread start would implicitly trust the project",
+                ));
+            }
             let trust_target = resolve_root_git_project_for_trust(LOCAL_FS.as_ref(), &config.cwd)
                 .await
                 .unwrap_or_else(|| config.cwd.clone());

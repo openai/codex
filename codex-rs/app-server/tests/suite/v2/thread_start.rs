@@ -11,6 +11,8 @@ use codex_app_server_protocol::ApprovalsReviewer;
 use codex_app_server_protocol::AskForApproval;
 use codex_app_server_protocol::ClientRequest;
 use codex_app_server_protocol::ConfigWarningNotification;
+use codex_app_server_protocol::HooksListParams;
+use codex_app_server_protocol::HooksListResponse;
 use codex_app_server_protocol::JSONRPCError;
 use codex_app_server_protocol::JSONRPCMessage;
 use codex_app_server_protocol::JSONRPCNotification;
@@ -39,6 +41,7 @@ use codex_app_server_protocol::ThreadResumeResponse;
 use codex_app_server_protocol::ThreadSource;
 use codex_app_server_protocol::ThreadStartParams;
 use codex_app_server_protocol::ThreadStartResponse;
+use codex_app_server_protocol::ThreadStartSource;
 use codex_app_server_protocol::ThreadStartedNotification;
 use codex_app_server_protocol::ThreadStatus;
 use codex_app_server_protocol::ThreadStatusChangedNotification;
@@ -2141,6 +2144,150 @@ async fn thread_start_projectless_does_not_preapprove_later_project_config() -> 
         .await?;
     assert_eq!(response.reasoning_effort, None);
     assert_eq!(std::fs::read_to_string(&config_path)?, config_before);
+    Ok(())
+}
+
+#[tokio::test]
+async fn thread_start_can_reject_implicit_project_trust() -> Result<()> {
+    let server = create_mock_responses_server_repeating_assistant("Done").await;
+    let codex_home = TempDir::new()?;
+    create_config_toml_without_approval_policy(codex_home.path(), &server.uri())?;
+    let config_path = codex_home.path().join("config.toml");
+    let config_before = std::fs::read_to_string(&config_path)?;
+    let root = TempDir::new()?;
+    let cwd = root.path().join("chat");
+    std::fs::create_dir(&cwd)?;
+    let mut mcp = TestAppServer::builder()
+        .with_codex_home(codex_home.path())
+        .build_initialized()
+        .await?;
+    let guarded = ThreadStartParams {
+        cwd: Some(cwd.display().to_string()),
+        sandbox: Some(SandboxMode::DangerFullAccess),
+        disable_implicit_project_trust: true,
+        ..Default::default()
+    };
+
+    // Starting an unmarked chat folder needs no trust decision.
+    let response = mcp.start_thread(guarded.clone()).await?;
+    assert_eq!(
+        response.sandbox,
+        codex_app_server_protocol::SandboxPolicy::DangerFullAccess
+    );
+    assert_eq!(std::fs::read_to_string(&config_path)?, config_before);
+
+    // Discover an enclosing project on a subsequent start in the same folder.
+    std::fs::create_dir(root.path().join(".git"))?;
+    std::fs::write(root.path().join(".git/HEAD"), "ref: refs/heads/main\n")?;
+    for session_start_source in [None, Some(ThreadStartSource::Clear)] {
+        let request_id = mcp
+            .send_thread_start_request_with_auto_env(ThreadStartParams {
+                session_start_source,
+                ..guarded.clone()
+            })
+            .await?;
+        let error: JSONRPCError = timeout(
+            DEFAULT_READ_TIMEOUT,
+            mcp.read_stream_until_error_message(RequestId::Integer(request_id)),
+        )
+        .await??;
+        assert_eq!(error.error.code, INVALID_REQUEST_ERROR_CODE);
+        assert_eq!(
+            error.error.message,
+            "thread start would implicitly trust the project"
+        );
+        assert_eq!(std::fs::read_to_string(&config_path)?, config_before);
+    }
+
+    mcp.start_thread(ThreadStartParams {
+        disable_implicit_project_trust: false,
+        ..guarded.clone()
+    })
+    .await?;
+    let trusted = std::fs::read_to_string(&config_path)?;
+    assert!(trusted.contains("trust_level = \"trusted\""));
+    mcp.start_thread(guarded).await?;
+    assert_eq!(std::fs::read_to_string(&config_path)?, trusted);
+    Ok(())
+}
+
+#[tokio::test]
+async fn thread_start_without_implicit_trust_preserves_startup_behavior() -> Result<()> {
+    let server = create_mock_responses_server_repeating_assistant("Done").await;
+    let codex_home = TempDir::new()?;
+    let cwd = TempDir::new()?;
+    std::fs::write(codex_home.path().join("AGENTS.md"), "startup-guide-marker")?;
+    create_config_toml(
+        codex_home.path(),
+        &server.uri(),
+        r#"sandbox_mode = "read-only""#,
+        r#"
+[[hooks.SessionStart]]
+matcher = "^startup$"
+[[hooks.SessionStart.hooks]]
+type = "command"
+command = "echo startup-hook-marker"
+"#,
+    )?;
+    let mut mcp = TestAppServer::builder()
+        .with_codex_home(codex_home.path())
+        .build_initialized()
+        .await?;
+    let id = mcp
+        .send_hooks_list_request(HooksListParams {
+            cwds: vec![cwd.path().to_path_buf()],
+            ..Default::default()
+        })
+        .await?;
+    let hooks: HooksListResponse = mcp.read_response(id).await?;
+    let hook = &hooks.data[0].hooks[0];
+    let trust = json!({ hook.key.clone(): { "trusted_hash": hook.current_hash } });
+    let params = ThreadStartParams {
+        cwd: Some(cwd.path().display().to_string()),
+        config: Some([("hooks.state".to_string(), trust)].into()),
+        ..Default::default()
+    };
+    let ordinary = mcp.start_thread(params.clone()).await?;
+    let guarded = mcp
+        .start_thread(ThreadStartParams {
+            disable_implicit_project_trust: true,
+            ..params
+        })
+        .await?;
+    assert_eq!(guarded.sandbox, ordinary.sandbox);
+    assert_eq!(guarded.approval_policy, ordinary.approval_policy);
+    assert_eq!(guarded.approvals_reviewer, ordinary.approvals_reviewer);
+    assert_eq!(
+        guarded.active_permission_profile,
+        ordinary.active_permission_profile
+    );
+
+    for thread_id in [ordinary.thread.id, guarded.thread.id] {
+        mcp.start_turn_and_wait_for_completion(TurnStartParams {
+            thread_id,
+            input: vec![V2UserInput::Text {
+                text: "hello".into(),
+                text_elements: vec![],
+            }],
+            ..Default::default()
+        })
+        .await?;
+    }
+    let requests = server
+        .received_requests()
+        .await
+        .context("expected model requests")?;
+    let turns: Vec<_> = requests
+        .iter()
+        .filter(|request| request.url.path().ends_with("/responses"))
+        .collect();
+    assert_eq!(turns.len(), 2);
+    for turn in turns {
+        let body = turn.body_json::<Value>()?;
+        let input = body["input"].to_string();
+        assert_eq!(input.matches("startup-hook-marker").count(), 1);
+        assert!(input.contains("startup-guide-marker"));
+    }
     Ok(())
 }
 
