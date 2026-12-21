@@ -95,6 +95,8 @@ struct EnvironmentRegistryClient {
     http_direct: RouteAwareClientPool,
     connect_timeout: Duration,
     telemetry: ExecServerTelemetry,
+    #[cfg(test)]
+    registration_headers_received: Option<Arc<tokio::sync::Notify>>,
 }
 
 impl std::fmt::Debug for EnvironmentRegistryClient {
@@ -139,6 +141,8 @@ impl EnvironmentRegistryClient {
             .with_legacy_direct_proxy_and_custom_ca_fallback(),
             connect_timeout: DEFAULT_REMOTE_EXEC_SERVER_CONNECT_TIMEOUT,
             telemetry,
+            #[cfg(test)]
+            registration_headers_received: None,
         })
     }
 
@@ -183,6 +187,10 @@ impl EnvironmentRegistryClient {
         let (response, executor_credential) =
             self.send_authenticated(request, Some(deadline)).await?;
         let status = response.status();
+        #[cfg(test)]
+        if let Some(headers_received) = &self.registration_headers_received {
+            headers_received.notify_one();
+        }
         // Read diagnostics within the same attempt budget, preserving a known error status.
         let response: EnvironmentRegistryRegistrationResponse = timeout_at(deadline, async {
             if let Some(credential) = executor_credential

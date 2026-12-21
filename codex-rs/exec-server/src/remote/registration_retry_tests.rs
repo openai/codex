@@ -17,8 +17,8 @@ use tokio::io::BufReader;
 use tokio::net::TcpListener;
 use tokio::net::TcpSocket;
 use tokio::sync::Notify;
+use tokio::sync::oneshot;
 use tokio::time::advance;
-use tokio::time::sleep;
 use tokio::time::timeout;
 use tokio_util::task::AbortOnDropHandle;
 use tracing::instrument::WithSubscriber;
@@ -364,6 +364,10 @@ async fn registration_requires_a_confirmed_pre_write_failure_before_replay(
     body: &'static str,
     body_delay: Duration,
 ) -> anyhow::Result<()> {
+    let connect_timeout = Duration::from_millis(500);
+    let delayed_body = !body_delay.is_zero();
+    let headers_received = Arc::new(Notify::new());
+    let (release_body, body_released) = oneshot::channel::<()>();
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let registry_url = format!("http://{}", listener.local_addr()?);
     let _server = AbortOnDropHandle::new(tokio::spawn(async move {
@@ -392,14 +396,19 @@ async fn registration_requires_a_confirmed_pre_write_failure_before_replay(
             body.len()
         );
         stream.write_all(headers.as_bytes()).await?;
-        sleep(body_delay).await;
+        if delayed_body {
+            body_released.await?;
+        }
         stream.write_all(body.as_bytes()).await?;
         std::future::pending::<()>().await;
         anyhow::Ok(())
     }));
     let auth = Arc::new(RegistrationAuthProvider::default());
     let mut client = EnvironmentRegistryClient::new(registry_url, auth.clone())?;
-    client.connect_timeout = Duration::from_millis(500);
+    client.connect_timeout = connect_timeout;
+    if delayed_body {
+        client.registration_headers_received = Some(headers_received.clone());
+    }
     let request =
         EnvironmentRegistryRegistrationRequest::new(NoiseChannelIdentity::generate()?.public_key());
     let retry = Arc::new(Notify::new());
@@ -409,6 +418,14 @@ async fn registration_requires_a_confirmed_pre_write_failure_before_replay(
             .register_environment_with_retry(ENVIRONMENT_ID, &request)
             .with_subscriber(subscriber),
     );
+
+    // Keep socket I/O outside the simulated registration budget. The blocking
+    // watchdog prevents auto-advance and bounds the test in wall-clock time.
+    tokio::time::pause();
+    let (_release_clock, hold_clock) = std::sync::mpsc::channel::<()>();
+    let mut watchdog = tokio::task::spawn_blocking(move || {
+        let _ = hold_clock.recv_timeout(Duration::from_secs(1));
+    });
 
     if body_delay.is_zero()
         && ((status == 503
@@ -420,25 +437,50 @@ async fn registration_requires_a_confirmed_pre_write_failure_before_replay(
             ))
             || (status == 502 && body == AUTH_UNAVAILABLE_BODY))
     {
-        timeout(Duration::from_secs(1), async {
-            tokio::select! {
-                _ = retry.notified() => anyhow::Ok(()),
-                _ = &mut registration => anyhow::bail!("a confirmed pre-write failure must enter backoff"),
-            }
-        })
-        .await??;
+        tokio::select! {
+            _ = retry.notified() => {},
+            _ = &mut registration => anyhow::bail!("a confirmed pre-write failure must enter backoff"),
+            _ = &mut watchdog => anyhow::bail!("registration test exceeded its wall-clock deadline"),
+        }
         // The retry event fires in the same poll that enters backoff, without a timing guess.
         drop(registration);
-        tokio::time::pause();
         advance(Duration::from_secs(60)).await;
         tokio::task::yield_now().await;
         assert_eq!(auth.calls.load(Ordering::Relaxed), 1);
         return Ok(());
     }
 
-    let error = timeout(Duration::from_secs(1), registration)
-        .await?
-        .expect_err("an unconfirmed registration outcome must not be replayed");
+    if delayed_body {
+        // Writing headers to the socket does not mean the client has read
+        // them. Start the simulated body delay only once registration has
+        // received the response and is waiting for its body.
+        tokio::select! {
+            _ = headers_received.notified() => {},
+            _ = &mut registration => anyhow::bail!("registration ended before the body delay"),
+            _ = &mut watchdog => anyhow::bail!("registration test exceeded its wall-clock deadline"),
+        }
+        if body_delay < connect_timeout {
+            advance(body_delay).await;
+            // Poll before releasing the body so an erroneously shorter body
+            // timeout cannot be hidden by an already-buffered response.
+            assert!(
+                futures::poll!(&mut registration).is_pending(),
+                "registration ended before the delayed body was released"
+            );
+            release_body
+                .send(())
+                .expect("mock server must wait for the body release");
+        } else {
+            // Keep the body blocked until the registration deadline expires.
+            advance(connect_timeout + Duration::from_millis(1)).await;
+        }
+    }
+
+    let error = tokio::select! {
+        result = registration => result,
+        _ = &mut watchdog => anyhow::bail!("registration test exceeded its wall-clock deadline"),
+    }
+    .expect_err("an unconfirmed registration outcome must not be replayed");
     assert_eq!(auth.calls.load(Ordering::Relaxed), 1);
 
     match error {
