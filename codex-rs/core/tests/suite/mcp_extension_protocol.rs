@@ -475,10 +475,11 @@ impl McpToolRequestMetaProvider for InvocationMetadata {
         thread_id: ThreadId,
         turn_id: &'a str,
         call_id: &'a str,
+        arguments: &'a Value,
     ) -> ExtensionFuture<'a, anyhow::Result<Value>> {
         Box::pin(async move {
             anyhow::ensure!(call_id == "prepared", "cannot prepare call {call_id}");
-            Ok(json!([thread_id, turn_id, call_id]))
+            Ok(json!([thread_id, turn_id, call_id, arguments]))
         })
     }
 }
@@ -556,7 +557,9 @@ async fn request_metadata_is_scoped_to_the_selected_tool_and_registration(
             ("other-tool", "mcp__selected", "read"),
             ("other-server", "mcp__other", "prepare"),
         ]
-        .map(|(id, ns, tool)| responses::ev_function_call_with_namespace(id, ns, tool, "{}")),
+        .map(|(id, ns, tool)| {
+            responses::ev_function_call_with_namespace(id, ns, tool, r#"{"model":"worker"}"#)
+        }),
     );
     events.push(responses::ev_completed("calls"));
     let mock = responses::mount_sse_sequence(
@@ -597,7 +600,8 @@ async fn request_metadata_is_scoped_to_the_selected_tool_and_registration(
                 Some(json!([
                     fixture.session_configured.thread_id,
                     turn_id,
-                    "prepared"
+                    "prepared",
+                    {"model":"worker"}
                 ])),
             ));
             Some("cannot prepare call refused")

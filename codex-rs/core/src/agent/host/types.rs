@@ -14,6 +14,7 @@ use codex_protocol::config_types::ApprovalsReviewer;
 use codex_protocol::dynamic_tools::DynamicToolSpec;
 use codex_protocol::models::BaseInstructions;
 use codex_protocol::models::PermissionProfile;
+use codex_protocol::openai_models::ReasoningEffort;
 use codex_protocol::protocol::AskForApproval;
 use codex_protocol::protocol::TurnEnvironmentRequest;
 use codex_utils_absolute_path::AbsolutePathBuf;
@@ -62,6 +63,8 @@ pub struct HostThreadSpawnReservation {
 /// The host binds the destination's services and applies the requested child settings.
 /// Repository instructions are discovered at the destination.
 pub struct PreparedChildContext {
+    /// Resolved spawn overrides. `None` inherits both settings from the invoking step.
+    pub model_overrides: Option<(String, Option<ReasoningEffort>)>,
     /// Pass to StartThreadOptions::inherited_multi_agent_version on the destination.
     pub multi_agent_version: codex_protocol::protocol::MultiAgentVersion,
     pub originator: String,

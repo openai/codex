@@ -11,7 +11,7 @@ use codex_protocol::ThreadId;
 use futures::future::BoxFuture;
 use serde_json::Value;
 
-/// Supplies one MCP request metadata value for a live tool invocation. An error
+/// Supplies one MCP request metadata value from the approved arguments. An error
 /// fails the tool call before dispatch and is reported to the tool caller.
 pub trait McpToolRequestMetaProvider: Send + Sync {
     fn value<'a>(
@@ -19,6 +19,7 @@ pub trait McpToolRequestMetaProvider: Send + Sync {
         thread_id: ThreadId,
         turn_id: &'a str,
         call_id: &'a str,
+        arguments: &'a Value,
     ) -> BoxFuture<'a, anyhow::Result<Value>>;
 }
 
@@ -43,6 +44,7 @@ impl McpToolRequestMetaHook {
         thread_id: ThreadId,
         turn_id: &str,
         call_id: &str,
+        arguments: &Value,
         meta: &mut Option<Value>,
     ) -> anyhow::Result<()> {
         if call.server_name() == self.server_name
@@ -62,7 +64,10 @@ impl McpToolRequestMetaHook {
                 "MCP request metadata already contains {}",
                 self.key
             );
-            let value = self.provider.value(thread_id, turn_id, call_id).await?;
+            let value = self
+                .provider
+                .value(thread_id, turn_id, call_id, arguments)
+                .await?;
             meta.insert(self.key.clone(), value);
         }
         Ok(())

@@ -67,14 +67,18 @@ pub(crate) async fn prepare_agent_spawn_config(
     if options.version == SpawnConfigVersion::V1 && options.full_history_fork {
         reject_full_fork_agent_type_override(options.role_name)?;
     }
-    apply_requested_spawn_agent_model_overrides(
+    if let Some((model, effort)) = resolve_spawn_agent_model_overrides(
         session,
         step_context,
-        &mut config,
+        &config,
         options.model,
         options.reasoning_effort,
     )
-    .await?;
+    .await?
+    {
+        config.model = Some(model);
+        config.model_reasoning_effort = effort;
+    }
     let shares_service_tier = match &session.agent_runtime {
         AgentRuntimeServices::Controller => true,
         AgentRuntimeServices::Host(services) => services.service_tier.is_some(),
@@ -242,20 +246,17 @@ fn apply_spawn_agent_runtime_overrides(
     Ok(())
 }
 
-async fn apply_requested_spawn_agent_model_overrides(
+pub(crate) async fn resolve_spawn_agent_model_overrides(
     session: &Session,
     step_context: &StepContext,
-    config: &mut Config,
+    config: &Config,
     requested_model: Option<&str>,
     requested_reasoning_effort: Option<ReasoningEffort>,
-) -> Result<(), String> {
+) -> Result<Option<(String, Option<ReasoningEffort>)>, String> {
     let turn = step_context.turn.as_ref();
     let requested_model = requested_model.or(turn.config.agent_default_subagent_model.as_deref());
     let requested_reasoning_effort = requested_reasoning_effort
         .or_else(|| turn.config.agent_default_subagent_reasoning_effort.clone());
-    if requested_model.is_none() && requested_reasoning_effort.is_none() {
-        return Ok(());
-    }
 
     if let Some(requested_model) = requested_model {
         let available_models = session
@@ -274,19 +275,16 @@ async fn apply_requested_spawn_agent_model_overrides(
             .get_model_info(&selected_model_name, &config.to_models_manager_config())
             .await;
 
-        config.model = Some(selected_model_name.clone());
-        if let Some(reasoning_effort) = requested_reasoning_effort {
+        if let Some(reasoning_effort) = &requested_reasoning_effort {
             ensure_spawn_agent_effort_supported(
                 &selected_model_name,
                 &selected_model_info,
-                &reasoning_effort,
+                reasoning_effort,
             )?;
-            config.model_reasoning_effort = Some(reasoning_effort);
-        } else {
-            config.model_reasoning_effort = selected_model_info.default_reasoning_level.clone();
         }
-
-        return Ok(());
+        let effort = requested_reasoning_effort
+            .or_else(|| selected_model_info.default_reasoning_level.clone());
+        return Ok(Some((selected_model_name, effort)));
     }
 
     if let Some(reasoning_effort) = requested_reasoning_effort {
@@ -295,10 +293,13 @@ async fn apply_requested_spawn_agent_model_overrides(
             &step_context.settings.model_info,
             &reasoning_effort,
         )?;
-        config.model_reasoning_effort = Some(reasoning_effort);
+        return Ok(Some((
+            step_context.settings.model_info.slug.clone(),
+            Some(reasoning_effort),
+        )));
     }
 
-    Ok(())
+    Ok(None)
 }
 
 pub(crate) async fn apply_spawn_agent_service_tier(

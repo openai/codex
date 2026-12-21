@@ -170,6 +170,54 @@ fn create_request(name: &str, fork_history: bool) -> ThreadCreateRequest {
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hosted_spawn_resolves_model_and_effort_on_the_invoking_step() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let server = start_mock_server().await;
+    let (_test, parent, _) = host_spawn_fixture(
+        &server,
+        test_codex()
+            .with_config(|config| config.model_reasoning_effort = Some(ReasoningEffort::High)),
+        MultiAgentVersion::V2,
+        NetworkPolicy::unmanaged(),
+        /*thread_instructions_provider*/ None,
+    )
+    .await?;
+    let call = host_spawn_invocation(
+        &server,
+        &parent,
+        "resolve-worker",
+        TurnInputRequest::user_input(vec![text("Prepare a worker.")]),
+    )
+    .await?;
+    let invocation = parent.tool_invocation(&call.turn_id, &call.call_id)?;
+    let prepare = |model, effort| parent.prepare_child(&invocation, model, effort);
+    let worker = "gpt-5.6-terra";
+    let low = Some(ReasoningEffort::Low);
+    assert_eq!(prepare(None, None).await?.model_overrides, None);
+    assert_eq!(
+        prepare(Some(worker), None).await?.model_overrides,
+        Some((worker.to_owned(), Some(ReasoningEffort::Medium)))
+    );
+    assert_eq!(
+        prepare(None, low.clone()).await?.model_overrides,
+        Some(("gpt-6-astra".to_owned(), low.clone()))
+    );
+    assert_eq!(
+        prepare(Some(worker), low.clone()).await?.model_overrides,
+        Some((worker.to_owned(), low))
+    );
+    assert!(prepare(Some("unknown-model"), None).await.is_err());
+    assert!(
+        prepare(Some(worker), Some(ReasoningEffort::Minimal))
+            .await
+            .is_err()
+    );
+    finish_spawn_tool(&server, &parent, &call).await?;
+    assert!(prepare(None, None).await.is_err());
+    Ok(())
+}
+
 #[test_case::test_case(MultiAgentVersion::V2, Some("Keep the custom base instructions."), None; "custom")]
 #[test_case::test_case(MultiAgentVersion::V2, Some("Keep the custom base instructions."), Some("Report worker findings concisely."); "subagent override")]
 #[test_case::test_case(MultiAgentVersion::V2, None, None; "model owned")]
@@ -211,7 +259,11 @@ async fn prepared_child_instructions_preserve_native_inheritance(
     )
     .await?;
     let context = parent.tool_invocation(&invocation.turn_id, &invocation.call_id)?;
-    let prepared = parent.prepare_child(&context).await?;
+    let prepared = parent
+        .prepare_child(
+            &context, /*model*/ None, /*reasoning_effort*/ None,
+        )
+        .await?;
     let catalog = bundled_models_response()?;
     let parent_model = catalog
         .models
@@ -370,9 +422,14 @@ async fn same_manager_creation_preserves_live_bindings_and_attachments(
         source: None,
     }));
     // Tool inheritance reads the current catalog while invocation settings remain captured.
-    assert_eq!(parent.prepare_child(&context).await?.dynamic_tools.len(), 1);
+    let prepare = || {
+        parent.prepare_child(
+            &context, /*model*/ None, /*reasoning_effort*/ None,
+        )
+    };
+    assert_eq!(prepare().await?.dynamic_tools.len(), 1);
     parent.replace_dynamic_tools(Vec::new()).await?;
-    let prepared = parent.prepare_child(&context).await?;
+    let prepared = prepare().await?;
     assert!(prepared.dynamic_tools.is_empty());
     assert_eq!(prepared.disabled_plugin_ids, captured.disabled_plugin_ids);
     assert_eq!(prepared.thread_instructions.as_deref(), Some(INITIAL_RULE));
@@ -411,7 +468,7 @@ async fn same_manager_creation_preserves_live_bindings_and_attachments(
     assert_eq!(worker.multi_agent_version(), Some(version));
     // A handle cannot be used through a different source runtime.
     assert!(matches!(
-        worker.prepare_child(&context).await,
+        worker.prepare_child(&context, /*model*/ None, /*reasoning_effort*/ None).await,
         Err(ThreadSpawnError::Backend(error))
             if error.to_string().contains("tool invocation belongs to a different runtime")
     ));

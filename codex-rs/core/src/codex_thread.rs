@@ -492,13 +492,15 @@ impl CodexThread {
         crate::agent::host::create(self, invocation, request, reservation).await
     }
 
-    /// Reads the parent settings for this live tool invocation, including the dynamic tools
-    /// currently inheritable by a fresh child. The host chooses the child's name, role, and history.
+    /// Captures inherited settings and resolves model overrides for this live invocation.
+    /// The host chooses the child's name, role, and history.
     pub async fn prepare_child(
         &self,
         invocation: &crate::ToolInvocationContext,
+        model: Option<&str>,
+        reasoning_effort: Option<ReasoningEffort>,
     ) -> Result<crate::PreparedChildContext, crate::ThreadSpawnError> {
-        crate::agent::host::prepare(self, invocation).await
+        crate::agent::host::prepare(self, invocation, model, reasoning_effort).await
     }
 
     /// The tool allowlist captured at startup, for hosts starting a child thread.

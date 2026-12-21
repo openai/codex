@@ -1845,7 +1845,10 @@ fn add_core_utility_tools(
 #[instrument(level = "trace", skip_all)]
 fn add_collaboration_tools(context: &CoreToolPlanContext<'_>, registry: &mut ToolRegistry) {
     let turn_context = context.turn_context;
-    if collab_tools_enabled(turn_context, context.model_info) {
+    let native_tools = collab_tools_enabled(turn_context, context.model_info);
+    let can_spawn_v2 = multi_agent_v2_enabled(turn_context)
+        && model_allows_delegation(turn_context, context.model_info);
+    if native_tools || can_spawn_v2 {
         let lookup_enabled = turn_context
             .config
             .features
@@ -1912,23 +1915,35 @@ fn add_collaboration_tools(context: &CoreToolPlanContext<'_>, registry: &mut Too
             } else {
                 NativeReview::Disabled
             };
-            if model_allows_delegation(turn_context, context.model_info) {
-                let agent_type_description =
-                    agent_type_description(turn_context, context.default_agent_type_description);
-                let hide_spawn_agent_metadata =
-                    turn_context.config.multi_agent_v2.hide_spawn_agent_metadata;
+            if can_spawn_v2 {
+                let spawn_allowed = if native_tools {
+                    context.tool_policy.allows(&ToolName::new(
+                        tool_namespace.map(str::to_owned),
+                        "spawn_agent",
+                    ))
+                } else {
+                    context.mcp.tools().iter().any(|tool| {
+                        tool.tool.name == "spawn_agent"
+                            && context.tool_policy.allows(&tool.canonical_tool_name())
+                    })
+                };
                 if lookup_enabled
                     && turn_context
                         .config
                         .multi_agent_v2
                         .expose_spawn_agent_model_overrides
-                    && context.tool_policy.allows(&ToolName::new(
-                        tool_namespace.map(str::to_owned),
-                        "spawn_agent",
-                    ))
+                    && spawn_allowed
                 {
                     registry.add_with_exposure(ListAgentModelsHandler, exposure);
                 }
+                // Hosted spawns share the model catalog but supply their own agent tools.
+                if !native_tools {
+                    return;
+                }
+                let agent_type_description =
+                    agent_type_description(turn_context, context.default_agent_type_description);
+                let hide_spawn_agent_metadata =
+                    turn_context.config.multi_agent_v2.hide_spawn_agent_metadata;
                 let spawn = multi_agent_v2_handler(
                     SpawnAgentHandlerV2::new(
                         SpawnAgentToolOptions {

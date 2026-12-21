@@ -756,6 +756,7 @@ async fn handle_approved_mcp_tool_call(
                                 sess.thread_id,
                                 &turn_context.sub_id,
                                 call_id,
+                                &tool_input,
                                 &mut request_meta,
                             )
                             .await?;

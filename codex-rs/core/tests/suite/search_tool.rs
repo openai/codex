@@ -283,6 +283,57 @@ async fn catalog_miss_defers_and_dispatches_mcp_tools() -> Result<()> {
     Ok(())
 }
 
+#[test_case::test_case("mcp__host", true; "hosted spawn allowed")]
+#[test_case::test_case("collaboration", false; "only native spawn allowed")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hosted_model_lookup_follows_spawn_policy(namespace: &str, expected: bool) -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let server = start_mock_server().await;
+    core_test_support::hooks::mount_hook_mcp(&server, "host", &["spawn_agent"], |_| unreachable!())
+        .await;
+    let mcp = serde_json::from_value(json!({"url": format!("{}/repl", server.uri())}))?;
+    let mock = mount_sse_once(&server, sse_completed("done")).await;
+    let policy = Arc::new(ToolPolicy {
+        allowed_tools: Some(vec![
+            ToolName::namespaced(namespace, "spawn_agent"),
+            ToolName::plain("list_agent_models"),
+        ]),
+        ..Default::default()
+    });
+    let extensions =
+        ExtensionRegistryBuilder::new().build_with_tool_policy(Some(Arc::new(move |_, _, _| {
+            Some(ToolRestriction::Remove(Arc::clone(&policy)))
+        })));
+    let test = test_codex()
+        .with_extensions(Arc::new(extensions))
+        .with_config(move |config| {
+            config.features.enable(Feature::MultiAgentV2).unwrap();
+            config.multi_agent_v2.disable_native_tools = true;
+            config
+                .mcp_servers
+                .set(HashMap::from([("host".into(), mcp)]))
+                .unwrap();
+        })
+        .build_with_auto_env(&server)
+        .await?;
+    wait_for_mcp_server(&test.codex, "host").await?;
+    test.submit_turn("list tools").await?;
+    let body = mock.single_request().body_json();
+    assert_eq!(
+        namespace_child_tool(&body, "mcp__host", "spawn_agent").is_some(),
+        expected
+    );
+    assert_eq!(
+        body["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| tool["name"] == "list_agent_models"),
+        expected
+    );
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn host_can_allow_mcp_and_agent_tools_without_search() -> Result<()> {
     let server = start_mock_server().await;

@@ -4,6 +4,7 @@ use super::spawn::create_spawn;
 use super::types::HostThreadSpawnReservation;
 use super::types::PreparedChildContext;
 use crate::agent::child_config::inherited_developer_instructions;
+use crate::agent::child_config::resolve_spawn_agent_model_overrides;
 use crate::agent::control::inherited_dynamic_tools;
 use crate::codex_thread::CodexThread;
 use crate::function_tool::FunctionCallError;
@@ -16,6 +17,7 @@ use crate::thread_spawn::ThreadSpawnResult;
 use crate::tools::context::ToolInvocation;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::Result as CodexResult;
+use codex_protocol::openai_models::ReasoningEffort;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::future::Future;
@@ -210,9 +212,20 @@ pub(crate) async fn create(
 pub(crate) async fn prepare(
     thread: &CodexThread,
     invocation: &ToolInvocationContext,
+    model: Option<&str>,
+    reasoning_effort: Option<ReasoningEffort>,
 ) -> Result<PreparedChildContext, ThreadSpawnError> {
     with_live_invocation(thread, invocation, |step| async move {
         let turn = &step.turn;
+        let model_overrides = resolve_spawn_agent_model_overrides(
+            &thread.session,
+            &step,
+            &turn.config,
+            model,
+            reasoning_effort,
+        )
+        .await
+        .map_err(ThreadSpawnError::Preparation)?;
         let dynamic_tools =
             inherited_dynamic_tools(thread, &turn.config, turn.multi_agent_version).await;
         let state = thread.session.services.local_agent_runtime.upgrade()?;
@@ -228,6 +241,7 @@ pub(crate) async fn prepare(
         let (exec_policy, exec_policy_source_requirements) =
             thread.session.services.exec_policy.snapshot();
         Ok(PreparedChildContext {
+            model_overrides,
             multi_agent_version: turn.multi_agent_version,
             originator: turn.originator.clone(),
             base_instructions: thread.session.get_base_instructions().await,

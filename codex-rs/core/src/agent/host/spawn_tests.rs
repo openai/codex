@@ -106,7 +106,13 @@ async fn prepare_child_retains_loaded_exec_policy_requirements_after_mcp_refresh
     reservation.reserve(&parent.session, &call.step_context.turn, &call.call_id)?;
     let _guard = reservation.activate(&call);
     let invocation = parent.tool_invocation(&call.step_context.turn.sub_id, &call.call_id)?;
-    let prepared = parent.prepare_child(&invocation).await?;
+    let prepared = parent
+        .prepare_child(
+            &invocation,
+            /*model*/ None,
+            /*reasoning_effort*/ None,
+        )
+        .await?;
     assert_eq!(
         prepared.exec_policy_source_requirements.as_deref(),
         Some(loaded)
@@ -178,10 +184,17 @@ async fn same_manager_creation_retains_step_executor_and_shares_exec_policy() ->
     );
     let guard = reservation.activate(&call);
     let invocation = parent.tool_invocation(&call.step_context.turn.sub_id, &call.call_id)?;
-    let before = parent.prepare_child(&invocation).await?.exec_policy;
+    let prepare = || {
+        parent.prepare_child(
+            &invocation,
+            /*model*/ None,
+            /*reasoning_effort*/ None,
+        )
+    };
+    let before = prepare().await?.exec_policy;
     let amendment = ExecPolicyAmendment::new(vec!["snapshot-tool".into(), "check".into()]);
     session.persist_execpolicy_amendment(&amendment).await?;
-    let after = parent.prepare_child(&invocation).await?.exec_policy;
+    let after = prepare().await?.exec_policy;
     assert!(!before.get_allowed_prefixes().contains(&amendment.command));
     assert!(after.get_allowed_prefixes().contains(&amendment.command));
     environments.upsert_environment("workspace".into(), url, /*connect_timeout*/ None)?;
@@ -253,7 +266,7 @@ async fn same_manager_creation_retains_step_executor_and_shares_exec_policy() ->
     let _next_guard = next.activate(&call);
     parent.tool_invocation(&call.step_context.turn.sub_id, &call.call_id)?;
     assert!(matches!(
-        parent.prepare_child(&invocation).await,
+        prepare().await,
         Err(ThreadSpawnError::Preparation(message)) if message == "spawning tool call finished"
     ));
     child.shutdown_and_wait().await?;
