@@ -12,10 +12,14 @@ use super::editor;
 use super::loading_with_notice;
 use super::progress;
 use super::rpc;
+use crate::model_catalog::ModelCatalog;
+use crate::model_catalog::is_display_rename;
 use codex_app_server_client::AppServerRequestHandle;
 use codex_app_server_client::TypedRequestError;
 use codex_app_server_protocol::ModelProviderConfigWriteParams;
+use codex_app_server_protocol::ProviderSettingsPatch;
 use codex_app_server_protocol::WriteStatus;
+use std::sync::Arc;
 use tokio::sync::watch;
 
 const SAVING_VIEW: &str = "model_provider_saving";
@@ -45,6 +49,22 @@ enum SaveNotice {
 }
 
 impl Write {
+    fn affected_catalog(&self) -> Option<&str> {
+        let Self::Settings(settings) = self else {
+            return None;
+        };
+        let provider = settings.0.provider.as_ref()?;
+        if let ProviderSettingsPatch::CustomGateway(patch) = &settings.1.settings
+            && patch.base_url.is_none()
+            && patch.env_key.is_none()
+            && let Some(name) = &patch.name
+            && is_display_rename(&provider.name, name)
+        {
+            return None;
+        }
+        Some(&provider.id)
+    }
+
     pub(super) fn start(self, app: &mut App, server: &AppServerSession) {
         let backend = server.backend_id();
         let write = app
@@ -67,6 +87,15 @@ impl Write {
         {
             return;
         }
+        // Cancel pending requests now, but keep valid rows if the edit is rejected.
+        let mut catalogs = Vec::new();
+        if let Some(id) = self.affected_catalog() {
+            for (_, widget) in app.displayed_backend_editors(backend) {
+                widget.cancel_provider_model_requests(id);
+                catalogs.push(widget.model_catalog());
+            }
+            app.model_catalog = app.chat_widget.model_catalog();
+        }
         app.chat_widget.sync_model_commands();
         let handle = server.request_handle();
         let tx = app.app_event_tx.clone();
@@ -75,7 +104,7 @@ impl Write {
             let result = if offline {
                 Err("Could not save provider: Reconnect to the app server and try again.".into())
             } else {
-                self.run(&handle, &mut provider_changed).await
+                self.run(&handle, &mut provider_changed, &catalogs).await
             };
             drop(provider_changed);
             tx.send(AppEvent::Provider(Event::Written(Completion {
@@ -91,17 +120,27 @@ impl Write {
         &self,
         handle: &AppServerRequestHandle,
         provider_changed: &mut bool,
+        catalogs: &[Arc<ModelCatalog>],
     ) -> Result<SaveNotice, String> {
         match self {
             Self::Settings(settings) => {
-                rpc::write_provider(handle, settings.1.clone())
-                    .await
-                    .map(|result| match result {
-                        rpc::ProviderWrite::Saved(_) => {
-                            SaveNotice::Saved("Saved provider configuration.".into())
-                        }
-                        rpc::ProviderWrite::UnconfirmedCreate => SaveNotice::UnconfirmedCreate,
-                    })
+                let result = rpc::write_provider(handle, settings.1.clone()).await?;
+                // The write succeeded or may have committed. Invalidate before releasing
+                // the write lock, even if the completion event never reaches the editor.
+                if let Some(id) = self.affected_catalog() {
+                    for catalog in catalogs {
+                        catalog.clear_provider_models(id);
+                    }
+                }
+                match result {
+                    rpc::ProviderWrite::Saved(_) => {
+                        Ok(SaveNotice::Saved("Saved provider configuration.".into()))
+                    }
+                    rpc::ProviderWrite::Unconfirmed(error) if settings.0.provider.is_some() => {
+                        Err(error)
+                    }
+                    rpc::ProviderWrite::Unconfirmed(_) => Ok(SaveNotice::UnconfirmedCreate),
+                }
             }
             Self::Default { id, name } => {
                 let name = if name.trim().is_empty() {

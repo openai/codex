@@ -736,6 +736,7 @@ impl App {
                     && !self.model_catalog.models().is_empty()
                     && app_server_client.thread_params_mode() != crate::ThreadParamsMode::Cloud
                 {
+                    self.model_catalog.restore_routing_models();
                     self.chat_widget.refresh_account_scoped_models();
                 }
                 if self.chat_widget.has_chatgpt_account() {

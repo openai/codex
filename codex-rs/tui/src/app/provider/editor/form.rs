@@ -18,7 +18,7 @@ use std::collections::BTreeSet;
 
 #[derive(Clone, Default)]
 pub(crate) struct Draft {
-    pub(super) provider: Option<ModelProviderSummary>,
+    pub(in crate::app::provider) provider: Option<ModelProviderSummary>,
     pub(super) changes: BTreeMap<Field, String>,
     pub(super) variables: BTreeSet<String>,
     pub(super) selected: usize,

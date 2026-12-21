@@ -1144,7 +1144,7 @@ impl App {
                 .reasoning_effort()
                 == Some(ReasoningEffortConfig::Ultra)
             && self.config.model_reasoning_effort != Some(ReasoningEffortConfig::Ultra);
-        self.config.plan_mode_reasoning_effort = effort.clone();
+        // Only a successful save should change the default used when replaying other chats.
         self.chat_widget
             .set_plan_mode_reasoning_effort(effort.clone());
         if clear_ephemeral_default_effort {

@@ -4,6 +4,7 @@
 //! Do new asynchronous work on a worker and deliver its result as an app event.
 
 use super::*;
+use crate::app::model_defaults::DefaultSave;
 
 impl App {
     #[rustfmt::skip]
@@ -1407,9 +1408,6 @@ impl App {
                 let catalog = self.chat_widget.model_catalog();
                 if !Arc::ptr_eq(&self.model_catalog, &catalog) {
                     self.model_catalog = catalog;
-                    if self.model_catalog.is_default_provider() {
-                        app_server.set_available_models(self.model_catalog.try_list_models()?);
-                    }
                     self.sync_active_thread_service_tier_to_cached_session().await;
                 }
             }
@@ -1696,7 +1694,7 @@ impl App {
                 match self.persist_model_defaults(app_server.request_handle(), edits, "default service tier")
                     .await
                 {
-                    Ok(()) => {
+                    Ok(_) => {
                         let message = if let Some(service_tier) = service_tier {
                             format!("Service tier set to {service_tier}")
                         } else {
@@ -1855,7 +1853,7 @@ impl App {
             AppEvent::PersistPlanModeReasoningEffort(effort) => {
                 self.request_follow_transcript();
                 let key_path = "plan_mode_reasoning_effort";
-                let edit = if let Some(effort) = effort {
+                let edit = if let Some(effort) = &effort {
                     crate::config_update::replace_config_value(
                         key_path,
                         serde_json::json!(effort.to_string()),
@@ -1863,20 +1861,22 @@ impl App {
                 } else {
                     crate::config_update::clear_config_value(key_path)
                 };
-                if let Err(err) = self.persist_model_defaults(
+                match self.persist_model_defaults(
                     app_server.request_handle(),
                     vec![edit],
                     "Plan mode reasoning effort",
-                )
-                .await
-                {
-                    tracing::error!(
-                        error = %err,
-                        "failed to persist plan mode reasoning effort"
-                    );
-                    self.chat_widget.add_error_message(format!(
-                        "Failed to save Plan mode reasoning effort: {err}"
-                    ));
+                ).await {
+                    Ok(DefaultSave::Saved) => self.config.plan_mode_reasoning_effort = effort,
+                    Ok(DefaultSave::SessionOnly) => self.chat_widget.add_info_message(
+                        "Plan mode reasoning changed for this session only".to_string(),
+                        /*hint*/ None,
+                    ),
+                    Err(err) => {
+                        tracing::error!(error = %err, "failed to persist plan mode reasoning effort");
+                        self.chat_widget.add_error_message(format!(
+                            "Failed to save Plan mode reasoning effort: {err}"
+                        ));
+                    }
                 }
             }
             AppEvent::PersistModelMigrationPromptAcknowledged {

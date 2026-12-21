@@ -452,6 +452,11 @@ async fn parked_editors_apply_account_updates_only_to_compatible_providers() -> 
     };
     assert_eq!(account(compatible), (Some(PlanType::Plus), true, true));
     assert_eq!(account(external), (None, false, false));
+    for (key, provider) in [(external, "amazon-bedrock"), (compatible, "alias")] {
+        app.switch_resident_view(&mut tui, key, /*retain_previous*/ true);
+        assert_eq!(app.chat_widget.model_catalog().provider(), Some(provider));
+        assert_eq!(app.model_catalog.provider(), Some(provider));
+    }
     server.shutdown().await?;
     Ok(())
 }

@@ -809,7 +809,7 @@ impl App {
         self.chat_widget.statusline_blocked_by_policy =
             bootstrap.required_statusline_enabled == Some(false);
         self.model_catalog = Arc::new(
-            ModelCatalog::new(bootstrap.available_models, bootstrap.catalog_provider)
+            ModelCatalog::from_catalogs(host.catalogs.clone())
                 .for_backend(host.backend_id(), &mut self.provider_writes)
                 .with_collaboration_modes(bootstrap.collaboration_modes),
         );

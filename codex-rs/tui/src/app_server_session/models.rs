@@ -1,4 +1,4 @@
-//! Fetch picker models without blocking the event loop and keep new-thread defaults in sync.
+//! Fetch models on demand for the provider used by a thread or a new chat.
 
 use super::AppServerSession;
 use super::ThreadParamsMode;
@@ -13,6 +13,7 @@ use codex_app_server_protocol::ModelListParams;
 use codex_app_server_protocol::ModelListResponse;
 use codex_app_server_protocol::RequestId;
 use codex_protocol::openai_models::ModelPreset;
+use std::sync::Arc;
 use uuid::Uuid;
 
 #[derive(Default)]
@@ -91,44 +92,33 @@ async fn startup_catalog_provider(
 }
 
 impl AppServerSession {
+    pub(super) fn models_for_provider(&self, provider: &str) -> Arc<[ModelPreset]> {
+        let key = self
+            .catalogs
+            .bootstrap_provider
+            .as_ref()
+            .map(|_| provider.to_owned());
+        self.catalogs.models(&key)
+    }
+
     pub(crate) fn persistent_available_for_new_chat(
         &self,
         config: &super::Config,
         provider: &str,
         model: Option<&str>,
-        catalog: Option<&crate::model_catalog::ModelCatalog>,
     ) -> bool {
         if self.thread_params_mode == ThreadParamsMode::Cloud
             || self.catalog_override.as_deref() != config.model_catalog.as_ref()
         {
             return false;
         }
-        // The session only tracks the bootstrap provider. The picker also caches
-        // models for other providers visited on this backend.
-        let (models, default_model) = if self.catalog_provider.as_deref() == Some(provider) {
-            (
-                self.available_models.as_slice(),
-                self.default_model.as_deref(),
-            )
-        } else if let Some(catalog) = catalog
-            && catalog.backend == Some(self.backend_id())
-        {
-            let models = catalog.models_for(&Some(provider.to_owned()));
-            let default = models.iter().find(|m| m.is_default).or(models.first());
-            (models, default.map(|m| m.model.as_str()))
-        } else {
-            return false;
-        };
-        crate::model_catalog::migrate_goals_for_new_chat(models, model.or(default_model))
-    }
-
-    pub(crate) fn set_available_models(&mut self, models: Vec<ModelPreset>) {
-        self.default_model = models
-            .iter()
-            .find(|model| model.is_default)
-            .or(models.first())
-            .map(|model| model.model.clone());
-        self.available_models = models;
+        // An unscoped picker list may belong to a different provider.
+        let models = self.catalogs.models(&Some(provider.to_owned()));
+        let default = models.iter().find(|m| m.is_default).or(models.first());
+        crate::model_catalog::migrate_goals_for_new_chat(
+            &models,
+            model.or_else(|| default.map(|m| m.model.as_str())),
+        )
     }
 
     pub(crate) fn fetch_models(
@@ -139,17 +129,6 @@ impl AppServerSession {
         app_event_tx: AppEventSender,
     ) {
         let provider = catalog.provider();
-        // Account updates invalidate the session's new-chat defaults. During a routing
-        // refresh only the selected provider's cache survives, and it may not be ours.
-        if self.available_models.is_empty()
-            && provider.is_some()
-            && provider == self.catalog_provider.as_deref()
-            && catalog.backend == Some(self.backend_id())
-            && !catalog.models().is_empty()
-            && !catalog.provider_may_have_changed()
-        {
-            self.set_available_models(catalog.models().to_vec());
-        }
         if self.has_daemon_provider_override() && provider.is_none() {
             app_event_tx.send(AppEvent::ModelsLoaded {
                 request_id,

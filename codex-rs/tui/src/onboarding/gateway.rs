@@ -95,7 +95,7 @@ impl GatewayStep {
                         /*notice*/ None,
                     )))
                 }
-                Ok(rpc::ProviderWrite::UnconfirmedCreate) => {
+                Ok(rpc::ProviderWrite::Unconfirmed(_)) => {
                     GatewayStep::load(handle, Some(rpc::UNCONFIRMED_CREATE.into()))
                 }
                 Err(message) => {

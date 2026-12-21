@@ -459,10 +459,8 @@ pub(crate) struct AppServerSession {
     history_support: ThreadHistorySupport,
     pub(crate) thread_settings_update_supported: bool,
     cloud_turn_settings: user_message_submission::PendingCloudTurnSettings,
-    default_model: Option<String>,
-    available_models: Vec<ModelPreset>,
     pub(crate) chatgpt_identity: Option<(String, String)>,
-    catalog_provider: Option<String>,
+    pub(crate) catalogs: crate::model_catalog::ProviderCatalogs,
     // Compare fresh launches to the config that supplied the cached catalog, even after /new.
     catalog_override: Option<Arc<codex_protocol::openai_models::ModelsResponse>>,
     prefetched_model_list: Option<RemoteHandle<Result<models::StartupModels>>>,
@@ -769,10 +767,8 @@ impl AppServerSession {
             history_support: ThreadHistorySupport::Paginated,
             thread_settings_update_supported: true,
             cloud_turn_settings: Default::default(),
-            default_model: None,
-            available_models: Vec::new(),
             chatgpt_identity: None,
-            catalog_provider: None,
+            catalogs: Default::default(),
             catalog_override: None,
             prefetched_model_list: None,
             daybreak_api_key_compat: Arc::new(tokio::sync::Semaphore::new(/*permits*/ 1)),
@@ -860,9 +856,7 @@ impl AppServerSession {
         view.model_provider_override = self.model_provider_override.clone();
         view.history_support = self.history_support;
         view.thread_settings_update_supported = self.thread_settings_update_supported;
-        view.default_model = self.default_model.clone();
-        view.available_models = self.available_models.clone();
-        view.catalog_provider.clone_from(&self.catalog_provider);
+        view.catalogs = self.catalogs.clone();
         view.catalog_override.clone_from(&self.catalog_override);
         view
     }
@@ -1273,9 +1267,10 @@ impl AppServerSession {
                 "No models are available. Set `model` explicitly or check your model catalog configuration."
             );
         }
-        self.default_model.clone_from(&default_model);
-        self.available_models = available_models.clone();
-        self.catalog_provider.clone_from(&catalog_provider);
+        self.catalogs = crate::model_catalog::ProviderCatalogs::new(
+            catalog_provider.clone(),
+            available_models.clone(),
+        );
         self.catalog_override = config.model_catalog.clone().map(Arc::new);
 
         self.chatgpt_identity = chatgpt_identity(&account);
@@ -1349,8 +1344,7 @@ impl AppServerSession {
                         tokio::spawn(network.refresh(self.request_handle()));
                     }
                     self.chatgpt_identity = None;
-                    self.default_model = None;
-                    self.available_models.clear();
+                    self.catalogs.clear();
                 }
                 codex_app_server_protocol::ServerNotification::ThreadReadStateChanged(change) => {
                     if let Ok(id) = ThreadId::from_string(&change.thread_id) {
@@ -1385,7 +1379,6 @@ impl AppServerSession {
                 config,
                 &config.model_provider_id,
                 config.model.as_deref(),
-                /*catalog*/ None,
             ),
         )
         .await
@@ -1473,20 +1466,19 @@ impl AppServerSession {
         }
         let defaults_unavailable =
             choices.is_some_and(|choices| choices.server_defaults_unavailable);
+        let models = self.models_for_provider(&config.model_provider_id);
         let tier_model = if defaults_unavailable && launch.service_tier.is_none() {
             None
-        } else if choices.is_some_and(|choices| choices.server_model_cleared) {
+        } else if choices.is_none() || choices.is_some_and(|c| c.server_model_cleared) {
             config.model.as_deref().or_else(|| {
-                self.available_models
+                models
                     .iter()
-                    .find(|preset| preset.is_default)
-                    .or_else(|| self.available_models.first())
-                    .map(|preset| preset.model.as_str())
+                    .find(|m| m.is_default)
+                    .or(models.first())
+                    .map(|m| m.model.as_str())
             })
-        } else if choices.is_some() {
-            config.model.as_deref()
         } else {
-            config.model.as_deref().or(self.default_model.as_deref())
+            config.model.as_deref()
         };
         if launch.service_tier != Some(None) {
             launch.service_tier = self.request_service_tier(
@@ -1495,7 +1487,7 @@ impl AppServerSession {
                     .as_ref()
                     .and_then(|tier| tier.as_deref()),
                 tier_model,
-                config.features.get(),
+                config,
                 local_settings,
             );
         }
@@ -1888,12 +1880,8 @@ impl AppServerSession {
             ForkConfigSource::Local if tier.is_none() => None,
             _ => launch.model.as_deref(),
         };
-        launch.service_tier = self.request_service_tier(
-            tier.as_deref(),
-            tier_model,
-            config.features.get(),
-            local_settings,
-        );
+        launch.service_tier =
+            self.request_service_tier(tier.as_deref(), tier_model, &config, local_settings);
         let mut params = ThreadForkParams {
             attach_to_source: presentation
                 == ForkPresentation::SideConversation(SideChatStorage::Attached),
@@ -2197,20 +2185,22 @@ impl AppServerSession {
         &self,
         tier: Option<&str>,
         model: Option<&str>,
-        features: &codex_features::Features,
+        config: &Config,
         local_settings: &LocalSettings,
     ) -> Option<Option<String>> {
+        let features = config.features.get();
         if tier == Some(codex_protocol::config_types::SERVICE_TIER_DEFAULT_REQUEST_VALUE) {
             return Some(tier.map(str::to_owned));
         }
         let opt_out = local_settings.notices.fast_default_opt_out;
+        // A fork may use a different provider even when the model slug is identical.
+        let models = self.models_for_provider(&config.model_provider_id);
+        let model = model.filter(|_| {
+            !models.is_empty() && self.catalog_override.as_deref() == config.model_catalog.as_ref()
+        });
         match model {
             Some(model) => service_tier_resolution::service_tier_update_for_core(
-                tier,
-                opt_out,
-                features,
-                model,
-                &self.available_models,
+                tier, opt_out, features, model, &models,
             ),
             None => service_tier_resolution::launch_service_tier(
                 tier.map(|tier| Some(tier.to_owned())),
@@ -5602,7 +5592,7 @@ mod tests {
                 .clone();
             preset.service_tiers.clear();
             preset.default_service_tier = None;
-            app_server.available_models = vec![preset];
+            app_server.catalogs.insert(/*provider*/ None, vec![preset]);
 
             let started = app_server.start_thread(&config).await?;
 
@@ -5648,7 +5638,7 @@ mod tests {
             description: "Fast tier".to_string(),
         }];
         preset.default_service_tier = Some(ServiceTier::Fast.request_value().to_string());
-        app_server.available_models = vec![preset];
+        app_server.catalogs.insert(/*provider*/ None, vec![preset]);
 
         config.service_tier = Some("flex".into());
         let local = crate::test_support::client_settings(&config);
@@ -5656,14 +5646,15 @@ mod tests {
             .fork_thread(&local, config.clone(), thread_id)
             .await?;
         assert_eq!(forked.session.service_tier, None);
-        let mut features = config.features.get().clone();
-        features.disable(Feature::FastMode);
-        features.disable(Feature::UltrafastMode);
+
+        let mut disabled = config.clone();
+        disabled.features.disable(Feature::FastMode)?;
+        disabled.features.disable(Feature::UltrafastMode)?;
         assert_eq!(
             app_server.request_service_tier(
                 Some("default"),
                 config.model.as_deref(),
-                &features,
+                &disabled,
                 &local
             ),
             Some(Some("default".into()))
@@ -5671,13 +5662,35 @@ mod tests {
         let resumed = app_server
             .resume_thread(
                 &local,
-                config,
+                config.clone(),
                 thread_id,
                 ResumeModelSettings::RestoreFromThread,
             )
             .await?;
 
         assert_eq!(resumed.session.service_tier, None);
+
+        // The same slug has a Fast default only on the newly selected provider.
+        let mut parent = config.clone();
+        parent.service_tier = None;
+        app_server.catalogs = crate::model_catalog::ProviderCatalogs::new(
+            Some("other".into()),
+            app_server.catalogs.models(&None).to_vec(),
+        );
+        let forked = app_server
+            .fork_thread_at(
+                &local,
+                parent,
+                /*parent_permissions*/ None,
+                thread_id,
+                /*last_turn_id*/ None,
+                /*before_turn_id*/ None,
+                ForkGoalContinuation::StartIfIdle,
+                /*selected_profile*/ None,
+            )
+            .await?;
+        assert_eq!(forked.session.service_tier, None);
+        assert_eq!(forked.session.model_provider_id, config.model_provider_id);
         app_server.shutdown().await?;
         Ok(())
     }

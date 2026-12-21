@@ -500,7 +500,7 @@ async fn new_threads_follow_access_and_preserve_deliberate_choices() -> Result<(
     let mut models = launch_models();
     models[0].availability_nux = None;
     set_test_model_catalog(&mut app.chat_widget, models.clone());
-    server.set_available_models(models.clone());
+    server.catalogs = app.chat_widget.model_catalog().catalogs.clone();
     let saved_model = |model| serde_json::from_value(json!({"config":{"model":model},"layers":[]}));
     let mut config = app.config.clone();
     let (old, sol) = ("gpt-6.2-astra", "gpt-6.2-sol");

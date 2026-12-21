@@ -10,7 +10,6 @@ use codex_app_server_protocol::ModelProviderDefaultSetParams;
 use codex_app_server_protocol::ModelProviderListParams;
 use codex_app_server_protocol::ModelProviderListResponse;
 use codex_app_server_protocol::ModelProviderSummary;
-use codex_app_server_protocol::ProviderSettingsPatch;
 use codex_app_server_protocol::RequestId;
 use uuid::Uuid;
 
@@ -19,7 +18,7 @@ pub(crate) const UNCONFIRMED_CREATE: &str =
 
 pub(crate) enum ProviderWrite {
     Saved(ModelProviderSummary),
-    UnconfirmedCreate,
+    Unconfirmed(String),
 }
 
 pub(crate) async fn list_providers(
@@ -38,7 +37,6 @@ pub(crate) async fn write_provider(
     handle: &AppServerRequestHandle,
     params: ModelProviderConfigWriteParams,
 ) -> Result<ProviderWrite, String> {
-    let create = matches!(&params.settings, ProviderSettingsPatch::CustomGateway(gateway) if gateway.provider_id.is_none());
     match handle
         .request_typed::<ModelProviderConfigWriteResponse>(
             ClientRequest::ModelProviderConfigWrite {
@@ -50,19 +48,13 @@ pub(crate) async fn write_provider(
     {
         Ok(response) => Ok(ProviderWrite::Saved(response.provider)),
         // A lost reply or a failed read-back can follow a committed write.
-        Err(err)
-            if create
-                && match &err {
-                    TypedRequestError::Server { source, .. } => source.code == -32603,
-                    TypedRequestError::Transport { .. } | TypedRequestError::Deserialize { .. } => {
-                        true
-                    }
-                } =>
-        {
-            Ok(ProviderWrite::UnconfirmedCreate)
+        Err(TypedRequestError::Server { source, .. }) if source.code != -32603 => {
+            Err(source.message)
         }
-        Err(TypedRequestError::Server { source, .. }) => Err(source.message),
-        Err(err) => Err(err.to_string()),
+        Err(TypedRequestError::Server { source, .. }) => {
+            Ok(ProviderWrite::Unconfirmed(source.message))
+        }
+        Err(err) => Ok(ProviderWrite::Unconfirmed(err.to_string())),
     }
 }
 

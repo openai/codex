@@ -342,7 +342,7 @@ impl AppServerSession {
         // A catalog default or Fast opt-out here would suppress restoration of the saved tier.
         launch.service_tier = super::launch_overrides::launch_tier(&config.config_layer_stack)
             .and_then(|tier| {
-                self.request_service_tier(Some(&tier), model, config.features.get(), local_settings)
+                self.request_service_tier(Some(&tier), model, &config, local_settings)
             });
         let mut params = thread_resume_params_from_config(
             launch,

@@ -76,7 +76,8 @@ impl App {
     pub(super) fn has_compatible_model_catalog(&self, widget: &ChatWidget) -> bool {
         let scoped = widget.daybreak_uses_api_key_auth();
         scoped == self.chat_widget.daybreak_uses_api_key_auth()
-            && widget.model_catalog().provider() == self.model_catalog.provider()
+            && (widget.model_catalog().shares_cache(&self.model_catalog)
+                || widget.model_catalog().provider() == self.model_catalog.provider())
             && (!scoped || widget.session_cwd() == self.chat_widget.session_cwd())
     }
 
@@ -115,9 +116,8 @@ impl App {
         let widget = &mut self.thread_views.current_mut().chat_widget;
         if same_backend && !widget.daybreak_uses_api_key_auth() {
             widget.refresh_retained_model_catalog(Arc::clone(&self.model_catalog));
-        } else {
-            self.model_catalog = widget.model_catalog();
         }
+        self.model_catalog = widget.model_catalog();
         if let Some(frame) = presented {
             self.conversation_frame = frame;
         }

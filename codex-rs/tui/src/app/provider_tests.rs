@@ -361,6 +361,147 @@ async fn only_ambiguous_write_failures_invalidate_the_model_catalog() {
     }
 }
 
+fn last_model_request(events: &mut UnboundedReceiver<AppEvent>) -> uuid::Uuid {
+    std::iter::from_fn(|| events.try_recv().ok())
+        .filter_map(|event| match event {
+            AppEvent::FetchModels { request_id } => Some(request_id),
+            _ => None,
+        })
+        .last()
+        .expect("model request")
+}
+
+#[tokio::test]
+async fn endpoint_edits_expire_unscoped_models_and_pending_requests() {
+    let (mut app, mut events, _ops) = make_test_app_with_channels().await;
+    let models = app.model_catalog.default_models();
+    let unscoped = Arc::new(ModelCatalog::new(models.clone(), /*provider*/ None));
+    app.chat_widget
+        .refresh_retained_model_catalog(Arc::clone(&unscoped));
+    app.chat_widget.refresh_account_scoped_models();
+    let stale = last_model_request(&mut events);
+
+    app.chat_widget.cancel_provider_model_requests("gateway");
+    unscoped.clear_provider_models("gateway");
+    assert!(!app.chat_widget.on_models_loaded(stale, Ok(models)));
+    assert!(unscoped.models().is_empty());
+    assert!(unscoped.default_models().is_empty());
+}
+
+#[tokio::test]
+async fn endpoint_edits_invalidate_models_only_if_they_may_have_committed() {
+    use codex_app_server_client::AppServerClient;
+    use codex_app_server_client::CloudClient;
+    use codex_app_server_protocol::CustomGatewaySettingsParams;
+    use codex_app_server_protocol::GatewayAuth;
+    use codex_app_server_protocol::JSONRPCErrorError;
+    use codex_app_server_protocol::ModelProviderConfigWriteParams;
+    use codex_app_server_protocol::ProviderSettingsPatch;
+
+    let provider = ModelProviderSummary {
+        id: "gateway".into(),
+        name: "Office".into(),
+        can_edit: true,
+        base_url: Some("https://office.example.test/v1".into()),
+        settings: ProviderSettings::CustomGateway {
+            auth: GatewayAuth::None,
+        },
+    };
+    let params = ModelProviderConfigWriteParams {
+        settings: ProviderSettingsPatch::CustomGateway(CustomGatewaySettingsParams {
+            provider_id: Some(provider.id.clone()),
+            base_url: Some(Some("https://new.example.test/v1".into())),
+            ..Default::default()
+        }),
+    };
+    let error = |code| {
+        Ok(Err(JSONRPCErrorError {
+            code,
+            message: "Save failed".into(),
+            data: None,
+        }))
+    };
+    let rename = ModelProviderConfigWriteParams {
+        settings: ProviderSettingsPatch::CustomGateway(CustomGatewaySettingsParams {
+            provider_id: Some(provider.id.clone()),
+            name: Some("New label".into()),
+            ..Default::default()
+        }),
+    };
+    let saved = || Ok(Ok(serde_json::json!({ "provider": provider })));
+    for (patch, reply, invalidate) in [
+        (&rename, Some(saved()), false),
+        (&params, Some(saved()), true),
+        (
+            &params,
+            Some(Err(std::io::Error::other("connection lost"))),
+            true,
+        ),
+        (&params, Some(Ok(Ok(serde_json::Value::Null))), true),
+        (&params, Some(error(-32603)), true),
+        (&params, Some(error(-32602)), false),
+        (&params, None, false), // Offline.
+    ] {
+        let (mut app, mut events, _ops) = make_test_app_with_channels().await;
+        app.reconnect.offline = reply.is_none();
+        let models = app.model_catalog.models().to_vec();
+        let mut session = test_thread_session(ThreadId::new(), app.config.cwd.to_path_buf());
+        session.model_provider_id = provider.id.clone();
+        app.configure_test_session_quiet(session);
+        assert!(
+            app.chat_widget
+                .on_models_loaded(last_model_request(&mut events), Ok(models.clone()))
+        );
+        app.chat_widget.refresh_account_scoped_models();
+        let stale = last_model_request(&mut events);
+        let (client, mut commands, _server_events) = CloudClient::channel(/*capacity*/ 1);
+        let server = AppServerSession::new(
+            BackendId::new(),
+            AppServerClient::Cloud(client),
+            crate::app_server_session::ThreadParamsMode::Remote,
+        );
+        app.chat_widget.show_selection_view(SelectionViewParams {
+            view_id: Some(editor::VIEW_ID),
+            items: vec![back()],
+            ..Default::default()
+        });
+        write::Write::Settings(Box::new((
+            Draft::new(Some(provider.clone()), &[]),
+            patch.clone(),
+        )))
+        .start(&mut app, &server);
+        let mut other_view = (*app.chat_widget.model_catalog()).clone();
+        other_view.select_provider(provider.id.clone());
+        if let Some(reply) = reply {
+            let command = commands.recv().await.expect("endpoint edit");
+            command.response.send(reply).expect("pending edit");
+        }
+        assert!(matches!(
+            next_provider_event(&mut events).await,
+            Event::Written(_)
+        ));
+        // Check the cache even if the completion event is lost.
+        assert_eq!(app.model_catalog.default_models(), models);
+        assert_eq!(
+            app.chat_widget.model_popup_request_is_current(stale),
+            patch == &rename
+        );
+        assert!(!app.chat_widget.on_models_loaded(stale, Ok(models.clone())));
+        let catalog = app.chat_widget.model_catalog();
+        let expected = if invalidate {
+            &[][..]
+        } else {
+            models.as_slice()
+        };
+        assert_eq!(catalog.models(), expected);
+        assert_eq!(other_view.models(), expected);
+        assert_eq!(
+            &*catalog.catalogs.models(&Some(provider.id.clone())),
+            expected
+        );
+    }
+}
+
 #[test]
 fn unsupported_list_method_explains_server_compatibility() {
     for (code, message) in [

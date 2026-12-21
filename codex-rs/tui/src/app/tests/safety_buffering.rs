@@ -769,6 +769,9 @@ async fn returning_to_a_running_task_restores_its_partial_reply() -> Result<()> 
         let policy = AskForApproval::OnRequest;
         let explicit_policy = Some(RuntimeApprovalPolicyOverride::Explicit(policy));
         if switch_backend && matches!(timing, Timing::DuringTurn) {
+            // Opening another task on the source backend replaced its provider cache.
+            backends.session_at_mut(source_slot).catalogs =
+                ModelCatalog::new(Vec::new(), Some("other".into())).catalogs;
             let settings = backends.settings.get_mut(&backend_id).unwrap();
             assert_ne!(settings.runtime.approval_policy, explicit_policy);
             settings.runtime.approval_policy = explicit_policy;
@@ -869,6 +872,14 @@ async fn returning_to_a_running_task_restores_its_partial_reply() -> Result<()> 
         drain_active_thread_events(&mut app);
         assert_eq!(app.chat_widget.thread_id(), Some(thread_id));
         if switch_backend && matches!(timing, Timing::DuringTurn) {
+            let source =
+                ModelCatalog::from_catalogs(backends.session_at(source_slot).catalogs.clone());
+            let catalog = app.chat_widget.model_catalog();
+            assert!(catalog.shares_cache(&source));
+            assert_eq!(
+                catalog.provider(),
+                Some(app.config.model_provider_id.as_str())
+            );
             assert_eq!(app.runtime_approval_policy_override, None);
             assert!(app.agents_overview.workspace.is_open());
             assert!(!app.workspace_center_owns_input());

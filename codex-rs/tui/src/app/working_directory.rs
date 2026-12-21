@@ -586,7 +586,6 @@ impl App {
                             .or(default_provider.as_deref())
                             .unwrap_or(codex_model_provider_info::OPENAI_PROVIDER_ID),
                         config.model.as_deref().or(default_model.as_deref()),
-                        Some(&self.model_catalog),
                     )
                 });
             app_server

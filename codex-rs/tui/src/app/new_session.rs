@@ -35,6 +35,18 @@ pub(super) fn overlay_model_providers(
     config: &mut Config,
     defaults: &codex_app_server_protocol::Config,
 ) {
+    // Compare picker saves against the server's connection, even for a built-in
+    // provider with no model_providers entry. Leave the client's live route alone.
+    let id = defaults
+        .model_provider
+        .as_deref()
+        .unwrap_or(codex_model_provider_info::OPENAI_PROVIDER_ID);
+    if is_reserved_model_provider_id(id)
+        && config.model_providers.contains_key(id)
+        && let Some(provider) = super::model_defaults::server_provider(defaults, id, config)
+    {
+        config.model_providers.insert(id.to_owned(), provider);
+    }
     if let Some(providers) = defaults
         .additional
         .get("model_providers")
@@ -159,7 +171,6 @@ impl App {
             config,
             &config.model_provider_id,
             config.model.as_deref(),
-            Some(&self.model_catalog),
         ) && !self
             .provider_writes
             .get(&server.backend_id())

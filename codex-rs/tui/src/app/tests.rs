@@ -9387,17 +9387,12 @@ async fn thread_goal_pause_and_resume_without_a_goal_explain_how_to_create_one()
             description: "Continue working".into(),
         });
     server.bootstrap(&app.config).await?;
-    server.set_available_models(vec![model.clone()]);
-    let mut changed = app.config.clone();
-    changed.model_catalog = Some(Default::default());
-    assert!(!server.persistent_available_for_new_chat(
-        &changed,
-        &changed.model_provider_id,
-        changed.model.as_deref(),
-        /*catalog*/ None,
-    ));
+    server.catalogs.insert(
+        Some(app.config.model_provider_id.clone()),
+        vec![model.clone()],
+    );
     let migrated = server.start_thread(&app.config).await?.session.thread_id;
-    server.set_available_models(Vec::new());
+    server.catalogs.clear();
     app.bind_thread_view(Some(migrated));
     app.chat_widget
         .set_model(crate::model_catalog::LUNA_RESERVE_MODEL);

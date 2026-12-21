@@ -852,7 +852,9 @@ async fn model_default_saves_report_server_outcomes_and_target_server_profile() 
         let server_home = tempfile::tempdir()?;
         let base_path = server_home.path().join("config.toml");
         let profile_path = server_home.path().join("work.config.toml");
-        std::fs::write(&base_path, "# Base configuration stays unchanged.\n")?;
+        let endpoint = "https://server.example.test/v1";
+        let base = format!("openai_base_url = '{endpoint}'\n");
+        std::fs::write(&base_path, &base)?;
         std::fs::write(&profile_path, "")?;
         let mut loader_overrides = LoaderOverrides::without_managed_config_for_tests();
         loader_overrides.user_config_path =
@@ -860,6 +862,14 @@ async fn model_default_saves_report_server_outcomes_and_target_server_profile() 
         loader_overrides.user_config_profile = Some("work".parse()?);
         let overrides = if outcome == "overridden" {
             vec![
+                (
+                    "openai_base_url".into(),
+                    toml::Value::String(endpoint.into()),
+                ),
+                (
+                    "model_provider".into(),
+                    toml::Value::String("openai".into()),
+                ),
                 ("model".into(), toml::Value::String("gpt-5.6-terra".into())),
                 (
                     "model_reasoning_effort".into(),
@@ -902,11 +912,19 @@ async fn model_default_saves_report_server_outcomes_and_target_server_profile() 
             AppServerClient::InProcess(client),
             crate::app_server_session::ThreadParamsMode::Remote,
         );
+        let mut tui = crate::tui::test_support::make_test_tui()?;
+        let defaults = crate::config_update::read_effective_config_with_optional_layers(
+            &server.request_handle(),
+            /*cwd*/ None,
+            /*include_layers*/ false,
+        )
+        .await?;
+        crate::app::new_session::overlay_model_providers(&mut app.config, &defaults.config);
+        app.chat_widget = super::view_routing_tests::widget(&app, &mut tui);
         if outcome == "rejected" {
             std::fs::write(&profile_path, "[broken")?;
         }
         while events.try_recv().is_ok() {}
-        let mut tui = crate::tui::test_support::make_test_tui()?;
         for event in [
             AppEvent::PersistModelSelection {
                 model: "gpt-5.5".into(),
@@ -973,10 +991,53 @@ async fn model_default_saves_report_server_outcomes_and_target_server_profile() 
             );
         }
         assert_eq!(std::fs::read(&local_config_path).ok(), local_config_before);
-        assert_eq!(
-            std::fs::read_to_string(&base_path)?,
-            "# Base configuration stays unchanged.\n"
-        );
+        assert_eq!(std::fs::read_to_string(&base_path)?, base);
+        if outcome != "rejected" {
+            // A peer can switch providers or repoint the current one before Enter.
+            for edit in [
+                "model_provider = 'amazon-bedrock'",
+                "openai_base_url = 'https://other.example.test/v1'",
+            ] {
+                let changed = format!("{edit}\n{persisted}");
+                std::fs::write(&profile_path, &changed)?;
+                app.apply_default_model_selection(
+                    &mut server,
+                    "gpt-5.6-terra".into(),
+                    Some(ReasoningEffortConfig::High),
+                )
+                .await;
+                assert_eq!(app.chat_widget.current_model(), "gpt-5.6-terra");
+                assert_eq!(
+                    app.config.model_reasoning_effort,
+                    Some(ReasoningEffortConfig::Medium)
+                );
+                insta::allow_duplicates! {
+                    insta::assert_snapshot!(
+                        next_history_message(&mut events),
+                        @"• Model changed to gpt-5.6-terra high for this session only"
+                    );
+                }
+                let plan = Some(ReasoningEffortConfig::Medium);
+                for event in [
+                    AppEvent::UpdatePlanModeReasoningEffort(plan.clone()),
+                    AppEvent::PersistPlanModeReasoningEffort(plan.clone()),
+                ] {
+                    Box::pin(app.handle_event(&mut tui, &mut server, event)).await?;
+                }
+                assert_eq!(std::fs::read_to_string(&profile_path)?, changed);
+                assert_eq!(
+                    app.chat_widget.config_ref().plan_mode_reasoning_effort,
+                    plan
+                );
+                assert_eq!(
+                    app.config.plan_mode_reasoning_effort,
+                    Some(ReasoningEffortConfig::High)
+                );
+                insta::allow_duplicates! {
+                    insta::assert_snapshot!(next_history_message(&mut events), @"• Plan mode reasoning changed for this session only");
+                }
+            }
+        }
         server.shutdown().await?;
     }
     Ok(())
