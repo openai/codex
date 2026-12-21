@@ -117,10 +117,13 @@ async fn run_provider_auth_command(
         .current_dir(config.cwd.as_path())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::null())
         .kill_on_drop(true);
 
-    let output = tokio::time::timeout(config.timeout(), command.output())
+    // Command::output would pipe stderr again and capture potential credentials.
+    let child = command.spawn();
+    let run_command = async { child?.wait_with_output().await };
+    let output = tokio::time::timeout(config.timeout(), run_command)
         .await
         .map_err(|_| {
             io::Error::other(format!(
@@ -141,14 +144,8 @@ async fn run_provider_auth_command(
 
     if !output.status.success() {
         let status = output.status;
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        let stderr_suffix = if stderr.is_empty() {
-            String::new()
-        } else {
-            format!(": {stderr}")
-        };
         return Err(io::Error::other(format!(
-            "provider auth command `{}` exited with status {status}{stderr_suffix}",
+            "provider auth command `{}` exited with status {status}",
             config.command
         )));
     }

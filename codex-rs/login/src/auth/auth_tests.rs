@@ -1554,6 +1554,13 @@ async fn external_bearer_only_auth_manager_returns_none_when_command_fails() {
     let manager = AuthManager::external_bearer_only(script.auth_config());
 
     assert_eq!(manager.auth().await, None);
+
+    let error = manager.refresh_token().await.unwrap_err().to_string();
+    assert!(error.starts_with(&format!(
+        "provider auth command `{}` exited with status ",
+        script.command
+    )));
+    assert!(!error.contains("secret-from-stderr"));
 }
 
 #[tokio::test]
@@ -2229,6 +2236,7 @@ move /y tokens.next tokens.txt >nul
             codex_utils_cargo_bin::write_executable(
                 &script_path,
                 r#"#!/bin/sh
+echo secret-from-stderr >&2
 exit 1
 "#,
             )?;
@@ -2242,7 +2250,7 @@ exit 1
                 "/d".to_string(),
                 "/s".to_string(),
                 "/c".to_string(),
-                "exit /b 1".to_string(),
+                "echo secret-from-stderr >&2 & exit /b 1".to_string(),
             ],
         );
 
