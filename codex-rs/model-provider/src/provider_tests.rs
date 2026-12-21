@@ -276,6 +276,64 @@ impl codex_login::ExternalAuth for RotatingAuth {
 }
 
 #[tokio::test]
+async fn custom_provider_uses_build_version_only_for_openai_destinations() {
+    let version = Some(env!("CARGO_PKG_VERSION"));
+    for (url, configured, expected) in [
+        ("https://api.openai.com/v1", None, version),
+        ("https://chatgpt.com/backend-api/codex", None, version),
+        ("https://api.openai.com/v1", Some("stale"), version),
+        ("https://api.openai.com.example.test/v1", None, None),
+        ("https://proxy.example.test/openai/v1", None, None),
+        (
+            "https://proxy.example.test/openai/v1",
+            Some("custom"),
+            Some("custom"),
+        ),
+    ] {
+        let mut info = provider_for(url.to_string());
+        if let Some(value) = configured {
+            info.http_headers = Some(std::collections::HashMap::from([(
+                "Version".to_string(),
+                value.into(),
+            )]));
+        }
+        let provider = create_model_provider(info, /*auth_manager*/ None);
+        let (api_provider, _) = provider
+            .request_provider_and_auth(/*scope*/ None)
+            .await
+            .unwrap();
+        let request = api_provider.build_request(http::Method::POST, "responses");
+        let actual = request
+            .headers
+            .get("version")
+            .map(|value| value.to_str().unwrap());
+        assert_eq!(actual, expected, "{url}");
+    }
+}
+
+#[tokio::test]
+async fn bedrock_requests_do_not_default_to_the_cli_version() {
+    for info in [
+        ModelProviderInfo::create_amazon_bedrock_provider(/*aws*/ None),
+        ModelProviderInfo::create_amazon_bedrock_runtime_provider(/*aws*/ None),
+    ] {
+        let provider = create_model_provider(
+            info,
+            Some(AuthManager::from_auth_for_testing(bedrock_api_key_auth())),
+        );
+        let (api_provider, _) = provider
+            .request_provider_and_auth(/*scope*/ None)
+            .await
+            .unwrap();
+        assert!(
+            !api_provider.headers.contains_key("version"),
+            "{}",
+            api_provider.base_url
+        );
+    }
+}
+
+#[tokio::test]
 async fn configured_provider_resolves_default_and_explicit_endpoints() {
     let provider = create_model_provider(
         provider_for("https://example.test/v1".to_string()),

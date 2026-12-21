@@ -673,7 +673,13 @@ impl ModelProvider for ConfiguredModelProvider {
     {
         Box::pin(async move {
             let resolved = self.resolve_auth(scope).await?;
-            let provider = self.api_provider_for_auth(resolved.credential.as_ref())?;
+            let mut provider = self.api_provider_for_auth(resolved.credential.as_ref())?;
+            if codex_http_client::is_openai_api_url(&provider.base_url) {
+                provider.headers.insert(
+                    "version",
+                    http::HeaderValue::from_static(env!("CARGO_PKG_VERSION")),
+                );
+            }
             Ok((provider, resolved))
         })
     }
