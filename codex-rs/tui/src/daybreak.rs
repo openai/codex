@@ -6,14 +6,34 @@ use codex_protocol::openai_models::ModelAccessPrograms;
 use codex_protocol::openai_models::ModelPreset;
 use codex_protocol::turn_input::CyberAccessProgram;
 
+/// Side chats always use Standard. Omitting a program on a Daybreak-only
+/// model would allow the server to choose Daybreak for the user.
+pub(crate) fn side_chat_program_for_turn(
+    models: &[ModelPreset],
+    model: &str,
+    eligible_account: bool,
+) -> Result<Option<CyberAccessProgram>, String> {
+    if models
+        .iter()
+        .find(|entry| entry.model == model)
+        .and_then(|entry| entry.available_access_programs.as_ref())
+        .is_some_and(ModelAccessPrograms::requires_daybreak)
+    {
+        return Err(format!(
+            "{model} requires Daybreak. Side chats need a model with Standard access."
+        ));
+    }
+    program_for_turn(models, model, eligible_account, Some(false))
+}
+
 pub(crate) fn program_for_turn(
     models: &[ModelPreset],
     model: &str,
     eligible_account: bool,
-    enabled: bool,
+    enabled: Option<bool>,
 ) -> Result<Option<CyberAccessProgram>, String> {
     if !eligible_account {
-        return if enabled {
+        return if enabled == Some(true) {
             Err("Daybreak requires the OpenAI provider with either ChatGPT sign-in or an API key with Daybreak support enabled. Turn it off to continue.".into())
         } else {
             Ok(None)
@@ -28,13 +48,15 @@ pub(crate) fn program_for_turn(
         // Missing discovery metadata preserves the server's automatic treatment.
         return Ok(None);
     };
-    if enabled {
+    if enabled.unwrap_or_else(|| programs.requires_daybreak()) {
         programs
             .daybreak()
             .map(Some)
             .ok_or_else(|| format!("Daybreak support for model {model} could not be confirmed by the connected server. Use /daybreak to turn it off, or choose a compatible model and server."))
     } else {
-        Ok(programs.standard())
+        programs.standard().map(Some).ok_or_else(|| {
+            format!("{model} requires Daybreak. Choose a model with Standard access.")
+        })
     }
 }
 

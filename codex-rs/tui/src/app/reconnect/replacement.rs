@@ -180,7 +180,10 @@ impl App {
         // Only accept fresh task-tool calls once this connection and its event queue are adopted.
         let sender = self.backend_completion_sender(app_server.backend_id());
         if let ThreadToolTransport::Mcp(server) = app_server.thread_tool_transport() {
-            server.reconnect(app_server.request_handle(), sender);
+            server.reconnect(
+                app_server.request_handle(),
+                app_server.task_tool_sender(sender),
+            );
         }
     }
 }

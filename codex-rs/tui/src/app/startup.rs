@@ -2165,6 +2165,7 @@ See the Codex keymap documentation for supported actions and examples."
                                 continue;
                             }
                             AppEvent::DynamicToolThreadStarted { backend_id: Some(backend_id), .. }
+                            | AppEvent::DynamicToolResumeFailed { backend_id: Some(backend_id), .. }
                             | AppEvent::ResolveCloudTaskRead { caller: crate::backend_id::ThreadKey { backend_id, .. }, .. }
                             | AppEvent::TaskToolsAvailable { backend_id, .. }
                             | AppEvent::OlderThreadHistoryLoaded { key: crate::backend_id::ThreadKey { backend_id, .. }, .. }

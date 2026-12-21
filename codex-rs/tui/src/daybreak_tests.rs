@@ -29,7 +29,7 @@ fn turn_program_uses_catalog_and_preserves_legacy_models() {
         ("unlisted-model", true, None),
     ] {
         assert_eq!(
-            program_for_turn(&models, name, /*eligible_account*/ true, enabled),
+            program_for_turn(&models, name, /*eligible_account*/ true, Some(enabled)),
             Ok(expected)
         );
     }
@@ -38,7 +38,7 @@ fn turn_program_uses_catalog_and_preserves_legacy_models() {
             &models,
             &model.model,
             /*eligible_account*/ false,
-            /*enabled*/ true
+            Some(true)
         )
         .is_err()
     );
@@ -56,7 +56,7 @@ fn turn_program_uses_catalog_and_preserves_legacy_models() {
             std::slice::from_ref(&model),
             &model.model,
             /*eligible_account*/ true,
-            /*enabled*/ true,
+            Some(true),
         );
         if rejects {
             assert!(result.is_err());
@@ -64,6 +64,50 @@ fn turn_program_uses_catalog_and_preserves_legacy_models() {
             assert_eq!(result, Ok(None));
         }
     }
+}
+
+#[test]
+fn side_chats_never_request_daybreak() {
+    let mut model = crate::test_support::TEST_MODEL_PRESETS[0].clone();
+    let mixed = serde_json::json!({"cyber": ["standard", "daybreak_blue"]});
+    model.available_access_programs = Some(serde_json::from_value(mixed).unwrap());
+    assert_eq!(
+        side_chat_program_for_turn(
+            std::slice::from_ref(&model),
+            &model.model,
+            /*eligible_account*/ true
+        ),
+        Ok(Some(CyberAccessProgram::Standard))
+    );
+    model.available_access_programs =
+        Some(serde_json::from_value(serde_json::json!({"cyber": ["daybreak_red"]})).unwrap());
+    for eligible in [false, true] {
+        assert!(
+            side_chat_program_for_turn(std::slice::from_ref(&model), &model.model, eligible)
+                .is_err()
+        );
+    }
+}
+
+#[test]
+fn automatic_turns_respect_required_programs_but_never_override_off() {
+    let mut model = crate::test_support::TEST_MODEL_PRESETS[0].clone();
+    model.available_access_programs =
+        Some(serde_json::from_value(serde_json::json!({"cyber": ["daybreak_red"]})).unwrap());
+    let select = |enabled| {
+        program_for_turn(
+            std::slice::from_ref(&model),
+            &model.model,
+            /*eligible_account*/ true,
+            enabled,
+        )
+    };
+    assert_eq!(select(None), Ok(Some(CyberAccessProgram::DaybreakRed)));
+    assert_eq!(
+        select(Some(true)),
+        Ok(Some(CyberAccessProgram::DaybreakRed))
+    );
+    assert!(select(Some(false)).is_err());
 }
 
 #[test]

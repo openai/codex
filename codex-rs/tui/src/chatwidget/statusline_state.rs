@@ -328,7 +328,7 @@ impl ChatWidget {
                 self.model_catalog.models(),
                 &selected_model,
                 self.daybreak_account_eligible(),
-                self.daybreak_enabled_for_model(&selected_model),
+                Some(self.daybreak_enabled_for_model(&selected_model)),
             )
             .ok()
             .flatten(),

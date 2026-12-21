@@ -47,6 +47,8 @@ pub(crate) use history::HistoryHydrationScope;
 pub(crate) use history::INITIAL_HISTORY_TURN_LIMIT;
 pub(crate) use history::IncompleteExport;
 pub(crate) use history::thread_items_page_params;
+pub(crate) use models::ModelQuery;
+pub(crate) use models::list_models;
 pub(crate) use side_chat_history::SideChat;
 pub(crate) use side_chat_history::side_chat_prompt_preview;
 pub(crate) use startup_launch::ProviderModelFallback;
@@ -202,6 +204,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::PoisonError;
 use std::time::Duration;
 use std::time::Instant;
 use tokio::sync::Semaphore;
@@ -418,12 +421,41 @@ pub(crate) struct AppServerBootstrap {
 
 #[derive(Debug)]
 pub(crate) struct AttachmentMetadata {
+    // Keep a successful resume visible to background cleanup while this
+    // attachment waits for the UI to install it or release its subscription.
+    _resume_lock: Option<ResumeLock>,
     pagination: Option<history::ThreadHistoryPagination>,
     unread_revision: Option<String>,
     history_support: ThreadHistorySupport,
     task_tools: bool,
     side_chat_fork_name: Option<Option<String>>,
     pub(crate) subscribed: bool,
+}
+
+/// A saved chat owns its provisional subscription until the UI installs or
+/// discards it. A successful foreground resume takes precedence over that claim.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ResumeClaim {
+    #[default]
+    Unclaimed,
+    SavedChat,
+    Foreground,
+}
+
+pub(crate) type ResumeLock<T = ResumeClaim> = Arc<tokio::sync::Mutex<T>>;
+
+/// Serialize subscription changes for one thread without blocking other threads.
+#[derive(Debug, Default)]
+pub(crate) struct ResumeLocks<T = ResumeClaim> {
+    locks: Mutex<HashMap<ThreadId, ResumeLock<T>>>,
+}
+
+impl<T: Default> ResumeLocks<T> {
+    pub(crate) fn for_thread(&self, id: ThreadId) -> ResumeLock<T> {
+        let mut locks = self.locks.lock().unwrap_or_else(PoisonError::into_inner);
+        locks.retain(|_, lock| Arc::strong_count(lock) > 1);
+        Arc::clone(locks.entry(id).or_default())
+    }
 }
 
 /// For non-Cloud sessions this only queues an ID on the backend worker and reads its status.
@@ -450,13 +482,19 @@ pub(crate) struct AppServerSession {
     automatic_name_writes: HashMap<ThreadId, Arc<Semaphore>>,
     // Blocking page layout can outlive an evicted row. Bound it across all views of this connection.
     cloud_layout_slots: Arc<Semaphore>,
+    pub(crate) resume_locks: Arc<ResumeLocks>,
+    // A background worker can wait for the event loop to register its thread.
+    // Foreground resumes must never wait on that same worker.
+    pub(crate) background_resumes: Arc<ResumeLocks<bool>>,
     pub(crate) folder_reads: Arc<Semaphore>,
     /// Newly forked saved side chats and the names their first direct turn may replace.
     pub(crate) side_chat_fork_names: HashMap<ThreadId, Option<String>>,
     /// The newest docked replay refresh on this connection.
     pub(crate) pending_side_skills_refresh: Option<Uuid>,
     history_pagination: HashMap<ThreadId, history::ThreadHistoryPagination>,
+    pub(crate) preparing_saved_chat: bool,
     pub(crate) attachment_subscribed: Option<bool>,
+    attachment_resume_lock: Option<ResumeLock>,
     pub(crate) focused_conversation: Option<ThreadId>,
     pub(crate) attempted_revision: Option<String>,
     pub(crate) frozen_receipt: Option<(ThreadId, String)>,
@@ -764,10 +802,14 @@ impl AppServerSession {
             next_request_id: 1,
             automatic_name_writes: HashMap::new(),
             cloud_layout_slots: Arc::new(Semaphore::new(/*permits*/ 4)),
+            resume_locks: Arc::default(),
+            background_resumes: Arc::default(),
             folder_reads: Arc::new(Semaphore::new(/*permits*/ 8)),
             side_chat_fork_names: HashMap::new(),
             pending_side_skills_refresh: None,
+            preparing_saved_chat: false,
             attachment_subscribed: None,
+            attachment_resume_lock: None,
             history_pagination: HashMap::new(),
             focused_conversation: None,
             attempted_revision: None,
@@ -801,6 +843,7 @@ impl AppServerSession {
             .request_view()
             .with_thread_tool_transport(self.thread_tool_transport());
         view.attachment_subscribed = Some(false);
+        view.attachment_resume_lock = Some(self.resume_locks.for_thread(id));
         view.task_tool_capabilities_dir = self.task_tool_capabilities_dir.clone();
         if self.task_tool_threads.contains(&id) {
             view.task_tool_threads.insert(id);
@@ -813,6 +856,7 @@ impl AppServerSession {
 
     pub(crate) fn take_attachment_metadata(&mut self, id: ThreadId) -> AttachmentMetadata {
         AttachmentMetadata {
+            _resume_lock: self.attachment_resume_lock.take(),
             pagination: self.history_pagination.remove(&id),
             unread_revision: self.unread_revisions.remove(&id),
             history_support: self.history_support,
@@ -868,6 +912,8 @@ impl AppServerSession {
         }
         view.request_id_namespace = Some(Uuid::new_v4());
         view.cloud_layout_slots = Arc::clone(&self.cloud_layout_slots);
+        view.resume_locks = Arc::clone(&self.resume_locks);
+        view.background_resumes = Arc::clone(&self.background_resumes);
         view.folder_reads = self.folder_reads.clone();
         view.remote_cwd_override = self.remote_cwd_override.clone();
         view.model_provider_override = self.model_provider_override.clone();
@@ -877,6 +923,14 @@ impl AppServerSession {
         view.server_service_tiers = self.server_service_tiers;
         view.catalog_override.clone_from(&self.catalog_override);
         view
+    }
+
+    pub(crate) fn task_tool_sender(&self, mut tx: AppEventSender) -> AppEventSender {
+        tx.background_resumes = Arc::clone(&self.background_resumes);
+        tx.supports_model_provider_selector =
+            matches!(self.request_handle, AppServerRequestHandle::InProcess(_))
+                || models::supports_model_provider_selector(self.server_version());
+        tx
     }
 
     pub(crate) async fn start_dynamic_tool_mcp(
@@ -961,7 +1015,7 @@ impl AppServerSession {
                 self.request_handle(),
                 thread_start_params,
                 config.features.get().clone(),
-                app_event_tx,
+                self.task_tool_sender(app_event_tx),
                 status_updates,
                 worktrees,
                 sidebar_backend,
@@ -2289,7 +2343,7 @@ impl AppServerSession {
             .wrap_err("failed to list loaded threads from app server")
     }
 
-    fn validate_thread_response(thread: &Thread, requested: ThreadId) -> Result<()> {
+    pub(crate) fn validate_thread_response(thread: &Thread, requested: ThreadId) -> Result<()> {
         let id = ThreadId::from_string(&thread.id)?;
         color_eyre::eyre::ensure!(
             requested == id,

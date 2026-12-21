@@ -166,7 +166,7 @@ async fn saved_chat_retry_and_supersession_with_pending_requests() -> Result<()>
         parent,
         child,
     };
-    app.ensure_thread_channel(children[0]);
+    app.ensure_thread_channel(children[0]).mark_history_gap();
     // The first two reads can run. Only the most recent extra destination runs afterwards.
     app.open_saved_chat(&mut tui, &mut server, target(children[0]))
         .await?;
@@ -194,6 +194,18 @@ async fn saved_chat_retry_and_supersession_with_pending_requests() -> Result<()>
     app.sidebar_mut().choice = 4;
     let waiting = sidebar_rows(side_frame(&mut app, &mut tui, size)?);
     let [first_child, second_child, _, latest] = children;
+    // While both reads are pending, only the second buffer is provisional.
+    // The first chat already had a live subscription with a history gap.
+    for (thread_id, unclaimed) in [(first_child, false), (second_child, true)] {
+        let (release, reservation) = tokio::sync::oneshot::channel();
+        let event = AppEvent::DynamicToolResumeFailed {
+            backend_id: Some(backend_id),
+            thread_id,
+            release,
+        };
+        boxed_future!(app.handle_event(&mut tui, &mut server, event)).await?;
+        assert_eq!(reservation.await.is_ok(), unclaimed);
+    }
     for (index, expected) in [first_child, second_child, latest, latest, latest, latest]
         .into_iter()
         .enumerate()

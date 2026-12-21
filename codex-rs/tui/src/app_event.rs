@@ -857,6 +857,13 @@ pub(crate) enum AppEvent {
         registered: tokio::sync::oneshot::Sender<()>,
     },
 
+    /// Release a failed background resume only if this connection has no other owner.
+    DynamicToolResumeFailed {
+        backend_id: Option<crate::backend_id::BackendId>,
+        thread_id: ThreadId,
+        release: tokio::sync::oneshot::Sender<crate::app_server_session::ResumeLock>,
+    },
+
     /// Return a completed client-owned dynamic tool call to app server.
     DynamicToolCallCompleted {
         backend_id: crate::backend_id::BackendId,

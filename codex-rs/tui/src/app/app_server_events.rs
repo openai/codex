@@ -1010,7 +1010,8 @@ impl App {
                 });
                 return;
             }
-            let app_event_tx = self.backend_completion_sender(backend_id);
+            let app_event_tx =
+                app_server_client.task_tool_sender(self.backend_completion_sender(backend_id));
             let config = source_config.unwrap_or(&self.config);
             let generation = uuid::Uuid::new_v4();
             let request_handle = app_server_client.request_handle();

@@ -1,6 +1,8 @@
 //! Prepare the live session or replay fallback before transferring the local thread view.
 
 use super::*;
+use crate::app_server_session::ResumeClaim;
+use crate::app_server_session::ResumeLock;
 use crate::app_server_session::ResumeModelSettings;
 use crate::backend_id::BackendId;
 use crate::backend_id::ThreadKey;
@@ -81,9 +83,11 @@ pub(super) enum ChannelMode<'a> {
 /// Owns the input buffer and unsubscribe request for one attachment attempt.
 pub(super) struct Incoming {
     pub(super) received: SubscriptionUpdates,
-    created_channel: bool,
+    pub(super) created_channel: bool,
     store: Arc<Mutex<ThreadEventStore>>,
-    release: BoxFuture<'static, Result<()>>,
+    background: ResumeLock<bool>,
+    foreground: ResumeLock,
+    unsubscribe: BoxFuture<'static, Result<()>>,
 }
 
 impl Incoming {
@@ -107,7 +111,9 @@ impl Incoming {
             received: SubscriptionUpdates::default(),
             created_channel,
             store,
-            release: Box::pin(server.thread_unsubscribe(target.child)),
+            background: server.background_resumes.for_thread(target.child),
+            foreground: server.resume_locks.for_thread(target.child),
+            unsubscribe: Box::pin(server.thread_unsubscribe(target.child)),
         }
     }
 
@@ -147,8 +153,9 @@ impl Incoming {
                     .is_none_or(|owner| owner == target.backend_id)
                     && (!self.uses_channel(channel)
                         || app.active_thread_id() == Some(child)
-                        || (app.threads.side_threads.contains_key(&child)
-                            && channel.attachment() == ThreadEventAttachment::Live))
+                        || (channel.attachment() == ThreadEventAttachment::Live
+                            && (!self.created_channel
+                                || app.threads.side_threads.contains_key(&child))))
             });
         let release = subscribed
             && !claimed
@@ -170,7 +177,22 @@ impl Incoming {
             }
             app.threads.thread_event_channels.remove(&child);
         }
-        release.then_some(self.release)
+        if !release {
+            return None;
+        }
+        Some(Box::pin(async move {
+            let registered = self.background.lock_owned().await;
+            if *registered {
+                return Ok(());
+            }
+            // A failed worker may still hold our own saved-chat claim. Only a
+            // separate foreground resume can take ownership during cleanup.
+            let subscribed = self.foreground.lock_owned().await;
+            if *subscribed == ResumeClaim::Foreground {
+                return Ok(());
+            }
+            self.unsubscribe.await
+        }))
     }
 }
 
@@ -180,6 +202,7 @@ pub(super) async fn prepare_saved(
     config: &Config,
     child: ThreadId,
 ) -> Prepared {
+    view.preparing_saved_chat = true;
     let result = async {
         let mode = match view.thread_read(child, /*include_turns*/ false).await {
             Ok(thread) if thread.status == ThreadStatus::NotLoaded => {

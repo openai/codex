@@ -20,6 +20,22 @@ pub(crate) fn fetch(
     request_handle: AppServerRequestHandle,
     thread_id: Option<ThreadId>,
     request_id: impl Into<String>,
+    response_tx: oneshot::Sender<Result<Vec<ExperimentalFeature>, String>>,
+) {
+    fetch_with_options(
+        request_handle,
+        thread_id,
+        request_id,
+        /*allow_unsupported*/ false,
+        response_tx,
+    );
+}
+
+pub(crate) fn fetch_with_options(
+    request_handle: AppServerRequestHandle,
+    thread_id: Option<ThreadId>,
+    request_id: impl Into<String>,
+    allow_unsupported: bool,
     mut response_tx: oneshot::Sender<Result<Vec<ExperimentalFeature>, String>>,
 ) {
     let request_id = request_id.into();
@@ -45,8 +61,18 @@ pub(crate) fn fetch(
                             },
                         },
                     )
-                    .await
-                    .map_err(|_| "Experimental feature request failed".to_string())?;
+                    .await;
+                let response = match response {
+                    Ok(response) => response,
+                    Err(error)
+                        if allow_unsupported
+                            && cursors.is_empty()
+                            && crate::app_server_session::is_method_not_found(&error) =>
+                    {
+                        return Ok(Vec::new());
+                    }
+                    Err(_) => return Err("Experimental feature request failed".to_string()),
+                };
                 if response.data.len() > 100 {
                     return Err("Experimental feature page exceeds requested limit".to_string());
                 }
