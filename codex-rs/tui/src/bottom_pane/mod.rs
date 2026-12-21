@@ -584,16 +584,21 @@ impl BottomPane {
         self.request_redraw();
     }
 
+    pub(crate) fn restart_open_search(&self) {
+        self.composer.restart_open_search();
+    }
+
     pub(crate) fn task_mentions_enabled(&self) -> bool {
         self.composer.task_mentions_enabled()
     }
 
     pub(crate) fn on_task_search_result(
         &mut self,
-        query: &str,
+        query: Option<&str>,
+        cloud: bool,
         matches: Vec<crate::task_mentions::TaskMention>,
     ) {
-        self.composer.on_task_search_result(query, matches);
+        self.composer.on_task_search_result(query, cloud, matches);
         self.request_redraw();
     }
 

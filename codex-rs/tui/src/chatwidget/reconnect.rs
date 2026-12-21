@@ -32,6 +32,8 @@ impl ChatWidget {
             }
             self.thread_stream_disconnected = false;
             self.pending_cloud_thread = None;
+            // Cold Cloud rows install their editor before the session is available.
+            self.bottom_pane.set_task_mentions_enabled(/*enabled*/ true);
             self.set_composer_restricted_input_mode(/*mode*/ None);
             if !self.has_cloud_task_submission() {
                 self.set_footer_hint_override(/*items*/ None);

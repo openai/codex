@@ -140,6 +140,7 @@ pub(super) enum ThreadEventAttachment {
 #[derive(Debug)]
 pub(super) struct ThreadEventStore {
     pub(super) session: Option<ThreadSessionState>,
+    pub(super) cloud_reads: super::cloud_task_reads::CloudTaskReads,
     pub(super) turns: Vec<Turn>,
     pub(super) buffer: VecDeque<ThreadBufferedEvent>,
     pub(super) attachment_prefix: Option<usize>,
@@ -206,6 +207,7 @@ impl ThreadEventStore {
     pub(super) fn new(capacity: usize) -> Self {
         Self {
             session: None,
+            cloud_reads: Default::default(),
             turns: Vec::new(),
             buffer: VecDeque::new(),
             attachment_prefix: None,
@@ -316,6 +318,9 @@ impl ThreadEventStore {
             let latest = tail.iter().rposition(is_status);
             for (index, event) in tail.into_iter().enumerate() {
                 if Some(index) == latest || !is_status(&event) {
+                    if let ThreadBufferedEvent::Notification(n) = &event {
+                        self.cloud_reads.observe(n);
+                    }
                     self.push_buffered_event(event);
                 }
             }
@@ -323,6 +328,12 @@ impl ThreadEventStore {
     }
 
     pub(super) fn set_turns(&mut self, turns: Vec<Turn>) {
+        // A truncated attachment may have lost a revert newer than this snapshot.
+        if self.attachment_prefix.is_some() && self.buffer_truncated {
+            self.cloud_reads = Default::default();
+        } else {
+            self.cloud_reads.refresh(&turns);
+        }
         self.discarded_fragments.retain(|id, owner| {
             turns
                 .iter()
@@ -450,6 +461,7 @@ impl ThreadEventStore {
     }
 
     fn push_notification_inner(&mut self, notification: Cow<'_, ServerNotification>) {
+        self.cloud_reads.observe(&notification);
         let user_item = match notification.as_ref() {
             ServerNotification::ItemStarted(n) => Some((&n.turn_id, &n.item.payload)),
             ServerNotification::ItemCompleted(n) => Some((&n.turn_id, &n.item.payload)),

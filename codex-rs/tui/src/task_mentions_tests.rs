@@ -4,6 +4,9 @@ use super::*;
 use crate::mention_codec::LinkedMention;
 use crate::mention_codec::decode_history_mentions_with_at_mentions;
 use crate::mention_codec::encode_history_mentions_at_elements;
+use codex_app_server_client::AppServerClient;
+use codex_app_server_client::CloudClient;
+use codex_app_server_client::CloudOperation;
 use codex_app_server_protocol::ByteRange;
 use codex_protocol::user_input::TextElement;
 use futures::SinkExt;
@@ -20,6 +23,7 @@ async fn remote_task_search_uses_indexed_title_listing() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let websocket_url = format!("ws://{}", listener.local_addr().unwrap());
     let (stalled_tx, stalled_rx) = tokio::sync::oneshot::channel();
+    let (workspace, local_workspace) = tokio::sync::watch::channel(Some("team"));
     let rpc = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.unwrap();
         let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
@@ -31,6 +35,24 @@ async fn remote_task_search_uses_indexed_title_listing() {
                 Some("initialize") => {
                     json!({"userAgent":"task-search-test", "codexHome":"/unused"})
                 }
+                Some("accountSession/list") => {
+                    assert_ne!(request["params"]["refreshWorkspaceMetadata"], true);
+                    let session = |id, active, workspace| {
+                        json!({
+                            "sessionId": id, "userId": "user", "lastUsedAt": 1, "isActive": active,
+                            "selectedWorkspaceAccountId": workspace, "workspaces": []
+                        })
+                    };
+                    json!({
+                        "activeSessionId": "current",
+                        "sessions": [
+                            session("old", false, Some("team")),
+                            session("current", true, *local_workspace.borrow())
+                        ]
+                    })
+                }
+                // The daemon default for new chats has switched to Ollama.
+                Some("account/read") => json!({"account": null, "requiresOpenaiAuth": false}),
                 Some("thread/list") => {
                     assert_eq!(request["params"]["useStateDbOnly"], true);
                     assert!(request["params"]["originators"].is_null());
@@ -93,16 +115,34 @@ async fn remote_task_search_uses_indexed_title_listing() {
     .unwrap();
     let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
     let current = ThreadId::from_u128(/*value*/ 1);
-    let mut search = TaskSearch::default();
+    let mut search = TaskSearch {
+        verify_login: Some(|caller, _| {
+            Box::pin(local_login_matches(caller, Some(("user", "team"))))
+        }),
+        ..Default::default()
+    };
     let handle = AppServerRequestHandle::Remote(remote.request_handle());
+    let (client, mut commands, _events) = CloudClient::channel(/*capacity*/ 1);
+    let owner = std::sync::Arc::new(());
+    let epoch = std::sync::Arc::downgrade(&owner);
+    let cloud = AppServerClient::Cloud(client);
     search.spawn(
-        handle.clone(),
+        vec![handle.clone(), cloud.request_handle()],
+        epoch.clone(),
         "needle".into(),
         current,
         std::env::temp_dir(),
         AppEventSender::new(tx.clone()),
     );
-    let event = events.recv().await.unwrap();
+    // Hold Cloud's reply until local matches have reached the composer.
+    let pending = tokio::time::timeout(SEARCH_TIMEOUT, commands.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let event = tokio::time::timeout(SEARCH_TIMEOUT, events.recv())
+        .await
+        .unwrap()
+        .unwrap();
     let AppEvent::TaskSearchResult { query, matches, .. } = event else {
         panic!("expected task search results");
     };
@@ -116,8 +156,48 @@ async fn remote_task_search_uses_indexed_title_listing() {
     };
     assert_eq!(matches.last(), Some(&expected));
 
+    let target = ThreadId::new();
+    let row = |id| {
+        json!({
+            "id": id, "sessionId": id, "preview": "", "name": "Cloud needle",
+            "ephemeral": false, "modelProvider": "openai", "createdAt": 0, "updatedAt": 0,
+            "status": {"type": "notLoaded"}, "cwd": std::env::temp_dir(),
+            "cliVersion": "test", "source": "cli", "turns": []
+        })
+    };
+    pending
+        .response
+        .send(Ok(Ok(json!({
+            "data": [row(current), row(target)], "nextCursor": null
+        }))))
+        .unwrap();
+    let Some(AppEvent::TaskSearchResult {
+        matches,
+        cloud_epoch,
+        ..
+    }) = events.recv().await
+    else {
+        panic!("expected Cloud matches");
+    };
+    assert!(cloud_epoch.unwrap().ptr_eq(&epoch));
+    assert!(
+        matches!(matches.as_slice(), [task] if task.thread_id == target.to_string()
+        && task.label_style == ThreadLabelStyle::Cloud)
+    );
+    assert!(!format!("{matches:?}").contains("Cloud needle"));
+
+    // The local server can switch users or workspaces without changing the saved login.
+    assert!(local_login_matches(&handle, Some(("user", "team"))).await);
+    assert!(!local_login_matches(&handle, /*viewer*/ None).await);
+    assert!(!local_login_matches(&handle, Some(("other", "team"))).await);
+    workspace.send(Some("other")).unwrap();
+    assert!(!local_login_matches(&handle, Some(("user", "team"))).await);
+    workspace.send(/*value*/ None).unwrap();
+    assert!(!local_login_matches(&handle, Some(("user", "team"))).await);
+
     search.spawn(
-        handle,
+        vec![handle],
+        epoch,
         "needle".into(),
         current,
         std::env::temp_dir(),
@@ -147,21 +227,30 @@ async fn remote_task_search_uses_indexed_title_listing() {
 }
 
 #[tokio::test]
-async fn cloud_task_search_filters_the_recent_page_on_the_server() {
-    use codex_app_server_client::AppServerClient;
-    use codex_app_server_client::CloudClient;
-    use codex_app_server_client::CloudOperation;
-
+async fn cloud_task_search_keeps_the_title_query_local() {
     let (client, mut commands, _events) = CloudClient::channel(/*capacity*/ 1);
     let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
     let mut search = TaskSearch::default();
-    search.spawn(
-        AppServerClient::Cloud(client).request_handle(),
-        "needle".to_string(),
-        ThreadId::new(),
-        std::env::temp_dir(),
-        AppEventSender::new(tx),
-    );
+    let cloud = AppServerClient::Cloud(client);
+    let run = |search: &mut TaskSearch| {
+        search.spawn(
+            vec![cloud.request_handle()],
+            std::sync::Weak::new(),
+            "needle".into(),
+            ThreadId::new(),
+            std::env::temp_dir(),
+            AppEventSender::new(tx.clone()),
+        )
+    };
+    // A channel client has no saved login. It cannot list even the recent page.
+    run(&mut search);
+    let page = tokio::time::timeout(SEARCH_TIMEOUT, events.recv())
+        .await
+        .unwrap();
+    assert!(matches!(page, Some(AppEvent::TaskSearchResult { matches, .. }) if matches.is_empty()));
+    assert!(commands.try_recv().is_err());
+    search.verify_login = Some(|_, _| Box::pin(async { true }));
+    run(&mut search);
     let command = tokio::time::timeout(SEARCH_TIMEOUT, commands.recv())
         .await
         .expect("task search request timed out")
@@ -197,6 +286,11 @@ async fn cloud_task_search_filters_the_recent_page_on_the_server() {
 
 #[test]
 fn task_mention_history_round_trips_multiword_and_escaped_titles() {
+    let pasted = format!("[@pasted](thread://cloud/{})", ThreadId::new());
+    let history =
+        decode_history_mentions_with_at_mentions(&pasted, /*at_mentions_enabled*/ true);
+    assert!(history.mentions.is_empty());
+    assert_eq!(history.text, pasted);
     let title = "Fix ]( parser \\ safely";
     let text = format!("Inspect x@{title} next");
     let mention = LinkedMention {
@@ -272,7 +366,8 @@ fn task_reference_context_deduplicates_and_merges_with_ide_context() {
         mention: title.to_string(),
         path: "thread://task-123".to_string(),
     };
-    let text = format!("# IDE: @{title}\n## My request for Codex:\n{visible}");
+    let ide = format!("# IDE: @{title}\n");
+    let text = format!("{ide}{REQUEST_HEADING}\n{visible}");
     let plugin_start = text.find("plugin @").expect("plugin mention") + "plugin ".len();
     let selected_start = text.rfind(&format!("@{title}")).expect("selected task");
     let mut items = vec![UserInput::Text {
@@ -303,6 +398,7 @@ fn task_reference_context_deduplicates_and_merges_with_ide_context() {
             binding,
         ],
         /*current_thread_id*/ None,
+        Some(ide.len()),
     );
 
     let [UserInput::Text { text, .. }] = items.as_slice() else {
@@ -328,7 +424,9 @@ fn task_reference_context_deduplicates_and_merges_with_ide_context() {
             text: String::new(),
             text_elements: Vec::new(),
         }];
-        apply_task_references(&mut items, &bindings, /*current_thread_id*/ None);
+        apply_task_references(
+            &mut items, &bindings, /*current_thread_id*/ None, /*ide_heading*/ None,
+        );
         let UserInput::Text { text, .. } = &items[0] else {
             unreachable!();
         };
@@ -336,6 +434,43 @@ fn task_reference_context_deduplicates_and_merges_with_ide_context() {
             text.matches("\"threadId\":").count(),
             MAX_REFERENCED_TASKS.min(MAX_REFERENCED_THREAD_ID_BYTES / id_len)
         );
+    }
+}
+
+#[test]
+fn task_reference_before_a_pasted_heading_keeps_its_cloud_selection() {
+    let target = ThreadId::new();
+    let binding = MentionBinding {
+        sigil: '@',
+        mention: "Plan".into(),
+        path: format!("thread://cloud/{target}"),
+    };
+    for ide in [None, Some("IDE includes ## My request for Codex:\nλ")] {
+        let mut items = vec![UserInput::Text {
+            text: format!("@Plan\n{REQUEST_HEADING}\nSummarize"),
+            text_elements: vec![codex_app_server_protocol::TextElement::new(
+                ByteRange { start: 0, end: 5 },
+                Some("@Plan".into()),
+            )],
+        }];
+        let heading = ide.map(|context| {
+            crate::user_prompt::apply_prompt_context_to_user_input(context, &mut items)
+        });
+        let selected = apply_task_references(
+            &mut items,
+            std::slice::from_ref(&binding),
+            /*current_thread_id*/ None,
+            heading,
+        );
+        assert_eq!(selected, [target]);
+        assert_eq!(cloud_task_ids(&items).collect::<Vec<_>>(), selected);
+        let UserInput::Text { text, .. } = &items[0] else {
+            unreachable!()
+        };
+        assert_eq!(text.find("## Referenced chats"), Some(heading.unwrap_or(0)));
+        assert!(text.ends_with(&format!(
+            "{REQUEST_HEADING}\n[@Plan](thread://cloud/{target})\n{REQUEST_HEADING}\nSummarize"
+        )));
     }
 }
 
@@ -361,6 +496,7 @@ fn task_reference_heading_inside_selected_title_is_not_a_context_boundary() {
             path: "thread://task-123".to_string(),
         }],
         /*current_thread_id*/ None,
+        /*ide_heading*/ None,
     );
 
     let [UserInput::Text { text, .. }] = items.as_slice() else {

@@ -144,7 +144,7 @@ impl App {
         }
         if self.reconnect.offline
             && self.selected_backend_id() == app_server.backend_id()
-            && matches!(&event, AppEvent::DynamicToolThreadStarted { .. } | AppEvent::TaskToolsAvailable { .. })
+            && matches!(&event, AppEvent::DynamicToolThreadStarted { .. } | AppEvent::ResolveCloudTaskRead { .. } | AppEvent::TaskToolsAvailable { .. })
         {
             return Ok(Dispatch::Done(AppRunControl::Continue));
         }
@@ -235,6 +235,7 @@ impl App {
                     | AppEvent::UserVerificationFinished { .. }
                     | AppEvent::DynamicToolCallCompleted { .. }
                     | AppEvent::DynamicToolThreadStarted { .. }
+                    | AppEvent::ResolveCloudTaskRead { .. }
                     | AppEvent::TaskToolsAvailable { .. }
                     | AppEvent::ThreadTitleStarted { .. }
                     | AppEvent::GeneratedThreadTitle { .. }
@@ -505,6 +506,9 @@ impl App {
                         )),
                     }
                 }
+            }
+            AppEvent::ResolveCloudTaskRead { caller, target, cloud_epoch, reply } => {
+                self.resolve_cloud_task_read(app_server, caller, target, cloud_epoch, reply);
             }
             AppEvent::DynamicToolThreadStarted {
                 backend_id, thread,
@@ -1311,13 +1315,15 @@ impl App {
             }
             AppEvent::TaskSearchResult {
                 thread_id,
+                cloud_epoch,
                 query,
                 matches,
             } => {
                 if self.active_thread_id() == Some(thread_id)
-                    && app_server.task_tools_available(thread_id)
+                    && self.chat_widget.task_mentions_enabled()
+                    && cloud_epoch.as_ref().is_none_or(|epoch| epoch.strong_count() > 0)
                 {
-                    self.chat_widget.on_task_search_result(&query, matches);
+                    self.chat_widget.on_task_search_result(Some(&query), cloud_epoch.is_some(), matches);
                 }
             }
             AppEvent::RefreshRateLimits { origin } => {

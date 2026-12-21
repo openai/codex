@@ -11,12 +11,12 @@ const MAX_OPEN_TABS_CHARS: usize = 20_000;
 pub(crate) fn apply_ide_context_to_user_input(
     context: &IdeContext,
     items: &mut Vec<UserInput>,
-) -> bool {
-    let Some(context_text) = render_prompt_context(context) else {
-        return false;
-    };
-    crate::user_prompt::apply_prompt_context_to_user_input(&context_text, items);
-    true
+) -> Option<usize> {
+    let context_text = render_prompt_context(context)?;
+    Some(crate::user_prompt::apply_prompt_context_to_user_input(
+        &context_text,
+        items,
+    ))
 }
 
 pub(crate) fn has_prompt_context(context: &IdeContext) -> bool {
@@ -173,7 +173,7 @@ mod tests {
         *text = format!(
             "# Context from my IDE setup:\n\n## Open tabs:\n- lib.rs: src/lib.rs\n\n## My request for Codex:\n{text}"
         );
-        assert!(apply_ide_context_to_user_input(&context, &mut items));
+        assert!(apply_ide_context_to_user_input(&context, &mut items).is_some());
         assert_eq!(items, expected);
         assert_eq!(crate::async_question_reply::parse_input(&items), replies);
         assert_eq!(
@@ -260,9 +260,13 @@ mod tests {
             },
         ];
 
-        assert!(apply_ide_context_to_user_input(&context, &mut items));
+        let heading = apply_ide_context_to_user_input(&context, &mut items);
 
         let expected_prefix = "# Context from my IDE setup:\n\n## Active file: src/lib.rs\n\n## My request for Codex:\n";
+        assert_eq!(
+            heading,
+            expected_prefix.find(crate::user_prompt::REQUEST_HEADING)
+        );
         let prefix_len = expected_prefix.len();
         assert_eq!(
             items,

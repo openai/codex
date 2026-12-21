@@ -64,16 +64,16 @@ impl ChatWidget {
     }
 
     /// Fetches fresh IDE context for the outgoing user turn and folds it into the prompt.
-    pub(super) fn maybe_apply_ide_context(&mut self, items: &mut Vec<UserInput>) {
+    pub(super) fn maybe_apply_ide_context(&mut self, items: &mut Vec<UserInput>) -> Option<usize> {
         if !self.ide_context.is_enabled() {
-            return;
+            return None;
         }
 
         match crate::ide_context::fetch_ide_context(&self.config.cwd, &self.config.codex_home) {
             Ok(context) => {
                 self.ide_context.mark_available();
                 self.sync_ide_context_status_indicator();
-                crate::ide_context::apply_ide_context_to_user_input(&context, items);
+                crate::ide_context::apply_ide_context_to_user_input(&context, items)
             }
             Err(err) => {
                 self.sync_ide_context_status_indicator();
@@ -84,6 +84,7 @@ impl ChatWidget {
                         Some(err.prompt_skip_hint()),
                     );
                 }
+                None
             }
         }
     }

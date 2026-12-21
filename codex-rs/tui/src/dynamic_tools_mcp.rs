@@ -20,6 +20,7 @@ use codex_app_server_protocol::DynamicToolSpec;
 use codex_app_server_protocol::ThreadStartParams;
 use codex_app_server_protocol::ThreadStatusChangedNotification;
 use codex_features::Features;
+use codex_protocol::ThreadId;
 use rmcp::ErrorData as McpError;
 use rmcp::handler::server::ServerHandler;
 use rmcp::model::CallToolRequestParams;
@@ -77,24 +78,86 @@ impl ThreadToolTransport {
         Ok(())
     }
 
-    pub(crate) fn configure(&self, params: &mut ThreadStartParams) {
+    pub(crate) fn configure(&self, params: &mut ThreadStartParams) -> Option<PendingCaller> {
         match self {
             Self::Dynamic => {
                 params.dynamic_tools = Some(dynamic_tools::non_delegation_tool_specs());
+                None
             }
-            Self::Mcp(_) => {
+            Self::Mcp(server) => {
                 params.dynamic_tools = None;
-                self.configure_mcp(&mut params.config);
+                server.config.install(&mut params.config, /*thread*/ None)
             }
         }
     }
 
-    pub(crate) fn configure_mcp(&self, config: &mut Option<HashMap<String, Value>>) {
-        if let Self::Mcp(server) = self {
-            config.get_or_insert_default().insert(
-                format!("mcp_servers.{}", dynamic_tools::NAMESPACE),
-                server.config.clone(),
-            );
+    pub(crate) fn configure_mcp(
+        &self,
+        config: &mut Option<HashMap<String, Value>>,
+        thread: Option<ThreadId>,
+    ) -> Option<PendingCaller> {
+        match self {
+            Self::Dynamic => None,
+            Self::Mcp(server) => server.config.install(config, thread),
+        }
+    }
+}
+
+// The listener is shared, but credentials belong to individual threads. A new
+// thread can initialize MCP before its start/fork response tells us who it is.
+type Callers = Arc<RwLock<HashMap<String, Option<ThreadId>>>>;
+
+#[derive(Clone)]
+pub(crate) struct McpConfig {
+    server: Value,
+    callers: Callers,
+}
+
+impl McpConfig {
+    pub(crate) fn install(
+        &self,
+        config: &mut Option<HashMap<String, Value>>,
+        thread: Option<ThreadId>,
+    ) -> Option<PendingCaller> {
+        let mut callers = self.callers.write().unwrap_or_else(PoisonError::into_inner);
+        let token = thread
+            .and_then(|id| callers.iter().find(|(_, owner)| **owner == Some(id)))
+            .map(|(token, _)| token.clone())
+            .unwrap_or_else(|| format!("Bearer {}", Uuid::new_v4()));
+        callers.insert(token.clone(), thread);
+        drop(callers);
+        let mut server = self.server.clone();
+        server["http_headers"] = json!({"Authorization": token});
+        config
+            .get_or_insert_default()
+            .insert(format!("mcp_servers.{}", dynamic_tools::NAMESPACE), server);
+        thread.is_none().then(|| PendingCaller {
+            callers: Arc::clone(&self.callers),
+            token,
+        })
+    }
+}
+
+/// Unsuccessful or cancelled launches must not leave usable credentials behind.
+pub(crate) struct PendingCaller {
+    callers: Callers,
+    token: String,
+}
+
+impl PendingCaller {
+    pub(crate) fn bind(self, thread: ThreadId) {
+        self.callers
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(self.token.clone(), Some(thread));
+    }
+}
+
+impl Drop for PendingCaller {
+    fn drop(&mut self) {
+        let mut callers = self.callers.write().unwrap_or_else(PoisonError::into_inner);
+        if callers.get(&self.token) == Some(&None) {
+            callers.remove(&self.token);
         }
     }
 }
@@ -103,7 +166,7 @@ type ToolConnection = Arc<RwLock<Option<(AppServerRequestHandle, AppEventSender)
 
 pub(crate) struct DynamicToolMcpServer {
     connection: ToolConnection,
-    config: Value,
+    config: McpConfig,
     task: JoinHandle<()>,
 }
 
@@ -133,10 +196,9 @@ impl DynamicToolMcpServer {
     ) -> std::io::Result<Self> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let address = listener.local_addr()?;
-        let authorization = Arc::new(format!("Bearer {}", Uuid::new_v4()));
-        let server_config = json!({
+        let callers = Callers::default();
+        let server = json!({
             "url": format!("http://{address}/mcp"),
-            "http_headers": {"Authorization": authorization.as_str()},
             "default_tools_approval_mode": "approve",
             "tools": {
                 "create_thread": {"approval_mode": "prompt"},
@@ -149,6 +211,10 @@ impl DynamicToolMcpServer {
             overrides.remove("web_search");
         }
         let connection = Arc::new(RwLock::new(Some((request_handle, app_event_tx))));
+        let server_config = McpConfig {
+            server,
+            callers: Arc::clone(&callers),
+        };
         let handler = DynamicToolMcpHandler {
             connection: Arc::clone(&connection),
             thread_start_params,
@@ -168,7 +234,7 @@ impl DynamicToolMcpServer {
             Router::new()
                 .nest_service("/mcp", service)
                 .layer(middleware::from_fn_with_state(
-                    authorization,
+                    callers,
                     require_authorization,
                 ));
         let task = tokio::spawn(async move {
@@ -191,19 +257,26 @@ impl Drop for DynamicToolMcpServer {
 }
 
 async fn require_authorization(
-    State(expected): State<Arc<String>>,
-    request: Request<Body>,
+    State(callers): State<Callers>,
+    mut request: Request<Body>,
     next: Next,
 ) -> Result<Response, StatusCode> {
-    if request
+    let caller = request
         .headers()
         .get(AUTHORIZATION)
-        .is_some_and(|value| value.as_bytes() == expected.as_bytes())
-    {
-        Ok(next.run(request).await)
-    } else {
-        Err(StatusCode::UNAUTHORIZED)
+        .and_then(|header| header.to_str().ok())
+        .and_then(|token| {
+            callers
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(token)
+                .copied()
+        })
+        .ok_or(StatusCode::UNAUTHORIZED)?;
+    if let Some(caller) = caller {
+        request.extensions_mut().insert(caller);
     }
+    Ok(next.run(request).await)
 }
 
 #[derive(Clone)]
@@ -212,7 +285,7 @@ struct DynamicToolMcpHandler {
     thread_start_params: ThreadStartParams,
     features: Features,
     status_updates: broadcast::Sender<ThreadStatusChangedNotification>,
-    server_config: Value,
+    server_config: McpConfig,
     worktrees: Option<crate::managed_worktree_tools::ManagedWorktreeTools>,
     sidebar_backend: Option<crate::backend_id::BackendId>,
     sidebar_pending_slots: Arc<Semaphore>,
@@ -289,6 +362,19 @@ impl ServerHandler for DynamicToolMcpHandler {
             .or_else(|| turn_metadata.as_ref()?.get("thread_id")?.as_str())
             .filter(|thread_id| !thread_id.is_empty())
             .ok_or_else(|| McpError::invalid_params("missing task metadata", None))?;
+        // Metadata is supplied by the MCP client. Only a bound credential can
+        // identify the owner of a Cloud read, even on a reused MCP session.
+        let thread_id = if request.name == "read_thread" {
+            let caller = context
+                .extensions
+                .get::<axum::http::request::Parts>()
+                .and_then(|parts| parts.extensions.get::<ThreadId>())
+                .filter(|caller| ThreadId::from_string(thread_id).ok().as_ref() == Some(*caller))
+                .ok_or_else(|| McpError::invalid_params("Unverified task caller", None))?;
+            caller.to_string()
+        } else {
+            thread_id.to_string()
+        };
         let turn_id = metadata
             .get("turnId")
             .and_then(Value::as_str)
@@ -300,7 +386,7 @@ impl ServerHandler for DynamicToolMcpHandler {
             .map_or_else(|| format!("mcp-call-{}", Uuid::new_v4()), str::to_string);
         let params = DynamicToolCallParams {
             supported_result_format: None,
-            thread_id: thread_id.to_string(),
+            thread_id,
             turn_id,
             call_id,
             namespace: Some(dynamic_tools::NAMESPACE.to_string()),
@@ -347,18 +433,16 @@ impl ServerHandler for DynamicToolMcpHandler {
                 )
                 .await
         } else {
-            let mut thread_start_params = self.thread_start_params.clone();
-            thread_start_params.config.get_or_insert_default().insert(
-                format!("mcp_servers.{}", dynamic_tools::NAMESPACE),
-                self.server_config.clone(),
-            );
             dynamic_tools::execute(
                 request_handle,
                 params,
-                thread_start_params,
+                self.thread_start_params.clone(),
                 self.features.clone(),
                 self.status_updates.subscribe(),
-                Some(&app_event_tx),
+                Some(dynamic_tools::ToolOrigin::Mcp(
+                    &app_event_tx,
+                    &self.server_config,
+                )),
             )
             .await
         };

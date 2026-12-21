@@ -143,7 +143,9 @@ pub(super) async fn exercise(
     assert_eq!(pending["type"], "pending");
     // Wait for the asynchronous host operation, then read its status through the model.
     let mut overrides = None;
-    server.thread_tool_transport().configure_mcp(&mut overrides);
+    server
+        .thread_tool_transport()
+        .configure_mcp(&mut overrides, Some(started.session.thread_id));
     let overrides = overrides.unwrap();
     let mcp = &overrides["mcp_servers.codex_tui"];
     let client = codex_http_client::HttpClientBuilder::new().build_direct()?;

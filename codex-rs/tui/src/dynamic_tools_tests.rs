@@ -145,7 +145,7 @@ async fn call_tool(
         },
         Features::with_defaults(),
         status_receiver,
-        /*app_event_tx*/ None,
+        /*origin*/ None,
     )
     .await
 }

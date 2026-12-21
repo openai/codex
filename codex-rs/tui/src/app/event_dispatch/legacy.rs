@@ -1053,7 +1053,7 @@ impl App {
                 app_server.task_search.cancel();
                 self.file_search.on_user_query(query.clone());
                 if let Some(thread_id) = self.active_thread_id()
-                    && app_server.task_tools_available(thread_id)
+                    && self.chat_widget.task_mentions_enabled()
                     && self.config.features.enabled(Feature::MentionsV2)
                 {
                     let cwd = self
@@ -1066,9 +1066,19 @@ impl App {
                                 .map(std::path::Path::to_path_buf)
                         })
                         .unwrap_or_else(|| self.config.cwd.to_path_buf());
-                    let handle = app_server.request_handle();
+                    // Only a local TUI can read selected Cloud references. Never offer
+                    // local transcripts to hosted agents or to other app servers.
+                    let mut sources = vec![app_server.request_handle()];
+                    if app_server.thread_params_mode() == crate::ThreadParamsMode::Embedded
+                        && self.chat_widget.can_mention_cloud_from_local()
+                        && let Some(owner) = self.backend_registry.connected_cloud_owner()
+                        && let Some(handle) = self.backend_registry.request_handle(owner)
+                    {
+                        sources.push(handle);
+                    }
                     app_server.task_search.spawn(
-                        handle,
+                        sources,
+                        Arc::downgrade(&self.backend_registry.cloud_task_epoch),
                         query,
                         thread_id,
                         cwd,

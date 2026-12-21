@@ -365,7 +365,7 @@ impl AppServerSession {
         };
         if self.thread_params_mode().settings_owner() == ThreadSettingsOwner::Client {
             self.thread_tool_transport()
-                .configure_mcp(&mut params.config);
+                .configure_mcp(&mut params.config, Some(thread_id));
         }
         let paginated = self.history_support == ThreadHistorySupport::Paginated;
         let cached_legacy = paginated

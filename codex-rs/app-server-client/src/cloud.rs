@@ -485,6 +485,26 @@ impl CloudRequestHandle {
         )
     }
 
+    /// Read a page of referenced turns independently of the active chat. In particular,
+    /// a stalled item request must never delay the active chat's interrupt.
+    pub async fn read_native_thread_turns(
+        &self,
+        thread_id: &str,
+        cursor: Option<String>,
+        turn_limit: u32,
+        items_per_turn: u32,
+    ) -> color_eyre::Result<codex_app_server_protocol::TurnsPage> {
+        let client = self
+            .native
+            .as_ref()
+            .ok_or_else(|| io::Error::other("Cloud history is unavailable"))?;
+        tokio::select! {
+            biased;
+            () = self.commands.closed() => Err(io::Error::other("Cloud backend closed").into()),
+            page = crate::cloud_backend::read_reference_turns(client, self, thread_id, cursor, turn_limit, items_per_turn) => page,
+        }
+    }
+
     /// Read a bounded recent transcript without occupying the conversation command queue.
     /// This is display-only history; callers must still resume before accepting input.
     pub async fn read_native_thread_preview(

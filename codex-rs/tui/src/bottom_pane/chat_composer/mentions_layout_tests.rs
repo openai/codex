@@ -1,5 +1,6 @@
 //! Production mention overlays retain the draft, status footer and editor cursor across scopes.
 
+use super::test_support::new_test_composer;
 use super::*;
 use pretty_assertions::assert_eq;
 use ratatui::layout::Size;
@@ -237,5 +238,66 @@ fn fallback_completions_keep_the_draft_cursor_and_footer_anchored() {
                 }));
             }
         }
+    }
+}
+
+#[test]
+fn task_mention_titles_are_normalized_and_bounded_before_insertion() {
+    let (mut composer, _rx) = new_test_composer();
+    composer.set_mentions_v2_enabled(/*enabled*/ true);
+    composer.set_task_mentions_enabled(/*enabled*/ true);
+    composer.set_text_content("@task".to_string(), Vec::new(), Vec::new());
+    let task = crate::task_mentions::TaskMention {
+        thread_id: "task-123".to_string(),
+        title: format!("task\n\t{}é{}", "a".repeat(154), "é".repeat(200)),
+        label_style: crate::thread_label::ThreadLabelStyle::Plain,
+        cwd: "/workspace/project".to_string(),
+    };
+    composer.on_task_search_result(Some("task"), /*cloud*/ false, vec![task.clone()]);
+    composer.handle_key_event(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+
+    assert_eq!(
+        composer.mention_bindings(),
+        vec![MentionBinding {
+            sigil: '@',
+            mention: format!("task {}é", "a".repeat(154)),
+            path: "thread://task-123".to_string(),
+        }]
+    );
+    composer.draft.textarea.set_text_clearing_elements("@task");
+    composer.sync_popups();
+    composer.on_task_search_result(Some("task"), /*cloud*/ false, vec![task]);
+    assert!(matches!(&composer.popups.active,
+        ActivePopup::MentionV2(popup) if popup.selected().is_some()));
+
+    for (plugin_path, legacy_structured) in [
+        ("plugin://sample@test", false),
+        ("plugin://plugins~Plugin_sample", false),
+        ("plugin://plugins~Plugin_sample", true),
+    ] {
+        let plugin = if legacy_structured {
+            "@sample".into()
+        } else {
+            format!("[@sample]({plugin_path})")
+        };
+        let mut history =
+            HistoryEntry::new(format!("{plugin} @sample [@sample](thread://task-123)x"));
+        let expected = [plugin_path, "thread://task-123"].map(|path| MentionBinding {
+            sigil: '@',
+            mention: "sample".into(),
+            path: path.into(),
+        });
+        if legacy_structured {
+            history.mention_bindings.insert(0, expected[0].clone());
+        }
+        composer.set_text_content_with_mention_bindings(
+            history.text,
+            history.text_elements,
+            Vec::new(),
+            history.mention_bindings,
+        );
+        assert_eq!(composer.mention_bindings(), expected);
+        let elements = composer.draft.textarea.text_element_snapshots();
+        assert_eq!(elements[1].range.start, "@sample @sample ".len());
     }
 }

@@ -918,8 +918,31 @@ async fn cloud_skill_lookup_survives_editor_replacement_and_stays_with_its_accou
     app.bind_backend_workspace(&cloud, cwd);
     assert!(render_bottom_popup(&app.chat_widget, /*width*/ 80).contains("copy-edit"));
 
+    // Discovery can time out even though a pending Cloud read still has a valid login.
+    let login = std::sync::Arc::downgrade(&app.backend_registry.cloud_task_epoch);
     app.refresh_cloud_account_skills(&cloud);
+    app.finish_cloud_account_skills(owner, request(&app), Err("timed out".into()));
+    assert!(!visible(&app));
+    assert!(login.upgrade().is_some());
+
+    app.preload_cloud_account_skills(&cloud);
     let stale = request(&app);
+    let ready = ServerNotification::AccountUpdated(AccountUpdatedNotification {
+        reason: Some(codex_app_server_protocol::AccountUpdateReason::WorkspaceRoutingReady),
+        auth_mode: Some(codex_app_server_protocol::AuthMode::Chatgpt),
+        plan_type: None,
+    });
+    app.observe_parked_root_event(
+        local.backend_id(),
+        &AppServerEvent::ServerNotification(Box::new(ready.clone())),
+    )
+    .await;
+    assert!(login.upgrade().is_some());
+    app.handle_app_server_event(&cloud, AppServerEvent::ServerNotification(Box::new(ready)))
+        .await;
+    assert!(login.upgrade().is_some());
+    assert_eq!(request(&app), stale);
+
     let changed = ServerNotification::AccountUpdated(AccountUpdatedNotification {
         reason: None,
         auth_mode: None,
@@ -930,6 +953,7 @@ async fn cloud_skill_lookup_survives_editor_replacement_and_stays_with_its_accou
         AppServerEvent::ServerNotification(Box::new(changed)),
     )
     .await;
+    assert!(login.upgrade().is_none());
     app.handle_event(&mut tui, &mut cloud, loaded(stale, "stale"))
         .await?;
     assert!(!visible(&app));

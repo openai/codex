@@ -1580,12 +1580,14 @@ impl AppServerSession {
         if self.history_support == ThreadHistorySupport::LegacyOnly {
             params.history_mode = None;
         }
-        if self.thread_params_mode.settings_owner() == ThreadSettingsOwner::Client {
+        let caller = if self.thread_params_mode.settings_owner() == ThreadSettingsOwner::Client {
             self.thread_tool_transport()
                 .check_namespace(&self.request_handle, &config.cwd)
                 .await?;
-            self.thread_tool_transport().configure(&mut params);
-        }
+            self.thread_tool_transport().configure(&mut params)
+        } else {
+            None
+        };
         let request_handle = self.request_handle();
         let environment = if self.thread_params_mode == ThreadParamsMode::Cloud {
             cloud_start.resolve().await
@@ -1613,6 +1615,9 @@ impl AppServerSession {
         if let Err(error) = confirm_added_directories(&started.session, additions) {
             let _ = self.thread_unsubscribe(started.session.thread_id).await;
             return Err(error);
+        }
+        if let Some(caller) = caller {
+            caller.bind(started.session.thread_id);
         }
         started.task_tools_available = task_tools_available;
         if task_tools_available {
@@ -2036,8 +2041,9 @@ impl AppServerSession {
             params.approvals_reviewer = selected_profile.approvals_reviewer.map(Into::into);
             remove_permission_config_overrides(&mut params.config);
         }
-        self.thread_tool_transport()
-            .configure_mcp(&mut params.config);
+        let caller = self
+            .thread_tool_transport()
+            .configure_mcp(&mut params.config, /*thread*/ None);
         let response: ThreadForkResponse = match self
             .request_handle
             .request_typed(ClientRequest::ThreadFork {
@@ -2195,6 +2201,9 @@ impl AppServerSession {
         }
         let cwd = cwd?;
         let mut started = started_thread_from_fork_response(response, local_settings, cwd).await?;
+        if let Some(caller) = caller {
+            caller.bind(started.session.thread_id);
+        }
         if presentation != ForkPresentation::Regular {
             started.session.daybreak_enabled = false;
         }
@@ -3034,15 +3043,17 @@ pub(crate) async fn start_thread_with_request_handle(
     );
     apply_prewarm_reasoning_summary(&mut params, &config, &request_handle);
     let additional_dirs = std::mem::take(&mut launch_choices.additional_dirs);
-    if thread_params_mode.settings_owner() == ThreadSettingsOwner::Client {
+    let caller = if thread_params_mode.settings_owner() == ThreadSettingsOwner::Client {
         thread_tool_transport
             .check_namespace(&request_handle, &config.cwd)
             .await?;
         launch_choices.configure(&mut params);
         launch_choices.apply_provider_fallback(&mut params);
         params.daybreak_enabled = (config.daybreak_enabled && !config.ephemeral).then_some(true);
-        thread_tool_transport.configure(&mut params);
-    }
+        thread_tool_transport.configure(&mut params)
+    } else {
+        None
+    };
     let (response, _history_support, task_tools_available) =
         request_thread_start_in_environment(&request_handle, request_id, params, environment)
             .await
@@ -3061,6 +3072,9 @@ pub(crate) async fn start_thread_with_request_handle(
     .await?;
     if thread_params_mode == ThreadParamsMode::Embedded {
         confirm_added_directories(&started.session, &additional_dirs)?;
+    }
+    if let Some(caller) = caller {
+        caller.bind(started.session.thread_id);
     }
     started.task_tools_available = task_tools_available;
     Ok(started)

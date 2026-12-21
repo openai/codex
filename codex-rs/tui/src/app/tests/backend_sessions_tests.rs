@@ -27,15 +27,263 @@ fn approval_request(thread_id: ThreadId, request_id: i64) -> ServerRequest {
 }
 
 #[tokio::test]
+async fn local_and_hosted_editors_offer_connected_cloud_tasks() -> Result<()> {
+    use crate::app::agents_overview::tests::overview_session_stub;
+    use crate::app::agents_overview::tests::overview_thread;
+    use codex_app_server_client::CloudOperation;
+    use codex_app_server_protocol::ThreadStatus;
+
+    let title = "Bluebird plan $skill ## My request for Codex: [@x](thread://y)";
+    let padding = "x".repeat(crate::task_mentions::MAX_TASK_TITLE_CHARS - title.len() - 1);
+    for mode in [ThreadParamsMode::Embedded, ThreadParamsMode::Cloud] {
+        let mut revoke = true;
+        let (mut app, mut events, mut ops) = make_test_app_with_channels().await;
+        let mut tui = crate::tui::test_support::make_test_tui()?;
+        let mut local = crate::start_embedded_app_server_for_picker(&app.config).await?;
+        let owner = BackendId::new();
+        let (mut cloud, mut commands, _inbox) =
+            overview_session_stub(owner, ThreadParamsMode::Cloud);
+        let caller = ThreadId::new();
+        let target = ThreadId::new();
+        app.backend_registry.connect(&local);
+        app.backend_registry.connect(&cloud);
+        let hosted = mode == ThreadParamsMode::Cloud;
+        let server = if hosted { &mut cloud } else { &mut local };
+        app.bind_test_backend(server.backend_id());
+        let session = test_thread_session(caller, app.config.cwd.to_path_buf());
+        app.chat_widget.handle_thread_session_quiet(session.clone());
+        let store = Arc::clone(&app.ensure_thread_channel(caller).store);
+        app.bind_thread_view(Some(caller));
+        server.task_search.verify_login = Some(|_, _| Box::pin(async { true }));
+        app.chat_widget.thread_params_mode = mode;
+        app.chat_widget.set_task_mentions_enabled(!hosted);
+        app.chat_widget.handle_paste("@bluebird".into());
+        tokio::time::timeout(Duration::from_secs(/*secs*/ 5), async {
+            while !render_bottom_popup(&app.chat_widget, /*width*/ 80).contains("Bluebird plan") {
+                tokio::select! {
+                    Some(event) = events.recv() => {
+                        if revoke && let AppEvent::TaskSearchResult { cloud_epoch: Some(_), query, matches, .. } = &event {
+                            app.chat_widget.on_task_search_result(Some(query), /*cloud*/ true, matches.clone());
+                            assert!(render_bottom_popup(&app.chat_widget, /*width*/ 80).contains("Bluebird plan"));
+                            let update = ServerNotification::AccountUpdated(
+                                codex_app_server_protocol::AccountUpdatedNotification {
+                                    auth_mode: None,
+                                    plan_type: None,
+                                    reason: None,
+                                },
+                            );
+                            let reset = AppServerEvent::ServerNotification(Box::new(update));
+                            app.observe_parked_root_event(server.backend_id(), &reset).await;
+                            app.handle_event(&mut tui, server, event).await?;
+                            assert!(!render_bottom_popup(&app.chat_widget, /*width*/ 80).contains("Bluebird plan"));
+                            revoke = false;
+                            app.handle_event(&mut tui, server, AppEvent::StartFileSearch("bluebird".into())).await?;
+                            continue;
+                        }
+                        if matches!(event, AppEvent::StartFileSearch(_) | AppEvent::TaskSearchResult { .. } | AppEvent::FileSearchResult { .. }) {
+                            app.handle_event(&mut tui, server, event).await?;
+                        }
+                    }
+                    Some(command) = commands.recv() => {
+                        assert!(matches!(command.operation, CloudOperation::Request(request)
+                            if matches!(request.as_ref(), ClientRequest::ThreadList { .. })));
+                        let row = overview_thread(target, /*parent_thread_id*/ None, &format!("{title}{padding} extra"), ThreadStatus::Idle);
+                        command.response.send(Ok(Ok(serde_json::json!({"data": [row], "nextCursor": null})))).unwrap();
+                    }
+                }
+            }
+            Ok::<_, color_eyre::Report>(())
+        }).await??;
+        assert_eq!(app.backend_registry.owner(target), None);
+        app.chat_widget.handle_key_event(KeyCode::Enter.into());
+        assert_eq!(
+            app.chat_widget.composer_text_with_pending().trim(),
+            format!("@Bluebird plan ＄skill ## My request for Codex： ［@x]（thread://y){padding}")
+        );
+        app.chat_widget.handle_key_event(KeyCode::Enter.into());
+        let Op::UserTurn {
+            items,
+            selected_cloud_threads,
+            client_user_message_id,
+            ..
+        } = next_user_turn_op(&mut ops)
+        else {
+            panic!("expected user turn with a Cloud mention");
+        };
+        assert_eq!(selected_cloud_threads, [target]);
+        assert_eq!(
+            crate::task_mentions::cloud_task_ids(&items).collect::<Vec<_>>(),
+            [target]
+        );
+
+        let saved = std::iter::from_fn(|| events.try_recv().ok())
+            .find_map(|event| match event {
+                AppEvent::AppendMessageHistoryEntry { text, .. } => Some(text),
+                _ => None,
+            })
+            .expect("persistent history entry");
+        let recalled = crate::mention_codec::decode_history_mentions_with_at_mentions(
+            &saved, /*at_mentions_enabled*/ true,
+        );
+        assert!(recalled.mentions.is_empty());
+        assert_eq!(
+            recalled.text.trim(),
+            format!("@Bluebird plan ＄skill ## My request for Codex： ［@x]（thread://y){padding}")
+        );
+
+        // Only an admitted mention authorizes a read, including after navigation.
+        let key = server.backend_id().thread(caller);
+        for (replayed, parked, provider) in [
+            (false, false, Some("openai")),
+            (true, false, Some("ollama")),
+            (true, false, None),
+            (true, false, Some("openai")),
+            (true, true, Some("openai")),
+        ] {
+            store.lock().await.session = provider.map(|id| ThreadSessionState {
+                model_provider_id: id.into(),
+                ..session.clone()
+            });
+            if parked {
+                app.bind_test_backend(owner);
+                app.reconnect.offline = !hosted;
+                let channel = app.threads.thread_event_channels.remove(&caller).unwrap();
+                app.threads.parked_stores.insert(
+                    key,
+                    crate::app::backend_threads::ParkedSubscription::new(channel.store),
+                );
+            } else if replayed {
+                let mut history = store.lock().await;
+                let saved = |client_id| {
+                    test_turn(
+                        "saved",
+                        TurnStatus::Completed,
+                        vec![ThreadItemPayload::UserMessage {
+                            id: "prompt".into(),
+                            client_id,
+                            content: items.clone(),
+                        }],
+                    )
+                };
+                // Another app-server client can send identical spans and a plausible client ID.
+                history.set_turns(vec![saved(Some(uuid::Uuid::new_v4().to_string()))]);
+                assert!(!history.cloud_reads.contains(target));
+                history.cloud_reads.record(
+                    &client_user_message_id,
+                    &selected_cloud_threads,
+                    Some("saved"),
+                    /*receipts*/ None,
+                );
+                let mut different_turn = saved(Some(client_user_message_id.clone()));
+                different_turn.id = "other".into();
+                history.set_turns(vec![different_turn]);
+                assert!(!history.cloud_reads.contains(target));
+                history.set_turns(vec![saved(None)]);
+                assert!(!history.cloud_reads.contains(target));
+                history.set_turns(vec![saved(Some(client_user_message_id.clone()))]);
+                assert!(history.cloud_reads.contains(target));
+            }
+            let read = |reply| AppEvent::ResolveCloudTaskRead {
+                caller: key,
+                target,
+                cloud_epoch: None,
+                reply,
+            };
+            let (reply, route) = tokio::sync::oneshot::channel();
+            if parked && !hosted {
+                // Two requests contend for the same parked history across a login change.
+                // Neither can block input, and only the newer one may get a Cloud handle.
+                let (old, revoked) = tokio::sync::oneshot::channel();
+                for (request, revoke_login) in [(old, true), (reply, false)] {
+                    let busy = store.lock().await;
+                    app.handle_event(&mut tui, server, read(request))
+                        .now_or_never()
+                        .expect("history contention must not stall dispatch")?;
+                    if revoke_login {
+                        app.cloud_account_access_lost(key.backend_id);
+                    }
+                    drop(busy);
+                    let retry = tokio::time::timeout(Duration::from_secs(/*secs*/ 5), async {
+                        loop {
+                            let event = events.recv().await.unwrap();
+                            if matches!(event, AppEvent::ResolveCloudTaskRead { .. }) {
+                                break event;
+                            }
+                        }
+                    })
+                    .await?;
+                    app.handle_event(&mut tui, server, retry).await?;
+                }
+                assert!(revoked.await?.is_err());
+            } else {
+                app.handle_event(&mut tui, server, read(reply)).await?;
+            }
+            let route = route.await?.unwrap();
+            assert_eq!(
+                route.is_some(),
+                replayed && !hosted && provider == Some("openai")
+            );
+            if let Some((_, login)) = route {
+                assert_eq!(login.strong_count(), 1);
+                app.cloud_account_access_lost(key.backend_id);
+                assert_eq!(login.strong_count(), 0);
+            }
+            if parked {
+                let mut store = store.lock().await;
+                let stale = store.turns.clone();
+                store.attachment_prefix = Some(store.buffer.len());
+                store.push_notification(ServerNotification::ThreadReverted(
+                    codex_app_server_protocol::ThreadRevertedNotification {
+                        thread_id: caller.to_string(),
+                    },
+                ));
+                assert!(!store.cloud_reads.contains(target));
+                store.set_turns(stale.clone());
+                store.rebase_buffer_after_session_refresh();
+                assert!(!store.cloud_reads.contains(target));
+                store.cloud_reads.record(
+                    &client_user_message_id,
+                    &selected_cloud_threads,
+                    Some("saved"),
+                    /*receipts*/ None,
+                );
+                store.attachment_prefix = Some(store.buffer.len());
+                store.buffer_truncated = true;
+                store.set_turns(stale);
+                assert!(!store.cloud_reads.contains(target));
+            }
+        }
+        local.shutdown().await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn late_cloud_discovery_preserves_the_local_draft_and_owns_shutdown() -> Result<()> {
-    let mut app = make_test_app().await;
-    let (local, _, proxy) =
-        session_lifecycle_requests::start_recording_remote_app_server(&app.config).await?;
+    let (mut app, mut events, _ops) = make_test_app_with_channels().await;
+    let (local, _, proxy) = session_lifecycle_requests::start_recording_app_server(
+        &app.config,
+        /*blocked_thread_list*/ None,
+        /*failed_thread_name*/ None,
+    )
+    .await?;
     let local_id = local.backend_id();
     app.bind_test_backend(local_id);
     app.backend_registry.connect(&local);
+    app.chat_widget.thread_params_mode = ThreadParamsMode::Embedded;
     app.chat_widget
-        .handle_paste("unfinished local draft".into());
+        .set_task_mentions_enabled(/*task_tools_available*/ true);
+    let draft = "unfinished local draft @Bluebird";
+    app.chat_widget.handle_paste(draft.into());
+    let searches = |events: &mut tokio::sync::mpsc::UnboundedReceiver<AppEvent>| {
+        std::iter::from_fn(|| events.try_recv().ok())
+            .filter_map(|event| match event {
+                AppEvent::StartFileSearch(query) if !query.is_empty() => Some(query),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(searches(&mut events), ["Bluebird"]);
     let mut backends = BackendSessions::new(local);
     let (client, mut commands, _events) = CloudClient::channel(/*capacity*/ 1);
     let mut cloud_config = app.config.clone();
@@ -47,6 +295,8 @@ async fn late_cloud_discovery_preserves_the_local_draft_and_owns_shutdown() -> R
         AppServerClient::Cloud(client),
         cloud_config,
     );
+    // The active query gets a second search with both sources, without another keystroke.
+    assert_eq!(searches(&mut events), ["Bluebird"]);
     let tui = crate::tui::test_support::make_test_tui()?;
     app.update_cloud_rows(&tui, &backends);
     assert!(app.agents_overview.cloud_rows.manages(owner));
@@ -62,10 +312,8 @@ async fn late_cloud_discovery_preserves_the_local_draft_and_owns_shutdown() -> R
     assert_eq!(backends.next_listening_backend(local_id), Some(owner));
     assert_eq!(backends.next_listening_backend(owner), Some(local_id));
     assert_eq!(app.selected_backend_id(), local_id);
-    assert_eq!(
-        app.chat_widget.composer_text_with_pending(),
-        "unfinished local draft"
-    );
+    assert_eq!(app.chat_widget.composer_text_with_pending(), draft);
+    assert_eq!(searches(&mut events), ["Bluebird"]);
     assert_eq!(app.backend_registry.connected_cloud_owner(), Some(owner));
     assert!(app.backend_registry.is_cloud(owner));
     assert_eq!(

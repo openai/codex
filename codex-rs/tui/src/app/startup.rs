@@ -1505,6 +1505,8 @@ See the Codex keymap documentation for supported actions and examples."
                 /*server_version*/ None,
             );
         }
+        // The MCP bridge and dynamic tools share the persistent completion mailbox.
+        app.backend_registry.cloud_task_routing = app.saved_openings.tx.cloud_task_routing.clone();
         app.backend_registry.connect(&app_server);
         if let Some(started) = &initial_started_thread {
             app.backend_registry
@@ -2163,6 +2165,7 @@ See the Codex keymap documentation for supported actions and examples."
                                 continue;
                             }
                             AppEvent::DynamicToolThreadStarted { backend_id: Some(backend_id), .. }
+                            | AppEvent::ResolveCloudTaskRead { caller: crate::backend_id::ThreadKey { backend_id, .. }, .. }
                             | AppEvent::TaskToolsAvailable { backend_id, .. }
                             | AppEvent::OlderThreadHistoryLoaded { key: crate::backend_id::ThreadKey { backend_id, .. }, .. }
                             | AppEvent::UserVerificationFinished { backend_id, .. }

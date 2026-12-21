@@ -12,6 +12,7 @@ mod model_defaults;
 mod parked;
 mod preview;
 pub(crate) use preview::read_preview;
+pub(crate) use preview::read_reference_turns;
 mod realtime;
 mod realtime_closes;
 mod requests;

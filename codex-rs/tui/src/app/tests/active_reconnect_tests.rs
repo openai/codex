@@ -204,7 +204,7 @@ async fn reconnect_restores_history_permissions_and_resumes_unsent_input() -> Re
             .await?,
         ));
         let mut overrides = None;
-        transport.configure_mcp(&mut overrides);
+        transport.configure_mcp(&mut overrides, Some(id));
         let mcp = overrides.unwrap().remove("mcp_servers.codex_tui").unwrap();
         let client = codex_http_client::HttpClientBuilder::new().build_direct()?;
         let call_mcp = || {

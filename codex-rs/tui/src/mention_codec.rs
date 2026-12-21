@@ -388,7 +388,11 @@ pub(crate) fn encode_history_mentions_at_elements(
                     .get_mut(&(sigil, name))
                     .and_then(VecDeque::pop_front)
             {
-                if sigil == TOOL_MENTION_SIGIL {
+                if path.starts_with(crate::task_mentions::CLOUD_THREAD_PREFIX) {
+                    // Text history cannot authenticate a selection. Keep the label inert on recall.
+                    out.push(sigil);
+                    out.push_str(&crate::task_mentions::inert_title(name));
+                } else if sigil == TOOL_MENTION_SIGIL {
                     out.push_str(&format!("[{sigil}{name}]({path})"));
                 } else {
                     out.push_str(&format_at_mention_link(name, path));
@@ -491,6 +495,9 @@ pub(crate) fn decode_history_mentions_with_at_mentions(
         }
         if at_mentions_enabled
             && let Some((name, path, end_index)) = parse_at_mention_link(text, index)
+            // Text-only history cannot distinguish a pasted link from a selection.
+            // Only the TUI picker can authorize a cross-backend read.
+            && !path.starts_with(crate::task_mentions::CLOUD_THREAD_PREFIX)
             && (crate::task_mentions::valid_thread_path(path).is_some()
                 || (is_cloud_plugin_mention_path(path) && !in_code(index)))
         {

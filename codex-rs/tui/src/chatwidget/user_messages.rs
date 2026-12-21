@@ -256,6 +256,43 @@ pub(crate) struct ThreadInputStateRestoreMode {
 }
 
 impl UserMessage {
+    /// Match before filtering. Dropping just the binding lets an identical later
+    /// label claim its span when the remaining references are encoded.
+    pub(super) fn retain_task_mentions(&mut self, supported: impl Fn(&str) -> bool) {
+        let remove = |binding: &MentionBinding| {
+            crate::task_mentions::valid_thread_path(&binding.path).is_some()
+                && !supported(&binding.path)
+        };
+        if !self.mention_bindings.iter().any(remove) {
+            return;
+        }
+        let mut unbound = HashSet::new();
+        let mut elements = app_server_text_elements(&self.text_elements);
+        self.text = crate::mention_codec::rewrite_mention_elements(
+            &self.text,
+            &mut elements,
+            &self.mention_bindings,
+            |binding, start| {
+                if !remove(binding) {
+                    return None;
+                }
+                unbound.insert(start);
+                Some(format!(
+                    "@{}",
+                    crate::task_mentions::inert_title(&binding.mention)
+                ))
+            },
+        );
+        self.text_elements = self
+            .text_elements
+            .iter()
+            .zip(elements)
+            .filter(|(original, _)| !unbound.contains(&original.byte_range.start))
+            .map(|(_, rebased)| rebased.into())
+            .collect();
+        self.mention_bindings.retain(|binding| !remove(binding));
+    }
+
     pub(super) fn prepend_prefix(&mut self, prefix: &str) {
         self.text.insert_str(0, prefix);
         for element in &mut self.text_elements {
@@ -978,7 +1015,18 @@ pub(crate) fn recalled_mentions(items: &[UserInput]) -> (Vec<MentionBinding>, Ve
             }
         }
     }
-    mention_bindings.retain(|(start, _)| !unassigned.contains(start));
+    // An app-server client can supply both the link and its spans. Keep the
+    // displayed title inert on prompt recall or edit until the user selects it.
+    mention_bindings.retain(|(start, binding)| {
+        if binding
+            .path
+            .starts_with(crate::task_mentions::CLOUD_THREAD_PREFIX)
+        {
+            unassigned.insert(*start);
+            return false;
+        }
+        !unassigned.contains(start)
+    });
     mention_bindings.sort_by_key(|(position, _)| *position);
     let bindings = mention_bindings
         .into_iter()
@@ -1150,13 +1198,15 @@ impl ChatWidget {
             }
         }
 
-        text_elements.retain(|element| !unassigned.contains(&element.byte_range.start));
         if !spans.is_empty() {
             text_elements.extend(spans);
             text_elements.sort_by_key(|element| element.byte_range.start);
         }
-        (message, text_elements) =
-            crate::task_mentions::decode_mention_links(&message, text_elements);
+        (message, text_elements) = crate::task_mentions::decode_mention_links_omitting_spans(
+            &message,
+            text_elements,
+            unassigned,
+        );
 
         Self::user_message_display_from_parts(
             message,

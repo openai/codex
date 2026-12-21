@@ -461,6 +461,7 @@ async fn exercise_cloud_navigation(navigation: CloudNavigation) -> Result<()> {
 
         if visit == "initial" {
             assert!(app.ready_for_migration_hint());
+            assert!(app.chat_widget.task_mentions_enabled());
             assert!(app.chat_widget.cloud_submission_pending());
             app.chat_widget.handle_key_event(KeyCode::Esc.into());
         }

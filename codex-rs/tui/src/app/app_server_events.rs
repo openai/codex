@@ -1053,7 +1053,7 @@ impl App {
                     thread_start_params,
                     features,
                     status_updates,
-                    Some(&app_event_tx),
+                    Some(crate::dynamic_tools::ToolOrigin::AppServer(&app_event_tx)),
                 );
                 let response = if let Some(wait) = ready
                     && !wait.await

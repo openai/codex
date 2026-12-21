@@ -228,6 +228,7 @@ mod cloud_environments;
 mod cloud_open;
 mod cloud_rows;
 mod cloud_switch_wait;
+mod cloud_task_reads;
 mod dynamic_tool_tasks;
 #[cfg(test)]
 pub(crate) use cloud_switch_wait::wait_for_cloud_switch;

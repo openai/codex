@@ -2,6 +2,7 @@
 
 use crate::app_event::AppEvent;
 use crate::app_event_sender::AppEventSender;
+use crate::task_mentions::cloud_login_is_current;
 use codex_app_server_client::AppServerRequestHandle;
 use codex_app_server_client::TypedRequestError;
 use codex_app_server_protocol::Account;
@@ -295,25 +296,69 @@ pub(crate) fn failure_response(message: impl Into<String>) -> DynamicToolCallRes
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum ToolOrigin<'a> {
+    AppServer(&'a AppEventSender),
+    Mcp(&'a AppEventSender, &'a crate::dynamic_tools_mcp::McpConfig),
+}
+
 pub(crate) async fn execute(
-    request_handle: AppServerRequestHandle,
+    caller: AppServerRequestHandle,
     params: DynamicToolCallParams,
     thread_start_params: ThreadStartParams,
     features: Features,
     status_updates: broadcast::Receiver<ThreadStatusChangedNotification>,
-    app_event_tx: Option<&AppEventSender>,
+    origin: Option<ToolOrigin<'_>>,
 ) -> DynamicToolCallResponse {
-    match execute_inner(
-        request_handle,
+    let mut cloud_read = None;
+    if params.tool == "read_thread"
+        && let Some(ToolOrigin::AppServer(sender) | ToolOrigin::Mcp(sender, _)) = origin
+        && sender
+            .cloud_task_routing
+            .load(std::sync::atomic::Ordering::Relaxed)
+        && let Some(backend) = sender.backend_id
+        && let Ok(source) = ThreadId::from_string(&params.thread_id)
+        && let Some(target) = params.arguments.get("threadId").and_then(Value::as_str)
+        && let Ok(target) = ThreadId::from_string(target)
+    {
+        let (reply, route) = tokio::sync::oneshot::channel();
+        sender.send(AppEvent::ResolveCloudTaskRead {
+            caller: backend.thread(source),
+            target,
+            cloud_epoch: None,
+            reply,
+        });
+        // A modal can suspend the app loop. Without an affirmative route only
+        // the caller's original same-host tool is available.
+        if let Ok(Ok(route)) = tokio::time::timeout(Duration::from_secs(/*secs*/ 5), route).await {
+            match route {
+                Ok(target) => cloud_read = target,
+                Err(reason) => return failure_response(reason),
+            }
+        }
+    }
+    let (target, login) = cloud_read.unzip();
+    let call = execute_inner(
+        target.map_or_else(|| caller.clone(), |cloud| cloud.0),
+        &caller,
         params,
         thread_start_params,
         features,
         status_updates,
-        app_event_tx,
-    )
-    .await
-    .and_then(success_response)
-    {
+        origin,
+    );
+    let result = if let Some(login) = login {
+        let result = tokio::time::timeout(Duration::from_secs(/*secs*/ 30), call)
+            .await
+            .unwrap_or_else(|_| Err("Timed out reading this Cloud chat.".into()));
+        if login.strong_count() == 0 {
+            return failure_response("Cloud sign-in changed. Reopen Cloud and try again.");
+        }
+        result
+    } else {
+        call.await
+    };
+    match result.and_then(success_response) {
         Ok(response) => response,
         Err(error) => failure_response(error),
     }
@@ -329,18 +374,18 @@ fn success_response(value: Value) -> Result<DynamicToolCallResponse, String> {
 
 async fn execute_inner(
     handle: AppServerRequestHandle,
+    caller: &AppServerRequestHandle,
     params: DynamicToolCallParams,
     mut thread_start_params: ThreadStartParams,
     features: Features,
     mut status_updates: broadcast::Receiver<ThreadStatusChangedNotification>,
-    app_event_tx: Option<&AppEventSender>,
+    origin: Option<ToolOrigin<'_>>,
 ) -> Result<Value, String> {
-    let mcp_config = thread_start_params.config.as_ref().and_then(|overrides| {
-        let key = format!("mcp_servers.{NAMESPACE}");
-        overrides
-            .get(&key)
-            .map(|server| HashMap::from([(key, server.clone())]))
-    });
+    let (app_event_tx, mcp) = match origin {
+        Some(ToolOrigin::AppServer(events)) => (Some(events), None),
+        Some(ToolOrigin::Mcp(events, server)) => (Some(events), Some(server)),
+        None => (None, None),
+    };
     match params.tool.as_str() {
         "list_threads" | "list_archived_threads" => {
             let arguments: ListArguments = parse_arguments(params.arguments)?;
@@ -414,27 +459,56 @@ async fn execute_inner(
                     "maxOutputCharsPerItem must not exceed {MAX_OUTPUT_CHARS}"
                 ));
             }
-            let thread = read_thread(&handle, &arguments.thread_id).await?;
+            // Cloud's ordinary thread/read requires an active attachment. A mention
+            // must not open the target or replace the user's current Cloud session.
+            let thread = if let AppServerRequestHandle::Cloud(cloud) = &handle {
+                if !cloud_login_is_current(caller, cloud).await {
+                    return Err("Cloud sign-in changed. Reopen Cloud and try again.".into());
+                }
+                cloud
+                    .read_native_thread_for_viewing(&arguments.thread_id)
+                    .await
+                    .ok_or("Cloud thread reading is unavailable.")?
+                    .map_err(|error| error.to_string())?
+            } else {
+                read_thread(&handle, &arguments.thread_id).await?
+            };
             let paginated = thread.history_mode == ThreadHistoryMode::Paginated;
-            let page: Result<TurnsPage, TypedRequestError> = handle
-                .request_typed(ClientRequest::ThreadTurnsList {
-                    request_id: RequestId::String(format!("tui-dynamic-{}", Uuid::new_v4())),
-                    params: ThreadTurnsListParams {
-                        thread_id: arguments.thread_id.clone(),
-                        defer_images: false,
-                        cursor: arguments.cursor.clone(),
-                        limit: Some(turn_limit),
-                        sort_direction: Some(SortDirection::Desc),
-                        items_view: Some(if paginated {
-                            TurnItemsView::NotLoaded
-                        } else {
-                            TurnItemsView::Full
-                        }),
-                    },
-                })
-                .await;
+            let page: Result<TurnsPage, TypedRequestError> =
+                if let AppServerRequestHandle::Cloud(cloud) = &handle {
+                    Ok(cloud
+                        .read_native_thread_turns(
+                            &arguments.thread_id,
+                            arguments.cursor.clone(),
+                            turn_limit,
+                            READ_ITEMS_PER_TURN,
+                        )
+                        .await
+                        .map_err(|error| error.to_string())?)
+                } else {
+                    handle
+                        .request_typed(ClientRequest::ThreadTurnsList {
+                            request_id: RequestId::String(format!(
+                                "tui-dynamic-{}",
+                                Uuid::new_v4()
+                            )),
+                            params: ThreadTurnsListParams {
+                                thread_id: arguments.thread_id.clone(),
+                                defer_images: false,
+                                cursor: arguments.cursor.clone(),
+                                limit: Some(turn_limit),
+                                sort_direction: Some(SortDirection::Desc),
+                                items_view: Some(if paginated {
+                                    TurnItemsView::NotLoaded
+                                } else {
+                                    TurnItemsView::Full
+                                }),
+                            },
+                        })
+                        .await
+                };
             let (turns, next_cursor) = match page {
-                Ok(page) if paginated => {
+                Ok(page) if paginated && !matches!(&handle, AppServerRequestHandle::Cloud(_)) => {
                     let turns =
                         futures::future::try_join_all(page.data.into_iter().map(|mut turn| {
                             let handle = &handle;
@@ -503,6 +577,11 @@ async fn execute_inner(
                 }
                 Err(error) => return Err(error.to_string()),
             };
+            if let AppServerRequestHandle::Cloud(cloud) = &handle
+                && !cloud_login_is_current(caller, cloud).await
+            {
+                return Err("Cloud sign-in changed. Reopen Cloud and try again.".into());
+            }
             let mut owners = HashMap::new();
             Ok(json!({
                 "schemaVersion": 1,
@@ -592,6 +671,9 @@ async fn execute_inner(
             if let Some(model) = arguments.model {
                 thread_start_params.model = Some(model);
             }
+            let registration = mcp.and_then(|mcp| {
+                mcp.install(&mut thread_start_params.config, /*thread*/ None)
+            });
             let (started, _, task_tools_available) =
                 crate::app_server_session::request_thread_start_with_history_fallback(
                     &handle,
@@ -601,6 +683,9 @@ async fn execute_inner(
                 .await
                 .map_err(|error| error.to_string())?;
             let thread_id = started.thread.id.clone();
+            if let Some(registration) = registration {
+                registration.bind(ThreadId::from_string(&thread_id).map_err(|e| e.to_string())?);
+            }
             let daybreak_enabled = started.thread.daybreak_enabled.unwrap_or(false);
             register_background_thread(app_event_tx, started.thread, task_tools_available).await?;
             let cyber_access_program = background_turn_program(
@@ -695,6 +780,9 @@ async fn execute_inner(
                 None
             };
             let exclude_turns = thread.history_mode == ThreadHistoryMode::Paginated;
+            let mut mcp_config = None;
+            let registration =
+                mcp.and_then(|mcp| mcp.install(&mut mcp_config, /*thread*/ None));
             let response: ThreadForkResponse = request_with_history_fallback(
                 &handle,
                 exclude_turns,
@@ -712,6 +800,10 @@ async fn execute_inner(
             )
             .await?;
             let forked_thread_id = response.thread.id.clone();
+            if let Some(registration) = registration {
+                registration
+                    .bind(ThreadId::from_string(&forked_thread_id).map_err(|e| e.to_string())?);
+            }
             register_background_thread(
                 app_event_tx,
                 response.thread,
@@ -735,6 +827,11 @@ async fn execute_inner(
             validate_prompt(&prompt, MAX_DELEGATED_INPUT_BYTES)?;
             let thread = read_thread(&handle, &arguments.thread_id).await?;
             let exclude_turns = thread.history_mode == ThreadHistoryMode::Paginated;
+            let mut mcp_config = None;
+            if let Some(mcp) = mcp {
+                let target = ThreadId::from_string(&thread.id).map_err(|e| e.to_string())?;
+                mcp.install(&mut mcp_config, Some(target));
+            }
             let resumed: ThreadResumeResponse = request_with_history_fallback(
                 &handle,
                 exclude_turns,

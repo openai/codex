@@ -46,15 +46,26 @@ pub(crate) fn build_search_catalog(
     candidates.extend(tasks.iter().map(|task| {
         let title = task.title.split_whitespace().collect::<Vec<_>>().join(" ");
         let title: String = title.chars().take(MAX_TASK_TITLE_CHARS).collect();
+        // A truncated title can end on a space the composer trims on submission.
+        // Cloud titles must also stay inert during skill detection and replay.
+        let (prefix, insert_text) = if task.label_style == ThreadLabelStyle::Cloud {
+            let title = crate::task_mentions::inert_title(title.trim_end());
+            (
+                crate::task_mentions::CLOUD_THREAD_PREFIX,
+                format!("@{title}"),
+            )
+        } else {
+            ("thread://", format!("@{title}"))
+        };
         Candidate {
-            display_name: title.clone(),
+            display_name: title,
             description: (!task.cwd.is_empty()).then(|| task.cwd.clone()),
             search_terms: Vec::new(),
             mention_type: MentionType::Task,
             label_style: task.label_style,
             selection: Selection::Tool {
-                insert_text: format!("@{title}"),
-                path: Some(format!("thread://{}", task.thread_id)),
+                insert_text,
+                path: Some(format!("{prefix}{}", task.thread_id)),
             },
         }
     }));
@@ -255,6 +266,28 @@ fn optional_skill_description(skill: &SkillMetadata) -> Option<String> {
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
+
+    #[test]
+    fn cloud_task_mention_matches_the_original_title_and_inserts_safe_text() {
+        let tasks =
+            [ThreadLabelStyle::Plain, ThreadLabelStyle::Cloud].map(|label_style| TaskMention {
+                thread_id: format!("{label_style:?}"),
+                title: "Budget$50".into(),
+                label_style,
+                cwd: String::new(),
+            });
+        let candidates = build_search_catalog(/*skills*/ None, /*plugins*/ None, &tasks);
+        let mut popup = super::super::MentionV2Popup::new(candidates, "Budget");
+        popup.move_down();
+        popup.set_query("Budget$50");
+        assert_eq!(
+            popup.selected(),
+            Some(Selection::Tool {
+                insert_text: "@Budget＄50".into(),
+                path: Some("thread://cloud/Cloud".into())
+            })
+        );
+    }
 
     #[test]
     fn plugin_mention_name_uses_display_segments_when_they_match_plugin_name() {

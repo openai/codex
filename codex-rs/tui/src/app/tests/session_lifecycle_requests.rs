@@ -4402,15 +4402,30 @@ async fn conventional_steer_defers_review_and_holds_a_lost_reply() -> Result<()>
         );
         app.chat_widget.apply_external_edit("first".into());
         app.chat_widget.handle_key_event(KeyCode::Enter.into());
-        let op = next_user_turn_op(&mut ops);
+        let mut op = next_user_turn_op(&mut ops);
         let Op::UserTurn {
             client_user_message_id,
+            selected_cloud_threads,
             items,
             ..
-        } = &op
+        } = &mut op
         else {
             unreachable!();
         };
+        // A held steer and an unbound link cannot authorize a Cloud read.
+        let target = ThreadId::new();
+        selected_cloud_threads.push(target);
+        let pasted = ThreadId::new();
+        let link = format!("[@plan](thread://cloud/{target})");
+        let span = codex_app_server_protocol::ByteRange {
+            start: 0,
+            end: link.len(),
+        };
+        let selected = codex_app_server_protocol::TextElement::new(span, Some("@plan".into()));
+        items.push(UserInput::Text {
+            text: format!("{link} [@pasted](thread://cloud/{pasted})"),
+            text_elements: vec![selected],
+        });
         let (client_id, input) = (Some(client_user_message_id.clone()), items.clone());
         if review_active {
             app.chat_widget.apply_external_edit("second".into());
@@ -4458,6 +4473,8 @@ async fn conventional_steer_defers_review_and_holds_a_lost_reply() -> Result<()>
             }
         });
         result?;
+        let store = Arc::clone(&app.ensure_thread_channel(id).store);
+        assert!(!store.lock().await.cloud_reads.contains(target));
         if review_active {
             assert_eq!(
                 app.chat_widget.queued_user_message_texts(),
@@ -4473,23 +4490,35 @@ async fn conventional_steer_defers_review_and_holds_a_lost_reply() -> Result<()>
                 /*replay_kind*/ None,
             );
             assert_eq!(app.chat_widget.composer_text_with_pending(), "");
-            for client_id in [None, client_id] {
-                let confirmed = client_id.is_some();
+            for received in [
+                None,
+                Some(uuid::Uuid::new_v4().to_string()),
+                client_id.clone(),
+            ] {
+                let confirmed = received == client_id;
                 assert_eq!(app.chat_widget.queued_user_message_texts(), ["first"]);
-                app.chat_widget.handle_server_notification(
+                let user_message_completed =
                     ServerNotification::ItemCompleted(ItemCompletedNotification::new(
                         id.to_string(),
                         turn_id.into(),
                         ThreadItemPayload::UserMessage {
-                            id: format!("user-item-{confirmed}"),
-                            client_id,
+                            id: format!("user-item-{received:?}"),
+                            client_id: received,
                             content: input.clone(),
                         },
                         /*started_at_ms*/ None,
                         /*completed_at_ms*/ 1,
-                    )),
-                    /*replay_kind*/ None,
-                );
+                    ));
+                let mut history = store.lock().await;
+                history.attachment_prefix = Some(history.buffer.len());
+                history.push_notification_ref(&user_message_completed);
+                assert_eq!(history.cloud_reads.contains(target), confirmed);
+                history.set_turns(Vec::new());
+                history.rebase_buffer_after_session_refresh();
+                assert_eq!(history.cloud_reads.contains(target), confirmed);
+                assert!(!history.cloud_reads.contains(pasted));
+                app.chat_widget
+                    .handle_server_notification(user_message_completed, /*replay_kind*/ None);
             }
             assert!(app.chat_widget.queued_user_message_texts().is_empty());
         }
@@ -6457,7 +6486,7 @@ fn spawn_approved_task_tool_call(
             thread_start_params,
             features,
             status_updates,
-            Some(&app_event_tx),
+            Some(crate::dynamic_tools::ToolOrigin::AppServer(&app_event_tx)),
         )
         .await;
         app_event_tx.send(AppEvent::DynamicToolCallCompleted {
@@ -6556,7 +6585,8 @@ async fn external_transport_registers_dynamic_tools_and_finds_task_mentions() ->
 
     let handle = restarted_app_server.request_handle();
     restarted_app_server.task_search.spawn(
-        handle,
+        vec![handle],
+        Arc::downgrade(&app.backend_registry.cloud_task_epoch),
         "bbd".to_string(),
         startup.session.thread_id,
         app.config.cwd.to_path_buf(),
@@ -6990,7 +7020,7 @@ async fn local_daemon_registers_approval_gated_mcp_tools_for_both_start_paths() 
 
 async fn local_daemon_registers_approval_gated_mcp_tools_for_both_start_paths_scenario()
 -> Result<()> {
-    let (mut app, events, _ops) = Box::pin(make_test_app_with_channels()).await;
+    let (mut app, mut events, _ops) = Box::pin(make_test_app_with_channels()).await;
     // Invalid optional worktree settings must preserve both daemon start paths.
     let codex_home = tempdir()?;
     app.config.codex_home = codex_home.path().to_path_buf().abs();
@@ -7006,11 +7036,13 @@ async fn local_daemon_registers_approval_gated_mcp_tools_for_both_start_paths_sc
         /*failed_thread_name*/ None,
     ))
     .await?;
+    let sender = app.app_event_tx.for_backend(app_server.backend_id());
+    app.backend_registry.cloud_task_routing = sender.cloud_task_routing.clone();
     Box::pin(app_server.start_dynamic_tool_mcp(
         app.config.clone(),
         /*source_config*/ Default::default(),
         /*workspace_enabled*/ false,
-        app.app_event_tx.clone(),
+        sender,
         app.dynamic_tool_status_updates.clone(),
     ))
     .await?;
@@ -7086,6 +7118,15 @@ async fn local_daemon_registers_approval_gated_mcp_tools_for_both_start_paths_sc
         }
     }
 
+    let server_config =
+        |params: &serde_json::Value| params["config"]["mcp_servers.codex_tui"].clone();
+    let token = |params: &serde_json::Value| {
+        server_config(params)["http_headers"]["Authorization"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert!(token(&starts[0]) != token(&starts[1]));
     let mcp_url = starts[0]["config"]["mcp_servers.codex_tui"]["url"]
         .as_str()
         .expect("MCP server URL");
@@ -7114,10 +7155,7 @@ async fn local_daemon_registers_approval_gated_mcp_tools_for_both_start_paths_sc
     let resumed = recorded_params(&requests, "thread/resume")
         .pop()
         .expect("resumed task request");
-    assert_eq!(
-        resumed["config"]["mcp_servers.codex_tui"],
-        starts[0]["config"]["mcp_servers.codex_tui"]
-    );
+    assert!(token(&resumed) != token(&starts[0]));
     let mut attachment = app_server.attachment_view(delegation_source);
     Box::pin(attachment.resume_thread(
         &app.local_settings,
@@ -7129,28 +7167,19 @@ async fn local_daemon_registers_approval_gated_mcp_tools_for_both_start_paths_sc
     let reattached = recorded_params(&requests, "thread/resume")
         .pop()
         .expect("reattached task request");
-    assert_eq!(
-        reattached["config"]["mcp_servers.codex_tui"],
-        starts[0]["config"]["mcp_servers.codex_tui"]
-    );
+    assert!(server_config(&reattached) == server_config(&resumed));
     Box::pin(app_server.fork_thread(&app.local_settings, app.config.clone(), delegation_source))
         .await?;
     let forked = recorded_params(&requests, "thread/fork")
         .pop()
         .expect("forked task request");
-    assert_eq!(
-        forked["config"]["mcp_servers.codex_tui"],
-        starts[0]["config"]["mcp_servers.codex_tui"]
-    );
-    let authorization =
-        starts[0]["config"]["mcp_servers.codex_tui"]["http_headers"]["Authorization"]
-            .as_str()
-            .expect("MCP bearer token");
+    assert!(token(&forked) != token(&resumed));
+    let authorization = token(&resumed);
     let client = codex_http_client::HttpClientBuilder::new().build_direct()?;
-    let call_tool = |id: u32, tool: &'static str, arguments: serde_json::Value| {
+    let call_as = |id: u32, caller: ThreadId, tool: &'static str, arguments: serde_json::Value| {
         client
             .post(mcp_url)
-            .header("Authorization", authorization)
+            .header("Authorization", &authorization)
             .header("Accept", "application/json, text/event-stream")
             .header("MCP-Protocol-Version", "2026-07-28")
             .header("MCP-Method", "tools/call")
@@ -7163,13 +7192,61 @@ async fn local_daemon_registers_approval_gated_mcp_tools_for_both_start_paths_sc
                     "name": tool,
                     "arguments": arguments,
                     "_meta": {
-                        "threadId": delegation_source,
+                        "threadId": caller,
                         "io.modelcontextprotocol/protocolVersion": "2026-07-28",
                         "io.modelcontextprotocol/clientCapabilities": {}
                     }
                 }
             }))
     };
+    // The credential belongs to delegation_source. Claiming the other legitimate
+    // local caller in MCP metadata must fail before the app looks up its grants.
+    let forged = call_as(
+        4,
+        thread_id,
+        "read_thread",
+        serde_json::json!({"threadId": startup.session.thread_id}),
+    )
+    .send()
+    .await?
+    .text()
+    .await?;
+    assert!(forged.contains("Unverified task caller"), "{forged}");
+    let call_tool = |id, tool, arguments| call_as(id, delegation_source, tool, arguments);
+    let valid = call_tool(5, "read_thread", serde_json::json!({"threadId": thread_id}))
+        .send()
+        .await?
+        .text()
+        .await?;
+    assert!(valid.contains("schemaVersion"), "{valid}");
+    // The UI loop isn't draining events (as when an external editor has focus).
+    // A local-only read must not enqueue a Cloud lookup and wait for its timeout.
+    assert!(
+        !std::iter::from_fn(|| events.try_recv().ok())
+            .any(|event| matches!(event, AppEvent::ResolveCloudTaskRead { .. }))
+    );
+    let (cloud, _commands, _inbox) = crate::app::agents_overview::tests::overview_session_stub(
+        crate::backend_id::BackendId::new(),
+        crate::ThreadParamsMode::Cloud,
+    );
+    app.backend_registry.connect(&cloud);
+    let read = call_tool(6, "read_thread", serde_json::json!({"threadId": thread_id})).send();
+    let (response, ()) = tokio::join!(read, async {
+        let Some(AppEvent::ResolveCloudTaskRead {
+            caller,
+            target,
+            reply,
+            ..
+        }) = events.recv().await
+        else {
+            panic!("expected routing after discovery");
+        };
+        assert_eq!(caller, app_server.backend_id().thread(delegation_source));
+        assert_eq!(target, thread_id);
+        assert!(reply.send(Ok(None)).is_ok());
+    });
+    assert!(response?.text().await?.contains("schemaVersion"));
+    app.backend_registry.disconnect(cloud.backend_id());
     let transport = app_server.thread_tool_transport();
     let crate::dynamic_tools_mcp::ThreadToolTransport::Mcp(tool_server) = &transport else {
         panic!("expected the daemon task-tool bridge");
@@ -7252,10 +7329,7 @@ async fn local_daemon_registers_approval_gated_mcp_tools_for_both_start_paths_sc
         .expect("MCP child thread/start request");
     assert_eq!(child["dynamicTools"], serde_json::Value::Null);
     assert!(child["config"]["web_search"].is_null());
-    assert_eq!(
-        child["config"]["mcp_servers.codex_tui"],
-        starts[0]["config"]["mcp_servers.codex_tui"]
-    );
+    assert!(token(&child) != authorization);
     // Fork another task: this synthetic MCP call has no active turn to cut before.
     let fork_source =
         create_history_rollout(&app.config, ThreadHistoryMode::Legacy, "Task to fork")?;
@@ -7296,10 +7370,7 @@ async fn local_daemon_registers_approval_gated_mcp_tools_for_both_start_paths_sc
     let forked = recorded_params(&requests, "thread/fork")
         .pop()
         .expect("MCP-created fork request");
-    assert_eq!(
-        forked["config"]["mcp_servers.codex_tui"],
-        starts[0]["config"]["mcp_servers.codex_tui"]
-    );
+    assert!(token(&forked) != authorization && token(&forked) != token(&child));
 
     app_server.shutdown().await?;
     proxy.await??;
@@ -8505,7 +8576,7 @@ async fn remote_legacy_history_start_negotiates_once_for_resume_and_fork() -> Re
         codex_app_server_protocol::ThreadStartParams::default(),
         app.config.features.get().clone(),
         status_updates,
-        /*app_event_tx*/ None,
+        /*origin*/ None,
     )
     .await;
     assert!(response.success, "{response:?}");

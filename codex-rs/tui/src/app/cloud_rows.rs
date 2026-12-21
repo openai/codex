@@ -14,6 +14,7 @@ use crate::reactive::Task;
 use codex_app_server_client::AppServerEvent;
 use codex_app_server_client::CloudRecoverySignInChanged;
 use codex_app_server_client::CloudRequestHandle;
+use codex_app_server_protocol::AccountUpdateReason;
 use codex_app_server_protocol::ThreadStatus::Idle;
 use std::task::Poll;
 use tokio::sync::OnceCell;
@@ -193,7 +194,9 @@ impl App {
             AppServerEvent::Disconnected { .. } | AppServerEvent::Lagged { .. } => true,
             AppServerEvent::ServerNotification(n)
             | AppServerEvent::CloudInventoryChanged(Some(n)) => {
-                matches!(n.as_ref(), ServerNotification::AccountUpdated(_))
+                // Routing discovery finishes for the current owner. It doesn't revoke reads.
+                matches!(n.as_ref(), ServerNotification::AccountUpdated(update)
+                    if update.reason != Some(AccountUpdateReason::WorkspaceRoutingReady))
             }
             _ => false,
         };

@@ -8,13 +8,6 @@ use chrono::Local;
 use chrono::NaiveDate;
 use chrono::Utc;
 use codex_app_server_client::AppServerRequestHandle;
-use codex_app_server_protocol::Account;
-use codex_app_server_protocol::AccountSessionsListParams;
-use codex_app_server_protocol::AccountSessionsResponse;
-use codex_app_server_protocol::ClientRequest;
-use codex_app_server_protocol::GetAccountParams;
-use codex_app_server_protocol::GetAccountResponse;
-use codex_app_server_protocol::RequestId;
 use codex_protocol::ThreadId;
 use codex_protocol::items::TurnItem;
 use codex_protocol::protocol::EventMsg;
@@ -130,48 +123,8 @@ enum Submission {
 
 // The local daemon may be using a different login from the one saved on disk.
 pub(super) async fn account(server: &AppServerRequestHandle) -> Option<LocalHistoryAccount> {
-    let request_id = || RequestId::String(format!("year-recap-{}", uuid::Uuid::new_v4()));
-    // The daemon verifies the active managed login without fetching workspace metadata.
-    let sessions = server
-        .request_typed::<AccountSessionsResponse>(ClientRequest::AccountSessionsList {
-            request_id: request_id(),
-            params: AccountSessionsListParams {
-                refresh_workspace_metadata: false,
-            },
-        })
-        .await;
-    let (user_id, account_id) = if let Ok(list) = sessions
-        && let Some(active) = list.active_session_id
-        && let Some(session) = list
-            .sessions
-            .into_iter()
-            .find(|s| s.is_active && s.session_id == active)
-        && let (Some(user), Some(workspace)) =
-            (session.user_id, session.selected_workspace_account_id)
-    {
-        (user, workspace)
-    } else {
-        // External logins and older daemons may not expose a managed session.
-        let response: GetAccountResponse = server
-            .request_typed(ClientRequest::GetAccount {
-                request_id: request_id(),
-                params: GetAccountParams {
-                    refresh_token: false,
-                },
-            })
-            .await
-            .ok()?;
-        let Some(Account::Chatgpt { .. }) = response.account else {
-            return None;
-        };
-        (
-            response.user_id?,
-            response.workspace_routing?.chatgpt_account_id,
-        )
-    };
-    if user_id.trim().is_empty() || account_id.trim().is_empty() {
-        return None;
-    }
+    let (user_id, account_id) =
+        crate::app_server_session::account::local_chatgpt_identity(server).await?;
     Some(LocalHistoryAccount {
         user_id: Some(user_id),
         account_id: Some(account_id),

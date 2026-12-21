@@ -45,6 +45,8 @@
 //!
 //! By default, `@` lists plugins, filesystem entries, and skills. Skills are hidden when their
 //! owning plugin is listed. `$` lists individual skills and apps, but not plugins.
+//! `@` finds Cloud chats from Cloud and local chats with task tools. Sources refresh
+//! separately. Losing Cloud access clears only Cloud results.
 //! Cloud threads link hosted and built-in skills and complete other ChatGPT skills as plain `$name` text.
 //! Disabling `mentions_v2` restores file-only `@` search and adds plugins back to `$`.
 //! Confirmed `$` selections and dispatched slash commands rank future matches within each
@@ -987,7 +989,11 @@ impl ChatComposer {
     pub(crate) fn set_task_mentions_enabled(&mut self, enabled: bool) {
         self.task_mentions = enabled.then(Vec::new);
         self.refresh_mentions_v2_popup_candidates();
-        // Reselecting an editor resumes its open search.
+        self.restart_open_search();
+    }
+
+    // Reselecting an editor or discovering a backend can change the available sources.
+    pub(super) fn restart_open_search(&self) {
         if matches!(
             self.popups.active,
             ActivePopup::File(_) | ActivePopup::MentionV2(_)
@@ -1003,10 +1009,11 @@ impl ChatComposer {
 
     pub(crate) fn on_task_search_result(
         &mut self,
-        query: &str,
-        mut matches: Vec<crate::task_mentions::TaskMention>,
+        query: Option<&str>,
+        cloud: bool,
+        matches: Vec<crate::task_mentions::TaskMention>,
     ) {
-        if self.current_mentions_v2_token().as_deref() != Some(query) {
+        if query.is_some() && self.current_mentions_v2_token().as_deref() != query {
             return;
         }
         let mentioned_ids = self
@@ -1015,14 +1022,10 @@ impl ChatComposer {
             .filter_map(|(id, _, _)| self.draft.mention_bindings.get(&id))
             .filter_map(|binding| crate::task_mentions::valid_thread_path(&binding.path))
             .collect::<std::collections::HashSet<_>>();
-        matches.retain(|task| {
-            mentioned_ids.len() < crate::task_mentions::MAX_REFERENCED_TASKS
-                && !mentioned_ids.contains(task.thread_id.as_str())
-        });
-        let Some(task_mentions) = &mut self.task_mentions else {
+        let Some(tasks) = &mut self.task_mentions else {
             return;
         };
-        *task_mentions = matches;
+        crate::task_mentions::merge_search_results(tasks, matches, cloud, &mentioned_ids);
         self.refresh_mentions_v2_popup_candidates();
     }
 
@@ -4383,6 +4386,12 @@ impl ChatComposer {
         }
 
         self.popups.active_plugin_query = Some('@');
+        if (query.is_empty() || !matches!(self.popups.active, ActivePopup::MentionV2(_)))
+            && let Some(tasks) = &mut self.task_mentions
+        {
+            tasks.clear();
+            self.refresh_mentions_v2_popup_candidates();
+        }
         if query.is_empty() {
             self.app_event_tx
                 .send(AppEvent::StartFileSearch(String::new()));
@@ -7875,7 +7884,8 @@ mod tests {
                     composer.set_task_mentions_enabled(/*enabled*/ true);
                     composer.set_text_content("@migr".to_string(), Vec::new(), Vec::new());
                     composer.on_task_search_result(
-                        "migr",
+                        Some("migr"),
+                        /*cloud*/ true,
                         vec![
                             crate::task_mentions::TaskMention {
                                 thread_id: "task-123".to_string(),
@@ -7903,7 +7913,7 @@ mod tests {
                         assert!(matches!(composer.mention_bindings().as_slice(),
                             [MentionBinding { mention, path, .. }]
                                 if mention == "Review database migration"
-                                    && path == "thread://task-123"));
+                                    && path == "thread://cloud/task-123"));
                         assert!(composer.task_mentions.as_ref().is_some_and(Vec::is_empty));
                         let area = Rect::new(0, 0, 40, 5);
                         let mut buf = Buffer::empty(area);
@@ -7912,67 +7922,6 @@ mod tests {
                     }
                 },
             );
-        }
-    }
-
-    #[test]
-    fn task_mention_titles_are_normalized_and_bounded_before_insertion() {
-        let (mut composer, _rx) = new_test_composer();
-        composer.set_mentions_v2_enabled(/*enabled*/ true);
-        composer.set_task_mentions_enabled(/*enabled*/ true);
-        composer.set_text_content("@task".to_string(), Vec::new(), Vec::new());
-        let task = crate::task_mentions::TaskMention {
-            thread_id: "task-123".to_string(),
-            title: format!("task\n\t{}é{}", "a".repeat(154), "é".repeat(200)),
-            label_style: crate::thread_label::ThreadLabelStyle::Plain,
-            cwd: "/workspace/project".to_string(),
-        };
-        composer.on_task_search_result("task", vec![task.clone()]);
-        composer.handle_key_event(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-
-        assert_eq!(
-            composer.mention_bindings(),
-            vec![MentionBinding {
-                sigil: '@',
-                mention: format!("task {}é", "a".repeat(154)),
-                path: "thread://task-123".to_string(),
-            }]
-        );
-        composer.draft.textarea.set_text_clearing_elements("@task");
-        composer.sync_popups();
-        composer.on_task_search_result("task", vec![task]);
-        assert!(matches!(&composer.popups.active,
-            ActivePopup::MentionV2(popup) if popup.selected().is_some()));
-
-        for (plugin_path, legacy_structured) in [
-            ("plugin://sample@test", false),
-            ("plugin://plugins~Plugin_sample", false),
-            ("plugin://plugins~Plugin_sample", true),
-        ] {
-            let plugin = if legacy_structured {
-                "@sample".into()
-            } else {
-                format!("[@sample]({plugin_path})")
-            };
-            let mut history =
-                HistoryEntry::new(format!("{plugin} @sample [@sample](thread://task-123)x"));
-            let expected = [plugin_path, "thread://task-123"].map(|path| MentionBinding {
-                sigil: '@',
-                mention: "sample".into(),
-                path: path.into(),
-            });
-            if legacy_structured {
-                history.mention_bindings.insert(0, expected[0].clone());
-            }
-            composer.set_text_content_with_mention_bindings(
-                history.text,
-                history.text_elements,
-                Vec::new(),
-                history.mention_bindings,
-            );
-            assert_eq!(composer.mention_bindings(), expected);
-            let elements = composer.draft.textarea.text_element_snapshots();
-            assert_eq!(elements[1].range.start, "@sample @sample ".len());
         }
     }
 

@@ -19,6 +19,9 @@ use codex_utils_path_uri::PathConvention;
 use codex_utils_path_uri::Platform;
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 use uuid::Uuid;
 
 #[derive(Default)]
@@ -27,6 +30,9 @@ pub(super) struct BackendRegistry {
     cloud_backends: HashSet<BackendId>,
     connections: HashMap<BackendId, AppServerRequestHandle>,
     cloud_skills: HashMap<BackendId, CloudAccountSkills>,
+    /// Only the registry owns this login. Resetting it revokes pending results and reads.
+    pub(super) cloud_task_epoch: Arc<()>,
+    pub(super) cloud_task_routing: Arc<AtomicBool>,
 }
 
 /// Lives until the connection loses access. A refresh may overlap a usable list,
@@ -70,10 +76,14 @@ impl BackendRegistry {
     pub(super) fn connect(&mut self, session: &AppServerSession) {
         self.connections
             .insert(session.backend_id(), session.request_handle());
+        self.cloud_task_routing
+            .store(self.connected_cloud_owner().is_some(), Ordering::Relaxed);
     }
 
     pub(super) fn disconnect(&mut self, owner: BackendId) {
         self.connections.remove(&owner);
+        self.cloud_task_routing
+            .store(self.connected_cloud_owner().is_some(), Ordering::Relaxed);
     }
 
     pub(super) fn connected_backends(&self) -> impl Iterator<Item = BackendId> + '_ {
@@ -218,6 +228,20 @@ impl App {
 
     /// Retire all account state before updating editors. Late replies can no longer match.
     pub(super) fn cloud_account_access_lost(&mut self, owner: BackendId) {
+        // Local and Cloud sessions share the saved login. Either can report a change.
+        if self.backend_registry.connected_cloud_owner().is_some() {
+            self.backend_registry.cloud_task_epoch = Default::default();
+            for (_, view) in self
+                .thread_views
+                .iter_including_voice_mut(&mut self.background_voice)
+            {
+                view.chat_widget.on_task_search_result(
+                    /*query*/ None,
+                    /*cloud*/ true,
+                    Vec::new(),
+                );
+            }
+        }
         if self.backend_registry.cloud_skills.remove(&owner).is_some() {
             self.publish_cloud_account_skills(owner);
         }
@@ -260,7 +284,7 @@ impl App {
                 }
             }
             Err(error) => {
-                self.cloud_account_access_lost(owner);
+                self.invalidate_cloud_account_skills(owner);
                 tracing::warn!("{error}");
             }
         }
@@ -311,6 +335,7 @@ impl App {
         }
         self.backend_registry
             .connect(backends.session_at(backends.registered_slot(owner)));
+        self.chat_widget.on_cloud_tasks_available();
         if (self.agents_overview.workspace.is_open() || self.agents_overview_present())
             && let Some(handle) = self.backend_registry.request_handle(owner)
         {

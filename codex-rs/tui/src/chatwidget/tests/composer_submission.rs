@@ -3550,6 +3550,33 @@ fn task_and_plugin_mentions_with_same_name_keep_prompt_order() {
         mention_bindings_from_user_inputs(&items)
     );
 
+    // A recalled Cloud link is plain text, even alongside an identical local label.
+    let cloud = "[@same](thread://cloud/task-456)";
+    let replay = [UserInput::Text {
+        text: format!("{cloud} {task}"),
+        text_elements: [
+            0..cloud.len(),
+            cloud.len() + 1..cloud.len() + 1 + task.len(),
+        ]
+        .map(|range| TextElement::new(range.into(), Some("@same".into())).into())
+        .into(),
+    }];
+    assert_eq!(
+        ChatWidget::user_message_display_from_inputs(&replay).message,
+        "@same @same"
+    );
+    assert_eq!(
+        recalled_mentions(&replay),
+        (
+            vec![MentionBinding {
+                sigil: '@',
+                mention: "same".into(),
+                path: "thread://task-123".into(),
+            }],
+            vec![TextElement::new((6..11).into(), Some("@same".into()))],
+        )
+    );
+
     // Either old selection could have lost its ID. Only the explicit link is unambiguous.
     let linked = "[@same](plugin://other@test)";
     let ambiguous = [
@@ -3613,10 +3640,24 @@ fn task_and_plugin_mentions_with_same_name_keep_prompt_order() {
 
 #[tokio::test]
 async fn task_mention_submission_and_transcript_preserve_the_visible_title() {
-    for enabled in [false, true] {
+    use crate::ThreadParamsMode;
+    let mut local_transcript = None;
+    let local = "thread://task-123";
+    let cloud = "thread://cloud/task-123";
+    for (mode, local_tools, provider, path, supported) in [
+        (ThreadParamsMode::Embedded, false, "openai", local, false),
+        (ThreadParamsMode::Embedded, true, "ollama", local, true),
+        (ThreadParamsMode::Embedded, true, "openai", cloud, true),
+        (ThreadParamsMode::Embedded, true, "ollama", cloud, false),
+        (ThreadParamsMode::Cloud, false, "hosted", cloud, true),
+        (ThreadParamsMode::Cloud, false, "hosted", local, false),
+        (ThreadParamsMode::Remote, true, "openai", cloud, false),
+    ] {
         let (mut chat, mut events, mut ops) = make_chatwidget_manual(/*model_override*/ None).await;
         chat.thread_id = Some(ThreadId::new());
-        chat.set_task_mentions_enabled(enabled);
+        chat.thread_params_mode = mode;
+        chat.config.model_provider_id = provider.into();
+        chat.set_task_mentions_enabled(local_tools);
         let title = "Review database migration";
         chat.submit_user_message(UserMessage {
             text: format!("Inspect @{title}"),
@@ -3629,14 +3670,14 @@ async fn task_mention_submission_and_transcript_preserve_the_visible_title() {
             mention_bindings: vec![MentionBinding {
                 sigil: '@',
                 mention: title.to_string(),
-                path: "thread://task-123".to_string(),
+                path: path.to_string(),
             }],
         });
 
         let Op::UserTurn { items, .. } = next_submit_op(&mut ops) else {
             panic!("expected user turn");
         };
-        if !enabled {
+        if !supported {
             assert!(matches!(items.as_slice(), [UserInput::Text { text, .. }]
                 if text == "Inspect @Review database migration"));
             continue;
@@ -3644,14 +3685,18 @@ async fn task_mention_submission_and_transcript_preserve_the_visible_title() {
         assert!(matches!(items.as_slice(), [UserInput::Text { text, .. }]
             if text.contains("MUST call `read_thread`")
                 && text.contains("\"threadId\":\"task-123\"")
-                && text.ends_with("Inspect [@Review database migration](thread://task-123)")));
+                && text.ends_with(&format!("Inspect [@Review database migration]({path})"))));
         assert_eq!(
             mention_bindings_from_user_inputs(&items),
-            vec![MentionBinding {
-                sigil: '@',
-                mention: title.to_string(),
-                path: "thread://task-123".to_string(),
-            }]
+            if path == cloud {
+                Vec::new()
+            } else {
+                vec![MentionBinding {
+                    sigil: '@',
+                    mention: title.to_string(),
+                    path: path.to_string(),
+                }]
+            }
         );
         complete_user_message_for_inputs(&mut chat, "user-task-reference", items);
         let rendered = drain_insert_history(&mut events)
@@ -3660,7 +3705,127 @@ async fn task_mention_submission_and_transcript_preserve_the_visible_title() {
             .map(|line| line.to_string())
             .collect::<Vec<_>>()
             .join("\n");
-        assert_chatwidget_snapshot!("task_mention_transcript", rendered);
+        if path == cloud {
+            assert_eq!(Some(rendered), local_transcript);
+        } else {
+            assert_chatwidget_snapshot!("task_mention_transcript", rendered);
+            local_transcript = Some(rendered);
+        }
+    }
+}
+
+#[tokio::test]
+async fn switching_task_hosts_keeps_only_the_supported_reference_at_its_original_position() {
+    use crate::ThreadParamsMode;
+    let cloud_id = ThreadId::new();
+    let cloud = format!("thread://cloud/{cloud_id}");
+    let local = "thread://selected";
+    let nested = "Review [@Match](plugin://match@local) and [@Plan](thread://plan)";
+    for (mode, title, first, second, expected) in [
+        (
+            ThreadParamsMode::Cloud,
+            "Match",
+            local,
+            cloud.as_str(),
+            format!("Ignore @Match and summarize [@Match]({cloud})"),
+        ),
+        (
+            ThreadParamsMode::Embedded,
+            "Match",
+            cloud.as_str(),
+            local,
+            format!("Ignore @Match and summarize [@Match]({local})"),
+        ),
+        (
+            ThreadParamsMode::Embedded,
+            nested,
+            cloud.as_str(),
+            local,
+            format!(
+                "Ignore @Review ［@Match]（plugin://match@local) and ［@Plan]（thread://plan) and summarize [@Match]({local})"
+            ),
+        ),
+    ] {
+        let (mut chat, mut events, mut ops) = make_chatwidget_manual(/*model_override*/ None).await;
+        chat.thread_id = Some(ThreadId::new());
+        chat.thread_params_mode = mode;
+        chat.config.model_provider_id = "ollama".into();
+        chat.set_task_mentions_enabled(/*task_tools_available*/ true);
+        let text = format!("Ignore @{title} and summarize @Match");
+        let last = text.len() - "@Match".len();
+        chat.submit_user_message(UserMessage {
+            text_elements: vec![
+                TextElement::new(
+                    ("Ignore ".len().."Ignore @".len() + title.len()).into(),
+                    Some(format!("@{title}")),
+                ),
+                TextElement::new((last..text.len()).into(), Some("@Match".into())),
+            ],
+            mention_bindings: [(title, first), ("Match", second)]
+                .into_iter()
+                .map(|(name, path)| MentionBinding {
+                    sigil: '@',
+                    mention: name.into(),
+                    path: path.into(),
+                })
+                .collect(),
+            ..UserMessage::from(text.clone())
+        });
+        let Op::UserTurn {
+            items,
+            selected_cloud_threads,
+            ..
+        } = next_submit_op(&mut ops)
+        else {
+            panic!("expected user turn");
+        };
+        let [
+            UserInput::Text {
+                text: wire,
+                text_elements,
+            },
+        ] = items.as_slice()
+        else {
+            panic!("expected only a text input");
+        };
+        assert!(wire.ends_with(&expected), "{wire}");
+        assert!(
+            codex_skills::extract_tool_mentions_with_sigil(wire, '@')
+                .paths()
+                .all(|path| !path.starts_with("plugin://"))
+        );
+        let [element] = text_elements.as_slice() else {
+            panic!("expected only the supported reference");
+        };
+        assert_eq!(
+            &wire[element.byte_range.start..element.byte_range.end],
+            format!("[@Match]({second})")
+        );
+        let saved = std::iter::from_fn(|| events.try_recv().ok())
+            .find_map(|event| match event {
+                AppEvent::AppendMessageHistoryEntry { text, .. } => Some(text),
+                _ => None,
+            })
+            .unwrap();
+        let history = crate::mention_codec::decode_history_mentions_with_at_mentions(
+            &saved, /*at_mentions_enabled*/ true,
+        );
+        if mode == ThreadParamsMode::Cloud {
+            assert_eq!(selected_cloud_threads, [cloud_id]);
+            assert_eq!(saved, text);
+            assert!(history.mentions.is_empty());
+        } else {
+            assert!(selected_cloud_threads.is_empty());
+            assert_eq!(saved, expected);
+            assert_eq!(
+                history.mentions,
+                [LinkedMention {
+                    sigil: '@',
+                    mention: "Match".into(),
+                    path: local.into()
+                }]
+            );
+        }
     }
 }
 

@@ -20,6 +20,7 @@ pub(super) async fn try_submit_user_turn(
         items,
         cloud_submission,
         client_user_message_id,
+        selected_cloud_threads,
         ..
     } = op
     else {
@@ -86,11 +87,39 @@ pub(super) async fn try_submit_user_turn(
             }
         }
     }
-    if active != original_active
+    let has_selection = is_user_prompt
+        && !selected_cloud_threads.is_empty()
+        && app_server.thread_params_mode() == crate::ThreadParamsMode::Embedded;
+    if (has_selection || active != original_active)
         && let Some(channel) = app.threads.thread_event_channels.get(&thread_id)
     {
         let mut store = channel.store.lock().await;
-        if store.active_turn_id() == original_active.as_deref() {
+        if has_selection {
+            let receipts = app.cloud_task_receipts(thread_id);
+            match &result {
+                Ok((
+                    UserMessageAdmission::StartResponse(id) | UserMessageAdmission::Steered(id),
+                    _,
+                )) => {
+                    store.cloud_reads.record(
+                        client_user_message_id,
+                        selected_cloud_threads,
+                        Some(id),
+                        receipts,
+                    );
+                }
+                Err(UserMessageSubmissionFailure::Unconfirmed { .. }) => {
+                    store.cloud_reads.record(
+                        client_user_message_id,
+                        selected_cloud_threads,
+                        /*turn_id*/ None,
+                        receipts,
+                    );
+                }
+                _ => {}
+            }
+        }
+        if active != original_active && store.active_turn_id() == original_active.as_deref() {
             if let Some(active) = active {
                 store.set_active_turn_id(active);
             } else {
