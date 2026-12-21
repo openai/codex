@@ -14,6 +14,8 @@ pub(super) fn collect(image: ImageGenerationItem, records: &mut Records) {
     records.push(ThreadTurnMetadataRecord::GeneratedImage(
         ThreadTurnMetadataGeneratedImage {
             file_id,
+            image_ref: None,
+            generation_id: image.generation_id,
             status: image.status,
             saved_path: image.saved_path,
             saved_path_uri: image.saved_path_uri,

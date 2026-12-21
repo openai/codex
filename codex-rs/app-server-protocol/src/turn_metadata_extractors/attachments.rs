@@ -26,12 +26,15 @@ pub(super) fn collect(
             _ if in_summary => continue,
             UserInput::Image {
                 image: ImageReference::Inline { url },
-                ..
-            } if url
-                .get(.."data:".len())
-                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("data:")) =>
+                detail,
+            } if codex_rollout::is_rollout_image_reference(url.as_bytes())
+                || url
+                    .get(.."data:".len())
+                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case("data:")) =>
             {
                 ThreadTurnMetadataRecord::SteerInlineImage {
+                    image_ref: None,
+                    detail,
                     content_index,
                     client_id: client_id.take(),
                 }

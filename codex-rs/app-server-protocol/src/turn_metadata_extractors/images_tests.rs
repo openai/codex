@@ -23,6 +23,7 @@ fn generated_image_preserves_prompt_presence_without_prompt_or_pixels() {
             to_value(extract(image, /*in_summary*/ false)).unwrap(),
             json!([{
                 "type": "generatedImage", "status": "completed", "fileId": null,
+                "generationId": "gen",
                 "savedPath": null, "savedPathUri": "env://build/work/image.png",
                 "hasPanoramaPrompt": panorama, "failure": null,
                 "transparentBackground": null

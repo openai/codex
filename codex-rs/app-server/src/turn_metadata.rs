@@ -93,7 +93,7 @@ impl TurnCache {
         completion: Option<(i64, Option<i64>)>,
     ) -> Result<()> {
         let first_batch = turn.count == (items.len() + turn.patches.len()) as i64;
-        let mut contributions = worker::extract_item_metadata(items).await?;
+        let mut contributions = worker::extract_item_metadata(items, &turn.id).await?;
         // History ordinals are nonnegative. A private row never matches a read.
         let (position, answer) = completion.unwrap_or((-1, None));
         if completion.is_some() && !turn.patches.is_empty() {

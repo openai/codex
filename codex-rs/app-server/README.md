@@ -123,6 +123,13 @@ Each entry contains `turnId`, a nullable `sourceItemId`, `firstSeenOrdinal`
 and a typed `record`. One item can produce several entries across pages.
 Use `thread/items/read` with the source item ID for details.
 
+New `steerInlineImage` and `generatedImage` records can include an `imageRef`
+with the same coordinates and optional dimensions as deferred history items.
+Pass its coordinates and the thread ID to `thread/images/read` for the original
+pixels. Older records lack the reference and can still require an item read.
+The `deferImages` request option controls images in the summary's items.
+Metadata records never include inline image pixels.
+
 A `fileEdits` record carries one patch's ordered paths and preceding command
 working directory. Only a file's last occurrence carries its net added and
 removed lines. Both counts are null for a full revert. Missing or ambiguous

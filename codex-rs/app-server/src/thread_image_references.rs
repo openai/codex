@@ -46,13 +46,13 @@ fn is_deferrable_image(input: &UserInput) -> bool {
 /// Listing and reading must agree on eligible images and their attachment positions.
 /// For example, in `[text, file-backed image, inline image]`, the inline image
 /// has content index `2` and uses attachment index `1` in its source key.
-struct InputWithAttachmentIndex {
+struct InputWithAttachmentIndex<T> {
     attachment_index: usize,
-    input: UserInput,
+    input: T,
 }
 
-impl InputWithAttachmentIndex {
-    fn from_content(content: Vec<UserInput>) -> impl Iterator<Item = Self> {
+impl<T: std::borrow::Borrow<UserInput>> InputWithAttachmentIndex<T> {
+    fn from_content(content: impl IntoIterator<Item = T>) -> impl Iterator<Item = Self> {
         let mut attachment_index = 0;
         content.into_iter().map(move |input| {
             let entry = Self {
@@ -61,13 +61,37 @@ impl InputWithAttachmentIndex {
             };
             // File IDs, paths and remote URLs keep their original attachment slots.
             if matches!(
-                entry.input,
+                entry.input.borrow(),
                 UserInput::Image { .. } | UserInput::LocalImage { .. }
             ) {
                 attachment_index += 1;
             }
             entry
         })
+    }
+
+    fn reference(
+        &self,
+        turn_id: &str,
+        id: &str,
+        index: usize,
+        client_id: Option<&str>,
+    ) -> Option<ThreadImageRef> {
+        let UserInput::Image {
+            image: ImageReference::Inline { url },
+            ..
+        } = self.input.borrow()
+        else {
+            return None;
+        };
+        image_ref(
+            turn_id,
+            id,
+            index.try_into().ok()?,
+            url,
+            image_body,
+            self.source_key(client_id),
+        )
     }
 
     fn source_key(&self, client_id: Option<&str>) -> Option<String> {
@@ -122,6 +146,38 @@ fn image_ref(
     })
 }
 
+fn generated_ref(turn_id: &str, id: &str, result: &str) -> Option<ThreadImageRef> {
+    image_ref(
+        turn_id,
+        id,
+        /*index*/ 0,
+        result,
+        generated_body,
+        /*source_key*/ None,
+    )
+}
+
+/// The opening prompt already travels in the summary. Other images need the
+/// same public coordinates as an item read, without retaining their pixels.
+pub(crate) fn metadata_refs(turn_id: &str, item: &ThreadItemPayload) -> Vec<ThreadImageRef> {
+    match item {
+        ThreadItemPayload::UserMessage {
+            id,
+            client_id,
+            content,
+        } => InputWithAttachmentIndex::from_content(content)
+            .enumerate()
+            .filter_map(|(index, entry)| entry.reference(turn_id, id, index, client_id.as_deref()))
+            .collect(),
+        ThreadItemPayload::ImageGeneration(ImageGenerationItem {
+            id,
+            image: GeneratedImageRef::Inline { result },
+            ..
+        }) => generated_ref(turn_id, id, result).into_iter().collect(),
+        _ => Vec::new(),
+    }
+}
+
 fn project_item(turn_id: &str, item: ThreadItem) -> ThreadListItem {
     let payload = match item.payload {
         ThreadItemPayload::UserMessage {
@@ -132,19 +188,9 @@ fn project_item(turn_id: &str, item: ThreadItem) -> ThreadListItem {
             let content = InputWithAttachmentIndex::from_content(content)
                 .enumerate()
                 .map(|(index, entry)| {
-                    if let UserInput::Image {
-                        image: ImageReference::Inline { url },
-                        detail,
-                    } = &entry.input
-                        && let Ok(index) = u32::try_from(index)
-                        && let Some(image_ref) = image_ref(
-                            turn_id,
-                            &id,
-                            index,
-                            url,
-                            image_body,
-                            entry.source_key(client_id.as_deref()),
-                        )
+                    if let UserInput::Image { detail, .. } = &entry.input
+                        && let Some(image_ref) =
+                            entry.reference(turn_id, &id, index, client_id.as_deref())
                     {
                         return ThreadListInput::Deferred(DeferredImageInput::Image {
                             image_ref,
@@ -175,15 +221,7 @@ fn project_item(turn_id: &str, item: ThreadItem) -> ThreadListItem {
             imagegen_request_id: _,
             generation_id,
             image_metadata,
-        }) if let Some(image_ref) = image_ref(
-            turn_id,
-            &id,
-            /*index*/ 0,
-            result,
-            generated_body,
-            /*source_key*/ None,
-        ) =>
-        {
+        }) if let Some(image_ref) = generated_ref(turn_id, &id, result) => {
             DeferredImagePayload::ImageGeneration {
                 image_ref: Box::new(image_ref),
                 id,

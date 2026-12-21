@@ -1800,6 +1800,51 @@
       ],
       "type": "object"
     },
+    "ThreadImageRef": {
+      "properties": {
+        "height": {
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "index": {
+          "description": "Position in the full user content array, or zero for a generated image.",
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "itemId": {
+          "type": "string"
+        },
+        "sourceKey": {
+          "description": "Client message ID and zero-based image attachment position, if available.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "turnId": {
+          "type": "string"
+        },
+        "width": {
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "index",
+        "itemId",
+        "turnId"
+      ],
+      "type": "object"
+    },
     "ThreadItem": {
       "description": "A thread item and its recorded lifecycle times. The payload stays flat on the wire.",
       "oneOf": [
@@ -3300,7 +3345,7 @@
           "type": "object"
         },
         {
-          "description": "Read the original steering input at this index for preview bytes.",
+          "description": "Older records require reading the original steering input at this index.",
           "properties": {
             "clientId": {
               "description": "Original message ID supplied by the client, only at content index zero.",
@@ -3313,6 +3358,26 @@
               "format": "uint32",
               "minimum": 0.0,
               "type": "integer"
+            },
+            "detail": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/ImageDetail"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "imageRef": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/ThreadImageRef"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             },
             "type": {
               "enum": [
@@ -3367,10 +3432,27 @@
                 "null"
               ]
             },
+            "generationId": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "hasPanoramaPrompt": {
               "type": [
                 "boolean",
                 "null"
+              ]
+            },
+            "imageRef": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/ThreadImageRef"
+                },
+                {
+                  "type": "null"
+                }
               ]
             },
             "savedPath": {

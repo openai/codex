@@ -163,3 +163,50 @@ async fn reader_recovers_after_cache_creation_and_stays_available_during_writes(
     tx.rollback().await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn image_facts_keep_public_attachment_coordinates_without_pixels() -> Result<()> {
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j7n8AAAAASUVORK5CYII=";
+    let inputs = [
+        json!({"type":"userMessage","id":"steer","clientId":"upload","content":[
+            {"type":"text","text":"Compare"},
+            {"type":"image","fileId":"first"},
+            {"type":"image","url":format!("data:image/png;base64,{png}"),"detail":"high"}
+        ]}),
+        json!({"type":"imageGeneration","id":"generated","status":"completed","result":png}),
+        json!({"type":"userMessage","id":"long-client-id","clientId":"x".repeat(257),"content":[
+            {"type":"image","url":format!("data:image/png;base64,{png}")},
+            {"type":"image","url":format!("data:image/png;base64,{png}")}
+        ]}),
+    ];
+    let items = inputs
+        .into_iter()
+        .map(|value| {
+            Ok(TurnItem {
+                ordinal: 1,
+                in_summary: false,
+                payload: serde_json::from_value(value)?,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let facts = extract_item_metadata(items, "turn").await?;
+    let legacy: Vec<serde_json::Value> = serde_json::from_str(&facts[2].records)?;
+    assert_eq!(legacy.len(), 2);
+    assert!(
+        legacy
+            .iter()
+            .all(|r| r["type"] == "steerInlineImage" && r["imageRef"].is_null())
+    );
+    for (fact, index, key) in [(&facts[0], 2, Some("upload:1")), (&facts[1], 0, None)] {
+        assert!(!fact.records.contains(png));
+        let records: serde_json::Value = serde_json::from_str(&fact.records)?;
+        assert_eq!(
+            records[index]["imageRef"],
+            json!({
+                "turnId":"turn","itemId":fact.item_id,"index":index,
+                "width":1,"height":1,"sourceKey":key
+            })
+        );
+    }
+    Ok(())
+}

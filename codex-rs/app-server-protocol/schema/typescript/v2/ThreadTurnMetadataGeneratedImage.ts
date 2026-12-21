@@ -4,5 +4,6 @@
 import type { EnvironmentPathUri } from "../EnvironmentPathUri";
 import type { ImageGenerationFailure } from "../ImageGenerationFailure";
 import type { LegacyAppPathString } from "../LegacyAppPathString";
+import type { ThreadImageRef } from "./ThreadImageRef";
 
-export type ThreadTurnMetadataGeneratedImage = { status: string, fileId: string | null, savedPath: LegacyAppPathString | null, savedPathUri?: EnvironmentPathUri | null, hasPanoramaPrompt: boolean | null, failure: ImageGenerationFailure | null, transparentBackground: boolean | null, };
+export type ThreadTurnMetadataGeneratedImage = { imageRef?: ThreadImageRef, generationId?: string, status: string, fileId: string | null, savedPath: LegacyAppPathString | null, savedPathUri?: EnvironmentPathUri | null, hasPanoramaPrompt: boolean | null, failure: ImageGenerationFailure | null, transparentBackground: boolean | null, };

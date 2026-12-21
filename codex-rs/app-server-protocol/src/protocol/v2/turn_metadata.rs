@@ -108,8 +108,14 @@ pub enum ThreadTurnMetadataRecord {
     Reasoning,
     Commentary,
     Steer(ThreadTurnMetadataSteer),
-    /// Read the original steering input at this index for preview bytes.
+    /// Older records require reading the original steering input at this index.
     SteerInlineImage {
+        #[serde(rename = "imageRef", default, skip_serializing_if = "Option::is_none")]
+        #[ts(rename = "imageRef", optional)]
+        image_ref: Option<super::ThreadImageRef>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        detail: Option<codex_protocol::models::ImageDetail>,
         #[serde(rename = "contentIndex")]
         #[ts(rename = "contentIndex")]
         content_index: u32,
@@ -384,6 +390,12 @@ pub struct WebMcpCall {
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "v2/")]
 pub struct ThreadTurnMetadataGeneratedImage {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub image_ref: Option<super::ThreadImageRef>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub generation_id: Option<String>,
     pub status: String,
     pub file_id: Option<String>,
     pub saved_path: Option<LegacyAppPathString>,
