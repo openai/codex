@@ -974,12 +974,22 @@ jobs:
           fi
 
           rm -f "$dmg_path"
-          hdiutil create \
-            -volname "$volname" \
-            -srcfolder "$dmg_root" \
-            -format UDZO \
-            -ov \
-            "$dmg_path"
+          dmg_args=(create -volname "$volname" -srcfolder "$dmg_root" -format UDZO -ov "$dmg_path")
+          if output=$(hdiutil "${dmg_args[@]}" 2>&1); then
+            printf '%s\n' "$output"
+          else
+            status=$?
+            printf '%s\n' "$output" >&2
+            # hdiutil may print progress before its final error.
+            last_line="$(printf '%s' "$output" | tr '\r' '\n' | tail -n 1)"
+            [[ "$last_line" == 'hdiutil: create failed - Resource busy' ]] || exit "$status"
+
+            echo "Retrying DMG creation once in 5s" >&2
+            sleep 5
+            # A failed create can leave a partial image.
+            rm -f "$dmg_path"
+            hdiutil "${dmg_args[@]}"
+          fi
 
           if [[ ! -f "$dmg_path" ]]; then
             echo "DMG $dmg_path not found after build"
