@@ -425,6 +425,7 @@ fn deserialize_browser_and_computer_use_requirements() -> Result<()> {
         Some(BrowserUseRequirementsToml {
             extension: None,
             allow_webmcp: None,
+            bypass_network_sandbox_policy: None,
             allow_history_access: Some(false),
             disable_auto_review: Some(true),
             allow_global_persistent_approval: Some(false),

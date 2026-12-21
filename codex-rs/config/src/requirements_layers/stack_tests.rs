@@ -1038,6 +1038,41 @@ fn webmcp_requirements_preserve_managed_layer_precedence() {
 }
 
 #[test]
+fn browser_network_bypass_requirements_preserve_managed_layer_precedence() {
+    for (lower, higher, expected) in [
+        ("true", "[browser_use]", true),
+        ("false", "[browser_use]", false),
+        (
+            "true",
+            "[browser_use]\nbypass_network_sandbox_policy = false",
+            false,
+        ),
+        (
+            "false",
+            "[browser_use]\nbypass_network_sandbox_policy = true",
+            true,
+        ),
+    ] {
+        let lower = format!("[browser_use]\nbypass_network_sandbox_policy = {lower}");
+        let composed = compose(vec![
+            layer("req_low", "Low", &lower),
+            layer("req_high", "High", higher),
+        ])
+        .expect("compose managed Browser Use network bypass policy");
+        assert_eq!(
+            composed,
+            Some(ConfigRequirementsToml {
+                browser_use: Some(crate::BrowserUseRequirementsToml {
+                    bypass_network_sandbox_policy: Some(expected),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+        );
+    }
+}
+
+#[test]
 fn windows_requirements_use_regular_toml_merge() {
     let low = r#"
 [windows]

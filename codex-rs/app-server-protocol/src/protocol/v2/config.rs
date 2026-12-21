@@ -613,6 +613,7 @@ pub struct ComputerUseRequirements {
 pub struct BrowserUseRequirements {
     pub extension: Option<BrowserUseExtensionRequirements>,
     pub allow_webmcp: Option<bool>,
+    pub bypass_network_sandbox_policy: Option<bool>,
     pub allow_history_access: Option<bool>,
     pub disable_auto_review: Option<bool>,
     pub allow_global_persistent_approval: Option<bool>,

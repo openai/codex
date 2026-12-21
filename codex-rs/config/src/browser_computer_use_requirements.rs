@@ -44,6 +44,7 @@ pub enum BrowserUseAccessApprovalLifetimeToml {
 pub struct BrowserUseRequirementsToml {
     pub extension: Option<BrowserUseExtensionRequirementsToml>,
     pub allow_webmcp: Option<bool>,
+    pub bypass_network_sandbox_policy: Option<bool>,
     pub allow_history_access: Option<bool>,
     pub disable_auto_review: Option<bool>,
     pub allow_global_persistent_approval: Option<bool>,
@@ -57,6 +58,7 @@ impl BrowserUseRequirementsToml {
             .as_ref()
             .is_none_or(|extension| extension.request_headers.is_none())
             && self.allow_webmcp.is_none()
+            && self.bypass_network_sandbox_policy.is_none()
             && self.allow_history_access.is_none()
             && self.disable_auto_review.is_none()
             && self.allow_global_persistent_approval.is_none()

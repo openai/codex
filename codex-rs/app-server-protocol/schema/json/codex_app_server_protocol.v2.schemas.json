@@ -2210,6 +2210,12 @@
             "null"
           ]
         },
+        "bypassNetworkSandboxPolicy": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "defaultOriginPolicy": {
           "anyOf": [
             {

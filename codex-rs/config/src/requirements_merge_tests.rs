@@ -46,6 +46,7 @@ fn merge_unset_fields_copies_every_field_and_sets_sources() {
     let browser_use = BrowserUseRequirementsToml {
         extension: None,
         allow_webmcp: None,
+        bypass_network_sandbox_policy: None,
         allow_history_access: Some(false),
         disable_auto_review: Some(true),
         allow_global_persistent_approval: None,

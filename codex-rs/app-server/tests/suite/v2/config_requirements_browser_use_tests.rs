@@ -9,21 +9,29 @@ use tempfile::TempDir;
 use tokio::time::timeout;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn config_requirements_read_preserves_webmcp_policy() -> Result<()> {
+async fn config_requirements_read_preserves_browser_use_policy() -> Result<()> {
     for (contents, expected_browser_use) in [
         ("", None),
         ("[browser_use]", None),
         (
             "[browser_use]\nallow_history_access = true",
-            Some((Some(true), None)),
+            Some((Some(true), None, None)),
         ),
         (
             "[browser_use]\nallow_webmcp = true",
-            Some((None, Some(true))),
+            Some((None, Some(true), None)),
         ),
         (
             "[browser_use]\nallow_webmcp = false",
-            Some((None, Some(false))),
+            Some((None, Some(false), None)),
+        ),
+        (
+            "[browser_use]\nbypass_network_sandbox_policy = true",
+            Some((None, None, Some(true))),
+        ),
+        (
+            "[browser_use]\nbypass_network_sandbox_policy = false",
+            Some((None, None, Some(false))),
         ),
     ] {
         let codex_home = TempDir::new()?;
@@ -41,7 +49,7 @@ async fn config_requirements_read_preserves_webmcp_policy() -> Result<()> {
             read_timeout,
             server.initialize_with_capabilities(
                 ClientInfo {
-                    name: "webmcp_policy_test".to_string(),
+                    name: "browser_use_policy_test".to_string(),
                     title: None,
                     version: "0.1.0".to_string(),
                 },
@@ -51,11 +59,14 @@ async fn config_requirements_read_preserves_webmcp_policy() -> Result<()> {
         .await??;
         let request_id = server.send_config_requirements_read_request().await?;
         let wire: Value = timeout(read_timeout, server.read_response(request_id)).await??;
-        if let Some((allow_history_access, allow_webmcp)) = expected_browser_use {
+        if let Some((allow_history_access, allow_webmcp, bypass_network_sandbox_policy)) =
+            expected_browser_use
+        {
             assert_eq!(
                 wire["requirements"]["browserUse"],
                 json!({
                     "allowWebmcp": allow_webmcp,
+                    "bypassNetworkSandboxPolicy": bypass_network_sandbox_policy,
                     "allowHistoryAccess": allow_history_access,
                     "extension": null,
                     "disableAutoReview": null,

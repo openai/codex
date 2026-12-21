@@ -8218,6 +8218,9 @@ class BrowserUseRequirements(BaseModel):
     ] = None
     allow_history_access: Annotated[bool | None, Field(alias="allowHistoryAccess")] = None
     allow_webmcp: Annotated[bool | None, Field(alias="allowWebmcp")] = None
+    bypass_network_sandbox_policy: Annotated[
+        bool | None, Field(alias="bypassNetworkSandboxPolicy")
+    ] = None
     default_origin_policy: Annotated[
         BrowserUseOriginPolicy | None, Field(alias="defaultOriginPolicy")
     ] = None

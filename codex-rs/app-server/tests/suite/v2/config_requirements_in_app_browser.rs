@@ -111,6 +111,7 @@ async fn import_policy_is_separate_from_browser_feature_and_agent_policy() -> Re
             Some(BrowserUseRequirements {
                 extension: None,
                 allow_webmcp: None,
+                bypass_network_sandbox_policy: None,
                 allow_history_access: None,
                 disable_auto_review: Some(true),
                 allow_global_persistent_approval: None,

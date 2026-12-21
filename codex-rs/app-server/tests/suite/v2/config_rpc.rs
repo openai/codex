@@ -479,6 +479,7 @@ access = "deny"
                 }]),
             }),
             allow_webmcp: None,
+            bypass_network_sandbox_policy: None,
             allow_history_access: Some(false),
             disable_auto_review: Some(true),
             allow_global_persistent_approval: Some(false),
@@ -1327,6 +1328,7 @@ access = "deny"
         Some(BrowserUseRequirements {
             extension: None,
             allow_webmcp: None,
+            bypass_network_sandbox_policy: None,
             allow_history_access: Some(false),
             disable_auto_review: None,
             allow_global_persistent_approval: Some(false),

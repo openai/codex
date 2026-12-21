@@ -838,6 +838,7 @@ fn map_browser_use_requirements_to_api(
             }
         }),
         allow_webmcp: browser_use.allow_webmcp,
+        bypass_network_sandbox_policy: browser_use.bypass_network_sandbox_policy,
         allow_history_access: browser_use.allow_history_access,
         disable_auto_review: browser_use.disable_auto_review,
         allow_global_persistent_approval: browser_use.allow_global_persistent_approval,
@@ -1476,6 +1477,7 @@ client_id = "mcp-client"
                     }]),
                 }),
                 allow_webmcp: Some(true),
+                bypass_network_sandbox_policy: Some(true),
                 allow_history_access: Some(false),
                 disable_auto_review: Some(true),
                 allow_global_persistent_approval: Some(false),
@@ -1540,6 +1542,7 @@ client_id = "mcp-client"
                     }]),
                 }),
                 allow_webmcp: Some(true),
+                bypass_network_sandbox_policy: Some(true),
                 allow_history_access: Some(false),
                 disable_auto_review: Some(true),
                 allow_global_persistent_approval: Some(false),
