@@ -899,6 +899,7 @@ async fn start_if_idle(
                     )
                     .await,
                     additional_context: additional_context.take(),
+                    is_initial_submission: !recovering,
                 }));
             }
         }
@@ -1257,6 +1258,7 @@ impl Session {
             [InputQueueEntry {
                 input,
                 additional_context: offer.additional_context,
+                is_initial_submission: false,
             }],
         );
         if let Some(link) = active_task.span_link.clone() {

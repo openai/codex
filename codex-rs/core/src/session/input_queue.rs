@@ -94,6 +94,8 @@ pub(super) struct PendingInputInFlight;
 pub(crate) struct InputQueueEntry {
     pub(crate) input: TurnInput,
     pub(crate) additional_context: Option<SubmittedAdditionalContext>,
+    /// Automatic turns queue their opening submission alongside later input.
+    pub(super) is_initial_submission: bool,
 }
 
 impl InputQueueEntry {
@@ -107,6 +109,7 @@ impl From<TurnInput> for InputQueueEntry {
         Self {
             input,
             additional_context: None,
+            is_initial_submission: false,
         }
     }
 }
