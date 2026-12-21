@@ -68,6 +68,7 @@ pub(super) async fn run_lifecycle_modal<T>(
     operation: impl Future<Output = T>,
     events: impl Stream<Item = tui::TuiEvent> + Unpin,
 ) -> color_eyre::Result<T> {
+    app.cancel_cloud_selection();
     let screen_size = tui.prepare_draw_size()?;
     app.handle_draw_pre_render(tui, screen_size)?;
     app.render_chat_widget_frame(tui, screen_size)?;

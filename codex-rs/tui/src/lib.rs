@@ -2503,15 +2503,7 @@ async fn run_ratatui_app(
                 )
                 .await
                 .ok()?;
-                // The user may have switched accounts while policy was loading.
-                if let codex_app_server_client::AppServerRequestHandle::Cloud(handle) =
-                    client.request_handle()
-                    && handle.preview_login_is_current().await
-                {
-                    return Some(Box::new((client, cloud_config)));
-                }
-                let _ = client.shutdown().await;
-                None
+                Some(Box::new((client, cloud_config)))
             })
         }));
     }

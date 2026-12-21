@@ -115,7 +115,7 @@ impl App {
                 }
             }
         } else {
-            BlankRelease::Unsubscribing(Box::pin(server.thread_unsubscribe(thread_id)))
+            BlankRelease::Unsubscribing(server.blank_unsubscribe(thread_id))
         };
         self.threads
             .overview
@@ -319,6 +319,7 @@ impl App {
                 environment.map(|env| (owner, env)),
             ),
         };
+        self.cancel_cloud_selection();
         self.cancel_cloud_inventory_refresh(backends.session_at(slot))
             .await;
         let destination = backends.session_at_mut(slot);
@@ -941,6 +942,7 @@ impl App {
             };
             let available = backends.accepts_requests(destination_slot);
             let destination = backends.session_at_mut(destination_slot);
+            self.cancel_cloud_selection();
             self.cancel_cloud_inventory_refresh(destination).await;
             let warm = if available {
                 match self

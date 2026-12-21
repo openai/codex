@@ -426,6 +426,16 @@ pub(crate) struct AttachmentMetadata {
     pub(crate) subscribed: bool,
 }
 
+/// For non-Cloud sessions this only queues an ID on the backend worker and reads its status.
+/// Keep dispatch tied to the input loop. A detached send could race a foreground reattachment.
+pub(crate) struct BlankUnsubscribe(futures::future::BoxFuture<'static, Result<()>>);
+
+impl BlankUnsubscribe {
+    pub(crate) fn poll(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<Result<()>> {
+        self.0.as_mut().poll(cx)
+    }
+}
+
 pub(crate) struct AppServerSession {
     backend_id: crate::backend_id::BackendId,
     /// Owns events and the connection lifetime for live sessions. Request-only views share the
@@ -2774,6 +2784,10 @@ impl AppServerSession {
             .await
             .wrap_err("account/logout failed in TUI")?;
         Ok(())
+    }
+
+    pub(crate) fn blank_unsubscribe(&mut self, id: ThreadId) -> BlankUnsubscribe {
+        BlankUnsubscribe(self.thread_unsubscribe(id).boxed())
     }
 
     pub(crate) fn thread_unsubscribe(

@@ -3,6 +3,32 @@
 use super::*;
 use crate::app::thread_views::ThreadView;
 use crate::app_event::CloudTaskFocus;
+use std::sync::PoisonError;
+
+type Reply = futures::future::BoxFuture<'static, Result<bool, TypedRequestError>>;
+
+/// The backend can grant write access while the reply receiver is alive.
+pub(super) struct Admission(Arc<std::sync::Mutex<Option<Reply>>>);
+
+impl Drop for Admission {
+    fn drop(&mut self) {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).take();
+    }
+}
+
+pub(super) fn start(handle: CloudRequestHandle, id: ThreadId) -> (Admission, Reply) {
+    let request = async move { handle.select_visible_thread(id.to_string()).await };
+    let admission = Admission(Arc::new(std::sync::Mutex::new(Some(Box::pin(request)))));
+    let reply = Arc::clone(&admission.0);
+    // One poll of the local command and reply channels. Never hold the lock across a wait.
+    let response = std::future::poll_fn(move |cx| {
+        let mut guard = reply.lock().unwrap_or_else(PoisonError::into_inner);
+        guard
+            .as_mut()
+            .map_or(Poll::Ready(Ok(false)), |rpc| rpc.as_mut().poll(cx))
+    });
+    (admission, Box::pin(response))
+}
 
 impl App {
     pub(super) fn prompt_cloud_retry(&mut self, key: ThreadKey) {
@@ -114,6 +140,7 @@ impl App {
                 let rows = &mut self.agents_overview.cloud_rows;
                 rows.rows.entry(key).or_default().preview = Some(reader);
             }
+            self.cancel_cloud_selection();
             self.cancel_cloud_inventory_refresh(server).await;
             let root = self.prepare_loaded_root(tui, server, key, &settings, /*picker*/ true);
             resident = root.await?;

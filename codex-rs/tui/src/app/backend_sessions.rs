@@ -8,9 +8,11 @@ use crate::app_server_session::AppServerSession;
 use crate::app_server_session::AppServerSessionEvent;
 use crate::backend_id::BackendId;
 use crate::legacy_core::config::Config;
+use crate::reactive::Task;
 use codex_app_server_client::AppServerClient;
 use codex_app_server_client::AppServerEvent;
 use codex_app_server_client::AppServerRequestHandle;
+use codex_app_server_client::CloudRequestHandle;
 use codex_app_server_protocol::ServerNotification;
 use color_eyre::Result;
 use std::collections::HashMap;
@@ -20,8 +22,46 @@ use std::task::Poll;
 use tokio_util::task::AbortOnDropHandle;
 
 /// A successful lookup carries the same configuration used to check Cloud policy.
-type CloudDiscovery =
-    futures::future::LocalBoxFuture<'static, Option<Box<(AppServerClient, Config)>>>;
+type DiscoveredCloud = Box<(AppServerClient, Config)>;
+type CloudDiscovery = futures::future::BoxFuture<'static, Option<DiscoveredCloud>>;
+
+/// Retain the candidate and its credential check across input events.
+pub(super) async fn next_discovered_cloud(
+    loading: &mut Option<Task<Option<DiscoveredCloud>>>,
+    candidate: &mut Option<DiscoveredCloud>,
+    login: &mut Option<Task<bool>>,
+    check: fn(CloudRequestHandle) -> Task<bool>,
+) -> Option<(DiscoveredCloud, bool)> {
+    if candidate.is_none() {
+        *candidate = Task::take(loading).await?;
+    }
+    let (client, _) = candidate.as_deref()?;
+    let valid = if let AppServerRequestHandle::Cloud(handle) = client.request_handle() {
+        confirm_cloud_login(login, || check(handle.clone())).await
+            && handle.model_catalog_is_current()
+    } else {
+        false
+    };
+    Some((candidate.take()?, valid))
+}
+
+/// Only trust a successful check delivered while this select arm is active.
+pub(super) async fn confirm_cloud_login(
+    pending: &mut Option<Task<bool>>,
+    start: impl FnOnce() -> Task<bool>,
+) -> bool {
+    use futures::FutureExt;
+    // Keep in-flight reads across keys, but discard a success buffered during a modal.
+    if let Some(Some(false)) = Task::take(pending).now_or_never() {
+        return false;
+    }
+    if pending.is_none() {
+        // Let queued input win before starting another credential read.
+        tokio::task::yield_now().await;
+        *pending = Some(start());
+    }
+    Task::take(pending).await == Some(true)
+}
 
 /// Initial sessions can be used immediately. Optional Cloud discovery is polled alongside input.
 pub(crate) struct InitialBackendSessions {
@@ -29,6 +69,7 @@ pub(crate) struct InitialBackendSessions {
     pub(super) others: Vec<AppServerSession>,
     // Daemon recovery revokes the old Cloud permit, so discovery must be repeatable.
     pub(crate) discover_cloud: Option<Box<dyn FnMut() -> CloudDiscovery>>,
+    pub(super) check_cloud_login: fn(CloudRequestHandle) -> Task<bool>,
 }
 
 impl InitialBackendSessions {
@@ -37,6 +78,9 @@ impl InitialBackendSessions {
             initial,
             others: Vec::new(),
             discover_cloud: None,
+            check_cloud_login: |handle| {
+                Task::spawn(async move { handle.preview_login_is_current().await })
+            },
         }
     }
 }

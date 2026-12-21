@@ -1,4 +1,5 @@
-//! Locally readable bindings for asynchronous, read-only data.
+//! View-owned work. Use `Resource` for a reusable snapshot, `Edits` for ordered
+//! writes, and `Task` for a single result consumed by the UI event loop.
 //!
 //! Bind during view preparation, never during painting. Equal keys share work.
 //! Include the backend and all inputs that change the result in the key and
@@ -7,6 +8,9 @@
 
 use crate::tui::FrameRequester;
 pub(crate) mod edits;
+mod task;
+pub(crate) use task::OrderedStarts;
+pub(crate) use task::Task;
 
 use std::collections::VecDeque;
 use std::future::Future;

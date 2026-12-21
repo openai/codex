@@ -79,3 +79,27 @@ async fn guarded_refresh_retains_cached_history_until_revocation() {
         assert!(view.ready().await.is_err());
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn task_progress_and_cancellation_do_not_require_ui_polls() -> color_eyre::Result<()> {
+    let ui = std::thread::current().id();
+    let (started, running) = oneshot::channel();
+    let (mut release, wait) = oneshot::channel();
+    let mut slot = Some(Task::spawn(async move {
+        started.send(std::thread::current().id()).unwrap();
+        wait.await.unwrap()
+    }));
+    let timeout = Duration::from_secs(5);
+    assert_ne!(tokio::time::timeout(timeout, running).await??, ui);
+    tokio::select! {
+        biased;
+        _ = Task::take(&mut slot) => panic!("work is still held"),
+        _ = std::future::ready(()) => {}
+    }
+    assert!(!release.is_closed());
+    slot = Some(Task::spawn(async { 42 }));
+    tokio::time::timeout(timeout, release.closed()).await?;
+    assert_eq!(Task::take(&mut slot).await, Some(42));
+    assert_eq!(Task::take(&mut slot).await, None);
+    Ok(())
+}

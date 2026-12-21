@@ -67,6 +67,7 @@ impl App {
             // The disconnected thread does not belong to the fallback backend.
             (first.backend_id(), None)
         };
+        self.cancel_cloud_selection();
         // Remove queued refreshes before aborting the active one, so cancellation
         // cannot start another Cloud page ahead of the picker's list requests.
         let active_owner = self.agents_overview.active_refresh.map(|(_, owner)| owner);

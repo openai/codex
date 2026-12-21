@@ -113,7 +113,7 @@ pub(super) struct OverviewThreads {
 pub(super) enum BlankRelease {
     #[default]
     Queued,
-    Unsubscribing(futures::future::BoxFuture<'static, Result<()>>),
+    Unsubscribing(crate::app_server_session::BlankUnsubscribe),
     RetryAfter(Option<ThreadKey>),
     Released,
 }
@@ -140,7 +140,7 @@ impl OverviewThreads {
         std::future::poll_fn(|cx| {
             for (key, release) in &mut self.pending_blank_releases {
                 if let BlankRelease::Unsubscribing(request) = release
-                    && let Poll::Ready(result) = request.as_mut().poll(cx)
+                    && let Poll::Ready(result) = request.poll(cx)
                 {
                     *release = match result {
                         Ok(()) => {
@@ -1243,6 +1243,7 @@ impl App {
         if self.reject_pending_permission_root_switch() {
             return Ok(AppRunControl::Continue);
         }
+        self.cancel_cloud_selection();
         if !is_new_session && self.root_thread_id() != Some(root_thread_id) {
             let key = app_server.backend_id().thread(root_thread_id);
             if let Some(control) = self

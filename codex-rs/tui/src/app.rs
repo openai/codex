@@ -186,7 +186,6 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 use std::time::Instant;
-use tokio::select;
 use tokio::sync::Mutex;
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::unbounded_channel;
@@ -890,6 +889,9 @@ impl App {
         app_server: &AppServerSession,
         mut event: TuiEvent,
     ) -> Option<IncomingEvent> {
+        if matches!(event, TuiEvent::Resume) {
+            self.cancel_cloud_selection();
+        }
         #[cfg(unix)]
         if let Some(message) = tui.event_broker.take_suspend_timeout_message() {
             self.chat_widget.add_error_message(message.into());

@@ -1433,6 +1433,7 @@ impl App {
             }
             return;
         }
+        self.cancel_cloud_selection();
         self.cancel_cloud_inventory_refresh(app_server).await;
         // Resolve trust before loading defaults and applying explicit permission choices.
         if self.current_displayed_thread_id().is_none() {
@@ -1642,6 +1643,7 @@ impl App {
         if self.reject_pending_permission_root_switch() {
             return Ok(());
         }
+        self.cancel_cloud_selection();
         self.cancel_cloud_inventory_refresh(app_server).await;
         let prepared = match self
             .prepare_fresh_session(app_server, Some(ThreadStartSource::Clear))
@@ -2172,6 +2174,7 @@ impl App {
         if self.reject_pending_permission_root_switch() {
             return Ok(AppRunControl::Continue);
         }
+        self.cancel_cloud_selection();
         let key = target_session.backend_id.thread(target_session.thread_id);
         if let Some(control) = self
             .select_loaded_root(tui, app_server, key, /*from_picker*/ true)

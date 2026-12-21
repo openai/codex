@@ -36,19 +36,59 @@ async fn finish_row(app: &mut App, tui: &mut tui::Tui, hosts: &mut BackendSessio
     app.finish_cloud_row(tui, hosts, key, result).await;
 }
 
+enum CloudNavigation {
+    ReuseHistory,
+    Archived,
+    StartAnotherTask,
+    ForkCurrentTask,
+    SignInChangedInEditor,
+    ResumePicker,
+    TerminalResumed,
+}
+
+#[tokio::test]
+async fn starting_a_cloud_task_cancels_the_previous_editors_retry() -> Result<()> {
+    let open = exercise_cloud_navigation(CloudNavigation::StartAnotherTask);
+    tokio::time::timeout(Duration::from_secs(15), open).await?
+}
+
+#[tokio::test]
+async fn forking_a_connecting_cloud_task_does_not_reselect_the_parent() -> Result<()> {
+    let open = exercise_cloud_navigation(CloudNavigation::ForkCurrentTask);
+    tokio::time::timeout(Duration::from_secs(15), open).await?
+}
+
+#[tokio::test]
+async fn resume_picker_revokes_a_pending_cloud_selection() -> Result<()> {
+    let open = exercise_cloud_navigation(CloudNavigation::ResumePicker);
+    tokio::time::timeout(Duration::from_secs(15), open).await?
+}
+
+#[tokio::test]
+async fn resuming_the_terminal_rechecks_cloud_login_before_installing_history() -> Result<()> {
+    let open = exercise_cloud_navigation(CloudNavigation::TerminalResumed);
+    tokio::time::timeout(Duration::from_secs(15), open).await?
+}
+
+#[tokio::test]
+async fn editor_return_rechecks_cloud_login_before_installing_history() -> Result<()> {
+    let open = exercise_cloud_navigation(CloudNavigation::SignInChangedInEditor);
+    tokio::time::timeout(Duration::from_secs(15), open).await?
+}
+
 #[tokio::test]
 async fn held_visible_cloud_row_opens_a_real_editor_and_reuses_its_history() -> Result<()> {
-    let open = exercise_cloud_navigation(/*archived*/ false);
+    let open = exercise_cloud_navigation(CloudNavigation::ReuseHistory);
     tokio::time::timeout(Duration::from_secs(15), open).await?
 }
 
 #[tokio::test]
 async fn archived_cloud_task_opens_read_only_and_cancels_only_the_send() -> Result<()> {
-    let open = exercise_cloud_navigation(/*archived*/ true);
+    let open = exercise_cloud_navigation(CloudNavigation::Archived);
     tokio::time::timeout(Duration::from_secs(15), open).await?
 }
 
-async fn exercise_cloud_navigation(archived: bool) -> Result<()> {
+async fn exercise_cloud_navigation(navigation: CloudNavigation) -> Result<()> {
     let (mut app, mut events, _) = make_test_app_with_channels().await;
     let owner = BackendId::new();
     let (source_id, id) = (ThreadId::new(), ThreadId::new());
@@ -156,7 +196,9 @@ async fn exercise_cloud_navigation(archived: bool) -> Result<()> {
     app.refresh_owned_transcript(tui)?;
     let frame = crate::app::owned_transcript::tests::buffer_text(tui.terminal.previous_buffer());
     assert!(!frame.contains("T R A N S C R I P T"));
-    insta::assert_snapshot!(frame.lines().find(|l| l.contains("Loading")).unwrap().trim(), @"│    Loading…    │");
+    insta::allow_duplicates! {
+        insta::assert_snapshot!(frame.lines().find(|l| l.contains("Loading")).unwrap().trim(), @"│    Loading…    │");
+    }
     app.chat_widget.handle_key_event(KeyCode::Enter.into());
     assert!(app.chat_widget.cloud_submission_pending());
     let popup = render_bottom_popup(&app.chat_widget, /*width*/ 80);
@@ -176,8 +218,10 @@ async fn exercise_cloud_navigation(archived: bool) -> Result<()> {
     app.refresh_owned_transcript(tui)?;
     let frame = crate::app::owned_transcript::tests::buffer_text(tui.terminal.previous_buffer());
     let mut lines = frame.lines().map(str::trim);
-    insta::assert_snapshot!(lines.find(|l| l.contains(answers[0])).unwrap(), @"• saved response");
-    insta::assert_snapshot!(lines.find(|l| l.contains(&draft.text)).unwrap(), @"› abc");
+    insta::allow_duplicates! {
+        insta::assert_snapshot!(lines.find(|l| l.contains(answers[0])).unwrap(), @"• saved response");
+        insta::assert_snapshot!(lines.find(|l| l.contains(&draft.text)).unwrap(), @"› abc");
+    }
 
     let config = toml::from_str("[editor]\nmove_line_start = 'pagedown'")?;
     let keymap = RuntimeKeymap::from_config(&config).unwrap();
@@ -188,9 +232,12 @@ async fn exercise_cloud_navigation(archived: bool) -> Result<()> {
     assert!(!app.handle_owned_transcript_event(tui, server, &page_down)?);
     assert!(app.handle_owned_transcript_event(tui, server, &page_up)?);
     app.keymap = original;
-    app.chat_widget.handle_key_event(KeyCode::Enter.into());
+    // A queued submission freezes the composer, including Ctrl+G.
+    if !matches!(navigation, CloudNavigation::SignInChangedInEditor) {
+        app.chat_widget.handle_key_event(KeyCode::Enter.into());
+    }
     let draft = app.chat_widget.composer_draft_snapshot();
-    if archived {
+    if matches!(navigation, CloudNavigation::Archived) {
         let error = codex_app_server_protocol::JSONRPCErrorError {
             code: -32600,
             message: "Archived".into(),
@@ -268,9 +315,119 @@ async fn exercise_cloud_navigation(archived: bool) -> Result<()> {
         }
         assert!(app.chat_widget.cloud_connection_pending());
         app.update_cloud_rows(tui, hosts);
+        if visit == "initial" && matches!(navigation, CloudNavigation::ReuseHistory) {
+            let stale = next_command(&mut app, &mut commands).await;
+            assert!(matches!(stale.operation, SelectLoadedThread(_)));
+            let task = overview_thread(source_id, /*parent_thread_id*/ None, "Peer", Idle);
+            let view = app.agents_overview_view(vec![row.clone(), task], Some(source_id));
+            app.agents_overview.workspace.replace_view(view);
+            app.agents_overview.workspace.focus_center();
+            app.update_cloud_rows(tui, hosts);
+            let open = next_command(&mut app, &mut commands).await;
+            assert!(matches!(open.operation, PrepareVisibleThread { .. }));
+            assert!(!stale.response.is_closed());
+            app.thread_views.switch(source).unwrap();
+            app.update_cloud_rows(tui, hosts);
+            assert!(app.agents_overview.cloud_rows.contains(key));
+            assert!(app.agents_overview.cloud_rows.preparing(key));
+            assert!(stale.response.is_closed());
+            app.thread_views.switch(key).unwrap();
+            app.close_command_center(tui, hosts.session_at(slot)).await;
+            app.update_cloud_rows(tui, hosts);
+        }
         let select = next_command(&mut app, &mut commands).await;
         assert!(matches!(select.operation, SelectLoadedThread(key) if key == id.to_string()));
+        if revisit && matches!(navigation, CloudNavigation::ForkCurrentTask) {
+            let peer = overview_thread(source_id, /*parent_thread_id*/ None, "Peer", Idle);
+            let view = app.agents_overview_view(vec![row.clone(), peer], Some(id));
+            app.agents_overview.workspace.replace_view(view);
+            app.agents_overview.workspace.focus_center();
+            let server = hosts.session_at_mut(slot);
+            app.handle_workspace_key(tui, server, KeyCode::Char('f').into())
+                .await;
+            let fork = std::iter::from_fn(|| events.try_recv().ok())
+                .find(|e| matches!(e, AppEvent::ForkAgentsOverviewThread { .. }))
+                .unwrap();
+            app.handle_event(tui, server, fork).await?;
+            assert!(select.response.is_closed());
+            assert!(app.chat_widget.fork_in_progress);
+            assert!(app.chat_widget.cloud_connection_pending());
+            let ready = std::iter::from_fn(|| events.try_recv().ok())
+                .find(|e| matches!(e, AppEvent::ForkAgentsOverviewThreadReady { thread_id } if *thread_id == id))
+                .unwrap();
+
+            // The next loop may preload the peer, but must not reselect the fork parent first.
+            app.update_cloud_rows(tui, hosts);
+            let open = next_command(&mut app, &mut commands).await;
+            assert!(matches!(open.operation, PrepareVisibleThread { params, .. }
+                if params.thread_id == source_id.to_string()));
+
+            // Going offline rejects the queued fork. Reconnecting can now reselect the parent.
+            app.reconnect.offline = true;
+            app.handle_event(tui, hosts.session_at_mut(slot), ready)
+                .await?;
+            assert!(!app.chat_widget.fork_in_progress);
+            app.reconnect.offline = false;
+            app.update_cloud_rows(tui, hosts);
+            let fresh = next_command(&mut app, &mut commands).await;
+            assert!(matches!(fresh.operation, SelectLoadedThread(key) if key == id.to_string()));
+            return Ok(());
+        }
+        if matches!(navigation, CloudNavigation::ResumePicker) {
+            tui.set_alt_screen_enabled(/*enabled*/ false);
+            tui.pause_events();
+            let mut picker = Box::pin(app.open_resume_picker_for_backends(tui, hosts));
+            assert!(picker.as_mut().now_or_never().is_none());
+            assert!(select.response.is_closed());
+            return Ok(());
+        }
+        if matches!(navigation, CloudNavigation::StartAnotherTask) {
+            let mut start = Box::pin(app.start_agents_overview_session(
+                tui,
+                hosts.session_at_mut(slot),
+                /*cwd*/ None,
+                /*managed_worktree*/ None,
+                /*startup_draft*/ None,
+            ));
+            assert!(start.as_mut().now_or_never().is_none());
+            // A busy reply would normally enqueue another selection.
+            assert!(select.response.send(Ok(Ok(json!(null)))).is_err());
+            return Ok(());
+        }
         select.response.send(Ok(Ok(json!(true)))).unwrap();
+        if matches!(
+            navigation,
+            CloudNavigation::SignInChangedInEditor | CloudNavigation::TerminalResumed
+        ) {
+            // Cloud granted access, but the UI hasn't consumed the result yet.
+            tokio::task::yield_now().await;
+            if matches!(navigation, CloudNavigation::TerminalResumed) {
+                let _ = app.begin_tui_event(tui, hosts.session_at(slot), TuiEvent::Resume);
+            } else {
+                let ctrl_g = KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL);
+                for event in [TuiEvent::Key(ctrl_g), TuiEvent::Draw] {
+                    let server = hosts.session_at_mut(slot);
+                    crate::boxed_future!(app.handle_tui_event(tui, server, event)).await?;
+                    app.update_cloud_rows(tui, hosts);
+                }
+                assert_eq!(
+                    app.chat_widget.external_editor_state(),
+                    ExternalEditorState::Active
+                );
+                app.reset_external_editor_state(tui);
+            }
+            app.update_cloud_rows(tui, hosts);
+            let fresh = next_command(&mut app, &mut commands).await;
+            assert!(matches!(fresh.operation, SelectLoadedThread(key) if key == id.to_string()));
+            let error = std::io::Error::other(codex_app_server_client::CloudRecoverySignInChanged);
+            fresh.response.send(Err(error)).unwrap();
+            finish_row(&mut app, tui, hosts, key).await;
+            assert!(app.agents_overview.cloud_rows.sign_in_required(owner));
+            assert!(app.transcript_cells.is_empty());
+            assert!(!app.chat_widget.cloud_submission_pending());
+            assert_eq!(app.chat_widget.composer_draft_snapshot(), draft);
+            return Ok(());
+        }
         if revisit {
             // Admission must not override a later stream loss already in the inbox.
             let delta = agent_message_delta_notification(source_id, "other", "item", "text");

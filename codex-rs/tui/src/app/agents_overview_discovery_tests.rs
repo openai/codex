@@ -2789,14 +2789,15 @@ async fn relevance_reranks_on_show_more_without_paging_again_for_a_visible_pin()
     Ok(())
 }
 
-fn poll_open(app: &mut App, commands: &mut mpsc::Receiver<CloudCommand>) -> Option<CloudCommand> {
-    // A cooperative yield while filling the list would look like an empty command queue.
-    let loads = tokio::task::unconstrained(app.agents_overview.cloud_rows.next());
-    assert!(loads.now_or_never().is_none());
-    commands.try_recv().ok()
+async fn next_open(commands: &mut mpsc::Receiver<CloudCommand>) -> Option<CloudCommand> {
+    // With time paused, a timeout lets all queued workers run without polling CloudRows::next.
+    tokio::time::timeout(Duration::from_secs(/*secs*/ 5), commands.recv())
+        .await
+        .ok()
+        .flatten()
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn revealed_cloud_tasks_share_a_cap_and_prioritize_explicit_opens() -> Result<()> {
     let mut app = make_test_app().await;
     let owner = BackendId::new();
@@ -2825,7 +2826,10 @@ async fn revealed_cloud_tasks_share_a_cap_and_prioritize_explicit_opens() -> Res
     let subscribed = |app: &App, i| app.agents_overview.cloud_rows.contains(key(i));
     reveal(&mut app, 10);
     assert!(subscribed(&app, 9) && !subscribed(&app, 10));
-    let mut held: Vec<_> = std::iter::from_fn(|| poll_open(&mut app, &mut commands)).collect();
+    let mut held = Vec::new();
+    while let Some(open) = next_open(&mut commands).await {
+        held.push(open);
+    }
     assert_eq!(held.len(), 10);
 
     // Apply pin ranks before the first frame, even when the dock is covered.
@@ -2833,7 +2837,9 @@ async fn revealed_cloud_tasks_share_a_cap_and_prioritize_explicit_opens() -> Res
     app.agents_overview.pins_by_backend.insert(owner, pins);
     reveal(&mut app, ids.len());
     assert!(subscribed(&app, 126) && !subscribed(&app, 127) && subscribed(&app, 128));
-    held.extend(std::iter::from_fn(|| poll_open(&mut app, &mut commands)));
+    while let Some(open) = next_open(&mut commands).await {
+        held.push(open);
+    }
     assert_eq!(held.len(), 32);
 
     let overflow = ids[127];
@@ -2841,12 +2847,12 @@ async fn revealed_cloud_tasks_share_a_cap_and_prioritize_explicit_opens() -> Res
     app.chat_widget
         .begin_cloud_connection(overflow, /*thread_name*/ None);
     app.update_cloud_rows(tui, hosts);
-    let open = poll_open(&mut app, &mut commands).expect("foreground open");
+    let open = next_open(&mut commands).await.expect("foreground open");
     assert!(
         matches!(&open.operation, CloudOperation::PrepareVisibleThread { params, .. }
         if params.thread_id == overflow.to_string())
     );
-    assert!(poll_open(&mut app, &mut commands).is_none());
+    assert!(next_open(&mut commands).await.is_none());
     assert!(held.iter().all(|command| !command.response.is_closed()));
     assert!(!subscribed(&app, 126) && subscribed(&app, 127));
 
@@ -2862,7 +2868,9 @@ async fn revealed_cloud_tasks_share_a_cap_and_prioritize_explicit_opens() -> Res
     app.agents_overview.view().connection_notice = Some("Offline");
     app.update_cloud_rows(tui, hosts);
     assert!(subscribed(&app, 127));
-    assert!(held.iter().all(|command| command.response.is_closed()));
+    for mut command in held {
+        tokio::time::timeout(Duration::from_secs(/*secs*/ 5), command.response.closed()).await?;
+    }
     Ok(())
 }
 
@@ -2874,7 +2882,7 @@ fn cloud_preload_response(row: Thread) -> serde_json::Value {
     })
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn full_cloud_list_checks_which_running_turns_the_worker_kept() -> Result<()> {
     let mut app = make_test_app().await;
     let owner = BackendId::new();
@@ -2897,7 +2905,7 @@ async fn full_cloud_list_checks_which_running_turns_the_worker_kept() -> Result<
     for &key in &keys[..128] {
         app.agents_overview.view().revealed_threads.push(key);
         app.update_cloud_rows(tui, hosts);
-        let preload = poll_open(&mut app, &mut commands).expect("preload");
+        let preload = next_open(&mut commands).await.expect("preload");
         let CloudOperation::PrepareVisibleThread {
             params,
             mut history,
@@ -2923,7 +2931,7 @@ async fn full_cloud_list_checks_which_running_turns_the_worker_kept() -> Result<
             .unwrap();
         let (prepared, result) = app.agents_overview.cloud_rows.next().await;
         app.finish_cloud_row(tui, hosts, prepared, result).await;
-        let commit = poll_open(&mut app, &mut history).expect("commit preload");
+        let commit = next_open(&mut history).await.expect("commit preload");
         assert!(matches!(
             commit.operation,
             CloudOperation::CommitPreparedResume
@@ -2937,7 +2945,7 @@ async fn full_cloud_list_checks_which_running_turns_the_worker_kept() -> Result<
     app.chat_widget
         .begin_cloud_connection(id, /*thread_name*/ None);
     app.update_cloud_rows(tui, hosts);
-    let select = poll_open(&mut app, &mut commands).expect("promote preload");
+    let select = next_open(&mut commands).await.expect("promote preload");
     assert!(
         matches!(select.operation, CloudOperation::SelectLoadedThread(key) if key == id.to_string())
     );
@@ -2951,7 +2959,9 @@ async fn full_cloud_list_checks_which_running_turns_the_worker_kept() -> Result<
     app.agents_overview.view().revealed_threads = keys[128..].to_vec();
     app.update_cloud_rows(tui, hosts);
     for held in [0, 128, 127] {
-        let probe = poll_open(&mut app, &mut commands).expect("local worker inventory");
+        let probe = next_open(&mut commands)
+            .await
+            .expect("local worker inventory");
         assert!(matches!(probe.operation, CloudOperation::Request(r)
             if matches!(*r, ClientRequest::ThreadLoadedList { .. })));
         if held == 0 {
@@ -2964,7 +2974,7 @@ async fn full_cloud_list_checks_which_running_turns_the_worker_kept() -> Result<
         app.finish_cloud_row(tui, hosts, key, result).await;
         app.update_cloud_rows(tui, hosts);
         if held == 128 {
-            assert!(poll_open(&mut app, &mut commands).is_none());
+            assert!(next_open(&mut commands).await.is_none());
             let thread_id = keys[127].thread_id.to_string();
             let closed = ServerNotification::ThreadClosed(ThreadClosedNotification { thread_id });
             let event = AppServerEvent::CloudInventoryChanged(Some(Box::new(closed)));
@@ -2972,16 +2982,16 @@ async fn full_cloud_list_checks_which_running_turns_the_worker_kept() -> Result<
             app.update_cloud_rows(tui, hosts);
         }
     }
-    let open = poll_open(&mut app, &mut commands).expect("one released slot");
+    let open = next_open(&mut commands).await.expect("one released slot");
     assert!(
         matches!(&open.operation, CloudOperation::PrepareVisibleThread { params, .. }
         if params.thread_id == keys[128].thread_id.to_string())
     );
-    assert!(poll_open(&mut app, &mut commands).is_none());
+    assert!(next_open(&mut commands).await.is_none());
     Ok(())
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn filtering_out_stalled_cloud_tasks_releases_their_open_slots() -> Result<()> {
     let mut app = make_test_app().await;
     let owner = BackendId::new();
@@ -2998,32 +3008,40 @@ async fn filtering_out_stalled_cloud_tasks_releases_their_open_slots() -> Result
     let tui = crate::tui::test_support::make_test_tui().unwrap();
     let view = single_task_overview(&app, keys[0].thread_id);
     app.chat_widget.show_bottom_pane_view(Box::new(view));
-    let mut show = |visible: &[_]| {
+    let mut show = async |visible: &[_], focus| {
+        app.bind_thread_view(focus);
+        if let Some(id) = focus {
+            app.chat_widget
+                .begin_cloud_connection(id, /*thread_name*/ None);
+        }
         app.agents_overview.view().revealed_threads = visible.to_vec();
         app.update_cloud_rows(&tui, &backends);
-        let mut keys = visible.iter();
-        std::iter::from_fn(|| {
-            let command = poll_open(&mut app, &mut commands)?;
+        let mut keys = focus
+            .into_iter()
+            .chain(visible.iter().map(|key| key.thread_id));
+        let mut held = Vec::new();
+        while let Some(command) = next_open(&mut commands).await {
             let CloudOperation::PrepareVisibleThread {
                 params, history, ..
             } = command.operation
             else {
                 panic!("expected a background open")
             };
-            assert_eq!(params.thread_id, keys.next().unwrap().thread_id.to_string());
-            Some((command.response, history))
-        })
-        .collect::<Vec<_>>()
+            assert_eq!(params.thread_id, keys.next().unwrap().to_string());
+            held.push((command.response, history));
+        }
+        held
     };
-    let held = show(&keys);
+    // The editor starts first. Its pending reply must not block the other 31 requests.
+    let held = show(&keys[1..], Some(keys[0].thread_id)).await;
     assert_eq!(held.len(), 32);
 
     // Moving the queued task to the front keeps the existing loads intact.
     keys.rotate_right(1);
-    assert!(show(&keys).is_empty());
+    assert!(show(&keys, /*focus*/ None).await.is_empty());
     assert!(held.iter().all(|(reply, _)| !reply.is_closed()));
 
-    let mut next = show(&keys[..1]);
+    let mut next = show(&keys[..1], /*focus*/ None).await;
     assert_eq!(next.len(), 1);
     assert!(held.iter().all(|(reply, _)| reply.is_closed()));
 
@@ -3033,7 +3051,6 @@ async fn filtering_out_stalled_cloud_tasks_releases_their_open_slots() -> Result
     let mut row = overview_thread(id, /*parent_thread_id*/ None, "Task", Idle);
     row.history_mode = ThreadHistoryMode::Paginated;
     reply.send(Ok(Ok(cloud_preload_response(row)))).unwrap();
-    assert!(show(&keys[..1]).is_empty());
     let timeout = Duration::from_secs(5);
     let mut older = tokio::time::timeout(timeout, async {
         let items = history.recv().await.unwrap();
@@ -3050,7 +3067,8 @@ async fn filtering_out_stalled_cloud_tasks_releases_their_open_slots() -> Result
     assert!(matches!(older.operation, CloudOperation::Request(r)
         if matches!(&*r, ClientRequest::ThreadItemsList { params, .. } if params.cursor == cursor)));
 
-    assert!(show(&[]).is_empty());
+    assert!(show(&keys[..1], /*focus*/ None).await.is_empty());
+    assert!(show(&[], /*focus*/ None).await.is_empty());
     tokio::time::timeout(timeout, older.response.closed()).await?;
     Ok(())
 }

@@ -116,6 +116,7 @@ impl App {
             }
             return Ok(AppRunControl::Continue);
         }
+        self.cancel_cloud_selection();
         self.cancel_cloud_inventory_refresh(app_server).await;
         // Keep folder consent and config loading off the session-start stack frame.
         let Some((config, local_settings, remote_cwd, mut choices)) = Box::pin(
