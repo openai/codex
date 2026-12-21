@@ -3,10 +3,10 @@
 load("@platforms//host:constraints.bzl", "HOST_CONSTRAINTS")
 load("@rules_pkg//pkg:providers.bzl", "PackageFilegroupInfo", "PackageFilesInfo")
 load("@rules_pkg//pkg:tar.bzl", "pkg_tar")
+load(":runtime_profile.bzl", "package_platform_rustc_flags", "runtime_rust_settings", _RUSTC_FLAGS = "RUNTIME_RUSTC_FLAGS")
 
 # Keep the profile in sync with --config=release in .bazelrc and Cargo.toml.
 # Archive targets apply it themselves, including when built without CI flags.
-_RUSTC_FLAGS = "@rules_rust//rust/settings:extra_rustc_flag"
 _EXEC_RUSTC_FLAGS = "@rules_rust//rust/settings:extra_exec_rustc_flag"
 _PROFILE_INPUTS = [
     "//command_line_option:features",
@@ -28,16 +28,9 @@ _PROFILE_OUTPUTS = _PROFILE_INPUTS + [
 def _release_profile_impl(settings, attr):
     profile = {key: settings[key] for key in _PROFILE_INPUTS}
     smoke = settings["//codex-rs:runtime_package_build_mode"] == "debug"
+    profile.update(runtime_rust_settings(settings[_RUSTC_FLAGS], smoke, attr.platform_rustc_flags))
     profile.update({
         "//command_line_option:compilation_mode": "opt",
-        "@rules_rust//rust/settings:lto": "off" if smoke else "thin",
-        "@rules_rust//rust/settings:codegen_units": 256 if smoke else 4,
-        # opt mode selects opt-level=3, which disables assertions and overflow
-        # checks by default. Unoptimized release smokes need the explicit opt-out.
-        _RUSTC_FLAGS: settings[_RUSTC_FLAGS] + ([
-            "-Copt-level=0",
-            "-Cdebug-assertions=no",
-        ] if smoke else []),
         # Cargo release build tools use opt-level=0, assertions/checks off,
         # and rustc's default 16 CGUs. Overflow checks follow debug assertions.
         _EXEC_RUSTC_FLAGS: settings[_EXEC_RUSTC_FLAGS] + [
@@ -49,7 +42,6 @@ def _release_profile_impl(settings, attr):
     for key in ["//command_line_option:features", "//command_line_option:host_features"]:
         profile[key] = settings[key] + ["cargo-release-profile"]
     if attr.platform_os == "macos":
-        profile[_RUSTC_FLAGS] += ["-Csplit-debuginfo=packed"]
         profile["//command_line_option:macos_minimum_os"] = attr.macos_minimum_os
         profile["//command_line_option:action_env"] += ["MACOSX_DEPLOYMENT_TARGET=" + attr.macos_minimum_os]
 
@@ -62,12 +54,6 @@ def _release_profile_impl(settings, attr):
     elif attr.platform_os == "windows" and "@platforms//os:windows" in HOST_CONSTRAINTS:
         # Build tools run natively with the registered LLVM MSVC toolchain.
         profile["//command_line_option:host_platform"] = "//:local_windows_msvc"
-    if attr.linux_x86_64_musl:
-        # Match the Cargo release linker for x86-64 static PIEs.
-        profile[_RUSTC_FLAGS] += [
-            "-Cllvm-args=--addrsig",
-            "-Clink-arg=-Wl,--icf=safe,-z,pack-relative-relocs",
-        ]
     return profile
 
 _release_profile = transition(
@@ -133,7 +119,7 @@ _runtime_binary_files = rule(
     attrs = {
         "binary": attr.label(mandatory = True, executable = True, cfg = _release_profile),
         "platform_os": attr.string(),
-        "linux_x86_64_musl": attr.bool(),
+        "platform_rustc_flags": attr.string_list(),
         "macos_minimum_os": attr.string(),
         "_allowlist_function_transition": attr.label(
             default = "@bazel_tools//tools/allowlists/function_transition_allowlist",
@@ -161,10 +147,7 @@ def release_binary(binary, name = "release", macos_x86_64_minimum_os = "10.12", 
     _runtime_binary_files(
         name = name + "_files",
         binary = binary,
-        linux_x86_64_musl = select({
-            "@llvm//platforms/config:linux_x86_64_musl": True,
-            "//conditions:default": False,
-        }),
+        platform_rustc_flags = package_platform_rustc_flags(),
         platform_os = select({
             "@platforms//os:macos": "macos",
             "@platforms//os:linux": "linux",

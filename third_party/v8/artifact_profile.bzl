@@ -6,6 +6,8 @@ the pinned Chromium runtime. Generators inherit the
 V8 target CPU even when their executable is built for the exec platform.
 """
 
+load("//bazel/rules:runtime_profile.bzl", "RUNTIME_RUSTC_FLAGS", "RUNTIME_RUST_SETTINGS", "package_platform_rustc_flags", "runtime_rust_settings")
+
 _POINTER_COMPRESSION = "@v8//:v8_enable_pointer_compression"
 _SANDBOX = "@v8//:v8_enable_sandbox"
 _LIBCXX = "@v8//:v8_use_rusty_v8_custom_libcxx"
@@ -25,13 +27,32 @@ _CPU_CONSTRAINTS = {
     "x64": Label("@platforms//cpu:x86_64"),
 }
 
+_REUSE_V8 = "//codex-rs:reuse_smoke_v8_configuration"
+_PACKAGE_MODE = "//codex-rs:runtime_package_build_mode"
+
+def _native_archive_settings(settings, platform_flags):
+    if settings[_REUSE_V8] and settings[_PACKAGE_MODE] == "release":
+        # The package has already appended its platform flags. Keep the
+        # caller's prefix intact, even if it contains the same flags.
+        flags = settings[RUNTIME_RUSTC_FLAGS]
+        if platform_flags and flags[-len(platform_flags):] == platform_flags:
+            flags = flags[:-len(platform_flags)]
+        else:
+            platform_flags = []
+        return runtime_rust_settings(flags, True, platform_flags)
+    return {key: settings[key] for key in RUNTIME_RUST_SETTINGS}
+
 def _artifact_profile_impl(settings, attr):
     sandbox = attr.profile != "release"
     use_chromium_libcxx = attr.native_windows or attr.profile != "source"
     copts = settings[_COPT]
     if attr.native_windows and attr.profile != "source":
         copts = copts + [_MSVC_NATIVE_STDIO_COPT]
-    return {
+
+    # Rust package settings affect Bazel's output paths even though this
+    # archive and its generators are C++. Reuse main's paths when requested.
+    # Keep Rust crates outside this transition so they remain optimized.
+    return _native_archive_settings(settings, attr.platform_rustc_flags) | {
         _COPT: copts,
         _POINTER_COMPRESSION: "True" if sandbox else "False",
         _SANDBOX: sandbox,
@@ -47,8 +68,8 @@ def _artifact_profile_impl(settings, attr):
 
 _artifact_profile = transition(
     implementation = _artifact_profile_impl,
-    inputs = [_COPT, _NOSTDINCXX, _NOSTDLIBXX],
-    outputs = [_COPT, _POINTER_COMPRESSION, _SANDBOX, _LIBCXX, _TARGET_CPU, _TARGET_OS, _MSVC_PROFILE, _NOSTDINCXX, _NOSTDLIBXX],
+    inputs = [_COPT, _NOSTDINCXX, _NOSTDLIBXX] + RUNTIME_RUST_SETTINGS + [_REUSE_V8, _PACKAGE_MODE],
+    outputs = [_COPT, _POINTER_COMPRESSION, _SANDBOX, _LIBCXX, _TARGET_CPU, _TARGET_OS, _MSVC_PROFILE, _NOSTDINCXX, _NOSTDLIBXX] + RUNTIME_RUST_SETTINGS,
 )
 
 def _profiled_files_impl(ctx):
@@ -76,6 +97,7 @@ _v8_artifact_files = rule(
             mandatory = True,
             values = ["source", "release", "sandbox_release"],
         ),
+        "platform_rustc_flags": attr.string_list(),
         "srcs": attr.label_list(allow_files = True, cfg = _artifact_profile, mandatory = True),
         "v8_cpu": attr.string(mandatory = True, values = ["arm64", "x64"]),
         "_allowlist_function_transition": attr.label(
@@ -105,6 +127,7 @@ def v8_artifact_files(name, v8_cpu, **kwargs):
             "@rules_rs//rs/platforms/config:x86_64-pc-windows-msvc": True,
             "//conditions:default": False,
         }),
+        platform_rustc_flags = package_platform_rustc_flags(),
         target_os = select({
             "@platforms//os:windows": "win",
             "@platforms//os:macos": "mac",

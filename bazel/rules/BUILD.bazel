@@ -3,5 +3,6 @@ package(default_visibility = ["//visibility:public"])
 exports_files([
     "e2e_benchmark.bzl",
     "runtime_package.bzl",
+    "runtime_profile.bzl",
     "schema_bundle.bzl",
 ])

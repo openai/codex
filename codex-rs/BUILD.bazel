@@ -1,4 +1,4 @@
-load("@bazel_skylib//rules:common_settings.bzl", "string_flag")
+load("@bazel_skylib//rules:common_settings.bzl", "bool_flag", "string_flag")
 load("//bazel/rules:runtime_package.bzl", "runtime_archive")
 
 exports_files([
@@ -25,6 +25,14 @@ test_suite(
     tests = [
         "//codex-rs/cli:codex-help-bench",
     ],
+    visibility = ["//visibility:public"],
+)
+
+# The internal release action can reuse the C++ objects cached by the
+# package smoke build on main. Local builds keep their own configuration.
+bool_flag(
+    name = "reuse_smoke_v8_configuration",
+    build_setting_default = False,
     visibility = ["//visibility:public"],
 )
 
