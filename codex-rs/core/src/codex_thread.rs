@@ -1885,19 +1885,18 @@ impl CodexThread {
             .await
     }
 
-    /// Returns the requested inventory from eligible connections on the page.
-    pub async fn matching_mcp_status_snapshot(
+    /// Selects the page's reusable connections without waiting for them to finish starting.
+    pub async fn select_mcp_status_servers(
         &self,
         config: &codex_mcp::McpConfig,
         auth: Option<&codex_login::CodexAuth>,
         keys: &std::collections::HashSet<codex_mcp::McpServerKey>,
-        detail: codex_mcp::McpSnapshotDetail,
         context: &codex_mcp::McpRuntimeContext,
-    ) -> codex_mcp::McpServerStatusSnapshot {
+    ) -> Option<codex_mcp::McpStatusSelection> {
         self.session
             .services
             .mcp_runtime
-            .matching_status_snapshot(config, auth, keys, detail, context)
+            .select_status_servers(config, auth, keys, context)
             .await
     }
 

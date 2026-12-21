@@ -1830,34 +1830,27 @@ async fn mcp_status_list_rediscovers_tools_for_the_current_request_auth_owner() 
     let auth_manager = manager.auth_manager();
     let auth = auth_manager.auth().await;
     let page = HashSet::from([oauth.clone(), owned.clone(), public.clone()]);
-    let mut snapshot = fixture
+    let reusable = fixture
         .codex
-        .matching_mcp_status_snapshot(
-            &status_config,
-            auth.as_ref(),
-            &page,
-            McpSnapshotDetail::ToolsAndAuthOnly,
-            &context,
-        )
-        .await;
-    assert_eq!(snapshot.server_keys, HashSet::from([oauth, public.clone()]));
+        .select_mcp_status_servers(&status_config, auth.as_ref(), &page, &context)
+        .await
+        .expect("matching thread configuration");
 
     let mut switched = status_config.clone();
     switched.mcp_oauth_credentials_store_mode = OAuthCredentialsStoreMode::File;
     let after_switch = fixture
         .codex
-        .matching_mcp_status_snapshot(
-            &switched,
-            auth.as_ref(),
-            &page,
-            McpSnapshotDetail::ToolsAndAuthOnly,
-            &context,
-        )
+        .select_mcp_status_servers(&switched, auth.as_ref(), &page, &context)
+        .await
+        .expect("matching thread configuration")
+        .snapshot(McpSnapshotDetail::ToolsAndAuthOnly)
         .await;
     assert_eq!(after_switch.server_keys, HashSet::from([public.clone()]));
 
     let mut remaining = codex_mcp::effective_mcp_servers(&status_config, auth.as_ref());
-    remaining.retain(|key, _| page.contains(key) && !snapshot.server_keys.contains(key));
+    remaining.retain(|key, _| page.contains(key) && !reusable.contains(key));
+    let mut snapshot = reusable.snapshot(McpSnapshotDetail::ToolsAndAuthOnly).await;
+    assert_eq!(snapshot.server_keys, HashSet::from([oauth, public.clone()]));
     snapshot.extend(
         codex_mcp::collect_mcp_server_status_snapshot_with_detail(
             &status_config,

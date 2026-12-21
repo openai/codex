@@ -11,6 +11,7 @@
 #[path = "runtime/apps_tool_refresh_tests.rs"]
 mod apps_tool_refresh_tests;
 mod status;
+pub use status::McpStatusSelection;
 
 #[cfg(test)]
 #[path = "runtime_shared_connection_tests.rs"]

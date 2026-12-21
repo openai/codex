@@ -1,4 +1,4 @@
-//! Read selected-server metadata from one published thread runtime.
+//! Select connections and read their inventory from the same published thread runtime.
 
 use super::PublishedMcpRuntime;
 use crate::EffectiveMcpServer;
@@ -19,6 +19,14 @@ use crate::mcp::CODEX_APPS_MCP_SERVER_NAME;
 use crate::mcp::collect_mcp_server_status_snapshot_from_manager;
 use crate::mcp::compute_auth_statuses;
 use crate::mcp::effective_mcp_server;
+
+/// Connections selected from one thread runtime, before waiting for startup or reading inventory.
+pub struct McpStatusSelection {
+    runtime: Arc<PublishedMcpRuntime>,
+    config: Arc<McpConfig>,
+    servers: HashMap<McpServerKey, EffectiveMcpServer>,
+    context: McpRuntimeContext,
+}
 
 impl McpRuntime {
     /// Reuses the selected connection and catalog without starting unrelated servers.
@@ -62,24 +70,21 @@ impl McpRuntime {
         }
         let servers = HashMap::from([(key, server)]);
         let snapshot = current
-            .status_snapshot(&config, servers, detail, runtime_context)
+            .status_snapshot(&config, servers, detail, runtime_context.clone())
             .await;
         Ok((config, snapshot))
     }
 
-    /// Reads inventory for unchanged, connected registrations on the requested page.
-    pub async fn matching_status_snapshot(
+    /// Selects unchanged registrations so discovery of the other servers can run concurrently.
+    pub async fn select_status_servers(
         &self,
         expected: &McpConfig,
         auth: Option<&CodexAuth>,
         keys: &HashSet<McpServerKey>,
-        detail: McpSnapshotDetail,
         runtime_context: &McpRuntimeContext,
-    ) -> McpServerStatusSnapshot {
+    ) -> Option<McpStatusSelection> {
         let current = self.current.load_full();
-        let Some(config) = current.config.as_ref() else {
-            return McpServerStatusSnapshot::default();
-        };
+        let config = current.config.as_ref()?;
         if !current.auth_matches(auth)
             || !current.environments_match(
                 &runtime_context.environment_selections,
@@ -93,9 +98,9 @@ impl McpRuntime {
             || expected.config_layer_stack.requirements_toml()
                 != config.config_layer_stack.requirements_toml()
         {
-            return McpServerStatusSnapshot::default();
+            return None;
         }
-        let mut connected = HashMap::new();
+        let mut servers = HashMap::new();
         for key in keys {
             let Some(registration) = config.mcp_server_catalog.server(key) else {
                 continue;
@@ -114,11 +119,29 @@ impl McpRuntime {
                 .await
                 && let Some(server) = effective_mcp_server(config, auth, registration)
             {
-                connected.insert(key.clone(), server);
+                servers.insert(key.clone(), server);
             }
         }
-        current
-            .status_snapshot(config, connected, detail, runtime_context)
+        if servers.is_empty() {
+            return None;
+        }
+        Some(McpStatusSelection {
+            config: Arc::clone(config),
+            runtime: current,
+            servers,
+            context: runtime_context.clone(),
+        })
+    }
+}
+
+impl McpStatusSelection {
+    pub fn contains(&self, key: &McpServerKey) -> bool {
+        self.servers.contains_key(key)
+    }
+
+    pub async fn snapshot(self, detail: McpSnapshotDetail) -> McpServerStatusSnapshot {
+        self.runtime
+            .status_snapshot(&self.config, self.servers, detail, self.context)
             .await
     }
 }
@@ -129,12 +152,9 @@ impl PublishedMcpRuntime {
         config: &McpConfig,
         servers: HashMap<McpServerKey, EffectiveMcpServer>,
         detail: McpSnapshotDetail,
-        runtime_context: &McpRuntimeContext,
+        runtime_context: McpRuntimeContext,
     ) -> McpServerStatusSnapshot {
-        if servers.is_empty() {
-            return McpServerStatusSnapshot::default();
-        }
-        let runtime_context = runtime_context.clone().with_selected_environments(
+        let runtime_context = runtime_context.with_selected_environments(
             Arc::clone(&self.environment_selections),
             self.ready_environments.clone(),
         );

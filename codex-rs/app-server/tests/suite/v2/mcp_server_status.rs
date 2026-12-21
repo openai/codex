@@ -1293,6 +1293,78 @@ MCP_TEST_PID_FILE = {}
 }
 
 #[tokio::test]
+async fn thread_status_discovers_new_server_during_stdio_startup() -> Result<()> {
+    let server = create_mock_responses_server_sequence_unchecked(Vec::new()).await;
+    let codex_home = TempDir::new()?;
+    let starts = codex_home.path().join("starts");
+    let fresh_pid = codex_home.path().join("fresh.pid");
+    let fresh_pid = toml::Value::String(fresh_pid.to_string_lossy().into_owned());
+    let command = toml::Value::String(stdio_server_bin()?);
+    let write_config = |extra: &str| {
+        mock_responses_config(&server.uri())
+            .disable_feature(Feature::McpConnectionSharing)
+            .with_extra_config(&format!(
+                r#"[mcp_servers.existing]
+command = {command}
+enabled_tools = ["echo"]
+startup_timeout_sec = 30
+
+[mcp_servers.existing.env]
+MCP_TEST_PROCESS_START_LOG = {}
+MCP_TEST_INITIALIZE_BARRIER_FILE = {fresh_pid}
+{extra}"#,
+                toml::Value::String(starts.to_string_lossy().into_owned()),
+            ))
+            .write(codex_home.path())
+    };
+    write_config("")?;
+    let mut app = TestAppServer::builder()
+        .with_codex_home(codex_home.path())
+        .without_auto_env()
+        .build_initialized()
+        .await?;
+    let start: ThreadStartResponse = app
+        .request(|request_id| ClientRequest::ThreadStart {
+            request_id,
+            params: ThreadStartParams::default(),
+        })
+        .await?;
+    wait_for_new_pid(&starts, /*previous_pid*/ None).await?;
+
+    // Only discovery of the newly configured server can unblock the thread's startup.
+    write_config(&format!(
+        r#"[mcp_servers.fresh]
+command = {command}
+enabled_tools = ["cwd"]
+
+[mcp_servers.fresh.env]
+MCP_TEST_PID_FILE = {fresh_pid}"#,
+    ))?;
+    let request = app
+        .send_raw_request(
+            "mcpServerStatus/list",
+            Some(json!({"threadId": start.thread.id})),
+        )
+        .await?;
+    let response: ListMcpServerStatusResponse =
+        timeout(DEFAULT_READ_TIMEOUT, app.read_response(request)).await??;
+    let [existing, fresh] = response.data.as_slice() else {
+        anyhow::bail!("expected both MCP servers");
+    };
+    assert_eq!(existing.name, "existing");
+    assert_eq!(
+        existing.runtime_status,
+        Some(McpServerConnectionStatus::Connected)
+    );
+    assert!(existing.tools.contains_key("echo"));
+    assert_eq!(fresh.name, "fresh");
+    assert_eq!(fresh.runtime_status, None);
+    assert!(fresh.tools.contains_key("cwd"));
+    assert_eq!(std::fs::read_to_string(starts)?.lines().count(), 1);
+    Ok(())
+}
+
+#[tokio::test]
 async fn thread_status_reuses_connected_stdio_without_waking_dormant_threads() -> Result<()> {
     let server = create_mock_responses_server_sequence_unchecked(Vec::new()).await;
     let codex_home = TempDir::new()?;
