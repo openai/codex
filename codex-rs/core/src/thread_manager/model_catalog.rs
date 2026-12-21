@@ -185,6 +185,7 @@ impl ThreadModelCatalog {
             == ModelProviderInfo {
                 request_max_retries: self.provider.request_max_retries,
                 stream_max_retries: self.provider.stream_max_retries,
+                websocket_connect_timeout_ms: self.provider.websocket_connect_timeout_ms,
                 supports_websockets: self.provider.supports_websockets,
                 ..provider.clone()
             }

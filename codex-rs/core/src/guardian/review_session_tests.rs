@@ -337,24 +337,35 @@ async fn test_review_params() -> GuardianReviewSessionParams {
     }
 }
 
+#[test_case::test_case(ReviewRetrieval::ConversationHistory; "conversation history")]
+#[test_case::test_case(ReviewRetrieval::Extension("board".into()); "dedicated turn")]
+#[test_case::test_case(ReviewRetrieval::PersistentShadow("board".into()); "persistent shadow")]
 #[tokio::test]
-async fn guardian_inherits_temporary_websocket_fallback() {
-    let params = test_review_params().await;
-    let parent = &params.parent_session.services.model_client;
-    assert!(parent.new_session().try_switch_fallback_transport(
-        &params.parent_context.turn().session_telemetry,
+async fn guardian_inherits_temporary_websocket_fallback(retrieval: ReviewRetrieval) {
+    const EXPECTED_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
+    let (parent, turn) = crate::session::tests::make_session_and_context().await;
+    let client = &parent.services.model_client;
+    assert!(client.new_session().try_switch_fallback_transport(
+        &turn.session_telemetry,
         &codex_protocol::error::CodexErr::Timeout,
     ));
-    let manager = params
-        .parent_session
+    let manager = parent
         .guardian_review_session()
         .expect("Guardian pool installed");
-    let prepared = setup::prepare_review(params).await.expect("prepare review");
+    let prepared = setup::prepare_prewarm(Arc::new(parent), Arc::new(turn), retrieval)
+        .await
+        .expect("prepare prewarm");
+    let key = prepared.reuse_key(/*previous*/ None);
     manager
-        .prewarm(prepared.setup(), prepared.context(/*previous*/ None))
+        .prewarm(Arc::new(prepared), key)
         .await
         .expect("spawn reviewer during fallback");
     let review = manager.trunk().await.expect("prewarmed reviewer");
+    assert_eq!(
+        review.session.provider().await.websocket_connect_timeout(),
+        EXPECTED_CONNECT_TIMEOUT
+    );
     let client = &review.session.services.model_client;
     client.retry_websocket_at_request_start();
     assert!(!client.responses_websocket_enabled());
