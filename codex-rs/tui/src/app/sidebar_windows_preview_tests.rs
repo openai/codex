@@ -29,6 +29,7 @@ async fn windows_text_preview_uses_the_workspace_and_existing_reader() -> Result
         .await?
         .session
         .thread_id;
+    server.disable_local_desktop = true;
     let fs = server.file_system();
     let (_tab, changes) = tokio::sync::watch::channel(());
     let preview = WindowsPreview::new(changes);
@@ -87,9 +88,6 @@ async fn windows_text_preview_uses_the_workspace_and_existing_reader() -> Result
     let original = AppServerPath::from_app_server(name);
     let uri = fs.resolve_thread_file(thread, &original).await?;
     let file = LocalFile::inspect(&uri).await.expect("local text");
-    let bytes = preview
-        .read(&server, thread, &original, &uri, Some(file))
-        .await?;
     let mut doc = Document::new(
         DocumentSource::File {
             thread,
@@ -101,7 +99,21 @@ async fn windows_text_preview_uses_the_workspace_and_existing_reader() -> Result
         State::Loading(Instant::now()),
         DocumentAccess::User,
     );
-    doc.loaded(decode_document(bytes, &uri, /*location*/ None).await);
+    let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+    doc.subscribe(
+        uuid::Uuid::new_v4(),
+        thread,
+        &server,
+        AppEventSender::new(tx),
+    );
+    let Some(AppEvent::SidebarDocumentLoaded {
+        local_file, result, ..
+    }) = tokio::time::timeout(std::time::Duration::from_secs(10), events.recv()).await?
+    else {
+        panic!("expected a file preview");
+    };
+    assert_eq!(local_file, None);
+    doc.loaded(result);
     let State::Ready { cells, .. } = &doc.state else {
         panic!("expected text preview");
     };
@@ -110,6 +122,7 @@ async fn windows_text_preview_uses_the_workspace_and_existing_reader() -> Result
     First line
     Second line
     ");
+    drop(doc);
 
     std::fs::write(&path, "Edited")?;
     let edited = LocalFile::inspect(&uri).await;

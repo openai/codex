@@ -53,8 +53,7 @@ impl WindowsPreview {
         file: Option<LocalFile>,
     ) -> Result<Vec<u8>> {
         color_eyre::eyre::ensure!(
-            !server.uses_remote_workspace()
-                && server.request_handle.platform_os() == Some("windows"),
+            server.supports_local_windows_file_tabs(),
             PreviewUnavailable::Windows
         );
         let file = file.ok_or(PreviewError::Temporary)?;

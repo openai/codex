@@ -243,6 +243,10 @@ pub(crate) mod windows_preview;
 
 impl AppServerSession {
     pub(crate) fn can_use_local_desktop(&self) -> bool {
+        #[cfg(all(test, windows))]
+        if self.disable_local_desktop {
+            return false;
+        }
         !self.uses_remote_workspace()
             && crate::terminal_capabilities::can_use_local_desktop()
             && self.request_handle.platform_os() == Some(std::env::consts::OS)
@@ -289,7 +293,9 @@ impl AppServerSession {
     }
 
     pub(crate) fn supports_local_windows_file_tabs(&self) -> bool {
-        cfg!(windows) && self.can_use_local_desktop()
+        cfg!(windows)
+            && !self.uses_remote_workspace()
+            && self.request_handle.platform_os() == Some("windows")
     }
 
     pub(crate) fn supports_document_previews(&self) -> bool {

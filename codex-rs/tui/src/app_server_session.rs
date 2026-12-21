@@ -432,6 +432,8 @@ pub(crate) struct AppServerSession {
     connection_owner: Option<AppServerClient>,
     pub(crate) network_policy: Option<NetworkPolicy>,
     request_handle: AppServerRequestHandle,
+    #[cfg(all(test, windows))]
+    pub(crate) disable_local_desktop: bool,
     request_id_namespace: Option<Uuid>,
     next_request_id: i64,
     automatic_name_writes: HashMap<ThreadId, Arc<Semaphore>>,
@@ -744,6 +746,8 @@ impl AppServerSession {
             connection_owner,
             network_policy: None,
             request_handle,
+            #[cfg(all(test, windows))]
+            disable_local_desktop: false,
             request_id_namespace: None,
             next_request_id: 1,
             automatic_name_writes: HashMap::new(),
@@ -846,6 +850,10 @@ impl AppServerSession {
             self.request_handle(),
             self.thread_params_mode,
         );
+        #[cfg(all(test, windows))]
+        {
+            view.disable_local_desktop = self.disable_local_desktop;
+        }
         view.request_id_namespace = Some(Uuid::new_v4());
         view.cloud_layout_slots = Arc::clone(&self.cloud_layout_slots);
         view.remote_cwd_override = self.remote_cwd_override.clone();

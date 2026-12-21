@@ -48,7 +48,7 @@ impl Document {
             #[cfg(windows)]
             let preview = WindowsPreview::new(changes.clone());
             let load = || async {
-                let local_file = if reader.can_use_local_desktop() {
+                let local_file = if windows_files || reader.can_use_local_desktop() {
                     LocalFile::inspect(&path).await
                 } else {
                     None
@@ -75,7 +75,10 @@ impl Document {
                 };
                 (verified, result)
             };
-            let publish = |local_file, result| {
+            let publish = |local_file: Option<LocalFile>, result| {
+                // Keep the identity for Windows polling without offering desktop actions.
+                #[cfg(windows)]
+                let local_file = local_file.filter(|_| reader.can_use_local_desktop());
                 tx.send(AppEvent::SidebarDocumentLoaded {
                     backend_id,
                     parent,
