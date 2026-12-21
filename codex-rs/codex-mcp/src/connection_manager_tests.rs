@@ -3481,6 +3481,45 @@ async fn capture_binding_exposes_cached_tools_before_startup() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn capture_binding_counts_apps_inventory_wait_toward_optional_startup_grace() {
+    let mut config = crate::mcp::tests::test_mcp_config(std::env::temp_dir());
+    config.apps_early_resource_discovery = true;
+    let grace = config.optional_mcp_startup_grace;
+    let config = Arc::new(config);
+    for apps_delay in [grace / 2, grace * 2] {
+        let mut manager = McpConnectionSet::empty(/*prefix_mcp_tool_names*/ false);
+        manager.config = Some(Arc::clone(&config));
+        let apps_key = McpServerKey::unscoped(CODEX_APPS_MCP_SERVER_NAME);
+        let (mut apps, _apps_started, release_apps) = create_gated_async_managed_client(
+            create_test_managed_client(vec![create_test_tool(apps_key.name(), "echo")]).await,
+        );
+        apps.is_codex_apps_mcp_server = true;
+        manager.insert_test_client(apps_key.name(), apps);
+        let apps_view = manager.servers.get_mut(&apps_key).unwrap();
+        Arc::get_mut(&mut apps_view.connection)
+            .unwrap()
+            .initialized_apps = Some(watch::channel(None).1);
+        let (optional, _optional_started, _hold_optional) =
+            create_gated_async_managed_client(create_test_managed_client(vec![]).await);
+        manager.insert_test_client("optional", optional);
+        let manager = Arc::new(manager);
+
+        let started = tokio::time::Instant::now();
+        let mut inventory = manager
+            .begin_apps_inventory_wait()
+            .expect("cold Apps")
+            .client;
+        assert!(futures::poll!(&mut inventory).is_pending());
+        tokio::time::advance(apps_delay).await;
+        release_apps.send(()).unwrap();
+        inventory.await.expect("Apps startup");
+        let binding = capture_binding(&manager).await;
+        assert_eq!(started.elapsed(), apps_delay.max(grace));
+        assert!(binding.prepare_call(&apps_key, "echo").is_some());
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn capture_binding_skips_pending_optional_servers_after_configured_shared_startup_grace() {
     let approval_policy = Constrained::allow_any(AskForApproval::OnRequest);
     let permission_profile = Constrained::allow_any(PermissionProfile::default());

@@ -742,6 +742,63 @@ async fn check_child_lookup(
     Ok(())
 }
 
+#[tokio::test]
+async fn model_warmup_leaves_catalog_refresh_free_during_apps_startup() -> anyhow::Result<()> {
+    core_test_support::skip_if_no_network!(Ok(()));
+    let apps_server = responses::start_mock_server().await;
+    let (apps, startup) = AppsTestServer::mount_with_startup_control(&apps_server).await?;
+    let release = startup.hold_next_successful_initialize();
+    let server = responses::start_websocket_server(vec![vec![vec![
+        ev_response_created("warm"),
+        ev_completed("warm"),
+    ]]])
+    .await;
+    let provider = Arc::new(CloudProvider::default());
+    let mut extensions = ExtensionRegistryBuilder::new();
+    crate::install(&mut extensions);
+    install_plugin_providers(
+        &mut extensions,
+        PluginProviders::new(Arc::new(ExecutorPluginProvider::new(Arc::new(
+            EnvironmentManager::default_for_tests(),
+        ))))
+        .with_cloud_provider(provider.clone()),
+    );
+    let test = apps_enabled_builder(apps.chatgpt_base_url)
+        .with_extensions(Arc::new(extensions.build()))
+        .with_config(|config| {
+            config.features.enable(Feature::Plugins).unwrap();
+            config
+                .features
+                .enable(Feature::AppsEarlyResourceDiscovery)
+                .unwrap();
+        })
+        .build_with_websocket_server(&server)
+        .await?;
+    let timeout = Duration::from_secs(5);
+    assert!(server.wait_for_handshakes(/*expected*/ 1, timeout).await);
+    tokio::time::timeout(timeout, async {
+        while startup.initialize_attempts() == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
+    tokio::time::timeout(
+        timeout,
+        test.codex
+            .refresh_cloud_plugins(codex_core::CloudCatalogRefreshPolicy::Standard),
+    )
+    .await
+    .context("startup tool capture must not hold the catalog lock")??;
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+    assert!(server.connections().iter().all(Vec::is_empty));
+    release.send(())?;
+    server.wait_for_warmup(/*connection_index*/ 0).await?;
+    assert_eq!(startup.initialize_attempts(), 1);
+    test.codex.shutdown_and_wait().await?;
+    server.shutdown().await;
+    Ok(())
+}
+
 #[test]
 fn cloud_catalog_reuses_cache_and_invalidates_on_resource_or_auth_change() -> anyhow::Result<()> {
     run_test_with_large_stack(

@@ -781,6 +781,21 @@ impl McpRuntime {
             .is_empty()
     }
 
+    /// Wait outside catalog preparation when Apps can already serve resources
+    /// but its first inventory is still needed to build the model's tools.
+    pub async fn wait_for_initial_apps_inventory(&self) {
+        let pending = self
+            .latest_host_owned_codex_apps_connections()
+            .ok()
+            .and_then(|connections| connections.begin_apps_inventory_wait());
+        // A persisted catalog can still become available while the first client connects.
+        if let Some(client) = pending
+            && client.cached_tools_or(/*fallback*/ None).await.is_none()
+        {
+            let _ = client.client.await;
+        }
+    }
+
     /// Waits for the selected server without capturing an execution binding.
     pub async fn wait_for_server_startup(&self, server: &McpServerKey) {
         self.current

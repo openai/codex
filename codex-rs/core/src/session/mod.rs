@@ -5173,6 +5173,14 @@ impl Session {
                 extension_data.insert(messages.clone());
             }
             let captured_executor_discovery_v2 = executor_capability_discovery_v2.as_deref();
+            // Let Apps list skills and plugins during warmup without serializing
+            // the parallel read of project instructions behind the first tool list.
+            if turn_context.sub_id == INITIAL_SUBMIT_ID {
+                self.services
+                    .mcp_runtime
+                    .wait_for_initial_apps_inventory()
+                    .await;
+            }
             let catalogs = self.lock_cloud_catalogs().await;
             let (mcp, prepared_recommendations) = tokio::join!(
                 // MCP refresh can be large; keep it off the sampling request's stack.

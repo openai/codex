@@ -275,6 +275,7 @@ impl Fixture {
         config.mcp_server_catalog = catalog.build();
         let config = Arc::new(config);
         let startup_cancellation_token = CancellationToken::new();
+        let cache = codex_mcp::CodexAppsToolsCache::default();
         let runtime_input = || McpRuntimeInput {
             network_policy_metadata: None,
             runtime_auth: None,
@@ -294,7 +295,7 @@ impl Fixture {
                 home.path().into(),
             )
             .with_connection_pool(Default::default()),
-            codex_apps_tools_cache: Default::default(),
+            codex_apps_tools_cache: cache.clone(),
             tool_catalog_cache: Default::default(),
             codex_apps_tools_cache_key: codex_mcp::codex_apps_tools_cache_key(Some(&auth_value)),
             client_mcp_extensions: Default::default(),
@@ -317,6 +318,45 @@ impl Fixture {
 }
 
 #[tokio::test]
+async fn apps_resource_discovery_wait_releases_a_removed_server() -> Result<()> {
+    let blocked = Arc::new(BlockedTools::default());
+    let mut fixture = Fixture::start(Some(Arc::clone(&blocked)), /*early_resources*/ true).await?;
+    timeout(WAIT, blocked.started.notified()).await?;
+    let mut wait = Box::pin(fixture.runtime.wait_for_initial_apps_inventory());
+    assert!(futures::poll!(&mut wait).is_pending());
+    fixture.runtime_input.mcp_servers.clear();
+    fixture.runtime.replace(fixture.runtime_input).await;
+    timeout(WAIT, wait)
+        .await
+        .context("removed Apps startup retained by warmup")?;
+    blocked.release.notify_one();
+    Ok(())
+}
+
+#[tokio::test]
+async fn apps_resource_discovery_warmup_can_use_cached_tools() -> Result<()> {
+    let blocked = Arc::new(BlockedTools::default());
+    let fixture = Fixture::start(Some(Arc::clone(&blocked)), /*early_resources*/ true).await?;
+    timeout(WAIT, blocked.started.notified()).await?;
+    blocked.release.notify_one();
+    assert!(
+        fixture
+            .runtime
+            .latest_wait_for_server_ready(CODEX_APPS_MCP_SERVER_NAME, WAIT)
+            .await
+    );
+
+    fixture.runtime.reconnect_on_next_refresh();
+    fixture.runtime.replace(fixture.runtime_input).await;
+    timeout(WAIT, blocked.started.notified()).await?;
+    timeout(WAIT, fixture.runtime.wait_for_initial_apps_inventory())
+        .await
+        .context("cached catalog must not wait for another inventory")?;
+    blocked.release.notify_one();
+    Ok(())
+}
+
+#[tokio::test]
 async fn apps_resource_discovery_during_initial_tools_list() -> Result<()> {
     for (early_resources, modern_with_sharing) in [(false, false), (true, false), (true, true)] {
         let blocked = Arc::new(BlockedTools {
@@ -327,6 +367,8 @@ async fn apps_resource_discovery_during_initial_tools_list() -> Result<()> {
         timeout(WAIT, blocked.started.notified())
             .await
             .context("initial tools/list did not start")?;
+        let mut inventory = Box::pin(fixture.runtime.wait_for_initial_apps_inventory());
+        assert_eq!(futures::poll!(&mut inventory).is_pending(), early_resources);
         let reader = McpResourceClient::new(Arc::clone(&fixture.runtime));
         let mut page = Box::pin(
             reader.list_codex_apps_resources(CodexAppsResourceListParams {
@@ -356,6 +398,9 @@ async fn apps_resource_discovery_during_initial_tools_list() -> Result<()> {
         );
         assert!(futures::poll!(&mut ready).is_pending());
         blocked.release.notify_one();
+        if early_resources {
+            timeout(WAIT, inventory).await?;
+        }
         assert!(ready.await);
         if !early_resources {
             assert_eq!(

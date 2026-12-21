@@ -33,6 +33,7 @@ use crate::client_tool_catalog::CodexAppsToolSnapshot;
 use crate::client_tool_catalog::SearchListing;
 use crate::client_tool_catalog::ToolCatalogSnapshot;
 use crate::mcp::CODEX_APPS_MCP_SERVER_NAME;
+use crate::rmcp_client::AsyncManagedClient;
 use crate::rmcp_client::CODEX_APPS_REFRESH_DURATION_METRIC;
 use crate::rmcp_client::MCP_TOOLS_LIST_DURATION_METRIC;
 use crate::rmcp_client::ManagedClient;
@@ -99,6 +100,32 @@ fn is_search_tool(tool: &ToolInfo) -> bool {
 }
 
 impl McpServerView {
+    fn cached_tool_revision(&self) -> Option<u64> {
+        self.connection
+            .client
+            .tool_catalog_cache_context
+            .as_ref()?
+            .current_revision_if(|tools| self.accepts_cached_tools(tools))
+    }
+
+    fn optional_startup_deadline(&self, grace: Duration) -> tokio::time::Instant {
+        let deadline = if self.connection.startup_is_dormant() {
+            tokio::time::Instant::now() + grace
+        } else {
+            *self
+                .optional_startup_deadline
+                .get_or_init(|| tokio::time::Instant::now() + grace)
+        };
+        self.connection
+            .client
+            .tool_catalog_cache_context
+            .as_ref()
+            .filter(|_| self.connection.startup_retries == 0)
+            .map_or(deadline, |cache| {
+                cache.optional_startup_deadline(deadline, grace)
+            })
+    }
+
     fn tracks_tool_list_changes(&self) -> bool {
         self.refresh_tool_list && !self.connection.client.is_codex_apps_mcp_server
     }
@@ -179,15 +206,7 @@ impl McpConnectionSet {
             }
             let client = &view.connection.client;
             let startup_pending = !client.startup_complete.load(Ordering::Acquire);
-            let cache_eligible = startup_pending
-                && client
-                    .tool_catalog_cache_context
-                    .as_ref()
-                    .is_some_and(|cache| {
-                        cache
-                            .current_revision_if(|tools| view.accepts_cached_tools(tools))
-                            .is_some()
-                    });
+            let cache_eligible = startup_pending && view.cached_tool_revision().is_some();
             let explicitly_required = required_servers.contains(server_name)
                 || (self.is_selected_plugin_server(server_name)
                     && self
@@ -238,12 +257,7 @@ impl McpConnectionSet {
                 {
                     return None;
                 }
-                let revision = view
-                    .connection
-                    .client
-                    .tool_catalog_cache_context
-                    .as_ref()?
-                    .current_revision_if(|tools| view.accepts_cached_tools(tools))?;
+                let revision = view.cached_tool_revision()?;
                 revisions.insert(
                     server_name.clone(),
                     BindingCatalogRevision::Cached(revision),
@@ -389,6 +403,32 @@ impl McpConnectionSet {
         (tools, errors, metadata)
     }
 
+    /// Start optional servers' grace period alongside the first Apps inventory.
+    /// Return only the client so a replaced server can shut down during the wait.
+    pub(crate) fn begin_apps_inventory_wait(&self) -> Option<AsyncManagedClient> {
+        let (connection, _) = self.early_apps_discovery()?;
+        if connection.startup_is_dormant() || connection.client.has_cached_tools() {
+            return None;
+        }
+
+        // Binding normally waits for all servers concurrently.
+        let grace = self.config.as_ref()?.optional_mcp_startup_grace;
+        if !grace.is_zero() {
+            for (name, view) in &self.servers {
+                let client = &view.connection.client;
+                if name.name() != CODEX_APPS_MCP_SERVER_NAME
+                    && !client.startup_complete.load(Ordering::Acquire)
+                    && !view.connection.startup_is_dormant()
+                    && self.required_servers.binary_search(name).is_err()
+                    && view.cached_tool_revision().is_none()
+                {
+                    view.optional_startup_deadline(grace);
+                }
+            }
+        }
+        Some(connection.client.clone())
+    }
+
     #[instrument(
         name = "mcp.binding.server_startup_wait",
         skip_all,
@@ -437,26 +477,7 @@ impl McpConnectionSet {
         }
 
         let result = if !must_wait_for_startup && !optional_mcp_startup_grace.is_zero() {
-            let optional_startup_deadline = if view.connection.startup_is_dormant() {
-                tokio::time::Instant::now() + optional_mcp_startup_grace
-            } else {
-                *view
-                    .optional_startup_deadline
-                    .get_or_init(|| tokio::time::Instant::now() + optional_mcp_startup_grace)
-            };
-            let startup_deadline = view
-                .connection
-                .client
-                .tool_catalog_cache_context
-                .as_ref()
-                .filter(|_| view.connection.startup_retries == 0)
-                .map(|cache| {
-                    cache.optional_startup_deadline(
-                        optional_startup_deadline,
-                        optional_mcp_startup_grace,
-                    )
-                })
-                .unwrap_or(optional_startup_deadline);
+            let startup_deadline = view.optional_startup_deadline(optional_mcp_startup_grace);
             match tokio::time::timeout_at(startup_deadline, view.connection.client()).await {
                 Ok(result) => result,
                 Err(_) => {
