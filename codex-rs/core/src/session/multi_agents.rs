@@ -1,6 +1,8 @@
+use crate::agent::host::AgentConcurrencyLimit;
 use crate::agent::types::ResolvedMultiAgentV2UsageHints;
 use crate::config::MultiAgentV2Config;
 use crate::context::MultiAgentRoleInstructions;
+use crate::session::session::Session;
 use crate::session::step_context::StepContext;
 use codex_features::Feature;
 use codex_prompts::ResolvedMessage;
@@ -14,8 +16,8 @@ use codex_protocol::protocol::SubAgentSource;
 const HOSTED_MULTI_AGENT_SKILL_GUIDANCE: &str = "Before calling any multi-agent tool, read the full multi-agent skill using its listed package locator. Skip the read only if the full skill text is already in your current context. If the read fails, make note of the blocker.";
 
 pub(super) fn usage_hint_text(
+    session: &Session,
     step_context: &StepContext,
-    subagent_limit: Option<usize>,
 ) -> Option<MultiAgentRoleInstructions> {
     let turn_context = step_context.turn.as_ref();
     if !turn_context.multi_agent_version.uses_v2_runtime() {
@@ -26,12 +28,13 @@ pub(super) fn usage_hint_text(
         turn_context.multi_agent_version,
         Some(&step_context.settings.model_info),
     );
-    let snapshot = resolve_usage_hints(
+    let snapshot = session_usage_hints(
+        session,
         &turn_context.config.multi_agent_v2,
         multi_agent_messages,
         !turn_context.config.update_plan_enabled && turn_context.config.model_catalog.is_none(),
-        subagent_limit,
-        turn_context.config.features.enabled(Feature::ConfigTools),
+        !turn_context.root_capabilities_restricted
+            && turn_context.config.features.enabled(Feature::ConfigTools),
     );
     match &turn_context.session_source {
         SessionSource::SubAgent(SubAgentSource::ThreadSpawn { .. }) => snapshot.subagent,
@@ -45,6 +48,42 @@ pub(super) fn usage_hint_text(
     }
 }
 
+// Forks build the child's role before its session exists. Use the same capacity
+// snapshot as the parent's world state without making a host request.
+pub(crate) fn session_usage_hints(
+    session: &Session,
+    config: &MultiAgentV2Config,
+    multi_agent_messages: ResolvedMultiAgentMessages<'_>,
+    omit_update_plan_instructions: bool,
+    config_tools_enabled: bool,
+) -> ResolvedMultiAgentV2UsageHints {
+    let (subagent_limit, can_increase) = match session.host_turn_admission() {
+        Some(host) => {
+            let limit = host.concurrency_limit();
+            (
+                limit.and_then(AgentConcurrencyLimit::last_known),
+                limit.is_some_and(AgentConcurrencyLimit::can_increase),
+            )
+        }
+        None => (
+            session
+                .services
+                .local_agent_runtime
+                .subagent_limit_override(),
+            true,
+        ),
+    };
+    resolve_usage_hints(
+        config,
+        multi_agent_messages,
+        omit_update_plan_instructions,
+        subagent_limit,
+        can_increase && config_tools_enabled,
+    )
+}
+
+// Older unmarked roles used the parent's ConfigTools flag for both roles.
+// Live callers supply the settings access of the destination thread.
 pub(crate) fn resolve_usage_hints(
     config: &MultiAgentV2Config,
     multi_agent_messages: ResolvedMultiAgentMessages<'_>,

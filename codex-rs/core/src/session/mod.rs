@@ -350,7 +350,10 @@ use self::session::SessionSettingsCommit;
 pub(crate) use self::session::SessionSettingsUpdate;
 pub(crate) use self::step_activation::LiveTurn;
 pub(crate) use self::step_activation::ProposedSettings;
+pub(crate) use self::step_activation::SettingsDestination;
 pub(crate) use self::step_activation::SettingsOutcome;
+pub use self::step_activation::ThreadSettingsPersistence;
+pub(crate) use self::step_activation::await_settings_host;
 #[cfg(test)]
 use self::turn::AssistantMessageStreamParsers;
 use self::turn::PreparedToolRecommendations;

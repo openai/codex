@@ -1,20 +1,96 @@
-//! Apply a confirmed proposal to this task and later turns. Only a successful
-//! save changes what the thread will restore when it is reopened.
+//! Apply confirmed settings to this task and later turns. Report a save as
+//! durable only after receiving the write acknowledgement.
 
 use super::LiveTurn;
 use super::check_legacy_turn_safety;
+use crate::config::edit::ConfigEdit;
 use crate::config::edit::ConfigEditsBuilder;
 use crate::session::new_submission_id;
 use crate::session::session::Session;
 use crate::session::thread_settings;
 use codex_protocol::openai_models::ReasoningEffort;
 use codex_protocol::openai_models::ensure_reasoning_effort_supported;
+use codex_utils_absolute_path::AbsolutePathBuf;
+use futures::future::BoxFuture;
 use serde::Deserialize;
 use serde::Deserializer;
 use serde::Serialize;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio_util::sync::CancellationToken;
+use toml_edit::value;
+
+/// The detached commit keeps the manager's settings permit and a shutdown
+/// publication until it finishes. A dropped host request may still take effect.
+pub(crate) async fn await_settings_host<T>(
+    request: BoxFuture<'_, codex_protocol::error::Result<T>>,
+) -> Result<T, String> {
+    tokio::time::timeout(Duration::from_secs(10), request)
+        .await
+        .map_err(|_| {
+            "The settings host timed out. Check the current settings before retrying.".to_string()
+        })?
+        .map_err(|error| error.to_string())
+}
+
+/// Install an `Arc<dyn ThreadSettingsPersistence>` in thread extension data
+/// when the host restores settings from the thread instead of a user config file.
+/// Core calls this only for Save, after the confirmed values take effect.
+pub trait ThreadSettingsPersistence: Send + Sync {
+    /// Persist the supplied fields in submission order for this thread. Leave
+    /// omitted fields unchanged and return success only after a durable write.
+    ///
+    /// Core may drop this future on timeout and submit another save. A cancelled
+    /// save must either have no effect or stay ordered ahead of later writes.
+    /// For example, once a later save of 20 succeeds, an earlier timed-out save
+    /// of 16 must never restore 16. A retry can repeat the same values.
+    fn save(
+        &self,
+        reasoning_effort: Option<ReasoningEffort>,
+        max_concurrent_subagents: Option<NonZeroUsize>,
+    ) -> BoxFuture<'_, codex_protocol::error::Result<()>>;
+}
+
+pub(crate) enum SettingsDestination {
+    User(AbsolutePathBuf),
+    Thread(Arc<dyn ThreadSettingsPersistence>),
+}
+
+impl SettingsDestination {
+    async fn save(self, change: &ProposedSettings) -> SettingsOutcome {
+        let saved = match self {
+            Self::Thread(store) => await_settings_host(store.save(
+                change.reasoning_effort.clone(),
+                change.max_concurrent_subagents,
+            ))
+            .await
+            .is_ok(),
+            Self::User(file) => {
+                let mut edits = Vec::new();
+                if let Some(effort) = &change.reasoning_effort {
+                    edits.push(ConfigEdit::SetPath {
+                        segments: vec!["model_reasoning_effort".into()],
+                        value: value(effort.as_str()),
+                    });
+                }
+                if let Some(limit) = change.max_concurrent_subagents {
+                    edits.push(ConfigEdit::SetSubagentLimit(limit));
+                }
+                ConfigEditsBuilder::for_config_path(file.as_ref())
+                    .with_edits(edits)
+                    .apply()
+                    .await
+                    .is_ok()
+            }
+        };
+        if saved {
+            SettingsOutcome::Saved
+        } else {
+            SettingsOutcome::SaveFailed
+        }
+    }
+}
 
 /// The complete allowlist. The caller can propose values, but cannot set their scope.
 #[derive(Deserialize, Serialize)]
@@ -45,7 +121,7 @@ impl Session {
         &self,
         target: &LiveTurn,
         change: &ProposedSettings,
-        defaults: Option<ConfigEditsBuilder>,
+        defaults: Option<SettingsDestination>,
         cancellation: &CancellationToken,
     ) -> Result<SettingsOutcome, String> {
         // This write can outlive its cell. Shutdown drains publications after
@@ -68,10 +144,7 @@ impl Session {
 
         let outcome = match defaults {
             None => SettingsOutcome::Session,
-            Some(edits) => match edits.apply().await {
-                Ok(()) => SettingsOutcome::Saved,
-                Err(_) => SettingsOutcome::SaveFailed,
-            },
+            Some(destination) => destination.save(change).await,
         };
         if outcome == SettingsOutcome::Saved
             && let Some(limit) = change.max_concurrent_subagents
@@ -100,10 +173,6 @@ impl Session {
         Ok(outcome)
     }
 
-    #[expect(
-        clippy::await_holding_invalid_type,
-        reason = "check the active task and publish the whole proposal under the same locks"
-    )]
     async fn apply_live_settings(
         &self,
         target: &LiveTurn,
@@ -111,81 +180,119 @@ impl Session {
         cancellation: &CancellationToken,
     ) -> Result<(), String> {
         let turn = &target.turn;
-        let active = self.active_turn.lock().await;
-        let mut state = self.state.lock().await;
-        let config = &mut state.session_configuration;
-        if cancellation.is_cancelled()
-            || active
-                .as_ref()
-                .and_then(|active| target.task(active))
-                .is_none()
-        {
-            return Err("This proposal is no longer active.".into());
-        }
-        if !Arc::ptr_eq(&target.current, &turn.next_step_settings.load()) {
-            return Err("Turn settings changed concurrently. Retry the update.".into());
-        }
-        let prepared = if let Some(effort) = &change.reasoning_effort {
-            let chat = &config.step_settings.collaboration_mode;
-            if !target.matches_chat_effort(chat) {
-                return Err("The chat settings changed. Request a new confirmation.".into());
-            }
-            if let Some(catalog) = self.services.models_manager.refreshed_model_catalog()
-                && let Some(model) = catalog.iter().find(|model| model.slug == chat.model())
+        // Validate and publish local changes under both locks. The host
+        // checks the confirmed limit after both guards leave this scope.
+        let (host, previous, next) = {
+            let (active, mut state) = self.lock_active_with(&self.state).await;
+            if cancellation.is_cancelled()
+                || active
+                    .as_ref()
+                    .and_then(|active| target.task(active))
+                    .is_none()
             {
-                ensure_reasoning_effort_supported(
-                    &model.slug,
-                    model
-                        .supported_reasoning_levels
-                        .iter()
-                        .map(|level| &level.effort),
-                    effort,
-                )?;
+                return Err("This proposal is no longer active.".into());
             }
-            let settings = target.current.with_effort(effort);
-            self.validate_active_step_settings(
-                turn,
-                &settings,
-                config,
-                &self.services.turn_environments.selections(),
-            )
-            .map_err(|e| e.to_string())?;
-            check_legacy_turn_safety(
-                turn,
-                &target.current,
-                &settings,
-                &config.original_config_do_not_use,
-            )?;
-            Some((effort, settings))
-        } else {
-            None
+            if !Arc::ptr_eq(&target.current, &turn.next_step_settings.load()) {
+                return Err("Turn settings changed concurrently. Retry the update.".into());
+            }
+            if let Some(next) = change.max_concurrent_subagents
+                && let Some(admission) = self.host_turn_admission()
+            {
+                let host = admission
+                    .concurrency_limit()
+                    .filter(|limit| limit.can_increase())
+                    .ok_or("Host limit changes are unavailable.")?;
+                let previous = target.subagent_limit.ok_or("Missing host limit.")?;
+                if change.reasoning_effort.is_some() || next.get() < previous {
+                    return Err("Expected a standalone subagent limit update.".into());
+                }
+                (host, previous, next)
+            } else {
+                let config = &mut state.session_configuration;
+                let prepared = if let Some(effort) = &change.reasoning_effort {
+                    let chat = &config.step_settings.collaboration_mode;
+                    if !target.matches_chat_effort(chat) {
+                        return Err("The chat settings changed. Request a new confirmation.".into());
+                    }
+                    if let Some(catalog) = self.services.models_manager.refreshed_model_catalog()
+                        && let Some(model) = catalog.iter().find(|model| model.slug == chat.model())
+                    {
+                        ensure_reasoning_effort_supported(
+                            &model.slug,
+                            model
+                                .supported_reasoning_levels
+                                .iter()
+                                .map(|level| &level.effort),
+                            effort,
+                        )?;
+                    }
+                    let settings = target.current.with_effort(effort);
+                    self.validate_active_step_settings(
+                        turn,
+                        &settings,
+                        config,
+                        &self.services.turn_environments.selections(),
+                    )
+                    .map_err(|e| e.to_string())?;
+                    check_legacy_turn_safety(
+                        turn,
+                        &target.current,
+                        &settings,
+                        &config.original_config_do_not_use,
+                    )?;
+                    Some((effort, settings))
+                } else {
+                    None
+                };
+
+                // The residency lock checks pending reservations before changing the
+                // limit. Nothing after that check can reject the live update.
+                if let Some(limit) = change.max_concurrent_subagents {
+                    let runtime = &self.services.local_agent_runtime;
+                    if runtime.subagent_limit(&turn.config, turn.multi_agent_version)
+                        != target.subagent_limit
+                    {
+                        return Err(
+                            "The subagent limit changed. Request a new confirmation.".into()
+                        );
+                    }
+                    runtime.set_subagent_limit(limit.get())?;
+                }
+                if let Some((effort, settings)) = prepared {
+                    let notify = !self.services.extensions.config_contributors().is_empty();
+                    let before = notify.then(|| Self::build_effective_session_config(config));
+                    let selected = Arc::make_mut(&mut config.step_settings);
+                    selected
+                        .effort_before_override
+                        .get_or_insert_with(|| selected.collaboration_mode.reasoning_effort());
+                    selected.collaboration_mode.settings.reasoning_effort = Some(effort.clone());
+                    turn.next_step_settings.store(Arc::new(settings));
+                    let after = notify.then(|| Self::build_effective_session_config(config));
+                    drop(state);
+                    drop(active);
+                    self.emit_config_changed_contributors(before.as_ref(), after.as_ref());
+                }
+                return Ok(());
+            }
         };
 
-        // The residency lock checks pending reservations before changing the
-        // limit. Nothing after that check can reject the live update.
-        if let Some(limit) = change.max_concurrent_subagents {
-            let runtime = &self.services.local_agent_runtime;
-            if runtime.subagent_limit(&turn.config, turn.multi_agent_version)
-                != target.subagent_limit
-            {
+        if next.get() == previous {
+            // Reconfirm the value before retrying persistence. An unchanged
+            // limit must not issue another host increase.
+            let current = await_settings_host(host.current()).await?.or_else(|| {
+                self.services
+                    .local_agent_runtime
+                    .subagent_limit(&turn.config, turn.multi_agent_version)
+            });
+            if current != Some(previous) {
                 return Err("The subagent limit changed. Request a new confirmation.".into());
             }
-            runtime.set_subagent_limit(limit.get())?;
+            return Ok(());
         }
-        if let Some((effort, settings)) = prepared {
-            let notify = !self.services.extensions.config_contributors().is_empty();
-            let before = notify.then(|| Self::build_effective_session_config(config));
-            let selected = Arc::make_mut(&mut config.step_settings);
-            selected
-                .effort_before_override
-                .get_or_insert_with(|| selected.collaboration_mode.reasoning_effort());
-            selected.collaboration_mode.settings.reasoning_effort = Some(effort.clone());
-            turn.next_step_settings.store(Arc::new(settings));
-            let after = notify.then(|| Self::build_effective_session_config(config));
-            drop(state);
-            drop(active);
-            self.emit_config_changed_contributors(before.as_ref(), after.as_ref());
-        }
-        Ok(())
+        await_settings_host(host.increase(previous, next)).await
     }
 }
+
+#[cfg(test)]
+#[path = "confirmed_tests.rs"]
+mod tests;

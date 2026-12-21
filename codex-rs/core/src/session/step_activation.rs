@@ -35,7 +35,10 @@ use tokio::sync::Mutex;
 
 mod confirmed;
 pub(crate) use confirmed::ProposedSettings;
+pub(crate) use confirmed::SettingsDestination;
 pub(crate) use confirmed::SettingsOutcome;
+pub use confirmed::ThreadSettingsPersistence;
+pub(crate) use confirmed::await_settings_host;
 
 /// Temporary restrictions while approvals and Guardian still read the admitted
 /// `TurnContext`. Ordinary live authorization is validated separately. Remove

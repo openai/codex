@@ -10,6 +10,7 @@ mod spawn;
 mod types;
 mod usage;
 
+pub use admission::AgentConcurrencyLimit;
 pub use admission::AgentTurnAdmission;
 pub use admission::AgentTurnAdmissionRequest;
 pub use completion::AgentTurnOutcomeReporter;

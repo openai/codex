@@ -285,14 +285,17 @@ async fn prepared_child_instructions_preserve_native_inheritance(
     Ok(())
 }
 
-#[test_case::test_case(MultiAgentVersion::V2, false; "fresh")]
-#[test_case::test_case(MultiAgentVersion::V2, true; "forked")]
-#[test_case::test_case(MultiAgentVersion::V3, false; "v3 fresh")]
-#[test_case::test_case(MultiAgentVersion::V3, true; "v3 forked")]
+#[test_case::test_case(MultiAgentVersion::V2, false, true; "fresh")]
+#[test_case::test_case(MultiAgentVersion::V2, true, true; "forked")]
+#[test_case::test_case(MultiAgentVersion::V2, true, false; "filtered fork")]
+#[test_case::test_case(MultiAgentVersion::V3, false, true; "v3 fresh")]
+#[test_case::test_case(MultiAgentVersion::V3, true, true; "v3 forked")]
+#[test_case::test_case(MultiAgentVersion::V3, true, false; "v3 filtered fork")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn same_manager_creation_preserves_live_bindings_and_attachments(
     version: MultiAgentVersion,
     fork_history: bool,
+    preserve_fork_prefix: bool,
 ) -> Result<()> {
     const PR: &str = "openai/codex#123";
     const INITIAL_RULE: &str = "Initial rules.";
@@ -308,12 +311,17 @@ async fn same_manager_creation_preserves_live_bindings_and_attachments(
         test_codex()
             .with_extensions({
                 let mut extensions = codex_extension_api::ExtensionRegistryBuilder::new();
-                extensions.thread_lifecycle_contributor(Arc::new(
-                    super::super::agent_control::HostRuntime,
-                ));
+                extensions
+                    .thread_lifecycle_contributor(Arc::new(super::config_tools::HostedLimit(16)));
                 Arc::new(extensions.build())
             })
-            .with_config(|config| {
+            .with_config(move |config| {
+                config.multi_agent_v2.max_concurrent_threads_per_session = 7;
+                config.multi_agent_v2.preserve_fork_prefix = preserve_fork_prefix;
+                config
+                    .features
+                    .enable(Feature::ConfigTools)
+                    .expect("enable settings on the lead");
                 config.allow_persistent_dynamic_tool_updates = true;
                 config.service_tier = Some("flex".into());
                 config
@@ -414,6 +422,26 @@ async fn same_manager_creation_preserves_live_bindings_and_attachments(
         fork_history,
         "only copied history should be materialized at creation"
     );
+    let check_worker_role = |text: &str| {
+        assert!(
+            text.contains("There are 17 available concurrency slots"),
+            "{text}"
+        );
+        assert!(!text.contains("This limit is configurable."));
+    };
+    if fork_history {
+        // Check the appended child role before its first world-state refresh. The
+        // preserved prefix may also contain the lead's historical instructions.
+        let history = worker.conversation_history_snapshot().await;
+        let Some(ResponseItem::Message { role, content, .. }) = history.items().last() else {
+            anyhow::bail!("missing forked worker role");
+        };
+        assert_eq!(role, "developer");
+        let [ContentItem::InputText { text }] = content.as_slice() else {
+            anyhow::bail!("expected worker instructions");
+        };
+        check_worker_role(text);
+    }
     // Once creation returns, ending the spawning invocation leaves the idle child available.
     finish_spawn_tool(&server, &parent, &invocation).await?;
     let child_request = responses::mount_sse_once(
@@ -442,6 +470,13 @@ async fn same_manager_creation_preserves_live_bindings_and_attachments(
     let child_request = child_request.single_request();
     assert_eq!(child_request.body_json()["service_tier"], "flex");
     assert!(child_request.body_contains_text(UPDATED_RULE));
+    let worker_role = child_request
+        .message_input_texts("developer")
+        .into_iter()
+        .rfind(|text| text.contains("available concurrency slots"))
+        .context("worker concurrency instructions")?;
+    check_worker_role(&worker_role);
+    assert!(!child_request.body_contains_text("There are 7 available concurrency slots"));
     assert!(!child_request.body_contains_text("only as direct tool calls"));
     assert_eq!(
         child_request.body_contains_text(parent_message),

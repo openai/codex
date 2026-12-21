@@ -17,10 +17,9 @@ use crate::agent::types::SpawnAgentOptions;
 use crate::agent::types::SpawnProgramSource;
 use crate::codex_thread::ThreadConfigSnapshot;
 use crate::config::Config;
-use crate::session::multi_agents::resolve_usage_hints;
+use crate::session::multi_agents::session_usage_hints;
 use crate::session::session::Session;
 use crate::session::step_context::StepContext;
-use codex_features::Feature;
 use codex_prompts::ResolvedMultiAgentMessages;
 use codex_protocol::AgentPath;
 use codex_protocol::error::CodexErr;
@@ -214,15 +213,12 @@ pub(crate) async fn prepare(
             turn.multi_agent_version,
             Some(child_model_info.as_ref().unwrap_or(turn.model_info())),
         );
-        Some(resolve_usage_hints(
+        Some(session_usage_hints(
+            session,
             &config.multi_agent_v2,
             child_multi_agent_messages,
             !config.update_plan_enabled && config.model_catalog.is_none(),
-            session
-                .services
-                .local_agent_runtime
-                .subagent_limit_override(),
-            config.features.enabled(Feature::ConfigTools),
+            /*config_tools_enabled*/ false,
         ))
     } else {
         None

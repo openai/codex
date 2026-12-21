@@ -6,12 +6,20 @@ use super::super::code_mode::custom_tool_output_last_non_empty_text;
 use super::super::reasoning_effort_override::effort_update;
 use super::super::step_settings::apply_turn_settings;
 use super::*;
+use codex_core::AgentConcurrencyLimit;
+use codex_core::AgentExecutionGuard;
+use codex_core::AgentRuntimeOwnership;
+use codex_core::AgentTurnAdmission;
+use codex_core::AgentTurnAdmissionRequest;
+use codex_core::ThreadSettingsPersistence;
 use codex_protocol::approvals::ElicitationAction;
 use codex_protocol::approvals::ElicitationRequest;
 use codex_protocol::approvals::ElicitationRequestEvent;
 use core_test_support::responses::sse_completed;
 use core_test_support::wait_for_successful_turn;
 use pretty_assertions::assert_eq;
+use std::num::NonZeroUsize;
+use std::sync::Mutex;
 
 const ORIGINAL: &str = r#"approval_policy = "on-request"
 model_reasoning_effort = "medium"
@@ -272,6 +280,495 @@ text({updated, reasoning_effort, max_concurrent_subagents});"#),
     assert_eq!(
         fs::read_to_string(test.home.path().join("config.toml"))?,
         ORIGINAL
+    );
+    Ok(())
+}
+
+struct ThreadDefaults {
+    writes: Mutex<Vec<(Option<ReasoningEffort>, Option<NonZeroUsize>)>>,
+    fail_first: bool,
+}
+
+impl ThreadSettingsPersistence for ThreadDefaults {
+    fn save(
+        &self,
+        effort: Option<ReasoningEffort>,
+        limit: Option<NonZeroUsize>,
+    ) -> futures::future::BoxFuture<'_, codex_protocol::error::Result<()>> {
+        Box::pin(async move {
+            let mut writes = self.writes.lock().unwrap();
+            writes.push((effort, limit));
+            if self.fail_first && writes.len() == 1 {
+                return Err(codex_protocol::error::CodexErr::InvalidRequest(
+                    "store unavailable".into(),
+                ));
+            }
+            Ok(())
+        })
+    }
+}
+
+/// A host's durable settings belong to this thread. A failed save must leave
+/// the live change in effect without claiming persistence or editing TOML.
+#[test_case::test_case("now", false, false; "apply does not persist")]
+#[test_case::test_case("save_for_thread", false, false; "persist edited values")]
+#[test_case::test_case("save_for_thread", true, false; "persistence failure")]
+#[test_case::test_case("now", false, true; "ephemeral chat only offers apply")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn save_to_thread(scope: &str, fail: bool, ephemeral: bool) -> Result<()> {
+    let server = start_mock_server().await;
+    let home = Arc::new(TempDir::new()?);
+    fs::write(home.path().join("config.toml"), ORIGINAL)?;
+    let store = Arc::new(ThreadDefaults {
+        writes: Mutex::default(),
+        fail_first: fail,
+    });
+    let test = test_codex()
+        .with_home(home)
+        .with_model("gpt-6-astra")
+        .with_extensions(skills_extensions())
+        .with_config(move |config| {
+            configure_scenario_catalog(config);
+            config.ephemeral = ephemeral;
+        })
+        .with_thread_extension(Arc::clone(&store) as Arc<dyn ThreadSettingsPersistence>)
+        .build_with_auto_env(&server)
+        .await?;
+    let mock = mount_sse_sequence(&server, vec![
+        sse(vec![
+            ev_custom_tool_call("change", "exec", r#"const result = await tools.codex_settings__update({reasoning_effort: "high", max_concurrent_subagents: 16});
+const {reasoning_effort, max_concurrent_subagents} = await tools.codex_settings__list({});
+text([reasoning_effort, max_concurrent_subagents, result.saved_as_default, result.default_scope, !!result.warning]);"#),
+            ev_completed("change"),
+        ]),
+        sse_completed("done"),
+    ]).await;
+    test.codex
+        .start_or_steer_turn(TurnInputRequest::user_input(vec![text(
+            "Use high effort and raise the subagent limit.",
+        )]))
+        .await?;
+    let request = confirmation(&test).await;
+    let ElicitationRequest::Form {
+        requested_schema, ..
+    } = &request.request
+    else {
+        panic!("expected a settings form");
+    };
+    let mut choices = vec![
+        json!({"const": "no", "title": "Keep current settings"}),
+        json!({"const": "now", "title": "Apply for this session"}),
+    ];
+    if !ephemeral {
+        choices.push(json!({"const": "save_for_thread", "title": "Apply and save for this chat"}));
+    }
+    assert_eq!(
+        requested_schema["properties"]["scope"]["oneOf"],
+        json!(choices)
+    );
+    respond(
+        &test,
+        request,
+        json!({
+            "scope": scope, "reasoning_effort": "high", "max_concurrent_subagents": 32,
+        }),
+    )
+    .await?;
+    wait_for_successful_turn(&test.codex).await;
+    let saved = scope == "save_for_thread" && !fail;
+    let output = custom_tool_output_last_non_empty_text(&mock.requests()[1], "change").unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&output)?,
+        json!([
+            "high",
+            32,
+            saved,
+            saved.then_some("This chat, including after reopening."),
+            fail
+        ])
+    );
+    let expected = if scope == "save_for_thread" {
+        vec![(Some(ReasoningEffort::High), NonZeroUsize::new(32))]
+    } else {
+        vec![]
+    };
+    assert_eq!(*store.writes.lock().unwrap(), expected);
+    assert_eq!(
+        fs::read_to_string(test.home.path().join("config.toml"))?,
+        ORIGINAL
+    );
+    Ok(())
+}
+
+// Worker count in ORIGINAL before the host initializes its own limit.
+const STARTUP_LIMIT: usize = 3;
+
+struct HostCapacity {
+    limit: Mutex<Result<Option<usize>, &'static str>>,
+    can_increase: bool,
+}
+
+impl HostCapacity {
+    fn new(limit: Result<Option<usize>, &'static str>) -> Self {
+        Self {
+            limit: Mutex::new(limit),
+            can_increase: true,
+        }
+    }
+}
+
+impl AgentTurnAdmission for HostCapacity {
+    fn concurrency_limit(&self) -> Option<&dyn AgentConcurrencyLimit> {
+        Some(self)
+    }
+
+    fn admit_turn(
+        &self,
+        _request: AgentTurnAdmissionRequest,
+    ) -> futures::future::BoxFuture<'_, codex_protocol::error::Result<AgentExecutionGuard>> {
+        Box::pin(async { Ok(AgentExecutionGuard::new(())) })
+    }
+}
+
+impl AgentConcurrencyLimit for HostCapacity {
+    fn can_increase(&self) -> bool {
+        self.can_increase
+    }
+
+    fn current(
+        &self,
+    ) -> futures::future::BoxFuture<'_, codex_protocol::error::Result<Option<usize>>> {
+        Box::pin(async {
+            self.limit
+                .lock()
+                .unwrap()
+                .map_err(|message| codex_protocol::error::CodexErr::InvalidRequest(message.into()))
+        })
+    }
+
+    fn last_known(&self) -> Option<usize> {
+        self.limit.lock().unwrap().ok().flatten()
+    }
+
+    fn increase(
+        &self,
+        expected: usize,
+        requested: NonZeroUsize,
+    ) -> futures::future::BoxFuture<'_, codex_protocol::error::Result<()>> {
+        Box::pin(async move {
+            let mut capacity = self.limit.lock().unwrap();
+            assert!(
+                requested.get() > expected,
+                "only request an actual increase"
+            );
+            if capacity.map(|limit| limit.unwrap_or(STARTUP_LIMIT)) != Ok(expected) {
+                return Err(codex_protocol::error::CodexErr::InvalidRequest(
+                    "Host limit changed".into(),
+                ));
+            }
+            *capacity = Ok(Some(requested.get()));
+            Ok(())
+        })
+    }
+}
+
+pub(super) struct HostedLimit(pub(super) usize);
+
+impl codex_extension_api::ThreadLifecycleContributor<Config> for HostedLimit {
+    fn on_thread_start<'a>(
+        &'a self,
+        input: codex_extension_api::ThreadStartInput<'a, Config>,
+    ) -> codex_extension_api::ExtensionFuture<'a, ()> {
+        let host = HostCapacity {
+            can_increase: !input.session_source.is_non_root_agent(),
+            ..HostCapacity::new(Ok(Some(self.0)))
+        };
+        input
+            .thread_store
+            .insert(Arc::new(host) as Arc<dyn AgentTurnAdmission>);
+        super::super::agent_control::install_host_runtime(input.thread_store);
+        Box::pin(async {})
+    }
+}
+
+async fn hosted_settings_session(
+    host: Arc<HostCapacity>,
+    store: Option<Arc<ThreadDefaults>>,
+) -> Result<(wiremock::MockServer, TestCodex)> {
+    let server = start_mock_server().await;
+    let home = Arc::new(TempDir::new()?);
+    fs::write(home.path().join("config.toml"), ORIGINAL)?;
+    let test = test_codex()
+        .with_home(home)
+        .with_model("gpt-6-astra")
+        .with_extensions(skills_extensions())
+        .with_config(|config| {
+            configure_scenario_catalog(config);
+            config.multi_agent_v2.disable_native_tools = true;
+        })
+        .with_thread_extension(AgentRuntimeOwnership::Host)
+        .with_thread_extension(host as Arc<dyn AgentTurnAdmission>);
+    let test = match store {
+        Some(store) => test.with_thread_extension(store as Arc<dyn ThreadSettingsPersistence>),
+        None => test,
+    }
+    .build_with_auto_env(&server)
+    .await?;
+    Ok((server, test))
+}
+
+/// An uninitialized host starts from config. A failed lookup must not present
+/// stale capacity as current or prevent the user from inspecting effort.
+#[test_case::test_case(Ok(None), Some(3); "before initial spawn")]
+#[test_case::test_case(Err("unavailable"), None; "host unavailable")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn discover_host_capacity(
+    capacity: Result<Option<usize>, &'static str>,
+    expected: Option<usize>,
+) -> Result<()> {
+    let host = Arc::new(HostCapacity::new(capacity));
+    let (server, test) = hosted_settings_session(host, /*store*/ None).await?;
+    let mock = mount_sse_sequence(&server, vec![
+        sse(vec![
+            ev_custom_tool_call("read", "exec", r#"const {reasoning_effort, max_concurrent_subagents, updatable} = await tools.codex_settings__list({});
+text([reasoning_effort, max_concurrent_subagents, updatable.includes("max_concurrent_subagents")]);"#),
+            ev_completed("read"),
+        ]),
+        sse_completed("done"),
+    ]).await;
+    test.submit_text_turn("Read the current settings.").await?;
+    let output = custom_tool_output_last_non_empty_text(&mock.requests()[1], "read").unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&output)?,
+        json!(["medium", expected, expected.is_some()])
+    );
+    Ok(())
+}
+
+/// A read-only host observes the new session limit in settings and role
+/// instructions without offering or executing a change.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn read_only_host_observes_an_increase_without_offering_updates() -> Result<()> {
+    let host = Arc::new(HostCapacity {
+        can_increase: false,
+        ..HostCapacity::new(Ok(Some(6)))
+    });
+    let (server, test) = hosted_settings_session(Arc::clone(&host), /*store*/ None).await?;
+    let mock = mount_sse_sequence(&server, vec![
+        sse_completed("before"),
+        sse(vec![
+            ev_custom_tool_call("read", "exec", r#"const {max_concurrent_subagents, updatable} = await tools.codex_settings__list({});
+const editable = updatable.includes("max_concurrent_subagents");
+const denied = !editable && await tools.codex_settings__update({max_concurrent_subagents: 32}).catch(error => String(error).includes("Live subagent limit changes are unavailable"));
+text([max_concurrent_subagents, editable, denied]);"#),
+            ev_completed("read"),
+        ]),
+        sse_completed("done"),
+    ]).await;
+    test.submit_text_turn("Read the role.").await?;
+    *host.limit.lock().unwrap() = Ok(Some(16));
+    test.submit_text_turn("Check the new limit and try to raise it.")
+        .await?;
+    let requests = mock.requests();
+    let output = custom_tool_output_last_non_empty_text(&requests[2], "read").unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&output)?,
+        json!([16, false, true])
+    );
+    assert!(requests[0].body_contains_text("There are 7 available concurrency slots"));
+    assert!(requests[1].body_contains_text("There are 17 available concurrency slots"));
+    assert!(!requests[1].body_contains_text("This limit is configurable."));
+    assert_eq!(host.last_known(), Some(16));
+    Ok(())
+}
+
+/// The host can already have a different limit from the startup configuration.
+/// Read it for the proposal and commit only the value the user confirms.
+#[test_case::test_case("now", 16, None, None, 16; "before first spawn")]
+#[test_case::test_case("now", 16, None, Some(3), 16; "first spawn kept startup limit")]
+#[test_case::test_case("now", 16, None, Some(12), 12; "first spawn changed limit")]
+#[test_case::test_case("now", 16, Some(6), None, 16; "apply")]
+#[test_case::test_case("now", 32, Some(6), None, 32; "edit")]
+#[test_case::test_case("save", 16, Some(6), None, 16; "save")]
+#[test_case::test_case("save", 32, Some(6), None, 32; "edit and save")]
+#[test_case::test_case("no", 16, Some(6), None, 6; "decline")]
+#[test_case::test_case("save_for_thread", 16, Some(6), None, 6; "unoffered save scope")]
+#[test_case::test_case("save", 4, Some(6), None, 6; "decrease")]
+#[test_case::test_case("save", 32, Some(6), Some(12), 12; "stale approval")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hosted_limit_uses_the_admission_owner(
+    scope: &str,
+    confirmed: usize,
+    initial: Option<usize>,
+    concurrent: Option<usize>,
+    expected: usize,
+) -> Result<()> {
+    let shown = initial.unwrap_or(STARTUP_LIMIT);
+    let host = Arc::new(HostCapacity::new(Ok(initial)));
+    let (server, test) = hosted_settings_session(Arc::clone(&host), /*store*/ None).await?;
+    let mock = mount_sse_sequence(&server, vec![
+        sse(vec![
+            ev_custom_tool_call("read", "exec", r#"const {max_concurrent_subagents, updatable} = await tools.codex_settings__list({});
+text([max_concurrent_subagents, updatable.includes("max_concurrent_subagents")]);"#),
+            ev_completed("read"),
+        ]),
+        sse(vec![
+            ev_custom_tool_call("raise", "exec", r#"await tools.codex_settings__update({max_concurrent_subagents: 16}).catch(error => text(String(error)));
+text((await tools.codex_settings__list({})).max_concurrent_subagents);"#),
+            ev_completed("raise"),
+        ]),
+        sse_completed("done"),
+    ]).await;
+    test.codex
+        .start_or_steer_turn(TurnInputRequest::user_input(vec![text(
+            "Raise the worker limit.",
+        )]))
+        .await?;
+    let request = confirmation(&test).await;
+    let ElicitationRequest::Form {
+        message,
+        requested_schema,
+        ..
+    } = &request.request
+    else {
+        panic!("expected a settings form");
+    };
+    assert!(message.contains(&format!("{shown} → 16")));
+    assert_eq!(
+        requested_schema["properties"]["max_concurrent_subagents"]["minimum"],
+        shown + 1
+    );
+    let before = custom_tool_output_last_non_empty_text(&mock.requests()[1], "read").unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&before)?,
+        json!([shown, true])
+    );
+    assert_eq!(host.last_known(), initial);
+    if let Some(limit) = concurrent {
+        *host.limit.lock().unwrap() = Ok(Some(limit));
+    }
+    respond(
+        &test,
+        request,
+        json!({"scope": scope, "max_concurrent_subagents": confirmed}),
+    )
+    .await?;
+    wait_for_successful_turn(&test.codex).await;
+    assert_eq!(host.last_known(), Some(expected));
+    if expected != shown {
+        let slots = expected + 1;
+        assert!(
+            mock.requests()[2]
+                .body_contains_text(&format!("There are {slots} available concurrency slots"))
+        );
+    }
+    let after = custom_tool_output_last_non_empty_text(&mock.requests()[2], "raise").unwrap();
+    assert_eq!(after, expected.to_string());
+    if scope == "save" && expected == confirmed {
+        let reopened = test_codex()
+            .with_model("gpt-6-astra")
+            .with_extensions(skills_extensions())
+            .with_config(configure_scenario_catalog)
+            .restart_with_auto_env(&server, &test)
+            .await?;
+        assert_eq!(
+            reopened
+                .codex
+                .config()
+                .await
+                .multi_agent_v2
+                .max_concurrent_threads_per_session,
+            expected + 1
+        );
+    } else {
+        assert_eq!(
+            fs::read_to_string(test.home.path().join("config.toml"))?,
+            ORIGINAL
+        );
+    }
+    Ok(())
+}
+
+/// The host already applied 16. A retry needs fresh consent to save, and
+/// must never have to increase capacity again or persist a superseded value.
+#[test_case::test_case(16, true; "retry after failed save")]
+#[test_case::test_case(32, false; "stale retry")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn retry_hosted_save(at_retry: usize, saved: bool) -> Result<()> {
+    let host = Arc::new(HostCapacity::new(Ok(Some(6))));
+    let store = Arc::new(ThreadDefaults {
+        writes: Mutex::default(),
+        fail_first: true,
+    });
+    let (server, test) =
+        hosted_settings_session(Arc::clone(&host), Some(Arc::clone(&store))).await?;
+    let update = r#"try {
+    const change = await tools.codex_settings__update({max_concurrent_subagents:16});
+    text([change.saved_as_default, !!change.warning]);
+} catch(error) { text(String(error)); }"#;
+    let mock = mount_sse_sequence(
+        &server,
+        vec![
+            sse(vec![
+                ev_custom_tool_call("raise", "exec", update),
+                ev_completed("raise"),
+            ]),
+            sse(vec![
+                ev_custom_tool_call("retry", "exec", update),
+                ev_completed("retry"),
+            ]),
+            sse_completed("done"),
+        ],
+    )
+    .await;
+    test.codex
+        .start_or_steer_turn(TurnInputRequest::user_input(vec![text(
+            "Save 16 and ask again if the save fails.",
+        )]))
+        .await?;
+    let reply = json!({"scope":"save_for_thread","max_concurrent_subagents":16});
+    respond(&test, confirmation(&test).await, reply.clone()).await?;
+    let retry = wait_for_event_match(&test.codex, |event| match event {
+        EventMsg::ElicitationRequest(request) => Some(Some(request.clone())),
+        EventMsg::TurnComplete(_) => Some(None),
+        _ => None,
+    })
+    .await;
+    assert_eq!(host.last_known(), Some(16));
+    let Some(retry) = retry else {
+        let output = custom_tool_output_last_non_empty_text(&mock.requests()[2], "retry");
+        panic!("expected a fresh confirmation to retry Save, got {output:?}");
+    };
+    let ElicitationRequest::Form {
+        requested_schema, ..
+    } = &retry.request
+    else {
+        panic!("expected a new settings confirmation");
+    };
+    let field = &requested_schema["properties"]["max_concurrent_subagents"];
+    assert_eq!(field["default"], 16);
+    assert_eq!(field["minimum"], 16);
+    *host.limit.lock().unwrap() = Ok(Some(at_retry));
+    respond(&test, retry, reply).await?;
+    wait_for_successful_turn(&test.codex).await;
+    let first = custom_tool_output_last_non_empty_text(&mock.requests()[1], "raise").unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&first)?,
+        json!([false, true])
+    );
+    let next = custom_tool_output_last_non_empty_text(&mock.requests()[2], "retry").unwrap();
+    if saved {
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&next)?,
+            json!([true, false])
+        );
+    } else {
+        assert!(next.contains("limit changed"), "{next}");
+    }
+    assert_eq!(host.last_known(), Some(at_retry));
+    assert_eq!(
+        *store.writes.lock().unwrap(),
+        vec![(None, NonZeroUsize::new(16)); 1 + usize::from(saved)]
     );
     Ok(())
 }

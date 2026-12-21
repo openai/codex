@@ -20,6 +20,7 @@ use crate::context::world_state::IncrementalToolsUpdate;
 use crate::context::world_state::PersistentModeState;
 use crate::rollout::truncation::unfinished_turn;
 use crate::session::multi_agents::resolve_usage_hints;
+use crate::session::multi_agents::session_usage_hints;
 use crate::tasks::InterruptedTurnHistoryMarker;
 use crate::thread_manager::ThreadManagerState;
 use codex_context_fragments::set_annotated_content;
@@ -429,6 +430,8 @@ pub(super) async fn prepare_forked_history(
     let multi_agent_v2_usage_hint_texts_to_filter: Vec<String> =
         if multi_agent_version.uses_v2_runtime() {
             let parent_config = parent_thread.session.get_config().await;
+            // Match unmarked legacy roles rendered from the startup configuration.
+            // The child's new role uses the current session capacity below.
             let parent_usage_hints = resolve_usage_hints(
                 &parent_config.multi_agent_v2,
                 ResolvedMultiAgentMessages::for_roles(multi_agent_version, /*model*/ None),
@@ -580,16 +583,12 @@ pub(super) async fn prepare_forked_history(
             .as_ref()
             .map(|hints| hints.subagent.clone())
             .unwrap_or_else(|| {
-                resolve_usage_hints(
+                session_usage_hints(
+                    &parent_thread.session,
                     &config.multi_agent_v2,
                     ResolvedMultiAgentMessages::for_roles(multi_agent_version, /*model*/ None),
                     !config.update_plan_enabled,
-                    parent_thread
-                        .session
-                        .services
-                        .local_agent_runtime
-                        .subagent_limit_override(),
-                    config.features.enabled(Feature::ConfigTools),
+                    /*config_tools_enabled*/ false,
                 )
                 .subagent
             })
