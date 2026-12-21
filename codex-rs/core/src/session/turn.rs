@@ -358,6 +358,14 @@ pub(crate) async fn run_turn(
         if crate::tasks::ends_turn_as_interrupted(&err) {
             return Err(err);
         }
+        // A retry on this reviewer would compact the same history before admitting the evidence.
+        let attachments = &sess.services.thread_extension_data;
+        if attachments
+            .get::<crate::guardian::PendingReviewContext>()
+            .is_some()
+        {
+            attachments.insert(crate::guardian::ExhaustedReviewBudget::Compacting);
+        }
         if matches!(err.details(), CodexErrorDetails::ToolCollision(_)) {
             return Err(err);
         }
