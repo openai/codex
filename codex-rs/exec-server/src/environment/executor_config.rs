@@ -13,6 +13,7 @@ use super::Environment;
 use crate::EnvironmentConfigReadResponse;
 use crate::EnvironmentInfo;
 use crate::environment_config::ExecutorConfigRead;
+use crate::environment_config::log_config_cache_miss;
 
 /// Raw executor inputs. Each attachment resolves its own permissions and cloud policy.
 pub struct ExecutorPolicyInputs {
@@ -58,15 +59,23 @@ impl ExecutorConfigCache {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn get(
+    fn get_policy(
         &self,
         environment: &Environment,
         cwd: &PathUri,
         ttl: Duration,
-    ) -> Option<Arc<ExecutorPolicyInputs>> {
-        let inputs = self.state().policy.clone()?;
-        (inputs.read.policy_is_fresh(ttl) && inputs.read.matches_executor(environment, cwd))
-            .then_some(inputs)
+        max_age: Duration,
+    ) -> Result<Arc<ExecutorPolicyInputs>, &'static str> {
+        let inputs = self.state().policy.clone().ok_or("empty")?;
+        let age = inputs.started_at().elapsed();
+        if age >= ttl {
+            return Err("ttl_expired");
+        }
+        if age >= max_age {
+            return Err("max_age_exceeded");
+        }
+        inputs.read.check_executor(environment, cwd)?;
+        Ok(inputs)
     }
 }
 
@@ -78,20 +87,24 @@ impl Environment {
         state.mcp_invalidated_at = state.mcp_invalidated_at.max(Some(reloaded_at));
     }
 
-    pub(crate) fn cached_mcp_inputs(&self, cwd: &PathUri) -> Option<Arc<ExecutorPolicyInputs>> {
+    pub(crate) fn cached_mcp_inputs(
+        &self,
+        cwd: &PathUri,
+    ) -> Result<Arc<ExecutorPolicyInputs>, &'static str> {
         let inputs = {
             let state = self.executor_config.state();
-            let inputs = state.mcp.as_ref()?;
+            let inputs = state.mcp.as_ref().ok_or("empty")?;
             // A read started before reload can finish after it. Treat ties as stale.
             if state
                 .mcp_invalidated_at
                 .is_some_and(|at| inputs.read.started_at <= at)
             {
-                return None;
+                return Err("mcp_config_reloaded");
             }
             Arc::clone(inputs)
         };
-        inputs.read.matches_executor(self, cwd).then_some(inputs)
+        inputs.read.check_executor(self, cwd)?;
+        Ok(inputs)
     }
 
     /// Reuse raw inputs for this attachment. The caller provides a lazy combined read so it
@@ -104,13 +117,16 @@ impl Environment {
         fetch: impl Future<Output = Result<(EnvironmentConfigReadResponse, EnvironmentInfo), E>>,
     ) -> Result<Arc<ExecutorPolicyInputs>, E> {
         let max_age = max_age.unwrap_or(Duration::MAX);
-        let age = ttl().min(max_age);
-        if age.is_zero() {
+        let initial_ttl = ttl();
+        if initial_ttl.is_zero() || max_age.is_zero() {
             return self
                 .load_policy_inputs(cwd, /*cacheable*/ false, ttl, fetch)
                 .await;
         }
-        if let Some(inputs) = self.executor_config.get(self, cwd, age) {
+        if let Ok(inputs) = self
+            .executor_config
+            .get_policy(self, cwd, initial_ttl, max_age)
+        {
             return Ok(inputs);
         }
         let _refresh = self
@@ -119,8 +135,10 @@ impl Environment {
             .acquire()
             .await
             .unwrap_or_else(|_| unreachable!("the private refresh semaphore is never closed"));
-        if let Some(inputs) = self.executor_config.get(self, cwd, ttl().min(max_age)) {
-            return Ok(inputs);
+        // A concurrent refresh may have filled the slot while we waited.
+        match self.executor_config.get_policy(self, cwd, ttl(), max_age) {
+            Ok(inputs) => return Ok(inputs),
+            Err(reason) => log_config_cache_miss("policy", reason),
         }
         self.load_policy_inputs(cwd, /*cacheable*/ true, ttl, fetch)
             .await
@@ -167,11 +185,9 @@ impl Environment {
             info,
             read,
         });
-        if cacheable && inputs.read.matches_executor(self, cwd) {
-            let policy = inputs
-                .read
-                .policy_is_fresh(ttl())
-                .then(|| Arc::clone(&inputs));
+        if cacheable && inputs.read.check_executor(self, cwd).is_ok() {
+            let ttl = ttl();
+            let policy = (inputs.started_at().elapsed() < ttl).then(|| Arc::clone(&inputs));
             let mut state = self.executor_config.state();
             state.policy = policy;
             state.mcp = Some(Arc::clone(&inputs));

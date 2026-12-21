@@ -120,12 +120,32 @@ impl ExecutorConfigConnection {
     }
 
     pub fn is_unchanged(&self, environment: &Environment) -> bool {
-        self.registration == environment.cached_executor_registration_id() && {
-            let state = self.state.borrow();
-            *state == EnvironmentConnectionState::Connected
-                && self.state.has_changed().is_ok_and(|changed| !changed)
-        }
+        self.check_unchanged(environment).is_ok()
     }
+
+    fn check_unchanged(&self, environment: &Environment) -> Result<(), &'static str> {
+        if self.registration != environment.cached_executor_registration_id() {
+            return Err("registration_changed");
+        }
+        let state = self.state.borrow();
+        if *state != EnvironmentConnectionState::Connected
+            || !matches!(self.state.has_changed(), Ok(false))
+        {
+            return Err("connection_changed");
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn log_config_cache_miss(cache: &'static str, reason: &'static str) {
+    tracing::event!(
+        name: "codex.exec_server.config_cache_miss",
+        target: "codex_otel.trace_safe",
+        tracing::Level::INFO,
+        event.name = "codex.exec_server.config_cache_miss",
+        cache,
+        reason,
+    );
 }
 
 /// The executor and directory observed before an attachment reads capabilities or config.
@@ -137,17 +157,21 @@ pub(crate) struct ExecutorConfigRead {
 }
 
 impl ExecutorConfigRead {
-    pub(crate) fn matches_executor(&self, environment: &Environment, cwd: &PathUri) -> bool {
-        std::ptr::eq(self.environment.as_ptr(), environment)
-            && self.cwd == *cwd
-            && self
-                .connection
-                .as_ref()
-                .is_some_and(|connection| connection.is_unchanged(environment))
-    }
-
-    pub(crate) fn policy_is_fresh(&self, ttl: std::time::Duration) -> bool {
-        self.started_at.elapsed() < ttl
+    pub(crate) fn check_executor(
+        &self,
+        environment: &Environment,
+        cwd: &PathUri,
+    ) -> Result<(), &'static str> {
+        if !std::ptr::eq(self.environment.as_ptr(), environment) {
+            return Err("connection_changed");
+        }
+        if self.cwd != *cwd {
+            return Err("cwd_changed");
+        }
+        self.connection
+            .as_ref()
+            .ok_or("connection_changed")?
+            .check_unchanged(environment)
     }
 }
 
@@ -171,7 +195,9 @@ impl Environment {
     ) -> Result<Vec<(String, McpServerConfig)>, ExecServerError> {
         // An unusable combined response must not prevent an MCP-only read.
         if reuse_cached_inputs
-            && let Some(inputs) = self.cached_mcp_inputs(&cwd)
+            && let Ok(inputs) = self
+                .cached_mcp_inputs(&cwd)
+                .inspect_err(|reason| log_config_cache_miss("mcp", reason))
             && let Ok(servers) = Self::resolve_http_mcp_servers(
                 &inputs.config,
                 inputs.info.capabilities.http_header_env_vars,

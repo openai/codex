@@ -939,6 +939,12 @@ async fn repeated_ready_preserves_policy_and_mcp_inputs_without_extending_policy
     let info = environment.info().await?;
     let cwd = codex_utils_path_uri::PathUri::parse("file:///workspace")?;
     let ttl = Duration::from_millis(/*millis*/ 10);
+    let log = tempfile::NamedTempFile::new()?;
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(Mutex::new(log.reopen()?))
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
     let read = || {
         environment.read_policy_inputs(&cwd, || ttl, /*max_age*/ None, async {
             // Ready can arrive while the executor read is still in flight.
@@ -965,6 +971,22 @@ async fn repeated_ready_preserves_policy_and_mcp_inputs_without_extending_policy
     tokio::time::advance(ttl / 2).await;
     let refreshed = read().await?;
     assert!(!Arc::ptr_eq(&initial, &refreshed));
+
+    environment.invalidate_mcp_inputs(tokio::time::Instant::now());
+    assert_eq!(
+        environment.cached_mcp_inputs(&cwd).err(),
+        Some("mcp_config_reloaded")
+    );
+    assert!(Arc::ptr_eq(&refreshed, &read().await?));
+
+    let output = std::fs::read_to_string(log.path())?;
+    let misses = output
+        .lines()
+        .filter(|line| line.contains("codex.exec_server.config_cache_miss"))
+        .collect::<Vec<_>>();
+    assert_eq!(misses.len(), 2);
+    assert!(misses[0].contains(r#"cache="policy" reason="empty""#));
+    assert!(misses[1].contains(r#"cache="policy" reason="ttl_expired""#));
     Ok(())
 }
 
