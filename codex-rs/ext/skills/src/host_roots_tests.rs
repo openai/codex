@@ -263,6 +263,63 @@ fn user_layer(codex_home: &AbsolutePathBuf) -> ConfigLayerEntry {
     )
 }
 
+#[tokio::test]
+async fn invalidated_scan_cannot_repopulate_skills_caches() {
+    let temp = TempDir::new().unwrap();
+    let home = absolute(temp.path().join("home"));
+    let cwd = absolute(temp.path().join("repo"));
+    let skills = cwd.join(".agents/skills");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&skills).unwrap();
+    fs::write(cwd.join(".git"), "gitdir: fake\n").unwrap();
+    let service = HostSkillsService::new(home.clone(), /*bundled_skills_enabled*/ false);
+    let input = HostSkillsLoadInput::new(cwd, Vec::new(), stack(Vec::new()));
+    let calls = Arc::new(BlockingMetadataCalls::default());
+    let file_system: Arc<dyn ExecutorFileSystem> = Arc::new(BlockingMetadataFileSystem {
+        inner: Arc::clone(&LOCAL_FS),
+        calls: Arc::clone(&calls),
+    });
+    let request = service.for_request();
+    let (old, ()) = tokio::join!(
+        request.snapshot_for_cwd(
+            &input,
+            /*force_reload*/ false,
+            Some(Arc::clone(&file_system))
+        ),
+        async {
+            calls.started.notified().await;
+            service.clear_cache();
+            calls.release.add_permits(/*n*/ 100);
+        }
+    );
+    assert!(old.outcome().skills.is_empty());
+
+    let skill = skills.join("new");
+    fs::create_dir_all(&skill).unwrap();
+    fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: new-skill\ndescription: new\n---\n",
+    )
+    .unwrap();
+    let access = FileSystemEnvironmentAccessor::unrestricted(&file_system);
+    let config = service.snapshot_for_config(&input, Some(&access)).await;
+    let cwd = service
+        .for_request()
+        .snapshot_for_cwd(&input, /*force_reload*/ false, Some(file_system))
+        .await;
+    for snapshot in [config, cwd] {
+        assert_eq!(
+            snapshot
+                .outcome()
+                .skills
+                .iter()
+                .map(|skill| skill.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["new-skill"]
+        );
+    }
+}
+
 fn project_layer(dot_codex_folder: &AbsolutePathBuf) -> ConfigLayerEntry {
     ConfigLayerEntry::new(
         ConfigLayerSource::Project {

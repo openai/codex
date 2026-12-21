@@ -943,6 +943,51 @@ async fn skills_for_config_excludes_bundled_skills_when_disabled_in_config() {
 }
 
 #[tokio::test]
+async fn invalidated_multi_cwd_request_cannot_repopulate_current_cache() {
+    let home = tempfile::tempdir().unwrap();
+    let cwd_a = tempfile::tempdir().unwrap();
+    let cwd_b = tempfile::tempdir().unwrap();
+    write_user_skill(&home, "first", "first-skill", "first");
+    let stack = ConfigLayerStack::default();
+    let input_a = HostSkillsLoadInput::new(cwd_a.path().abs(), Vec::new(), stack.clone());
+    let input_b = HostSkillsLoadInput::new(cwd_b.path().abs(), Vec::new(), stack);
+    let service = HostSkillsService::new(home.path().abs(), /*bundled_skills_enabled*/ false);
+    service.set_extra_roots(vec![home.path().abs().join("skills")]);
+    let request = service.for_request();
+    request
+        .snapshot_for_cwd(
+            &input_a,
+            /*force_reload*/ false,
+            Some(Arc::clone(&LOCAL_FS)),
+        )
+        .await;
+    write_user_skill(&home, "late", "late-skill", "late");
+    service.clear_cache();
+    request
+        .snapshot_for_cwd(
+            &input_b,
+            /*force_reload*/ false,
+            Some(Arc::clone(&LOCAL_FS)),
+        )
+        .await;
+    let fresh = service
+        .for_request()
+        .snapshot_for_cwd(
+            &input_b,
+            /*force_reload*/ false,
+            Some(Arc::clone(&LOCAL_FS)),
+        )
+        .await;
+    assert!(
+        fresh
+            .outcome()
+            .skills
+            .iter()
+            .any(|skill| skill.name == "late-skill")
+    );
+}
+
+#[tokio::test]
 async fn skills_for_cwd_uses_cached_result_until_force_reload() {
     let codex_home = tempfile::tempdir().expect("tempdir");
     let cwd = tempfile::tempdir().expect("tempdir");
