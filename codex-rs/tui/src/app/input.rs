@@ -456,7 +456,7 @@ impl App {
         if self.chat_widget.no_modal_or_popup_active()
             && let Some(doc) = self.focused_document()
         {
-            return if doc.path_actions.scroll.is_some() {
+            return if doc.path_actions.scroll.is_some() || doc.directory().is_some() {
                 KeymapContextSet::new(KeymapContext::List)
             } else if doc.is_search_editing() {
                 KeymapContextSet::new(KeymapContext::Editor)

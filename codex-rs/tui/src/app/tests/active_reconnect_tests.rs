@@ -350,7 +350,7 @@ async fn reconnect_restores_history_permissions_and_resumes_unsent_input() -> Re
                 id,
                 codex_app_server_client::AppServerPath::from_app_server("plan.md"),
                 codex_utils_path_uri::PathUri::parse("file:///workspace/plan.md")?,
-                /*location*/ None,
+                crate::markdown_render::PreviewTarget::Unknown,
                 crate::app::sidebar_document::DocumentOrigin::Model,
             )
             .expect("pending model preview");

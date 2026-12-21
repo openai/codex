@@ -2080,7 +2080,7 @@ impl App {
                     && doc.backend == backend_id
                 {
                     let snapshot = model_load && doc.model_loading() && app_server.backend_id() == backend_id;
-                    if snapshot || doc.watch.as_ref().is_some_and(|(id, _)| *id == request) {
+                    if snapshot || doc.watch.as_ref().is_some_and(|watch| watch.request == request) {
                         doc.path_actions.set_local_file(local_file.map(|file| file.for_preview(&result)));
                         doc.loaded(result);
                         tui.frame_requester().schedule_frame();

@@ -62,7 +62,7 @@ async fn windows_text_preview_uses_the_workspace_and_existing_reader() -> Result
             },
             uri.clone(),
             server.backend_id(),
-            link.location,
+            PreviewTarget::File(link.location),
             State::Loading(Instant::now()),
             DocumentAccess::User,
         );
@@ -95,7 +95,7 @@ async fn windows_text_preview_uses_the_workspace_and_existing_reader() -> Result
         },
         uri.clone(),
         server.backend_id(),
-        /*location*/ None,
+        crate::markdown_render::PreviewTarget::Unknown,
         State::Loading(Instant::now()),
         DocumentAccess::User,
     );
@@ -227,7 +227,7 @@ async fn windows_tabs_preserve_the_spelling_of_each_file() -> Result<()> {
             thread,
             AppServerPath::from_app_server(name),
             path,
-            /*location*/ None,
+            crate::markdown_render::PreviewTarget::Unknown,
             DocumentOrigin::User { focus: true },
         )
         .expect("file tab")

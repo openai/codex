@@ -2269,7 +2269,12 @@ impl BottomPane {
         let reported_repeats_only = match suppression {
             ActivationKeySuppression::ViewTransition => self.enhanced_keys_supported,
             ActivationKeySuppression::ReportedRepeats => true,
-            ActivationKeySuppression::PressOnlyFallback => self.reports_key_releases(),
+            ActivationKeySuppression::PressOnlyFallback => {
+                // Enhanced terminals can still send held Enter and Backspace as plain CR and DEL.
+                self.reports_key_releases()
+                    && key != key_hint::plain(KeyCode::Enter)
+                    && key != key_hint::plain(KeyCode::Backspace)
+            }
         };
         self.view_transition_key_guard = Some(ActivationKeyGuard::new_at(
             key,

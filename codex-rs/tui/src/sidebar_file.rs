@@ -46,7 +46,7 @@ pub(crate) enum Action {
 
 /// Source locations always navigate in the reader, even for HTML reports.
 pub(crate) fn transcript_action(link: &FileLink, image_preview: bool) -> Option<Action> {
-    if link.location.is_some() {
+    if link.target() != crate::markdown_render::PreviewTarget::Unknown {
         return None;
     }
     default_action(Path::new(&link.path), image_preview)

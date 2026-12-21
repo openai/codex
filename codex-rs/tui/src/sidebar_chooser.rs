@@ -1,5 +1,6 @@
 //! The sidebar chooser belongs to its parent conversation and can remain open without taking input.
 
+pub(crate) use self::file_list::Directory;
 use crate::app_server_session::SideChat;
 use crate::footer_hint::Hint;
 use crate::footer_hint::HintFocus;
@@ -31,6 +32,8 @@ use ratatui::widgets::Clear;
 use ratatui::widgets::Widget;
 use std::collections::HashMap;
 use std::ops::Range;
+
+mod file_list;
 
 const WIDE_WIDTH: u16 = 58;
 const FIRST_CHOICE_ROW: usize = 4;
@@ -380,6 +383,7 @@ pub(crate) struct ChooserScroll {
     pub(crate) wheel_scrolled: bool,
 }
 
+#[derive(Default)]
 struct ChoiceRows {
     wide: bool,
     height: usize,
@@ -479,10 +483,13 @@ pub(crate) fn wheel_scroll(
     choice: usize,
     delta: isize,
 ) -> ChooserScroll {
-    let rows = ChoiceRows::new(area, tabs);
+    scroll_by(&ChoiceRows::new(area, tabs), tabs.scroll, choice, delta)
+}
+
+fn scroll_by(rows: &ChoiceRows, from: ChooserScroll, choice: usize, delta: isize) -> ChooserScroll {
     ChooserScroll {
         top: rows
-            .top(tabs.scroll, choice)
+            .top(from, choice)
             .saturating_add_signed(delta)
             .min(rows.max_top()),
         wheel_scrolled: true,
@@ -496,11 +503,22 @@ pub(crate) fn navigate(
     action: ListAction,
 ) -> (usize, ChooserScroll) {
     let rows = ChoiceRows::new(area, tabs);
-    let top = rows.top(tabs.scroll, choice);
+    let selectable = |index: &usize| !tabs.agent_is_disabled(*index);
+    navigate_rows(&rows, tabs.scroll, choice, action, selectable)
+}
+
+fn navigate_rows(
+    rows: &ChoiceRows,
+    scroll: ChooserScroll,
+    choice: usize,
+    action: ListAction,
+    selectable: impl Fn(&usize) -> bool + Copy,
+) -> (usize, ChooserScroll) {
+    let top = rows.top(scroll, choice);
     let last = rows.choices.len() - 1;
     let selected = &rows.choices[choice];
     let height = rows.height.max(1);
-    let visible = rows.visible_choices(tabs.scroll, choice);
+    let visible = rows.visible_choices(scroll, choice);
     let choice = match action {
         ListAction::JumpTop => return (0, ChooserScroll::default()),
         ListAction::JumpBottom => last,
@@ -526,9 +544,8 @@ pub(crate) fn navigate(
             .partition_point(|lines| lines.start <= selected.start + height)
             .saturating_sub(1)
             .max((choice + 1).min(last)),
-        _ => return (choice, tabs.scroll),
+        _ => return (choice, scroll),
     };
-    let selectable = |index: &usize| !tabs.agent_is_disabled(*index);
     let choice = match action {
         ListAction::MoveDown | ListAction::PageDown => (choice..=last)
             .find(selectable)
@@ -759,14 +776,10 @@ pub(crate) fn paint(
     }
     let secondary = crate::style::secondary_text_style();
     let row_style = |index| {
-        if index == choice {
-            ('›', style, style.not_bold())
-        } else if sidebar_style.hovered_choice == Some(index) {
-            let hover = crate::style::hover_style(crate::style::quiet_workspace_style());
-            (' ', hover, hover.not_bold())
-        } else {
-            (' ', Default::default(), secondary)
-        }
+        file_list::row_style(
+            (index == choice).then_some(style),
+            sidebar_style.hovered_choice == Some(index),
+        )
     };
     {
         let y = FIRST_CHOICE_ROW;
@@ -891,8 +904,7 @@ pub(crate) fn paint(
                     .style(fill),
                 );
             } else {
-                let name = filename_label(name, width);
-                paint(y, Line::from(format!("{marker} · {name}")).style(fill));
+                paint(y, file_list::row((marker, fill), "·", name, width));
                 if y + 1 < lines.end {
                     let directory = middle_label(directory, width);
                     paint(

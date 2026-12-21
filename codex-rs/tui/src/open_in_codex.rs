@@ -100,7 +100,11 @@ pub(crate) async fn execute(
             None,
         )
     })?;
-    if path.is_empty() || path.len() > 4096 || path.chars().any(char::is_control) {
+    if path.is_empty()
+        || path.ends_with('/')
+        || path.len() > 4096
+        || path.chars().any(char::is_control)
+    {
         return Err(McpError::invalid_params("Invalid file path", None));
     }
     let pending = pending_slots.try_acquire_owned().map_err(|_| {

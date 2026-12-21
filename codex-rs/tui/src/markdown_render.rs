@@ -87,9 +87,11 @@ mod inline_directives;
 mod list_spacing;
 mod local_links;
 pub(crate) use local_links::FileLink;
+pub(crate) use local_links::PreviewTarget;
 pub(crate) use local_links::SourceLocation;
 pub(crate) use local_links::is_markdown_file;
 pub(crate) use local_links::sidebar_file_link;
+pub(crate) use local_links::trim_trailing_local_path_separator;
 mod math;
 mod question_preview;
 pub(crate) use question_preview::question_preview;
@@ -150,6 +152,7 @@ pub(crate) fn file_links(input: &str, cwd: Option<&Path>) -> Vec<FileLink> {
             _ => {}
         }
     }
+    links.retain(|link| link.target() != PreviewTarget::Folder);
     links
 }
 

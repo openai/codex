@@ -450,6 +450,7 @@ pub(crate) struct AppServerSession {
     automatic_name_writes: HashMap<ThreadId, Arc<Semaphore>>,
     // Blocking page layout can outlive an evicted row. Bound it across all views of this connection.
     cloud_layout_slots: Arc<Semaphore>,
+    pub(crate) folder_reads: Arc<Semaphore>,
     /// Newly forked saved side chats and the names their first direct turn may replace.
     pub(crate) side_chat_fork_names: HashMap<ThreadId, Option<String>>,
     /// The newest docked replay refresh on this connection.
@@ -763,6 +764,7 @@ impl AppServerSession {
             next_request_id: 1,
             automatic_name_writes: HashMap::new(),
             cloud_layout_slots: Arc::new(Semaphore::new(/*permits*/ 4)),
+            folder_reads: Arc::new(Semaphore::new(/*permits*/ 8)),
             side_chat_fork_names: HashMap::new(),
             pending_side_skills_refresh: None,
             attachment_subscribed: None,
@@ -866,6 +868,7 @@ impl AppServerSession {
         }
         view.request_id_namespace = Some(Uuid::new_v4());
         view.cloud_layout_slots = Arc::clone(&self.cloud_layout_slots);
+        view.folder_reads = self.folder_reads.clone();
         view.remote_cwd_override = self.remote_cwd_override.clone();
         view.model_provider_override = self.model_provider_override.clone();
         view.history_support = self.history_support;

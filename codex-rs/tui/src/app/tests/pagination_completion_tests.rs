@@ -708,7 +708,7 @@ async fn closing_the_first_preview_restores_the_draft_and_keeps_the_file_availab
         thread_id,
         original_path,
         path,
-        /*location*/ None,
+        crate::markdown_render::PreviewTarget::Unknown,
         /*focus*/ true,
     ))
     .await?;

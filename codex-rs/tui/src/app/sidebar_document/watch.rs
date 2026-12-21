@@ -1,19 +1,168 @@
-//! One subscription per open tab. Dropping or replacing its sender releases the server watch.
+//! List local folders once per visit. File tabs keep their existing live subscription.
 
 use super::AppEvent;
 use super::AppEventSender;
 use super::AppServerPath;
 use super::AppServerSession;
 use super::Document;
+use super::PreviewTarget;
 use super::ThreadId;
+use crate::app_server_session::fs::AppServerFileSystem;
+use crate::app_server_session::fs::PreviewUnavailable;
 #[cfg(windows)]
 use crate::app_server_session::fs::windows_preview::PreviewError;
 #[cfg(windows)]
 use crate::app_server_session::fs::windows_preview::WindowsPreview;
 use crate::sidebar_file::LocalFile;
-#[cfg(windows)]
 use crate::sidebar_image::DocumentContent;
+use cap_fs_ext::MetadataExt;
+use codex_utils_path_uri::PathUri;
+use color_eyre::Result;
+use color_eyre::eyre::ensure;
+use std::time::Duration;
 use tokio::sync::watch;
+use tokio::time::Instant;
+use tokio::time::timeout;
+use tokio::time::timeout_at;
+
+const FOLDER_TIMEOUT: Duration = Duration::from_secs(3);
+
+pub(in crate::app) struct Subscription {
+    pub(in crate::app) request: uuid::Uuid,
+    pub(in crate::app) refresh: watch::Sender<()>,
+    status: watch::Receiver<Status>,
+}
+
+enum Status {
+    Reading,
+    FolderComplete,
+    SymlinkTarget(uuid::Uuid, PathUri),
+}
+
+impl Subscription {
+    pub(super) fn folder_complete(&self) -> bool {
+        matches!(*self.status.borrow(), Status::FolderComplete)
+    }
+
+    pub(in crate::app) fn changed(
+        &self,
+        request: uuid::Uuid,
+        path: &PathUri,
+        changed: &[codex_utils_absolute_path::AbsolutePathBuf],
+    ) -> bool {
+        let status = self.status.borrow();
+        let watched = match &*status {
+            Status::SymlinkTarget(id, target) if request == *id => target,
+            _ if request == self.request => path,
+            _ => return false,
+        };
+        changed
+            .iter()
+            .any(|p| watched.starts_with(&PathUri::from_abs_path(p)))
+    }
+}
+
+// A stuck mount must not block the TUI or keep its runtime alive at shutdown.
+async fn folder_io<T: Send + 'static>(
+    reader: &AppServerSession,
+    read: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    let permit = reader
+        .folder_reads
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| PreviewUnavailable::Busy)?;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new().spawn(move || {
+        let result = read();
+        drop(permit);
+        let _ = tx.send(result);
+    })?;
+    rx.await?
+}
+
+fn read_directory(path: &std::path::Path, pending: watch::Receiver<()>) -> Result<DocumentContent> {
+    let dir = cap_std::fs::Dir::open_ambient_dir(path, cap_std::ambient_authority())?;
+    let meta = dir.dir_metadata()?;
+    let mut entries = Vec::new();
+    let mut bytes = 0;
+    for (index, entry) in dir.entries()?.enumerate() {
+        pending.has_changed()?;
+        ensure!(index < 2048, PreviewUnavailable::DirectoryTooLarge);
+        let entry = entry?;
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        bytes += name.len();
+        ensure!(bytes <= 1024 * 1024, PreviewUnavailable::DirectoryTooLarge);
+        let Ok(mut kind) = entry.file_type() else {
+            continue;
+        };
+        if kind.is_symlink() {
+            let Ok(target) = std::fs::metadata(path.join(&name)) else {
+                continue;
+            };
+            kind = cap_std::fs::Metadata::from_just_metadata(target).file_type();
+        }
+        if (kind.is_file() || kind.is_dir()) && !name.chars().any(char::is_control) {
+            entries.push((kind.is_file(), name));
+        }
+    }
+    entries.sort_unstable();
+    Ok(DocumentContent::Directory(
+        (meta.dev(), meta.ino()),
+        entries,
+    ))
+}
+
+// Watch the parent so an atomic save does not lose the subscription.
+async fn watch_parent(fs: &AppServerFileSystem, path: &PathUri, id: uuid::Uuid) -> Result<()> {
+    let parent = path.parent().ok_or(PreviewUnavailable::TargetChanged)?;
+    fs.watch_document(
+        &AppServerPath::from_app_server(parent.inferred_native_path_string()),
+        id,
+    )
+    .await
+}
+
+async fn unwatch_target(fs: &AppServerFileSystem, status: &watch::Sender<Status>) {
+    if let Status::SymlinkTarget(id, _) = status.send_replace(Status::Reading) {
+        fs.unwatch_document(id).await;
+    }
+}
+
+// The resolved path is only for notifications. Reads and desktop actions keep using
+// the original path and identity checks. Re-resolve when the alias itself changes.
+async fn watch_symlink(
+    reader: &AppServerSession,
+    path: &PathUri,
+    status: &watch::Sender<Status>,
+) -> Result<()> {
+    let local = path.to_abs_path()?;
+    let resolve = folder_io(reader, move || {
+        if !std::fs::symlink_metadata(&local)?.is_symlink() {
+            return Ok(None);
+        }
+        Ok(Some(PathUri::from_host_native_path(
+            std::fs::canonicalize(local)?,
+        )?))
+    });
+    let target = timeout(FOLDER_TIMEOUT, resolve).await??;
+    if matches!(&*status.borrow(), Status::SymlinkTarget(_, old) if Some(old) == target.as_ref()) {
+        return Ok(());
+    }
+    let fs = reader.file_system();
+    unwatch_target(&fs, status).await;
+    if let Some(target) = target {
+        let id = uuid::Uuid::new_v4();
+        status.send_replace(Status::SymlinkTarget(id, target.clone()));
+        if let Err(error) = watch_parent(&fs, &target, id).await {
+            status.send_replace(Status::Reading);
+            return Err(error);
+        }
+    }
+    Ok(())
+}
 
 impl Document {
     pub(in crate::app) fn subscribe(
@@ -36,12 +185,25 @@ impl Document {
         else {
             return;
         };
+        if let super::State::Directory(directory) = &mut self.state {
+            directory.loading = true;
+        }
         let path = self.path.clone();
         let original_path = original_path.clone();
-        let location = self.location;
+        let target = self.target;
+        let location = target.location();
+        // Only the tab knows when a decoded preview has passed source limits and
+        // actually been accepted. Queued refreshes must keep checking until then.
+        let row_parent = self.row_parent.as_ref().map(std::sync::Arc::downgrade);
+        let listed_parent = move || row_parent.as_ref()?.upgrade().map(|identity| *identity);
         let request = uuid::Uuid::new_v4();
         let (refresh, mut changes) = watch::channel(());
-        self.watch = Some((request, refresh));
+        let (status, state) = watch::channel(Status::Reading);
+        self.watch = Some(Subscription {
+            request,
+            refresh,
+            status: state,
+        });
         tokio::spawn(async move {
             let fs = reader.file_system();
             let windows_files = reader.supports_local_windows_file_tabs();
@@ -61,7 +223,9 @@ impl Document {
                             .await?;
                         return super::decode_document(bytes, &path, location).await;
                     }
-                    let bytes = fs.read_preview_file(source, &original_path, &path).await?;
+                    let bytes = reader
+                        .read_preview_file(source, &original_path, &path)
+                        .await?;
                     super::decode_document(bytes, &path, location).await
                 }
                 .await;
@@ -93,26 +257,134 @@ impl Document {
             // Compare the same Windows identity used to guard the read.
             #[cfg(windows)]
             if windows_files {
+                if target == PreviewTarget::Folder {
+                    publish(
+                        /*local_file*/ None,
+                        Err(PreviewUnavailable::Windows.into()),
+                    );
+                    return;
+                }
                 poll_windows_file(&path, &mut changes, &preview, load, publish).await;
                 return;
             }
 
-            // Watch the parent so replacing the file atomically doesn't lose our subscription.
-            // Register before reading so edits between the initial read and registration can't be missed.
-            let watched = if let Some(dir) = path.parent() {
-                let dir = AppServerPath::from_app_server(dir.inferred_native_path_string());
-                fs.watch_document(&dir, request).await.is_ok()
-            } else {
-                false
+            let check_parent = async |expected| {
+                let parent = path
+                    .to_abs_path()?
+                    .parent()
+                    .ok_or(PreviewUnavailable::TargetChanged)?;
+                folder_io(&reader, move || {
+                    let meta =
+                        cap_std::fs::Metadata::from_just_metadata(std::fs::metadata(parent)?);
+                    ensure!(
+                        (meta.dev(), meta.ino()) == expected,
+                        PreviewUnavailable::TargetChanged
+                    );
+                    Ok(())
+                })
+                .await
             };
+
+            let mut probe_busy = false;
+            let folder = async {
+                let explicit = target == PreviewTarget::Folder;
+                if matches!(target, PreviewTarget::File(_)) && listed_parent().is_none() {
+                    return Ok(None);
+                }
+                if reader.uses_remote_workspace() {
+                    ensure!(!explicit, PreviewUnavailable::RemoteDirectory);
+                    return Ok(None);
+                }
+                let local = path.to_abs_path()?;
+                let deadline = Instant::now() + FOLDER_TIMEOUT;
+                if target == PreviewTarget::Unknown {
+                    // Only a positive probe can divert a plain link from the live file reader.
+                    let target = local.clone();
+                    let probe = folder_io(&reader, move || Ok(target.is_dir()));
+                    match timeout_at(deadline, probe).await {
+                        Ok(Ok(true)) => {}
+                        Ok(Ok(false)) => return Ok(None),
+                        _ => {
+                            probe_busy = true;
+                            return Ok(None);
+                        }
+                    }
+                }
+                timeout_at(deadline, async {
+                    if let Some(expected) = listed_parent() {
+                        check_parent(expected).await?;
+                        if !explicit {
+                            return Ok(None);
+                        }
+                    }
+                    let cwd = fs
+                        .checked_preview_workspace(source, &original_path, &path)
+                        .await?;
+                    let pending = changes.clone();
+                    let content =
+                        folder_io(&reader, move || read_directory(&local, pending)).await?;
+                    ensure!(
+                        fs.preview_workspace(source).await? == cwd,
+                        PreviewUnavailable::TargetChanged
+                    );
+                    if let Some(expected) = listed_parent() {
+                        check_parent(expected).await?;
+                    }
+                    Ok(Some(content))
+                })
+                .await
+                .map_err(|_| PreviewUnavailable::Busy)?
+            };
+            if let Some(result) = folder.await.transpose() {
+                // A timed-out worker can still hold a cancellation receiver.
+                status.send_replace(Status::FolderComplete);
+                publish(/*local_file*/ None, result);
+                return;
+            }
+            if changes.has_changed().is_err() {
+                return;
+            }
+            // Register before reading so an edit during the read cannot be missed.
+            let watched = watch_parent(&fs, &path, request).await.is_ok();
             while changes.has_changed().is_ok() {
-                let (file, result) = load().await;
+                // A slow optional probe must not make the file reader wait a second time.
+                let poll = !watched
+                    || probe_busy
+                    || (!reader.uses_remote_workspace()
+                        && watch_symlink(&reader, &path, &status).await.is_err());
+                probe_busy = false;
+                let (mut file, mut result) = load().await;
+                // Keep checking the selected row's parent until a preview succeeds.
+                // A changed parent also invalidates desktop actions on a failed decode.
+                if let Some(expected) = listed_parent()
+                    && let Err(error) = timeout(FOLDER_TIMEOUT, check_parent(expected))
+                        .await
+                        .unwrap_or_else(|_| Err(PreviewUnavailable::Busy.into()))
+                {
+                    file = None;
+                    result = Err(error);
+                }
+                // A busy parent check can recover without a filesystem change.
+                let retry = result
+                    .as_ref()
+                    .is_err_and(|e| matches!(e.downcast_ref(), Some(PreviewUnavailable::Busy)));
+                if retry && target == PreviewTarget::Unknown {
+                    // The local daemon identified a folder after the optional probe timed out.
+                    // Let the next visit run folder detection again instead of retrying a file read.
+                    unwatch_target(&fs, &status).await;
+                    status.send_replace(Status::FolderComplete);
+                    publish(file, result);
+                    break;
+                }
                 publish(file, result);
                 tokio::select! {
                     result = changes.changed() => if result.is_err() { break; },
                     // Older servers can read a file without supporting fs/watch.
-                    _ = tokio::time::sleep(std::time::Duration::from_secs(3)), if !watched => {}
+                    _ = tokio::time::sleep(Duration::from_secs(3)), if poll || retry => {}
                 }
+            }
+            if matches!(*status.borrow(), Status::SymlinkTarget(..)) {
+                unwatch_target(&fs, &status).await;
             }
             if watched {
                 fs.unwatch_document(request).await;

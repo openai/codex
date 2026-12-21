@@ -92,6 +92,7 @@ pub(super) struct SidebarInputState {
     pub(super) revision: usize,
     pub(super) selected_tab: Option<SidebarTab>,
     pub(super) choice: ChooserSelection,
+    directory: Option<(usize, ChooserScroll, uuid::Uuid)>,
     scroll: ChooserScroll,
     content: SidebarContent,
     focus: Option<PaneFocus>,
@@ -443,6 +444,9 @@ impl SidebarPane {
             return "Diff".to_owned();
         }
         let path = document.path.inferred_native_path_string();
+        if path == "/" {
+            return path;
+        }
         let parts: Vec<_> = path.rsplit(['/', '\\']).collect();
         let depth = self
             .documents
@@ -471,7 +475,15 @@ impl SidebarPane {
             let other_parts: Vec<_> = other_path.rsplit(['/', '\\']).take(depth).collect();
             if crate::line_truncation::document_label(&other_parts, width) == label {
                 collision = true;
-                index += usize::from(other_path < path);
+                // Identical paths can be open in two tabs. Number them left to right.
+                let position = |id| {
+                    self.tabs
+                        .iter()
+                        .position(|tab| *tab == SidebarTab::Document(id))
+                };
+                index += usize::from(
+                    other_path < path || (other_path == path && position(other_id) < position(id)),
+                );
             }
         }
         if !collision {
@@ -528,6 +540,18 @@ impl SidebarPane {
             ChooserSelection::New
         };
         SidebarInputState {
+            directory: self.visible_content().and_then(|content| {
+                let SidebarContent::Document(id) = content else {
+                    return None;
+                };
+                let doc = self.documents.get(&id)?;
+                let directory = doc.directory()?;
+                Some((
+                    directory.choice,
+                    directory.scroll,
+                    doc.watch.as_ref()?.request,
+                ))
+            }),
             revision: self.tabs_revision,
             selected_tab: tabs.selected,
             choice,

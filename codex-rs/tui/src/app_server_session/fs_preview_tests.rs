@@ -102,6 +102,13 @@ async fn remote_preview_validates_workspace_text_and_file_size() -> Result<()> {
                     assert_eq!(method, expected);
                     reply
                 }
+                method if request.params == Some(json!({"path": "/workspace/docs"})) => {
+                    assert_eq!(method, "fs/getMetadata");
+                    json!({"result": {
+                        "isFile": false, "isDirectory": true, "isSymlink": false,
+                        "createdAtMs": 0, "modifiedAtMs": 0,
+                    }})
+                }
                 "fs/getMetadata" => {
                     assert_eq!(request.params, Some(json!({"path": "/workspace/notes.md"})));
                     metadata(notes_size.take())
@@ -185,9 +192,23 @@ async fn remote_preview_validates_workspace_text_and_file_size() -> Result<()> {
             Some(&ManualOpen::TooLarge)
         );
     }
+    let folder = AppServerPath::from_app_server("docs");
+    let resolved_folder = fs.resolve_thread_file(source, &folder).await?;
+    let error = session
+        .read_preview_file(source, &folder, &resolved_folder)
+        .await
+        .unwrap_err();
+    insta::assert_snapshot!(error.to_string(), @"Folder previews require a local workspace");
+    let mut daemon = session.request_view();
+    daemon.thread_params_mode = ThreadParamsMode::Embedded;
+    let error = daemon
+        .read_preview_file(source, &folder, &resolved_folder)
+        .await
+        .unwrap_err();
+    insta::assert_snapshot!(error.to_string(), @"Previews busy. Try again.");
     let image = AppServerPath::from_app_server("collage.jpg");
     let resolved_image = fs.resolve_thread_file(source, &image).await?;
-    let read_image = || fs.read_preview_file(source, &image, &resolved_image);
+    let read_image = || session.read_preview_file(source, &image, &resolved_image);
     assert_eq!(read_image().await?, b"image");
     insta::assert_snapshot!(
         read_image().await.unwrap_err().to_string(),
@@ -197,7 +218,7 @@ async fn remote_preview_validates_workspace_text_and_file_size() -> Result<()> {
     assert_eq!(read_image().await?, b"image");
     let resolved = fs.resolve_thread_file(source, &path).await?;
     let read_text = async || {
-        AppServerSession::preview_text(fs.read_preview_file(source, &path, &resolved).await?)
+        AppServerSession::preview_text(session.read_preview_file(source, &path, &resolved).await?)
     };
     insta::assert_snapshot!(
         read_text().await.unwrap_err().to_string(),

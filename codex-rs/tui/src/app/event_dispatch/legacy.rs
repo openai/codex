@@ -2112,7 +2112,7 @@ impl App {
                     }
                 }
             }
-            AppEvent::SidebarDocumentResolved { backend_id, parent, source, focused_thread, request, original_path, path, location, } => {
+            AppEvent::SidebarDocumentResolved { backend_id, parent, source, focused_thread, request, original_path, path, target, } => {
                 let requested = self.threads.sidebars.get_mut(&Some(parent))
                     .and_then(|pane| pane.focus_document_request.take_if(|id| *id == request))
                     .is_some();
@@ -2127,7 +2127,7 @@ impl App {
                     let focus = requested
                         && self.document_request_is_current(tui, app_server, focused_thread, source);
                     match path {
-                        Ok(path) => Box::pin(self.open_resolved_document(tui, app_server, source, original_path, path, location, focus)).await?,
+                        Ok(path) => Box::pin(self.open_resolved_document(tui, app_server, source, original_path, path, target, focus)).await?,
                         Err(error) if focus => {
                             if let Some(view) = self.view_for_thread_mut(source) {
                                 view.chat_widget.add_error_message(format!("Could not open {original_path}: {error}"));

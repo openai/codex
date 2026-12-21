@@ -113,7 +113,7 @@ impl App {
                     source,
                     cwd,
                     backend,
-                    /*location*/ None,
+                    super::PreviewTarget::Unknown,
                     State::Loading(Instant::now()),
                     DocumentAccess::User,
                 ),

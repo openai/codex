@@ -335,6 +335,7 @@ impl TerminalHyperlink {
 
     pub(crate) fn sidebar_destination(&self) -> Option<ReaderLink> {
         match self.destination_kind {
+            DestinationKind::Document(_) if self.destination.ends_with('/') => None,
             DestinationKind::TrustedFile | DestinationKind::Agent(_) => None,
             DestinationKind::DotExchange => None,
             DestinationKind::Document(_) | DestinationKind::Web => {

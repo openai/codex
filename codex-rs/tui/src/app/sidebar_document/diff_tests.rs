@@ -8,6 +8,7 @@ use crate::app::tests::test_thread_session;
 use crate::slash_command::SlashCommand;
 use crate::test_support::boxed_future;
 use codex_app_server_client::AppServerClient;
+use codex_utils_path_uri::LegacyAppPathString;
 use pretty_assertions::assert_eq;
 use ratatui::layout::Size;
 use tokio::sync::mpsc::UnboundedReceiver;

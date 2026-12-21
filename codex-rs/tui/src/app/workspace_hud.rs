@@ -63,7 +63,10 @@ impl App {
                 "toggle_pane_zoom" if self.zoomed_thread.is_some() => (2, "Restore layout"),
                 "toggle_pane_zoom" => (2, "Zoom pane"),
                 "move_divider_left" | "move_divider_right" => continue,
-                "close_sidebar_tab" if self.active_side_parent_thread_id().is_some() => {
+                "close_sidebar_tab"
+                    if self.active_side_parent_thread_id().is_some()
+                        || self.focused_document().is_some() =>
+                {
                     (2, "Close tab")
                 }
                 "close_sidebar_tab" => continue,

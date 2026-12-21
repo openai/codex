@@ -278,6 +278,7 @@ impl KeymapContextSet {
                 "focus_pane_left" | "focus_pane_right" => PANE_DIRECTION,
                 "move_divider_left" | "move_divider_right" => FOCUSED_SIDE_PANE,
                 "toggle_pane_zoom" => OPEN_PANE,
+                "close_sidebar_tab" => SIDE_PANE | FOCUSED_SIDEBAR,
                 "sidebar_up" | "sidebar_down" => FOCUSED_SIDEBAR,
                 "equalize_pane_widths"
                 | "minimize_pane_width"

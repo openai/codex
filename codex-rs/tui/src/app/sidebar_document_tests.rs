@@ -113,7 +113,10 @@ async fn sidebar_links_restore_hidden_and_unfocused_tabs_until_a_manual_switch()
         .await?;
     app.activate_sidebar_tab(&mut tui, &mut server, notes)
         .await?;
-    app.close_sidebar_tab(&mut tui, &mut server, notes).await?;
+    // The default Close Tab chord also works when there is no side chat.
+    for key in [leader, KeyCode::Char('w').into()] {
+        Box::pin(app.handle_tui_event(&mut tui, &mut server, TuiEvent::Key(key))).await?;
+    }
     assert_eq!(state(&app), (Some(guide), Some(PaneFocus::Sidebar)));
     app.zoomed_thread = Some(parent);
     let notes = app.open_preview(&mut tui, &mut server, "notes.md").await?;
@@ -492,7 +495,7 @@ async fn document_preview_scenario() -> Result<()> {
     let end = side_frame(&mut app, &mut tui, size)?;
     assert!(end.contains("Last section."), "{end}");
 
-    std::fs::write(dir.path().join("notes.md"), "# Notes")?;
+    std::fs::write(dir.path().join("notes.md"), "# Notes\n\n[Browse](./docs)")?;
     Box::pin(app.handle_tui_event(&mut tui, &mut server, TuiEvent::Key(KeyCode::Tab.into())))
         .await?;
     side_frame(&mut app, &mut tui, size)?;
@@ -540,6 +543,128 @@ async fn document_preview_scenario() -> Result<()> {
         "{two}"
     );
     assert!(two.contains("# Notes"), "{two}");
+
+    // A row is a literal filename, even when an independent preview points to the old parent.
+    let docs = dir.path().join("docs");
+    let listed = docs.join("examples.v1");
+    let name = "docs/examples.v1/a #1.rs";
+    let child = dir.path().join(name);
+    std::fs::create_dir_all(docs.join("empty"))?;
+    std::fs::create_dir(&listed)?;
+    std::fs::write(&child, "old contents")?;
+    let tab = app.open_preview(&mut tui, &mut server, name).await?;
+    Box::pin(app.handle_event(&mut tui, &mut server, next_document_event(false).await)).await?;
+    app.return_from_sidebar_link(&mut tui, &mut server, PaneFocus::Sidebar)
+        .await?;
+    std::fs::rename(&listed, dir.path().join("old"))?;
+    std::fs::create_dir(&listed)?;
+    std::fs::write(&child, [0xff])?;
+    let click = async |app: &mut App, tui: &mut _, server: &mut _, label: &str| -> Result<()> {
+        let press = link_press(&side_frame(app, tui, size)?, label);
+        for kind in [press.kind, MouseEventKind::Up(MouseButton::Left)] {
+            let event = TuiEvent::Mouse(MouseEvent { kind, ..press });
+            Box::pin(app.handle_tui_event(tui, server, event)).await?;
+        }
+        Ok(())
+    };
+    click(&mut app, &mut tui, &mut server, "Browse").await?;
+    Box::pin(app.handle_event(&mut tui, &mut server, next_document_event(false).await)).await?;
+    side_frame(&mut app, &mut tui, size)?;
+    let sidebar = app.conversation_frame.panel_area().unwrap();
+    let rows = (sidebar.y..sidebar.bottom())
+        .map(|row| visible_sidebar_row(&tui, sidebar, row))
+        .filter(|line| line.contains('▸'))
+        .collect::<Vec<_>>()
+        .join("\n");
+    insta::assert_snapshot!(rows, @"
+    › ▸ empty
+    ▸ examples.v1
+    ");
+    let browsing = app.visible_sidebar_tab();
+    let tab_count = app.sidebar().unwrap().documents.len();
+    app.focus_workspace_composer(&mut tui);
+    click(&mut app, &mut tui, &mut server, "examples.v1").await?;
+    Box::pin(app.handle_event(&mut tui, &mut server, next_document_event(false).await)).await?;
+    assert!(side_frame(&mut app, &mut tui, size)?.contains("› · a #1.rs"));
+    assert_eq!(app.visible_sidebar_tab(), browsing);
+    let footer = visible_sidebar_row(&tui, sidebar, sidebar.bottom() - 2);
+    insta::assert_snapshot!(footer, @"⌫ back · enter open · c copy path");
+    let enter = KeyCode::Enter.into();
+    Box::pin(app.handle_tui_event(&mut tui, &mut server, TuiEvent::Key(enter))).await?;
+    // A terminal can send another plain Enter while the selected entry is opening.
+    assert!(app.route_key_chord_event(&mut tui, enter).is_none());
+    Box::pin(app.handle_event(&mut tui, &mut server, next_document_event(false).await)).await?;
+    assert!(side_frame(&mut app, &mut tui, size)?.contains("No preview available"));
+    assert_eq!(app.visible_sidebar_tab(), browsing);
+    assert_eq!(app.sidebar().unwrap().documents.len(), tab_count);
+
+    // A refresh can already be queued when the tab rejects the previous result.
+    let refresh = app
+        .sidebar_mut()
+        .active_document()
+        .unwrap()
+        .watch
+        .as_ref()
+        .unwrap()
+        .refresh
+        .clone();
+    for (contents, reason) in [
+        (vec![0xff], "No preview available"),
+        ("x\n".repeat(10_001).into_bytes(), "10000 lines"),
+        (vec![b'x'; 1024 * 1024 + 1], "1 MiB"),
+    ] {
+        std::fs::write(&child, contents)?;
+        refresh.send(())?;
+        let rejected = next_document_event(false).await;
+        let saved = docs.join("saved");
+        std::fs::rename(&listed, &saved)?;
+        std::fs::create_dir(&listed)?;
+        std::fs::write(&child, "unrelated file")?;
+        refresh.send(())?;
+        let retry = next_document_event(false).await;
+        Box::pin(app.handle_event(&mut tui, &mut server, rejected)).await?;
+        let screen = side_frame(&mut app, &mut tui, size)?;
+        assert!(screen.contains(reason), "{screen}");
+        Box::pin(app.handle_event(&mut tui, &mut server, retry)).await?;
+        assert!(side_frame(&mut app, &mut tui, size)?.contains("Folder changed"));
+        std::fs::remove_dir_all(&listed)?;
+        std::fs::rename(&saved, &listed)?;
+    }
+    std::fs::write(&child, "fn example() {}")?;
+    refresh.send(())?;
+    Box::pin(app.handle_event(&mut tui, &mut server, next_document_event(false).await)).await?;
+    let file = side_frame(&mut app, &mut tui, size)?;
+    assert!(file.contains("fn example()"), "{file}");
+    // Back keeps the tab ID, but a late file result must not replace the folder.
+    refresh.send(())?;
+    let late_file = next_document_event(false).await;
+    drop(refresh);
+    std::fs::write(listed.join("0.txt"), "")?;
+    let back = KeyCode::Backspace.into();
+    Box::pin(app.handle_tui_event(&mut tui, &mut server, TuiEvent::Key(back))).await?;
+    assert!(app.route_key_chord_event(&mut tui, back).is_none());
+    assert!(side_frame(&mut app, &mut tui, size)?.contains("Opening…"));
+    Box::pin(app.handle_event(&mut tui, &mut server, next_document_event(false).await)).await?;
+    Box::pin(app.handle_event(&mut tui, &mut server, late_file)).await?;
+    let folder = side_frame(&mut app, &mut tui, size)?;
+    assert!(
+        folder.contains("· 0.txt") && folder.contains("› · a #1.rs"),
+        "{folder}"
+    );
+    assert_eq!(app.visible_sidebar_tab(), browsing);
+    click(&mut app, &mut tui, &mut server, "⌫ back").await?;
+    Box::pin(app.handle_event(&mut tui, &mut server, next_document_event(false).await)).await?;
+    assert!(side_frame(&mut app, &mut tui, size)?.contains("› ▸ examples.v1"));
+    assert_eq!(app.panel_focus(), Some(PaneFocus::Sidebar));
+    assert_eq!(app.visible_sidebar_tab(), browsing);
+    app.close_sidebar_tab(&mut tui, &mut server, tab).await?;
+    // At the linked root Backspace stops, and the configured list cancel still closes the tab.
+    for key in [back, KeyCode::Esc.into(), prefix, KeyCode::Char('q').into()] {
+        assert_eq!(app.visible_sidebar_tab(), browsing);
+        Box::pin(app.handle_tui_event(&mut tui, &mut server, TuiEvent::Key(key))).await?;
+    }
+    assert!(side_frame(&mut app, &mut tui, size)?.contains("# Notes"));
+
     Box::pin(app.handle_tui_event(&mut tui, &mut server, TuiEvent::Key(KeyCode::Esc.into())))
         .await?;
     let returned = side_frame(&mut app, &mut tui, size)?;
@@ -902,6 +1027,44 @@ size 123
         .expect("tab strip");
     let narrow_labels = visible_sidebar_row(&tui, strip, strip.y);
     insta::assert_snapshot!(narrow_labels, @"‹  2:f…ld/g…d ×            +  ›");
+    // Replace the file like an editor doing an atomic save. The new last line should
+    // appear in the still-open tab without reopening the file or jumping to the top.
+    app.sidebar_mut()
+        .active_document()
+        .unwrap()
+        .reader()
+        .unwrap()
+        .0
+        .jump_to_latest();
+    assert!(side_frame(&mut app, &mut tui, size)?.contains("Original ending."));
+    // A stale folder link must leave the file tab, scroll position and watch intact.
+    let live = app.visible_sidebar_tab().unwrap();
+    let live_request = app
+        .focused_document()
+        .unwrap()
+        .watch
+        .as_ref()
+        .unwrap()
+        .request;
+    let stale =
+        crate::markdown_render::sidebar_file_link("./feature-beta-build/guide.md/").unwrap();
+    app.open_document(&tui, &server, parent, stale);
+    Box::pin(app.handle_event(&mut tui, &mut server, next_document_event(true).await)).await?;
+    Box::pin(app.handle_event(&mut tui, &mut server, next_document_event(false).await)).await?;
+    let stale = app.visible_sidebar_tab().unwrap();
+    assert_ne!(stale, live);
+    app.close_sidebar_tab(&mut tui, &mut server, stale).await?;
+    assert_eq!(app.visible_sidebar_tab(), Some(live));
+    assert_eq!(
+        app.focused_document()
+            .unwrap()
+            .watch
+            .as_ref()
+            .unwrap()
+            .request,
+        live_request
+    );
+    assert!(side_frame(&mut app, &mut tui, size)?.contains("Original ending."));
     // If resolution itself fails, there is no new tab in which to show the path.
     let tab_count = app.sidebar().unwrap().documents.len();
     app.open_document(
@@ -920,36 +1083,7 @@ size 123
             .any(|line| line.to_string().contains("Could not open ~/notes.md:")))
     }));
 
-    // Replace the file like an editor doing an atomic save. The new last line should
-    // appear in the still-open tab without reopening the file or jumping to the top.
-    app.sidebar_mut()
-        .active_document()
-        .unwrap()
-        .reader()
-        .unwrap()
-        .0
-        .jump_to_latest();
-    assert!(side_frame(&mut app, &mut tui, size)?.contains("Original ending."));
-    let mut wait_for_preview =
-        async |app: &mut App, tui: &mut tui::Tui, server: &mut AppServerSession, text: &str| {
-            tokio::time::timeout(std::time::Duration::from_secs(10), async {
-                loop {
-                    tokio::select! {
-                        Some(event) = server.next_event() => {
-                            Box::pin(app.handle_app_server_event(server, event.event)).await;
-                        }
-                        Some(event @ AppEvent::SidebarDocumentLoaded { .. }) = events.recv() => {
-                            Box::pin(app.handle_event(tui, server, event)).await?;
-                            if side_frame(app, tui, size)?.contains(text) {
-                                return Ok::<_, color_eyre::Report>(());
-                            }
-                        }
-                    }
-                }
-            })
-            .await
-            .unwrap_or_else(|_| panic!("open preview did not show {text:?}"))
-        };
+    let mut wait_for_preview = preview_waiter(&mut events, size);
     let directory = dir.path().join("feature-beta-build");
     let saved = tempfile::NamedTempFile::new_in(dir.path())?;
     std::fs::write(saved.path(), format!("{long_file}Updated ending."))?;
@@ -1094,8 +1228,132 @@ size 123
     side_frame(&mut app, &mut tui, size)?;
     assert!(tx.is_closed());
     assert_eq!(shortcuts(&app), [true, true]);
+
     server.shutdown().await?;
     Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn folder_retry_symlink_updates_and_matching_tabs() -> Result<()> {
+    let (mut app, mut events, _ops) = make_test_app_with_channels().await;
+    let dir = tempfile::tempdir()?;
+    app.config.cwd =
+        codex_utils_absolute_path::AbsolutePathBuf::try_from(dir.path().canonicalize()?)?;
+    app.local_settings.tui.animations = false;
+    let mut server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
+    let session = Box::pin(server.start_thread(&app.config)).await?.session;
+    app.configure_test_session(session);
+    enable_side_retention(&mut app)?;
+    let size = Size::new(/*width*/ 120, /*height*/ 24);
+    let mut tui = crate::tui::test_support::make_test_tui_with_size(size)?;
+    tui.set_owned_screen(/*owned*/ true)?;
+    side_frame(&mut app, &mut tui, size)?;
+    let links = dir.path().join("links");
+    std::fs::create_dir(&links)?;
+    let target = dir.path().join("target.txt");
+    let alias = links.join("alias.txt");
+    std::fs::write(&target, "first version")?;
+    std::os::unix::fs::symlink(&target, &alias)?;
+    let permits = server
+        .folder_reads
+        .clone()
+        .try_acquire_many_owned(server.folder_reads.available_permits() as u32)?;
+    let root = app.open_preview(&mut tui, &mut server, "links/").await?;
+    let busy = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            if let Some(event @ AppEvent::SidebarDocumentLoaded { .. }) = events.recv().await {
+                break event;
+            }
+        }
+    })
+    .await?;
+    Box::pin(app.handle_event(&mut tui, &mut server, busy)).await?;
+    let doc = app.sidebar_mut().active_document().unwrap();
+    let State::Failed { error, .. } = &doc.state else {
+        panic!("expected a busy folder")
+    };
+    assert_eq!(error.to_string(), "Previews busy. Try again.");
+    let mut wait_for_preview = preview_waiter(&mut events, size);
+    // A timed-out directory worker can still hold its cancellation receiver.
+    let pending = doc.watch.as_ref().unwrap().refresh.subscribe();
+    drop(permits);
+    app.sidebar_mut()
+        .show(SidebarContent::Chooser, PaneFocus::Sidebar);
+    app.activate_sidebar_tab(&mut tui, &mut server, root)
+        .await?;
+    wait_for_preview(&mut app, &mut tui, &mut server, "· alias.txt").await?;
+    assert!(pending.has_changed().is_err());
+
+    // Watch the target's parent across writes through both names and atomic saves.
+    app.handle_file_action(&mut tui, &server, FileAction::OpenEntry(/*index*/ 0));
+    wait_for_preview(&mut app, &mut tui, &mut server, "first version").await?;
+    std::fs::write(&target, "target edit")?;
+    wait_for_preview(&mut app, &mut tui, &mut server, "target edit").await?;
+    std::fs::write(&alias, "alias edit")?;
+    wait_for_preview(&mut app, &mut tui, &mut server, "alias edit").await?;
+    let saved = tempfile::NamedTempFile::new_in(dir.path())?;
+    std::fs::write(saved.path(), "atomic save")?;
+    saved.persist(&target)?;
+    wait_for_preview(&mut app, &mut tui, &mut server, "atomic save").await?;
+    let direct = app
+        .open_preview(&mut tui, &mut server, "links/alias.txt")
+        .await?;
+    assert_ne!(direct, root);
+    wait_for_preview(&mut app, &mut tui, &mut server, "atomic save").await?;
+    std::fs::write(&target, "direct update")?;
+    wait_for_preview(&mut app, &mut tui, &mut server, "direct update").await?;
+
+    // With two matching roots, prefer the visible one, then the first in the strip.
+    let second = app.open_preview(&mut tui, &mut server, "links/").await?;
+    assert_ne!(root, second);
+    wait_for_preview(&mut app, &mut tui, &mut server, "· alias.txt").await?;
+    app.activate_sidebar_tab(&mut tui, &mut server, root)
+        .await?;
+    app.handle_file_action(&mut tui, &server, FileAction::Back);
+    wait_for_preview(&mut app, &mut tui, &mut server, "· alias.txt").await?;
+    app.activate_sidebar_tab(&mut tui, &mut server, second)
+        .await?;
+    wait_for_preview(&mut app, &mut tui, &mut server, "· alias.txt").await?;
+    assert_eq!(
+        app.open_preview(&mut tui, &mut server, "links/").await?,
+        second
+    );
+    app.activate_sidebar_tab(&mut tui, &mut server, direct)
+        .await?;
+    assert_eq!(
+        app.open_preview(&mut tui, &mut server, "links/").await?,
+        root
+    );
+    server.shutdown().await?;
+    Ok(())
+}
+
+fn preview_waiter(
+    events: &mut tokio::sync::mpsc::UnboundedReceiver<AppEvent>,
+    size: Size,
+) -> impl AsyncFnMut(&mut App, &mut tui::Tui, &mut AppServerSession, &str) -> Result<()> + '_ {
+    async move |app: &mut App, tui: &mut tui::Tui, server: &mut AppServerSession, text: &str| {
+        let mut screen = String::new();
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                tokio::select! {
+                    Some(event) = server.next_event() => {
+                        Box::pin(app.handle_app_server_event(server, event.event)).await;
+                    }
+                    Some(event @ AppEvent::SidebarDocumentLoaded { .. }) = events.recv() => {
+                        Box::pin(app.handle_event(tui, server, event)).await?;
+                        screen = side_frame(app, tui, size)?;
+                        if screen.contains(text) {
+                            return Ok::<_, color_eyre::Report>(());
+                        }
+                    }
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("open preview did not show {text:?}: {screen}"))
+    }
 }
 
 fn visible_sidebar_row(tui: &crate::tui::Tui, sidebar: Rect, row: u16) -> String {
@@ -1155,6 +1413,7 @@ async fn binary_preview_notice_depends_on_contents() -> Result<()> {
         let preview = match decode_document(bytes.to_vec(), &path, /*location*/ None).await {
             Ok(DocumentContent::Text(text)) => format!("{name}\n{text}"),
             Ok(DocumentContent::Image(_)) => panic!("unexpected image preview for {name}"),
+            Ok(DocumentContent::Directory(..)) => panic!("unexpected folder for {name}"),
             Err(error) => {
                 ratatui::text::Text::from(open_error::lines(&path, &error, /*width*/ 24))
                     .to_string()

@@ -594,7 +594,7 @@ pub(crate) enum AppEvent {
         request: uuid::Uuid,
         original_path: codex_app_server_client::AppServerPath,
         path: std::result::Result<codex_utils_path_uri::PathUri, String>,
-        location: Option<crate::markdown_render::SourceLocation>,
+        target: crate::markdown_render::PreviewTarget,
     },
     SidebarDocumentLoaded {
         backend_id: crate::backend_id::BackendId,

@@ -148,6 +148,7 @@ impl App {
                 PaneFocus::Sidebar => closing_focus,
             };
             pane.restore_content(content, focus);
+            self.refresh_visible_folder(server);
             if content == SidebarContent::Chooser
                 && let Some(parent) = parent
             {

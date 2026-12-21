@@ -22,10 +22,14 @@ use crate::transcript_image::TranscriptImage;
 #[path = "sidebar_image_tests.rs"]
 mod tests;
 
+/// Sorting by (is_file, name) puts folders first, then orders each group by name.
+pub(crate) type DirectoryEntry = (bool, String);
+
 #[derive(Debug)]
 pub(crate) enum DocumentContent {
     Text(String),
     Image(Box<SidebarImage>),
+    Directory((u64, u64), Vec<DirectoryEntry>),
 }
 
 pub(crate) struct SidebarImage {

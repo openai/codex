@@ -330,10 +330,10 @@ async fn open_in_codex_scenario() -> Result<()> {
     );
     finish_document_request(&mut app, &mut tui, &mut server).await?;
     let doc = app.sidebar_mut().documents.get_mut(&note_tab).unwrap();
-    let (watch, refresh) = doc.watch.as_ref().unwrap();
-    let watch = *watch;
+    let subscription = doc.watch.as_ref().unwrap();
+    let watch = subscription.request;
     std::fs::write(&note, "Changed workspace file")?;
-    refresh.send(())?;
+    subscription.refresh.send(())?;
     finish_document_request(&mut app, &mut tui, &mut server).await?;
     let (_, cells) = app
         .sidebar_mut()
@@ -362,7 +362,7 @@ async fn open_in_codex_scenario() -> Result<()> {
             .watch
             .as_ref()
             .unwrap()
-            .0,
+            .request,
         watch
     );
 

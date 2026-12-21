@@ -1,4 +1,4 @@
-//! Filesystem requests and sidebar previews. Only local snapshots read on the TUI host.
+//! Filesystem requests and sidebar previews. Never read a remote path on the TUI host.
 
 use super::AppServerSession;
 use crate::sidebar_file::LocalFile;
@@ -49,6 +49,14 @@ pub(crate) enum ManualOpen {
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum PreviewUnavailable {
+    #[error("Folder previews require a local workspace")]
+    RemoteDirectory,
+    #[error("Folder changed. Reopen the link.")]
+    TargetChanged,
+    #[error("Previews busy. Try again.")]
+    Busy,
+    #[error("Folder exceeds the preview limit")]
+    DirectoryTooLarge,
     #[error("Not a UTF-8 text file")]
     InvalidUtf8,
     #[error("Not a text file")]
@@ -112,7 +120,7 @@ impl AppServerFileSystem {
             }))
     }
 
-    async fn checked_preview_workspace(
+    pub(crate) async fn checked_preview_workspace(
         &self,
         source: ThreadId,
         original_path: &AppServerPath,
@@ -158,14 +166,17 @@ impl AppServerFileSystem {
         file.matches(LocalFile::inspect(path).await?)
             .then_some(file)
     }
+}
 
+impl AppServerSession {
     pub(crate) async fn read_preview_file(
         &self,
         source: ThreadId,
         original_path: &AppServerPath,
         resolved_path: &PathUri,
     ) -> Result<Vec<u8>> {
-        let workspace = self
+        let fs = self.file_system();
+        let workspace = fs
             .checked_preview_workspace(source, original_path, resolved_path)
             .await?;
         // fs/readFile follows symlinks. Only a server-side open can enforce no-follow.
@@ -173,9 +184,9 @@ impl AppServerFileSystem {
         if matches!(self.request_handle, AppServerRequestHandle::Remote(_)) {
             self.check_preview_size(&path).await?;
         }
-        let bytes = self.fs_read_file_path(&path).await?;
+        let bytes = fs.fs_read_file_path(&path).await?;
         color_eyre::eyre::ensure!(
-            self.preview_workspace(source).await? == workspace,
+            fs.preview_workspace(source).await? == workspace,
             "Workspace changed. Reopen the file to try again."
         );
         Ok(bytes)
@@ -183,6 +194,7 @@ impl AppServerFileSystem {
 
     async fn check_preview_size(&self, path: &AppServerPath) -> Result<()> {
         let metadata = self
+            .file_system()
             .request_fs_path::<FsGetMetadataResponse>(
                 "fs/getMetadata",
                 path,
@@ -201,7 +213,17 @@ impl AppServerFileSystem {
         {
             return Ok(());
         }
-        if let Some(size) = metadata?.size_bytes
+        let metadata = metadata?;
+        if metadata.is_directory {
+            // A local daemon also uses the socket. Its optional folder probe was busy.
+            return Err(if self.uses_remote_workspace() {
+                PreviewUnavailable::RemoteDirectory
+            } else {
+                PreviewUnavailable::Busy
+            }
+            .into());
+        }
+        if let Some(size) = metadata.size_bytes
             && size > MAX_SOCKET_PREVIEW_BYTES
         {
             let mib = size as f64 / (1 << 20) as f64;
@@ -323,8 +345,10 @@ impl AppServerSession {
 }
 
 pub(crate) fn resolve_preview_path(path: &AppServerPath, cwd: &PathUri) -> Result<PathUri> {
-    let path = LegacyAppPathString::from_string(path.as_str())
-        .resolve_against(cwd, /*user_home_dir*/ None)?;
+    let path = LegacyAppPathString::from_string(
+        crate::markdown_render::trim_trailing_local_path_separator(path.as_str()),
+    )
+    .resolve_against(cwd, /*user_home_dir*/ None)?;
     color_eyre::eyre::ensure!(
         !path.to_url().has_host(),
         "File previews require a path on the app-server host"

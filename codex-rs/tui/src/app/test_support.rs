@@ -84,15 +84,16 @@ impl App {
         let source = self
             .current_displayed_thread_id()
             .expect("displayed thread");
-        let path = codex_utils_path_uri::PathUri::from_abs_path(&self.config.cwd.join(name));
+        let original = codex_app_server_client::AppServerPath::from_app_server(name);
+        let cwd = codex_utils_path_uri::PathUri::from_abs_path(&self.config.cwd);
+        let path = crate::app_server_session::fs::resolve_preview_path(&original, &cwd)?;
+        let target = crate::markdown_render::FileLink {
+            path: name.into(),
+            location: None,
+        }
+        .target();
         boxed_future!(self.open_resolved_document(
-            tui,
-            server,
-            source,
-            codex_app_server_client::AppServerPath::from_app_server(name),
-            path,
-            /*location*/ None,
-            /*focus*/ true,
+            tui, server, source, original, path, target, /*focus*/ true,
         ))
         .await?;
         Ok(self.visible_sidebar_tab().expect("focused document"))
