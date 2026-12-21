@@ -1,7 +1,11 @@
 use std::path::Path;
 
 use anyhow::Result;
+use app_test_support::TestAppServer;
 use app_test_support::app_server_json_shutdown_event;
+use codex_app_server_protocol::ClientRequest;
+use codex_app_server_protocol::ConfigReadParams;
+use codex_app_server_protocol::ConfigReadResponse;
 use predicates::str::contains;
 use pretty_assertions::assert_eq;
 use serde_json::json;
@@ -250,6 +254,39 @@ base_url = "https://example.invalid/v1"
         ])
         .assert()
         .success();
+    Ok(())
+}
+
+#[tokio::test]
+async fn app_server_uses_the_selected_credential_store_in_startup_config() -> Result<()> {
+    let codex = codex_utils_cargo_bin::cargo_bin("codex")?;
+    let mut server = TestAppServer::builder()
+        .with_program(&codex)
+        .with_plugin_startup_tasks()
+        .without_auto_env()
+        .with_args(&[
+            "app-server",
+            "--auth-credentials-store",
+            "ephemeral",
+            "-c",
+            "cli_auth_credentials_store=invalid",
+        ])
+        .build_initialized()
+        .await?;
+    let response: ConfigReadResponse = server
+        .request(|request_id| ClientRequest::ConfigRead {
+            request_id,
+            params: ConfigReadParams {
+                include_layers: false,
+                exclude_origins: None,
+                cwd: None,
+            },
+        })
+        .await?;
+    assert_eq!(
+        response.config.additional.get("cli_auth_credentials_store"),
+        Some(&json!("ephemeral")),
+    );
     Ok(())
 }
 
