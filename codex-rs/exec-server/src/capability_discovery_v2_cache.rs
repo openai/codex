@@ -1,7 +1,7 @@
 //! Lazy V2 responses, cached per environment, executor session, cwd, and sandbox.
 //! Invalidation replaces entries with empty forced loads; in-flight readers may finish with older results.
 //! Consumers detect recovery and replacement by comparing discovery snapshots.
-//! Failed loads have a per-context cooldown; lookups never sleep or schedule background retries.
+//! Reconciliation is shared per session. Only prewarm waits for it.
 
 use std::future::Future;
 use std::sync::Arc;
@@ -11,8 +11,11 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use codex_async_utils::pending_completion;
+use codex_otel::SessionTelemetry;
 use codex_utils_path_uri::PathUri;
 use tokio::sync::OnceCell;
+use tokio::sync::watch;
 use tokio::time::Instant;
 
 use crate::DiscoverV2CapabilitiesRequest;
@@ -20,7 +23,11 @@ use crate::DiscoverV2CapabilitiesResponse;
 use crate::Environment;
 use crate::ExecServerError;
 use crate::FileSystemSandboxContext;
+use crate::PLUGIN_RECONCILE_METHOD;
+use crate::PluginReconcileResponse;
 
+// Leave time for discovery within Core's five-second prewarm budget.
+const PLUGIN_RECONCILE_TIMEOUT: Duration = Duration::from_secs(4);
 const MIN_CACHED_DISCOVERY_CONTEXTS: usize = 16;
 const INITIAL_DISCOVERY_RETRY_DELAY: Duration = Duration::from_secs(1);
 const MAX_DISCOVERY_RETRY_DELAY: Duration = Duration::from_secs(30);
@@ -28,36 +35,76 @@ const MAX_DISCOVERY_RETRY_DELAY: Duration = Duration::from_secs(30);
 /// Shared by turn and idle consumers until Core explicitly invalidates discovery.
 #[derive(Default)]
 pub struct ExecutorCapabilityDiscoveryV2Cache {
-    entries: Mutex<Vec<Arc<DiscoveryV2CacheEntry>>>,
+    state: Arc<Mutex<DiscoveryState>>,
     capacity: AtomicUsize,
+    telemetry: Option<Arc<SessionTelemetry>>,
 }
 
-// Reload controls how this entry is populated, not which inventory it identifies.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ExecutorPluginReconciliation {
+    Disabled,
+    Blocking,
+    Background,
+}
+
+#[derive(Default)]
+struct DiscoveryState {
+    reconcile_entries: Vec<ReconcileCacheEntry>,
+    discovery_entries: Vec<Arc<DiscoveryV2CacheEntry>>,
+}
+
+struct ReconcileCacheEntry {
+    key: ExecutorSessionKey,
+    load: Option<Arc<RetryableLoad<PluginReconcileResponse>>>,
+    in_flight: Option<watch::Receiver<()>>,
+    refresh_on_reply: bool,
+}
+
 #[derive(Clone)]
-struct DiscoveryCacheKey {
+pub struct ExecutorSessionKey {
     environment: Weak<Environment>,
     session_id: Option<String>,
-    cwd: PathUri,
-    sandbox: Option<FileSystemSandboxContext>,
 }
 
-impl PartialEq for DiscoveryCacheKey {
-    fn eq(&self, other: &Self) -> bool {
-        self.environment.ptr_eq(&other.environment)
-            && self.session_id == other.session_id
-            && self.cwd == other.cwd
-            && self.sandbox == other.sandbox
+impl ExecutorSessionKey {
+    pub async fn resolve(environment: &Arc<Environment>) -> Result<Self, ExecServerError> {
+        Ok(Self {
+            environment: Arc::downgrade(environment),
+            session_id: environment.executor_session_id().await?,
+        })
     }
+
+    fn matches(&self, session: Option<&Self>) -> bool {
+        session.is_none_or(|key| self == key)
+    }
+}
+
+impl PartialEq for ExecutorSessionKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.environment.ptr_eq(&other.environment) && self.session_id == other.session_id
+    }
+}
+
+#[derive(Clone, PartialEq)]
+struct DiscoveryCacheKey {
+    session: ExecutorSessionKey,
+    cwd: PathUri,
+    sandbox: Option<FileSystemSandboxContext>,
 }
 
 struct DiscoveryV2CacheEntry {
     key: DiscoveryCacheKey,
     force_reload: bool,
-    response: OnceCell<Arc<DiscoverV2CapabilitiesResponse>>,
-    failure: Mutex<Option<DiscoveryV2Failure>>,
+    load: RetryableLoad<DiscoverV2CapabilitiesResponse>,
 }
 
-struct DiscoveryV2Failure {
+#[derive(Default)]
+struct RetryableLoad<T> {
+    response: OnceCell<Arc<T>>,
+    failure: Mutex<Option<RetryableLoadFailure>>,
+}
+
+struct RetryableLoadFailure {
     error: Arc<ExecServerError>,
     attempts: u32,
     next_retry_at: Instant,
@@ -69,31 +116,33 @@ impl DiscoveryV2CacheEntry {
         Self {
             key: self.key.clone(),
             force_reload: true,
-            response: OnceCell::new(),
-            failure: Mutex::new(None),
+            load: RetryableLoad::default(),
         }
+    }
+}
+
+impl<T> RetryableLoad<T> {
+    fn cooldown_error(&self) -> Option<Arc<ExecServerError>> {
+        self.failure
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .filter(|failure| Instant::now() < failure.next_retry_at)
+            .map(|failure| Arc::clone(&failure.error))
     }
 
     async fn get_or_try_init<F>(
         &self,
         discover: impl FnOnce() -> F,
-    ) -> Result<Arc<DiscoverV2CapabilitiesResponse>, Arc<ExecServerError>>
+    ) -> Result<Arc<T>, Arc<ExecServerError>>
     where
-        F: Future<Output = Result<DiscoverV2CapabilitiesResponse, ExecServerError>>,
+        F: Future<Output = Result<T, ExecServerError>>,
     {
         self.response
             .get_or_try_init(|| async {
                 // Check here so waiting callers don't immediately retry a failed request.
-                {
-                    let failure_state = self
-                        .failure
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if let Some(failure) = failure_state.as_ref()
-                        && Instant::now() < failure.next_retry_at
-                    {
-                        return Err(Arc::clone(&failure.error));
-                    }
+                if let Some(error) = self.cooldown_error() {
+                    return Err(error);
                 }
                 let result = discover().await;
                 let mut failure_state = self
@@ -113,7 +162,7 @@ impl DiscoveryV2CacheEntry {
                             .saturating_mul(2_u32.saturating_pow(attempts - 1))
                             .min(MAX_DISCOVERY_RETRY_DELAY);
                         let error = Arc::new(error);
-                        *failure_state = Some(DiscoveryV2Failure {
+                        *failure_state = Some(RetryableLoadFailure {
                             error: Arc::clone(&error),
                             attempts,
                             next_retry_at: Instant::now() + delay,
@@ -127,36 +176,185 @@ impl DiscoveryV2CacheEntry {
     }
 }
 
+async fn reconcile_plugins(
+    environment: &Environment,
+    telemetry: Option<&SessionTelemetry>,
+    state: &Mutex<DiscoveryState>,
+    session: &ExecutorSessionKey,
+) -> Result<PluginReconcileResponse, ExecServerError> {
+    let result = tokio::time::timeout(PLUGIN_RECONCILE_TIMEOUT, environment.reconcile_plugins())
+        .await
+        .map_err(|_| ExecServerError::RpcTimedOut {
+            method: PLUGIN_RECONCILE_METHOD.to_string(),
+            timeout: PLUGIN_RECONCILE_TIMEOUT,
+        })
+        .flatten();
+    // A partial reply can reveal an earlier install even while another plugin needs a retry.
+    let received_reply = result.is_ok();
+    let changed = result.as_ref().is_ok_and(|response| response.changed);
+    // Count each attempt once, before partial responses enter the same backoff as RPC errors.
+    let (outcome, result) = match result {
+        Ok(response) if response.failed_remote_plugin_ids.is_empty() => ("complete", Ok(response)),
+        Ok(response) => (
+            "partial",
+            Err(ExecServerError::Protocol(format!(
+                "executor plugin reconciliation failed for {} plugins",
+                response.failed_remote_plugin_ids.len()
+            ))),
+        ),
+        Err(error) => ("failure", Err(error)),
+    };
+    {
+        let mut state = state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(entry) = state
+            .reconcile_entries
+            .iter_mut()
+            .find(|entry| entry.key == *session)
+        {
+            let recovered = entry.refresh_on_reply && received_reply;
+            entry.refresh_on_reply = !received_reply;
+            if changed || recovered {
+                state.invalidate_discovery(Some(session));
+            }
+        }
+    }
+    if let Some(telemetry) = telemetry {
+        telemetry.counter(
+            "codex.plugins.executor.reconcile.result",
+            /*inc*/ 1,
+            &[("outcome", outcome)],
+        );
+    }
+    result
+}
+
+impl DiscoveryState {
+    fn invalidate_discovery(&mut self, session: Option<&ExecutorSessionKey>) {
+        for entry in &mut self.discovery_entries {
+            if entry.key.session.matches(session) {
+                *entry = Arc::new(entry.force_reload());
+            }
+        }
+    }
+
+    fn invalidate_plugins(&mut self, session: Option<&ExecutorSessionKey>) {
+        for entry in &mut self.reconcile_entries {
+            if entry.key.matches(session) {
+                entry.load = None;
+            }
+        }
+        for entry in &mut self.discovery_entries {
+            if entry.key.session.matches(session)
+                && !self
+                    .reconcile_entries
+                    .iter()
+                    .any(|reconcile| reconcile.key == entry.key.session)
+            {
+                *entry = Arc::new(entry.force_reload());
+            }
+        }
+    }
+}
+
 impl ExecutorCapabilityDiscoveryV2Cache {
+    pub fn with_telemetry(telemetry: SessionTelemetry) -> Self {
+        Self {
+            telemetry: Some(Arc::new(telemetry)),
+            ..Self::default()
+        }
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, DiscoveryState> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn start_reconciliation(
+        &self,
+        session: &ExecutorSessionKey,
+        environment: &Arc<Environment>,
+        environment_id: &str,
+    ) -> Option<watch::Receiver<()>> {
+        let mut state = self.state();
+        let entries = &mut state.reconcile_entries;
+        let index = if let Some(index) = entries.iter().position(|entry| entry.key == *session) {
+            index
+        } else {
+            let capacity = self
+                .capacity
+                .load(Ordering::Relaxed)
+                .max(MIN_CACHED_DISCOVERY_CONTEXTS);
+            while entries.len() >= capacity {
+                let Some(index) = entries
+                    .iter()
+                    .position(|entry| pending_completion(entry.in_flight.as_ref()).is_none())
+                else {
+                    break;
+                };
+                entries.remove(index);
+            }
+            entries.push(ReconcileCacheEntry {
+                key: session.clone(),
+                load: None,
+                in_flight: None,
+                refresh_on_reply: false,
+            });
+            entries.len() - 1
+        };
+        let entry = &mut entries[index];
+        if let Some(wait) = pending_completion(entry.in_flight.as_ref()) {
+            return Some(wait.clone());
+        }
+        entry.in_flight = None;
+        let load = entry.load.get_or_insert_default();
+        if load.response.initialized() || load.cooldown_error().is_some() {
+            return None;
+        }
+
+        let (finished, wait) = watch::channel(());
+        entry.in_flight = Some(wait.clone());
+        let load = Arc::clone(load);
+        let environment = Arc::clone(environment);
+        let telemetry = self.telemetry.clone();
+        let discovery_state = Arc::clone(&self.state);
+        let session = session.clone();
+        let environment_id = environment_id.to_owned();
+        tokio::spawn(async move {
+            if load
+                .get_or_try_init(|| {
+                    reconcile_plugins(
+                        &environment,
+                        telemetry.as_deref(),
+                        &discovery_state,
+                        &session,
+                    )
+                })
+                .await
+                .is_err()
+            {
+                tracing::warn!(environment_id, "executor plugin reconciliation failed");
+            }
+            drop(finished);
+        });
+        Some(wait)
+    }
+
     /// Fits a complete environment selection; never shrinks during the cache's lifetime.
     pub fn ensure_capacity(&self, minimum: usize) {
         self.capacity.fetch_max(minimum, Ordering::Relaxed);
     }
 
-    /// Makes future lookups reload every context without interrupting existing loads.
-    pub fn invalidate(&self) {
-        let mut entries = self
-            .entries
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for entry in entries.iter_mut() {
-            *entry = Arc::new(entry.force_reload());
-        }
+    /// Reload one session or all sessions on the next lookup, across cwds and sandboxes.
+    pub fn invalidate_discovery(&self, session: Option<&ExecutorSessionKey>) {
+        self.state().invalidate_discovery(session);
     }
 
-    /// Invalidates an environment's entries across all executor sessions, cwds, and sandboxes.
-    pub fn invalidate_environment(&self, environment: &Arc<Environment>) {
-        let mut entries = self
-            .entries
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let environment = Arc::downgrade(environment);
-        for entry in entries
-            .iter_mut()
-            .filter(|entry| entry.key.environment.ptr_eq(&environment))
-        {
-            *entry = Arc::new(entry.force_reload());
-        }
+    /// Reuse inventories until a change or the first reply after an ambiguous failure.
+    pub fn invalidate_plugins(&self, session: Option<&ExecutorSessionKey>) {
+        self.state().invalidate_plugins(session);
     }
 
     /// Reuses successful inventories; failed loads retry on the first lookup after their cooldown.
@@ -167,24 +365,48 @@ impl ExecutorCapabilityDiscoveryV2Cache {
         &self,
         environment_id: &str,
         environment: &Arc<Environment>,
+        request: DiscoverV2CapabilitiesRequest,
+    ) -> Result<Arc<DiscoverV2CapabilitiesResponse>, Arc<ExecServerError>> {
+        self.discover_with_reconciliation(
+            environment_id,
+            environment,
+            request,
+            ExecutorPluginReconciliation::Disabled,
+        )
+        .await
+    }
+
+    pub async fn discover_with_reconciliation(
+        &self,
+        environment_id: &str,
+        environment: &Arc<Environment>,
         mut request: DiscoverV2CapabilitiesRequest,
+        reconciliation: ExecutorPluginReconciliation,
     ) -> Result<Arc<DiscoverV2CapabilitiesResponse>, Arc<ExecServerError>> {
         // Resolve startup/replacement before lookup; a resumed session keeps its cache entries.
-        let session_id = environment.executor_session_id().await.map_err(|error| {
-            tracing::warn!(environment_id, "executor discovery V2 session unavailable");
-            Arc::new(error)
-        })?;
+        let session = ExecutorSessionKey::resolve(environment)
+            .await
+            .inspect_err(|_| {
+                tracing::warn!(environment_id, "executor discovery V2 session unavailable");
+            })?;
+        if reconciliation != ExecutorPluginReconciliation::Disabled {
+            while let Some(mut wait) =
+                self.start_reconciliation(&session, environment, environment_id)
+            {
+                if reconciliation == ExecutorPluginReconciliation::Background {
+                    break;
+                }
+                let _ = wait.changed().await;
+            }
+        }
         let key = DiscoveryCacheKey {
-            environment: Arc::downgrade(environment),
-            session_id,
+            session,
             cwd: request.cwd.clone(),
             sandbox: request.sandbox.clone(),
         };
         let entry = {
-            let mut entries = self
-                .entries
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut state = self.state();
+            let entries = &mut state.discovery_entries;
             let matching = entries.iter().position(|entry| entry.key == key);
             if let Some(entry) = matching
                 .map(|index| &entries[index])
@@ -198,8 +420,7 @@ impl ExecutorCapabilityDiscoveryV2Cache {
                 let entry = Arc::new(DiscoveryV2CacheEntry {
                     key,
                     force_reload: request.force_reload,
-                    response: OnceCell::new(),
-                    failure: Mutex::new(None),
+                    load: RetryableLoad::default(),
                 });
                 let capacity = self
                     .capacity
@@ -214,6 +435,7 @@ impl ExecutorCapabilityDiscoveryV2Cache {
             }
         };
         entry
+            .load
             .get_or_try_init(|| async {
                 request.force_reload = entry.force_reload;
                 environment

@@ -35,7 +35,7 @@ use tokio_util::task::AbortOnDropHandle;
 use tracing::Instrument;
 use tracing::instrument::WithSubscriber;
 
-use crate::session::ExecutorDiscovery;
+use crate::session::ExecutorDiscoveryPrewarm;
 use crate::session::ThreadEnvironmentDefaults;
 use crate::session::turn_context::ShellSnapshotCache;
 use crate::session::turn_context::ShellSnapshotTask;
@@ -291,7 +291,7 @@ impl SelectedTurnEnvironment {
         detach_on_drop: Arc<DropGuard>,
         local_shell: &Shell,
         shell_snapshot: &ShellSnapshot,
-        executor_discovery: Option<&Arc<ExecutorDiscovery>>,
+        executor_discovery: Option<&ExecutorDiscoveryPrewarm>,
     ) -> Self {
         if matches!(self.selection.config, EnvironmentConfigState::Pending) {
             // A terminal startup error can be shared. Only the configuration sender
@@ -371,7 +371,7 @@ pub(crate) struct ThreadEnvironments {
     local_shell: Shell,
     shell_snapshot: ShellSnapshot,
     non_blocking_snapshots: bool,
-    executor_discovery: Option<Arc<ExecutorDiscovery>>,
+    executor_discovery: Option<ExecutorDiscoveryPrewarm>,
     state: Mutex<ThreadEnvironmentsState>,
     // Retain configured bindings independently of active-turn membership and cancellation.
     configured: Mutex<ThreadEnvironmentsState>,
@@ -494,7 +494,7 @@ impl ThreadEnvironments {
         selections: &[TurnEnvironmentSelection],
         inherited: TurnEnvironmentSnapshot,
         non_blocking_snapshots: bool,
-        executor_discovery: Option<Arc<ExecutorDiscovery>>,
+        executor_discovery: Option<ExecutorDiscoveryPrewarm>,
     ) -> Self {
         if let Some(discovery) = &executor_discovery {
             discovery.ensure_capacity(selections.len());
@@ -923,7 +923,7 @@ impl ThreadEnvironments {
         pending_completion: Option<watch::Sender<Option<PendingConfigurationResult>>>,
         local_shell: &Shell,
         shell_snapshot: &ShellSnapshot,
-        executor_discovery: Option<&Arc<ExecutorDiscovery>>,
+        executor_discovery: Option<&ExecutorDiscoveryPrewarm>,
     ) -> SelectedTurnEnvironment {
         let (pending_completion, configuration_ready) =
             if matches!(selection.config, EnvironmentConfigState::Pending) {

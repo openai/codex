@@ -5,6 +5,7 @@
 use crate::CodexThread;
 use crate::ConfigRefreshOutcome;
 use crate::config::Config;
+use codex_async_utils::pending_completion;
 use codex_config::CloudConfigBundleBinding;
 use codex_config::CloudConfigBundleBindingStatus;
 use codex_config::GuardianPolicySnapshot;
@@ -53,10 +54,7 @@ impl ThreadRegistryState {
     }
 
     pub(super) fn pending_guardian_refresh(&self) -> Option<watch::Receiver<()>> {
-        self.guardian_refresh
-            .as_ref()
-            .filter(|confirmation| confirmation.has_changed().is_ok())
-            .cloned()
+        pending_completion(self.guardian_refresh.as_ref()).cloned()
     }
 }
 

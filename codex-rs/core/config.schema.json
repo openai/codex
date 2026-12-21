@@ -1090,6 +1090,9 @@
             "executor_capability_discovery_v2": {
               "type": "boolean"
             },
+            "executor_plugin_reconciliation": {
+              "type": "boolean"
+            },
             "experimental_use_unified_exec_tool": {
               "type": "boolean"
             },
@@ -8910,6 +8913,9 @@
           "type": "boolean"
         },
         "executor_capability_discovery_v2": {
+          "type": "boolean"
+        },
+        "executor_plugin_reconciliation": {
           "type": "boolean"
         },
         "experimental_use_unified_exec_tool": {

@@ -1,8 +1,8 @@
 #![cfg(test)]
 
-use super::DiscoveryCacheKey;
-use super::DiscoveryV2CacheEntry;
 use super::ExecutorCapabilityDiscoveryV2Cache;
+use super::ExecutorSessionKey;
+use super::RetryableLoad;
 use crate::DiscoverV2CapabilitiesRequest;
 use crate::DiscoverV2CapabilitiesResponse;
 use crate::Environment;
@@ -11,30 +11,13 @@ use codex_utils_path_uri::PathUri;
 use pretty_assertions::assert_eq;
 use std::cell::Cell;
 use std::sync::Arc;
-use std::sync::Mutex;
-use std::sync::Weak;
 use std::time::Duration;
-use tokio::sync::OnceCell;
 use tokio::sync::oneshot;
 use tokio::time::advance;
 
-fn empty_cache_entry() -> DiscoveryV2CacheEntry {
-    DiscoveryV2CacheEntry {
-        key: DiscoveryCacheKey {
-            environment: Weak::new(),
-            session_id: None,
-            cwd: PathUri::parse("file:///project").expect("test cwd"),
-            sandbox: None,
-        },
-        force_reload: false,
-        response: OnceCell::new(),
-        failure: Mutex::new(None),
-    }
-}
-
 #[tokio::test(start_paused = true)]
 async fn repeated_failures_back_off_without_extending_cooldown_on_reads() {
-    let entry = empty_cache_entry();
+    let entry = RetryableLoad::<DiscoverV2CapabilitiesResponse>::default();
     let calls = Cell::new(0);
     let fail = || async {
         calls.set(calls.get() + 1);
@@ -63,7 +46,7 @@ async fn repeated_failures_back_off_without_extending_cooldown_on_reads() {
 
 #[tokio::test(start_paused = true)]
 async fn queued_callers_share_failure_and_the_next_successful_attempt() {
-    let entry = empty_cache_entry();
+    let entry = RetryableLoad::<DiscoverV2CapabilitiesResponse>::default();
     let (release, wait) = oneshot::channel();
     let first = entry.get_or_try_init(|| async {
         wait.await.expect("release failed load");
@@ -101,7 +84,7 @@ async fn queued_callers_share_failure_and_the_next_successful_attempt() {
 
 #[tokio::test(start_paused = true)]
 async fn cancellation_does_not_add_a_failure_or_cooldown() {
-    let entry = empty_cache_entry();
+    let entry = RetryableLoad::<DiscoverV2CapabilitiesResponse>::default();
     // Exercise cancellation both before any failure and after an expired failure.
     for delay in [1, 2] {
         let mut cancelled = Box::pin(entry.get_or_try_init(std::future::pending));
@@ -158,23 +141,64 @@ async fn failed_contexts_are_isolated_and_invalidation_bypasses_cooldown() -> an
     assert!(!Arc::ptr_eq(&error, &other_error));
     assert!(!Arc::ptr_eq(&error, &replacement_error));
 
-    cache.invalidate_environment(&replacement);
+    let session = ExecutorSessionKey::resolve(&environment).await?;
+    cache.invalidate_discovery(Some(&session));
     let suppressed = cache
-        .discover("executor", &environment, request.clone())
+        .discover("executor", &replacement, request.clone())
         .await
         .expect_err("unrelated invalidation preserves cooldown");
-    assert!(Arc::ptr_eq(&error, &suppressed));
-    cache.invalidate_environment(&environment);
+    assert!(Arc::ptr_eq(&replacement_error, &suppressed));
     let refreshed = cache
-        .discover("executor", &environment, request)
+        .discover("executor", &environment, request.clone())
         .await
         .expect_err("explicit refresh retries immediately");
     assert!(!Arc::ptr_eq(&error, &refreshed));
-    cache.invalidate();
     let refreshed_other = cache
         .discover("executor", &environment, other_request)
         .await
-        .expect_err("global invalidation retries immediately");
+        .expect_err("session refresh covers all working directories");
     assert!(!Arc::ptr_eq(&other_error, &refreshed_other));
+    cache.invalidate_discovery(/*session*/ None);
+    let refreshed_replacement = cache
+        .discover("executor", &replacement, request)
+        .await
+        .expect_err("global invalidation retries immediately");
+    assert!(!Arc::ptr_eq(&replacement_error, &refreshed_replacement));
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn refresh_during_reconciliation_preserves_one_follow_up_for_that_session()
+-> anyhow::Result<()> {
+    // A local environment fails the RPC immediately, without requiring a socket.
+    let environment = Arc::new(Environment::create_for_tests(
+        /*exec_server_url*/ None,
+    )?);
+    let cache = ExecutorCapabilityDiscoveryV2Cache::default();
+    let session = ExecutorSessionKey {
+        environment: Arc::downgrade(&environment),
+        session_id: Some("first".into()),
+    };
+    let replacement = ExecutorSessionKey {
+        session_id: Some("second".into()),
+        ..session.clone()
+    };
+    let start = |key| cache.start_reconciliation(key, &environment, "executor");
+    let mut other = start(&replacement).expect("independent executor session");
+    assert!(other.changed().await.is_err());
+    let mut first = start(&session).expect("initial attempt");
+    cache.invalidate_plugins(Some(&session));
+    cache.invalidate_plugins(Some(&session));
+    let joined = start(&session).expect("reuse the running attempt");
+    assert!(first.same_channel(&joined));
+    assert!(first.changed().await.is_err());
+
+    let mut follow_up = start(&session).expect("one pending refresh");
+    assert!(follow_up.changed().await.is_err());
+    assert!(start(&session).is_none(), "failed RPC enters cooldown");
+    assert!(
+        start(&replacement).is_none(),
+        "the other session keeps its cooldown"
+    );
     Ok(())
 }

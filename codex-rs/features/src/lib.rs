@@ -390,6 +390,8 @@ pub enum Feature {
     ExecutorCapabilityDiscovery,
     /// Acquire V2 executor inventories without publishing or activating their capabilities.
     ExecutorCapabilityDiscoveryV2,
+    /// Ask supported remote executors to sync cloud plugins before DiscoveryV2.
+    ExecutorPluginReconciliation,
     /// Skip host skill snapshots when no registered contributor requires them.
     SkipHostSkillDiscovery,
     /// Removed compatibility flag for plugin-bundled lifecycle hooks.
@@ -2343,6 +2345,13 @@ pub const FEATURES: &[FeatureSpec] = &[
         id: Feature::ExecutorCapabilityDiscoveryV2,
         audience: Audience::General,
         key: "executor_capability_discovery_v2",
+        stage: Stage::UnderDevelopment,
+        default_enabled: false,
+    },
+    FeatureSpec {
+        id: Feature::ExecutorPluginReconciliation,
+        audience: Audience::General,
+        key: "executor_plugin_reconciliation",
         stage: Stage::UnderDevelopment,
         default_enabled: false,
     },

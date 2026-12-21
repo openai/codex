@@ -9,7 +9,7 @@ workspace = true
 
 [dependencies]
 rand = { workspace = true }
-tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "time"] }
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
 tokio-util.workspace = true
 
 [dev-dependencies]

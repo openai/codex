@@ -98,6 +98,16 @@ fn executor_capability_discovery_is_an_opt_in_map_feature() {
 }
 
 #[test]
+fn executor_plugin_reconciliation_is_an_independent_opt_in() {
+    let mut features = Features::with_defaults();
+    assert!(!features.enabled(Feature::ExecutorPluginReconciliation));
+    let config = toml::from_str("executor_plugin_reconciliation = true").unwrap();
+    features.apply_toml(&config);
+    assert!(features.enabled(Feature::ExecutorPluginReconciliation));
+    assert!(!features.enabled(Feature::ExecutorCapabilityDiscoveryV2));
+}
+
+#[test]
 fn cwd_relative_turn_diffs_is_an_opt_in_map_feature() {
     let mut features = Features::with_defaults();
     assert!(!features.enabled(Feature::CwdRelativeTurnDiffs));

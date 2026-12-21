@@ -2268,7 +2268,7 @@ async fn v2_discovery_cache_reuses_matching_requests_and_isolates_execution_cont
     let mut previous = reloaded;
     for (expected_calls, force_reload) in [(20, true), (21, false)] {
         if !force_reload {
-            cache.invalidate();
+            cache.invalidate_discovery(/*session*/ None);
             assert_eq!(executor.discovery_count().await, expected_calls - 1);
         }
         let refreshed = cache

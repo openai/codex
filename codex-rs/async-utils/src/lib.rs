@@ -3,10 +3,16 @@ mod backoff;
 pub use backoff::backoff;
 
 use std::future::Future;
+use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 /// Stack budget for threads that poll Codex async work.
 pub const THREAD_STACK_SIZE_BYTES: usize = 16 * 1024 * 1024;
+
+/// For operations that signal completion by dropping the sender without sending a value.
+pub fn pending_completion(wait: Option<&watch::Receiver<()>>) -> Option<&watch::Receiver<()>> {
+    wait.filter(|receiver| receiver.has_changed().is_ok())
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum CancelErr {

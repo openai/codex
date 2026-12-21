@@ -1785,7 +1785,15 @@ impl CodexThread {
     /// consumer reloads it; unchanged turns and other reads share the cached inventory.
     /// Environment/session, cwd, and sandbox changes also trigger discovery independently.
     pub fn invalidate_executor_discovery(&self) {
-        self.session.invalidate_executor_discovery();
+        self.session.invalidate_executor_discovery(|cache| {
+            cache.invalidate_discovery(/*session*/ None)
+        });
+    }
+
+    /// Refresh plugins using this session's reconciliation setting.
+    pub fn invalidate_executor_plugins(&self) {
+        self.session
+            .invalidate_executor_discovery(|cache| cache.invalidate_plugins(/*session*/ None));
     }
 
     /// Refreshes this thread's Apps tools before returning their runtime state.

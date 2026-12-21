@@ -49,7 +49,7 @@ impl ThreadEnvironments {
         shell_snapshot: ShellSnapshot,
         mut inherited: TurnEnvironmentSnapshot,
         non_blocking_snapshots: bool,
-        executor_discovery: Option<Arc<ExecutorDiscovery>>,
+        executor_discovery: Option<ExecutorDiscoveryPrewarm>,
     ) -> Self {
         inherited.retain_inheritable();
         Self::from_selections(

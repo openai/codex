@@ -1,4 +1,4 @@
-//! Core owns a thread discovery cache shared across turns. Explicit refresh evicts every entry.
+//! Core shares discovery across turns. Only environment preparation waits for reconciliation.
 //! In-flight readers may keep their inventories; invalidation applies to the next lookup.
 //! Prewarming bounds discovery before readiness without publishing MCP state or failing startup.
 
@@ -9,12 +9,14 @@ use crate::McpRefreshReason;
 use crate::config::Config;
 use crate::environment_selection::TurnEnvironmentSnapshot;
 use codex_exec_server::DiscoverV2CapabilitiesRequest;
-use codex_exec_server::Environment;
+use codex_exec_server::EnvironmentCapabilities;
 use codex_exec_server::ExecServerError;
 use codex_exec_server::ExecutorCapabilityDiscoveryV2Cache;
 use codex_exec_server::ExecutorCapabilityDiscoveryV2Snapshot;
+use codex_exec_server::ExecutorPluginReconciliation;
 use codex_exec_server::supports_capability_discovery_v2;
 use codex_features::Feature;
+use codex_features::Features;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -24,19 +26,60 @@ const DISCOVERY_PREWARM_TIMEOUT: Duration = Duration::from_secs(5);
 /// Insert into `StartThreadOptions::thread_extension_init` before starting the thread.
 pub(crate) struct SkipExecutorCapabilityDiscovery;
 
-#[derive(Default)]
-pub(crate) struct ExecutorDiscovery {
-    cache: ExecutorCapabilityDiscoveryV2Cache,
+/// Environment attachments prewarm without access to the session config.
+#[derive(Clone)]
+pub(crate) struct ExecutorDiscoveryPrewarm {
+    cache: Arc<ExecutorCapabilityDiscoveryV2Cache>,
+    reconciliation: ReconciliationPolicy,
 }
 
-impl ExecutorDiscovery {
-    pub(crate) fn ensure_capacity(&self, minimum: usize) {
-        self.cache.ensure_capacity(minimum);
+#[derive(Clone, Copy)]
+enum DiscoveryPass {
+    Prewarm,
+    Session,
+    SkillsOnly,
+}
+
+#[derive(Clone, Copy)]
+struct ReconciliationPolicy {
+    enabled: bool,
+}
+
+impl ReconciliationPolicy {
+    fn from_features(features: &Features) -> Self {
+        Self {
+            enabled: features.enabled(Feature::Plugins)
+                && features.enabled(Feature::ExecutorPluginReconciliation),
+        }
     }
 
-    #[expect(dead_code, reason = "Reserved for future environment-scoped refresh")]
-    pub(crate) fn invalidate_environment(&self, environment: &Arc<Environment>) {
-        self.cache.invalidate_environment(environment);
+    fn mode(
+        self,
+        capabilities: &EnvironmentCapabilities,
+        pass: DiscoveryPass,
+    ) -> ExecutorPluginReconciliation {
+        if !self.enabled || !capabilities.plugin_reconcile {
+            return ExecutorPluginReconciliation::Disabled;
+        }
+        match pass {
+            DiscoveryPass::Prewarm => ExecutorPluginReconciliation::Blocking,
+            DiscoveryPass::Session => ExecutorPluginReconciliation::Background,
+            // Temporary file grants only affect skill discovery. Plugin sync is session-wide.
+            DiscoveryPass::SkillsOnly => ExecutorPluginReconciliation::Disabled,
+        }
+    }
+}
+
+impl ExecutorDiscoveryPrewarm {
+    pub(crate) fn new(config: &Config, cache: Arc<ExecutorCapabilityDiscoveryV2Cache>) -> Self {
+        Self {
+            cache,
+            reconciliation: ReconciliationPolicy::from_features(&config.features),
+        }
+    }
+
+    pub(crate) fn ensure_capacity(&self, minimum: usize) {
+        self.cache.ensure_capacity(minimum);
     }
 
     pub(crate) async fn prewarm(&self, selected: &TurnEnvironment) {
@@ -54,7 +97,7 @@ impl ExecutorDiscovery {
             // Discovery logs failures and retains them according to its existing retry policy.
             let _ = self
                 .cache
-                .discover(
+                .discover_with_reconciliation(
                     &selected.selection.environment_id,
                     selected.environment(),
                     DiscoverV2CapabilitiesRequest {
@@ -62,6 +105,8 @@ impl ExecutorDiscovery {
                         cwd: selected.cwd().clone(),
                         sandbox: Some(selected.sandbox_context(/*additional_permissions*/ None)),
                     },
+                    self.reconciliation
+                        .mode(&info.capabilities, DiscoveryPass::Prewarm),
                 )
                 .await;
         };
@@ -69,7 +114,6 @@ impl ExecutorDiscovery {
             .await
             .is_err()
         {
-            // Dropping the load releases the cache's OnceCell for a later step to retry.
             tracing::warn!(
                 environment_id = selected.selection.environment_id,
                 timeout_ms = DISCOVERY_PREWARM_TIMEOUT.as_millis(),
@@ -80,13 +124,17 @@ impl ExecutorDiscovery {
 }
 
 impl Session {
-    pub(crate) fn invalidate_executor_discovery(&self) {
-        if !self.skip_executor_capability_discovery {
-            self.services
+    pub(crate) fn invalidate_executor_discovery(
+        &self,
+        invalidate: impl FnOnce(&ExecutorCapabilityDiscoveryV2Cache),
+    ) {
+        if !self.skip_executor_capability_discovery
+            && let Some(cache) = self
+                .services
                 .thread_extension_data
-                .get_or_init(ExecutorDiscovery::default)
-                .cache
-                .invalidate();
+                .get::<ExecutorCapabilityDiscoveryV2Cache>()
+        {
+            invalidate(&cache);
         }
         self.mark_mcp_runtime_dirty(McpRefreshReason::ExplicitInvalidation);
     }
@@ -110,11 +158,11 @@ impl Session {
         {
             return (None, false);
         }
-        let discovery = self
-            .services
-            .thread_extension_data
-            .get_or_init(ExecutorDiscovery::default);
-        let cache = &discovery.cache;
+        let cache = self.services.thread_extension_data.get_or_init(|| {
+            ExecutorCapabilityDiscoveryV2Cache::with_telemetry(
+                self.services.session_telemetry.clone(),
+            )
+        });
         cache.ensure_capacity(
             environments
                 .turn_environments()
@@ -123,6 +171,12 @@ impl Session {
         );
         let mut snapshots = Vec::new();
         let mut skipped_incompatible_executor = false;
+        let reconciliation = ReconciliationPolicy::from_features(&config.features);
+        let pass = if skill_turn.is_some() {
+            DiscoveryPass::SkillsOnly
+        } else {
+            DiscoveryPass::Session
+        };
         for selected in environments.turn_environments() {
             if !selected.environment().is_remote() {
                 continue;
@@ -168,7 +222,12 @@ impl Session {
                 sandbox: Some(self.discovery_sandbox(selected, skill_turn)),
             };
             let result = cache
-                .discover(environment_id, selected.environment(), request)
+                .discover_with_reconciliation(
+                    environment_id,
+                    selected.environment(),
+                    request,
+                    reconciliation.mode(&info.capabilities, pass),
+                )
                 .await;
             snapshots.push(ExecutorCapabilityDiscoveryV2Snapshot {
                 environment_id: environment_id.clone(),
@@ -176,7 +235,7 @@ impl Session {
             });
         }
         let incompatible = snapshots.is_empty() && skipped_incompatible_executor;
-        if skill_turn.is_some() {
+        if matches!(pass, DiscoveryPass::SkillsOnly) {
             // Only session discovery updates the inventory used to invalidate MCP.
             return ((!incompatible).then_some(snapshots), false);
         }
@@ -202,3 +261,7 @@ impl Session {
         (Some(snapshots), inventory_changed)
     }
 }
+
+#[cfg(test)]
+#[path = "executor_discovery_tests.rs"]
+mod tests;

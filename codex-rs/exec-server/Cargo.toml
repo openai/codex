@@ -26,6 +26,7 @@ base64 = { workspace = true }
 bytes = { workspace = true }
 clatter = { workspace = true }
 codex-api = { workspace = true }
+codex-async-utils = { workspace = true }
 codex-build-info = { workspace = true }
 codex-config = { workspace = true }
 codex-core-plugin-common = { workspace = true }

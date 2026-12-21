@@ -78,6 +78,8 @@ pub use capability_discovery::CapabilityDiscoveryError;
 pub use capability_discovery::discover_capability_roots;
 pub use capability_discovery_cache::ExecutorCapabilityDiscoveryCache;
 pub use capability_discovery_v2_cache::ExecutorCapabilityDiscoveryV2Cache;
+pub use capability_discovery_v2_cache::ExecutorPluginReconciliation;
+pub use capability_discovery_v2_cache::ExecutorSessionKey;
 pub use client::ExecServerClient;
 pub use client::ExecServerError;
 pub use client::http_client::HttpResponseBodyStream;

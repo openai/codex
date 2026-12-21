@@ -32,6 +32,7 @@ use crate::thread_manager::RequiredResumeSessionId;
 use crate::turn_metadata::ExecutionMetadata;
 use codex_analytics::ThreadProductUpdate;
 use codex_attachment_store::AttachmentStore;
+use codex_exec_server::ExecutorCapabilityDiscoveryV2Cache;
 use codex_extension_api::ExtensionDataInit;
 use codex_http_client::ClientRouteClass;
 use codex_http_client::RouteAwareClientPool;
@@ -1696,7 +1697,14 @@ impl Session {
             let inherited_environments = inherited_environments.unwrap_or_default();
             let executor_discovery = (!skip_executor_capability_discovery
                 && config.features.enabled(Feature::ExecutorCapabilityDiscoveryV2))
-            .then(|| thread_extension_data.get_or_init(super::ExecutorDiscovery::default));
+            .then(|| {
+                super::ExecutorDiscoveryPrewarm::new(
+                    &config,
+                    thread_extension_data.get_or_init(|| {
+                        ExecutorCapabilityDiscoveryV2Cache::with_telemetry(session_telemetry.clone())
+                    }),
+                )
+            });
             let turn_environments = Arc::new(ThreadEnvironments::from_selections(
                 environment_manager,
                 default_shell.clone(),

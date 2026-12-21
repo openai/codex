@@ -3429,6 +3429,7 @@ dependencies = [
  "bytes",
  "clatter",
  "codex-api",
+ "codex-async-utils",
  "codex-build-info",
  "codex-config",
  "codex-core-plugin-common",
