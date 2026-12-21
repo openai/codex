@@ -2,6 +2,7 @@ use std::ffi::OsStr;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::OnceLock;
+use std::time::SystemTime;
 
 use codex_utils_absolute_path::AbsolutePathBuf;
 use semver::Version;
@@ -48,6 +49,8 @@ pub struct CodexPackageManifest {
 pub struct InstallContext {
     pub method: InstallMethod,
     pub package_layout: Option<CodexPackageLayout>,
+    /// Executable size in bytes and modification time when this context was created.
+    pub executable_stamp: Option<(u64, SystemTime)>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -114,7 +117,12 @@ impl InstallContext {
         Self {
             method,
             package_layout,
+            executable_stamp: current_exe.and_then(executable_stamp),
         }
+    }
+
+    pub fn matches_executable_stamp(&self, path: &Path) -> Option<bool> {
+        Some(self.executable_stamp? == executable_stamp(path)?)
     }
 
     pub fn current() -> &'static Self {
@@ -331,6 +339,11 @@ fn standalone_install_method(
         resources_dir: resources_dir.is_dir().then_some(resources_dir),
         platform: standalone_platform(),
     })
+}
+
+fn executable_stamp(path: &Path) -> Option<(u64, SystemTime)> {
+    let metadata = path.metadata().ok()?;
+    Some((metadata.len(), metadata.modified().ok()?))
 }
 
 fn canonical_absolute_path(path: &Path) -> Option<AbsolutePathBuf> {

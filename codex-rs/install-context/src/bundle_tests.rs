@@ -42,6 +42,7 @@ fn bundle_executable_preserves_package_layout_and_install_method() -> std::io::R
                 resources_dir: Some(resources_dir),
                 path_dir: Some(path_dir),
             }),
+            executable_stamp: Some((0, executable.metadata()?.modified()?)),
         }
     );
     Ok(())

@@ -100,6 +100,7 @@ mod tests {
             UpdateAction::from_install_context(&InstallContext {
                 method: InstallMethod::Other,
                 package_layout: None,
+                executable_stamp: None,
             }),
             None
         );
@@ -107,6 +108,7 @@ mod tests {
             UpdateAction::from_install_context(&InstallContext {
                 method: InstallMethod::Npm,
                 package_layout: None,
+                executable_stamp: None,
             }),
             Some(UpdateAction::NpmGlobalLatest)
         );
@@ -114,6 +116,7 @@ mod tests {
             UpdateAction::from_install_context(&InstallContext {
                 method: InstallMethod::Bun,
                 package_layout: None,
+                executable_stamp: None,
             }),
             Some(UpdateAction::BunGlobalLatest)
         );
@@ -121,6 +124,7 @@ mod tests {
             UpdateAction::from_install_context(&InstallContext {
                 method: InstallMethod::Pnpm,
                 package_layout: None,
+                executable_stamp: None,
             }),
             Some(UpdateAction::PnpmGlobalLatest)
         );
@@ -128,6 +132,7 @@ mod tests {
             UpdateAction::from_install_context(&InstallContext {
                 method: InstallMethod::Brew,
                 package_layout: None,
+                executable_stamp: None,
             }),
             Some(UpdateAction::BrewUpgrade)
         );
@@ -139,6 +144,7 @@ mod tests {
                     resources_dir: Some(native_release_dir.join("codex-resources")),
                 },
                 package_layout: None,
+                executable_stamp: None,
             }),
             Some(UpdateAction::StandaloneUnix)
         );
@@ -150,6 +156,7 @@ mod tests {
                     resources_dir: Some(native_release_dir.join("codex-resources")),
                 },
                 package_layout: None,
+                executable_stamp: None,
             }),
             Some(UpdateAction::StandaloneWindows)
         );

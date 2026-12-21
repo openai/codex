@@ -109,6 +109,7 @@ fn detects_standalone_install_from_release_layout() -> std::io::Result<()> {
     let canonical_resources_dir =
         AbsolutePathBuf::from_absolute_path(resources_dir.canonicalize()?)?;
 
+    let modified = exe_path.metadata()?.modified()?;
     let context = InstallContext::from_exe_with_codex_home(
         /*is_macos*/ false,
         /*current_exe*/ Some(&exe_path),
@@ -124,6 +125,7 @@ fn detects_standalone_install_from_release_layout() -> std::io::Result<()> {
                 platform: standalone_platform(),
             },
             package_layout: None,
+            executable_stamp: Some((0, modified)),
         }
     );
     assert_eq!(
@@ -142,6 +144,17 @@ fn detects_standalone_install_from_release_layout() -> std::io::Result<()> {
         context.bundled_resource(TEST_RESOURCE_NAME),
         Some(canonical_resources_dir.join(TEST_RESOURCE_NAME))
     );
+
+    assert_eq!(context.matches_executable_stamp(&exe_path), Some(true));
+    fs::File::create(&exe_path)?.set_modified(SystemTime::UNIX_EPOCH)?;
+    assert_eq!(context.matches_executable_stamp(&exe_path), Some(false));
+    let replacement = fs::File::create(&exe_path)?;
+    replacement.set_len(1)?;
+    replacement.set_modified(modified)?;
+    drop(replacement);
+    assert_eq!(context.matches_executable_stamp(&exe_path), Some(false));
+    fs::remove_file(&exe_path)?;
+    assert_eq!(context.matches_executable_stamp(&exe_path), None);
     Ok(())
 }
 
@@ -216,6 +229,7 @@ fn detects_package_layout_independently_from_install_method() -> std::io::Result
         InstallContext {
             method: InstallMethod::Other,
             package_layout: Some(package_layout),
+            executable_stamp: Some((0, exe_path.metadata()?.modified()?)),
         }
     );
     assert_eq!(
@@ -322,6 +336,7 @@ fn standalone_package_layout_keeps_standalone_install_method() -> std::io::Resul
                 resources_dir: Some(canonical_resources_dir.clone()),
                 path_dir: Some(canonical_path_dir.clone()),
             }),
+            executable_stamp: Some((0, exe_path.metadata()?.modified()?)),
         }
     );
     assert_eq!(
@@ -421,6 +436,7 @@ fn code_mode_host_program_is_next_to_the_executable_even_when_missing() {
     let context = InstallContext {
         method: InstallMethod::Other,
         package_layout: None,
+        executable_stamp: None,
     };
 
     assert_eq!(
@@ -434,6 +450,7 @@ fn code_mode_host_program_falls_back_to_its_name_when_executable_is_unknown() {
     let context = InstallContext {
         method: InstallMethod::Other,
         package_layout: None,
+        executable_stamp: None,
     };
 
     assert_eq!(
@@ -444,6 +461,7 @@ fn code_mode_host_program_falls_back_to_its_name_when_executable_is_unknown() {
 
 #[test]
 fn package_manager_method_overrides_take_precedence() {
+    let executable_stamp = executable_stamp(Path::new("/tmp/codex"));
     let vite_plus_context = InstallContext::from_exe(
         /*is_macos*/ false,
         /*current_exe*/ Some(Path::new("/tmp/codex")),
@@ -454,6 +472,7 @@ fn package_manager_method_overrides_take_precedence() {
         InstallContext {
             method: InstallMethod::VitePlus,
             package_layout: None,
+            executable_stamp,
         }
     );
 
@@ -467,6 +486,7 @@ fn package_manager_method_overrides_take_precedence() {
         InstallContext {
             method: InstallMethod::Pnpm,
             package_layout: None,
+            executable_stamp,
         }
     );
 
@@ -480,6 +500,7 @@ fn package_manager_method_overrides_take_precedence() {
         InstallContext {
             method: InstallMethod::Npm,
             package_layout: None,
+            executable_stamp,
         }
     );
 
@@ -493,6 +514,7 @@ fn package_manager_method_overrides_take_precedence() {
         InstallContext {
             method: InstallMethod::Bun,
             package_layout: None,
+            executable_stamp,
         }
     );
 }
@@ -510,6 +532,7 @@ fn brew_is_detected_on_macos_prefixes() {
         InstallContext {
             method: InstallMethod::Brew,
             package_layout: None,
+            executable_stamp: executable_stamp(Path::new("/opt/homebrew/bin/codex")),
         }
     );
 }

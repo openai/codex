@@ -690,6 +690,7 @@ mod tests {
             update_action_label(&InstallContext {
                 method: InstallMethod::Npm,
                 package_layout: None,
+                executable_stamp: None,
             }),
             "npm install -g @openai/codex"
         );
@@ -697,6 +698,7 @@ mod tests {
             update_action_label(&InstallContext {
                 method: InstallMethod::Pnpm,
                 package_layout: None,
+                executable_stamp: None,
             }),
             "pnpm add -g @openai/codex"
         );
@@ -704,6 +706,7 @@ mod tests {
             update_action_label(&InstallContext {
                 method: InstallMethod::Other,
                 package_layout: None,
+                executable_stamp: None,
             }),
             "manual or unknown"
         );

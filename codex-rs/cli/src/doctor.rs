@@ -994,6 +994,7 @@ fn doctor_install_context(current_exe: Option<&Path>) -> InstallContext {
         InstallContext {
             method: InstallMethod::Other,
             package_layout: None,
+            executable_stamp: None,
         }
     } else {
         InstallContext::current().clone()

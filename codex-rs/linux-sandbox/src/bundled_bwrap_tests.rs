@@ -29,6 +29,7 @@ fn finds_package_layout_bwrap_from_install_context() {
             ),
             path_dir: None,
         }),
+        executable_stamp: None,
     };
 
     assert_eq!(
