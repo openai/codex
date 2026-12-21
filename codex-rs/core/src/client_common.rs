@@ -84,6 +84,17 @@ impl Prompt {
     }
 }
 
+/// Apply the same model and provider restrictions to model requests and MCP calls.
+pub(crate) fn service_tier_for_request(
+    provider: &ModelProviderInfo,
+    model: &ModelInfo,
+    service_tier: Option<String>,
+) -> Option<String> {
+    model
+        .service_tier_for_request(service_tier)
+        .filter(|tier| provider_allows_service_tier(provider, model, tier))
+}
+
 pub(crate) fn provider_allows_service_tier(
     provider: &ModelProviderInfo,
     model: &ModelInfo,

@@ -134,7 +134,7 @@ use crate::client_common::Prompt;
 use crate::client_common::ResponseEvent;
 use crate::client_common::ResponseStream;
 use crate::client_common::SamplingStream;
-use crate::client_common::provider_allows_service_tier;
+use crate::client_common::service_tier_for_request;
 use crate::context::BaseInstructionsFragment;
 use crate::context::ContextualUserFragment;
 use crate::cyber_access_program;
@@ -1514,11 +1514,8 @@ impl ModelClient {
             &prompt.output_schema,
             prompt.output_schema_strict,
         );
-        let service_tier = model_info
-            .service_tier_for_request(service_tier)
-            .filter(|tier| {
-                provider_allows_service_tier(self.state.provider.info(), model_info, tier)
-            });
+        let service_tier =
+            service_tier_for_request(self.state.provider.info(), model_info, service_tier);
         if !include_internal {
             let captures_result_bodies = self.captures_result_bodies();
             for item in &mut input {
