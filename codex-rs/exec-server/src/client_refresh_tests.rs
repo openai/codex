@@ -922,7 +922,9 @@ async fn retirement_cancels_startup_and_explicit_refresh() -> Result<()> {
 }
 
 #[tokio::test]
-async fn repeated_ready_preserves_mcp_inputs_and_refreshes_policy() -> Result<()> {
+async fn repeated_ready_preserves_policy_and_mcp_inputs_without_extending_policy_ttl() -> Result<()>
+{
+    let _clock = freeze_clock();
     let executor = Executor::start(Validator::default()).await?;
     let (_, registry) = executor.client()?;
     let manager = crate::EnvironmentManager::default_for_tests();
@@ -936,29 +938,31 @@ async fn repeated_ready_preserves_mcp_inputs_and_refreshes_policy() -> Result<()
     let environment = report_ready()?.expect("provisioned environment");
     let info = environment.info().await?;
     let cwd = codex_utils_path_uri::PathUri::parse("file:///workspace")?;
+    let ttl = Duration::from_millis(/*millis*/ 10);
     let read = || {
-        environment.read_policy_inputs(
-            &cwd,
-            || Duration::from_secs(60),
-            /*max_age*/ None,
-            async {
-                let config = serde_json::from_value(serde_json::json!({
-                    "codexHomeDir": "file:///codex-home",
-                    "config": {"cloudInsertionIndex": 0, "layers": []},
-                    "requirements": {"cloudInsertionIndex": 0, "layers": []}
-                }))?;
-                Ok::<_, anyhow::Error>((config, info.clone()))
-            },
-        )
+        environment.read_policy_inputs(&cwd, || ttl, /*max_age*/ None, async {
+            // Ready can arrive while the executor read is still in flight.
+            report_ready()?;
+            let config = serde_json::from_value(serde_json::json!({
+                "codexHomeDir": "file:///codex-home",
+                "config": {"cloudInsertionIndex": 0, "layers": []},
+                "requirements": {"cloudInsertionIndex": 0, "layers": []}
+            }))?;
+            Ok::<_, anyhow::Error>((config, info.clone()))
+        })
     };
     let initial = read().await?;
     assert!(Arc::ptr_eq(&initial, &read().await?));
 
+    tokio::time::advance(ttl / 2).await;
     report_ready()?;
     let mcp = environment
         .cached_mcp_inputs(&cwd)
         .expect("cached MCP inputs");
     assert!(Arc::ptr_eq(&initial, &mcp));
+    assert!(Arc::ptr_eq(&initial, &read().await?));
+
+    tokio::time::advance(ttl / 2).await;
     let refreshed = read().await?;
     assert!(!Arc::ptr_eq(&initial, &refreshed));
     Ok(())

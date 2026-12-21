@@ -28,7 +28,6 @@ use tokio::time::Instant;
 
 use crate::Environment;
 use crate::EnvironmentConnectionState;
-use crate::EnvironmentReadyInfo;
 use crate::ExecServerError;
 
 pub(crate) const DISCOVERY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
@@ -135,7 +134,6 @@ pub(crate) struct ExecutorConfigRead {
     environment: Weak<Environment>,
     cwd: PathUri,
     connection: Option<ExecutorConfigConnection>,
-    ready_info: Option<Arc<EnvironmentReadyInfo>>,
 }
 
 impl ExecutorConfigRead {
@@ -148,18 +146,8 @@ impl ExecutorConfigRead {
                 .is_some_and(|connection| connection.is_unchanged(environment))
     }
 
-    // Ready can change the selected capability roots. Executor MCP config is read
-    // from the working directory independently of those roots.
-    pub(crate) fn policy_is_fresh(
-        &self,
-        environment: &Environment,
-        ttl: std::time::Duration,
-    ) -> bool {
+    pub(crate) fn policy_is_fresh(&self, ttl: std::time::Duration) -> bool {
         self.started_at.elapsed() < ttl
-            && EnvironmentReadyInfo::same_report(
-                self.ready_info.as_ref(),
-                environment.last_ready_info().as_ref(),
-            )
     }
 }
 
@@ -170,7 +158,6 @@ impl Environment {
             environment: Arc::downgrade(self),
             cwd: cwd.clone(),
             connection: ExecutorConfigConnection::capture(self),
-            ready_info: self.last_ready_info(),
         })
     }
 

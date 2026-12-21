@@ -45,7 +45,7 @@ impl Default for ExecutorConfigCache {
 
 #[derive(Default)]
 struct SlotState {
-    // Both handles share one raw read. Only policy checks the TTL and Ready report.
+    // Both handles share one raw read. Attachment resolution applies Ready roots separately.
     policy: Option<Arc<ExecutorPolicyInputs>>,
     mcp: Option<Arc<ExecutorPolicyInputs>>,
     mcp_invalidated_at: Option<Instant>,
@@ -65,9 +65,8 @@ impl ExecutorConfigCache {
         ttl: Duration,
     ) -> Option<Arc<ExecutorPolicyInputs>> {
         let inputs = self.state().policy.clone()?;
-        (inputs.read.policy_is_fresh(environment, ttl)
-            && inputs.read.matches_executor(environment, cwd))
-        .then_some(inputs)
+        (inputs.read.policy_is_fresh(ttl) && inputs.read.matches_executor(environment, cwd))
+            .then_some(inputs)
     }
 }
 
@@ -171,7 +170,7 @@ impl Environment {
         if cacheable && inputs.read.matches_executor(self, cwd) {
             let policy = inputs
                 .read
-                .policy_is_fresh(self, ttl())
+                .policy_is_fresh(ttl())
                 .then(|| Arc::clone(&inputs));
             let mut state = self.executor_config.state();
             state.policy = policy;
