@@ -106,6 +106,8 @@ platform = 'cfg(windows)'
 filter = '''
     (package(codex-core) & binary(windows_sandbox)) |
     (package(codex-exec-server) & test(file_system_elevated_relative_read_denial_uses_policy_cwd)) |
+    (package(codex-exec-server) & test(tmpdir_uses_command_environment_over_rpc::elevated)) |
+    (package(codex-windows-sandbox) & test(=staging_replaces_a_stale_setup_then_reuses_its_mapped_image)) |
     (package(codex-windows-sandbox) & test(elevated_non_tty_cmd_forwards_env_output_and_exit))
 '''
 test-group = 'windows_sandbox_accounts'

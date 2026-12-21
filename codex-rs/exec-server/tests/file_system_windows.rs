@@ -14,7 +14,6 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
-use anyhow::Context as _;
 use anyhow::Result;
 use codex_exec_server::CreateDirectoryOptions;
 use codex_exec_server::FileSystemSandboxContext;
@@ -518,33 +517,24 @@ async fn local_mxc_metadata_batch_preserves_junction_denials() -> Result<()> {
 /// An elevated filesystem helper must enforce relative deny globs from the policy cwd.
 #[test_case(FileSystemImplementation::Local ; "local")]
 #[test_case(FileSystemImplementation::Remote ; "remote")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[serial_test::serial(remote_exec_server)]
-async fn file_system_elevated_relative_read_denial_uses_policy_cwd(
+fn file_system_elevated_relative_read_denial_uses_policy_cwd(
     implementation: FileSystemImplementation,
 ) -> Result<()> {
-    let _account_guard = WindowsSandboxAccountTestGuard::acquire()?;
-    // Both implementations re-enter this test binary; the elevated backend finds its helpers
-    // next to that binary, while Cargo and Bazel provide them separately.
-    let test_exe = std::env::current_exe()?;
-    let resources = test_exe
-        .parent()
-        .context("Windows test executable should have a parent directory")?
-        .join("codex-resources");
-    if let Err(error) = std::fs::create_dir_all(&resources)
-        && !(error.kind() == std::io::ErrorKind::PermissionDenied && resources.is_dir())
-    {
-        return Err(error).context("create Windows sandbox test resources");
-    }
-    for name in ["codex-windows-sandbox-setup", "codex-command-runner"] {
-        let source = codex_utils_cargo_bin::cargo_bin(name)?;
-        let destination = resources.join(Path::new(name).with_extension("exe"));
-        if let Err(error) = codex_utils_cargo_bin::copy_executable(&source, &destination)
-            && !(error.kind() == std::io::ErrorKind::PermissionDenied && destination.is_file())
-        {
-            return Err(error).with_context(|| format!("stage Windows sandbox helper {name}"));
-        }
-    }
+    let account_guard = WindowsSandboxAccountTestGuard::acquire()?;
+    account_guard.stage_helpers(
+        &std::env::current_exe()?.with_file_name("codex-resources"),
+        &codex_utils_cargo_bin::cargo_bin("codex-windows-sandbox-setup")?,
+        &codex_utils_cargo_bin::cargo_bin("codex-command-runner")?,
+    )?;
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()?;
+    runtime.block_on(check_relative_read_denial(implementation))
+}
+
+async fn check_relative_read_denial(implementation: FileSystemImplementation) -> Result<()> {
     let context = create_file_system_context(implementation).await?;
     let tmp = tempfile::TempDir::new()?;
     let policy_cwd = tmp.path().join("checkout");

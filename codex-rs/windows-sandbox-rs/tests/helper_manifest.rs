@@ -3,8 +3,11 @@
 use anyhow::Context;
 use anyhow::Result;
 use codex_utils_cargo_bin::cargo_bin;
+use codex_windows_sandbox_test_support::WindowsSandboxAccountTestGuard;
 use std::io;
 use std::os::windows::ffi::OsStrExt;
+use windows::Win32::Foundation::HMODULE;
+use windows::core::Owned;
 use windows_sys::Win32::Foundation::FreeLibrary;
 use windows_sys::Win32::System::LibraryLoader::FindResourceW;
 use windows_sys::Win32::System::LibraryLoader::LOAD_LIBRARY_AS_DATAFILE;
@@ -74,5 +77,40 @@ fn setup_helper_embeds_as_invoker_manifest() -> Result<()> {
         return Err(io::Error::last_os_error()).context("unload setup helper resource module");
     }
 
+    Ok(())
+}
+
+#[test]
+fn staging_replaces_a_stale_setup_then_reuses_its_mapped_image() -> Result<()> {
+    let guard = WindowsSandboxAccountTestGuard::acquire()?;
+    let setup = cargo_bin("codex-windows-sandbox-setup")?;
+    let runner = cargo_bin("codex-command-runner")?;
+    let resources = tempfile::tempdir()?;
+    let path = resources.path().join("codex-windows-sandbox-setup.exe");
+    // Leave a same-length, zero-filled stale helper. Unless staging replaces it, the
+    // image mapping below will reject it as an invalid PE file.
+    std::fs::File::create(&path)?.set_len(std::fs::metadata(&setup)?.len())?;
+    guard.stage_helpers(resources.path(), &setup, &runner)?;
+
+    let wide = path
+        .as_os_str()
+        .encode_wide()
+        .chain([0])
+        .collect::<Vec<_>>();
+    // Map the same PE image as a lingering read-ACL helper, without running its code.
+    let module = unsafe {
+        LoadLibraryExW(
+            wide.as_ptr(),
+            std::ptr::null_mut(),
+            LOAD_LIBRARY_AS_IMAGE_RESOURCE,
+        )
+    };
+    if module.is_null() {
+        return Err(io::Error::last_os_error())
+            .with_context(|| format!("map staged setup helper {}", path.display()));
+    }
+    // SAFETY: this test owns the successful LoadLibraryExW reference.
+    let _mapping = unsafe { Owned::new(HMODULE(module)) };
+    guard.stage_helpers(resources.path(), &setup, &runner)?;
     Ok(())
 }

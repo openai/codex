@@ -147,9 +147,8 @@ async fn powershell_alias_falls_back_without_primary_runtime_over_rpc(
 #[test_case::test_case(WindowsSandboxSelection::Elevated, codex_sandboxing::SandboxType::WindowsRestrictedToken, NetworkSandboxPolicy::Restricted; "elevated")]
 #[test_case::test_case(WindowsSandboxSelection::Elevated, codex_sandboxing::SandboxType::WindowsRestrictedToken, NetworkSandboxPolicy::Enabled; "elevated_with_managed_proxy")]
 #[cfg_attr(not(windows), ignore = "requires a native Windows sandbox")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[serial_test::serial(remote_exec_server)]
-async fn tmpdir_uses_command_environment_over_rpc(
+fn tmpdir_uses_command_environment_over_rpc(
     selection: WindowsSandboxSelection,
     expected_type: codex_sandboxing::SandboxType,
     network_policy: NetworkSandboxPolicy,
@@ -160,30 +159,27 @@ async fn tmpdir_uses_command_environment_over_rpc(
     #[cfg(windows)]
     let _account_guard = if selection == WindowsSandboxSelection::Elevated {
         let guard = codex_windows_sandbox_test_support::WindowsSandboxAccountTestGuard::acquire()?;
-        // The RPC server re-enters this test executable, as in file_system_windows.
-        let executable = std::env::current_exe()?;
-        let resources = executable
-            .parent()
-            .context("Windows test executable should have a parent directory")?
-            .join("codex-resources");
-        if let Err(error) = std::fs::create_dir_all(&resources)
-            && !(error.kind() == std::io::ErrorKind::PermissionDenied && resources.is_dir())
-        {
-            return Err(error).context("create Windows sandbox test resources");
-        }
-        for name in ["codex-windows-sandbox-setup", "codex-command-runner"] {
-            let source = codex_utils_cargo_bin::cargo_bin(name)?;
-            let destination = resources.join(std::path::Path::new(name).with_extension("exe"));
-            if let Err(error) = codex_utils_cargo_bin::copy_executable(&source, &destination)
-                && !(error.kind() == std::io::ErrorKind::PermissionDenied && destination.is_file())
-            {
-                return Err(error).with_context(|| format!("stage Windows sandbox helper {name}"));
-            }
-        }
+        guard.stage_helpers(
+            &std::env::current_exe()?.with_file_name("codex-resources"),
+            &codex_utils_cargo_bin::cargo_bin("codex-windows-sandbox-setup")?,
+            &codex_utils_cargo_bin::cargo_bin("codex-command-runner")?,
+        )?;
         Some(guard)
     } else {
         None
     };
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()?;
+    runtime.block_on(check_tmpdir(selection, expected_type, network_policy))
+}
+
+async fn check_tmpdir(
+    selection: WindowsSandboxSelection,
+    expected_type: codex_sandboxing::SandboxType,
+    network_policy: NetworkSandboxPolicy,
+) -> Result<()> {
     let root = TempDir::new()?;
     let command_temp = root.path().join("command temp");
     let server_temp = root.path().join("server temp");

@@ -64,6 +64,7 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
 use tempfile::TempDir;
+use tokio::runtime::Builder;
 
 struct EnvVarGuard {
     key: &'static str,
@@ -120,42 +121,19 @@ fn codex_home_for_windows_sandbox_test(name: &str) -> anyhow::Result<TestCodexHo
     Ok(TestCodexHome::Temporary(TempDir::new()?))
 }
 
-fn stage_windows_sandbox_helpers() -> anyhow::Result<()> {
-    let test_exe = std::env::current_exe().context("resolve current Windows test executable")?;
-    let test_exe_dir = test_exe
-        .parent()
-        .context("Windows test executable should have a parent directory")?;
-    let resources_dir = test_exe_dir.join("codex-resources");
-    match std::fs::create_dir_all(&resources_dir) {
-        Ok(()) => {}
-        Err(err)
-            if err.kind() == std::io::ErrorKind::PermissionDenied && resources_dir.is_dir() => {}
-        Err(err) => {
-            return Err(err)
-                .with_context(|| format!("create resources dir {}", resources_dir.display()));
-        }
-    }
-    for helper_name in ["codex-windows-sandbox-setup", "codex-command-runner"] {
-        let helper = codex_utils_cargo_bin::cargo_bin(helper_name)?;
-        let file_name = Path::new(helper_name).with_extension("exe");
-        let destination = resources_dir.join(file_name);
-        if let Err(err) = codex_utils_cargo_bin::copy_executable(&helper, &destination) {
-            // A sandbox helper can briefly remain alive after the sandboxed
-            // command exits. Bazel may retry the test while that process still
-            // has the staged executable open, so keep the already-staged copy.
-            if err.kind() == std::io::ErrorKind::PermissionDenied && destination.exists() {
-                continue;
-            }
-            return Err(err).with_context(|| {
-                format!(
-                    "stage Windows sandbox helper {} at {}",
-                    helper.display(),
-                    destination.display()
-                )
-            });
-        }
-    }
-    Ok(())
+// Acquire the blocking file lock before Tokio starts and release it after runtime cleanup.
+fn run_elevated_test(
+    builder: &mut Builder,
+    scenario: impl Future<Output = anyhow::Result<()>>,
+) -> anyhow::Result<()> {
+    let guard = WindowsSandboxAccountTestGuard::acquire()?;
+    guard.stage_helpers(
+        &std::env::current_exe()?.with_file_name("codex-resources"),
+        &codex_utils_cargo_bin::cargo_bin("codex-windows-sandbox-setup")?,
+        &codex_utils_cargo_bin::cargo_bin("codex-command-runner")?,
+    )?;
+    let runtime = builder.enable_all().build()?;
+    runtime.block_on(scenario)
 }
 
 fn escape_toml_path(path: &Path) -> String {
@@ -498,14 +476,15 @@ async fn windows_restricted_token_rejects_exact_and_glob_deny_read_policy() -> a
     Ok(())
 }
 
-#[tokio::test]
+#[test]
 #[serial(codex_home)]
-async fn windows_elevated_temp_only_core_and_direct_spawn_enforce_carveouts() -> anyhow::Result<()>
-{
-    let _account_guard = WindowsSandboxAccountTestGuard::acquire()?;
+fn windows_elevated_temp_only_core_and_direct_spawn_enforce_carveouts() -> anyhow::Result<()> {
+    run_elevated_test(&mut Builder::new_current_thread(), check_temp_carveouts())
+}
+
+async fn check_temp_carveouts() -> anyhow::Result<()> {
     let codex_home = codex_home_for_windows_sandbox_test("windows-temp-only-child-codex-home")?;
     let _codex_home_guard = EnvVarGuard::set("CODEX_HOME", codex_home.path().as_os_str());
-    stage_windows_sandbox_helpers()?;
     let fixture = TempDir::new()?;
     let root = dunce::canonicalize(fixture.path())?;
     let (codex, _) = stage_windows_sandbox_cli(&root.join("bin"))?;
@@ -679,14 +658,16 @@ async fn windows_elevated_temp_only_core_and_direct_spawn_enforce_carveouts() ->
     Ok(())
 }
 
-#[tokio::test]
+#[test]
 #[serial(codex_home)]
-async fn windows_elevated_does_not_create_missing_workspace_metadata() -> anyhow::Result<()> {
-    let _account_guard = WindowsSandboxAccountTestGuard::acquire()?;
+fn windows_elevated_does_not_create_missing_workspace_metadata() -> anyhow::Result<()> {
+    run_elevated_test(&mut Builder::new_current_thread(), check_missing_metadata())
+}
+
+async fn check_missing_metadata() -> anyhow::Result<()> {
     let codex_home =
         codex_home_for_windows_sandbox_test("windows-elevated-missing-metadata-codex-home")?;
     let _codex_home_guard = EnvVarGuard::set("CODEX_HOME", codex_home.path().as_os_str());
-    stage_windows_sandbox_helpers()?;
     let user_profile = dirs::home_dir().context("resolve user profile")?;
     let workspace = TempDir::new_in(&user_profile)?;
     let other = TempDir::new_in(&user_profile)?;
@@ -818,13 +799,15 @@ $rules = foreach ($name in @('codex_sandbox_offline_block_inbound', 'codex_sandb
     Ok(())
 }
 
-#[tokio::test]
+#[test]
 #[serial(codex_home)]
-async fn windows_elevated_enforces_deny_read_and_protects_setup_marker() -> anyhow::Result<()> {
-    let _account_guard = WindowsSandboxAccountTestGuard::acquire()?;
+fn windows_elevated_enforces_deny_read_and_protects_setup_marker() -> anyhow::Result<()> {
+    run_elevated_test(&mut Builder::new_current_thread(), check_setup_marker())
+}
+
+async fn check_setup_marker() -> anyhow::Result<()> {
     let codex_home = codex_home_for_windows_sandbox_test("windows-elevated-deny-read-codex-home")?;
     let _codex_home_guard = EnvVarGuard::set("CODEX_HOME", codex_home.path().as_os_str());
-    stage_windows_sandbox_helpers()?;
     let workspace = TempDir::new()?;
     let cwd = dunce::canonicalize(workspace.path())?.abs();
     let glob_secret = cwd.join("secret.env");
@@ -959,15 +942,17 @@ async fn windows_elevated_enforces_deny_read_and_protects_setup_marker() -> anyh
     Ok(())
 }
 
-#[tokio::test]
+#[test]
 #[serial(codex_home)]
-async fn windows_elevated_powershell_preserves_relative_paths() -> anyhow::Result<()> {
-    let _account_guard = WindowsSandboxAccountTestGuard::acquire()?;
+fn windows_elevated_powershell_preserves_relative_paths() -> anyhow::Result<()> {
+    run_elevated_test(&mut Builder::new_current_thread(), check_relative_paths())
+}
+
+async fn check_relative_paths() -> anyhow::Result<()> {
     let codex_home = codex_home_for_windows_sandbox_test(
         "windows-elevated-powershell-relative-paths-codex-home",
     )?;
     let _codex_home_guard = EnvVarGuard::set("CODEX_HOME", codex_home.path().as_os_str());
-    stage_windows_sandbox_helpers()?;
     // The refresh caller must own the helper directory after provisioning protects its DACL.
     std::fs::create_dir_all(codex_windows_sandbox::sandbox_bin_dir(codex_home.path()))?;
 
@@ -1087,14 +1072,19 @@ Write-Output ('PUBLIC=' + (Get-Content -LiteralPath .\public.txt -Raw).Trim())"#
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[test]
 #[serial(codex_home)]
-async fn windows_elevated_unified_exec_enforces_large_recursive_deny_reads() -> anyhow::Result<()> {
-    let _account_guard = WindowsSandboxAccountTestGuard::acquire()?;
+fn windows_elevated_unified_exec_enforces_large_recursive_deny_reads() -> anyhow::Result<()> {
+    run_elevated_test(
+        Builder::new_multi_thread().worker_threads(2),
+        check_recursive_denials(),
+    )
+}
+
+async fn check_recursive_denials() -> anyhow::Result<()> {
     let codex_home =
         codex_home_for_windows_sandbox_test("windows-elevated-tool-runtime-deny-read-codex-home")?;
     let _codex_home_guard = EnvVarGuard::set("CODEX_HOME", codex_home.path().as_os_str());
-    stage_windows_sandbox_helpers()?;
 
     let configured_codex_home = dunce::canonicalize(codex_home.path())?.abs();
     let builder = test_codex()
@@ -1355,18 +1345,23 @@ async fn windows_elevated_unified_exec_enforces_large_recursive_deny_reads() -> 
     Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[test]
 #[serial(codex_home)]
-async fn windows_elevated_approved_git_pull_preserves_deny_read() -> anyhow::Result<()> {
+fn windows_elevated_approved_git_pull_preserves_deny_read() -> anyhow::Result<()> {
+    run_elevated_test(
+        Builder::new_multi_thread().worker_threads(2),
+        check_approved_git_pull(),
+    )
+}
+
+async fn check_approved_git_pull() -> anyhow::Result<()> {
     use EventMsg::ExecApprovalRequest;
     use EventMsg::ExecCommandBegin;
     use EventMsg::ExecCommandEnd;
     use EventMsg::TurnComplete;
 
-    let _account_guard = WindowsSandboxAccountTestGuard::acquire()?;
     let codex_home = codex_home_for_windows_sandbox_test("windows-elevated-git-pull-deny-read")?;
     let _codex_home_guard = EnvVarGuard::set("CODEX_HOME", codex_home.path().as_os_str());
-    stage_windows_sandbox_helpers()?;
     let home = dunce::canonicalize(codex_home.path())?.abs();
     let builder = test_codex()
         .with_windows_cmd_shell()
@@ -1376,7 +1371,10 @@ async fn windows_elevated_approved_git_pull_preserves_deny_read() -> anyhow::Res
             config.prefer_mxc = false;
             config.permissions.approval_policy = Constrained::allow_any(AskForApproval::OnRequest);
             config.approvals_reviewer = ApprovalsReviewer::User;
-            config.features.enable(Feature::UnifiedExec).unwrap();
+            config
+                .features
+                .enable(Feature::UnifiedExec)
+                .expect("enable unified exec for the approved Git pull");
             let mut filesystem = FileSystemSandboxPolicy::workspace_write(
                 &[],
                 /*exclude_tmpdir_env_var*/ true,
@@ -1397,7 +1395,7 @@ async fn windows_elevated_approved_git_pull_preserves_deny_read() -> anyhow::Res
                     &filesystem,
                     NetworkSandboxPolicy::Restricted,
                 ))
-                .unwrap();
+                .expect("apply deny-read permissions for the approved Git pull");
         })
         .with_workspace_setup(|cwd, _fs| async move {
             std::fs::write(cwd.join("exact-secret.txt"), "exact secret")?;
