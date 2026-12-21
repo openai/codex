@@ -5,6 +5,7 @@ use crate::chatwidget::tests::helpers::drain_insert_history;
 use crate::chatwidget::tests::helpers::make_chatwidget_manual_with_sender;
 use crate::chatwidget::tests::helpers::render_bottom_popup;
 use crate::clipboard_paste::image_job::Progress;
+use assert_matches::assert_matches;
 use itertools::Itertools;
 use pretty_assertions::assert_eq;
 
@@ -23,14 +24,20 @@ async fn image_job_typing_submission_timeout_and_stale_completion() {
     };
     chat.apply_external_edit("before ".into());
     let deadline = Instant::now() + Duration::from_secs(/*secs*/ 30);
-    let complete = pending(&mut chat, deadline);
+    let action = chat.handle_paste(String::new());
+    let KeyEventAction::PasteImage { context, .. } = action else {
+        panic!("expected an image paste");
+    };
+    assert_eq!(context, ClipboardPasteContext::EmptyPaste);
+    let (job, complete) = ImageJob::new(deadline);
+    chat.start_image_paste(context, |_| Ok(job));
     chat.handle_key_event(KeyCode::Char('x').into());
     chat.handle_key_event(KeyCode::Backspace.into());
     insta::assert_snapshot!(hint(&chat), @"Paste pending.");
     chat.handle_key_event(KeyCode::Enter.into());
     insta::assert_snapshot!(hint(&chat), @"Paste pending. Review the draft before sending.");
     assert!(!chat.bottom_pane.can_preview_link());
-    chat.handle_paste("after".into());
+    assert_matches!(chat.handle_paste("after".into()), KeyEventAction::None);
     assert_eq!(chat.composer_text_with_pending(), "before after");
     let first = tempfile::NamedTempFile::new().unwrap().into_temp_path();
     let second = tempfile::NamedTempFile::new().unwrap().into_temp_path();
@@ -93,6 +100,10 @@ async fn image_job_typing_submission_timeout_and_stale_completion() {
     insta::assert_snapshot!(messages.iter().flatten().join("\n"), @"■ Failed to paste image: clipboard image read timed out");
     assert_eq!(chat.composer_text_with_pending(), "new draft");
     assert!(accepted_paths.iter().all(|path| path.exists()));
+    assert_matches!(chat.handle_paste(" ".into()), KeyEventAction::None);
+    chat.start_image_paste(context, |_| Err(PasteImageError::NoImage("empty".into())));
+    assert!(drain_insert_history(&mut events).is_empty());
+    assert_eq!(chat.composer_text_with_pending(), "new draft ");
     chat.app_event_tx.pasted_images.clear();
     assert!(accepted_paths.iter().all(|path| !path.exists()));
 }

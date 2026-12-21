@@ -20,7 +20,7 @@
 //! search, or blocking view. The app reads clipboard text asynchronously and delivers a normal
 //! paste only while the same thread, draft, and cursor remain eligible. Intervening input or focus
 //! loss cancels the pending paste; a late clipboard result cannot overwrite newer input.
-//! Pending WSL image pastes track disjoint edits, preserve selection and guard submission.
+//! Image reads from shortcuts and empty bracketed pastes preserve selection and guard submission.
 //! The live voice strip renders after effort ignition, followed by the Astra sparkle when eligible.
 //! Owned transcripts keep persistent status below the composer and hints on a separate final row.
 //! Shortcut help opens a grouped action list above the composer and can switch to a keyboard.
@@ -3681,6 +3681,7 @@ impl ChatComposer {
             )
         {
             self.footer.mode = reset_mode_after_activity(self.footer.mode);
+            self.prepare_shell_prefix();
             self.draft.is_bash_mode = true;
             self.draft.textarea.enter_vim_insert_mode();
             return (InputResult::None, true);
@@ -4017,11 +4018,7 @@ impl ChatComposer {
         if self.config.shell_commands_enabled
             && !self.draft.is_bash_mode
             && self.draft.textarea.text().starts_with('!')
-            && self
-                .draft
-                .textarea
-                .pending_image_target()
-                .is_none_or(|target| target.start() != 0)
+            && self.prepare_shell_prefix()
         {
             self.draft.textarea.absorb_prompt_prefix(/*prefix_len*/ 1);
             self.draft.is_bash_mode = true;

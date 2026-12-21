@@ -1601,7 +1601,8 @@ impl App {
                         && !self
                             .chat_widget
                             .active_view_accepts_input_when_disconnected();
-                    self.chat_widget.handle_paste(pasted);
+                    let action = self.chat_widget.handle_paste(pasted);
+                    self.handle_widget_key_action(tui, action);
                     if restrict_disconnected_input {
                         self.chat_widget.handle_restricted_key(
                             KeyEvent::new(KeyCode::Null, KeyModifiers::NONE),

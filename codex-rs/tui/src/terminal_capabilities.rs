@@ -88,6 +88,21 @@ fn local_desktop_session() -> bool {
         && direct_file_session(&terminal)
 }
 
+/// Only probe an identified local desktop. A shared terminal can paste from another client.
+pub(crate) fn direct_clipboard_session() -> bool {
+    let terminal = terminal_info();
+    let term = std::env::var("TERM");
+    local_desktop_session()
+        && !screen_active()
+        && !matches!(terminal.name, TerminalName::Rex | TerminalName::WezTerm)
+        && !matches!(term.as_deref(), Ok("xterm-rex" | "wezterm" | "wezterm-mux"))
+        && std::env::var("REMOTE_CONTAINERS").as_deref() != Ok("true")
+        && !has_wezterm_environment()
+        && ["REX_SERVER", "REX_BLOCK"]
+            .iter()
+            .all(|key| std::env::var_os(key).is_none_or(|value| value.is_empty()))
+}
+
 fn direct_file_session(terminal: &TerminalInfo) -> bool {
     !terminal.is_vscode_dev_container()
         && !is_ssh_session()
@@ -178,6 +193,12 @@ pub(crate) fn terminal_file_link_host() -> Option<FileLinkHost> {
     file_link_host()
 }
 
+fn has_wezterm_environment() -> bool {
+    ["WEZTERM_VERSION", "WEZTERM_EXECUTABLE", "WEZTERM_PANE"]
+        .iter()
+        .any(|key| std::env::var_os(key).is_some_and(|value| !value.is_empty()))
+}
+
 fn needs_macos_file_link_fallback(terminal: &TerminalInfo) -> bool {
     // WezTerm's default open-uri handler hands file URLs to /usr/bin/open
     // without checking what a transcript label points to.
@@ -187,9 +208,7 @@ fn needs_macos_file_link_fallback(terminal: &TerminalInfo) -> bool {
     // A multiplexer can hide the terminal name. An explicitly identified
     // client (such as Rex) takes precedence over inherited environment markers.
     if terminal.name == TerminalName::Unknown {
-        return ["WEZTERM_VERSION", "WEZTERM_EXECUTABLE", "WEZTERM_PANE"]
-            .iter()
-            .any(|key| std::env::var_os(key).is_some_and(|value| !value.is_empty()));
+        return has_wezterm_environment();
     }
     // macOS Ghostty 1.4 checks untrusted OSC 8 targets before opening them.
     // Keep sidebar clicks available if we cannot establish that protection.

@@ -2,11 +2,28 @@
 //! The hint and submit guard follow the reservation until delivery or cancellation.
 
 use super::*;
+use tokio_util::sync::CancellationToken;
 
 impl ChatComposer {
-    pub(crate) fn reserve_image_paste(&mut self, cancel: tokio_util::sync::CancellationToken) {
+    pub(in crate::bottom_pane) fn accepts_image_paste(&self) -> bool {
+        self.input_enabled() && self.image_paste_enabled() && !self.is_bang_shell_command()
+    }
+
+    pub(crate) fn reserve_image_paste(&mut self, cancel: CancellationToken, implicit: bool) {
+        self.draft.implicit_image_paste = implicit.then(|| cancel.clone());
         self.draft.textarea.reserve_image_paste(cancel);
         self.footer.image_submit_blocked = false;
+    }
+
+    // Only an explicit image paste can take precedence over a leading shell command.
+    pub(super) fn prepare_shell_prefix(&mut self) -> bool {
+        if let Some(cancel) = self.draft.implicit_image_paste.take() {
+            cancel.cancel();
+        }
+        self.draft
+            .textarea
+            .pending_image_target()
+            .is_none_or(|target| target.start() != 0)
     }
 
     pub(crate) fn image_paste_is_current(&self) -> bool {

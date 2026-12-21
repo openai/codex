@@ -5,6 +5,7 @@ use crate::chatwidget::KeyEventAction;
 use crate::clipboard_copy::CopyFormat;
 use crate::clipboard_copy::worker::PasteSource;
 use crate::clipboard_paste::PasteImageError;
+use crate::keymap::KeymapContext;
 
 impl App {
     pub(super) fn handle_widget_key_action(&mut self, tui: &mut tui::Tui, action: KeyEventAction) {
@@ -26,6 +27,18 @@ impl App {
                 text_fallback,
                 context,
             } => {
+                let implicit = context == ClipboardPasteContext::EmptyPaste;
+                if implicit {
+                    let contexts = self.key_chord_contexts(tui);
+                    if !contexts.contains(KeymapContext::Composer)
+                        || self.reconnect.offline
+                        || self.overlay.is_some()
+                        || !tui.is_terminal_focused()
+                        || !crate::terminal_capabilities::direct_clipboard_session()
+                    {
+                        return;
+                    }
+                }
                 if text_fallback.is_some()
                     && self
                         .right_click_paste_target(tui, PasteSource::Clipboard, text_fallback)
@@ -35,9 +48,12 @@ impl App {
                 }
                 // Do not read while the clipboard worker owns a copy or text paste.
                 if tui.clipboard.is_busy() || self.pending_right_click_paste.is_some() {
+                    if implicit {
+                        return;
+                    }
                     self.chat_widget
                         .add_info_message("Clipboard busy; try again".into(), /*hint*/ None);
-                } else if crate::terminal_capabilities::needs_image_paste_worker() {
+                } else if implicit || crate::terminal_capabilities::needs_image_paste_worker() {
                     self.chat_widget
                         .start_image_paste(context, |frames| tui.clipboard.images.start(frames));
                 } else {

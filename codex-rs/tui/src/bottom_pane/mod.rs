@@ -80,6 +80,7 @@ use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
 use std::time::Duration;
 use std::time::Instant;
+use tokio_util::sync::CancellationToken;
 
 mod action_required_title;
 mod actionable_banner;
@@ -1225,21 +1226,22 @@ impl BottomPane {
         }
     }
 
-    pub fn handle_paste(&mut self, pasted: String) {
+    /// Only an empty paste delivered to the draft may request a clipboard image.
+    pub fn handle_paste(&mut self, pasted: String) -> bool {
         self.interrupt_config_editor_transition();
         if !pasted.is_empty() {
             self.record_composer_activity_at(Instant::now());
         }
         if self.warnings_active() {
             self.request_redraw();
-            return;
+            return false;
         }
         if self.view_stack.is_empty()
             && let Some(questions) = self.questions.as_mut().filter(|q| q.expanded)
         {
             questions.handle_paste(pasted);
             self.request_redraw();
-            return;
+            return false;
         }
         if let Some(view) = self.view_stack.last_mut() {
             let needs_redraw = view.handle_paste(pasted);
@@ -1251,11 +1253,14 @@ impl BottomPane {
             if needs_redraw || view_complete {
                 self.request_redraw();
             }
+            false
         } else {
+            let try_image = pasted.is_empty() && !self.composer.popup_active();
             let needs_redraw = self.composer.handle_paste(pasted);
             if needs_redraw {
                 self.request_redraw();
             }
+            try_image && !self.composer.popup_active() && self.composer.accepts_image_paste()
         }
     }
 
@@ -2591,9 +2596,13 @@ impl BottomPane {
         }
     }
 
-    pub(crate) fn reserve_image_paste(&mut self, cancel: tokio_util::sync::CancellationToken) {
+    pub(crate) fn accepts_image_paste(&self) -> bool {
+        self.completion_can_yield_focus() && self.composer.accepts_image_paste()
+    }
+
+    pub(crate) fn reserve_image_paste(&mut self, cancel: CancellationToken, implicit: bool) {
         self.prepare_composer_clipboard_paste();
-        self.composer.reserve_image_paste(cancel);
+        self.composer.reserve_image_paste(cancel, implicit);
     }
 
     pub(crate) fn image_paste_is_current(&self) -> bool {
@@ -4844,7 +4853,7 @@ mod tests {
         }));
         pane.push_view(Box::new(PasteCompletesView::default()));
 
-        pane.handle_paste("hello".to_string());
+        assert!(!pane.handle_paste(String::new()));
 
         assert!(
             pane.view_stack.is_empty(),

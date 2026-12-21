@@ -12,6 +12,8 @@ const IMAGE_PASTE_REPEAT_WINDOW: Duration = Duration::from_millis(/*millis*/ 250
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ClipboardPasteContext {
     Composer,
+    /// An empty bracketed paste may have no image, so clipboard misses stay silent.
+    EmptyPaste,
     DraftHandoff,
 }
 
@@ -53,7 +55,9 @@ impl ChatWidget {
                 if context == ClipboardPasteContext::DraftHandoff {
                     self.bottom_pane.settle_before_handoff_image();
                 }
-                self.bottom_pane.reserve_image_paste(job.cancel.clone());
+                let implicit = context == ClipboardPasteContext::EmptyPaste;
+                self.bottom_pane
+                    .reserve_image_paste(job.cancel.clone(), implicit);
                 self.pending_image_paste = Some(PendingImagePaste {
                     job,
                     thread: self.thread_id,
@@ -61,6 +65,7 @@ impl ChatWidget {
                 });
                 self.request_redraw();
             }
+            Err(_) if context == ClipboardPasteContext::EmptyPaste => {}
             Err(error) => self.add_error_message(format!("Failed to paste image: {error}")),
         }
     }
@@ -91,6 +96,7 @@ impl ChatWidget {
                     self.refresh_startup_recovery();
                 }
             }
+            Err(_) if context == ClipboardPasteContext::EmptyPaste => {}
             Err(error) => self.add_error_message(format!("Failed to paste image: {error}")),
         }
         self.cancel_image_paste();

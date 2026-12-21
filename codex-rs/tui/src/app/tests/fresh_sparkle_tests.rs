@@ -784,7 +784,9 @@ async fn early_input_and_real_work_consume_the_sparkle() -> Result<()> {
                 app.chat_widget
                     .handle_key_event(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
             }
-            "paste" => app.chat_widget.handle_paste("draft".into()),
+            "paste" => {
+                app.chat_widget.handle_paste("draft".into());
+            }
             "untouched" | "turn" | "review" => {}
             _ => unreachable!(),
         }

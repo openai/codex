@@ -488,6 +488,13 @@ impl ChatWidget {
     }
 
     pub(super) fn can_attach_clipboard_image(&mut self, context: ClipboardPasteContext) -> bool {
+        if context == ClipboardPasteContext::EmptyPaste {
+            return !self.blocks_direct_input
+                && !self.shortcut_overlay_visible()
+                && !self.cloud_submission_freezes_composer()
+                && !self.startup_submission_has_protected_input()
+                && self.bottom_pane.accepts_image_paste();
+        }
         if self.dot_room.is_some() {
             return true;
         }
@@ -760,21 +767,29 @@ impl ChatWidget {
         }
     }
 
-    pub(crate) fn handle_paste(&mut self, text: String) {
+    pub(crate) fn handle_paste(&mut self, text: String) -> KeyEventAction {
         self.cancel_quick_dial_menu();
         if (self.is_read_only_view() || self.has_provider_error())
             && !self.bottom_pane.has_active_view()
         {
-            return;
+            return KeyEventAction::None;
         }
         if self.cloud_submission_freezes_composer() {
-            return;
+            return KeyEventAction::None;
         }
         if !self.startup_submission_has_protected_input() {
             self.cancel_startup_submission();
         }
-        self.bottom_pane.handle_paste(text);
+        let try_image = self.bottom_pane.handle_paste(text);
         self.refresh_startup_recovery();
+        if try_image {
+            KeyEventAction::PasteImage {
+                text_fallback: None,
+                context: ClipboardPasteContext::EmptyPaste,
+            }
+        } else {
+            KeyEventAction::None
+        }
     }
 
     pub(crate) fn is_in_paste_burst(&self) -> bool {

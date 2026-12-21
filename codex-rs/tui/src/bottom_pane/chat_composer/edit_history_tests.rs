@@ -51,6 +51,19 @@ fn ctrl_r(composer: &mut ChatComposer) {
 }
 
 #[test]
+fn only_a_shell_prefix_cancels_an_implicit_paste() {
+    for (text, motion, command) in [("find!", "f!", "0i!"), ("", "", "!")] {
+        let mut composer = vim_composer(text);
+        let cancel = tokio_util::sync::CancellationToken::new();
+        composer.reserve_image_paste(cancel.clone(), /*implicit*/ true);
+        keys(&mut composer, motion);
+        assert!(!cancel.is_cancelled());
+        keys(&mut composer, command);
+        assert!(cancel.is_cancelled());
+    }
+}
+
+#[test]
 fn undo_and_redo_group_complete_vim_edits() {
     for (original, command, edited) in [
         ("one two", "cwX", "X two"),

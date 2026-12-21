@@ -267,8 +267,12 @@ fn hc_clipboard_routing() {
     const CHILD: &str = "CODEX_TEST_HC_CLIPBOARD_CASE";
     let hc = ("HC_TERMINAL_ID", "local");
     let empty = ("HC_TERMINAL_ID", "");
+    let wt = ("WT_SESSION", "session");
     let cases = [
         (&[][..], FallbackOsc52, false),
+        (&[("TERM", "xterm-256color")], FallbackOsc52, false),
+        (&[wt], FallbackOsc52, false),
+        (&[wt, ("SSH_CONNECTION", "test")], Osc52, true),
         (&[empty], FallbackOsc52, false),
         (&[hc], Osc52, false),
         (&[empty, ("HERDR_ENV", "1")], Osc52, false),
@@ -290,11 +294,13 @@ fn hc_clipboard_routing() {
     ];
 
     if let Ok(index) = std::env::var(CHILD) {
-        let (_, mode, ssh) = cases[index.parse::<usize>().unwrap()];
+        let (env, mode, ssh) = cases[index.parse::<usize>().unwrap()];
         let capabilities = super::ClipboardCapabilities::detect();
         assert_eq!(capabilities.copy_mode, mode);
         assert_eq!(capabilities.forwarded_x11, ssh);
         assert_eq!(super::is_ssh_session(), ssh);
+        // Only the direct Windows Terminal case here identifies a local desktop.
+        assert_eq!(super::direct_clipboard_session(), env == [wt], "{env:?}");
         return;
     }
 
