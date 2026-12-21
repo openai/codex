@@ -2430,18 +2430,13 @@ impl Session {
             credential_masking_warning,
         ) = {
             let mut state = self.state.lock().await;
-            let mut updated =
-                match self.apply_session_settings(&state.session_configuration, &updates) {
-                    Ok(updated) => updated,
-                    Err(err) => {
-                        warn!("rejected session settings update: {err}");
-                        return Err(err);
-                    }
-                };
-
-            if let Some(catalog) = self.services.models_manager.refreshed_model_catalog() {
-                model_catalog_settings::normalize(&mut updated.step_settings, &catalog);
-            }
+            let updated = match self.prepare_settings(&state.session_configuration, &updates) {
+                Ok(updated) => updated,
+                Err(err) => {
+                    warn!("rejected session settings update: {err}");
+                    return Err(err);
+                }
+            };
 
             if !should_commit(&state.session_configuration, &updated) {
                 return Ok(None);
@@ -2558,17 +2553,27 @@ impl Session {
         Ok(Some(commit))
     }
 
+    fn prepare_settings(
+        &self,
+        current: &SessionConfiguration,
+        updates: &SessionSettingsUpdate,
+    ) -> ConstraintResult<SessionConfiguration> {
+        let mut candidate = self.apply_session_settings(current, updates)?;
+        if let Some(catalog) = self.services.models_manager.refreshed_model_catalog() {
+            model_catalog_settings::normalize(&mut candidate.step_settings, &catalog);
+        }
+        Ok(candidate)
+    }
+
     pub(crate) async fn preview_settings(
         &self,
         updates: &SessionSettingsUpdate,
     ) -> ConstraintResult<ThreadConfigSnapshot> {
         let configuration = {
             let state = self.state.lock().await;
-            self.apply_session_settings(&state.session_configuration, updates)?
+            self.prepare_settings(&state.session_configuration, updates)?
         };
-        Ok(self
-            .effective_thread_config_snapshot(&configuration, configuration.environments.clone())
-            .await)
+        Ok(configuration.thread_config_snapshot(configuration.environments.clone()))
     }
 
     pub(crate) async fn selected_model_info(&self) -> Arc<ModelInfo> {
