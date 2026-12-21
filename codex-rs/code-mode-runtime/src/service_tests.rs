@@ -1,4 +1,5 @@
 use codex_code_mode_protocol::NoopCodeModeSessionDelegate;
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -525,6 +526,7 @@ impl CodeModeSessionDelegate for ReleasableToolDelegate {
 fn execute_request(source: &str) -> ExecuteRequest {
     ExecuteRequest {
         tool_call_id: "call_1".to_string(),
+        namespace_instructions: HashMap::new(),
         enabled_tools: Vec::new(),
         source: source.to_string(),
         yield_time_ms: Some(1),

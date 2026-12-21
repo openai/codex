@@ -8,6 +8,7 @@ use serde::Serialize;
 use serde_json::Value as JsonValue;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use crate::PUBLIC_TOOL_NAME;
 use crate::json_schema_types::DEFAULT_INPUT_SCHEMA_MAX_BYTES;
@@ -542,6 +543,7 @@ pub fn enabled_tool_metadata(definition: &ToolDefinition) -> EnabledToolMetadata
         tool_name: definition.tool_name.clone(),
         global_name: normalize_code_mode_identifier(&definition.name),
         description: definition.description.clone(),
+        namespace_instructions: None,
         kind: definition.kind,
         signature: definition.signature.clone(),
     }
@@ -553,6 +555,9 @@ pub struct EnabledToolMetadata {
     pub signature: Option<String>,
     pub tool_name: ToolName,
     pub global_name: String,
+    /// Shared by tools in this runtime snapshot. Only the catalog serializes guidance.
+    #[serde(skip)]
+    pub namespace_instructions: Option<Arc<str>>,
     pub description: String,
     pub kind: CodeModeToolKind,
 }
@@ -576,10 +581,34 @@ fn render_code_mode_sample_for_definition(
     render_description_with_signature(&definition.description, &signature)
 }
 
+const DECLARATION_HEADER: &str = "\n\nexec tool declaration:\n```ts\ndeclare const tools: ";
+
+/// Legacy entries embed the declaration at the end. Namespace instructions
+/// belong before it, in the same position as when rendering the tool inline.
+pub fn split_tool_declaration<'a>(
+    description: &'a str,
+    signature: Option<&str>,
+) -> (&'a str, &'a str) {
+    if signature.is_none()
+        && let Some(offset) = description.rfind(DECLARATION_HEADER)
+    {
+        return description.split_at(offset);
+    }
+    (description, "")
+}
+
+/// Render a standalone search result or a definition for a host without shared guidance.
+pub fn description_with_instructions(
+    description: &str,
+    signature: Option<&str>,
+    instructions: &str,
+) -> String {
+    let (text, declaration) = split_tool_declaration(description, signature);
+    format!("{text}\n\n{instructions}{declaration}")
+}
+
 fn render_description_with_signature(description: &str, signature: &str) -> String {
-    format!(
-        "{description}\n\nexec tool declaration:\n```ts\ndeclare const tools: {{ {signature} }};\n```"
-    )
+    format!("{description}{DECLARATION_HEADER}{{ {signature} }};\n```")
 }
 
 pub fn render_code_mode_signature(

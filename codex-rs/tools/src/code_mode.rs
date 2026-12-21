@@ -133,19 +133,7 @@ pub fn collect_code_mode_tool_definitions<'a>(
 ) -> Vec<CodeModeToolDefinition> {
     let mut tool_definitions = specs
         .into_iter()
-        .flat_map(|spec| {
-            let mut definitions = code_mode_tool_definitions_for_spec(spec, schema_options);
-            if let ToolSpec::Namespace(namespace) = spec {
-                let namespace_description = namespace.description.trim();
-                if !namespace_description.is_empty() {
-                    for definition in &mut definitions {
-                        definition.description =
-                            format!("{}\n\n{namespace_description}", definition.description);
-                    }
-                }
-            }
-            definitions
-        })
+        .flat_map(|spec| code_mode_tool_definitions_for_spec(spec, schema_options))
         .filter(|definition| codex_code_mode::is_code_mode_nested_tool(&definition.name))
         .map(|mut definition| match catalog_format {
             codex_code_mode::ToolCatalogFormat::Legacy => {

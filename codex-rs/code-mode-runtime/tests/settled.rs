@@ -1,5 +1,6 @@
 //! Exercises settlement ordering and callback behavior through V8 cell execution.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -21,6 +22,7 @@ async fn assert_output(source: &str, expected: Value) {
         .execute(
             ExecuteRequest {
                 tool_call_id: "settled".to_string(),
+                namespace_instructions: HashMap::new(),
                 enabled_tools: Vec::new(),
                 source: source.to_string(),
                 yield_time_ms: Some(/*value*/ 5_000),
@@ -227,6 +229,7 @@ async fn terminates_helpers_waiting_for_unsettled_inputs() {
             .execute_to_pending(
                 ExecuteRequest {
                     tool_call_id: "settled".to_string(),
+                    namespace_instructions: HashMap::new(),
                     enabled_tools: Vec::new(),
                     source: source.to_string(),
                     yield_time_ms: None,

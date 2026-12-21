@@ -6,6 +6,7 @@ use codex_code_mode_runtime::InProcessCodeModeSession;
 use codex_code_mode_runtime::NoopCodeModeSessionDelegate;
 use codex_code_mode_runtime::RuntimeResponse;
 use pretty_assertions::assert_eq;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 #[tokio::test]
@@ -18,6 +19,7 @@ async fn array_sort_preserves_element_kinds_after_comparator_mutation() {
         .execute(
             ExecuteRequest {
                 tool_call_id: "call_1".to_string(),
+                namespace_instructions: HashMap::new(),
                 enabled_tools: Vec::new(),
                 source: r#"
 function sortTopTier(values) {

@@ -1,5 +1,6 @@
 //! Real-runtime regressions for bounded output, observation and termination.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -34,6 +35,7 @@ async fn start(session: &InProcessCodeModeSession, source: &str) -> RuntimeRespo
         .execute(
             ExecuteRequest {
                 tool_call_id: "bounded-output".to_owned(),
+                namespace_instructions: HashMap::new(),
                 enabled_tools: Vec::new(),
                 source: source.to_owned(),
                 yield_time_ms: Some(60_000),

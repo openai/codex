@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::time::Duration;
 
 use codex_code_mode_protocol::CellId;
@@ -48,6 +49,7 @@ fn rejects_missing_names_unknown_tool_kinds_and_invalid_json_schemas() {
         execution_id: "execution".to_string(),
         tool_call_id: "call".to_string(),
         source: String::new(),
+        namespace_instructions: HashMap::new(),
         enabled_tools: vec![definition],
         yield_time_ms: None,
         max_output_tokens: None,

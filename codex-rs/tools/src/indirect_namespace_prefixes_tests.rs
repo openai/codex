@@ -100,7 +100,7 @@ fn plain_tools_join_an_existing_functions_group_only_with_a_prefix() {
         assert_eq!(tool.description, original.description);
     }
     let mut flat = original_tools.clone();
-    prefixes.apply_code_mode(&mut flat);
+    prefixes.apply_code_mode(&mut flat, &HashMap::new());
     assert_eq!(flat, original_tools);
 
     // Search coalesces both owners under one header. Both member descriptions are preserved.
@@ -192,7 +192,7 @@ fn flat_tool_descriptions_use_trimmed_namespace_prefixes() {
     let mut tools = [original.clone()];
     IndirectNamespacePrefixes::new(Some(&configured), [], [])
         .unwrap()
-        .apply_code_mode(&mut tools);
+        .apply_code_mode(&mut tools, &HashMap::new());
     assert_eq!(
         tools,
         [ToolDefinition {
@@ -234,7 +234,7 @@ fn matching_prefixes_cover_each_namespace_once() {
         ]);
     IndirectNamespacePrefixes::new(Some(&configured), namespaces, [])
         .unwrap()
-        .apply_code_mode(&mut tools);
+        .apply_code_mode(&mut tools, &HashMap::new());
     let expected = original
         .into_iter()
         .map(|tool| ToolDefinition {

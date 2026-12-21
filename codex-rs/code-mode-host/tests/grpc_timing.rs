@@ -1,5 +1,6 @@
 //! Checks that remote timing measures each observation, not client delays or cell lifetime.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
@@ -66,6 +67,7 @@ async fn execution_timing_includes_javascript_but_excludes_delayed_reads() -> Re
                     "const until = Date.now() + 150; while (Date.now() < until) {{}} \
                      await new Promise(resolve => setTimeout(resolve, 150)); {suffix}"
                 ),
+                namespace_instructions: HashMap::new(),
                 enabled_tools: Vec::new(),
                 yield_time_ms: Some(/*value*/ 5_000),
                 max_output_tokens: Some(/*value*/ 1_000),
@@ -139,6 +141,7 @@ async fn stdio_execution_timing_includes_javascript_but_excludes_delayed_reads()
                      await new Promise(resolve => setTimeout(resolve, 150)); \
                      notify('finished'); {suffix}"
                     ),
+                    namespace_instructions: HashMap::new(),
                     enabled_tools: Vec::new(),
                     yield_time_ms: Some(/*value*/ 5_000),
                     max_output_tokens: Some(/*value*/ 1_000),
@@ -199,6 +202,7 @@ async fn observation_timing_excludes_previous_requests_and_background_time() -> 
                 ExecuteRequest {
                     tool_call_id: "call-1".to_string(),
                     source: "await new Promise(() => {});".to_string(),
+                    namespace_instructions: HashMap::new(),
                     enabled_tools: Vec::new(),
                     yield_time_ms: Some(/*value*/ 200),
                     max_output_tokens: Some(/*value*/ 1_000),

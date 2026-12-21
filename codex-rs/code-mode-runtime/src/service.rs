@@ -107,11 +107,22 @@ impl InProcessCodeModeSession {
         request: ExecuteRequest,
         revision: Option<u64>,
     ) -> Result<runtime::CreateCellRequest, String> {
+        let instructions = request
+            .namespace_instructions
+            .into_iter()
+            .map(|(name, text)| (name, Arc::<str>::from(text)))
+            .collect::<std::collections::HashMap<_, _>>();
         let tools: Vec<EnabledToolMetadata> = request
             .enabled_tools
             .into_iter()
             .map(|tool| EnabledToolMetadata {
                 global_name: normalize_code_mode_identifier(&tool.name),
+                namespace_instructions: tool
+                    .tool_name
+                    .namespace
+                    .as_ref()
+                    .and_then(|name| instructions.get(name))
+                    .cloned(),
                 tool_name: tool.tool_name,
                 description: tool.description,
                 signature: tool.signature,

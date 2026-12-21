@@ -5,6 +5,7 @@ use codex_code_mode_runtime::RuntimeResponse;
 use codex_code_mode_runtime::V8JitMode;
 use codex_code_mode_runtime::initialize_v8;
 use pretty_assertions::assert_eq;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 #[tokio::test]
@@ -16,6 +17,7 @@ async fn code_mode_runs_with_jit_disabled() {
         .execute(
             ExecuteRequest {
                 tool_call_id: "call_1".to_string(),
+                namespace_instructions: HashMap::new(),
                 enabled_tools: Vec::new(),
                 source: "21 * 2;".to_string(),
                 yield_time_ms: None,

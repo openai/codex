@@ -4,10 +4,14 @@ use crate::tools::context::ToolPayload;
 use crate::tools::context::boxed_tool_output;
 use crate::tools::registry::CoreToolRuntime;
 use crate::tools::registry::ToolExecutor;
+use codex_code_mode::ExecuteRequest;
 use codex_prompts::ResolvedModelMessages;
+use codex_tools::CodeModeSchemaOptions;
+use codex_tools::IndirectNamespacePrefixes;
 use codex_tools::ToolName;
 use codex_tools::ToolSpec;
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::ExecContext;
@@ -26,6 +30,7 @@ pub struct CodeModeExecuteHandler {
     spec: ToolSpec,
     catalog_format: codex_code_mode::ToolCatalogFormat,
     nested_tool_specs: Vec<CodeModeNestedTool>,
+    namespace_instructions: HashMap<String, String>,
 }
 
 impl CodeModeExecuteHandler {
@@ -34,11 +39,79 @@ impl CodeModeExecuteHandler {
         nested_tool_specs: Vec<CodeModeNestedTool>,
         catalog_format: codex_code_mode::ToolCatalogFormat,
     ) -> Self {
+        // A connector can supply different guidance per tool, and long server
+        // names can share a truncated namespace. Only share identical text.
+        let mut shared = HashMap::<&str, Option<&str>>::new();
+        for (spec, _) in &nested_tool_specs {
+            if let ToolSpec::Namespace(namespace) = spec.as_ref() {
+                let instructions = namespace.description.trim();
+                let common = shared.entry(&namespace.name).or_insert(Some(instructions));
+                if *common != Some(instructions) {
+                    *common = None;
+                }
+            }
+        }
+        let namespace_instructions = shared
+            .into_iter()
+            .filter_map(|(name, text)| {
+                let text = text.filter(|text| !text.is_empty())?;
+                Some((name.to_owned(), text.to_owned()))
+            })
+            .collect();
         Self {
             spec,
             nested_tool_specs,
             catalog_format,
+            namespace_instructions,
         }
+    }
+
+    fn build_request(
+        &self,
+        tool_call_id: String,
+        code: &str,
+        schema_options: CodeModeSchemaOptions,
+        prefixes: &IndirectNamespacePrefixes<'_>,
+    ) -> Result<ExecuteRequest, FunctionCallError> {
+        let args =
+            codex_code_mode::parse_exec_source(code).map_err(FunctionCallError::RespondToModel)?;
+        let mut enabled_tools = Vec::with_capacity(self.nested_tool_specs.len());
+        for (spec, cached_runtime) in &self.nested_tool_specs {
+            let definitions = prepare_code_mode_tool_definitions(
+                cached_runtime.as_deref(),
+                || Cow::Borrowed(spec.as_ref()),
+                schema_options,
+                self.catalog_format,
+            );
+            let start = enabled_tools.len();
+            match definitions {
+                Cow::Borrowed(definitions) => enabled_tools.extend_from_slice(definitions),
+                Cow::Owned(definitions) => enabled_tools.extend(definitions),
+            }
+            if let ToolSpec::Namespace(namespace) = spec.as_ref()
+                && !self.namespace_instructions.contains_key(&namespace.name)
+                && !namespace.description.trim().is_empty()
+            {
+                for tool in &mut enabled_tools[start..] {
+                    tool.description = codex_code_mode::description_with_instructions(
+                        &tool.description,
+                        tool.signature.as_deref(),
+                        namespace.description.trim(),
+                    );
+                }
+            }
+        }
+        enabled_tools.sort_by(|left, right| left.name.cmp(&right.name));
+        enabled_tools.dedup_by(|left, right| left.name == right.name);
+        prefixes.apply_code_mode(&mut enabled_tools, &self.namespace_instructions);
+        Ok(ExecuteRequest {
+            tool_call_id,
+            enabled_tools,
+            namespace_instructions: self.namespace_instructions.clone(),
+            source: args.code,
+            yield_time_ms: args.yield_time_ms,
+            max_output_tokens: args.max_output_tokens,
+        })
     }
 
     async fn execute(
@@ -50,47 +123,27 @@ impl CodeModeExecuteHandler {
         code: String,
         telemetry: &mut CodeModeToolCallGuard,
     ) -> Result<CodeModeToolOutput, FunctionCallError> {
-        let args =
-            codex_code_mode::parse_exec_source(&code).map_err(FunctionCallError::RespondToModel)?;
         let exec = ExecContext {
             session,
             turn: Arc::clone(&step_context.turn),
         };
-        let schema_options = code_mode_schema_options(&step_context.turn.config);
-        let mut enabled_tools = Vec::with_capacity(self.nested_tool_specs.len());
-        for (spec, cached_runtime) in &self.nested_tool_specs {
-            let definitions = prepare_code_mode_tool_definitions(
-                cached_runtime.as_deref(),
-                || Cow::Borrowed(spec.as_ref()),
-                schema_options,
-                self.catalog_format,
-            );
-            match definitions {
-                Cow::Borrowed(definitions) => enabled_tools.extend_from_slice(definitions),
-                Cow::Owned(definitions) => enabled_tools.extend(definitions),
-            }
-        }
-        enabled_tools.sort_by(|left, right| left.name.cmp(&right.name));
-        enabled_tools.dedup_by(|left, right| left.name == right.name);
         let model_messages = ResolvedModelMessages::from_model(&step_context.settings.model_info);
-        step_context
+        let prefixes = step_context
             .tool_router
             .indirect_namespace_prefixes(model_messages.indirect_description_prefixes())
-            .map_err(|error| FunctionCallError::Fatal(error.to_string()))?
-            .apply_code_mode(&mut enabled_tools);
+            .map_err(|error| FunctionCallError::Fatal(error.to_string()))?;
+        let request = self.build_request(
+            call_id.clone(),
+            &code,
+            code_mode_schema_options(&step_context.turn.config),
+            &prefixes,
+        )?;
+        let source = request.source.clone();
+        let max_output_tokens = request.max_output_tokens;
         let started_at = std::time::Instant::now();
         let code_mode = &exec.session.services.code_mode_service;
         let started_cell = code_mode
-            .execute(
-                codex_code_mode::ExecuteRequest {
-                    tool_call_id: call_id.clone(),
-                    enabled_tools,
-                    source: args.code.clone(),
-                    yield_time_ms: args.yield_time_ms,
-                    max_output_tokens: args.max_output_tokens,
-                },
-                Arc::clone(&step_context),
-            )
+            .execute(request, Arc::clone(&step_context))
             .await
             .map_err(FunctionCallError::RespondToModel)?;
         let cell_id = started_cell.cell_id.clone();
@@ -118,7 +171,7 @@ impl CodeModeExecuteHandler {
                 exec.turn.sub_id.as_str(),
                 runtime_cell_id.as_str(),
                 call_id.as_str(),
-                args.code.as_str(),
+                source.as_str(),
             );
         let starting = code_mode
             .dispatch_broker
@@ -157,7 +210,7 @@ impl CodeModeExecuteHandler {
         Ok(handle_runtime_response(
             &step_context.settings.model_info,
             response,
-            args.max_output_tokens,
+            max_output_tokens,
             code_mode.output_truncation(),
             wall_time,
             exec.turn.config.code_mode.experimental_show_cell_overhead,
@@ -248,3 +301,7 @@ impl CoreToolRuntime for CodeModeExecuteHandler {
         matches!(payload, ToolPayload::Custom { .. })
     }
 }
+
+#[cfg(test)]
+#[path = "execute_handler_tests.rs"]
+mod tests;

@@ -121,6 +121,7 @@ impl CodeModeSessionDelegate for SelfCancellingToolDelegate {
 fn request(source: &str) -> ExecuteRequest {
     ExecuteRequest {
         tool_call_id: "call-1".to_string(),
+        namespace_instructions: HashMap::new(),
         enabled_tools: Vec::new(),
         source: source.to_string(),
         yield_time_ms: Some(/*value*/ 5_000),
@@ -1691,6 +1692,45 @@ async fn grpc_preserves_structured_all_tools_metadata() -> Result<()> {
                 "description": ""
             }
         ])
+    );
+    session.shutdown().await.map_err(anyhow::Error::msg)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn grpc_inserts_namespace_instructions_before_legacy_declarations() -> Result<()> {
+    let host = HostHarness::start("grpc://127.0.0.1:0").await?;
+    let provider = GrpcCodeModeSessionProvider::new(host.endpoint);
+    let session = provider
+        .create_session()
+        .await
+        .map_err(anyhow::Error::msg)?;
+    let mut request = request("text(ALL_TOOLS[0].description);");
+    let legacy = ToolDefinition {
+        tool_name: ToolName::namespaced("sample", "lookup"),
+        description: "Look up a record.".into(),
+        ..tool("sample__lookup")
+    };
+    let mut inline = legacy.clone();
+    inline.description.push_str("\n\nShared instructions.");
+    let render = |tool| {
+        codex_code_mode_protocol::augment_tool_definition(
+            tool,
+            codex_code_mode_protocol::SchemaComposition::Legacy,
+        )
+    };
+    request.enabled_tools = vec![render(legacy)];
+    request
+        .namespace_instructions
+        .insert("sample".into(), "Shared instructions.".into());
+    let actual = execute(&session, request, Arc::new(NoopCodeModeSessionDelegate)).await?;
+    assert_eq!(
+        actual,
+        text_response(
+            "1",
+            &render(inline).description,
+            actual.code_mode_host_duration()
+        )
     );
     session.shutdown().await.map_err(anyhow::Error::msg)?;
     Ok(())

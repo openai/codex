@@ -95,7 +95,11 @@ impl SessionInner {
         );
         let trace = codex_otel::span_w3c_trace_context(&execute_span);
         let admission = self.catalog.as_ref().and_then(|cache| {
-            crate::tool_catalog::CatalogAdmission::prepare(cache, &request.enabled_tools)
+            crate::tool_catalog::CatalogAdmission::prepare(
+                cache,
+                &request.enabled_tools,
+                &request.namespace_instructions,
+            )
         });
         let mut request = conversion::execute_request(&self.id, execution_id.clone(), request)?;
         self.state
@@ -106,7 +110,11 @@ impl SessionInner {
             request.catalog_revision = Some(admission.revision());
             if admission.reuses_catalog() {
                 request.enabled_tools.clear();
+                request.namespace_instructions.clear();
             }
+        }
+        if !self.supports_namespace_instructions {
+            conversion::inline_namespace_instructions(&mut request);
         }
         let ownership = ExecutionOwnership {
             session: Arc::clone(self),

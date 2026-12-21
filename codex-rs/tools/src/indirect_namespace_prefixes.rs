@@ -9,6 +9,7 @@ use codex_protocol::DEFAULT_FUNCTION_NAMESPACE;
 use codex_protocol::openai_models::IndirectDescriptionPrefixes;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::collections::HashMap;
 use std::collections::btree_map::Entry;
 
 /// Conflicting catalog selectors for the same namespace, without including their prompt text.
@@ -101,12 +102,28 @@ impl<'a> IndirectNamespacePrefixes<'a> {
 
     /// ALL_TOOLS is flat, so each entry carries its namespace's guidance.
     /// Its eventual model-visible output is subject to normal tool-output truncation.
-    pub fn apply_code_mode(&self, tools: &mut [ToolDefinition]) {
+    pub fn apply_code_mode(
+        &self,
+        tools: &mut [ToolDefinition],
+        namespace_instructions: &HashMap<String, String>,
+    ) {
         if self.prefixes.is_empty() {
             return;
         }
         for tool in tools {
-            self.apply_code_mode_description(&tool.tool_name, &mut tool.description);
+            let Some(prefix) = self.flat_prefix(&tool.tool_name) else {
+                continue;
+            };
+            // Shared instructions still count as a nonempty description for
+            // prefix spacing, even though the host appends them later.
+            if tool.description.is_empty()
+                && let Some(namespace) = &tool.tool_name.namespace
+                && namespace_instructions.contains_key(namespace)
+            {
+                tool.description = format!("{prefix}\n\n");
+            } else {
+                prepend(prefix, &mut tool.description);
+            }
         }
     }
 

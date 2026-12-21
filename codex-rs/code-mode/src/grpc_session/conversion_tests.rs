@@ -22,6 +22,7 @@ use super::wait_outcome;
 fn execute_request_preserves_tool_schemas_namespaces_and_limits() {
     let request = ExecuteRequest {
         tool_call_id: "outer".to_string(),
+        namespace_instructions: [("work".into(), "Shared guidance.".into())].into(),
         enabled_tools: vec![ToolDefinition {
             name: "search".to_string(),
             tool_name: ToolName::namespaced("work", "search"),
@@ -45,6 +46,7 @@ fn execute_request_preserves_tool_schemas_namespaces_and_limits() {
             execution_id: "execution".to_string(),
             tool_call_id: "outer".to_string(),
             source: "text('hello')".to_string(),
+            namespace_instructions: [("work".into(), "Shared guidance.".into())].into(),
             enabled_tools: vec![grpc::ToolDefinition {
                 name: "search".to_string(),
                 tool_name: Some(grpc::ToolName {
@@ -60,6 +62,50 @@ fn execute_request_preserves_tool_schemas_namespaces_and_limits() {
             yield_time_ms: Some(25),
             max_output_tokens: Some(128),
         })
+    );
+}
+
+#[test]
+fn older_hosts_receive_inline_guidance_in_both_catalog_formats() {
+    let definition = |name: &str| ToolDefinition {
+        name: format!("work__{name}"),
+        tool_name: ToolName::namespaced("work", name),
+        description: format!("Read {name}"),
+        kind: CodeModeToolKind::Function,
+        signature: None,
+        input_schema: None,
+        input_schema_max_bytes: None,
+        output_schema: None,
+    };
+    let mut structured = definition("files");
+    structured.signature = Some("work__files(args: {}): Promise<unknown>;".into());
+    let legacy = codex_code_mode_protocol::augment_tool_definition(
+        definition("messages"),
+        codex_code_mode_protocol::SchemaComposition::Legacy,
+    );
+    let mut request = execute_request(
+        "session",
+        "execution".into(),
+        ExecuteRequest {
+            tool_call_id: "outer".into(),
+            enabled_tools: vec![structured, legacy],
+            namespace_instructions: [("work".into(), "Shared guidance.".into())].into(),
+            source: "text(ALL_TOOLS)".into(),
+            yield_time_ms: None,
+            max_output_tokens: None,
+        },
+    )
+    .unwrap();
+    super::inline_namespace_instructions(&mut request);
+    assert!(request.namespace_instructions.is_empty());
+    assert_eq!(
+        request.enabled_tools[0].description,
+        "Read files\n\nShared guidance."
+    );
+    assert!(
+        request.enabled_tools[1]
+            .description
+            .starts_with("Read messages\n\nShared guidance.\n\nexec tool declaration:")
     );
 }
 

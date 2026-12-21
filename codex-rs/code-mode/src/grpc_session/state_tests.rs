@@ -3,6 +3,7 @@ use codex_code_mode_protocol::NoopCodeModeSessionDelegate;
 use codex_code_mode_protocol::grpc;
 use codex_code_mode_protocol::host::MAX_PENDING_DELEGATE_CALLS;
 use pretty_assertions::assert_eq;
+use std::collections::HashMap;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -16,6 +17,7 @@ fn request(execution_id: &str) -> grpc::ExecuteRequest {
         execution_id: execution_id.to_string(),
         tool_call_id: "call".to_string(),
         source: String::new(),
+        namespace_instructions: HashMap::new(),
         enabled_tools: vec![grpc::ToolDefinition {
             name: "tool".to_string(),
             tool_name: Some(grpc::ToolName {

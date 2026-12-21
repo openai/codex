@@ -1,5 +1,6 @@
 //! Real stdio callbacks retain each execution's context after it yields.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -125,6 +126,7 @@ async fn stdio_callbacks_preserve_context_across_overlapping_yielded_cells() {
                 .execute(
                     ExecuteRequest {
                         tool_call_id: format!("call-{sequence}"),
+                        namespace_instructions: HashMap::new(),
                         enabled_tools: vec![ToolDefinition {
                             name: "gate".to_string(),
                             tool_name: ToolName::plain("gate"),

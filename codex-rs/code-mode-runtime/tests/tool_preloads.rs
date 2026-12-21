@@ -1,5 +1,6 @@
 //! Each session selects its helpers independently and exposes them only with their tools.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::PoisonError;
@@ -79,6 +80,7 @@ async fn execute(
         .execute(
             ExecuteRequest {
                 tool_call_id: "test".to_string(),
+                namespace_instructions: HashMap::new(),
                 enabled_tools: tools,
                 source: source.to_string(),
                 yield_time_ms: None,
@@ -145,6 +147,7 @@ async fn preloads_follow_the_session_and_the_current_cells_tool_binding() {
             .execute(
                 ExecuteRequest {
                     tool_call_id: name.to_string(),
+                    namespace_instructions: HashMap::new(),
                     enabled_tools: vec![ToolDefinition {
                         name: name.to_string(),
                         tool_name: ToolName::plain(name),

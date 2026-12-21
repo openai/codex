@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::callbacks::audio_callback;
@@ -169,12 +170,40 @@ fn build_all_tools_value<'s>(
     let signature_key = v8::String::new(scope, "signature")
         .ok_or_else(|| "failed to allocate ALL_TOOLS signature key".to_string())?;
 
+    // Keep a single V8 string per namespace. Concatenation lets V8 share the
+    // instructions while preserving the original, searchable description.
+    let mut instructions = HashMap::new();
     for tool in enabled_tools {
         let item = v8::Object::new(scope);
         let name = v8::String::new(scope, &tool.global_name)
             .ok_or_else(|| "failed to allocate ALL_TOOLS name".to_string())?;
-        let description = v8::String::new(scope, &tool.description)
-            .ok_or_else(|| "failed to allocate ALL_TOOLS description".to_string())?;
+        let description = if let (Some(namespace), Some(guidance)) = (
+            tool.tool_name.namespace.as_deref(),
+            tool.namespace_instructions.as_deref(),
+        ) {
+            let shared = *instructions
+                .entry(namespace)
+                .or_insert_with(|| v8::String::new(scope, &format!("\n\n{guidance}")));
+            let (text, declaration) = codex_code_mode_protocol::split_tool_declaration(
+                &tool.description,
+                tool.signature.as_deref(),
+            );
+            let text = v8::String::new(scope, text)
+                .ok_or_else(|| "failed to allocate ALL_TOOLS description".to_string())?;
+            let shared =
+                shared.ok_or_else(|| "failed to allocate namespace instructions".to_string())?;
+            let combined = v8::String::concat(scope, text, shared)
+                .ok_or_else(|| "failed to append namespace instructions".to_string())?;
+            if declaration.is_empty() {
+                Some(combined)
+            } else {
+                v8::String::new(scope, declaration)
+                    .and_then(|suffix| v8::String::concat(scope, combined, suffix))
+            }
+        } else {
+            v8::String::new(scope, &tool.description)
+        }
+        .ok_or_else(|| "failed to allocate ALL_TOOLS description".to_string())?;
 
         if item.create_data_property(scope, name_key.into(), name.into()) != Some(true) {
             return Err("failed to set ALL_TOOLS name".to_string());

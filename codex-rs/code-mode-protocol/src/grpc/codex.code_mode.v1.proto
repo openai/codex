@@ -99,6 +99,8 @@ message SessionOpened {
   bool supports_catalog_revision = 3;
   // Whether the host exposes a separate signature on ALL_TOOLS entries.
   bool supports_tool_catalog_signature = 4;
+  // Older hosts need namespace guidance inline in each tool description.
+  bool supports_namespace_instructions = 5;
 }
 
 message CloseSessionRequest {
@@ -215,6 +217,8 @@ message ExecuteRequest {
   optional uint64 max_output_tokens = 7;
   // Nonempty enabled_tools installs a session-local revision. Empty references it.
   optional uint64 catalog_revision = 8;
+  // Part of the catalog. Omitted when referencing an admitted revision.
+  map<string, string> namespace_instructions = 9;
 }
 
 message ExecuteEvent {

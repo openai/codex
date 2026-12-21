@@ -37,6 +37,7 @@ pub(super) fn execute_request(
         execution_id,
         tool_call_id: request.tool_call_id,
         source: request.source,
+        namespace_instructions: request.namespace_instructions,
         enabled_tools: request
             .enabled_tools
             .into_iter()
@@ -49,6 +50,25 @@ pub(super) fn execute_request(
             .transpose()
             .map_err(|error| format!("invalid code-mode output token limit: {error}"))?,
     })
+}
+
+/// Keep older hosts' catalog entries self-contained, including deferred tools.
+pub(super) fn inline_namespace_instructions(request: &mut grpc::ExecuteRequest) {
+    for tool in &mut request.enabled_tools {
+        if let Some(namespace) = tool
+            .tool_name
+            .as_ref()
+            .and_then(|name| name.namespace.as_ref())
+            && let Some(instructions) = request.namespace_instructions.get(namespace)
+        {
+            tool.description = codex_code_mode_protocol::description_with_instructions(
+                &tool.description,
+                tool.signature.as_deref(),
+                instructions,
+            );
+        }
+    }
+    request.namespace_instructions.clear();
 }
 
 fn tool_definition(definition: ToolDefinition) -> Result<grpc::ToolDefinition, String> {
