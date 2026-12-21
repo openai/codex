@@ -180,14 +180,19 @@ async fn streaming_limit_counts_across_chunks_and_terminates_on_error() {
     });
     let mut request = Request::new(Method::GET, url);
     request.response_body_limit_bytes = Some(6);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
     let mut response = transport()
-        .stream(request)
+        .stream_with_deadline(request, Some(deadline))
         .await
         .expect("stream should open before the body limit is reached");
     assert_eq!(
         response.bytes.next().await.unwrap().unwrap(),
         Bytes::from_static(b"part"),
     );
+    // The setup deadline must not expire an already open stream.
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(2)).await;
+    tokio::time::resume();
     continue_tx.send(()).expect("release the second chunk");
     let error = response
         .bytes
@@ -234,6 +239,44 @@ async fn preserves_http_failures_within_the_limit() {
                 ])),
                 Some("denied".to_string()),
             ),
+        );
+    }
+}
+
+#[tokio::test]
+async fn stream_open_timeout_preserves_status_when_the_error_body_stalls() {
+    for limit in [None, Some(64)] {
+        let (finish, wait) = std::sync::mpsc::channel();
+        let (url, server) = start_server(move |connection| {
+            connection.write_all(
+                b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Bearer\r\nContent-Length: 8\r\n\r\npart",
+            ).unwrap();
+            wait.recv_timeout(Duration::from_secs(5)).unwrap();
+        });
+        let mut request = Request::new(Method::GET, url);
+        request.response_body_limit_bytes = limit;
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(500);
+        let result = transport()
+            .stream_with_deadline(request, Some(deadline))
+            .await;
+        finish.send(()).unwrap();
+        server.join().unwrap();
+        let Err(TransportError::Http {
+            status,
+            headers: Some(headers),
+            body,
+            ..
+        }) = result
+        else {
+            panic!("an incomplete diagnostic body should preserve the HTTP error");
+        };
+        assert_eq!(
+            (status, &headers[http::header::WWW_AUTHENTICATE], body),
+            (
+                StatusCode::UNAUTHORIZED,
+                &http::HeaderValue::from_static("Bearer"),
+                None
+            )
         );
     }
 }

@@ -3742,7 +3742,7 @@
           "type": "boolean"
         },
         "stream_idle_timeout_ms": {
-          "description": "Idle timeout (in milliseconds) to wait for activity on a streaming response before treating the connection as lost.",
+          "description": "Maximum time (in milliseconds) to wait for activity on a streaming response. For Responses over HTTP, this also limits the total time per attempt to upload the request, wait for headers, and read any error body.",
           "format": "uint64",
           "minimum": 0.0,
           "type": "integer"

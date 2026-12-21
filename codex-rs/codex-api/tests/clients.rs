@@ -161,7 +161,7 @@ fn provider(name: &str) -> Provider {
             retry_5xx: false,
             retry_transport: true,
         },
-        stream_idle_timeout: Duration::from_millis(10),
+        stream_idle_timeout: Duration::from_secs(5),
     }
 }
 
@@ -591,6 +591,35 @@ async fn responses_retry_keeps_tool_results_and_redirect_omits_them() -> Result<
             assert_eq!(actual.headers.contains_key(AUTHORIZATION), authenticated);
         }
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn streaming_client_times_out_waiting_for_response_headers() -> Result<()> {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_delay(Duration::from_secs(2))
+                .set_body_raw("", "text/event-stream"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let mut provider = provider("openai");
+    provider.base_url = server.uri();
+    provider.retry.max_attempts = 0;
+    provider.stream_idle_timeout = Duration::from_millis(250);
+    let transport =
+        codex_client::ReqwestTransport::from_http_client(HttpClientBuilder::new().build_direct()?);
+    let client = ResponsesClient::new(transport, provider, Arc::new(NoAuth));
+    let result = client
+        .stream_request(sampling_request(vec![]), ResponsesOptions::default())
+        .await;
+    assert!(matches!(
+        result,
+        Err(ApiError::Transport(TransportError::Timeout))
+    ));
     Ok(())
 }
 

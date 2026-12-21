@@ -219,8 +219,9 @@ pub struct ModelProviderInfo {
     pub request_max_retries: Option<u64>,
     /// Number of times to retry reconnecting a dropped streaming response before failing.
     pub stream_max_retries: Option<u64>,
-    /// Idle timeout (in milliseconds) to wait for activity on a streaming response before treating
-    /// the connection as lost.
+    /// Maximum time (in milliseconds) to wait for activity on a streaming response.
+    /// For Responses over HTTP, this also limits the total time per attempt to upload
+    /// the request, wait for headers, and read any error body.
     pub stream_idle_timeout_ms: Option<u64>,
     /// Maximum time (in milliseconds) to wait for a websocket connection attempt before treating
     /// it as failed.

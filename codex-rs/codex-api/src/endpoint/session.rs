@@ -151,7 +151,10 @@ impl<T: HttpTransport> EndpointSession<T> {
                     if let Some(telemetry) = &self.request_telemetry {
                         telemetry.on_dispatch();
                     }
-                    transport.stream(req).await
+                    // The request timeout would also interrupt a healthy, long-running SSE body.
+                    let deadline =
+                        tokio::time::Instant::now().checked_add(self.provider.stream_idle_timeout);
+                    transport.stream_with_deadline(req, deadline).await
                 }
             },
         )

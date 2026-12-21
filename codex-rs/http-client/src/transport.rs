@@ -2,6 +2,7 @@
 //!
 //! Each request's limit applies to observed body bytes, including unsuccessful responses;
 //! declared content lengths are only an additional early-rejection check.
+//! A stream opening deadline ends at successful headers, or after reading an error body.
 
 use crate::HttpResponse;
 use crate::RouteAwareClientPool;
@@ -22,6 +23,7 @@ use futures::stream::BoxStream;
 use http::HeaderMap;
 use http::Method;
 use http::StatusCode;
+use tokio::time::Instant;
 use tracing::Level;
 use tracing::enabled;
 use tracing::trace;
@@ -52,6 +54,27 @@ pub trait HttpTransport: Send + Sync {
         &self,
         req: Request,
     ) -> impl std::future::Future<Output = Result<StreamResponse, TransportError>> + Send;
+
+    /// Bounds stream setup without limiting the lifetime of a successful response body.
+    fn stream_with_deadline(
+        &self,
+        req: Request,
+        deadline: Option<Instant>,
+    ) -> impl Future<Output = Result<StreamResponse, TransportError>> + Send {
+        before_deadline(deadline, self.stream(req))
+    }
+}
+
+async fn before_deadline<T>(
+    deadline: Option<Instant>,
+    operation: impl Future<Output = Result<T, TransportError>>,
+) -> Result<T, TransportError> {
+    match deadline {
+        Some(deadline) => tokio::time::timeout_at(deadline, operation)
+            .await
+            .map_err(|_| TransportError::Timeout)?,
+        None => operation.await,
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -242,33 +265,47 @@ impl HttpTransport for ReqwestTransport {
     }
 
     async fn stream(&self, req: Request) -> Result<StreamResponse, TransportError> {
+        self.stream_with_deadline(req, /*deadline*/ None).await
+    }
+
+    async fn stream_with_deadline(
+        &self,
+        req: Request,
+        deadline: Option<Instant>,
+    ) -> Result<StreamResponse, TransportError> {
         self.trace_request(&req);
 
         let url = req.url.clone();
         let response_body_limit_bytes = req.response_body_limit_bytes;
-        let resp = self.send(req).await?;
+        let resp = before_deadline(deadline, self.send(req)).await?;
         let status = resp.status();
         let headers = resp.headers().clone();
         if !status.is_success() {
             let retry_after = RetryAfter::from_headers(&headers);
             let body = match response_body_limit_bytes {
-                Some(max_bytes) => match bounded_response_bytes(resp, max_bytes).await {
-                    Ok(bytes) => {
-                        // Reuse the unbounded path's charset, BOM and replacement decoding,
-                        // but only after the body has passed the byte limit.
-                        let mut buffered = http::Response::new(bytes);
-                        *buffered.headers_mut() = headers.clone();
-                        reqwest::Response::from(buffered).text().await.ok()
+                Some(max_bytes) => {
+                    match before_deadline(deadline, bounded_response_bytes(resp, max_bytes)).await {
+                        Ok(bytes) => {
+                            // Reuse the unbounded path's charset, BOM and replacement decoding,
+                            // but only after the body has passed the byte limit.
+                            let mut buffered = http::Response::new(bytes);
+                            *buffered.headers_mut() = headers.clone();
+                            reqwest::Response::from(buffered).text().await.ok()
+                        }
+                        Err(
+                            error @ (TransportError::ResponseTooLarge { .. }
+                            | TransportError::Policy(_)),
+                        ) => return Err(error),
+                        // A failed diagnostic body must not hide HTTP auth or retry semantics.
+                        Err(_) => None,
                     }
-                    Err(
-                        error @ (TransportError::ResponseTooLarge { .. }
-                        | TransportError::Policy(_)),
-                    ) => return Err(error),
-                    // A failed diagnostic body must not hide HTTP auth or retry semantics.
-                    Err(_) => None,
-                },
-                None => match resp.text().await {
-                    Err(crate::HttpError::Policy(denied)) => return Err(denied.into()),
+                }
+                None => match before_deadline(deadline, async {
+                    resp.text().await.map_err(Self::map_error)
+                })
+                .await
+                {
+                    Err(error @ TransportError::Policy(_)) => return Err(error),
                     body => body.ok(),
                 },
             };
