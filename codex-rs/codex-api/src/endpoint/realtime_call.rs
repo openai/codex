@@ -6,6 +6,7 @@ use crate::endpoint::session::EndpointSession;
 use crate::error::ApiError;
 use crate::provider::Provider;
 use bytes::Bytes;
+use codex_client::EncodedJsonBody;
 use codex_client::HttpTransport;
 use codex_client::Request;
 use codex_client::RequestBody;
@@ -24,6 +25,7 @@ use tracing::instrument;
 
 const MULTIPART_BOUNDARY: &str = "codex-realtime-call-boundary";
 const MULTIPART_CONTENT_TYPE: &str = "multipart/form-data; boundary=codex-realtime-call-boundary";
+const LOCAL_VOICE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(/*secs*/ 20);
 
 pub struct RealtimeCallClient<T: HttpTransport> {
     session: EndpointSession<T>,
@@ -131,6 +133,43 @@ impl<T: HttpTransport> RealtimeCallClient<T> {
         let call_id = decode_call_id_from_location(&resp.headers)?;
 
         Ok(RealtimeCallResponse { sdp, call_id })
+    }
+
+    /// Create one fresh WebRTC connection. Core attaches only after we have a valid Live ID.
+    pub async fn create_local_voice(
+        &self,
+        sdp: String,
+        thread_id: &str,
+        model: &str,
+        headers: HeaderMap,
+    ) -> Result<RealtimeCallResponse, ApiError> {
+        let mut body = EncodedJsonBody::encode(&serde_json::json!({
+            "app": {"product":"codex", "execution_variant":"local", "thread_id":thread_id, "model":model},
+            "transport": {"type":"webrtc", "sdp":sdp},
+        }))
+        .map_err(|_| ApiError::Stream("Voice call activation failed".into()))?;
+        // Keep ICE credentials out of Debug output even when HTTP tracing is disabled.
+        body.omit_from_logs();
+        let response = self
+            .session
+            .execute_with(
+                Method::POST,
+                "voice/connections",
+                headers,
+                /*body*/ None,
+                |request| {
+                    request.body = Some(RequestBody::EncodedJson(body.clone()));
+                    request.timeout = Some(LOCAL_VOICE_TIMEOUT);
+                },
+            )
+            .await
+            .map_err(|err| match err {
+                ApiError::Transport(codex_client::TransportError::Timeout) => {
+                    ApiError::Stream("Voice call activation timed out".into())
+                }
+                _ => ApiError::Stream("Voice call activation failed".into()),
+            })?;
+        decode_local_voice_answer(&response.body)
     }
 
     pub async fn create_with_session_and_headers(
@@ -254,6 +293,33 @@ fn realtime_session_json(session_config: RealtimeSessionConfig) -> Result<Value,
         .map_err(|err| ApiError::Stream(format!("failed to encode realtime call session: {err}")))
 }
 
+fn decode_local_voice_answer(body: &[u8]) -> Result<RealtimeCallResponse, ApiError> {
+    let invalid = || ApiError::Stream("Invalid voice call answer".into());
+    let answer: Value = serde_json::from_slice(body).map_err(|_| invalid())?;
+    if answer["transport"]["type"] != "webrtc" {
+        return Err(invalid());
+    }
+    let call_id = answer["call_id"]
+        .as_str()
+        .filter(|id| {
+            id.strip_prefix("live_")
+                .is_some_and(|suffix| !suffix.is_empty())
+                && id.len() <= 256
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        })
+        .ok_or_else(invalid)?;
+    let sdp = answer["transport"]["sdp"]
+        .as_str()
+        .filter(|sdp| !sdp.trim().is_empty() && sdp.len() <= 64 * 1024)
+        .ok_or_else(invalid)?;
+    Ok(RealtimeCallResponse {
+        call_id: call_id.into(),
+        sdp: sdp.into(),
+    })
+}
+
 fn decode_sdp_response(body: &[u8]) -> Result<String, ApiError> {
     String::from_utf8(body.to_vec()).map_err(|err| {
         ApiError::Stream(format!(
@@ -314,6 +380,103 @@ mod tests {
     use pretty_assertions::assert_eq;
     use std::sync::Mutex;
     use std::time::Duration;
+
+    #[tokio::test]
+    async fn local_voice_redacts_the_offer_without_changing_the_wire_request() {
+        let transport = CapturingTransport::new();
+        let client = RealtimeCallClient::new(
+            transport.clone(),
+            provider("https://example.com"),
+            Arc::new(DummyAuth),
+        );
+        let offer = "v=0\r\na=ice-pwd:synthetic-password\r\n";
+        client
+            .create_local_voice(offer.into(), "thread", "model", HeaderMap::new())
+            .await
+            .expect_err("the capturing transport returns raw SDP instead of a Live answer");
+
+        let request = transport.last_request.lock().unwrap().take().unwrap();
+        let mut expected = request.clone();
+        expected.body = Some(RequestBody::Json(serde_json::json!({
+            "app": {"product": "codex", "execution_variant": "local", "thread_id": "thread", "model": "model"},
+            "transport": {"type": "webrtc", "sdp": offer},
+        })));
+        let wire = expected.prepare_body_for_send().unwrap();
+        let prepared = request.clone().into_prepared().unwrap();
+        for req in [request, prepared] {
+            assert!(!format!("{req:?}").contains("synthetic-password"));
+            assert_eq!(req.prepare_body_for_send().unwrap(), wire);
+        }
+    }
+
+    #[tokio::test]
+    async fn local_voice_times_out_after_one_post_when_the_answer_stalls() {
+        use codex_http_client::ClientRouteClass;
+        use codex_http_client::HttpClientFactory;
+        use codex_http_client::OutboundProxyPolicy;
+        use codex_http_client::ReqwestTransport;
+        use tokio::io::AsyncBufReadExt;
+        use tokio::io::AsyncWriteExt;
+        use tokio::io::BufReader;
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let factory = HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault);
+        let transport = ReqwestTransport::from_http_client(
+            factory.build_client(&url, ClientRouteClass::Api).unwrap(),
+        );
+        // Match the CLI's no-retry policy for non-idempotent offers.
+        let mut provider = provider(&url);
+        provider.retry.max_attempts = 0;
+        let client = RealtimeCallClient::new(transport, provider, Arc::new(DummyAuth));
+        let call = client.create_local_voice("offer".into(), "thread", "model", HeaderMap::new());
+        tokio::pin!(call);
+        let start_answer = async {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut line = String::new();
+            BufReader::new(&mut stream)
+                .read_line(&mut line)
+                .await
+                .unwrap();
+            assert_eq!(line, "POST /voice/connections HTTP/1.1\r\n");
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{")
+                .await
+                .unwrap();
+            stream
+        };
+        let _open_stream = tokio::select! {
+            stream = start_answer => stream,
+            _ = &mut call => panic!("call ended before the gateway started its answer"),
+        };
+        // Keep the partially written body open while the request deadline expires.
+        tokio::time::pause();
+        tokio::select! {
+            _ = listener.accept() => panic!("a stalled answer must not replay the offer"),
+            _ = tokio::time::sleep(LOCAL_VOICE_TIMEOUT + Duration::from_secs(/*secs*/ 1)) => {
+                panic!("the POST must have a deadline");
+            }
+            result = call => {
+                assert_eq!(result.unwrap_err().to_string(), "stream error: Voice call activation timed out");
+            }
+        }
+    }
+
+    #[test]
+    fn local_voice_requires_a_live_id_and_webrtc_answer() {
+        let transport = serde_json::json!({"type": "webrtc", "sdp": "v=answer"});
+        for answer in [
+            serde_json::json!({"session": {"id": "live_nested"}, "transport": transport}),
+            serde_json::json!({"call_id": "rtc_old", "transport": transport}),
+            serde_json::json!({"call_id": "live_", "transport": transport}),
+            serde_json::json!({"call_id": "live_a/b", "transport": transport}),
+            serde_json::json!({"call_id": "live_a", "transport": {"type": "ws", "sdp": "v=answer"}}),
+            serde_json::json!({"call_id": "live_a", "transport": {"type": "webrtc", "sdp": " "}}),
+        ] {
+            assert!(decode_local_voice_answer(answer.to_string().as_bytes()).is_err());
+        }
+    }
 
     #[derive(Clone)]
     struct CapturingTransport {

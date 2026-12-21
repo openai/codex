@@ -35,6 +35,7 @@ pub(super) struct ExistingCallAttachment {
     pub(super) http_client_factory: HttpClientFactory,
     pub(super) sideband_base_url: String,
     pub(super) session_config: RealtimeSessionConfig,
+    pub(super) should_include_local_history: bool,
     pub(super) call_id: String,
     pub(super) extra_headers: HeaderMap,
     pub(super) input_channels: RealtimeInputChannels,
@@ -57,6 +58,7 @@ pub(super) async fn attach(attachment: ExistingCallAttachment) -> CodexResult<Jo
         http_client_factory,
         sideband_base_url,
         session_config,
+        should_include_local_history,
         call_id,
         extra_headers,
         input_channels,
@@ -112,6 +114,16 @@ pub(super) async fn attach(attachment: ExistingCallAttachment) -> CodexResult<Jo
         .await?
         .map_err(map_api_error)?;
 
+    // Send history before starting the input task so reconnects never replay it.
+    let mut session_config = session_config;
+    if should_include_local_history {
+        connection
+            .send_session_history(&session_config.initial_items)
+            .or_cancel(&attachment_cancellation)
+            .await?
+            .map_err(map_api_error)?;
+        session_config.initial_items.clear();
+    }
     Ok(spawn_webrtc_sideband_input_task(
         RealtimeWebrtcSidebandInputTask {
             client,

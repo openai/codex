@@ -24,6 +24,7 @@ impl AppServerSession {
         thread_id: ThreadId,
         call_id: String,
         voice_session_id: Uuid,
+        is_live_ga: bool,
     ) -> Result<()> {
         let request_id = self.next_request_id();
         let _: ThreadRealtimeStartResponse = self
@@ -34,7 +35,7 @@ impl AppServerSession {
                     thread_id: thread_id.to_string(),
                     client_managed_handoffs: Some(true),
                     delegation_ack_filler: None,
-                    flush_transcript_tail_on_session_end: None,
+                    flush_transcript_tail_on_session_end: is_live_ga.then_some(true),
                     codex_responses_as_items: None,
                     codex_response_item_prefix: None,
                     codex_response_handoff_mode: None,
@@ -52,6 +53,7 @@ impl AppServerSession {
                     transport: Some(ThreadRealtimeStartTransport::ExistingCall {
                         // The TUI owns the peer connection and has already negotiated this call.
                         call_id,
+                        use_voice_backend_observer: is_live_ga,
                     }),
                     version: Some(RealtimeConversationVersion::V3),
                 },

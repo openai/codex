@@ -2,6 +2,7 @@
 mod network;
 
 use super::*;
+use codex_realtime_webrtc::CallBootstrap;
 use pretty_assertions::assert_eq;
 use tokio::sync::mpsc;
 use webrtc::data_channel::RTCDataChannelState;
@@ -49,7 +50,10 @@ async fn negotiates_after_early_packet_loss_and_slow_tcp_connect() {
 }
 
 async fn check_negotiation(runtime: Arc<dyn webrtc::runtime::Runtime>) {
-    for tcp in [false, true] {
+    for (tcp, bootstrap) in [false, true].into_iter().flat_map(|tcp| {
+        let live = CallBootstrap::new("fixture-thread", "fixture-model");
+        [(tcp, None), (tcp, Some(live))]
+    }) {
         timeout(Duration::from_secs(/*secs*/ 30), async {
             let (sender, mut channels) = mpsc::channel(/*buffer*/ 1);
             let gathered = Arc::new(Notify::new());
@@ -87,8 +91,9 @@ async fn check_negotiation(runtime: Arc<dyn webrtc::runtime::Runtime>) {
             for _ in candidates.len()..MAX_REMOTE_CANDIDATES {
                 answer.push_str(&format!("{}\r\n", candidates[0]));
             }
+            let expected = bootstrap.as_ref().map(CallBootstrap::event);
             let outcome = local
-                .apply_answer(answer)
+                .apply_answer_with_bootstrap(answer, bootstrap)
                 .await
                 .unwrap_or_else(|error| panic!("tcp={tcp}: {error}"));
             assert_eq!(outcome, super::AnswerOutcome::Ready);
@@ -100,6 +105,21 @@ async fn check_negotiation(runtime: Arc<dyn webrtc::runtime::Runtime>) {
                 ),
                 ("oai-events".into(), true)
             );
+            // The ordered channel delivers every send from apply_answer before this marker.
+            let marker = "answer complete";
+            local.data_channel.send_text(marker).await.unwrap();
+            for event in expected.as_deref().into_iter().chain([marker]) {
+                loop {
+                    match channel.poll().await {
+                        Some(DataChannelEvent::OnOpen) => continue,
+                        Some(DataChannelEvent::OnMessage(message)) => {
+                            assert_eq!(message.data.as_ref(), event.as_bytes());
+                            break;
+                        }
+                        other => panic!("expected voice event: {other:?}"),
+                    }
+                }
+            }
             let unexpected = remote
                 .create_data_channel("unexpected", /*options*/ None)
                 .await

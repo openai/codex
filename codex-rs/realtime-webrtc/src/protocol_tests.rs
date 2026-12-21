@@ -5,6 +5,7 @@ use pretty_assertions::assert_eq;
 fn signaling_roundtrips_without_diagnostic_secrets() {
     let secret = "a=ice-pwd:synthetic-secret";
     let message = Message::ApplyAnswer {
+        bootstrap: Some(CallBootstrap::new(secret, secret)),
         sdp: secret.to_owned().try_into().unwrap(),
     };
     let debug = format!("{message:?}");
@@ -13,6 +14,22 @@ fn signaling_roundtrips_without_diagnostic_secrets() {
     assert_eq!(
         decode_frame(&encode_frame(&message).unwrap()).unwrap(),
         Some(message)
+    );
+}
+
+#[test]
+fn call_bootstrap_encodes_the_live_event() {
+    let bootstrap = CallBootstrap::new("thread-123", "voice-model");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&bootstrap.event()).unwrap(),
+        serde_json::json!({
+            "type": "application.event",
+            "event": {
+                "type": "application.call.bootstrap",
+                "app": {"product": "codex", "model": "voice-model"},
+                "app_prewarm": {"thread_id": "thread-123"},
+            }
+        })
     );
 }
 

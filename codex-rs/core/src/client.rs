@@ -1160,6 +1160,10 @@ impl ModelClient {
         http_client_factory: HttpClientFactory,
     ) -> Result<(SharedAuthProvider, ApiHeaderMap, HttpClientFactory)> {
         let provider = self.state.provider.info();
+        // Voice Backend must not inherit gateway credentials, headers or query parameters.
+        let voice_backend_provider = crate::is_voice_backend_url(base_url)
+            .then(|| ModelProviderInfo::create_openai_provider(Some(base_url.to_owned())));
+        let provider = voice_backend_provider.as_ref().unwrap_or(provider);
         let setup = self
             .realtime_client_setup(
                 provider,
@@ -1170,6 +1174,16 @@ impl ModelClient {
                 /*call_setup*/ None,
             )
             .await?;
+        if voice_backend_provider.is_some()
+            && !setup
+                .auth
+                .as_ref()
+                .is_some_and(|auth| auth.is_chatgpt_auth() && auth.get_account_id().is_some())
+        {
+            return Err(CodexErr::InvalidRequest(
+                "Voice Backend requires a signed-in ChatGPT account".into(),
+            ));
+        }
         if let Some(header_value) = self.generate_attestation_header_for().await {
             extra_headers.insert(X_OAI_ATTESTATION_HEADER, header_value);
         }

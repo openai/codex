@@ -217,13 +217,13 @@ fn run(
                     sdp: sdp.try_into().map_err(io::Error::other)?,
                 }
             }
-            Ok(Message::ApplyAnswer { sdp }) if !answered => {
+            Ok(Message::ApplyAnswer { sdp, bootstrap }) if !answered => {
                 phase.set(HelperExitStage::Transport);
                 let Some(peer) = transport.as_ref() else {
                     return Err(io::Error::other("voice transport not started"));
                 };
                 let outcome = executor
-                    .block_on(peer.apply_answer(sdp.into_sdp()))
+                    .block_on(peer.apply_answer_with_bootstrap(sdp.into_sdp(), bootstrap))
                     .map_err(io::Error::other)?;
                 if outcome == transport::AnswerOutcome::TimedOut {
                     // The client reaps this helper before considering a fresh negotiation.

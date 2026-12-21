@@ -212,6 +212,9 @@ macro_rules! serialization_scope_expr {
     };
 }
 
+#[cfg(test)]
+#[path = "voice_backend_contract_tests.rs"]
+mod voice_backend_contract_tests;
 /// Generates an `enum ClientRequest` where each variant is a request that the
 /// client can send to the server. Each variant has associated `params` and
 /// `response` types. Also generates a `export_client_responses()` function to

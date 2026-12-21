@@ -134,6 +134,7 @@ fn controls_queued_during_negotiation_precede_first_device_enable() {
         .send(Command::Answer(
             crate::Message::ApplyAnswer {
                 sdp: "synthetic-answer".to_owned().try_into().unwrap(),
+                bootstrap: None,
             },
             complete,
         ))

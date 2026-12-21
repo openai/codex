@@ -226,7 +226,23 @@ impl RealtimeWebrtcSessionHandle {
     ) -> std::result::Result<(), crate::ConnectionError> {
         let sdp =
             SessionDescription::try_from(answer).map_err(|_| crate::ConnectionError::Failed)?;
-        self.submit_answer(crate::Message::ApplyAnswer { sdp })
+        self.submit_answer(crate::Message::ApplyAnswer {
+            sdp,
+            bootstrap: None,
+        })
+    }
+
+    pub fn apply_answer_sdp_with_bootstrap(
+        &self,
+        answer: String,
+        bootstrap: crate::CallBootstrap,
+    ) -> std::result::Result<(), crate::ConnectionError> {
+        let sdp =
+            SessionDescription::try_from(answer).map_err(|_| crate::ConnectionError::Failed)?;
+        self.submit_answer(crate::Message::ApplyAnswer {
+            sdp,
+            bootstrap: Some(bootstrap),
+        })
     }
 
     fn submit_answer(

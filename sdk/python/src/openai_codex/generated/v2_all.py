@@ -6840,6 +6840,13 @@ class ExistingCallThreadRealtimeStartTransport(BaseModel):
     type: Annotated[
         Literal["existingCall"], Field(title="ExistingCallThreadRealtimeStartTransportType")
     ]
+    use_voice_backend_observer: Annotated[
+        bool | None,
+        Field(
+            alias="useVoiceBackendObserver",
+            description="Use Voice Backend for the observer connection (requires realtime v3). Defaults to false.",
+        ),
+    ] = None
 
 
 class ThreadRealtimeStartTransport(

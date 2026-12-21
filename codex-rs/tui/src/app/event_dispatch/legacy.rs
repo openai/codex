@@ -1340,12 +1340,14 @@ impl App {
                             // ICE must start before Cloud can join the existing media call.
                             owner.accept_realtime_call(
                                 call.answer_sdp,
+                                /*bootstrap*/ None,
                             );
                             let registration = owner.begin_cloud_realtime_attachment();
                             let mut server = app_server.request_view();
                             self.dispatch_cloud_voice_request(async move {
                                 let start = server.thread_realtime_start(
                                     thread_id, call.call_id, call.voice_session_id,
+                                    /*is_live_ga*/ false,
                                 );
                                 let result = futures::future::Abortable::new(start, registration)
                                     .await
@@ -1356,12 +1358,15 @@ impl App {
                             Ok(())
                         }
                         Ok(call) => {
+                            let is_live_ga = call.live_call.is_some();
                             owner.accept_realtime_call(
                                 call.answer_sdp,
+                                call.live_call.map(|live_call| live_call.bootstrap),
                             );
                             app_server
                                 .thread_realtime_start(
                                     thread_id, call.call_id, call.voice_session_id,
+                                    is_live_ga,
                                 )
                                 .await
                         }

@@ -915,6 +915,61 @@ async fn acknowledged_stop_releases_voice_even_without_a_close_notification() {
 }
 
 #[tokio::test]
+async fn local_live_stop_waits_for_attachment_rejection_in_either_order() {
+    for stop_first in [true, false] {
+        let (mut chat, _sender, _events, _ops) = make_chatwidget_manual_with_sender().await;
+        let thread_id = ThreadId::new();
+        start_voice_attempt_for_test(&mut chat, thread_id, /*attempt_id*/ 1);
+        chat.accept_realtime_call(
+            String::from("v=answer").into(),
+            Some(codex_realtime_webrtc::CallBootstrap::new(
+                &thread_id.to_string(),
+                "model",
+            )),
+        );
+        chat.realtime_conversation.phase = RealtimeConversationPhase::Stopping;
+        if stop_first {
+            chat.realtime_stop_submitted();
+            chat.toggle_realtime_conversation();
+            assert_eq!(
+                chat.realtime_conversation.phase,
+                RealtimeConversationPhase::Stopping
+            );
+        }
+        chat.handle_server_notification(
+            ServerNotification::ThreadRealtimeError(
+                codex_app_server_protocol::ThreadRealtimeErrorNotification {
+                    thread_id: thread_id.to_string(),
+                    message: "attachment rejected".into(),
+                },
+            ),
+            /*replay_kind*/ None,
+        );
+        if !stop_first {
+            assert!(chat.realtime_conversation_is_running());
+            chat.realtime_stop_submitted();
+        }
+        assert!(!chat.realtime_conversation_is_running());
+    }
+}
+
+#[tokio::test]
+async fn local_live_attachment_that_succeeds_during_stop_still_waits_for_close() {
+    let (mut chat, _sender, _events, _ops) = make_chatwidget_manual_with_sender().await;
+    chat.realtime_conversation.phase = RealtimeConversationPhase::Stopping;
+    chat.realtime_conversation.live_attachment = Some(super::super::LiveAttachment::Pending);
+    chat.realtime_stop_submitted();
+    chat.on_realtime_conversation_started();
+    chat.on_realtime_error("connection lost".into(), RealtimeFailureCause::Backend);
+    assert_eq!(
+        chat.realtime_conversation.phase,
+        RealtimeConversationPhase::Stopping
+    );
+    chat.on_realtime_conversation_closed(Some("requested".into()));
+    assert!(!chat.realtime_conversation_is_running());
+}
+
+#[tokio::test]
 async fn takeover_during_attachment_frees_voice_controls_without_a_close() {
     let (mut chat, _, _, _) = make_chatwidget_manual_with_sender().await;
     chat.realtime_conversation.thread_id = Some(ThreadId::new());

@@ -123,6 +123,8 @@ const RESPONSE_ITEM_PREFIX: &str =
 #[path = "realtime_transcript_tests.rs"]
 mod transcript_tests;
 
+#[path = "realtime_voice_backend_tests.rs"]
+mod voice_backend_tests;
 #[derive(Debug, Clone, Copy)]
 enum StartupContextConfig<'a> {
     Generated,
@@ -2566,6 +2568,7 @@ async fn existing_call_attaches_without_reinitializing_the_client_session(
             voice_session_id: Some(voice_session_id.to_string()),
             transport: Some(ThreadRealtimeStartTransport::ExistingCall {
                 call_id: "rtc_existing".to_string(),
+                use_voice_backend_observer: false,
             }),
             version,
         })
@@ -2662,6 +2665,7 @@ async fn existing_call_rejects_client_owned_session_configuration(option: &str) 
         voice_session_id: None,
         transport: Some(ThreadRealtimeStartTransport::ExistingCall {
             call_id: "rtc_existing".to_string(),
+            use_voice_backend_observer: false,
         }),
         version: Some(RealtimeConversationVersion::V3),
     };
@@ -4751,6 +4755,7 @@ async fn realtime_requests_use_runtime_auth(transport: &str, mode: &str) -> Resu
                         }),
                         "existing_call" => Some(ThreadRealtimeStartTransport::ExistingCall {
                             call_id: "rtc_existing".into(),
+                            use_voice_backend_observer: false,
                         }),
                         _ => None,
                     },

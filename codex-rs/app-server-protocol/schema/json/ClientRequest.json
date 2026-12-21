@@ -5639,6 +5639,10 @@
               ],
               "title": "ExistingCallThreadRealtimeStartTransportType",
               "type": "string"
+            },
+            "useVoiceBackendObserver": {
+              "description": "Use Voice Backend for the observer connection (requires realtime v3). Defaults to false.",
+              "type": "boolean"
             }
           },
           "required": [

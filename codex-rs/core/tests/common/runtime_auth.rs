@@ -209,6 +209,9 @@ async fn with_proxy(
                         releases.accept().await?;
                     }
                     let realtime_path = request_headers.lines().next().is_some_and(|line| {
+                        if line.starts_with("GET /backend-api/codex-voice/live/") {
+                            return true;
+                        }
                         line.starts_with("GET /v1/realtime") || line.starts_with("GET /v1/live")
                     });
                     if let Some(realtime_target) = realtime_target.filter(|_| realtime_host)

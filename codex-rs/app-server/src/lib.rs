@@ -159,6 +159,8 @@ mod turn_cost_worker;
 mod turn_metadata;
 mod user_verification;
 mod user_verification_response;
+mod voice_backend;
+pub use voice_backend::cli_voice_gateway;
 
 pub use crate::code_mode_host::AppServerCodeModeHostArgs;
 pub use crate::code_mode_host::CodeModeHostTransport;

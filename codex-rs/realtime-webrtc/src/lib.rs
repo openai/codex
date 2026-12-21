@@ -15,6 +15,7 @@ pub use protocol::AudioDevice;
 pub use protocol::AudioDeviceKind;
 pub use protocol::AudioDeviceSelection;
 pub use protocol::AudioState;
+pub use protocol::CallBootstrap;
 pub use protocol::MAX_FRAME_BYTES;
 pub use protocol::Message;
 pub use protocol::RUNTIME_ENVIRONMENT;

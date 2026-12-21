@@ -85,6 +85,127 @@ fn observer_auth() -> CodexAuth {
     )])))
 }
 
+/// Voice Backend uses the same account as Desktop, even with separate inference credentials.
+#[test_case("chatgpt.com", "production"; "production")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn voice_backend_uses_session_login(host: &str, case: &str) -> Result<()> {
+    use core_test_support::responses;
+    use std::sync::Arc;
+
+    let call_id = "live_u87_abcd123";
+    skip_if_no_network!(Ok(()));
+    let server = start_mock_server().await;
+    if std::env::var_os(PROBE_SERVER).is_none() {
+        let endpoint = start_websocket_server(vec![vec![vec![json!({
+            "type": "session.started", "session": { "id": call_id }
+        })]]])
+        .await;
+        let address = url::Url::parse(endpoint.uri())?.socket_addrs(|| None)?[0];
+        core_test_support::runtime_auth::run_harness_through_proxy(
+            &server,
+            &format!("suite::realtime_sideband_endpoint::voice_backend_uses_session_login::{case}"),
+            Some(address),
+        )
+        .await?;
+        let handshake = endpoint.single_handshake();
+        assert_eq!(
+            handshake.uri(),
+            "/backend-api/codex-voice/live/live_u87_abcd123"
+        );
+        assert_eq!(handshake.header("host").as_deref(), Some(host));
+        assert_eq!(
+            handshake.header("authorization").as_deref(),
+            Some("Bearer Access Token")
+        );
+        assert_eq!(
+            handshake.header("chatgpt-account-id").as_deref(),
+            Some("account_id")
+        );
+        assert_eq!(handshake.header("x-gateway-key"), None);
+        assert!(handshake.header("thread-id").is_some());
+        endpoint.shutdown().await;
+        return Ok(());
+    }
+
+    let home = Arc::new(tempfile::tempdir()?);
+    let login = codex_login::AuthManager::from_auth_for_testing_with_home(
+        CodexAuth::create_dummy_chatgpt_auth_for_testing(),
+        home.path().to_owned(),
+    );
+    let gateway = super::client::ProviderAuthCommandFixture::fixed_token("gateway-token")?;
+    let command = gateway.auth();
+    let test = test_codex()
+        .with_home(home)
+        .with_auth_manager(Arc::clone(&login))
+        .with_config(move |config| {
+            config.model_provider.requires_openai_auth = false;
+            config.model_provider.auth = Some(command);
+            config.model_provider.http_headers =
+                Some([("x-gateway-key".into(), "gateway-header".into())].into());
+        })
+        .build_with_auto_env(&server)
+        .await?;
+    let params = ConversationStartParams {
+        transport: Some(ConversationStartTransport::ExistingCall {
+            call_id: call_id.into(),
+            sideband_base_url: Some(format!("https://{host}/backend-api/codex-voice/live")),
+        }),
+        ..observer_params(/*sideband_base_url*/ None)
+    };
+    test.codex
+        .submit(Op::RealtimeConversationStart(params.clone()))
+        .await?;
+    wait_for_event_match(&test.codex, |event| match event {
+        EventMsg::RealtimeConversationStarted(_) => Some(Ok(())),
+        EventMsg::Error(error) => Some(Err(anyhow::anyhow!("{error:?}"))),
+        _ => None,
+    })
+    .await?;
+    test.codex.submit(Op::RealtimeConversationClose).await?;
+    wait_for_event(&test.codex, |event| {
+        matches!(event, EventMsg::RealtimeConversationClosed(_))
+    })
+    .await;
+
+    login.logout().await?;
+    let (reply, result) = oneshot::channel();
+    test.codex
+        .submit(Op::RealtimeConversationAttach {
+            params,
+            options: RealtimeAttachmentOptions::default(),
+            reply,
+        })
+        .await?;
+    let Err(error) = timeout(Duration::from_secs(10), result).await?? else {
+        anyhow::bail!("Voice Backend unexpectedly attached after logout");
+    };
+    assert!(
+        error
+            .to_string()
+            .contains("Voice Backend requires a signed-in ChatGPT account"),
+        "{error}"
+    );
+
+    let gateway_response = responses::mount_sse_once(
+        &server,
+        responses::sse(vec![responses::ev_completed("resp-1")]),
+    )
+    .await;
+    test.submit_text_turn("hello").await?;
+    let request = gateway_response.single_request();
+    assert_eq!(
+        request.header("authorization").as_deref(),
+        Some("Bearer gateway-token")
+    );
+    assert_eq!(
+        request.header("x-gateway-key").as_deref(),
+        Some("gateway-header")
+    );
+    assert_eq!(request.header("chatgpt-account-id"), None);
+    test.codex.shutdown_and_wait().await?;
+    Ok(())
+}
+
 /// Private observers and public Realtime retain distinct auth through events, reconnect, and stop.
 #[test_case(true; "private observer")]
 #[test_case(false; "public realtime")]
@@ -377,6 +498,179 @@ async fn observer_authentication_fails_closed(case: RejectedObserver) -> Result<
         .to_string();
     assert!(error.contains(expected), "{error}");
     assert!(observer.handshakes().is_empty());
+    test.codex.shutdown_and_wait().await?;
+    observer.shutdown().await;
+    Ok(())
+}
+
+fn local_live_params(endpoint: String, client_managed_handoffs: bool) -> ConversationStartParams {
+    ConversationStartParams {
+        client_managed_handoffs,
+        transport: Some(ConversationStartTransport::ExistingCall {
+            call_id: "live_u1_observer".into(),
+            sideband_base_url: Some(endpoint),
+        }),
+        ..observer_params(/*sideband_base_url*/ None)
+    }
+}
+
+#[test_case(false; "desktop")]
+#[test_case(true; "tui")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn local_live_observer_stops_on_gone(client_managed_handoffs: bool) -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let server = start_mock_server().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/live/live_u1_observer"))
+        .respond_with(ResponseTemplate::new(410))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let test = test_codex()
+        .with_auth(observer_auth())
+        .build_with_auto_env(&server)
+        .await?;
+    let params = local_live_params(server.uri(), client_managed_handoffs);
+    test.codex
+        .submit(Op::RealtimeConversationStart(params))
+        .await?;
+    wait_for_event(&test.codex, |event| {
+        matches!(event, EventMsg::RealtimeConversationRealtime(event)
+            if matches!(&event.payload, RealtimeEvent::Error(_)))
+    })
+    .await;
+    test.codex.shutdown_and_wait().await?;
+    Ok(())
+}
+
+#[test_case(false; "desktop")]
+#[test_case(true; "tui")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn local_live_observer_reconnects_without_replaying_history(
+    client_managed_handoffs: bool,
+) -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let server = start_mock_server().await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let test = test_codex()
+        .with_auth(observer_auth())
+        .build_with_auto_env(&server)
+        .await?;
+    let params = local_live_params(
+        format!("ws://{}", listener.local_addr()?),
+        client_managed_handoffs,
+    );
+    test.codex
+        .submit(Op::RealtimeConversationStart(params))
+        .await?;
+    let accept_observer = async || {
+        let (stream, _) = listener.accept().await?;
+        accept_hdr_async(stream, |request: &Request, response: Response| {
+            assert_eq!(request.uri().path(), "/v1/live/live_u1_observer");
+            Ok(response)
+        })
+        .await
+    };
+    let mut observer = timeout(Duration::from_secs(10), accept_observer()).await??;
+    wait_for_event(&test.codex, |event| {
+        matches!(event, EventMsg::RealtimeConversationStarted(_))
+    })
+    .await;
+    let history = timeout(Duration::from_secs(5), observer.next())
+        .await?
+        .context("missing Live history")??;
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(history.to_text()?)?,
+        json!({"type": "session.history", "items": []})
+    );
+    // Drop the observer without a close handshake while the media call stays up.
+    drop(observer);
+    let mut observer = timeout(Duration::from_secs(10), accept_observer()).await??;
+    test.codex
+        .submit(Op::RealtimeConversationText(ConversationTextParams {
+            role: ConversationTextRole::User,
+            text: "after reconnect".into(),
+        }))
+        .await?;
+    // The first frame on the replacement socket must carry the new input.
+    let first = timeout(Duration::from_secs(5), observer.next())
+        .await?
+        .context("missing input after reconnect")??;
+    let first: serde_json::Value = serde_json::from_str(first.to_text()?)?;
+    assert_eq!(first["type"], "session.context.append");
+    assert_eq!(first["content"][0]["text"], "after reconnect");
+    test.codex.submit(Op::RealtimeConversationClose).await?;
+    wait_for_event(&test.codex, |event| {
+        matches!(event, EventMsg::RealtimeConversationClosed(_))
+    })
+    .await;
+    test.codex.shutdown_and_wait().await?;
+    Ok(())
+}
+
+/// Local Live observers receive exactly one history frame, even for an empty thread.
+#[test_case(true; "prior messages")]
+#[test_case(false; "empty history")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn existing_call_sends_local_history(has_history: bool) -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let server = start_mock_server().await;
+    // Keep reading through the client close so duplicate frames are observable.
+    let observer = start_websocket_server(vec![vec![vec![], vec![]]]).await;
+    let test = test_codex()
+        .with_auth(observer_auth())
+        .build_with_auto_env(&server)
+        .await?;
+    let mut params = local_live_params(
+        observer.uri().to_owned(),
+        /*client_managed_handoffs*/ false,
+    );
+    if has_history {
+        params.initial_items = vec![
+            ConversationTextParams {
+                role: ConversationTextRole::User,
+                text: "Prior question".into(),
+            },
+            ConversationTextParams {
+                role: ConversationTextRole::Assistant,
+                text: "Prior answer".into(),
+            },
+        ];
+    }
+    test.codex
+        .submit(Op::RealtimeConversationStart(params))
+        .await?;
+    wait_for_event_match(&test.codex, |event| match event {
+        EventMsg::RealtimeConversationStarted(_) => Some(Ok(())),
+        EventMsg::Error(error) => Some(Err(anyhow::anyhow!("{error:?}"))),
+        _ => None,
+    })
+    .await?;
+    let items = if has_history {
+        json!([{"role":"user","text":"Prior question"},{"role":"assistant","text":"Prior answer"}])
+    } else {
+        json!([])
+    };
+    let frame = timeout(
+        Duration::from_secs(5),
+        observer.wait_for_request(/*connection_index*/ 0, /*request_index*/ 0),
+    )
+    .await?;
+    assert_eq!(
+        frame.body_json(),
+        json!({"type":"session.history","items":items})
+    );
+    test.codex.submit(Op::RealtimeConversationClose).await?;
+    wait_for_event(&test.codex, |event| {
+        matches!(event, EventMsg::RealtimeConversationClosed(_))
+    })
+    .await;
+    assert!(
+        observer
+            .wait_for_closed_connections(/*expected*/ 1, Duration::from_secs(5))
+            .await
+    );
+    assert_eq!(observer.single_connection().len(), 1);
     test.codex.shutdown_and_wait().await?;
     observer.shutdown().await;
     Ok(())

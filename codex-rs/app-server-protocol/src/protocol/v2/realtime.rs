@@ -412,6 +412,14 @@ pub enum ThreadRealtimeStartTransport {
         #[serde(rename = "callId")]
         #[ts(rename = "callId")]
         call_id: String,
+        /// Use Voice Backend for the observer connection (requires realtime v3). Defaults to false.
+        #[serde(
+            rename = "useVoiceBackendObserver",
+            default,
+            skip_serializing_if = "std::ops::Not::not"
+        )]
+        #[ts(rename = "useVoiceBackendObserver", as = "Option<_>", optional)]
+        use_voice_backend_observer: bool,
     },
 }
 

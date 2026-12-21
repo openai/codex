@@ -289,6 +289,23 @@ impl ActiveTranscriptState {
 }
 
 impl RealtimeWebsocketConnection {
+    /// Send the first frame of a local Live attachment, including an empty history.
+    pub async fn send_session_history(
+        &self,
+        items: &[ConversationTextParams],
+    ) -> Result<(), ApiError> {
+        let items = items
+            .iter()
+            .map(|item| serde_json::json!({"role": item.role, "text": item.text}))
+            .collect::<Vec<_>>();
+        let frame = serde_json::json!({"type": "session.history", "items": items});
+        // Keep conversation contents out of outbound frame logging.
+        self.writer
+            .stream
+            .send(Message::Text(frame.to_string().into()))
+            .await
+            .map_err(map_realtime_websocket_connect_error)
+    }
     pub async fn send_audio_frame(&self, frame: RealtimeAudioFrame) -> Result<(), ApiError> {
         self.writer.send_audio_frame(frame).await
     }

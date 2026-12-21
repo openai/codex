@@ -673,6 +673,7 @@ struct RealtimeStart {
     codex_response_handoff_channel_prefixes: Option<BTreeMap<String, Vec<String>>>,
     realtime_call_api_provider: Option<ApiProvider>,
     session_config: RealtimeSessionConfig,
+    should_include_local_history: bool,
     model_client: ModelClient,
     sdp: Option<String>,
     existing_call_id: Option<String>,
@@ -935,6 +936,7 @@ impl RealtimeConversationManager {
             codex_response_handoff_channel_prefixes,
             realtime_call_api_provider,
             session_config,
+            should_include_local_history,
             model_client,
             sdp,
             existing_call_id,
@@ -1063,6 +1065,7 @@ impl RealtimeConversationManager {
                 http_client_factory,
                 sideband_base_url,
                 session_config,
+                should_include_local_history,
                 call_id,
                 extra_headers: extra_headers.unwrap_or_default(),
                 input_channels,
@@ -1745,8 +1748,14 @@ struct PreparedRealtimeConversationStart {
     requested_realtime_session_id: Option<String>,
     version: RealtimeWsVersion,
     session_config: RealtimeSessionConfig,
+    should_include_local_history: bool,
     transport: ConversationStartTransport,
     auth_context: codex_model_provider::ProviderAuthContext,
+}
+
+/// Keep app-server admission and Core's choice of credentials on the same exact routes.
+pub fn is_voice_backend_url(url: &str) -> bool {
+    url == "https://chatgpt.com/backend-api/codex-voice/live"
 }
 
 async fn prepare_realtime_start(
@@ -1782,6 +1791,20 @@ async fn prepare_realtime_start(
             config.experimental_realtime_ws_base_url.clone()
         }
     };
+    // Desktop creates the call with its ChatGPT login, independently of the inference gateway.
+    let (provider, auth_manager) =
+        if matches!(&transport, ConversationStartTransport::ExistingCall { .. })
+            && realtime_sideband_base_url
+                .as_deref()
+                .is_some_and(is_voice_backend_url)
+        {
+            (
+                ModelProviderInfo::create_openai_provider(realtime_sideband_base_url.clone()),
+                Arc::clone(&sess.services.auth_manager),
+            )
+        } else {
+            (provider, auth_manager)
+        };
     // Sideband authentication and the HTTP client's account binding must use
     // the same credential source, even when inference uses a different provider.
     let auth_context = codex_model_provider::ProviderAuthContext {
@@ -1841,7 +1864,14 @@ async fn prepare_realtime_start(
         ConversationStartTransport::Webrtc { .. }
         | ConversationStartTransport::ExistingCall { .. } => RealtimeWsVersion::V1,
     });
-    let should_include_local_history = false;
+    // Require the observer selected explicitly by the private app-server.
+    // A configured provider URL alone must never opt an existing call into history.
+    let should_include_local_history = version == RealtimeWsVersion::V3
+        && matches!(
+            &transport,
+            ConversationStartTransport::ExistingCall { call_id, sideband_base_url: Some(_) }
+                if call_id.starts_with("live_")
+        );
     match &transport {
         ConversationStartTransport::Webrtc { .. } => {
             validate_avas_webrtc_start(version, config.realtime.session_type)?;
@@ -1960,6 +1990,7 @@ async fn prepare_realtime_start(
         requested_realtime_session_id,
         version,
         session_config,
+        should_include_local_history,
         transport,
     })
 }
@@ -2147,6 +2178,7 @@ async fn handle_start_inner(
         requested_realtime_session_id,
         version,
         session_config,
+        should_include_local_history,
         transport,
     } = prepared_start;
     let frames_enabled = sess
@@ -2196,6 +2228,7 @@ async fn handle_start_inner(
         codex_response_handoff_channel_prefixes,
         realtime_call_api_provider,
         session_config,
+        should_include_local_history,
         model_client: sess.services.model_client.clone(),
         sdp,
         existing_call_id,

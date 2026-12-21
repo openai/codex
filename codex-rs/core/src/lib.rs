@@ -12,6 +12,7 @@ mod client_common;
 mod model_request;
 mod realtime_context;
 mod realtime_conversation;
+pub use realtime_conversation::is_voice_backend_url;
 mod realtime_history;
 mod responses_headers;
 pub use responses_headers::CodexResponsesHeaders;

@@ -164,10 +164,14 @@ impl VoiceHost {
 
     /// Return only when the peer's ordered event channel has opened.
     pub async fn apply_answer(self, sdp: crate::SessionDescription) -> Result<Self> {
-        self.apply_answer_message(Message::ApplyAnswer { sdp })
-            .await
+        self.apply_answer_message(Message::ApplyAnswer {
+            sdp,
+            bootstrap: None,
+        })
+        .await
     }
 
+    // Legacy calls omit the bootstrap. Live calls include it in the same answer.
     pub(crate) async fn apply_answer_message(mut self, answer: Message) -> Result<Self> {
         let response = self
             .request(answer, Duration::from_secs(/*secs*/ 20))

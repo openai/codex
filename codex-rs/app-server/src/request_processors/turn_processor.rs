@@ -432,8 +432,10 @@ impl TurnRequestProcessor {
         &self,
         request_id: &ConnectionRequestId,
         params: ThreadRealtimeStartParams,
+        origin: crate::transport::ConnectionOrigin,
     ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
-        let sideband_base_url = None;
+        let (params, sideband_base_url) =
+            crate::voice_backend::observer_endpoint(origin, &self.config.chatgpt_base_url, params)?;
         self.thread_realtime_start_inner(request_id, params, sideband_base_url)
             .await
             .map(|response| response.map(Into::into))
@@ -1540,6 +1542,12 @@ impl TurnRequestProcessor {
                 .initial_items
                 .as_ref()
                 .is_some_and(|items| !items.is_empty())
+                // Live sends initialItems in the first session.history frame.
+                && !matches!(
+                    &params.transport,
+                    Some(ThreadRealtimeStartTransport::ExistingCall { call_id, .. })
+                        if sideband_base_url.is_some() && call_id.starts_with("live_")
+                )
             {
                 Some("initialItems")
             } else if params.model.is_some() {

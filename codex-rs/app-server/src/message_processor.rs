@@ -1933,7 +1933,7 @@ impl MessageProcessor {
             }
             ClientRequest::ThreadRealtimeStart { params, .. } => {
                 self.turn_processor
-                    .thread_realtime_start(&request_id, params)
+                    .thread_realtime_start(&request_id, params, session.origin)
                     .await
             }
             ClientRequest::ThreadRealtimeAppendAudio { params, .. } => {

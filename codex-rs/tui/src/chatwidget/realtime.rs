@@ -158,6 +158,12 @@ enum StartupRetry {
     Used,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LiveAttachment {
+    Pending,
+    Rejected,
+}
+
 #[derive(Default)]
 pub(super) struct RealtimeConversationUiState {
     startup_retry: StartupRetry,
@@ -179,6 +185,7 @@ pub(super) struct RealtimeConversationUiState {
     // Capture at startup: workspace navigation rebinds the widget before parking the call.
     is_cloud_call: bool,
     backend_started: bool,
+    live_attachment: Option<LiveAttachment>,
     webrtc_connected: bool,
     active_since: Option<Instant>,
     finished_duration: Option<Duration>,
@@ -430,6 +437,14 @@ impl ChatWidget {
             // never attached. Only retry cleanup needs to keep the reservation.
             #[cfg(target_os = "linux")]
             self.realtime_conversation.sleep_session.take();
+            // Stop only queues the close. A pending attachment can still send a thread-scoped
+            // error, but a rejected attachment has no session left to close.
+            if self.realtime_conversation.live_attachment == Some(LiveAttachment::Rejected)
+                && !self.realtime_retry_cleanup_pending()
+            {
+                self.reset_realtime_conversation();
+                return;
+            }
             self.realtime_conversation.stop_submitted = true;
             self.realtime_conversation.backend_started = false;
             if self.realtime_conversation.taken_over {
@@ -620,8 +635,14 @@ impl ChatWidget {
             && call.cloud_attachment.take().is_some()
     }
 
-    pub(crate) fn accept_realtime_call(&mut self, answer: crate::app_command::RealtimeSdp) {
+    pub(crate) fn accept_realtime_call(
+        &mut self,
+        answer: crate::app_command::RealtimeSdp,
+        bootstrap: Option<codex_realtime_webrtc::CallBootstrap>,
+    ) {
         self.realtime_conversation.startup_abort = None;
+        self.realtime_conversation.live_attachment =
+            bootstrap.as_ref().map(|_| LiveAttachment::Pending);
         let Some(handle) = self.realtime_conversation.handle.clone() else {
             return;
         };
@@ -631,7 +652,10 @@ impl ChatWidget {
         let attempt_id = self.realtime_conversation.attempt_id;
         let app_event_tx = self.app_event_tx.clone();
         std::thread::spawn(move || {
-            let result = handle.apply_answer_sdp(answer.into());
+            let result = match bootstrap {
+                Some(bootstrap) => handle.apply_answer_sdp_with_bootstrap(answer.into(), bootstrap),
+                None => handle.apply_answer_sdp(answer.into()),
+            };
             app_event_tx.send(AppEvent::RealtimeWebrtcConnected {
                 thread_id,
                 attempt_id,
@@ -641,6 +665,7 @@ impl ChatWidget {
     }
 
     pub(super) fn on_realtime_conversation_started(&mut self) {
+        self.realtime_conversation.live_attachment = None;
         if self.realtime_conversation.phase != RealtimeConversationPhase::Starting {
             return;
         }
@@ -1910,6 +1935,14 @@ impl ChatWidget {
     pub(crate) fn on_realtime_error(&mut self, message: String, cause: RealtimeFailureCause) {
         if self.realtime_conversation.phase == RealtimeConversationPhase::Inactive {
             return;
+        }
+        if self.realtime_conversation.live_attachment == Some(LiveAttachment::Pending)
+            && matches!(
+                cause,
+                RealtimeFailureCause::Backend | RealtimeFailureCause::AppServerRequest
+            )
+        {
+            self.realtime_conversation.live_attachment = Some(LiveAttachment::Rejected);
         }
         if self.accept_pending_system_sleep() {
             if self.realtime_conversation.phase == RealtimeConversationPhase::Active {

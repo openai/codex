@@ -78,6 +78,41 @@ impl SessionDescription {
     }
 }
 
+/// Bind the ordered data channel to the same application as the fresh SDP offer.
+#[derive(Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CallBootstrap {
+    thread_id: String,
+    model: String,
+}
+
+impl CallBootstrap {
+    pub fn new(thread_id: &str, model: &str) -> Self {
+        Self {
+            thread_id: thread_id.to_owned(),
+            model: model.to_owned(),
+        }
+    }
+
+    pub fn event(&self) -> String {
+        serde_json::json!({
+            "type": "application.event",
+            "event": {
+                "type": "application.call.bootstrap",
+                "app": {"product":"codex", "model":self.model},
+                "app_prewarm": {"thread_id":self.thread_id},
+            }
+        })
+        .to_string()
+    }
+}
+
+impl std::fmt::Debug for CallBootstrap {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CallBootstrap").finish_non_exhaustive()
+    }
+}
+
 /// Fixed child settings prevent native initialization from scanning system plugins or caches.
 pub const RUNTIME_ENVIRONMENT: [(&str, &str); 7] = [
     ("GST_PLUGIN_PATH", ""),
@@ -118,6 +153,8 @@ pub enum Message {
     ApplyAnswer {
         /// The peer must apply this answer before opening either audio device.
         sdp: SessionDescription,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bootstrap: Option<CallBootstrap>,
     },
     TransportReady {},
     TransportTimedOut {},

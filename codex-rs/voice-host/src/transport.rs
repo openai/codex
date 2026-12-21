@@ -83,6 +83,7 @@ pub(crate) struct Transport {
     connection: Arc<dyn PeerConnection>,
     events: Arc<Events>,
     observer: JoinHandle<()>,
+    data_channel: Arc<dyn DataChannel>,
     pub(crate) ready: watch::Receiver<bool>,
 }
 
@@ -132,6 +133,7 @@ impl Transport {
                 return Err("failed to create voice event channel");
             }
         };
+        let data_channel = channel.clone();
         let (sender, ready) = watch::channel(false);
         let channel_events = events.clone();
         let peer = connection.clone();
@@ -164,8 +166,26 @@ impl Transport {
             connection,
             events,
             observer,
+            data_channel,
             ready,
         })
+    }
+
+    /// Send `application.call.bootstrap` to Transceiver over the `oai-events` data channel.
+    /// Transceiver forwards it to Voice Backend over the Live sideband. Voice Backend
+    /// waits for both this event and Core's `session.history` before sending `session.start`.
+    async fn send_call_bootstrap(
+        &self,
+        bootstrap: codex_realtime_webrtc::CallBootstrap,
+    ) -> Result<()> {
+        // The timeout covers only the local send. We don't wait for a server acknowledgment.
+        timeout(
+            Duration::from_secs(/*secs*/ 2),
+            self.data_channel.send_text(&bootstrap.event()),
+        )
+        .await
+        .map_err(|_| "voice bootstrap timed out")?
+        .map_err(|_| "voice bootstrap failed")
     }
 
     pub(crate) async fn offer(&self) -> Result<String> {
@@ -188,6 +208,20 @@ impl Transport {
         })
         .await
         .map_err(|_| "timed out gathering voice candidates")?
+    }
+
+    pub(crate) async fn apply_answer_with_bootstrap(
+        &self,
+        sdp: String,
+        bootstrap: Option<codex_realtime_webrtc::CallBootstrap>,
+    ) -> Result<AnswerOutcome> {
+        let outcome = self.apply_answer(sdp).await?;
+        if outcome == AnswerOutcome::Ready
+            && let Some(bootstrap) = bootstrap
+        {
+            self.send_call_bootstrap(bootstrap).await?;
+        }
+        Ok(outcome)
     }
 
     pub(crate) async fn apply_answer(&self, sdp: String) -> Result<AnswerOutcome> {
