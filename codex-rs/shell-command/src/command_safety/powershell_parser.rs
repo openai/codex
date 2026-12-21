@@ -269,16 +269,20 @@ fn kill_child(child: &mut Child) {
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
-    use crate::powershell::try_find_powershell_executable_blocking;
     use pretty_assertions::assert_eq;
+
+    // The parser exchange itself checks that PowerShell can run. A separate
+    // availability probe doubles startup time on slow Windows runners.
+    fn spawn_parser() -> Option<PowershellParserProcess> {
+        let powershell = which::which("powershell.exe").ok()?;
+        Some(PowershellParserProcess::spawn(powershell.to_str().unwrap()).unwrap())
+    }
 
     #[test]
     fn parser_process_handles_multiple_requests() {
-        let Some(powershell) = try_find_powershell_executable_blocking() else {
+        let Some(mut parser) = spawn_parser() else {
             return;
         };
-        let powershell = powershell.as_path().to_str().unwrap();
-        let mut parser = PowershellParserProcess::spawn(powershell).unwrap();
 
         let first = parser.parse("Get-Content 'foo bar'").unwrap();
         assert_eq!(
@@ -301,11 +305,9 @@ mod tests {
 
     #[test]
     fn parser_process_rejects_stop_parsing_forms() {
-        let Some(powershell) = try_find_powershell_executable_blocking() else {
+        let Some(mut parser) = spawn_parser() else {
             return;
         };
-        let powershell = powershell.as_path().to_str().unwrap();
-        let mut parser = PowershellParserProcess::spawn(powershell).unwrap();
 
         let parsed = parser
             .parse("git log --% HEAD --output=codex_poc.txt")
@@ -315,11 +317,9 @@ mod tests {
 
     #[test]
     fn parser_process_rejects_param_blocks() {
-        let Some(powershell) = try_find_powershell_executable_blocking() else {
+        let Some(mut parser) = spawn_parser() else {
             return;
         };
-        let powershell = powershell.as_path().to_str().unwrap();
-        let mut parser = PowershellParserProcess::spawn(powershell).unwrap();
 
         let parsed = parser
             .parse("param([string]$path = (Get-Location)) Write-Output test")
@@ -329,11 +329,9 @@ mod tests {
 
     #[test]
     fn parser_process_rejects_named_blocks() {
-        let Some(powershell) = try_find_powershell_executable_blocking() else {
+        let Some(mut parser) = spawn_parser() else {
             return;
         };
-        let powershell = powershell.as_path().to_str().unwrap();
-        let mut parser = PowershellParserProcess::spawn(powershell).unwrap();
 
         let parsed = parser
             .parse("begin { Set-Content codex_poc.txt pwned } end { Get-Content Cargo.toml }")
@@ -343,11 +341,9 @@ mod tests {
 
     #[test]
     fn parser_process_rejects_using_statements() {
-        let Some(powershell) = try_find_powershell_executable_blocking() else {
+        let Some(mut parser) = spawn_parser() else {
             return;
         };
-        let powershell = powershell.as_path().to_str().unwrap();
-        let mut parser = PowershellParserProcess::spawn(powershell).unwrap();
 
         let parsed = parser
             .parse("using module ./codex_poc.psm1\nGet-Content Cargo.toml")
@@ -357,11 +353,9 @@ mod tests {
 
     #[test]
     fn parser_process_rejects_trap_blocks() {
-        let Some(powershell) = try_find_powershell_executable_blocking() else {
+        let Some(mut parser) = spawn_parser() else {
             return;
         };
-        let powershell = powershell.as_path().to_str().unwrap();
-        let mut parser = PowershellParserProcess::spawn(powershell).unwrap();
 
         let parsed = parser
             .parse(
