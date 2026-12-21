@@ -54,6 +54,7 @@ pub(super) async fn root_history_version(
 pub(super) struct AttachedApproval {
     provider: Arc<dyn AttachedReviewer>,
     config: GuardianReviewSessionConfig,
+    posts_at_start: Option<u64>,
     first: Mutex<Option<Box<dyn PreparedAssessment>>>,
 }
 
@@ -84,6 +85,7 @@ impl AttachedApproval {
             Ok(Self {
                 provider,
                 config,
+                posts_at_start: None,
                 first: Mutex::new(Some(reserved)),
             })
         };
@@ -349,6 +351,9 @@ impl AttachedApproval {
             if let GuardianReviewSessionOutcome::Completed(Ok(Some(response))) = &outcome
                 && response.assessment().is_ok()
             {
+                if let Some(before) = self.posts_at_start {
+                    analytics.context_changed = self.provider.subscribed_post_count() != before;
+                }
                 analytics.verdict_validated_at = Some(std::time::Instant::now());
             }
             Ok((outcome, disposition, included))

@@ -410,6 +410,8 @@ async fn committed_posts_reach_current_subscribers_once_across_channel_retries()
     };
 
     append(/*ordinal*/ 1, &release, "before subscription").await?;
+    let post_count = || inbox.post_count.load(Ordering::Relaxed);
+    assert_eq!(post_count(), 0);
     subscribe(&inbox).await?;
     let large = "é".repeat(20_010);
     append(/*ordinal*/ 2, &release, &large).await?;
@@ -429,6 +431,7 @@ async fn committed_posts_reach_current_subscribers_once_across_channel_retries()
     subscribe(&root_inbox).await?;
     let revoke = async |channel: &str| append(/*ordinal*/ 3, channel, "stop the release").await;
     revoke(&release).await?;
+    assert_eq!(post_count(), 2);
     host.fail_clock.store(true, Ordering::SeqCst);
     assert!(revoke("audit").await.is_err());
     assert!(audit_only.queued_posts().is_empty());
@@ -451,6 +454,7 @@ async fn committed_posts_reach_current_subscribers_once_across_channel_retries()
     assert!(audit_only.queued_posts().is_empty());
     revoke("audit").await?;
     assert!(matches!(audit_only.queued_posts().as_slice(), [(3, _)]));
+    assert_eq!(post_count(), 2);
     assert_eq!(inbox.len(), 2);
     assert_eq!(root_inbox.len(), 0);
     assert_eq!(reloaded_inbox.len(), 0);

@@ -416,7 +416,8 @@ mod tests {
         assert_eq!(pair["v3_outcome"], "deny");
         assert_eq!(pair["v3_ready"], expected_ready);
         assert_eq!(pair["shadow_variant"], "persistent");
-        assert_eq!(pair["context_changed"], "true");
+        assert_eq!(pair["v2_context_changed"], "true");
+        assert_eq!(pair["v3_context_changed"], "false");
 
         let reviews = find_metric(&snapshot, "codex.guardian_v3.shadow.review");
         let AggregatedMetrics::U64(MetricData::Sum(counts)) = reviews.data() else {

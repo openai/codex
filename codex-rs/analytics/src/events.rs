@@ -608,8 +608,8 @@ pub struct GuardianReviewAnalyticsResult {
     pub terminal_status: GuardianReviewTerminalStatus,
     pub failure_reason: Option<GuardianReviewFailureReason>,
     pub attempt_count: i64,
-    /// An allow was validated against changed parent/root authorization or review context.
-    /// Retained across attempts; this does not identify the cause of a later cancellation.
+    /// Live reviews retain authorization or context changes detected across attempts.
+    /// GV3 shadows report subscribed posts arriving during the comparison.
     pub context_changed: bool,
     pub risk_level: Option<GuardianRiskLevel>,
     pub user_authorization: Option<GuardianUserAuthorization>,

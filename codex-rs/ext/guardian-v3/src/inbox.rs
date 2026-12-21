@@ -30,6 +30,8 @@ use std::sync::Mutex;
 use std::sync::MutexGuard;
 use std::sync::PoisonError;
 use std::sync::Weak;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -93,6 +95,7 @@ impl LiveDelivery {
             id: Uuid::now_v7(),
             delivery: Arc::clone(self),
             actor,
+            post_count: Default::default(),
             state: Mutex::new(Some(InboxState::default())),
         })
     }
@@ -164,6 +167,7 @@ pub(super) struct ActorInbox {
     id: Uuid,
     pub(super) delivery: Arc<LiveDelivery>,
     pub(super) actor: ThreadId,
+    pub(super) post_count: Arc<AtomicU64>,
     // None once the owning ActorReviewer has shut down.
     state: Mutex<Option<InboxState>>,
 }
@@ -219,6 +223,7 @@ impl ActorInbox {
             );
         }
         state.last_original = Some(id.ordinal);
+        self.post_count.fetch_add(1, Ordering::Relaxed);
         if state.recipient.is_none() {
             state.posts.push((id.ordinal, post));
         }

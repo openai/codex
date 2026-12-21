@@ -270,15 +270,15 @@ shadow_variant_split = { dedicated_turn = 0, persistent = 100 }
         ["shadow_variant"],
         &[(["persistent"], 1)],
     );
-    // The overlapping reviews disagree with GV2 in opposite directions. Gamma agrees.
+    // Update A arrives during alpha, before beta starts. Update B arrives before gamma.
     super::super::client_websockets::assert_counter(
         &snapshot,
         "codex.guardian_v3.shadow.pair",
-        ["v2_outcome", "v3_outcome"],
+        ["v2_outcome", "v3_outcome", "v3_context_changed"],
         &[
-            (["allow", "allow"], 1),
-            (["allow", "deny"], 1),
-            (["deny", "allow"], 1),
+            (["allow", "deny", "true"], 1),
+            (["deny", "allow", "false"], 1),
+            (["allow", "allow", "false"], 1),
         ],
     );
     let requests: Vec<_> = mock

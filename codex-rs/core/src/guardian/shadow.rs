@@ -71,6 +71,7 @@ pub(in crate::guardian) fn start(
     }
     let telemetry = &live.context.turn().session_telemetry;
     let category = live.request.category;
+    let posts_at_start = observer.reviewer.subscribed_post_count();
     let [baseline, candidate] = CohortSample::start(
         telemetry,
         category,
@@ -117,6 +118,7 @@ pub(in crate::guardian) fn start(
             return;
         };
         attached.config.spawn_config.feedback_enabled = false;
+        attached.posts_at_start = Some(posts_at_start);
         // Drive a single attempt to completion, including cancellation and draining the session.
         // A retry could observe instructions that arrived after the live decision.
         if shadow.history_reset.is_cancelled() || cancel.is_cancelled() {

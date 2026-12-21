@@ -138,20 +138,28 @@ impl Comparison {
         let variant = ("shadow_variant", self.shadow_variant);
         let v2 = ("v2_outcome", live.outcome);
         let v3 = ("v3_outcome", shadow.outcome);
-        // GV2 may retry with new evidence after GV3 finishes. Disagreement rates
-        // should use only pairs with context_changed=false.
-        let changed = ("context_changed", bool_tag(live.context_changed));
+        // GV2 reports revalidation changes, GV3 reports subscribed inbox arrivals.
+        let live_changed = ("v2_context_changed", bool_tag(live.context_changed));
+        let shadow_changed = ("v3_context_changed", bool_tag(shadow.context_changed));
         let ready = ("v3_ready", bool_tag(shadow.elapsed <= live.elapsed));
         self.telemetry.counter(
             "codex.guardian_v3.shadow.pair",
             /*inc*/ 1,
-            &[scope, variant, v2, v3, changed, ready],
+            &[scope, variant, v2, v3, live_changed, shadow_changed, ready],
         );
         for side in [live, shadow] {
             self.telemetry.record_duration(
                 "codex.guardian_v3.shadow.pair.duration_ms",
                 side.elapsed,
-                &[scope, variant, v2, v3, changed, ("reviewer", side.version)],
+                &[
+                    scope,
+                    variant,
+                    v2,
+                    v3,
+                    live_changed,
+                    shadow_changed,
+                    ("reviewer", side.version),
+                ],
             );
         }
     }

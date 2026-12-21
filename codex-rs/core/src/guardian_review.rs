@@ -156,6 +156,9 @@ pub enum ReviewPreparationError {
 pub trait AttachedReviewer: Send + Sync {
     fn retrieval(&self) -> ReviewRetrieval;
 
+    /// Number of distinct subscribed originals received by this reviewer.
+    fn subscribed_post_count(&self) -> u64;
+
     /// Resolve the worker's currently loaded root. The root actor uses its own reset signal.
     fn root_thread(
         &self,

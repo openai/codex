@@ -1,8 +1,11 @@
 //! One reusable conversation per actor. Overlapping reviews inherit pre-action
 //! history and subscriptions by default. Persistent shadows share one thread instead.
 use std::sync::Arc;
+use std::sync::OnceLock;
 use std::sync::PoisonError;
 use std::sync::Weak;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 
 use anyhow::Context;
 use codex_analytics::GuardianReviewSessionKind;
@@ -41,6 +44,8 @@ pub struct ActorReviewer {
     actor: ThreadId,
     path: AgentPath,
     retrieval: ReviewRetrieval,
+    // Share the inbox counter without locking delivery or retaining the board.
+    post_count: OnceLock<Arc<AtomicU64>>,
     // Release the tree on actor shutdown, even if a pending request still holds this reviewer.
     delivery: std::sync::Mutex<Option<ActorDelivery>>,
     slot: Arc<Mutex<Option<Conversation>>>,
@@ -124,6 +129,7 @@ impl ActorReviewer {
             actor,
             path,
             retrieval,
+            post_count: OnceLock::new(),
             delivery: std::sync::Mutex::new(Some(ActorDelivery {
                 tree,
                 binding: None,
@@ -180,6 +186,8 @@ impl ActorReviewer {
         let binding =
             LiveRetrievalBinding::new(board, self.actor, self.path.clone(), &published.delivery)
                 .map_err(|_| ReviewPreparationError::EvidenceUnavailable)?;
+        self.post_count
+            .get_or_init(|| Arc::clone(&binding.inbox.post_count));
         Ok(state.binding.insert(binding).clone())
     }
 
@@ -401,6 +409,12 @@ impl ActorReviewer {
 }
 
 impl AttachedReviewer for ActorReviewer {
+    fn subscribed_post_count(&self) -> u64 {
+        self.post_count
+            .get()
+            .map_or(0, |count| count.load(Ordering::Relaxed))
+    }
+
     fn retrieval(&self) -> ReviewRetrieval {
         self.retrieval.clone()
     }
