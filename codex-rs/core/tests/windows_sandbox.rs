@@ -24,6 +24,8 @@ use codex_core::windows_sandbox::run_windows_sandbox_setup;
 use codex_core::windows_sandbox::sandbox_setup_is_complete;
 use codex_features::Feature;
 use codex_protocol::config_types::WindowsSandboxLevel;
+use codex_protocol::error::CodexErrorDetails;
+use codex_protocol::error::SandboxErr;
 use codex_protocol::exec_output::ExecToolCallOutput;
 use codex_protocol::models::PermissionProfile;
 use codex_protocol::permissions::FileSystemAccessMode;
@@ -1015,7 +1017,10 @@ $security.SetSecurityDescriptorSddlForm("D:P(A;OICI;FA;;;${owner})(A;OICI;FA;;;S
         )?;
     }
 
-    let expected = format!("CWD={}\nPUBLIC=public ok", cwd.as_path().display());
+    let expected = format!(
+        "SCRIPT_STARTED\nCWD={}\nPUBLIC=public ok",
+        cwd.as_path().display()
+    );
     let mut attempts = 0;
     loop {
         let output = process_exec_tool_call(
@@ -1027,6 +1032,7 @@ $security.SetSecurityDescriptorSddlForm("D:P(A;OICI;FA;;;${owner})(A;OICI;FA;;;S
                     "-NonInteractive",
                     "-Command",
                     r#"$ErrorActionPreference = 'Stop'
+'SCRIPT_STARTED'
 Write-Output ('CWD=' + (Get-Location).ProviderPath)
 Write-Output ('PUBLIC=' + (Get-Content -LiteralPath .\public.txt -Raw).Trim())"#,
                 ]
@@ -1051,7 +1057,18 @@ Write-Output ('PUBLIC=' + (Get-Content -LiteralPath .\public.txt -Raw).Trim())"#
             /*use_legacy_landlock*/ false,
             /*stdout_stream*/ None,
         )
-        .await?;
+        .await
+        .inspect_err(|err| {
+            if let CodexErrorDetails::Sandbox(SandboxErr::Timeout { output }) = err.details() {
+                let started = output.stdout.text.lines().any(|line| line == "SCRIPT_STARTED");
+                let location = output.stdout.text.lines().any(|line| line.starts_with("CWD="));
+                let read = output.stdout.text.lines().any(|line| line == "PUBLIC=public ok");
+                let attempt = attempts + 1;
+                eprintln!(
+                    "PowerShell attempt {attempt} timed out. Received markers (start={started}, cwd={location}, public={read})"
+                );
+            }
+        })?;
         if output.exit_code == 0
             && output
                 .stdout
