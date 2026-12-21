@@ -19,6 +19,7 @@ use rand::RngCore;
 use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
 use windows_sys::Win32::Foundation::ERROR_DELETE_PENDING;
 use windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND;
+use windows_sys::Win32::Foundation::ERROR_KEY_DELETED;
 use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
 use windows_sys::Win32::Foundation::ERROR_SUCCESS;
 use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
@@ -66,11 +67,15 @@ impl ProfileFixture {
                         &mut key,
                     )
                 };
-                if status == ERROR_FILE_NOT_FOUND {
-                    break;
+                match status {
+                    ERROR_FILE_NOT_FOUND => break,
+                    ERROR_SUCCESS => unsafe {
+                        registry::RegCloseKey(key);
+                    },
+                    // The hive is marked for deletion. Wait for its absence before removal.
+                    ERROR_KEY_DELETED => {}
+                    status => anyhow::bail!("read owned profile hive: {status}"),
                 }
-                ensure!(status == ERROR_SUCCESS, "read owned profile hive: {status}");
-                unsafe { registry::RegCloseKey(key) };
                 ensure!(Instant::now() < deadline, "owned profile did not unload");
                 std::thread::sleep(Duration::from_millis(50));
             }
