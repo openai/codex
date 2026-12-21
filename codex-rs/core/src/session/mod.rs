@@ -4946,10 +4946,6 @@ impl Session {
         }
     }
 
-    #[expect(
-        clippy::await_holding_invalid_type,
-        reason = "step settings and environments require active_turn then state; cloud snapshots require the catalog publication lock"
-    )]
     #[tracing::instrument(
         name = "step_context.capture",
         level = "info",
@@ -4972,12 +4968,10 @@ impl Session {
         // Match apply_turn_settings and activate_turn_environments: active_turn before state.
         // Wait for executor startup below, after releasing both locks.
         let (mut settings, active_collaboration_mode, environments, inherited_environments) = {
-            let _active = self
-                .active_turn
-                .lock()
+            let (_active, state) = self
+                .lock_active_with(&self.state)
                 .or_cancel(cancellation_token)
                 .await?;
-            let state = self.state.lock().or_cancel(cancellation_token).await?;
             let settings = turn_context.next_step_settings.load_full();
             let active_collaboration_mode =
                 settings.active_collaboration_mode(state.history.reference_context_item_ref());
@@ -5044,6 +5038,10 @@ impl Session {
             self.emit_instruction_warnings(warnings).await;
             loaded_agents_md.map(|docs| (docs, Instant::now()))
         });
+        #[expect(
+            clippy::await_holding_invalid_type,
+            reason = "cloud snapshots require the catalog publication lock"
+        )]
         let prepare_tools = Box::pin(async {
             let selected_capability_roots = self
                 .resolve_selected_capability_roots_for_step(&environments)

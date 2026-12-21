@@ -207,6 +207,10 @@ async fn next_step_waits_for_environment_publication_before_capturing() {
         let mut state = session.state.lock().await;
         let mut context = std::task::Context::from_waker(futures::task::noop_waker_ref());
         assert!(std::future::Future::poll(capture.as_mut(), &mut context).is_pending());
+        assert!(
+            session.active_turn.try_lock().is_ok(),
+            "step capture must release active_turn while waiting for state"
+        );
         session
             .services
             .turn_environments
