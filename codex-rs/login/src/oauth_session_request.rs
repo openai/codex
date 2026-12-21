@@ -7,6 +7,7 @@ use super::RefreshPolicy;
 use super::login;
 use std::fmt;
 use std::io;
+use std::sync::Arc;
 
 /// A token and the identity of the exact grant that supplied it.
 pub struct OAuthRequestCredentials {
@@ -20,6 +21,52 @@ impl fmt::Debug for OAuthRequestCredentials {
             .field("access_token", &"<redacted>")
             .field("authorization_id", &self.authorization_id)
             .finish()
+    }
+}
+
+/// Snapshot of the OAuth session that supplied a request's headers.
+#[derive(Clone, Debug)]
+pub struct OAuthSessionBinding {
+    manager: OAuthSessionManager,
+    generation: u64,
+}
+
+impl PartialEq for OAuthSessionBinding {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.manager.session, &other.manager.session)
+            && self.generation == other.generation
+    }
+}
+
+impl Eq for OAuthSessionBinding {}
+
+impl OAuthSessionBinding {
+    pub fn is_current(&self) -> bool {
+        *self.manager.session.owner.borrow() == self.generation
+    }
+
+    pub(crate) async fn changed(&self) {
+        let mut owner = self.manager.session.owner.subscribe();
+        let _ = owner
+            .wait_for(|generation| *generation != self.generation)
+            .await;
+    }
+}
+
+impl OAuthSessionManager {
+    pub fn binding(&self) -> OAuthSessionBinding {
+        OAuthSessionBinding {
+            manager: self.clone(),
+            generation: *self.session.owner.borrow(),
+        }
+    }
+
+    /// Capture the binding under the same cache lock as the resolved token.
+    pub async fn resolve_bound_access_token(&self) -> io::Result<(String, OAuthSessionBinding)> {
+        let grant = self
+            .resolve_credentials_with_browser(RefreshPolicy::WhenExpired, login::open_browser)
+            .await?;
+        Ok((grant.token.access_token, grant.binding))
     }
 }
 
@@ -45,7 +92,8 @@ impl OAuthSessionRequest {
         let token = self
             .manager
             .resolve_credentials_with_browser(self.policy.clone(), login::open_browser)
-            .await?;
+            .await?
+            .token;
         self.sent_token = Some(token.access_token.clone());
         Ok(OAuthRequestCredentials {
             access_token: token.access_token,

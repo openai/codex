@@ -83,6 +83,8 @@ pub struct ResolvedProviderAuth {
     pub auth: SharedAuthProvider,
     pub agent_identity_telemetry: Option<AgentIdentityTelemetry>,
     pub runtime: Option<RuntimeAuth>,
+    /// Supplied by the same lookup as the request headers.
+    pub(crate) oauth: Option<codex_login::OAuthSessionBinding>,
 }
 
 impl ResolvedProviderAuth {
@@ -92,16 +94,32 @@ impl ResolvedProviderAuth {
             auth,
             agent_identity_telemetry: None,
             runtime: None,
+            oauth: None,
         }
     }
 
-    pub(crate) fn for_runtime(selected: RuntimeAuth, mode: RuntimeAuthMode) -> Self {
+    /// Prepare credentials for a selected runtime before composing provider auth.
+    pub fn for_runtime(selected: RuntimeAuth, mode: RuntimeAuthMode) -> Self {
         Self {
             credential: Some(selected.auth().clone()),
             auth: selected.clone().into_auth_provider(mode),
             agent_identity_telemetry: None,
             runtime: Some(selected),
+            oauth: None,
         }
+    }
+
+    /// Keep the selected runtime and any secondary session pinned to these credentials.
+    pub fn auth_owner(&self, primary: Option<AuthOwner>) -> Option<AuthOwner> {
+        let owner = self
+            .runtime
+            .as_ref()
+            .map(|selected| selected.auth_owner().clone())
+            .or(primary)?;
+        Some(match &self.oauth {
+            Some(binding) => owner.with_oauth(binding.clone()),
+            None => owner,
+        })
     }
 
     /// Preserve the caller's transport configuration and bind it to the selected login.
@@ -148,6 +166,7 @@ impl ResolvedProviderAuth {
             auth: Arc::new(AgentIdentityAuthProvider { auth }),
             agent_identity_telemetry: Some(agent_identity_telemetry),
             runtime: None,
+            oauth: None,
         }
     }
 }

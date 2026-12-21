@@ -10,6 +10,7 @@ use codex_api::AuthHeadersFuture;
 use codex_api::AuthProvider;
 use codex_api::AuthProviderFuture;
 use codex_api::SharedAuthProvider;
+use codex_login::OAuthSessionBinding;
 use codex_model_provider_info::ModelProviderInfo;
 use codex_model_provider_info::OpenAiDelivery;
 use codex_protocol::error::CodexErr;
@@ -34,11 +35,12 @@ pub(crate) async fn compose_auth(
     let manager = manager
         .as_ref()
         .map_err(|error| CodexErr::InvalidRequest(error.clone()))?;
-    let token = manager.resolve_access_token().await?;
+    let (token, binding) = manager.resolve_bound_access_token().await?;
     let (name, value) = config
         .delivery()
         .header(&token)
         .map_err(CodexErr::InvalidRequest)?;
+    resolved.oauth = binding.clone();
     resolved.auth = Arc::new(CombinedAuth {
         primary: resolved.auth,
         openai_header: config
@@ -50,6 +52,7 @@ pub(crate) async fn compose_auth(
             })?,
         name,
         value,
+        binding,
     });
     Ok(resolved)
 }
@@ -59,6 +62,7 @@ struct CombinedAuth {
     openai_header: Option<HeaderName>,
     name: HeaderName,
     value: HeaderValue,
+    binding: Option<OAuthSessionBinding>,
 }
 
 impl CombinedAuth {
@@ -76,6 +80,15 @@ impl CombinedAuth {
     }
 
     fn insert_gateway_header(&self, headers: &mut HeaderMap) -> std::result::Result<(), AuthError> {
+        if self
+            .binding
+            .as_ref()
+            .is_some_and(|binding| !binding.is_current())
+        {
+            return Err(AuthError::Build(
+                "Gateway session changed after this request was prepared.".into(),
+            ));
+        }
         if let Some(name) = &self.openai_header {
             if headers.contains_key(name) {
                 return Err(AuthError::Build(format!(

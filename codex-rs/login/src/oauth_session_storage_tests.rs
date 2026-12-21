@@ -1,4 +1,4 @@
-//! Login cancellation and readiness stay responsive during blocked credential reads.
+//! Responsiveness during blocked credential reads.
 
 use super::*;
 use codex_keyring_store::CredentialStoreError;

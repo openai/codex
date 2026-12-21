@@ -9,6 +9,8 @@ use codex_features::RuntimeAuthMode;
 use codex_login::ExternalAuth;
 use codex_login::ExternalAuthFuture;
 use codex_login::ExternalAuthRefreshContext;
+use codex_login::OAuthLoginControl;
+use codex_model_provider::test_support::seed_gateway_auth;
 use codex_model_provider_info::GatewayOAuthConfig;
 use codex_model_provider_info::GatewayOAuthDelivery;
 use codex_model_provider_info::GatewayOAuthSettings;
@@ -138,6 +140,112 @@ fn gateway_config(server: &MockServer, delivery: GatewayOAuthDelivery) -> Gatewa
         openai_delivery: None,
         delivery,
     })
+}
+
+#[test_case(false; "new sign-in gets a fresh socket and routing state")]
+#[test_case(true; "logout during the post-connect budget check prevents sending")]
+#[tokio::test]
+async fn responses_websocket_observes_gateway_logout(during_budget_check: bool) {
+    skip_if_no_network!();
+
+    // Keep the first socket open so only the credential change forces a reconnect.
+    let responses: Vec<_> = ["first", "second", "third"]
+        .into_iter()
+        .map(|id| vec![
+            ev_response_created(id),
+            json!({"type": "response.metadata", "headers": {"x-codex-turn-state": "private-to-sender"}}),
+            ev_completed(id),
+        ])
+        .collect();
+    let server = start_websocket_server(vec![responses.clone(), responses]).await;
+    let issuer = MockServer::start().await;
+    let mut provider = websocket_provider(&server);
+    provider.base_url = Some(server.uri().replacen("ws://", "http://", 1) + "/v1");
+    let GatewayOAuthConfig::OAuth(mut settings) = gateway_config(
+        &issuer,
+        GatewayOAuthDelivery::Cookie {
+            name: "gateway".into(),
+        },
+    ) else {
+        unreachable!()
+    };
+    settings.credentials_store = codex_model_provider_info::OAuthCredentialsStore::File;
+    provider.gateway_oauth = Some(GatewayOAuthConfig::OAuth(settings.clone()));
+    let checks = Arc::new(BudgetChecks::default());
+    let harness = websocket_harness_with_provider_factory(
+        provider.clone(),
+        /*runtime_metrics_enabled*/ false,
+        /*concurrent_reasoning_summaries_enabled*/ false,
+        &[],
+        Some(CodexAuth::from_api_key("unchanged-primary")),
+        vec![checks.clone()],
+        codex_model_provider::create_model_provider,
+    )
+    .await;
+    let live = codex_model_provider::GatewayAuthManager::shared_oauth_session(
+        &settings,
+        &harness.auth_manager.runtime_config(),
+    )
+    .unwrap();
+    // A stale socket causes fresh request setup. Match app-server's explicit sign-in policy.
+    OAuthLoginControl::for_runtime(&harness.auth_manager.runtime_config()).require_explicit_login();
+    let save_grant = |user: &str, token: &str| {
+        seed_gateway_auth(
+            &provider,
+            &harness.auth_manager,
+            json!({"authorization_id": user, "access_token": token, "expires_at": i64::MAX}),
+        )
+    };
+    let first = save_grant("alice", "first");
+    let mut session = harness.client.new_session();
+    complete(&mut session, &harness).await.unwrap();
+
+    // Rotating a token under the same grant should preserve the connection.
+    let _rotated = save_grant("alice", "rotated");
+    assert_eq!(live.refresh_access_token("first").await.unwrap(), "rotated");
+    complete(&mut session, &harness).await.unwrap();
+
+    if during_budget_check {
+        let gate = Arc::new(Barrier::new(2));
+        checks.0.lock().unwrap().extend([None, Some(gate.clone())]);
+        let mut pending = Box::pin(complete(&mut session, &harness));
+        tokio::select! {
+            result = &mut pending => panic!("completed before post-connect check: {result:?}"),
+            _ = gate.wait() => {}
+        }
+        assert!(first.logout().await.unwrap());
+        let (result, _) = tokio::join!(pending, gate.wait());
+        assert!(result.is_err());
+        assert_eq!(
+            server
+                .connections()
+                .iter()
+                .map(Vec::len)
+                .collect::<Vec<_>>(),
+            vec![2]
+        );
+        return;
+    }
+    assert!(first.logout().await.unwrap());
+    let _second = save_grant("bob", "second");
+    complete(&mut session, &harness).await.unwrap();
+
+    let cookies: Vec<_> = server
+        .handshakes()
+        .into_iter()
+        .map(|handshake| handshake.header("cookie").unwrap())
+        .collect();
+    assert_eq!(cookies, ["gateway=first", "gateway=second"]);
+    let routing_tokens: Vec<_> = server
+        .connections()
+        .into_iter()
+        .flatten()
+        .map(|r| r.body_json()["client_metadata"]["x-codex-turn-state"].clone())
+        .collect();
+    assert_eq!(
+        routing_tokens,
+        [json!(null), json!("private-to-sender"), json!(null)]
+    );
 }
 
 fn assertion_payload(

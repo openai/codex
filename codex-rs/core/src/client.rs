@@ -1095,18 +1095,14 @@ impl ModelClient {
                 &setup.api_provider.headers,
             )
             .await?;
-            setup.api_auth = provider
-                .compose_auth(codex_model_provider::ResolvedProviderAuth {
-                    credential: Some(selected.auth().clone()),
-                    auth: selected.clone().into_auth_provider(*mode),
-                    agent_identity_telemetry: setup.agent_identity_telemetry.clone(),
-                    runtime: Some(selected.clone()),
-                })
-                .await?
-                .auth;
+            let mut resolved =
+                codex_model_provider::ResolvedProviderAuth::for_runtime(selected.clone(), *mode);
+            resolved.agent_identity_telemetry = setup.agent_identity_telemetry.clone();
+            let resolved = provider.compose_auth(resolved).await?;
+            setup.auth_owner = resolved.auth_owner(/*primary*/ None);
+            setup.api_auth = resolved.auth;
             setup.auth = Some(selected.auth().clone());
             setup.auth_revision = Some(selected.change_state().generation);
-            setup.auth_owner = Some(selected.auth_owner().clone());
             setup.runtime_id = Some(selected.runtime().id().to_string());
             setup.http_client_factory = selected
                 .bind_http_client_factory(setup.http_client_factory)

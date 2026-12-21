@@ -7,6 +7,7 @@ use crate::gateway_export::GatewayExport;
 use codex_login::AuthManager;
 use codex_login::AuthRuntimeConfig;
 use codex_login::GatewayAuthError;
+use codex_login::OAuthSessionBinding;
 use codex_login::OAuthSessionManager;
 use codex_model_provider_info::GatewayOAuthConfig;
 use codex_model_provider_info::GatewayOAuthSettings;
@@ -85,12 +86,20 @@ impl GatewayAuthManager {
     }
 
     pub async fn resolve_access_token(&self) -> Result<Arc<str>> {
+        self.resolve_bound_access_token()
+            .await
+            .map(|(token, _)| token)
+    }
+
+    pub(crate) async fn resolve_bound_access_token(
+        &self,
+    ) -> Result<(Arc<str>, Option<OAuthSessionBinding>)> {
         match &self.0 {
-            GatewayCredentialSource::Export(export) => export.token().await,
+            GatewayCredentialSource::Export(export) => Ok((export.token().await?, None)),
             GatewayCredentialSource::OAuth(session) => session
-                .resolve_access_token()
+                .resolve_bound_access_token()
                 .await
-                .map(Arc::from)
+                .map(|(token, binding)| (Arc::from(token), Some(binding)))
                 .map_err(gateway_auth_error),
         }
     }

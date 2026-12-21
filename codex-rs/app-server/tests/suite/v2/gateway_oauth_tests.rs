@@ -12,6 +12,7 @@ use codex_app_server_protocol::GatewayOAuthReadResponse;
 use codex_app_server_protocol::GatewayOAuthStatus;
 use codex_app_server_protocol::InitializeCapabilities;
 use codex_app_server_protocol::JSONRPCErrorError;
+use codex_app_server_protocol::LogoutAccountResponse;
 use codex_app_server_protocol::RequestId;
 use codex_app_server_protocol::ThreadStartParams;
 use codex_app_server_protocol::ThreadStartResponse;
@@ -325,7 +326,7 @@ credentials_store = "file"
 }
 
 #[tokio::test]
-async fn file_credentials_reuse_gateway_login_after_restart() -> Result<()> {
+async fn file_credentials_reuse_gateway_login_until_account_logout() -> Result<()> {
     let home = TempDir::new()?;
     let oauth = MockServer::start().await;
     // Exercise the managed provider definition used by headless installations.
@@ -348,6 +349,38 @@ async fn file_credentials_reuse_gateway_login_after_restart() -> Result<()> {
     assert_eq!(
         read_gateway(&mut restarted).await?.status,
         Some(GatewayOAuthStatus::Succeeded)
+    );
+
+    let logout = restarted.send_logout_account_request().await?;
+    let _: LogoutAccountResponse = restarted.read_response(logout).await?;
+    let logged_out = read_gateway(&mut restarted).await?;
+    assert!(logged_out.required);
+    assert_eq!(logged_out.status, Some(GatewayOAuthStatus::NotReady));
+    restarted.shutdown_gracefully().await?;
+
+    let mut reopened = gateway_server(home.path()).await?;
+    assert_eq!(read_gateway(&mut reopened).await?, logged_out);
+    Ok(())
+}
+
+#[tokio::test]
+async fn logout_waits_for_gateway_login_to_release_its_reservation() -> Result<()> {
+    let home = TempDir::new()?;
+    let oauth = MockServer::start().await;
+    std::fs::write(
+        home.path().join("config.toml"),
+        format!("{}\ncredentials_store = 'file'\n", gateway_config(&oauth)),
+    )?;
+    let mut server = gateway_server(home.path()).await?;
+    server
+        .send_raw_request("account/gatewayOAuth/login", /*params*/ None)
+        .await?;
+    gateway_login_prompt(&mut server).await?;
+    let logout = server.send_logout_account_request().await?;
+    let _: LogoutAccountResponse = timeout(TIMEOUT, server.read_response(logout)).await??;
+    assert_eq!(
+        read_gateway(&mut server).await?.status,
+        Some(GatewayOAuthStatus::NotReady)
     );
     Ok(())
 }
@@ -837,7 +870,7 @@ async fn initialization_selects_legacy_or_explicit_gateway_login() -> Result<()>
     Ok(())
 }
 
-/// Non-default grants are readable and notify every configured alias without starting login.
+/// A different redirect port does not give an alias its own grant or status.
 #[tokio::test]
 async fn selected_gateway_read_notifies_matching_providers() -> Result<()> {
     let home = TempDir::new()?;
@@ -850,7 +883,7 @@ async fn selected_gateway_read_notifies_matching_providers() -> Result<()> {
         .replace("model_providers.gateway", "model_providers.alias");
     std::fs::write(
         home.path().join("config.toml"),
-        format!("{config}\n{alias}"),
+        format!("{config}\n{alias}\nredirect_port = 1456\n"),
     )?;
     let mut server = gateway_server(home.path()).await?;
     assert!(!read_gateway(&mut server).await?.required);

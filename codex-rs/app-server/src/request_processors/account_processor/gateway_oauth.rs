@@ -18,6 +18,13 @@ pub(super) struct ActiveGatewayLogin {
     finished: CancellationToken,
 }
 
+impl ActiveGatewayLogin {
+    fn cancel(&self) -> CancellationToken {
+        self.cancel.cancel();
+        self.finished.clone()
+    }
+}
+
 struct LoginGuard(Arc<std::sync::Mutex<Option<ActiveGatewayLogin>>>);
 
 impl Drop for LoginGuard {
@@ -57,6 +64,37 @@ impl AccountRequestProcessor {
                 .insert(config.model_provider_id.clone(), Arc::clone(manager));
         }
         Ok((config, session))
+    }
+
+    pub(super) async fn logout_gateway(&self) -> Result<(), JSONRPCErrorError> {
+        // Resolve the current provider exactly as sign-in does. Never delete a grant
+        // selected from stale startup configuration if the active config is unreadable.
+        let session = match self.gateway_client(/*model_provider*/ None).await {
+            Ok((_, session)) => session,
+            Err(error) => {
+                // Regular account logout must still work with a broken config.
+                if self.config.model_provider.gateway_oauth.is_none()
+                    && self
+                        .gateway_clients
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .is_empty()
+                {
+                    return Ok(());
+                }
+                return Err(error);
+            }
+        };
+        if let Some(session) = session {
+            let _attempt = session
+                .try_start_login()
+                .map_err(|err| internal_error(format!("gateway logout failed: {err}")))?;
+            session
+                .logout()
+                .await
+                .map_err(|err| internal_error(format!("gateway logout failed: {err}")))?;
+        }
+        Ok(())
     }
 
     pub(crate) async fn gateway_oauth_read(
@@ -238,8 +276,7 @@ impl AccountRequestProcessor {
                     "Gateway sign-in belongs to another connection",
                 ));
             }
-            active.cancel.cancel();
-            active.finished.clone()
+            active.cancel()
         };
         finished.cancelled().await;
         Ok(GatewayOAuthCancelResponse {})
@@ -257,13 +294,17 @@ impl AccountRequestProcessor {
         }
     }
 
-    pub(super) fn cancel_gateway_login(&self) {
-        let active = self
-            .gateway_login
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if let Some(active) = active.as_ref() {
-            active.cancel.cancel();
-        }
+    pub(super) async fn cancel_gateway_login(&self) {
+        let finished = {
+            let active = self
+                .gateway_login
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let Some(active) = active.as_ref() else {
+                return;
+            };
+            active.cancel()
+        };
+        finished.cancelled().await;
     }
 }

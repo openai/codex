@@ -47,7 +47,9 @@ pub(crate) fn spawn(
                 .gateway_auth_manager() else {
                     continue;
                 };
-                if !matches!(manager.oauth_session(), Some(oauth) if oauth.config() == &change.config)
+                if !manager
+                    .oauth_session()
+                    .is_some_and(|oauth| oauth.shares_credentials_with(&change.config))
                 {
                     continue;
                 }

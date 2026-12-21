@@ -77,21 +77,54 @@ async fn startup_retries_saving_a_short_lived_token_without_refreshing_twice() {
 #[tokio::test]
 async fn logout_removes_saved_and_cached_credentials() {
     let server = MockServer::start().await;
-    let (manager, _home) = client(config(&server), Arc::new(MockKeyringStore::default()));
+    let keyring = Arc::new(MockKeyringStore::default());
+    let (manager, home) = client(config(&server), keyring.clone());
     let manager = manager.without_interactive_login();
+    // The callback port can differ between clients that share a saved grant.
+    let other_client = OAuthSessionManager::new(
+        OAuthSessionConfig {
+            redirect_port: Some(1456),
+            ..config(&server)
+        },
+        home.path().to_path_buf(),
+        transport_default_auth_route_config().http_client_factory(),
+        keyring,
+    )
+    .unwrap()
+    .without_interactive_login();
     save_token(
         &manager,
         "access",
         Some("refresh"),
         Utc::now().timestamp() + 3600,
     );
-    assert_eq!(manager.resolve_access_token().await.unwrap(), "access");
+    for client in [&manager, &other_client] {
+        assert_eq!(client.resolve_access_token().await.unwrap(), "access");
+    }
     assert_eq!(
         manager.status().await.unwrap(),
         OAuthSessionStatus::Succeeded
     );
 
+    let mut events = manager.state.status_tx.subscribe();
     assert!(manager.logout().await.unwrap());
+    let change = events.try_recv().unwrap();
+    assert_eq!(change.status, OAuthSessionStatus::NotReady);
+    assert!(other_client.shares_credentials_with(&change.config));
+    assert!(!other_client.shares_credentials_with(&OAuthSessionConfig {
+        credentials_store: codex_model_provider_info::OAuthCredentialsStore::File,
+        ..change.config
+    }));
+
+    // Managers in this runtime share the credential even with different callback ports.
+    let error = other_client.resolve_access_token().await.unwrap_err();
+    assert_eq!(
+        error
+            .get_ref()
+            .and_then(|error| error.downcast_ref::<OAuthSessionError>()),
+        Some(&OAuthSessionError::LoginRequired),
+    );
+
     assert!(manager.load_token().unwrap().is_none());
     assert_eq!(
         manager.status().await.unwrap(),
@@ -103,6 +136,29 @@ async fn logout_removes_saved_and_cached_credentials() {
     );
     assert!(!manager.logout().await.unwrap());
     assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn external_logout_is_observed_on_refresh() -> std::io::Result<()> {
+    let (manager, _home) = client(
+        OAuthSessionConfig {
+            credentials_store: codex_model_provider_info::OAuthCredentialsStore::File,
+            ..loopback_config()
+        },
+        Arc::new(MockKeyringStore::default()),
+    );
+    save_token(&manager, "cached", Some("refresh"), i64::MAX);
+    let (token, binding) = manager.resolve_bound_access_token().await?;
+    // Simulate a separate process deleting only the saved grant.
+    assert!(manager.state.storage.delete(&manager.credential_id())?);
+    assert_eq!(manager.resolve_access_token().await?, token);
+    assert!(binding.is_current());
+
+    let error = manager.refresh_access_token(&token).await.unwrap_err();
+    assert!(super::super::login_required(&error));
+    assert!(!binding.is_current());
+    assert!(manager.load_token()?.is_none());
+    Ok(())
 }
 
 #[tokio::test]
@@ -341,7 +397,7 @@ async fn rejected_credentials_stay_not_ready_until_replaced() {
         .login_with_browser(std::future::pending(), complete_browser_authorization)
         .await
         .unwrap();
-    let cache_lock = Arc::clone(&manager.state.cached_token).lock_owned().await;
+    let cache_lock = Arc::clone(&manager.session.cached_token).lock_owned().await;
     assert_eq!(
         manager.status().await.unwrap(),
         OAuthSessionStatus::Succeeded
@@ -417,7 +473,7 @@ async fn expired_readiness_stays_not_ready_while_refresh_is_blocked() {
         tokio::select! {
             result = &mut refresh => panic!("refresh unexpectedly completed: {result:?}"),
             ready = tokio::time::timeout(Duration::from_secs(/*secs*/ 5), async {
-                while manager.state.cached_token.try_lock().is_ok() {
+                while manager.session.cached_token.try_lock().is_ok() {
                     tokio::task::yield_now().await;
                 }
             }) => ready.expect("refresh holds cache lock"),
@@ -442,7 +498,7 @@ async fn expired_readiness_stays_not_ready_while_refresh_is_blocked() {
         drop(store_lock);
         assert_eq!(refresh.await.unwrap(), "renewed");
         // A busy cache must still report a newly refreshed, unexpired credential as usable.
-        let cache_lock = Arc::clone(&manager.state.cached_token).lock_owned().await;
+        let cache_lock = Arc::clone(&manager.session.cached_token).lock_owned().await;
         assert_eq!(
             manager.status().await.unwrap(),
             OAuthSessionStatus::Succeeded
@@ -531,7 +587,7 @@ async fn login_waits_for_background_credentials_and_can_cancel_while_queued() {
     let (manager, _home) = client(config(&server), Arc::new(MockKeyringStore::default()));
     for cancel_while_queued in [true, false] {
         // The credential mutex is also held by background resolution and refresh.
-        let cache_lock = Arc::clone(&manager.state.cached_token).lock_owned().await;
+        let cache_lock = Arc::clone(&manager.session.cached_token).lock_owned().await;
         let cancel = tokio::sync::Notify::new();
         let (url_tx, mut url_rx) = tokio::sync::oneshot::channel();
         let login = manager.login_with_browser(cancel.notified(), |_| {

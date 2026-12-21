@@ -88,14 +88,23 @@ pub(crate) async fn resolve_request_auth(
 /// Request preparation returns the owner it actually used so callers can detect a source change.
 pub fn request_auth_owner(provider: &dyn ModelProvider) -> Option<AuthOwner> {
     let credentials = provider.auth_manager();
-    match provider.runtime_auth() {
+    let owner = match provider.runtime_auth() {
         Some((runtime, _)) => {
             crate::select_runtime_provider(provider.info(), credentials.as_ref(), runtime)
                 .ok()
                 .map(|binding| binding.auth_owner())
         }
         None => credentials.map(|manager| manager.auth_owner()),
-    }
+    }?;
+    let session = provider
+        .gateway_auth_manager()
+        .ok()
+        .flatten()
+        .and_then(|gateway| gateway.oauth_session());
+    Some(match session {
+        Some(session) => owner.with_oauth(session.binding()),
+        None => owner,
+    })
 }
 
 pub struct ResolvedProviderRequest {
@@ -182,11 +191,7 @@ pub async fn resolve_request(
                 .map(|selected| selected.runtime().id().to_owned());
             Ok(ResolvedProviderRequest {
                 auth,
-                auth_owner: resolved_auth
-                    .runtime
-                    .as_ref()
-                    .map(|selected| selected.auth_owner().clone())
-                    .or(owner),
+                auth_owner: resolved_auth.auth_owner(owner),
                 auth_revision: runtime_state
                     .map(|state| state.generation)
                     .or(state.map(|state| state.generation)),

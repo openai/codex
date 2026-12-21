@@ -250,7 +250,7 @@ impl AccountRequestProcessor {
     }
 
     pub(crate) async fn cancel_active_login(&self) {
-        self.cancel_gateway_login();
+        self.cancel_gateway_login().await;
         self.enterprise_login.cancel(/*login_id*/ None).await;
         let mut guard = self.active_login.lock().await;
         if let Some(active_login) = guard.take() {
@@ -1072,6 +1072,7 @@ impl AccountRequestProcessor {
             return Err(self.configured_auth_owned_by_host_error());
         }
         self.cancel_active_login().await;
+        self.logout_gateway().await?;
         let (config, _) =
             logout_configured_account(&self.config_manager, &self.auth_manager, &self.config)
                 .await?;

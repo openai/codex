@@ -1085,6 +1085,13 @@ terminal even when the shared daemon is headless.
   The initiating connection receives `account/gatewayOAuth/changed` with that
   login ID when the attempt succeeds or fails. Login requires the connection
   to accept these notifications.
+- `account/logout` also clears the selected provider's local Gateway OAuth session.
+  It clears saved credentials and the current app-server's cached session.
+  Other running processes may continue using cached credentials until they
+  reload, refresh, or restart.
+  Logout leaves provider configuration and external credential exporters alone.
+  It does not cancel streams already in progress or revoke the grant at the
+  identity provider.
 - `account/gatewayOAuth/cancel` cancels the calling connection's login and returns
   `{}` after the active login releases its slot, so the client can immediately
   start another login. Closing that connection also cancels its login and releases

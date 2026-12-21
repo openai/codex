@@ -148,14 +148,18 @@ async fn gateway_credentials_accompany_primary_auth_in_models_and_responses() {
             HeaderName::from_static(name),
             HeaderValue::from_static(value),
         );
-        // Legacy consumers and asynchronous handshakes preserve the same gateway credential.
         assert_eq!(auth.to_auth_headers().unwrap(), expected);
+        let headers = auth.apply_auth_headers(HeaderMap::new()).await.unwrap();
+        assert_eq!(headers, expected);
+        assert!(headers[name].is_sensitive());
         assert_eq!(
-            auth.apply_auth_headers(HeaderMap::new()).await.unwrap(),
+            scoped
+                .auth
+                .apply_auth_headers(HeaderMap::new())
+                .await
+                .unwrap(),
             expected
         );
-        assert_eq!(scoped.auth.to_auth_headers().unwrap(), expected);
-        assert!(auth.to_auth_headers().unwrap()[name].is_sensitive());
         let transport = ReqwestTransport::from_http_client(
             create_client_for_route(
                 &factory,
@@ -362,7 +366,11 @@ async fn gateway_refresh_preserves_primary_auth_and_hides_issuer_errors() {
         let result = provider.api_auth().await;
         if succeeds {
             assert_eq!(
-                result.unwrap().to_auth_headers().unwrap(),
+                result
+                    .unwrap()
+                    .apply_auth_headers(HeaderMap::new())
+                    .await
+                    .unwrap(),
                 HeaderMap::from_iter([
                     (
                         http::header::AUTHORIZATION,
@@ -559,7 +567,8 @@ async fn models_observe_gateway_rotation(instance: ProviderInstance) {
             .api_auth()
             .await
             .unwrap()
-            .to_auth_headers()
+            .apply_auth_headers(HeaderMap::new())
+            .await
             .unwrap(),
         HeaderMap::from_iter([
             (
@@ -595,7 +604,8 @@ async fn models_observe_gateway_rotation(instance: ProviderInstance) {
             .api_auth()
             .await
             .unwrap()
-            .to_auth_headers()
+            .apply_auth_headers(HeaderMap::new())
+            .await
             .unwrap(),
         HeaderMap::from_iter([
             (

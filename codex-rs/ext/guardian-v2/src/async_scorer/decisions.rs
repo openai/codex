@@ -283,12 +283,7 @@ impl DecisionsSampler {
                     codex_model_provider::select_runtime_auth_for(binding, &auth, &headers)
                         .await
                         .map_err(|_| DecisionsError::Credentials)?;
-                ResolvedProviderAuth {
-                    credential: Some(selected.auth().clone()),
-                    auth: selected.clone().into_auth_provider(*mode),
-                    agent_identity_telemetry: None,
-                    runtime: Some(selected),
-                }
+                ResolvedProviderAuth::for_runtime(selected, *mode)
             }
             None => codex_model_provider::auth_provider_for_request(
                 &auth, /*runtime*/ None, &headers,

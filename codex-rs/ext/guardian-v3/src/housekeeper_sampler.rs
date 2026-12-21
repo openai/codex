@@ -137,12 +137,7 @@ impl HousekeeperSampler {
             let Some(owner) = owner else {
                 return std::future::pending::<()>().await;
             };
-            let mut changes = owner.changes();
-            while owner.is_current() {
-                if changes.changed().await.is_err() {
-                    break;
-                }
-            }
+            owner.changed().await;
         }
     }
 
