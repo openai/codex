@@ -161,6 +161,10 @@ async fn harness_startup_requests_statsig_evaluations() -> Result<()> {
             let _registration = register.mount_as_scoped(&server).await;
             if mode == "tui-daemon" {
                 request = request.and(body_partial_json(json!({"window_type": "tui"})));
+            } else if endpoint == "/v1/initialize" {
+                request = request.and(body_partial_json(json!({
+                    "user": {"statsigEnvironment": {"tier": "production"}}
+                })));
             }
             let request = request
                 // The SDK test covers handling the response. Reject here to avoid a retry.

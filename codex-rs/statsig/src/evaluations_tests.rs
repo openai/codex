@@ -67,7 +67,11 @@ async fn bootstraps_once_and_refreshes_directly_through_the_sdk() -> anyhow::Res
     const PROBE: super::Gate = super::Gate::new("probe");
     assert!(!PROBE.is_enabled());
     assert!(super::DynamicConfig::new("probe").value().is_empty());
-    let user = json!({"userID": "test-user", "customIDs": {"stableID": "test-install"}});
+    let user = json!({
+        "userID": "test-user",
+        "customIDs": {"stableID": "test-install"},
+        "statsigEnvironment": {"tier": "staging"},
+    });
     let values = |enabled: bool, limit: u32| {
         json!({
             "has_updates": true,

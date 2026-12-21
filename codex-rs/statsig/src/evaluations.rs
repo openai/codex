@@ -23,6 +23,7 @@ use statsig_client::FreshValuePolicy;
 use statsig_client::InitializeOpts;
 use statsig_client::ShutdownOpts;
 use statsig_client::StatsigClient;
+use statsig_client::StatsigEnvironment;
 use statsig_client::StatsigOptions;
 use statsig_client::StatsigUser;
 use statsig_client::UpdateStrategy;
@@ -242,8 +243,16 @@ impl StatsigRuntime {
 }
 
 #[derive(Deserialize)]
+struct Bootstrap {
+    user: BootstrapUser,
+}
+
+#[derive(Deserialize)]
 struct BootstrapUser {
-    user: StatsigUser,
+    #[serde(flatten)]
+    identity: StatsigUser,
+    #[serde(rename = "statsigEnvironment")]
+    environment: Option<StatsigEnvironment>,
 }
 
 /// Server decisions for a single Codex identity. Gate and config reads are local.
@@ -301,16 +310,26 @@ impl StatsigEvaluations {
             }
             StatsigIdentity::Installation(factory) => (None, factory.clone(), None),
         };
-        let user = match &bootstrap {
-            Some(values) => serde_json::from_str::<BootstrapUser>(values)?.user,
-            None if owner.is_some() => anonymous_user(context, "apikey"),
-            None => anonymous_user(context, "anonymous"),
+        let (user, environment) = match &bootstrap {
+            Some(values) => {
+                let user = serde_json::from_str::<Bootstrap>(values)?.user;
+                (user.identity, user.environment)
+            }
+            None if owner.is_some() => (anonymous_user(context, "apikey"), None),
+            None => (anonymous_user(context, "anonymous"), None),
         };
+        // The SDK sends the tier from its options on every direct request. Without
+        // it, refresh can drop production-only gates that matched at bootstrap.
+        let tier = environment
+            .as_ref()
+            .and_then(|env| env.get("tier"))
+            .unwrap_or("production");
         let pool = RouteAwareClientPool::new_without_redirects_or_request_logging(
             factory,
             ClientRouteClass::Api,
         );
         let options = options
+            .with_environment_tier(tier)
             .with_runtime_handle(Handle::current())
             .with_http_client(StatsigHttpClient::new(pool))
             .with_disable_all_caching(/* disabled */ true);
