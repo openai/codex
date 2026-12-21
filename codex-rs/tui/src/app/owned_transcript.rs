@@ -1050,7 +1050,12 @@ impl App {
         let compact = resumed
             .as_ref()
             .map(|offer| HyperlinkLine::from(offer.compact_hint()));
-        let hint = prepared.composer_hint.as_ref().or(compact.as_ref());
+        // A selection hint must not replace the tip being dragged.
+        let hint = prepared
+            .composer_hint
+            .as_ref()
+            .or(compact.as_ref())
+            .filter(|_| working_tip.is_none());
         let rows = &mut self.agents_overview.cloud_rows;
         let waiting = self
             .thread_views
@@ -1077,7 +1082,6 @@ impl App {
             } else {
                 CommandPopupPlacement::Overlay
             },
-            working_tip,
             ..Default::default()
         };
         let bottom = chat_widget.bottom_pane_renderable(ComposerRenderOptions {
@@ -1115,18 +1119,19 @@ impl App {
             &thread_view.transcript_cells,
             completion_tip,
         );
+        let gap_has_content = chat_widget.no_modal_or_popup_active()
+            && view.composer_gap_has_content(transcript_width, hint, now);
         if let Some(gap) = composer_gap.as_mut() {
-            gap.needs_separator = rows_above_composer > 1
-                // Keep the tip under the pointer when selection hints or copy feedback appear.
-                && prepared.turn_tip.is_none()
-                && chat_widget.no_modal_or_popup_active()
-                && view.composer_gap_has_content(transcript_width, hint, now);
+            // Keep the layout stable when feedback temporarily replaces a tip.
+            gap.needs_separator =
+                rows_above_composer > 1 && prepared.turn_tip.is_none() && gap_has_content;
         }
         // Refresh the hint using the rows just painted.
         let footer = prompt_footer
             .or_else(|| view.footer_with_navigation(footer_width, motion, latest_navigation));
         let bottom = chat_widget.bottom_pane_renderable(ComposerRenderOptions {
             footer: footer.as_ref(),
+            working_tip: working_tip.filter(|_| !gap_has_content),
             composer_gap: composer_gap.as_ref(),
             ..options(view.has_active_interaction())
         });

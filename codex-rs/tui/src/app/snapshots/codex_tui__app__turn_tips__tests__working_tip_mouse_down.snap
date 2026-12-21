@@ -1,7 +1,7 @@
 ---
 source: tui/src/app/turn_tips_tests.rs
-assertion_line: 422
-expression: screen
+assertion_line: 505
+expression: "crate::chatwidget::tests::helpers::normalize_working_snapshot(screen)"
 ---
 Response row 0
 Response row 1
@@ -19,9 +19,9 @@ Response row 9
 
 
 
+
 • Working (0s • esc to interrupt)
   └ Tip: Try /help.
-
 
 › Ask Codex to do anything
 

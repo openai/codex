@@ -2912,13 +2912,12 @@ impl BottomPane {
             // Clip spacing and hints before activity and previews when the composer is tall.
             let above_composer = if let Some(gap) = options.composer_gap {
                 let mut column = FlexRenderable::new();
-                // A working tip uses the spare row in the activity block. This keeps
-                // the block the same height as the completion summary that replaces it.
-                if has_status_or_footer && working_tip.is_none() {
+                if has_status_or_footer {
                     column.push(/*flex*/ 1, RenderableItem::Owned("".into()));
                 }
                 column.push(/*flex*/ 0, RenderableItem::Owned(activity));
-                if !options.question_preview {
+                // A working tip takes the gap below the status, keeping the row above it blank.
+                if !options.question_preview && working_tip.is_none() {
                     column.push(/*flex*/ 1, RenderableItem::Borrowed(gap));
                 }
                 column.into()

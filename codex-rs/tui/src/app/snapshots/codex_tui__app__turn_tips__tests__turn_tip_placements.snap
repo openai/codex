@@ -1,6 +1,6 @@
 ---
 source: tui/src/app/turn_tips_tests.rs
-assertion_line: 387
+assertion_line: 411
 expression: "crate::chatwidget::tests::helpers::normalize_snapshot_paths(screens.join(\"\\n\\n\"))"
 ---
 working=true, response rows=1, 80x12
@@ -8,9 +8,9 @@ working=true, response rows=1, 80x12
 
 
 Response row 0
+
 • Working (0s • esc to interrupt)
   └ Tip: Try /help.
-
 
 › Ask Codex to do anything
 

@@ -470,6 +470,7 @@ async fn working_tip_stays_put_through_mouse_selection() -> Result<()> {
         }),
     )?;
     let tip_area = app.render_owned_transcript(&mut tui, size)?;
+    assert_eq!(tip_area, initial_area);
     assert!(app.threads.turn_tips.current.as_ref().unwrap().shown);
     let before = buffer_text(crate::custom_terminal::test_support::last_rendered_buffer(
         &tui.terminal,
@@ -535,12 +536,12 @@ async fn working_tip_stays_put_through_mouse_selection() -> Result<()> {
                 modifiers: KeyModifiers::NONE,
             }),
         )?);
-        app.render_owned_transcript(&mut tui, size)?;
-    }
-    {
-        let mut selection = app.chat_widget.rendered_selection.borrow_mut();
-        let crate::rendered_selection::RenderedSelection { view, cells, .. } = &mut *selection;
-        assert_eq!(view.selected_text(cells), Some("/help".into()));
+        if kind == Drag(Left) {
+            let mut selection = app.chat_widget.rendered_selection.borrow_mut();
+            let crate::rendered_selection::RenderedSelection { view, cells, .. } = &mut *selection;
+            assert_eq!(view.selected_text(cells), Some("/help".into()));
+        }
+        assert_eq!(app.render_owned_transcript(&mut tui, size)?, tip_area);
     }
     assert_eq!(tui.clipboard.copied_text(PasteSource::Clipboard), "/help");
     insta::assert_snapshot!(
