@@ -1523,6 +1523,7 @@ async fn run_safety_retry(
         if scenario == SafetyRetryScenario::UnsupportedPermissions && model.slug == FASTER_MODEL {
             model.available_access_programs = Some(ModelAccessPrograms {
                 daybreak_availability: Default::default(),
+                has_unknown_cyber_programs: false,
                 cyber: vec![CyberAccessProgram::Standard],
             });
         }

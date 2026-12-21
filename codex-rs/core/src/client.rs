@@ -388,7 +388,7 @@ pub struct ModelClient {
     budget_policy: Option<crate::rollout_budget::ThreadBudgetPolicy>,
     executed_tool_calls: Option<ExecutedToolCalls>,
     // Resolved once when the session is created, like other session feature flags.
-    api_key_cyber_access_programs: cyber_access_program::ApiKeyCyberAccessPrograms,
+    cyber_policy: cyber_access_program::SessionPolicy,
     required_cyber_access_programs: Option<Arc<cyber_access_program::RequiredCyberAccessPrograms>>,
 }
 
@@ -759,8 +759,7 @@ impl ModelClient {
             request_contributors,
             budget_policy: None,
             executed_tool_calls: None,
-            api_key_cyber_access_programs:
-                cyber_access_program::ApiKeyCyberAccessPrograms::UnsupportedProvider,
+            cyber_policy: cyber_access_program::SessionPolicy::DETACHED,
             required_cyber_access_programs: None,
         }
     }
@@ -789,13 +788,30 @@ impl ModelClient {
         self
     }
 
+    /// Stage-one extraction runs outside a thread. Give its dedicated client the
+    /// same access policy as the memory consolidation agent. Use the catalog
+    /// that resolved the extraction model, without inheriting a turn selection.
+    pub fn with_memory_access_policy(
+        mut self,
+        config: &crate::config::Config,
+        thread: &crate::CodexThread,
+    ) -> Self {
+        self.cyber_policy = cyber_access_program::SessionPolicy::for_session(
+            config,
+            &SessionSource::Internal(InternalSessionSource::MemoryConsolidation),
+            codex_extension_api::SessionIsolation::Inherit,
+            &thread.session.services.models_manager,
+        );
+        self
+    }
+
     pub(crate) fn with_session_context(
         mut self,
         prompt_cache_key: PromptCacheKey,
         session_id_override: Option<String>,
         event_sender: Sender<ProtocolEvent>,
         thread_extension_data: &codex_extension_api::ExtensionData,
-        api_key_cyber_access_programs: cyber_access_program::ApiKeyCyberAccessPrograms,
+        cyber_policy: cyber_access_program::SessionPolicy,
         required_cyber_access_programs: Option<
             Arc<cyber_access_program::RequiredCyberAccessPrograms>,
         >,
@@ -811,7 +827,7 @@ impl ModelClient {
             .get::<UsageAttributionPolicy>()
             .map(|policy| *policy)
             .unwrap_or_default();
-        self.api_key_cyber_access_programs = api_key_cyber_access_programs;
+        self.cyber_policy = cyber_policy;
         self.required_cyber_access_programs = required_cyber_access_programs;
         self
     }
@@ -820,20 +836,24 @@ impl ModelClient {
         &self,
         prompt: &Prompt,
         setup: &CurrentClientSetup,
+        generation_model: Option<&ModelInfo>,
     ) -> Result<Option<codex_api::AccessPrograms>> {
         if let Some(saved) = &prompt.saved_program
             && setup.auth_owner.as_ref() != Some(saved.validate()?)
         {
             return Err(CodexErr::TurnAborted);
         }
-        let programs = cyber_access_program::for_auth(
+        let programs = self.cyber_policy.resolve(
             setup.auth.as_ref(),
             prompt
                 .retry_route
                 .as_ref()
                 .map(|_| cyber_fallback::TARGET_PROGRAM)
                 .or(prompt.cyber_access_program),
-            self.api_key_cyber_access_programs,
+            // A host requirement or saved choice must never be satisfied by a default.
+            generation_model.filter(|_| {
+                self.required_cyber_access_programs.is_none() && prompt.saved_program.is_none()
+            }),
         )?;
         self.validate_required_cyber_access_program(programs)?;
         Ok(programs)
@@ -2423,7 +2443,9 @@ impl ResponsesHttpExecutor<'_> {
                     .extra_headers
                     .insert(X_CODEX_ROUTING_HINT_HEADER, header_value);
             }
-            request.access_programs = self.client.request_access_programs(prompt, &client_setup)?;
+            request.access_programs =
+                self.client
+                    .request_access_programs(prompt, &client_setup, Some(model_info))?;
             let history_ids = inference_trace.stripped_output_ids(&request.input);
             self.client
                 .prepare_response_items_for_request(&mut request.input);
@@ -2646,7 +2668,11 @@ impl ModelClientSession {
             if is_guardian_reviewer(&responses_headers) {
                 request.service_tier = None;
             }
-            request.access_programs = self.client.request_access_programs(prompt, &client_setup)?;
+            request.access_programs = self.client.request_access_programs(
+                prompt,
+                &client_setup,
+                (!warmup).then_some(model_info),
+            )?;
             let mut websocket_metadata = responses_metadata.clone();
             websocket_metadata.routing_hint = self.client.build_routing_hint_header(
                 client_setup.auth.as_ref(),

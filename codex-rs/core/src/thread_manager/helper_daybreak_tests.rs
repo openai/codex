@@ -159,6 +159,7 @@ async fn paused_helpers(
                 Some(codex_protocol::openai_models::ModelAccessPrograms {
                     cyber: programs.clone(),
                     daybreak_availability: Default::default(),
+                    has_unknown_cyber_programs: false,
                 });
         }
     }

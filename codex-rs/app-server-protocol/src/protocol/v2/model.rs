@@ -153,6 +153,7 @@ impl From<ModelAccessPrograms> for CoreModelAccessPrograms {
         Self {
             cyber: value.cyber.into_iter().map(Into::into).collect(),
             daybreak_availability: value.daybreak_availability.to_core(),
+            has_unknown_cyber_programs: false,
         }
     }
 }

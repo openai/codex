@@ -2100,7 +2100,12 @@ impl Session {
                 .or_else(|| ephemeral_fork_source.map(|source| source.to_string())),
                 tx_event.clone(),
                 &thread_extension_data,
-                crate::cyber_access_program::ApiKeyCyberAccessPrograms::from_config(&config),
+                crate::cyber_access_program::SessionPolicy::for_session(
+                    &config,
+                    &session_configuration.session_source,
+                    isolation,
+                    &models_manager,
+                ),
                 required_cyber_access_programs,
             );
             // Once tracing starts, startup cleanup must own the session before the next await.

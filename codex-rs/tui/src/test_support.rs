@@ -43,6 +43,7 @@ pub(crate) const COMMAND_AUTH_PROXY: &str =
 pub(crate) static DAYBREAK_PROGRAMS: LazyLock<ModelAccessPrograms> =
     LazyLock::new(|| ModelAccessPrograms {
         daybreak_availability: Default::default(),
+        has_unknown_cyber_programs: false,
         cyber: vec![
             CyberAccessProgram::Standard,
             CyberAccessProgram::DaybreakBlue,

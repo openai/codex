@@ -494,6 +494,7 @@ async fn safety_buffering_retry_does_not_enable_daybreak() {
     faster.model = "red-only".into();
     faster.available_access_programs = Some(codex_protocol::openai_models::ModelAccessPrograms {
         daybreak_availability: Default::default(),
+        has_unknown_cyber_programs: false,
         cyber: vec![codex_protocol::turn_input::CyberAccessProgram::DaybreakRed],
     });
     set_test_model_catalog(&mut chat, vec![faster]);

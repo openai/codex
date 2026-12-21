@@ -2543,6 +2543,7 @@ mod tests {
                 Some(ModelAccessPrograms {
                     cyber: vec![],
                     daybreak_availability: Default::default(),
+                    has_unknown_cyber_programs: false,
                 }),
             ),
             (
@@ -2551,6 +2552,7 @@ mod tests {
                 })),
                 Some(ModelAccessPrograms {
                     daybreak_availability: Default::default(),
+                    has_unknown_cyber_programs: true,
                     cyber: vec![
                         CyberAccessProgram::Standard,
                         CyberAccessProgram::DaybreakBlue,
@@ -2594,6 +2596,7 @@ mod tests {
                             CyberAccessProgram::DaybreakRed,
                         ],
                         daybreak_availability: expected_availability,
+                        has_unknown_cyber_programs: true,
                     }),
                 )
             }),

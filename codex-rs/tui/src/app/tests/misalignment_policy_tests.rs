@@ -108,6 +108,7 @@ async fn misalignment_continuation_requires_current_review_and_submits_once() ->
             model.model = app.chat_widget.current_model().to_string();
             model.available_access_programs = Some(ModelAccessPrograms {
                 daybreak_availability: Default::default(),
+                has_unknown_cyber_programs: false,
                 cyber: vec![
                     CyberAccessProgram::Standard,
                     CyberAccessProgram::DaybreakBlue,

@@ -10,14 +10,19 @@ use ts_rs::TS;
 
 use crate::turn_input::CyberAccessProgram;
 
-#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq, TS, JsonSchema)]
+#[derive(Debug, Serialize, Clone, PartialEq, Eq, TS, JsonSchema)]
 pub struct ModelAccessPrograms {
     /// Accepted explicit selections. An empty list is distinct from missing metadata.
-    #[serde(deserialize_with = "deserialize_known_cyber_access_programs")]
     pub cyber: Vec<CyberAccessProgram>,
     /// Server-resolved Daybreak availability for this caller and model.
     #[serde(default)]
     pub daybreak_availability: DaybreakAvailability,
+    /// The provider advertised choices this client cannot represent. Only the
+    /// original catalog can establish completeness, never a serialized copy.
+    #[serde(skip)]
+    #[schemars(skip)]
+    #[ts(skip)]
+    pub has_unknown_cyber_programs: bool,
 }
 
 /// Server-resolved Daybreak availability for this caller and model.
@@ -84,17 +89,29 @@ impl ModelAccessPrograms {
     }
 }
 
-fn deserialize_known_cyber_access_programs<'de, D>(
-    deserializer: D,
-) -> Result<Vec<CyberAccessProgram>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    // New server programs must not prevent older clients from loading the catalog.
-    Ok(Vec::<String>::deserialize(deserializer)?
-        .into_iter()
-        .filter_map(|program| serde_json::from_value(serde_json::Value::String(program)).ok())
-        .collect())
+impl<'de> Deserialize<'de> for ModelAccessPrograms {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct AdvertisedPrograms {
+            cyber: Vec<String>,
+            #[serde(default)]
+            daybreak_availability: DaybreakAvailability,
+        }
+
+        // Keep known explicit choices even when the catalog adds a new program.
+        let advertised = AdvertisedPrograms::deserialize(deserializer)?;
+        let count = advertised.cyber.len();
+        let cyber: Vec<_> = advertised
+            .cyber
+            .into_iter()
+            .filter_map(|program| serde_json::from_value(serde_json::Value::String(program)).ok())
+            .collect();
+        Ok(Self {
+            has_unknown_cyber_programs: cyber.len() != count,
+            cyber,
+            daybreak_availability: advertised.daybreak_availability,
+        })
+    }
 }
 
 #[cfg(test)]

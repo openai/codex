@@ -140,6 +140,7 @@ async fn model_picker_refresh_updates_app_catalog_from_app_server() -> Result<()
         model.available_access_programs =
             Some(codex_protocol::openai_models::ModelAccessPrograms {
                 daybreak_availability: Default::default(),
+                has_unknown_cyber_programs: false,
                 cyber: vec![codex_protocol::turn_input::CyberAccessProgram::Standard],
             });
     }

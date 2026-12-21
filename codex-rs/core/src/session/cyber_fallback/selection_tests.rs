@@ -17,6 +17,7 @@ fn pair() -> (CatalogModel, ModelInfo) {
     source.available_access_programs = Some(ModelAccessPrograms {
         cyber: vec![CyberAccessProgram::Standard],
         daybreak_availability: DaybreakAvailability::UnavailableForModel,
+        has_unknown_cyber_programs: false,
     });
     source.input_modalities = vec![InputModality::Text];
     source.supported_reasoning_levels = vec![ReasoningEffortPreset {
@@ -34,6 +35,7 @@ fn pair() -> (CatalogModel, ModelInfo) {
             CyberAccessProgram::DaybreakBlue,
         ],
         daybreak_availability: DaybreakAvailability::Available,
+        has_unknown_cyber_programs: false,
     });
     (
         CatalogModel {

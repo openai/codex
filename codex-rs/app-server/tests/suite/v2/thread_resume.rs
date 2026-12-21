@@ -239,6 +239,7 @@ async fn external_goal_uses_current_daybreak_setting(
     model.available_access_programs = programs.map(|programs| ModelAccessPrograms {
         cyber: programs.to_vec(),
         daybreak_availability: Default::default(),
+        has_unknown_cyber_programs: false,
     });
     std::fs::write(&catalog_path, serde_json::to_vec(&catalog)?)?;
     std::fs::write(

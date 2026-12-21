@@ -4714,6 +4714,7 @@ async fn daybreak_command_persists_and_confirms_each_selection() -> Result<()> {
     model.model = app.chat_widget.current_model().to_string();
     model.available_access_programs = Some(ModelAccessPrograms {
         daybreak_availability: Default::default(),
+        has_unknown_cyber_programs: false,
         cyber: vec![
             CyberAccessProgram::Standard,
             CyberAccessProgram::DaybreakBlue,
@@ -4723,6 +4724,7 @@ async fn daybreak_command_persists_and_confirms_each_selection() -> Result<()> {
     unsupported_model.model = "standard-only".into();
     unsupported_model.available_access_programs = Some(ModelAccessPrograms {
         daybreak_availability: Default::default(),
+        has_unknown_cyber_programs: false,
         cyber: vec![CyberAccessProgram::Standard],
     });
     app.chat_widget
@@ -4821,6 +4823,7 @@ async fn daybreak_command_persists_and_confirms_each_selection() -> Result<()> {
             available_access_programs: Some(ModelAccessPrograms {
                 cyber,
                 daybreak_availability: Default::default(),
+                has_unknown_cyber_programs: false,
             }),
             ..models[0].clone()
         });
@@ -7517,6 +7520,7 @@ async fn check_dynamic_tool_requests(
         model.available_access_programs =
             Some(codex_protocol::openai_models::ModelAccessPrograms {
                 daybreak_availability: Default::default(),
+                has_unknown_cyber_programs: false,
                 cyber: vec![codex_protocol::turn_input::CyberAccessProgram::DaybreakBlue],
             });
     }

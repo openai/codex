@@ -208,6 +208,12 @@ pub trait ModelsManager: fmt::Debug + Send + Sync {
         None
     }
 
+    /// Confirm a complete exact match before inferring a program. Model settings may
+    /// come from a prefix, a namespaced suffix, or a cached account snapshot.
+    fn confirms_access_programs(&self, _model: &ModelInfo) -> bool {
+        false
+    }
+
     /// Only a recent provider fetch can establish access for an automatic switch.
     /// A matching ETag can renew the disk cache without confirming access.
     fn fresh_provider_models(&self) -> Option<Vec<ModelInfo>> {
@@ -616,12 +622,13 @@ impl ModelsManager for OpenAiModelsManager {
         Some(Arc::clone(&self.current_provider_catalog()?.models))
     }
 
+    fn confirms_access_programs(&self, model: &ModelInfo) -> bool {
+        self.fresh_provider_catalog()
+            .is_some_and(|catalog| matches_access_programs(&catalog.models, model))
+    }
+
     fn fresh_provider_models(&self) -> Option<Vec<ModelInfo>> {
-        let catalog = self.current_provider_catalog()?;
-        if (Utc::now() - catalog.fetched_at).to_std().ok()? > DEFAULT_MODEL_CACHE_TTL {
-            return None;
-        }
-        Some(catalog.models.to_vec())
+        Some(self.fresh_provider_catalog()?.models.to_vec())
     }
 
     fn refresh_originator_catalogs(
@@ -858,6 +865,14 @@ impl OpenAiModelsManager {
         if self.api_key_discovery_disabled()
             || self.endpoint_client.identity().as_ref() != Some(&catalog.identity)
         {
+            return None;
+        }
+        Some(catalog)
+    }
+
+    fn fresh_provider_catalog(&self) -> Option<Arc<RefreshedModelCatalog>> {
+        let catalog = self.current_provider_catalog()?;
+        if (Utc::now() - catalog.fetched_at).to_std().ok()? > DEFAULT_MODEL_CACHE_TTL {
             return None;
         }
         Some(catalog)
@@ -1274,6 +1289,10 @@ impl OpenAiModelsManager {
 }
 
 impl ModelsManager for StaticModelsManager {
+    fn confirms_access_programs(&self, model: &ModelInfo) -> bool {
+        matches_access_programs(&self.remote_models, model)
+    }
+
     fn needs_initialization(&self) -> bool {
         false
     }
@@ -1395,6 +1414,18 @@ fn requested_model_is_available(
             .iter()
             .any(|available_model| available_model.model == requested_model)
     })
+}
+
+fn matches_access_programs(catalog: &[ModelInfo], model: &ModelInfo) -> bool {
+    let mut matches = catalog.iter().filter(|entry| entry.slug == model.slug);
+    matches.next().is_some_and(|entry| {
+        entry
+            .available_access_programs
+            .as_ref()
+            .is_some_and(|programs| !programs.has_unknown_cyber_programs)
+            && entry.available_access_programs == model.available_access_programs
+            && entry.model_specialty == model.model_specialty
+    }) && matches.next().is_none()
 }
 
 fn find_model_by_longest_prefix(model: &str, candidates: &[ModelInfo]) -> Option<ModelInfo> {

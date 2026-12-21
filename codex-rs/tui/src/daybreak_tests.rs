@@ -7,6 +7,7 @@ fn turn_program_uses_catalog_and_preserves_legacy_models() {
     let mut model = crate::test_support::TEST_MODEL_PRESETS[0].clone();
     model.available_access_programs = Some(ModelAccessPrograms {
         daybreak_availability: Default::default(),
+        has_unknown_cyber_programs: false,
         cyber: vec![
             CyberAccessProgram::Standard,
             CyberAccessProgram::DaybreakBlue,
@@ -49,6 +50,7 @@ fn turn_program_uses_catalog_and_preserves_legacy_models() {
         model.available_access_programs = programs.map(|cyber| ModelAccessPrograms {
             cyber,
             daybreak_availability: Default::default(),
+            has_unknown_cyber_programs: false,
         });
         let result = program_for_turn(
             std::slice::from_ref(&model),
@@ -69,6 +71,7 @@ fn refusal_guidance_uses_the_model_catalog() {
     let mut model = crate::test_support::TEST_MODEL_PRESETS[0].clone();
     model.available_access_programs = Some(ModelAccessPrograms {
         daybreak_availability: Default::default(),
+        has_unknown_cyber_programs: false,
         cyber: vec![CyberAccessProgram::Standard],
     });
     for (name, expected) in [

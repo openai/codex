@@ -156,6 +156,7 @@ async fn daybreak_refusal_offers_enable_for_the_next_turn() {
     model.model = "gpt-5.6-sol".into();
     model.available_access_programs = Some(codex_protocol::openai_models::ModelAccessPrograms {
         daybreak_availability: Default::default(),
+        has_unknown_cyber_programs: false,
         cyber: vec![
             codex_protocol::turn_input::CyberAccessProgram::Standard,
             codex_protocol::turn_input::CyberAccessProgram::DaybreakBlue,
@@ -267,6 +268,7 @@ async fn daybreak_refusal_offers_enable_for_the_next_turn() {
     daybreak.model = "gpt-5.6-sol".into();
     daybreak.available_access_programs = Some(codex_protocol::openai_models::ModelAccessPrograms {
         daybreak_availability: Default::default(),
+        has_unknown_cyber_programs: false,
         cyber: vec![
             codex_protocol::turn_input::CyberAccessProgram::Standard,
             codex_protocol::turn_input::CyberAccessProgram::DaybreakBlue,
@@ -321,6 +323,7 @@ async fn daybreak_refusal_offers_enable_for_the_next_turn() {
     astra.model = "gpt-6-astra".into();
     astra.available_access_programs = Some(codex_protocol::openai_models::ModelAccessPrograms {
         daybreak_availability: Default::default(),
+        has_unknown_cyber_programs: false,
         cyber: vec![codex_protocol::turn_input::CyberAccessProgram::Standard],
     });
     set_test_model_catalog(&mut chat, vec![astra.clone()]);

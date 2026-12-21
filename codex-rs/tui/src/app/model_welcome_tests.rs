@@ -195,6 +195,7 @@ async fn fresh_and_resumed_trials_only_accept_a_visible_action() -> Result<()> {
         let mut target = model.clone();
         target.available_access_programs = programs.map(|cyber| ModelAccessPrograms {
             daybreak_availability: Default::default(),
+            has_unknown_cyber_programs: false,
             cyber,
         });
         app.chat_widget.daybreak_enabled = enabled;
