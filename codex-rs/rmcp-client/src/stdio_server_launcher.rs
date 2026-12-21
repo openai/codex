@@ -586,7 +586,8 @@ impl LocalStdioServerLauncher {
             let program_name = program_name.clone();
             let (stop_tx, mut stop_rx) = watch::channel(());
             std::mem::drop(tokio::spawn(async move {
-                let mut reader = BufReader::new(stderr).lines();
+                // A non-UTF-8 diagnostic must not close the server's stderr pipe.
+                let mut reader = BufReader::new(stderr).split(b'\n');
                 // Give queued diagnostics time to reach the logs without waiting
                 // indefinitely for a descendant that still has stderr open.
                 let drain_deadline = tokio::time::sleep(STDERR_READER_DRAIN_GRACE_PERIOD);
@@ -602,10 +603,14 @@ impl LocalStdioServerLauncher {
                                 Instant::now() + STDERR_READER_DRAIN_GRACE_PERIOD
                             );
                         }
-                        line = reader.next_line() => {
+                        line = reader.next_segment() => {
                             match line {
                                 Ok(Some(line)) => {
-                                    info!("MCP server stderr ({program_name}): {line}");
+                                    let line = line.strip_suffix(b"\r").unwrap_or(&line);
+                                    info!(
+                                        "MCP server stderr ({program_name}): {}",
+                                        String::from_utf8_lossy(line)
+                                    );
                                 }
                                 Ok(None) => break,
                                 Err(error) => {
