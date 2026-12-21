@@ -795,6 +795,98 @@ async fn thread_start_history_mode_accepts_legacy_and_paginated() -> Result<()> 
     Ok(())
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn thread_start_preserves_unset_tmpdir_for_default_workspace_filesystem() -> Result<()> {
+    use codex_protocol::permissions::FileSystemSpecialPath::SlashTmp;
+    use codex_protocol::permissions::FileSystemSpecialPath::Tmpdir;
+
+    core_test_support::skip_if_remote!(
+        Ok(()),
+        "the local sandbox report uses the app server's TMPDIR"
+    );
+    // Keep the /tmp spelling on macOS, where the sandbox reports /private/tmp.
+    let workspace = TempDir::new_in("/tmp")?;
+    let root = workspace.path().to_path_buf();
+    let cwd = root.join("task");
+    std::fs::create_dir(&cwd)?;
+    let private = root.join("private").to_string_lossy().into_owned();
+    let custom = json!({ "extends": ":workspace", "filesystem": { (private): "read" } });
+    let mut server = TestAppServer::builder()
+        .without_managed_config()
+        .with_env_overrides(&[("TMPDIR", None)])
+        .build_initialized()
+        .await?;
+
+    let canonical_root = root.canonicalize()?;
+    let extra = TempDir::new_in("/tmp")?;
+    let roots = vec![canonical_root.abs().into()];
+    let mut both_roots = roots.clone();
+    both_roots.push(extra.path().canonicalize()?.abs().into());
+    let runtime_root = root.abs().into();
+    let selected = std::slice::from_ref(&runtime_root);
+    for (profile, cwd, runtime_roots, writable_roots, excluded) in [
+        (Some(":workspace"), &cwd, selected, roots.clone(), None),
+        (Some("custom"), &cwd, selected, roots, Some(Tmpdir)),
+        (
+            Some(":workspace"),
+            &canonical_root,
+            selected,
+            Vec::new(),
+            None,
+        ),
+        (Some(":workspace"), &cwd, &[], Vec::new(), None),
+        (None, &cwd, selected, both_roots.clone(), Some(SlashTmp)),
+        (None, &cwd, selected, both_roots, Some(Tmpdir)),
+    ] {
+        let exclude_tmpdir_env_var = excluded == Some(Tmpdir);
+        let exclude_slash_tmp = excluded == Some(SlashTmp);
+        let config = if profile.is_some() {
+            [("permissions".into(), json!({ "custom": custom }))].into()
+        } else {
+            // A trusted project implicitly selects workspace access with configured roots.
+            let project = cwd.canonicalize()?.to_string_lossy().into_owned();
+            [
+                (
+                    "projects".into(),
+                    json!({ (project): { "trust_level": "trusted" } }),
+                ),
+                (
+                    "sandbox_workspace_write".into(),
+                    json!({
+                        "writable_roots": [extra.path()],
+                        "exclude_tmpdir_env_var": exclude_tmpdir_env_var,
+                        "exclude_slash_tmp": exclude_slash_tmp,
+                    }),
+                ),
+            ]
+            .into()
+        };
+        let response: ThreadStartResponse = server
+            .request(|request_id| ClientRequest::ThreadStart {
+                request_id,
+                params: ThreadStartParams {
+                    cwd: Some(cwd.to_string_lossy().into_owned()),
+                    runtime_workspace_roots: Some(runtime_roots.to_vec()),
+                    permissions: profile.map(Into::into),
+                    config: Some(config),
+                    ..Default::default()
+                },
+            })
+            .await?;
+        assert_eq!(
+            response.sandbox,
+            SandboxPolicy::WorkspaceWrite {
+                writable_roots,
+                network_access: false,
+                exclude_tmpdir_env_var,
+                exclude_slash_tmp,
+            },
+        );
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn thread_start_accepts_absolute_runtime_workspace_roots() -> Result<()> {
     let server = create_mock_responses_server_repeating_assistant("Done").await;

@@ -2876,16 +2876,47 @@ pub fn compatibility_sandbox_policy_for_permission_profile(
     }
 
     let (mut file_system_policy, network_policy) = permissions.to_runtime_permissions();
-    let tmpdir_writable = std::env::var_os("TMPDIR")
-        .filter(|tmpdir| !tmpdir.is_empty())
-        .and_then(|tmpdir| AbsolutePathBuf::from_absolute_path(PathBuf::from(tmpdir)).ok())
-        .is_some_and(|tmpdir| {
-            file_system_policy.can_write_local_path_with_cwd(tmpdir.as_path(), cwd)
-        });
-    let slash_tmp = Path::new("/tmp");
-    let slash_tmp_writable = slash_tmp.is_absolute()
-        && slash_tmp.is_dir()
-        && file_system_policy.can_write_local_path_with_cwd(slash_tmp, cwd);
+    let temp_access = |value| {
+        let path = resolve_file_system_special_path(&value, /*cwd*/ None);
+        let granted = file_system_policy
+            .entries
+            .contains(&FileSystemSandboxEntry::new(
+                FileSystemPath::Special { value },
+                FileSystemAccessMode::Write,
+            ));
+        // Only unresolved grants need the workspace-default comparison below.
+        let writable = match path {
+            Some(path) => {
+                Some(file_system_policy.can_write_local_path_with_cwd(path.as_path(), cwd))
+            }
+            None if granted => None,
+            None => Some(false),
+        };
+        (writable, granted)
+    };
+    let (tmpdir_writable, tmpdir_granted) = temp_access(FileSystemSpecialPath::Tmpdir);
+    let (slash_tmp_writable, slash_tmp_granted) = temp_access(FileSystemSpecialPath::SlashTmp);
+
+    // The legacy flags can't represent custom filesystem restrictions. Match
+    // workspace defaults before resolving aliases or omitting the cwd root.
+    let preserve_temp_grants = (tmpdir_writable.is_none() || slash_tmp_writable.is_none()) && {
+        let roots: Vec<_> = file_system_policy
+            .entries
+            .iter()
+            .filter_map(|entry| match &entry.path {
+                FileSystemPath::Path { path } if entry.access.can_write() => Some(path.clone()),
+                _ => None,
+            })
+            .collect();
+        let defaults =
+            FileSystemSandboxPolicy::workspace_write(&[], !tmpdir_granted, !slash_tmp_granted)
+                .materialize_project_roots_with_path_uris(&roots);
+        // Configured and runtime roots can bind the same rules in different orders.
+        file_system_policy.kind == defaults.kind
+            && file_system_policy.glob_scan_max_depth == defaults.glob_scan_max_depth
+            && file_system_policy.entries.iter().collect::<HashSet<_>>()
+                == defaults.entries.iter().collect()
+    };
 
     // Represent implicit temp grants with the flags. Keep explicit path grants,
     // even when a selected workspace happens to be the temp directory.
@@ -2908,8 +2939,8 @@ pub fn compatibility_sandbox_policy_for_permission_profile(
     SandboxPolicy::WorkspaceWrite {
         writable_roots,
         network_access: network_policy.is_enabled(),
-        exclude_tmpdir_env_var: !tmpdir_writable,
-        exclude_slash_tmp: !slash_tmp_writable,
+        exclude_tmpdir_env_var: !tmpdir_writable.unwrap_or(preserve_temp_grants),
+        exclude_slash_tmp: !slash_tmp_writable.unwrap_or(preserve_temp_grants),
     }
 }
 
