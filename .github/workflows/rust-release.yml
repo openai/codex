@@ -397,11 +397,27 @@ jobs:
           done
 
       - name: Upload symbols archive
-        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
-        with:
+        id: initial_upload
+        continue-on-error: ${{ runner.os == 'macOS' }}
+        uses: &upload_release_artifact actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with: &symbols_archive
           name: ${{ matrix.artifact_name }}-symbols${{ env.ARTIFACT_SUFFIX }}
           path: codex-rs/symbols-dist/${{ matrix.artifact_name }}/*
           if-no-files-found: error
+
+      # Keep both uploads at workflow level so their actions are ready
+      # before a late DNS failure. A name conflict still fails the job.
+      - &wait_after_failed_macos_upload
+        name: Wait for DNS before retrying a failed macOS upload
+        if: &retry_macos_upload runner.os == 'macOS' && steps.initial_upload.outcome != 'success'
+        uses: ./.github/actions/wait-for-artifact-dns
+        timeout-minutes: 3
+        continue-on-error: true
+
+      - name: Retry the macOS symbols upload once
+        if: *retry_macos_upload
+        uses: *upload_release_artifact
+        with: *symbols_archive
 
       - name: Build Linux voice runtime
         if: ${{ matrix.bundle == 'primary' && contains(matrix.target, 'linux') }}
@@ -706,11 +722,19 @@ jobs:
           chmod -R u+w "voice-unsigned/${TARGET}/runtime"
           cp bazel-bin/codex-rs/voice-host/codex-voice-host "voice-unsigned/${TARGET}/codex-voice-host"
           tar -C "voice-unsigned/${TARGET}" -czf "voice-unsigned-${TARGET}.tar.gz" runtime codex-voice-host
-      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
-        with:
+      - name: Upload unsigned voice runtime
+        id: initial_upload
+        continue-on-error: ${{ runner.os == 'macOS' }}
+        uses: *upload_release_artifact
+        with: &unsigned_voice
           name: voice-${{ matrix.target }}-unsigned
           path: voice-unsigned-${{ matrix.target }}.tar.gz
           if-no-files-found: error
+      - *wait_after_failed_macos_upload
+      - name: Retry the unsigned macOS voice upload once
+        if: *retry_macos_upload
+        uses: *upload_release_artifact
+        with: *unsigned_voice
 
   sign-macos-binaries:
     needs: [tag-check, build, build-macos-voice]
