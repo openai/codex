@@ -6,7 +6,18 @@ use codex_config::types::OAuthCredentialsStoreMode;
 use codex_protocol::mcp::McpServerConnectionStatus;
 
 use super::McpConnectionSet;
+use super::McpServerConnection;
 use crate::McpServerKey;
+
+impl McpServerConnection {
+    async fn status(&self) -> McpServerConnectionStatus {
+        if self.startup_is_dormant() && !self.client.cancel_token.is_cancelled() {
+            McpServerConnectionStatus::NotStarted
+        } else {
+            self.client.connection_status().await
+        }
+    }
+}
 
 impl McpConnectionSet {
     pub(crate) fn has_failed_startup_for_retry(&self) -> bool {
@@ -23,7 +34,8 @@ impl McpConnectionSet {
         })
     }
 
-    /// Reads readiness without starting deferred clients or consulting the OAuth store.
+    /// The snapshot reader can await a startup the thread already requested.
+    /// Leave deferred clients that haven't been requested alone.
     pub(crate) async fn has_reusable_status_catalog(
         &self,
         key: &McpServerKey,
@@ -37,7 +49,10 @@ impl McpConnectionSet {
             .identity
             .as_ref()
             .is_some_and(|identity| identity.has_fixed_status_credentials(requested_store))
-            && connection.client.connection_status().await == McpServerConnectionStatus::Connected
+            && matches!(
+                connection.status().await,
+                McpServerConnectionStatus::Connected | McpServerConnectionStatus::Starting
+            )
     }
 
     pub(crate) async fn connection_statuses(
@@ -51,14 +66,7 @@ impl McpConnectionSet {
             .map(|name| (name.clone(), Status::Disabled))
             .collect::<HashMap<_, _>>();
         for (name, view) in &self.servers {
-            let connection = &view.connection;
-            let client = &connection.client;
-            let status = if connection.startup_is_dormant() && !client.cancel_token.is_cancelled() {
-                Status::NotStarted
-            } else {
-                client.connection_status().await
-            };
-            statuses.insert(name.to_owned(), status);
+            statuses.insert(name.to_owned(), view.connection.status().await);
         }
         statuses
     }
