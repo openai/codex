@@ -254,6 +254,7 @@ mod loaded_threads;
 mod managed_worktree_creation;
 mod misalignment_policy;
 mod model_defaults;
+pub(crate) use model_defaults::server_provider;
 mod model_welcome;
 pub(crate) use model_welcome::ModelWelcome;
 mod new_session;

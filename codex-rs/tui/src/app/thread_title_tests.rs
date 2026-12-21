@@ -457,6 +457,19 @@ async fn check_thread_title_generation(scenario: TitleScenario) -> color_eyre::R
         /*initial_user_message*/ None,
     )
     .await?;
+    if matches!(scenario, TitleScenario::Automatic | TitleScenario::Fallback) {
+        // Both providers have a new revision, but only one chat replaced its model.
+        let path = codex_home.path().join("config.toml");
+        let saved = std::fs::read_to_string(&path)?;
+        std::fs::write(path, format!("model_reasoning_effort = 'high'\n{saved}"))?;
+        app.model_catalog.select_default_for_test(provider_id);
+        if matches!(scenario, TitleScenario::Automatic) {
+            app.provider_fallback = Some(crate::app_server_session::ProviderModelFallback {
+                provider: provider_id.into(),
+                model: "gpt-5.2".into(),
+            });
+        }
+    }
     app.ensure_thread_channel(thread_id)
         .store
         .lock()
@@ -654,6 +667,11 @@ async fn check_thread_title_generation(scenario: TitleScenario) -> color_eyre::R
     assert!(app.threads.pending_thread_titles.is_empty());
 
     let request = response.single_request();
+    if matches!(scenario, TitleScenario::Automatic) {
+        assert_ne!(request.body_json()["reasoning"]["effort"], "high");
+    } else if matches!(scenario, TitleScenario::Fallback) {
+        assert_eq!(request.body_json()["reasoning"]["effort"], "high");
+    }
     assert!(
         request
             .message_input_texts("user")
@@ -728,6 +746,7 @@ async fn canceled_thread_title_ignores_late_start_and_completion() -> color_eyre
         /*expected_name*/ None,
         /*fallback_title*/ None,
         /*effort*/ None,
+        /*provider_model*/ None,
         Ok(temporary_thread_id.to_string()),
         cancellation.clone(),
     );
@@ -1114,6 +1133,7 @@ async fn failed_thread_title_requests_are_removed() -> color_eyre::Result<()> {
         /*expected_name*/ None,
         /*fallback_title*/ None,
         /*effort*/ None,
+        /*provider_model*/ None,
         Err("startup failed".to_string()),
         CancellationToken::new(),
     );
@@ -1127,6 +1147,7 @@ async fn failed_thread_title_requests_are_removed() -> color_eyre::Result<()> {
         /*expected_name*/ None,
         /*fallback_title*/ None,
         /*effort*/ None,
+        /*provider_model*/ None,
         Ok("invalid-thread-id".to_string()),
         CancellationToken::new(),
     );
@@ -1177,6 +1198,7 @@ async fn title_helper_conflict_preserves_existing_owner() -> color_eyre::Result<
         /*expected_name*/ None,
         /*fallback_title*/ None,
         /*effort*/ None,
+        /*provider_model*/ None,
         Ok(helper.to_string()),
         CancellationToken::new(),
     );

@@ -1815,9 +1815,13 @@ impl App {
         if let Some(draft) = startup_draft.as_deref_mut() {
             draft.apply_settings(&local_settings, config.cwd.as_path());
         }
+        if let Err(error) = self.ensure_provider_save_complete(app_server) {
+            self.add_agents_overview_error(error.to_string());
+            return None;
+        }
         let mut projectless = crate::projectless::AppliedDefaults::default();
         let defaults = match StartupDraftPump::run_with_optional_draft(
-            startup_draft,
+            startup_draft.as_deref_mut(),
             tui,
             crate::config_update::read_effective_config_if_supported(
                 app_server.request_handle(),
@@ -1844,8 +1848,19 @@ impl App {
                 return None;
             }
         };
-        let mut choices =
-            self.new_session_execution(&mut config, app_server, &local_settings, defaults.as_ref());
+        let mut choices = match StartupDraftPump::run_with_optional_draft(
+            startup_draft,
+            tui,
+            self.new_session_execution(&mut config, app_server, &local_settings, defaults.as_ref()),
+        )
+        .await
+        {
+            Ok(choices) => choices,
+            Err(error) => {
+                self.add_agents_overview_error(error.to_string());
+                return None;
+            }
+        };
         super::new_session::apply_new_session_permissions(
             &mut choices,
             projectless,

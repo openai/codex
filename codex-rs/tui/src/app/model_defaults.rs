@@ -43,10 +43,10 @@ pub(super) enum DefaultSave {
 }
 
 // config/read returns complete custom definitions but only overrides for built-ins.
-pub(super) fn server_provider(
+pub(crate) fn server_provider(
     defaults: &codex_app_server_protocol::Config,
     id: &str,
-    config: &Config,
+    cwd: &codex_utils_absolute_path::AbsolutePathBuf,
 ) -> Option<ModelProviderInfo> {
     let entry = defaults
         .additional
@@ -68,7 +68,7 @@ pub(super) fn server_provider(
     }
     let mut provider = providers.remove(id)?;
     if id == GCP_PROVIDER_ID {
-        codex_config::apply_default_gcp_auth(&mut provider, &config.cwd);
+        codex_config::apply_default_gcp_auth(&mut provider, cwd);
     }
     Some(provider)
 }
@@ -91,7 +91,7 @@ fn picker_matches_saved_provider(
         return false;
     }
     let matches = |config: &codex_app_server_protocol::Config| {
-        let Some(mut connection) = server_provider(config, id, picker) else {
+        let Some(mut connection) = server_provider(config, id, &picker.cwd) else {
             return false;
         };
         // Invocation-specific retries and timeouts do not change the model destination.

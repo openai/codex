@@ -13,11 +13,18 @@ use serde_json::json;
 
 #[tokio::test]
 async fn model_catalog_prefetch_and_refresh_use_server_discovery() -> color_eyre::Result<()> {
+    let home = tempfile::tempdir()?;
+    let config = crate::legacy_core::config::ConfigBuilder::default()
+        .codex_home(home.path().to_path_buf())
+        .build()
+        .await?;
     let model = json!({
         "id": "cloud-model", "model": "cloud-model", "displayName": "Cloud Model",
         "description": "A model supplied by the connected server", "hidden": false,
         "supportedReasoningEfforts": [{"reasoningEffort": "medium", "description": "Medium"}],
         "defaultReasoningEffort": "medium", "isDefault": true,
+        "serviceTiers": [{"id": "priority", "name": "Fast", "description": "Fast tier"}],
+        "defaultServiceTier": "priority",
     });
     let preset = model_preset_from_api_model(serde_json::from_value(model.clone())?);
     for (mode, error_code) in [
@@ -29,6 +36,7 @@ async fn model_catalog_prefetch_and_refresh_use_server_discovery() -> color_eyre
         (ThreadParamsMode::Cloud, Some(-32603)),
     ] {
         let cloud = mode == ThreadParamsMode::Cloud;
+        let restricted = mode == ThreadParamsMode::Remote && error_code.is_none();
         let (client, mut commands, _events) = CloudClient::channel(/*capacity*/ 1);
         let response = match error_code {
             None => Ok(json!({"data": [model.clone()], "nextCursor": null})),
@@ -39,7 +47,14 @@ async fn model_catalog_prefetch_and_refresh_use_server_discovery() -> color_eyre
             }),
         };
         let worker = tokio::spawn(async move {
-            for index in 0..if cloud { 1 } else { 2 } {
+            let providers = if cloud {
+                vec![None]
+            } else if restricted {
+                vec![None, Some("openai"), Some("alternate")]
+            } else {
+                vec![None, Some("alternate")]
+            };
+            for provider in providers {
                 let command = commands.recv().await.expect("model list request");
                 let CloudOperation::Request(request) = command.operation else {
                     panic!("expected model/list");
@@ -47,7 +62,7 @@ async fn model_catalog_prefetch_and_refresh_use_server_discovery() -> color_eyre
                 let params =
                     assert_matches!(*request, ClientRequest::ModelList { params, .. } => params);
                 let expected = ModelListParams {
-                    model_provider: (index == 1).then(|| "alternate".to_string()),
+                    model_provider: provider.map(str::to_owned),
                     include_hidden: Some(true),
                     ..Default::default()
                 };
@@ -57,7 +72,7 @@ async fn model_catalog_prefetch_and_refresh_use_server_discovery() -> color_eyre
         });
         let client = AppServerClient::Cloud(client);
         let mut session = AppServerSession::new(BackendId::new(), client, mode);
-        session.prefetch_model_list("openai");
+        session.prefetch_model_list(&config);
         let initial = session
             .prefetched_model_list
             .take()
@@ -70,9 +85,29 @@ async fn model_catalog_prefetch_and_refresh_use_server_discovery() -> color_eyre
             Some(_) => assert!(initial.is_err()),
         }
 
+        let mut expected = preset.clone();
+        if restricted {
+            let restrictions = serde_json::from_value(json!({
+                "requirements": {"featureRequirements": {"fast_mode": false}}
+            }))?;
+            session.server_service_tiers =
+                crate::service_tier_resolution::ServerServiceTiers::from_requirements(
+                    &restrictions,
+                );
+            expected.service_tiers.clear();
+            expected.default_service_tier = None;
+            session.catalogs.bootstrap_provider = Some("alternate".into());
+            session
+                .ensure_provider_models(&config, /*fallback*/ None)
+                .await;
+            assert_eq!(
+                &*session.models_for_provider("openai"),
+                std::slice::from_ref(&expected)
+            );
+        }
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let request_id = Uuid::new_v4();
-        session.fetch_models(
+        session.request_view().fetch_models(
             request_id,
             &ModelCatalog::new(Vec::new(), Some("alternate".into())),
             /*timeout*/ None,
@@ -85,7 +120,7 @@ async fn model_catalog_prefetch_and_refresh_use_server_discovery() -> color_eyre
         );
         assert_eq!(loaded, request_id);
         match error_code {
-            None => assert_eq!(result, Ok(vec![preset.clone()])),
+            None => assert_eq!(result, Ok(vec![expected])),
             Some(-32601) if cloud => assert_eq!(result, Ok(Vec::new())),
             Some(_) => assert!(result.is_err()),
         }
@@ -96,6 +131,7 @@ async fn model_catalog_prefetch_and_refresh_use_server_discovery() -> color_eyre
 
 #[tokio::test]
 async fn legacy_servers_and_failed_discovery_keep_the_startup_catalog_unscoped() {
+    let cwd = codex_utils_absolute_path::AbsolutePathBuf::current_dir().unwrap();
     for (mode, version, error) in [
         (ThreadParamsMode::Remote, Some("0.168.0"), None),
         (ThreadParamsMode::Embedded, Some("0.168.0"), None),
@@ -111,6 +147,7 @@ async fn legacy_servers_and_failed_discovery_keep_the_startup_catalog_unscoped()
             RequestId::Integer(1),
             version,
             /*launch_provider*/ None,
+            &cwd,
         );
         let (catalog, ()) = tokio::join!(request, async {
             if let Some(code) = error {
@@ -118,9 +155,12 @@ async fn legacy_servers_and_failed_discovery_keep_the_startup_catalog_unscoped()
                 let CloudOperation::Request(request) = command.operation else {
                     panic!("expected provider discovery");
                 };
-                assert_matches!(*request, ClientRequest::ModelProviderList { .. });
+                assert_matches!(*request, ClientRequest::ConfigRead { params, .. } if params.cwd.is_none());
                 if code == -32602 {
-                    command.response.send(Ok(Ok(json!({"data": [], "defaultProviderId": "gateway", "canChangeDefault": false})))).unwrap();
+                    command
+                        .response
+                        .send(Ok(Ok(json!({"config": {"model_provider": "gateway"}}))))
+                        .unwrap();
                     command = commands.recv().await.unwrap();
                     let CloudOperation::Request(request) = command.operation else {
                         panic!("expected scoped discovery");
@@ -155,6 +195,7 @@ async fn legacy_servers_and_failed_discovery_keep_the_startup_catalog_unscoped()
                 RequestId::Integer(0),
                 version,
                 Some("ollama".into()),
+                &cwd,
             )
             .await
             .unwrap();
@@ -179,12 +220,17 @@ async fn account_update_invalidates_all_providers_including_request_views() {
         ThreadParamsMode::Remote,
     );
     let models = crate::test_support::TEST_MODEL_PRESETS.clone();
-    session.catalogs =
-        crate::model_catalog::ProviderCatalogs::new(Some("openai".into()), models.clone());
+    session.catalogs = crate::model_catalog::ProviderCatalogs::new(
+        Some("openai".into()),
+        models.clone(),
+        /*definition*/ None,
+    );
     let view = session.request_view();
-    session
-        .catalogs
-        .insert(Some("gateway".into()), models.clone());
+    session.catalogs.insert(
+        Some("gateway".into()),
+        models.clone(),
+        /*definition*/ None,
+    );
     assert_eq!(&*view.models_for_provider("gateway"), models);
     events
         .send(AppServerEvent::ServerNotification(Box::new(

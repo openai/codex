@@ -9493,7 +9493,10 @@ async fn managed_worktree_transitions_bind_owner_and_preserve_only_fork_history(
     let project_pool = dunce::canonicalize(root.path())?.join("project-pool");
     fs::create_dir_all(&home)?;
     fs::create_dir_all(source.join(".codex"))?;
-    fs::write(home.join("config.toml"), "[features]\nworktrees = true\n")?;
+    fs::write(
+        home.join("config.toml"),
+        "[features]\nworktrees = true\napi_key_model_discovery = true\n",
+    )?;
     crate::legacy_core::config::set_project_trust_level(
         &home,
         &source,
@@ -9570,11 +9573,29 @@ model_reasoning_effort = "low"
         ("gpt-5.4", "openai", Some(ReasoningEffortConfig::Low))
     );
     // Provider selection belongs to host config, not project config.
+    let gateway = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::path("/v1/models"))
+        .respond_with(
+            wiremock::ResponseTemplate::new(200)
+                .set_body_json(crate::test_support::provider_catalog("gateway-model")?),
+        )
+        .mount(&gateway)
+        .await;
     let host_config = home.join("config.toml");
     let contents = fs::read_to_string(&host_config)?;
     fs::write(
         host_config,
-        format!("model_provider = \"ollama\"\n{contents}"),
+        format!(
+            r#"model_provider = "gateway"
+{contents}
+[model_providers.gateway]
+name = "Gateway"
+base_url = "{url}/v1"
+model_catalog_url = "{url}/v1/models"
+experimental_bearer_token = "test"
+"#,
+            url = gateway.uri(),
+        ),
     )?;
     let original = app.chat_widget.thread_id().expect("original thread");
     server.thread_inject_items(original, vec![serde_json::from_value(serde_json::json!({
@@ -9754,6 +9775,8 @@ terminal_visualization_instructions = true
         cwd: stale_cwd,
         owner: crate::worktree_browser::Owner::None,
     });
+    // Only a fresh checkout should replace the committed model with the gateway default.
+    server.catalogs.bootstrap_provider = Some("gateway".into());
     // Another client can move the active chat while the app still caches the previous cwd.
     app.config.cwd = home.clone().abs();
     // Only the dirty source names this profile. The checkout uses its committed settings.
@@ -9821,9 +9844,13 @@ terminal_visualization_instructions = true
                 params[0]["modelProvider"].as_str(),
                 params[0]["config"]["model_reasoning_effort"].as_str(),
             ],
-            [Some("gpt-5.2"), fork.then_some("ollama"), Some("high")]
+            if fork {
+                [Some("gpt-5.2"), Some("gateway"), Some("high")]
+            } else {
+                [Some("gateway-model"), Some("gateway"), Some("medium")]
+            }
         );
-        assert_eq!(app.config.model_provider_id, "ollama");
+        assert_eq!(app.config.model_provider_id, "gateway");
         // Injection flushes and materializes a new thread's otherwise lazy rollout.
         server.thread_inject_items(replacement, vec![serde_json::from_value(serde_json::json!({
             "type": "message", "role": "assistant", "content": [{"type": "output_text", "text": format!("replacement persistence probe {mode:?}")}]

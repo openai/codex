@@ -463,7 +463,7 @@ async fn launch_permissions_preserve_server_owned_constrained_profile() -> Resul
             &app.config,
             Some(&selected),
             &[],
-            /*persistent_available*/ false,
+            &Default::default(),
         )
         .await?;
     let confirmed = fresh.session.confirmed_permissions.unwrap();

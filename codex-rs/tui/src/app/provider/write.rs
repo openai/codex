@@ -7,12 +7,14 @@ use super::BackendId;
 use super::Event;
 use super::LIST_VIEW;
 use super::LOADING_VIEW;
+use super::MODEL_LIST_RESTART_HINT;
 use super::edit_view;
 use super::editor;
 use super::loading_with_notice;
 use super::progress;
 use super::rpc;
 use crate::model_catalog::ModelCatalog;
+use crate::model_catalog::ProviderChange;
 use crate::model_catalog::is_display_rename;
 use codex_app_server_client::AppServerRequestHandle;
 use codex_app_server_client::TypedRequestError;
@@ -45,6 +47,10 @@ pub(crate) struct Completion {
 #[derive(Debug)]
 enum SaveNotice {
     Saved(String),
+    Selected {
+        revision: uuid::Uuid,
+        message: String,
+    },
     UnconfirmedCreate,
 }
 
@@ -98,13 +104,24 @@ impl Write {
         }
         app.chat_widget.sync_model_commands();
         let handle = server.request_handle();
+        let scoped = app.chat_widget.model_catalog().provider().is_some();
+        let selected = provider_changed
+            .selected_provider(server.catalogs.bootstrap_provider.as_deref())
+            .map(str::to_owned);
         let tx = app.app_event_tx.clone();
         let offline = app.reconnect.offline;
         tokio::spawn(async move {
             let result = if offline {
                 Err("Could not save provider: Reconnect to the app server and try again.".into())
             } else {
-                self.run(&handle, &mut provider_changed, &catalogs).await
+                self.run(
+                    &handle,
+                    &mut provider_changed,
+                    &catalogs,
+                    scoped,
+                    selected.as_deref(),
+                )
+                .await
             };
             drop(provider_changed);
             tx.send(AppEvent::Provider(Event::Written(Completion {
@@ -119,28 +136,33 @@ impl Write {
     async fn run(
         &self,
         handle: &AppServerRequestHandle,
-        provider_changed: &mut bool,
+        provider_changed: &mut ProviderChange,
         catalogs: &[Arc<ModelCatalog>],
+        scoped: bool,
+        selected: Option<&str>,
     ) -> Result<SaveNotice, String> {
         match self {
             Self::Settings(settings) => {
                 let result = rpc::write_provider(handle, settings.1.clone()).await?;
                 // The write succeeded or may have committed. Invalidate before releasing
                 // the write lock, even if the completion event never reaches the editor.
-                if let Some(id) = self.affected_catalog() {
+                let revision = self.affected_catalog().and_then(|id| {
                     for catalog in catalogs {
                         catalog.clear_provider_models(id);
                     }
-                }
-                match result {
-                    rpc::ProviderWrite::Saved(_) => {
-                        Ok(SaveNotice::Saved("Saved provider configuration.".into()))
+                    (selected == Some(id)).then(|| provider_changed.select(id.to_owned(), selected))
+                });
+                if let rpc::ProviderWrite::Unconfirmed(error) = result {
+                    if settings.0.provider.is_none() {
+                        return Ok(SaveNotice::UnconfirmedCreate);
                     }
-                    rpc::ProviderWrite::Unconfirmed(error) if settings.0.provider.is_some() => {
-                        Err(error)
-                    }
-                    rpc::ProviderWrite::Unconfirmed(_) => Ok(SaveNotice::UnconfirmedCreate),
+                    return Err(error);
                 }
+                let message = "Saved provider configuration.".into();
+                Ok(match revision {
+                    Some(revision) => SaveNotice::Selected { revision, message },
+                    None => SaveNotice::Saved(message),
+                })
             }
             Self::Default { id, name } => {
                 let name = if name.trim().is_empty() {
@@ -161,14 +183,22 @@ impl Write {
                         TypedRequestError::Transport { .. }
                         | TypedRequestError::Deserialize { .. } => {
                             // The server may have committed the write before its reply was lost.
-                            *provider_changed = true;
+                            *provider_changed = ProviderChange::Unconfirmed;
                             format!("Could not confirm whether {name} was saved: {error}")
                         }
                     })?;
                 match response.status {
                     WriteStatus::Ok => {
-                        *provider_changed = true;
-                        Ok(SaveNotice::Saved(format!("New chats now use {name}.")))
+                        let revision = provider_changed.select(id.clone(), selected);
+                        // Older servers may ignore modelProvider on model/list.
+                        let message = if scoped {
+                            format!("New chats will use {name}. Run /new to start one.")
+                        } else {
+                            format!(
+                                "Saved {name} as the default for new chats. {MODEL_LIST_RESTART_HINT}"
+                            )
+                        };
+                        Ok(SaveNotice::Selected { revision, message })
                     }
                     WriteStatus::OkOverridden => {
                         let reason = rpc::override_reason(response);
@@ -185,28 +215,34 @@ impl Completion {
         if backend != self.backend {
             return;
         }
-        app.chat_widget.sync_model_commands();
         let present = matches!(self.dismissed.has_changed(), Ok(false));
-        if app.model_catalog.provider_may_have_changed() {
+        if let Ok(SaveNotice::Selected { revision, .. }) = &self.result
+            && app.model_catalog.provider_revision() != Some(*revision)
+        {
+            return;
+        }
+        app.chat_widget.sync_model_commands();
+        if app.model_catalog.provider_may_have_changed()
+            || matches!(self.result, Ok(SaveNotice::Selected { .. }))
+        {
             app.chat_widget.finish_daybreak_refresh();
             app.chat_widget.dismiss_stale_model_picker();
         }
         match self.result {
             Ok(notice) => {
+                let saved = !matches!(notice, SaveNotice::UnconfirmedCreate);
                 let message = match notice {
-                    SaveNotice::Saved(message) => {
-                        if !present {
-                            app.chat_widget
-                                .add_info_message(message.clone(), /*hint*/ None);
-                        }
-                        message
-                    }
+                    SaveNotice::Selected { message, .. } | SaveNotice::Saved(message) => message,
                     SaveNotice::UnconfirmedCreate => {
                         let message = rpc::UNCONFIRMED_CREATE.to_string();
                         app.chat_widget.add_error_message(message.clone());
                         message
                     }
                 };
+                if saved && !present {
+                    app.chat_widget
+                        .add_info_message(message.clone(), /*hint*/ None);
+                }
                 if present {
                     let view = match self.write {
                         Write::Default { .. } => SAVING_VIEW,

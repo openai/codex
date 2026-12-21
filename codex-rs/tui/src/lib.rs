@@ -2403,7 +2403,7 @@ async fn run_ratatui_app(
     app_server
         .model_provider_override
         .clone_from(&overrides.model_provider);
-    app_server.prefetch_model_list(&config.model_provider_id);
+    app_server.prefetch_model_list(&config);
     let startup_prefetch = startup_draft
         .run_until(&mut tui, async {
             tokio::join!(

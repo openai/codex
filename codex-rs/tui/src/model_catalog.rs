@@ -1,6 +1,8 @@
 //! Cache models by provider within one backend and account. Collaboration modes are shared.
 
 use crate::backend_id::BackendId;
+use crate::legacy_core::config::Config;
+use crate::session_state::ThreadSessionState;
 use codex_model_provider_info::ModelProviderInfo;
 use codex_model_provider_info::uses_builtin_auth;
 use codex_protocol::config_types::CollaborationModeMask;
@@ -14,9 +16,72 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use tokio::sync::Mutex;
 
-/// Held during the config RPC. A confirmed or possible switch makes this backend's untagged model list
-/// unsafe to apply for the rest of this TUI session, including after reconnecting.
-pub(crate) type ProviderWrite = Arc<Mutex<bool>>;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ModelListWarning {
+    SourceChanged,
+    Unavailable,
+}
+
+impl ModelListWarning {
+    // Another client can change the defaults between config/read and thread/start.
+    pub(crate) fn confirmed(self, config: &Config, session: &ThreadSessionState) -> Option<Self> {
+        (config.model_provider_id == session.model_provider_id
+            && config.model.as_deref() == Some(session.model.as_str()))
+        .then_some(self)
+    }
+}
+
+/// Shared with parked chats so a provider change also updates the scope of their model edits.
+pub(crate) type ProviderWrite = Arc<Mutex<ProviderChange>>;
+
+#[derive(Debug, Default, Clone)]
+pub(crate) enum ProviderChange {
+    #[default]
+    Unchanged,
+    Selected {
+        id: String,
+        revision: uuid::Uuid,
+        first_chat: bool,
+    },
+    Unconfirmed,
+}
+
+impl ProviderChange {
+    pub(crate) fn select(&mut self, id: String, previous: Option<&str>) -> uuid::Uuid {
+        let first_chat = match self {
+            Self::Selected {
+                id: current,
+                first_chat,
+                ..
+            } => *first_chat || *current != id,
+            Self::Unchanged => previous != Some(id.as_str()),
+            Self::Unconfirmed => true,
+        };
+        let revision = uuid::Uuid::new_v4();
+        *self = Self::Selected {
+            id,
+            revision,
+            first_chat,
+        };
+        revision
+    }
+
+    pub(crate) fn selected_provider<'a>(&'a self, cached: Option<&'a str>) -> Option<&'a str> {
+        match self {
+            Self::Unchanged => cached,
+            Self::Selected { id, .. } => Some(id),
+            Self::Unconfirmed => None,
+        }
+    }
+
+    pub(crate) fn blocks_models(&self, provider: Option<&str>) -> bool {
+        match self {
+            Self::Unchanged => false,
+            Self::Selected { .. } => provider.is_none(),
+            Self::Unconfirmed => true,
+        }
+    }
+}
 
 // A custom gateway's label is cosmetic unless it selects built-in authentication.
 pub(crate) fn is_display_rename(before: &str, after: &str) -> bool {
@@ -98,17 +163,36 @@ pub(crate) fn format_model_display_name(model: &str) -> String {
 /// Shared by the connection, its request views and all thread pickers on this account.
 /// The bootstrap provider identifies unscoped servers and the initial default. Changing
 /// the default never changes which entry another thread reads.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub(crate) struct ProviderCatalogs {
     pub(crate) bootstrap_provider: Option<String>,
     models_by_provider: Arc<StdMutex<HashMap<Option<String>, ModelSnapshot>>>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub(crate) struct ModelSnapshot {
     models: Arc<[ModelPreset]>,
     // An endpoint edit expires all views, including ones opened during the save.
     invalidated: Arc<AtomicBool>,
+    // Keep the scoped listing with its original source across routing and picker refreshes.
+    source: Option<(Arc<ModelProviderInfo>, Arc<[ModelPreset]>)>,
+}
+
+// Provider definitions can contain authentication material.
+impl std::fmt::Debug for ModelSnapshot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ModelSnapshot")
+            .field("models", &self.models.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for ProviderCatalogs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProviderCatalogs")
+            .field("bootstrap_provider", &self.bootstrap_provider)
+            .finish_non_exhaustive()
+    }
 }
 
 impl ProviderCatalogs {
@@ -118,12 +202,16 @@ impl ProviderCatalogs {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    pub(crate) fn new(provider: Option<String>, models: Vec<ModelPreset>) -> Self {
+    pub(crate) fn new(
+        provider: Option<String>,
+        models: Vec<ModelPreset>,
+        definition: Option<&ModelProviderInfo>,
+    ) -> Self {
         let catalogs = Self {
             bootstrap_provider: provider.clone(),
             ..Self::default()
         };
-        catalogs.insert(provider, models);
+        catalogs.insert(provider, models, definition);
         catalogs
     }
 
@@ -131,11 +219,17 @@ impl ProviderCatalogs {
         &self,
         provider: Option<String>,
         models: Vec<ModelPreset>,
+        definition: Option<&ModelProviderInfo>,
     ) -> ModelSnapshot {
         let mut entries = self.entries();
-        let snapshot = entries.entry(provider).or_default();
-        snapshot.models = models.into();
-        snapshot.clone()
+        let entry = entries.entry(provider).or_default();
+        entry.models = models.into();
+        if let Some(definition) = definition
+            && !entry.models.is_empty()
+        {
+            entry.source = Some((Arc::new(definition.clone()), Arc::clone(&entry.models)));
+        }
+        entry.clone()
     }
 
     fn snapshot(&self, provider: &Option<String>) -> ModelSnapshot {
@@ -147,6 +241,38 @@ impl ProviderCatalogs {
             .get(provider)
             .map(|entry| Arc::clone(&entry.models))
             .unwrap_or_default()
+    }
+
+    pub(crate) fn current(
+        &self,
+        provider: &str,
+        definition: &ModelProviderInfo,
+    ) -> Option<Arc<[ModelPreset]>> {
+        let entries = self.entries();
+        let entry = entries.get(&Some(provider.to_owned()))?;
+        let (source, models) = entry.source.as_ref()?;
+        // Picker rows lack a provider definition. Only reuse the exact scoped result.
+        (Arc::ptr_eq(models, &entry.models) && same_catalog_source(source, definition))
+            .then(|| Arc::clone(models))
+    }
+
+    pub(crate) fn repeats_previous_default(
+        &self,
+        id: &str,
+        definition: &ModelProviderInfo,
+        default: &str,
+    ) -> bool {
+        let entries = self.entries();
+        let Some((previous, models)) = entries
+            .get(&Some(id.to_owned()))
+            .and_then(|entry| entry.source.as_ref())
+        else {
+            return false;
+        };
+        !same_catalog_source(previous, definition)
+            && models
+                .iter()
+                .any(|model| model.is_default && model.model == default)
     }
 
     pub(crate) fn clear(&self) {
@@ -170,7 +296,9 @@ pub(crate) struct ModelCatalog {
 
 impl ModelCatalog {
     pub(crate) fn new(models: Vec<ModelPreset>, provider: Option<String>) -> Self {
-        Self::from_catalogs(ProviderCatalogs::new(provider, models))
+        Self::from_catalogs(ProviderCatalogs::new(
+            provider, models, /*definition*/ None,
+        ))
     }
 
     pub(crate) fn from_catalogs(catalogs: ProviderCatalogs) -> Self {
@@ -206,7 +334,9 @@ impl ModelCatalog {
     pub(crate) fn set_models(&mut self, models: Vec<ModelPreset>) {
         self.retained_for_routing = false;
         self.scoped_models = None;
-        self.snapshot = self.catalogs.insert(self.provider.clone(), models);
+        self.snapshot =
+            self.catalogs
+                .insert(self.provider.clone(), models, /*definition*/ None);
     }
 
     pub(crate) fn set_scoped_models(&mut self, models: Vec<ModelPreset>) {
@@ -254,7 +384,44 @@ impl ModelCatalog {
     }
 
     pub(crate) fn is_default_provider(&self) -> bool {
-        self.provider == self.catalogs.bootstrap_provider
+        self.provider_write
+            .try_lock()
+            .is_ok_and(|change| match &*change {
+                ProviderChange::Unchanged => self.provider == self.catalogs.bootstrap_provider,
+                ProviderChange::Selected { id, .. } => self.provider() == Some(id),
+                ProviderChange::Unconfirmed => false,
+            })
+    }
+
+    // A picker refresh can repeat the old endpoint's rows without identifying their source.
+    // Compare against the last listing tied to a provider definition.
+    pub(crate) fn source_changed(&self, config: &Config) -> bool {
+        let Some(definition) = self
+            .provider()
+            .and_then(|id| config.model_providers.get(id))
+        else {
+            return false;
+        };
+        self.catalogs
+            .entries()
+            .get(&self.provider)
+            .and_then(|entry| entry.source.as_ref())
+            .is_some_and(|(previous, _)| !same_catalog_source(previous, definition))
+    }
+
+    pub(crate) fn provider_revision(&self) -> Option<uuid::Uuid> {
+        match &*self.provider_write.try_lock().ok()? {
+            ProviderChange::Selected { revision, .. } => Some(*revision),
+            ProviderChange::Unchanged | ProviderChange::Unconfirmed => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn select_default_for_test(&self, id: &str) -> uuid::Uuid {
+        self.provider_write
+            .try_lock()
+            .unwrap()
+            .select(id.into(), self.provider())
     }
 
     #[cfg(test)]
@@ -272,8 +439,8 @@ impl ModelCatalog {
     pub(crate) fn clear_provider_models(&self, id: &str) {
         let mut entries = self.catalogs.entries();
         for key in [Some(id.to_owned()), None] {
-            if let Some(snapshot) = entries.remove(&key) {
-                snapshot.invalidated.store(true, Ordering::Relaxed);
+            if let Some(entry) = entries.remove(&key) {
+                entry.invalidated.store(true, Ordering::Relaxed);
             }
         }
         if self.affected_by_provider_edit(id) {
@@ -311,10 +478,19 @@ impl ModelCatalog {
         self
     }
 
+    // Even A → B → A can change the credentials behind the same provider ID.
+    pub(crate) fn provider_account_may_have_changed(&self) -> bool {
+        !self
+            .provider_write
+            .try_lock()
+            .is_ok_and(|change| matches!(*change, ProviderChange::Unchanged))
+    }
+
+    /// Block untagged catalog use while a save is in flight or its result is uncertain.
     pub(crate) fn provider_may_have_changed(&self) -> bool {
         self.provider_write
             .try_lock()
-            .map_or(true, |changed| *changed)
+            .map_or(true, |change| change.blocks_models(self.provider()))
     }
 
     pub(crate) fn with_collaboration_modes(mut self, modes: Vec<CollaborationModeMask>) -> Self {

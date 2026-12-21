@@ -488,6 +488,7 @@ pub(crate) enum AppEvent {
         expected_name: Option<String>,
         fallback_title: Option<String>,
         effort: Option<ReasoningEffort>,
+        provider_model: Option<String>,
         result: Result<String, String>,
     },
     /// Finish title generation and deliver an editable suggestion when requested.
@@ -1655,6 +1656,7 @@ pub(crate) enum AppEvent {
     /// A queued action may only change the chat on the backend that displayed the picker.
     ScopedModelPicker {
         backend: crate::backend_id::BackendId,
+        provider_revision: Option<uuid::Uuid>,
         thread_id: Option<ThreadId>,
         event: Box<AppEvent>,
     },

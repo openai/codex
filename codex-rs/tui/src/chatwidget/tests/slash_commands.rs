@@ -1115,7 +1115,8 @@ async fn blocked_model_selection_keeps_goal_creation() {
         let model = persistent_model(&chat);
         set_test_model_catalog(&mut chat, vec![model]);
         if provider_changed {
-            *chat.model_catalog().provider_write.lock().await = true;
+            *chat.model_catalog().provider_write.lock().await =
+                crate::model_catalog::ProviderChange::Unconfirmed;
             chat.sync_model_commands();
         } else {
             chat.set_model(crate::model_catalog::LUNA_RESERVE_MODEL);

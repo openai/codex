@@ -511,6 +511,8 @@ impl App {
             tui,
             destination,
             PreparedFreshSession {
+                provider_fallback: choices.provider_fallback,
+                provider_warning: choices.provider_warning,
                 started,
                 thread,
                 config,

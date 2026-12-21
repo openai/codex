@@ -56,6 +56,8 @@ pub(super) enum FreshSessionStart {
 
 pub(super) struct PreparedFreshSession {
     pub(super) started: AppServerStartedThread,
+    pub(super) provider_fallback: Option<crate::app_server_session::ProviderModelFallback>,
+    pub(super) provider_warning: Option<crate::model_catalog::ModelListWarning>,
     pub(super) thread: Box<codex_app_server_protocol::Thread>,
     pub(super) config: Config,
     pub(super) local_settings: crate::local_settings::LocalSettings,
@@ -1275,6 +1277,10 @@ impl App {
             .set_queue_submissions_until_session_configured(/*queue*/ false);
         match result {
             Ok(started) => {
+                self.provider_fallback = self
+                    .provider_fallback
+                    .take()
+                    .and_then(|fallback| fallback.confirmed(&started.session));
                 self.chat_widget.mark_fresh_task(&started);
                 let thread_id = started.session.thread_id;
                 if started.task_tools_available {
@@ -1617,6 +1623,8 @@ impl App {
                 .insert(started.session.thread_id, selection.profile_id);
         }
         Ok(PreparedFreshSession {
+            provider_fallback: choices.provider_fallback,
+            provider_warning: choices.provider_warning,
             started,
             thread,
             config,
@@ -1698,12 +1706,16 @@ impl App {
         new_thread_name: Option<String>,
     ) -> bool {
         let PreparedFreshSession {
+            provider_fallback,
+            provider_warning,
             mut started,
             mut thread,
             config,
             local_settings,
             saved_cloud_environment,
         } = prepared;
+        let provider_warning =
+            provider_warning.and_then(|warning| warning.confirmed(&config, &started.session));
         // A completed turn can release queued input while draining the outgoing thread.
         let handoff = self.chat_widget.pause_input_for_resume_handoff();
         let source_thread = self.current_displayed_thread_id();
@@ -1740,7 +1752,7 @@ impl App {
             None
         };
         let thread_id = started.session.thread_id;
-        let (account, account_error) = if self.model_catalog.provider_may_have_changed()
+        let (account, account_error) = if self.model_catalog.provider_account_may_have_changed()
             || started.session.model_provider_id != self.chat_widget.quota_provider_id()
         {
             match app_server.read_thread_account(&started.session).await {
@@ -1756,6 +1768,8 @@ impl App {
                 .blank_sessions
                 .insert(thread_id, started.clone());
         }
+        let provider_fallback =
+            provider_fallback.and_then(|fallback| fallback.confirmed(&started.session));
         let attached = self
             .replace_chat_widget_with_account(
                 tui,
@@ -1777,6 +1791,8 @@ impl App {
             ));
             false
         } else {
+            self.provider_fallback = provider_fallback;
+            self.finish_model_discovery(provider_warning);
             if let Some(environment) = saved_cloud_environment {
                 self.threads
                     .overview

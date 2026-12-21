@@ -51,9 +51,12 @@ fn gov_cloud_startup_persists_only_acknowledgment() -> Result<()> {
             let home = std::mem::replace(&mut terminal._codex_home, tempfile::tempdir()?);
             drop(terminal);
             let mut restarted = PtyCodex::start(&cwd, home, &args)?;
-            // The startup draft says "loading"; the actual model appears after guidance.
-            restarted.wait_for_screen("gpt-5.6-terra")?;
+            // The saved OpenAI slug is absent from the GovCloud catalog. Wait for
+            // Bedrock's display name to confirm the fresh chat finished starting.
+            restarted.wait_for_screen("GPT-5.6 Terra")?;
             assert!(!restarted.screen_contains("Using Codex with AWS GovCloud"));
+            let restarted_config: toml::Value = toml::from_str(&std::fs::read_to_string(&path)?)?;
+            assert_eq!(restarted_config["model"], config["model"]);
         } else {
             assert_eq!(saved, original);
         }

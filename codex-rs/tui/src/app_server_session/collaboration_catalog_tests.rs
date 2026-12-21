@@ -54,9 +54,7 @@ async fn collaboration_catalog_is_optional_and_refetched_on_bootstrap() -> Resul
                         assert!(launch_provider.is_none());
                         json!({"result": {"account": null, "requiresOpenaiAuth": true}})
                     }
-                    "modelProvider/list" => {
-                        json!({"result": {"data": [], "defaultProviderId": provider, "canChangeDefault": false}})
-                    }
+                    "config/read" => json!({"result": {"config": {"model_provider": provider}}}),
                     "model/list" => {
                         assert_eq!(
                             request.params.unwrap()["modelProvider"],
@@ -95,7 +93,7 @@ async fn collaboration_catalog_is_optional_and_refetched_on_bootstrap() -> Resul
             },
         );
         session.model_provider_override = launch_provider.map(str::to_owned);
-        session.prefetch_model_list(&config.model_provider_id);
+        session.prefetch_model_list(&config);
         let initial = session.bootstrap(&config).await?;
         assert_eq!(
             initial.catalog_provider.as_deref(),

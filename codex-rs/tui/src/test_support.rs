@@ -25,6 +25,18 @@ pub(crate) static TEST_MODEL_PRESETS: LazyLock<Vec<ModelPreset>> = LazyLock::new
     presets
 });
 
+pub(crate) fn provider_catalog(
+    slug: &str,
+) -> color_eyre::Result<codex_protocol::openai_models::ModelsResponse> {
+    let mut catalog = bundled_models_response()?;
+    catalog.models.truncate(1);
+    let model = &mut catalog.models[0];
+    model.slug = slug.into();
+    model.default_reasoning_level = Some(codex_protocol::openai_models::ReasoningEffort::Medium);
+    model.supported_in_api = true;
+    Ok(catalog)
+}
+
 pub(crate) const COMMAND_AUTH_PROXY: &str =
     "name = 'Proxy'\ncapabilities.cyber_access_programs = true\nauth.command = 'proxy-token'\n";
 

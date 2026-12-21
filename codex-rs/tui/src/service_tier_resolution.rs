@@ -6,34 +6,48 @@ use codex_protocol::config_types::SERVICE_TIER_DEFAULT_REQUEST_VALUE;
 use codex_protocol::config_types::ServiceTier;
 use codex_protocol::openai_models::ModelPreset;
 
-pub(crate) fn constrain_server_service_tiers(
-    models: &mut [ModelPreset],
-    requirements: &codex_app_server_protocol::ConfigRequirementsReadResponse,
-) {
-    let Some(features) = requirements
-        .requirements
-        .as_ref()
-        .and_then(|requirements| requirements.feature_requirements.as_ref())
-    else {
-        return;
-    };
-    let fast_enabled = features.get("fast_mode") != Some(&false);
-    // Older servers enforce Ultra Fast through their shared Fast mode gate.
-    let ultrafast_enabled = features.get("ultrafast_mode") != Some(&false)
-        && (requirements.supports_independent_speed_modes == Some(true) || fast_enabled);
-    let tier_enabled = |tier: &str| match tier {
-        "flex" => true,
-        "ultrafast" => ultrafast_enabled,
-        _ => fast_enabled,
-    };
-    for model in models {
-        model.service_tiers.retain(|tier| tier_enabled(&tier.id));
-        if model
-            .default_service_tier
-            .as_deref()
-            .is_some_and(|tier| !tier_enabled(tier))
-        {
-            model.default_service_tier = None;
+/// Server speed requirements apply to subsequent model lists on this connection too.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ServerServiceTiers {
+    fast_disabled: bool,
+    ultrafast_disabled: bool,
+}
+
+impl ServerServiceTiers {
+    pub(crate) fn from_requirements(
+        response: &codex_app_server_protocol::ConfigRequirementsReadResponse,
+    ) -> Self {
+        let Some(features) = response
+            .requirements
+            .as_ref()
+            .and_then(|requirements| requirements.feature_requirements.as_ref())
+        else {
+            return Self::default();
+        };
+        let fast_disabled = features.get("fast_mode") == Some(&false);
+        // Older servers enforce Ultra Fast through their shared Fast mode gate.
+        let ultrafast_disabled = features.get("ultrafast_mode") == Some(&false)
+            || (response.supports_independent_speed_modes != Some(true) && fast_disabled);
+        Self {
+            fast_disabled,
+            ultrafast_disabled,
+        }
+    }
+
+    pub(crate) fn constrain(self, models: &mut [ModelPreset]) {
+        if !self.fast_disabled && !self.ultrafast_disabled {
+            return;
+        }
+        let disabled = |tier: &str| match tier {
+            "flex" => false,
+            "ultrafast" => self.ultrafast_disabled,
+            _ => self.fast_disabled,
+        };
+        for model in models {
+            model.service_tiers.retain(|tier| !disabled(&tier.id));
+            if model.default_service_tier.as_deref().is_some_and(disabled) {
+                model.default_service_tier = None;
+            }
         }
     }
 }

@@ -14,6 +14,8 @@ use std::collections::HashMap;
 pub(crate) struct StartupLaunchChoices {
     pub(crate) server_defaults_unavailable: bool,
     pub(super) server_model_cleared: bool,
+    pub(crate) provider_fallback: Option<ProviderModelFallback>,
+    pub(crate) provider_warning: Option<crate::model_catalog::ModelListWarning>,
     pub(crate) service_tier: Option<Option<String>>,
     pub(crate) model: Option<String>,
     pub(crate) effort: Option<serde_json::Value>,
@@ -27,6 +29,19 @@ pub(crate) struct StartupLaunchChoices {
     pub(super) sandbox: StartupSandbox,
     pub(crate) approval_policy: StartupApprovalPolicy,
     pub(crate) approvals_reviewer: StartupApprovalsReviewer,
+}
+
+/// Keep the replacement paired with the provider that advertised it.
+#[derive(Clone)]
+pub(crate) struct ProviderModelFallback {
+    pub(crate) provider: String,
+    pub(crate) model: String,
+}
+
+impl ProviderModelFallback {
+    pub(crate) fn confirmed(self, session: &super::ThreadSessionState) -> Option<Self> {
+        (self.provider == session.model_provider_id && self.model == session.model).then_some(self)
+    }
 }
 
 #[derive(Clone, Default)]
@@ -147,6 +162,8 @@ impl StartupLaunchChoices {
             sandbox,
             server_defaults_unavailable: false,
             server_model_cleared: false,
+            provider_fallback: None,
+            provider_warning: None,
             approval_policy,
             approvals_reviewer: StartupApprovalsReviewer::Invocation(
                 harness_overrides.approvals_reviewer.map(Into::into),
@@ -231,11 +248,15 @@ impl StartupLaunchChoices {
             StartupApprovalsReviewer::Invocation(selection.approvals_reviewer.map(Into::into));
     }
 
-    pub(super) fn configure(self, params: &mut ThreadStartParams) {
-        if self.selected_profile {
-            params.model_provider = self.provider.or(params.model_provider.take());
-            return;
+    pub(super) fn configure(&self, params: &mut ThreadStartParams) {
+        if self.provider.is_some() || !self.selected_profile {
+            params.model_provider.clone_from(&self.provider);
         }
-        params.model_provider = self.provider;
+    }
+
+    pub(super) fn apply_provider_fallback(&self, params: &mut ThreadStartParams) {
+        if let Some(fallback) = &self.provider_fallback {
+            params.model_provider = Some(fallback.provider.clone());
+        }
     }
 }

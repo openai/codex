@@ -71,7 +71,7 @@ async fn new_chat_without_a_chatgpt_account_rejects_stale_recovery() -> Result<(
         .expect("start quota recovery");
 
     // A saved /provider selection makes /new read the account again.
-    *app.model_catalog.provider_write.lock().await = true;
+    app.model_catalog.select_default_for_test(&provider);
     Box::pin(app.start_fresh_session(
         &mut tui,
         &mut server,

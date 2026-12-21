@@ -513,7 +513,7 @@ async fn new_threads_follow_access_and_preserve_deliberate_choices() -> Result<(
         app.chat_widget.account_plan = Some(plan);
         let defaults = saved_model(saved)?;
         let choices =
-            app.new_session_execution(&mut config, &server, &app.local_settings, Some(&defaults));
+            app.new_session_defaults(&mut config, &server, &app.local_settings, Some(&defaults));
         assert_eq!(choices.model.as_deref(), Some(model));
         assert_eq!(choices.effort, Some(json!(effort)));
     }
@@ -522,7 +522,7 @@ async fn new_threads_follow_access_and_preserve_deliberate_choices() -> Result<(
     assert_eq!(session.reasoning_effort, Some(High));
     let unchanged = |app: &App, defaults: &crate::config_update::EffectiveConfig| {
         let mut config = app.config.clone();
-        app.new_session_execution(&mut config, &server, &app.local_settings, Some(defaults));
+        app.new_session_defaults(&mut config, &server, &app.local_settings, Some(defaults));
         assert_eq!(config.model, defaults.config.model);
     };
     let mut next = models.clone();

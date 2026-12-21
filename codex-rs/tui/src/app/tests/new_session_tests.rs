@@ -523,11 +523,16 @@ async fn cloud_fresh_session_refreshes_account_without_project_config() -> Resul
         let (mut app, mut events, _ops) = make_test_app_with_channels().await;
         app.app_server_target = AppServerTarget::Cloud;
         app.local_settings.tui.show_tooltips = false;
-        *app.model_catalog.provider_write.lock().await = provider_may_have_changed;
+        if provider_may_have_changed {
+            *app.model_catalog.provider_write.lock().await =
+                crate::model_catalog::ProviderChange::Unconfirmed;
+        }
         let id = ThreadId::new();
         let mut session = test_thread_session(id, app.config.cwd.to_path_buf());
         session.model_provider_id = provider.into();
         let prepared = PreparedFreshSession {
+            provider_fallback: None,
+            provider_warning: None,
             thread: Box::new(crate::app::agents_overview::tests::overview_thread(
                 id,
                 /*parent_thread_id*/ None,
@@ -658,7 +663,8 @@ async fn new_session_on_same_provider_preserves_quota_and_pending_recovery() -> 
         endpoint: crate::resolve_remote_addr("ws://127.0.0.1:4500")?,
     };
     let mut tui = crate::tui::test_support::make_test_tui()?;
-    *app.model_catalog.provider_write.lock().await = true;
+    *app.model_catalog.provider_write.lock().await =
+        crate::model_catalog::ProviderChange::Unconfirmed;
     Box::pin(app.start_fresh_session(
         &mut tui,
         &mut server,
@@ -2965,6 +2971,8 @@ async fn fresh_session_saves_input_restored_by_a_queued_interrupt() -> Result<()
     let mut session = test_thread_session(ThreadId::new(), cwd);
     session.model_provider_id = app.chat_widget.quota_provider_id().to_owned();
     let prepared = PreparedFreshSession {
+        provider_fallback: None,
+        provider_warning: None,
         thread: Box::new(crate::app::agents_overview::tests::overview_thread(
             session.thread_id,
             /*parent_thread_id*/ None,

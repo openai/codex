@@ -481,8 +481,8 @@ where
             "account/read" => {
                 Some(json!({"result": {"account": null, "requiresOpenaiAuth": false}}))
             }
-            "modelProvider/list" => {
-                Some(json!({"error": {"code": -32601, "message": "Method not found"}}))
+            "config/read" if !methods.iter().any(|method| method == "model/list") => {
+                Some(json!({"result": {"config": {}}}))
             }
             "model/list" => Some(json!({"result": {"data": [], "nextCursor": null}})),
             "collaborationMode/list" => Some(json!({"result": {"data": []}})),
@@ -592,7 +592,8 @@ async fn reconnect_rechecks_managed_statusline_before_resuming_a_saved_provider(
             .iter()
             .filter(|method| *method == "config/read")
             .count();
-        assert_eq!(reads, usize::from(enabled_at_startup));
+        // Bootstrap always reads the catalog source. Only the status-line check is optional.
+        assert_eq!(reads, 1 + usize::from(enabled_at_startup));
     }
     Ok(())
 }

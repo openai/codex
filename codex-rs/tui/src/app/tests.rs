@@ -9390,6 +9390,7 @@ async fn thread_goal_pause_and_resume_without_a_goal_explain_how_to_create_one()
     server.catalogs.insert(
         Some(app.config.model_provider_id.clone()),
         vec![model.clone()],
+        /*definition*/ None,
     );
     let migrated = server.start_thread(&app.config).await?.session.thread_id;
     server.catalogs.clear();

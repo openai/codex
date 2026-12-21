@@ -121,6 +121,81 @@ async fn resume_lists_all_providers_and_fork_keeps_provider_filter() -> Result<(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fresh_startup_uses_the_saved_providers_catalog_on_the_first_turn() -> Result<()> {
+    use core_test_support::responses;
+
+    for source in ["url", "file", "filtered-file"] {
+        let home = tempfile::tempdir()?;
+        let workspace = tempfile::tempdir()?;
+        let cwd = workspace.path().canonicalize()?;
+        let trusted = toml::Value::String(cwd.display().to_string());
+        let gateway = wiremock::MockServer::start().await;
+        let url = gateway.uri();
+        let mut catalog = codex_models_manager::bundled_models_response()?;
+        catalog.models.truncate(/*len*/ 1);
+        catalog.models[0].slug = "gateway-model".into();
+        catalog.models[0].default_reasoning_level =
+            Some(codex_protocol::openai_models::ReasoningEffort::Medium);
+        let filtered = source == "filtered-file";
+        catalog.models[0].supported_in_api = !filtered;
+        let source = if source != "url" {
+            let path = home.path().join("models.json");
+            std::fs::write(&path, serde_json::to_vec(&catalog)?)?;
+            format!("model_catalog_json = {path:?}")
+        } else {
+            wiremock::Mock::given(wiremock::matchers::path("/v1/models"))
+                .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(&catalog))
+                .mount(&gateway)
+                .await;
+            format!(r#"model_providers.gateway.model_catalog_url = "{url}/v1/models""#)
+        };
+        // A restart has only the saved provider and the previous provider's model.
+        let path = home.path().join("config.toml");
+        std::fs::write(
+            &path,
+            format!(
+                r#"model = "previous-model"
+model_reasoning_effort = "high"
+model_provider = "gateway"
+features.api_key_model_discovery = true
+features.bedrock_setup_wizard = false
+features.gcp_setup_wizard = false
+suppress_unstable_features_warning = true
+check_for_update_on_startup = false
+projects.{trusted}.trust_level = "trusted"
+model_providers.gateway.name = "Gateway"
+model_providers.gateway.base_url = "{url}/v1"
+model_providers.gateway.env_key = "OPENAI_API_KEY"
+model_providers.gateway.supports_websockets = false
+{source}
+"#,
+            ),
+        )?;
+        let sent = responses::mount_sse_once_match(
+            &gateway,
+            wiremock::matchers::body_string_contains(r#"\"thread_source\":\"user\""#),
+            responses::sse(vec![
+                responses::ev_assistant_message("reply", "first turn received"),
+                responses::ev_completed("done"),
+            ]),
+        )
+        .await;
+        let mut terminal = PtyCodex::start(&cwd, home, &["--no-daemon", "first turn"])?;
+        terminal.wait_for_screen("first turn received")?;
+        let body = sent.single_request().body_json();
+        if filtered {
+            assert_eq!(body["model"], "previous-model", "{source}");
+        } else {
+            assert_eq!(body["model"], "gateway-model", "{source}");
+            assert_eq!(body["reasoning"]["effort"], "medium", "{source}");
+        }
+        let saved: toml::Value = toml::from_str(&std::fs::read_to_string(path)?)?;
+        assert_eq!(saved["model"].as_str(), Some("previous-model"));
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn selected_gateway_authenticates_before_its_first_chat() -> Result<()> {
     use core_test_support::responses;
 

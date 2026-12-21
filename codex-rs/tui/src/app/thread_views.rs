@@ -46,6 +46,7 @@ pub(crate) struct ThreadView {
     pub(super) focus_updates: VecDeque<super::AppEvent>,
     pub(super) parked: Option<ParkedView>,
     pub(crate) chat_widget: ChatWidget,
+    pub(super) provider_fallback: Option<crate::app_server_session::ProviderModelFallback>,
     pub(crate) transcript_cells: Vec<Arc<dyn HistoryCell>>,
     pub(crate) transcript_view: TranscriptView,
     /// Reading revision to rebind when the new snapshot has finished replaying.
@@ -129,6 +130,7 @@ impl ThreadView {
             focus_updates: VecDeque::new(),
             parked: None,
             chat_widget,
+            provider_fallback: None,
             transcript_cells: Vec::new(),
             transcript_view: TranscriptView::default(),
             before_replay: None,

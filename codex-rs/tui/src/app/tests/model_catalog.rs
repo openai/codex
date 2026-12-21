@@ -42,9 +42,13 @@ async fn queued_model_choice_expires_when_the_default_provider_changes() -> Resu
     while events.try_recv().is_ok() {}
     // An old row may arrive after a local switch, or after a different chat became active.
     for (origin, switched) in [(thread_id, true), (ThreadId::new(), false)] {
-        *app.model_catalog.provider_write.lock().await = switched;
+        let provider_revision = app.model_catalog.provider_revision();
+        if switched {
+            app.model_catalog.select_default_for_test("alternate");
+        }
         let queued = AppEvent::ScopedModelPicker {
             backend: server.backend_id(),
+            provider_revision,
             thread_id: Some(origin),
             event: Box::new(AppEvent::SelectSessionModel {
                 model: "foreign-only".into(),
@@ -227,7 +231,9 @@ async fn model_picker_refresh_updates_app_catalog_from_app_server() -> Result<()
     let cfg = serde_json::from_value(serde_json::json!({"config":{"model_provider":"alternate"}}))?;
     let mut destination = app.config.clone();
     let prefs = &app.local_settings;
-    let choices = app.new_session_execution(&mut destination, &app_server, prefs, Some(&cfg));
+    let choices = app
+        .new_session_execution(&mut destination, &app_server, prefs, Some(&cfg))
+        .await?;
     assert!(choices.persistent_available);
 
     // Neither a different file catalog nor an unscoped picker can establish
@@ -243,6 +249,7 @@ async fn model_picker_refresh_updates_app_catalog_from_app_server() -> Result<()
     unscoped.catalogs = crate::model_catalog::ProviderCatalogs::new(
         /*provider*/ None,
         app.model_catalog.models().to_vec(),
+        /*definition*/ None,
     );
     assert!(!unscoped.persistent_available_for_new_chat(
         &destination,

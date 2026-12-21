@@ -756,7 +756,7 @@ async fn command_center_new_preserves_only_selected_server_profiles() -> Result<
             &app.config,
             Some(&selection),
             &[],
-            /*persistent_available*/ false,
+            &Default::default(),
         )
         .await?;
     app.enqueue_primary_thread_session(started.session, started.turns)

@@ -255,7 +255,7 @@ async fn session_model_selection_hides_conflicting_shortcut() {
 }
 
 #[tokio::test]
-async fn provider_switch_blocks_cached_choices_in_old_and_new_chats() {
+async fn unconfirmed_provider_switch_blocks_cached_choices_in_old_and_new_chats() {
     let (mut chat, mut events, _ops) = make_chatwidget_manual(Some("gpt-5.5")).await;
     let original = ThreadId::new();
     chat.thread_id = Some(original);
@@ -272,9 +272,10 @@ async fn provider_switch_blocks_cached_choices_in_old_and_new_chats() {
     chat.open_model_popup();
     let request = chat.model_popup_request_id.expect("catalog request");
     chat.open_reasoning_popup(model.clone());
-    *chat.model_catalog().provider_write.lock().await = true;
+    *chat.model_catalog().provider_write.lock().await =
+        crate::model_catalog::ProviderChange::Unconfirmed;
     chat.dismiss_stale_model_picker();
-    insta::assert_snapshot!(chat.model_picker_unavailable().unwrap(), @"The model list may be out of date. Restart the app server and TUI to refresh /model.");
+    insta::assert_snapshot!(chat.model_picker_unavailable().unwrap(), @"Restart Codex to refresh /model. Use /exit, then run codex again.");
     assert!(chat.no_modal_or_popup_active());
     assert!(!chat.on_models_loaded(request, Ok(vec![model])));
     for thread in [original, ThreadId::new()] {

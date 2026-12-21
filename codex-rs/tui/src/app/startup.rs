@@ -775,9 +775,6 @@ impl App {
             shutdown_startup_sessions(std::iter::once(app_server).chain(other_backends)).await;
             return Ok(exit_info);
         }
-        if !cloud && config.model.is_some() {
-            model = config.model.clone();
-        }
         let launch_provider = app_server.explicit_model_provider(&config).or_else(|| {
             startup_config.as_ref().map(|defaults| {
                 defaults
@@ -788,6 +785,18 @@ impl App {
             })
         });
         let launch_provider = launch_provider.unwrap_or_else(|| config.model_provider_id.clone());
+        if fresh_start && let Some(defaults) = defaults {
+            super::new_session::resolve_new_chat_model(
+                &app_server,
+                &launch_provider,
+                &mut config,
+                &mut launch_choices,
+                defaults,
+            );
+        }
+        if !cloud && config.model.is_some() {
+            model = config.model.clone();
+        }
         launch_choices.persistent_available = !cloud
             && bootstrap.catalog_provider.as_deref() == Some(launch_provider.as_str())
             && crate::model_catalog::migrate_goals_for_new_chat(
@@ -900,6 +909,7 @@ impl App {
         let resuming_thread = matches!(&session_selection, SessionSelection::Resume(_));
         let forking_thread =
             matches!(&session_selection, SessionSelection::Fork(_)) && managed_worktree.is_none();
+        let provider_fallback = launch_choices.provider_fallback.clone();
         let (mut chat_widget, initial_started_thread) = match session_selection {
             SessionSelection::StartFresh
             | SessionSelection::Exit
@@ -917,6 +927,7 @@ impl App {
                     // A replacement daemon owns its defaults. Retry only explicit choices.
                     if !launch_choices.accepted_model_migration {
                         (launch_choices.model, launch_choices.effort) = retry_model;
+                        launch_choices.provider_fallback = None;
                     }
                 }
                 // Count a startup tooltip once the initial chat widget can render it.
@@ -1458,6 +1469,7 @@ See the Codex keymap documentation for supported actions and examples."
             #[cfg(test)]
             _test_codex_home: None,
         };
+        app.provider_fallback = provider_fallback;
         if tui.is_owned_screen()
             && app.right_click_paste_environment.wsl
             && app.right_click_paste_environment.allows(
@@ -2366,6 +2378,7 @@ See the Codex keymap documentation for supported actions and examples."
                                 )));
                                 waiting_for_initial_session_configured = app.pending_startup_thread_start;
                                 if app.pending_startup_thread_start {
+                                    app.provider_fallback = None;
                                     let server = backends.session_at(displayed_session);
                                     let config = scoped.as_deref().unwrap_or(&app.config);
                                     launch_choices.persistent_available = server.persistent_available_for_new_chat(

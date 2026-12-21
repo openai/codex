@@ -44,6 +44,45 @@ async fn model_picker_opens_after_discovery_populates_an_empty_catalog() {
 }
 
 #[tokio::test]
+async fn model_picker_keeps_choices_session_only_until_the_new_source_is_verified() {
+    let (mut chat, mut events, _ops) = make_chatwidget_manual(Some("gpt-5.5")).await;
+    chat.thread_id = Some(ThreadId::new());
+    let mut preset = get_available_model(&chat, "gpt-5.5");
+    preset.model = "old-endpoint-model".into();
+    preset.supported_reasoning_efforts.clear();
+    preset.default_reasoning_effort = ReasoningEffortConfig::Medium;
+    let id = chat.config.model_provider_id.clone();
+    let mut old = chat.config.model_providers[&id].clone();
+    old.base_url = Some("https://old.example/v1".into());
+    let catalogs = crate::model_catalog::ProviderCatalogs::new(
+        Some(id.clone()),
+        vec![preset.clone()],
+        Some(&old),
+    );
+    // /new discarded the stale rows, but /model receives them again.
+    catalogs.insert(Some(id.clone()), Vec::new(), /*definition*/ None);
+    chat.model_catalog = Arc::new(ModelCatalog::from_catalogs(catalogs.clone()));
+    chat.open_model_popup();
+    let request = chat.model_popup_request_id.unwrap();
+    assert!(chat.on_models_loaded(request, Ok(vec![preset.clone()])));
+    let popup = render_bottom_popup(&chat, /*width*/ 80);
+    let hint = popup.lines().find(|line| line.contains("Changes apply"));
+    insta::assert_snapshot!(hint.unwrap().trim(), @"Changes apply only to this session.");
+    while events.try_recv().is_ok() {}
+    chat.handle_key_event(KeyCode::Enter.into());
+    let AppEvent::OpenReasoningPopup { model } = events.try_recv().unwrap() else {
+        panic!("expected model selection");
+    };
+    chat.open_reasoning_popup(model);
+    assert_matches!(events.try_recv(), Ok(AppEvent::SelectSessionModel { .. }));
+
+    let definition = chat.config.model_providers.get(&id);
+    catalogs.insert(Some(id), vec![preset.clone()], definition);
+    Arc::make_mut(&mut chat.model_catalog).set_models(vec![preset]);
+    assert!(!chat.provider_requires_session_selection());
+}
+
+#[tokio::test]
 async fn daybreak_refresh_releases_queued_input_only_after_the_current_lookup_finishes() {
     let (mut chat, _events, mut ops) = make_chatwidget_manual(Some("gpt-5.5")).await;
     chat.thread_id = Some(ThreadId::new());

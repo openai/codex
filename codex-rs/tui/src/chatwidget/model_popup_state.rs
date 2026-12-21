@@ -48,17 +48,23 @@ impl ChatWidget {
 
     pub(crate) fn model_picker_unavailable(&self) -> Option<String> {
         match self.model_catalog.provider_write.try_lock() {
-            Ok(changed) => changed.then(|| "The model list may be out of date. Restart the app server and TUI to refresh /model.".into()),
-            Err(_) => Some("Saving the default provider. Try /model after the save finishes.".into()),
+            Ok(change) => change
+                .blocks_models(self.model_catalog.provider())
+                .then(|| crate::app::provider::MODEL_LIST_RESTART_HINT.into()),
+            Err(_) => {
+                Some("Saving the default provider. Try /model after the save finishes.".into())
+            }
         }
     }
 
     pub(super) fn scope_model_picker_event(&self) -> impl Fn(AppEvent) -> AppEvent + use<> {
         let backend = self.model_catalog.backend;
+        let provider_revision = self.model_catalog.provider_revision();
         let thread_id = self.thread_id;
         move |event| match backend {
             Some(backend) => AppEvent::ScopedModelPicker {
                 backend,
+                provider_revision,
                 thread_id,
                 event: Box::new(event),
             },

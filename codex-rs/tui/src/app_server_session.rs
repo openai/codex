@@ -49,6 +49,7 @@ pub(crate) use history::IncompleteExport;
 pub(crate) use history::thread_items_page_params;
 pub(crate) use side_chat_history::SideChat;
 pub(crate) use side_chat_history::side_chat_prompt_preview;
+pub(crate) use startup_launch::ProviderModelFallback;
 pub(crate) use startup_launch::StartupApprovalPolicy;
 pub(crate) use startup_launch::StartupApprovalsReviewer;
 pub(crate) use startup_launch::StartupLaunchChoices;
@@ -461,6 +462,7 @@ pub(crate) struct AppServerSession {
     cloud_turn_settings: user_message_submission::PendingCloudTurnSettings,
     pub(crate) chatgpt_identity: Option<(String, String)>,
     pub(crate) catalogs: crate::model_catalog::ProviderCatalogs,
+    server_service_tiers: service_tier_resolution::ServerServiceTiers,
     // Compare fresh launches to the config that supplied the cached catalog, even after /new.
     catalog_override: Option<Arc<codex_protocol::openai_models::ModelsResponse>>,
     prefetched_model_list: Option<RemoteHandle<Result<models::StartupModels>>>,
@@ -662,9 +664,10 @@ pub(crate) struct UnsupportedLegacyPermissionProfile;
 
 pub(crate) enum ThreadStartChoices<'a> {
     Launch(&'a StartupLaunchChoices),
+    // Directory transitions use resolved permissions and bind any fallback to its provider.
     Session {
         additional_dirs: &'a [PathBuf],
-        persistent_available: bool,
+        execution: &'a StartupLaunchChoices,
     },
 }
 
@@ -769,6 +772,7 @@ impl AppServerSession {
             cloud_turn_settings: Default::default(),
             chatgpt_identity: None,
             catalogs: Default::default(),
+            server_service_tiers: Default::default(),
             catalog_override: None,
             prefetched_model_list: None,
             daybreak_api_key_compat: Arc::new(tokio::sync::Semaphore::new(/*permits*/ 1)),
@@ -857,6 +861,7 @@ impl AppServerSession {
         view.history_support = self.history_support;
         view.thread_settings_update_supported = self.thread_settings_update_supported;
         view.catalogs = self.catalogs.clone();
+        view.server_service_tiers = self.server_service_tiers;
         view.catalog_override.clone_from(&self.catalog_override);
         view
     }
@@ -1077,15 +1082,15 @@ impl AppServerSession {
         self.read_account().await
     }
 
-    pub(crate) fn prefetch_model_list(&mut self, provider: &str) {
-        let (request, models) = self.request_model_list(provider).remote_handle();
+    pub(crate) fn prefetch_model_list(&mut self, config: &Config) {
+        let (request, models) = self.request_model_list(config).remote_handle();
         tokio::spawn(request);
         self.prefetched_model_list = Some(models);
     }
 
     fn request_model_list(
         &mut self,
-        provider: &str,
+        config: &Config,
     ) -> impl Future<Output = Result<models::StartupModels>> + use<> {
         let mode = self.thread_params_mode;
         let handle = self.request_handle();
@@ -1093,17 +1098,32 @@ impl AppServerSession {
         let server_version = self.server_version().map(str::to_owned);
         let provider = self
             .has_daemon_provider_override()
-            .then(|| provider.to_owned());
+            .then(|| config.model_provider_id.clone());
+        // A later config/read can point the same provider ID at another endpoint.
+        let local = self.uses_embedded_app_server().then(|| {
+            let id = config.model_provider_id.clone();
+            let definition = config.model_providers.get(&id).cloned();
+            (id, definition)
+        });
+        let cwd = config.cwd.clone();
         async move {
-            models::startup_list(
+            let mut catalog = models::startup_list(
                 mode,
                 handle,
                 request_id,
                 server_version.as_deref(),
                 provider,
+                &cwd,
             )
             .await
-            .map_err(|err| bootstrap_request_error("model/list failed during TUI bootstrap", err))
+            .map_err(|err| {
+                bootstrap_request_error("model/list failed during TUI bootstrap", err)
+            })?;
+            if let Some((id, definition)) = local {
+                catalog.provider = Some(id);
+                catalog.definition = definition;
+            }
+            Ok(catalog)
         }
     }
 
@@ -1149,7 +1169,7 @@ impl AppServerSession {
         let started_at = Instant::now();
         let models = match self.prefetched_model_list.take() {
             Some(models) => Either::Left(models),
-            None => Either::Right(self.request_model_list(&config.model_provider_id)),
+            None => Either::Right(self.request_model_list(config)),
         };
         let requirements_request_id = self.next_request_id();
         let (startup_models, requirements, collaboration_modes) = tokio::try_join!(
@@ -1183,20 +1203,13 @@ impl AppServerSession {
             },
             async { Ok(crate::collaboration_modes::list(self.request_handle()).await) },
         )?;
-        // A local daemon uses Embedded thread settings but has its own server configuration.
-        let catalog_provider =
-            if matches!(self.request_handle, AppServerRequestHandle::InProcess(_)) {
-                Some(config.model_provider_id.clone())
-            } else {
-                startup_models.provider
-            };
+        let catalog_provider = startup_models.provider;
         let mut available_models = startup_models.models;
-        if let Some(requirements) = &requirements {
-            crate::service_tier_resolution::constrain_server_service_tiers(
-                &mut available_models,
-                requirements,
-            );
-        }
+        let server_service_tiers = requirements
+            .as_ref()
+            .map(service_tier_resolution::ServerServiceTiers::from_requirements)
+            .unwrap_or_default();
+        server_service_tiers.constrain(&mut available_models);
         if matches!(account.account, Some(Account::ApiKey {}))
             || config
                 .model_providers
@@ -1270,7 +1283,9 @@ impl AppServerSession {
         self.catalogs = crate::model_catalog::ProviderCatalogs::new(
             catalog_provider.clone(),
             available_models.clone(),
+            startup_models.definition.as_ref(),
         );
+        self.server_service_tiers = server_service_tiers;
         self.catalog_override = config.model_catalog.clone().map(Arc::new);
 
         self.chatgpt_identity = chatgpt_identity(&account);
@@ -1370,16 +1385,18 @@ impl AppServerSession {
 
     #[cfg(test)]
     pub(crate) async fn start_thread(&mut self, config: &Config) -> Result<AppServerStartedThread> {
+        let mut execution = StartupLaunchChoices::default();
+        execution.persistent_available = self.persistent_available_for_new_chat(
+            config,
+            &config.model_provider_id,
+            config.model.as_deref(),
+        );
         self.start_thread_in_directory(
             &crate::test_support::client_settings(config),
             config,
             /*selected_profile*/ None,
             &[],
-            self.persistent_available_for_new_chat(
-                config,
-                &config.model_provider_id,
-                config.model.as_deref(),
-            ),
+            &execution,
         )
         .await
     }
@@ -1390,7 +1407,7 @@ impl AppServerSession {
         config: &Config,
         selected_profile: Option<&PermissionProfileSelection>,
         additional_dirs: &[PathBuf],
-        persistent_available: bool,
+        execution: &StartupLaunchChoices,
     ) -> Result<AppServerStartedThread> {
         let (mut started, _) = self
             .start_thread_with_environment(
@@ -1400,7 +1417,7 @@ impl AppServerSession {
                 },
                 ThreadStartChoices::Session {
                     additional_dirs,
-                    persistent_available,
+                    execution,
                 },
                 /*session_start_source*/ None,
                 /*remote_cwd_override*/ None,
@@ -1440,16 +1457,14 @@ impl AppServerSession {
             local_settings,
             config,
         } = settings;
-        let (choices, additions, disable_goals) = match choices {
-            ThreadStartChoices::Launch(choices) => (
-                Some(choices),
-                choices.additional_dirs.as_slice(),
-                choices.persistent_available,
-            ),
+        let (choices, additions, execution) = match choices {
+            ThreadStartChoices::Launch(choices) => {
+                (Some(choices), choices.additional_dirs.as_slice(), choices)
+            }
             ThreadStartChoices::Session {
                 additional_dirs,
-                persistent_available,
-            } => (None, additional_dirs, persistent_available),
+                execution,
+            } => (None, additional_dirs, execution),
         };
         let mut launch = match choices {
             Some(choices) => LaunchOverrides::for_launch(
@@ -1461,7 +1476,7 @@ impl AppServerSession {
             ),
             None => LaunchOverrides::for_session(config, self.thread_params_mode()),
         };
-        if disable_goals {
+        if execution.persistent_available {
             launch.disable_goals();
         }
         let defaults_unavailable =
@@ -1509,6 +1524,7 @@ impl AppServerSession {
                 .model_provider_override
                 .clone()
                 .or(params.model_provider);
+            execution.apply_provider_fallback(&mut params);
             params.daybreak_enabled =
                 (config.daybreak_enabled && !config.ephemeral).then_some(true);
         }
@@ -3006,6 +3022,7 @@ pub(crate) async fn start_thread_with_request_handle(
             .check_namespace(&request_handle, &config.cwd)
             .await?;
         launch_choices.configure(&mut params);
+        launch_choices.apply_provider_fallback(&mut params);
         params.daybreak_enabled = (config.daybreak_enabled && !config.ephemeral).then_some(true);
         thread_tool_transport.configure(&mut params);
     }
@@ -5592,7 +5609,11 @@ mod tests {
                 .clone();
             preset.service_tiers.clear();
             preset.default_service_tier = None;
-            app_server.catalogs.insert(/*provider*/ None, vec![preset]);
+            app_server.catalogs.insert(
+                /*provider*/ None,
+                vec![preset],
+                /*definition*/ None,
+            );
 
             let started = app_server.start_thread(&config).await?;
 
@@ -5638,7 +5659,11 @@ mod tests {
             description: "Fast tier".to_string(),
         }];
         preset.default_service_tier = Some(ServiceTier::Fast.request_value().to_string());
-        app_server.catalogs.insert(/*provider*/ None, vec![preset]);
+        app_server.catalogs.insert(
+            /*provider*/ None,
+            vec![preset],
+            /*definition*/ None,
+        );
 
         config.service_tier = Some("flex".into());
         let local = crate::test_support::client_settings(&config);
@@ -5676,6 +5701,7 @@ mod tests {
         app_server.catalogs = crate::model_catalog::ProviderCatalogs::new(
             Some("other".into()),
             app_server.catalogs.models(&None).to_vec(),
+            /*definition*/ None,
         );
         let forked = app_server
             .fork_thread_at(

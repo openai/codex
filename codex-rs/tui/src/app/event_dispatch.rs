@@ -315,10 +315,12 @@ impl App {
         // Keep the picker check and model update in one event without recursively polling this
         // large dispatcher on the TUI thread's stack.
         let event = match event {
-            AppEvent::ScopedModelPicker { backend, thread_id, event } => {
+            AppEvent::ScopedModelPicker { backend, thread_id, provider_revision, event } => {
+                let catalog = self.chat_widget.model_catalog();
                 if backend != app_server.backend_id()
                     || thread_id != self.chat_widget.thread_id()
-                    || self.chat_widget.model_catalog().provider_may_have_changed()
+                    || catalog.provider_may_have_changed()
+                    || provider_revision != catalog.provider_revision()
                 {
                     return Ok(Dispatch::Done(AppRunControl::Continue));
                 }
@@ -1989,6 +1991,7 @@ impl App {
                 expected_name,
                 fallback_title,
                 effort,
+                provider_model,
                 result,
             } => {
                 self.on_thread_title_started(
@@ -2000,6 +2003,7 @@ impl App {
                     expected_name,
                     fallback_title,
                     effort,
+                    provider_model,
                     result,
                     cancellation,
                 );

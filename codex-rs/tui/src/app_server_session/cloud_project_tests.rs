@@ -132,7 +132,7 @@ async fn cloud_starts_use_each_requests_host_project_without_caching() {
                 },
                 crate::app_server_session::ThreadStartChoices::Session {
                     additional_dirs: &[],
-                    persistent_available: false,
+                    execution: &Default::default(),
                 },
                 /*session_start_source*/ None,
                 /*remote_cwd_override*/ None,
