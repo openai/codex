@@ -498,17 +498,31 @@ class InstallShTest(unittest.TestCase):
             )
             self.assertEqual(first.returncode, 0, first.stderr)
             oldest = releases / f"{versions[0]}-{target}"
-            helper = oldest / "bin/codex-code-mode-host"
-            shutil.copy("/bin/sleep", helper)
-            if system.sysname == "Darwin":
-                # A copied macOS system binary cannot run with its platform signature.
+            if system.sysname == "Linux":
+                # /proc reports this executable in the release. Keep its
+                # original name for systems with a multi-call coreutils.
+                helper = oldest / "bin/cat"
+                shutil.copy("/bin/cat", helper)
+            else:
+                helper = oldest / "bin/codex-code-mode-host"
+                # A copied Apple system binary may require platform signing.
+                # Use a native helper so lsof sees a live executable here too.
+                compiler = shutil.which("cc")
+                if compiler is None or (
+                    compiler == "/usr/bin/cc"
+                    and subprocess.run(
+                        ["/usr/bin/xcode-select", "-p"], capture_output=True
+                    ).returncode
+                    != 0
+                ):
+                    self.skipTest("A C compiler is needed for the macOS helper")
                 subprocess.run(
-                    ["/usr/bin/codesign", "--force", "--sign", "-", str(helper)],
+                    [compiler, "-x", "c", "-o", helper, "-"],
+                    input=b"#include <stdio.h>\nint main(void) { return getchar() != EOF; }\n",
                     check=True,
-                    capture_output=True,
                 )
-            # A helper can outlive its parent CLI; retain its whole release.
-            with subprocess.Popen([str(helper), "300"]) as running:
+            # Keep the helper alive with an open pipe while installing.
+            with subprocess.Popen([helper], stdin=subprocess.PIPE) as running:
                 try:
                     second, _ = run_installer_in(
                         root, versions[1], **install_options[versions[1]]
@@ -623,11 +637,14 @@ class InstallShTest(unittest.TestCase):
                             readable, "installer did not attempt retirement"
                         )
                         self.assertEqual(os.read(ready_fd, 128), b"ready\n")
-                        with subprocess.Popen([str(helper), "300"]) as late_helper:
+                        with subprocess.Popen(
+                            [helper], stdin=subprocess.PIPE
+                        ) as late_helper:
                             try:
                                 os.write(resume_fd, b"continue\n")
                                 raced, _ = installing.result(timeout=30)
                                 self.assertEqual(raced.returncode, 0, raced.stderr)
+                                self.assertIsNone(late_helper.poll())
                                 self.assertTrue(oldest.is_dir(), raced.stderr)
                                 self.assertEqual(history.read_bytes(), recorded)
                             finally:
