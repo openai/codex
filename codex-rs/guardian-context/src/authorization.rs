@@ -105,6 +105,20 @@ impl SectionContributor for RootConversationSection {
     }
 
     fn contribute(&self, input: &SectionInput<'_>) -> Result<Option<ContextSection>, SectionError> {
+        // For GV3, user messages and verified answers come only from the board.
+        if input.history.scope() != crate::HistoryScope::Conversation {
+            let Some(messages) = input
+                .root_conversation_candidates
+                .and_then(crate::RootConversationInput::assistant_excerpt)
+            else {
+                return Ok(None);
+            };
+            return Ok(Some(ContextSection::RootConversation {
+                content: RootConversationContent::Prepared(root_conversation_items(
+                    messages.cloned(),
+                )),
+            }));
+        }
         if let Some(candidates) = input.root_conversation_candidates {
             return Ok(Some(ContextSection::RootConversation {
                 content: RootConversationContent::Collected(candidates.clone()),

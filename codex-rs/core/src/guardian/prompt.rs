@@ -149,7 +149,7 @@ pub(super) async fn collect_guardian_prompt_items_with_parent_turn(
         }
         GuardianTranscriptHistory::Actor(history, scope) => (history, false, scope),
     };
-    let uses_root = scope == HistoryScope::Conversation;
+    let uses_root_authorization = scope == HistoryScope::Conversation;
     let evidence_mode = parent_context
         .map(|context| {
             node_repl_review_evidence_mode(&context.turn().config.features, &context.model_info)
@@ -161,17 +161,22 @@ pub(super) async fn collect_guardian_prompt_items_with_parent_turn(
     } else {
         GUARDIAN_MAX_TOOL_ENTRY_TOKENS
     };
-    let (config, root_authorization) = if uses_root {
+    let config = if uses_root_authorization {
         super::permissions::check_environment_id(request.target_environment_id())?;
-        let config = session.get_config().await;
-        let root = session
-            .guardian_root_snapshot()
-            .await?
-            .and_then(|snapshot| snapshot.request_candidates);
-        (config, root)
+        session.get_config().await
     } else {
         let context = parent_context.ok_or_else(|| anyhow::anyhow!("missing actor turn"))?;
-        (std::sync::Arc::clone(&context.turn().config), None)
+        std::sync::Arc::clone(&context.turn().config)
+    };
+    let root = if uses_root_authorization
+        || session.session_id() != codex_protocol::SessionId::from(session.thread_id)
+    {
+        session
+            .guardian_root_snapshot()
+            .await?
+            .and_then(|snapshot| snapshot.request_candidates)
+    } else {
+        None
     };
     let budget_config = parent_context.map_or(&config, |context| &context.turn().config);
     let budgeting = budget_config.guardian_context_budgeting();
@@ -180,7 +185,7 @@ pub(super) async fn collect_guardian_prompt_items_with_parent_turn(
         .map(|context| budgeting.retained_message_view(context));
     let trusted_user_inputs = retained_context
         .as_deref()
-        .filter(|_| uses_root)
+        .filter(|_| uses_root_authorization)
         .map(codex_guardian_context::collect_verified_answer_candidates)
         .unwrap_or_default();
     let planned_action = planned_action(
@@ -190,7 +195,7 @@ pub(super) async fn collect_guardian_prompt_items_with_parent_turn(
         budget_config.guardian_sync_elastic_budget.as_ref(),
     )?;
     let permissions = super::permissions::for_request(&request, parent_context)?;
-    let node_repl_snapshot = if uses_root && node_repl_transcripts_enabled {
+    let node_repl_snapshot = if uses_root_authorization && node_repl_transcripts_enabled {
         session
             .services
             .thread_extension_data
@@ -226,7 +231,7 @@ pub(super) async fn collect_guardian_prompt_items_with_parent_turn(
         None => config.guardian_transcript_mode,
     };
     let recorded_root = parent_context
-        .filter(|_| uses_root)
+        .filter(|_| uses_root_authorization)
         .and_then(|context| context.root_evidence.as_deref())
         .map(super::recorded_tool_call::root_messages)
         .unwrap_or_default();
@@ -241,7 +246,7 @@ pub(super) async fn collect_guardian_prompt_items_with_parent_turn(
         transcript: &profile.transcript,
         is_selected_exec_output,
         root_conversation: &recorded_root,
-        root_conversation_candidates: root_authorization.as_ref(),
+        root_conversation_candidates: root.as_ref(),
         trusted_user_answers: &trusted_user_inputs,
         planned_action: Some(&planned_action),
         permissions: permissions.as_ref(),

@@ -132,15 +132,23 @@ impl GuardianInput<'_> {
         let revision = transcript.capture.review_context_revision;
         let model = &step.settings.model_info;
         let config = &step.turn.config;
-        let prompt = if let TranscriptMode::Delta { cursor } = mode
+        let skip_update = if let TranscriptMode::Delta { cursor } = mode
             && let Some(GuardianTranscriptSource::ShadowMail {
                 review_context_revision,
             }) = previous_source
-            && (transcript.position(), revision)
-                <= (
-                    (cursor.parent_history_version, cursor.transcript_entry_count),
-                    review_context_revision,
-                ) {
+        {
+            let current = (transcript.position(), revision);
+            let previous = (
+                (cursor.parent_history_version, cursor.transcript_entry_count),
+                review_context_revision,
+            );
+            // The root excerpt can change even when the worker's transcript hasn't advanced.
+            current < previous
+                || (current == previous && !transcript.capture.sections.has_root_conversation())
+        } else {
+            false
+        };
+        let prompt = if skip_update {
             None
         } else {
             let local = compose_prompt(

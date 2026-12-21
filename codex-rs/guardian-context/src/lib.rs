@@ -399,7 +399,7 @@ pub fn default_registry() -> &'static SectionRegistry {
         registry.register(reviews::PreviousReviewsSection);
         registry.register(trusted_tool::TrustedToolSection);
         registry.register(trusted_skills::TrustedSkillsSection);
-        registry.register(RootConversationSection);
+        registry.register_for(history, RootConversationSection);
         registry.register(SenderUserMessagesSection);
         registry.register_for(history, RetainedUserInstructionsSection);
         registry.register(TrustedUserAnswersSection);

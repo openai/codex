@@ -92,6 +92,23 @@ impl RootConversationInput {
         }
     }
 
+    pub(crate) fn assistant_excerpt(&self) -> Option<impl Iterator<Item = &GuardianRootMessage>> {
+        let is_assistant = |message: &GuardianRootMessage| {
+            matches!(
+                message,
+                GuardianRootMessage::Assistant(_) | GuardianRootMessage::UnorderedAssistant(_)
+            )
+        };
+        let messages = &self.fixed.messages;
+        if !messages.iter().any(is_assistant) {
+            return None;
+        }
+        Some(messages.iter().filter(move |message| {
+            is_assistant(message)
+                || matches!(message, GuardianRootMessage::IncompleteAssistantContext)
+        }))
+    }
+
     pub fn prepare(&self, budgeting: ContextBudgeting) -> PreparedRootContext {
         match budgeting {
             ContextBudgeting::Fixed => self.fixed.as_ref().clone(),

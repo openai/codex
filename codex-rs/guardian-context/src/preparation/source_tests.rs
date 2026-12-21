@@ -68,6 +68,50 @@ fn elastic_root_preparation_preserves_captured_messages() {
 }
 
 #[test]
+fn worker_excerpt_keeps_the_gap_notice_only_alongside_assistant_context() {
+    let question = [codex_protocol::models::ContentItem::OutputText {
+        text: "Should I wait?".to_owned(),
+        annotations: None,
+        logprobs: None,
+    }];
+    let mut input = RootConversationCandidates {
+        user_messages: vec![RootMessageCandidate {
+            order: Some(RetainedContextOrder::Local(2)),
+            message: GuardianRootMessage::User("Yes.".to_owned()),
+        }],
+        assistant_messages: vec![root::RootAssistantCandidate {
+            message_id: None,
+            order: Some(RetainedContextOrder::Local(1)),
+            content: root::RootAssistantContent::Text(&question),
+        }],
+        retained_assistants: Vec::new(),
+        delivered_messages: Vec::new(),
+        retained_user_sources: Vec::new(),
+        latest_user_turn_id: None,
+        missing_root_instructions: false,
+        missing_assistant_context: true,
+        missing_verified_answers: false,
+    };
+    let capture = |input: &RootConversationCandidates<'_>| {
+        let fixed = root::prepare_root_candidates(input, [], ContextBudgeting::Fixed);
+        root::RootConversationInput::new(fixed, Vec::new(), || unreachable!())
+    };
+    let root = capture(&input);
+    assert_eq!(
+        root.assistant_excerpt()
+            .unwrap()
+            .cloned()
+            .collect::<Vec<_>>(),
+        vec![
+            GuardianRootMessage::IncompleteAssistantContext,
+            GuardianRootMessage::Assistant("Should I wait?".to_owned()),
+        ]
+    );
+    input.assistant_messages.clear();
+    assert!(capture(&input).assistant_excerpt().is_none());
+}
+
+#[test]
 fn elastic_repl_rendering_keeps_stored_text_images_and_omissions() {
     const TEXT_BYTES: usize = 32_001;
     const STORAGE_OMISSIONS: u64 = 7;

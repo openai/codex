@@ -195,6 +195,12 @@ const PENDING_ACTION_INTRO: &str = "Assess this exact pending action under the c
 const PERMISSIONS_SECTION_ORDER: usize = 5;
 
 impl CollectedContext {
+    pub fn has_root_conversation(&self) -> bool {
+        self.sections
+            .iter()
+            .any(|section| matches!(section, ContextSection::RootConversation { .. }))
+    }
+
     /// Reports captured images without preparing or copying their payloads.
     pub fn has_images(&self) -> bool {
         let has_inline_image = |item: &UserInput| {

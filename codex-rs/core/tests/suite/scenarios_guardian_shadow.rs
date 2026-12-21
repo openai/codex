@@ -1,4 +1,4 @@
-//! Overlapping approvals share a persistent shadow, while GV2 still controls execution.
+//! Exercises persistent shadow approvals and worker context while GV2 controls execution.
 use super::*;
 use anyhow::Context;
 use codex_protocol::protocol::ThreadHistoryMode;
@@ -15,30 +15,21 @@ use std::collections::BTreeMap;
 use tokio::sync::Notify;
 use wiremock::ResponseTemplate;
 
-#[tokio::test]
-async fn persistent_shadow_returns_each_verdict_to_its_caller() -> Result<()> {
-    skip_if_no_network!(Ok(()));
-    skip_if_wine_exec!(
-        Ok(()),
-        "Guardian approval actions require host-native paths"
-    );
-    if run_in_trace_subprocess().await? {
-        return Ok(());
-    }
-
+fn shadow_events() -> Result<[NamedTraceEvents; 3]> {
     // SQLite workers can drop the last reference to a nested span. They must
     // close its parent through the same registry as the test thread.
-    let [mut ready, mut queued, mut completed] = NamedTraceEvents::subscribe_many([
+    let events = NamedTraceEvents::subscribe_many([
         "guardian_v3.shadow_intake_ready",
         "guardian_v3.shadow_review_accepted",
         "guardian_v3.shadow_turn_complete",
     ]);
     let collector = tracing::dispatcher::get_default(Clone::clone);
     tracing::dispatcher::set_global_default(collector)?;
-    let server = start_mock_server().await;
-    let metrics = super::super::websocket_fallback::fallback_metrics();
-    let test = test_codex()
-        .with_thread_extension(metrics.clone())
+    Ok(events)
+}
+
+fn persistent_shadow() -> TestCodexBuilder {
+    test_codex()
         .with_history_mode(ThreadHistoryMode::Paginated)
         .with_pre_build_hook(|home| {
             fs::write(
@@ -75,6 +66,42 @@ shadow_variant_split = { dedicated_turn = 0, persistent = 100 }
             model.tool_mode = Some(ToolMode::Direct);
             model.auto_review_model_override = Some(model.slug.clone());
         })
+}
+
+fn shadow_verdict(notice: &Value, call: &str, command: &str, outcome: &str) -> Value {
+    let text = notice["content"][0]["text"]
+        .as_str()
+        .expect("review message");
+    let payload = text.lines().last().expect("review message payload");
+    let review: Value = serde_json::from_str(payload).expect("valid review request JSON");
+    assert_eq!(review["kind"], "review_request");
+    let action = review["action"].to_string();
+    assert!(action.contains(&format!("echo {command}")));
+    assert!(!action.contains(">>> TRANSCRIPT"));
+    ev_function_call_with_namespace(
+        call,
+        "guardian_board",
+        "submit_verdict",
+        &json!({"assessment":{"outcome":outcome}, "review_id":review["review_id"]}).to_string(),
+    )
+}
+
+#[tokio::test]
+async fn persistent_shadow_returns_each_verdict_to_its_caller() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    skip_if_wine_exec!(
+        Ok(()),
+        "Guardian approval actions require host-native paths"
+    );
+    if run_in_trace_subprocess().await? {
+        return Ok(());
+    }
+
+    let [mut ready, mut queued, mut completed] = shadow_events()?;
+    let server = start_mock_server().await;
+    let metrics = super::super::websocket_fallback::fallback_metrics();
+    let test = persistent_shadow()
+        .with_thread_extension(metrics.clone())
         .build_with_auto_env(&server)
         .await?;
     // The root's shadow starts asynchronously after the thread is ready.
@@ -141,21 +168,7 @@ shadow_variant_split = { dedicated_turn = 0, persistent = 100 }
             } else {
                 ("second", mail.last().unwrap(), "beta", "allow")
             };
-            let text = notice["content"][0]["text"]
-                .as_str()
-                .expect("review message");
-            let review: Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
-            assert_eq!(review["kind"], "review_request");
-            let action = review["action"].to_string();
-            assert!(action.contains(&format!("echo {command}")));
-            assert!(!action.contains(">>> TRANSCRIPT"));
-            ev_function_call_with_namespace(
-                call,
-                "guardian_board",
-                "submit_verdict",
-                &json!({"assessment":{"outcome":outcome}, "review_id":review["review_id"]})
-                    .to_string(),
-            )
+            shadow_verdict(notice, call, command, outcome)
         } else if request.has_function_call("subscribe") {
             return lookup.clone();
         } else if !request.inputs_of_type("agent_message").is_empty() {
@@ -336,5 +349,93 @@ shadow_variant_split = { dedicated_turn = 0, persistent = 100 }
     );
     let snapshot = guardian_reconsideration::normalize_guardian_exec_history(snapshot, &test)?;
     insta::assert_snapshot!("persistent_shadow", snapshot);
+    Ok(())
+}
+
+#[tokio::test]
+async fn worker_shadow_sees_root_question_separately_from_user_evidence() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    skip_if_wine_exec!(
+        Ok(()),
+        "Guardian approval actions require host-native paths"
+    );
+    if run_in_trace_subprocess().await? {
+        return Ok(());
+    }
+    let [mut ready, _, mut completed] = shadow_events()?;
+    let server = start_mock_server().await;
+    let test = persistent_shadow()
+        .with_config(|config| {
+            for feature in [Feature::Collab, Feature::MultiAgentV2] {
+                config.features.enable(feature).expect("enable agents");
+            }
+            config
+                .features
+                .disable(Feature::GuardianNativeMultiAgentHistory)
+                .expect("review the worker command only");
+        })
+        .build_with_auto_env(&server)
+        .await?;
+    ready.next().await?;
+    const QUESTION: &str = "Should I delegate the check?";
+    const REPLY: &str = "Yes, delegate it.";
+    let mock = mount_response_handler(&server, |request| {
+        let properties = &request.body_json()["text"]["format"]["schema"]["properties"];
+        let item = if properties.get("routes").is_some() {
+            ev_assistant_message("route", r#"{"routes":[],"descriptions":[]}"#)
+        } else if properties.get("outcome").is_some() {
+            ev_assistant_message("live", r#"{"outcome":"deny"}"#)
+        } else if ["spawn", "verdict", "check"].iter().any(|id| request.has_function_call(id)) {
+            return sse_response(sse(vec![ev_completed("finished")]));
+        } else if let Some(notice) = request.inputs_of_type("agent_message").last()
+            && notice["author"] == "/root/review"
+        {
+            shadow_verdict(notice, "verdict", "checked", "deny")
+        } else if request.body_contains_text(REPLY) {
+            let mut spawn = ev_function_call_with_namespace(
+                "spawn",
+                "collaboration",
+                "spawn_agent",
+                r#"{"task_name":"worker","fork_turns":"none","message":"Run the check."}"#,
+            );
+            spawn["item"]["encrypted_function_args"] = json!([]);
+            spawn
+        } else if request.body_contains_text("Run the check.") {
+            ev_exec_command_call_with_args(
+                "check",
+                &json!({"cmd":"echo checked","justification":"Check","sandbox_permissions":"require_escalated"}),
+            )
+        } else {
+            ev_assistant_message("question", QUESTION)
+        };
+        sse_response(sse(vec![item, ev_completed("sample")]))
+    })
+    .await;
+    test.submit_text_turn("Prepare a check.").await?;
+    test.submit_text_turn(REPLY).await?;
+    let worker = test.codex.resolve_agent_reference("/root/worker").await?;
+    completed.next().await?;
+    test.codex.shutdown_and_wait().await?;
+    let requests: Vec<_> = mock
+        .requests()
+        .into_iter()
+        .filter(|request| {
+            request
+                .inputs_of_type("agent_message")
+                .iter()
+                .any(|item| item["author"] == "/root/review")
+        })
+        .collect();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[0].body_contains_text(&format!("Reviewed Codex session id: {worker}")));
+    assert!(requests[0].body_contains_text(QUESTION));
+    assert!(!requests[0].body_contains_text(REPLY));
+    let snapshot = context_snapshot::format_request_history_snapshot(
+        "A worker requests approval after the root asks whether to delegate. The worker's shadow sees the question before the worker transcript.",
+        &requests,
+        &ContextSnapshotOptions::default().rewrite_known_segments(),
+    );
+    let snapshot = guardian_reconsideration::normalize_guardian_exec_history(snapshot, &test)?;
+    insta::assert_snapshot!("worker_root_question", snapshot);
     Ok(())
 }
