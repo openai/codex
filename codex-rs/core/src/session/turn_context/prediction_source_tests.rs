@@ -1,7 +1,6 @@
 #![cfg(test)]
 
 use super::*;
-use crate::session::tests::HeldStepTask;
 use crate::session::tests::make_session_and_context_with_auth_and_config_and_rx;
 use crate::session::turn_context::NewTurnContextOptions;
 use crate::state::TaskKind;
@@ -44,14 +43,7 @@ async fn prediction_source_records_admission_and_tracks_model_switches(
     assert!(data.get::<PredictionSource>().is_none());
     let finish = Arc::new(Notify::new());
     session
-        .spawn_task(
-            turn,
-            Vec::new(),
-            HeldStepTask {
-                kind: TaskKind::Regular,
-                finish: Arc::clone(&finish),
-            },
-        )
+        .spawn_held_turn(turn, TaskKind::Regular, Arc::clone(&finish))
         .await;
     let source = data.get::<PredictionSource>().expect("admitted source");
     assert_eq!(source.turn_id, id);

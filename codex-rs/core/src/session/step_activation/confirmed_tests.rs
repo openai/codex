@@ -10,7 +10,6 @@ use crate::AgentTurnAdmission;
 use crate::AgentTurnAdmissionRequest;
 use crate::ThreadManager;
 use crate::agent::host::AgentRuntimeServices;
-use crate::session::tests::HeldStepTask;
 use crate::session::tests::finish_active_task;
 use crate::session::tests::make_session_and_context;
 use crate::state::TaskKind;
@@ -30,14 +29,7 @@ async fn held_turn(session: &Arc<Session>) -> (LiveTurn, Arc<Notify>) {
     let finish = Arc::new(Notify::new());
     let turn = Arc::clone(&prepared);
     session
-        .spawn_task(
-            prepared,
-            Vec::new(),
-            HeldStepTask {
-                kind: TaskKind::Compact,
-                finish: Arc::clone(&finish),
-            },
-        )
+        .spawn_held_turn(prepared, TaskKind::Compact, Arc::clone(&finish))
         .await;
     let target = session
         .live_turn_settings(&turn.sub_id)

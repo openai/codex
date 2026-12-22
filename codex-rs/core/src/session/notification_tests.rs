@@ -74,14 +74,7 @@ async fn forwarded_mcp_progress_uses_the_parent_turn_while_history_is_busy() {
 async fn task_finish_preserves_notification_budget_and_queued_user_input() {
     let (session, turn, _rx) = make_session_and_context_with_rx().await;
     session
-        .spawn_task(
-            Arc::clone(&turn),
-            Vec::new(),
-            NeverEndingTask {
-                kind: TaskKind::Regular,
-                listen_to_cancellation_token: false,
-            },
-        )
+        .spawn_uncooperative_turn(Arc::clone(&turn), Vec::new())
         .await;
     let text = "notification diagnostic line\n".repeat(500);
     let notification = |text| ResponseItem::CustomToolCallOutput {

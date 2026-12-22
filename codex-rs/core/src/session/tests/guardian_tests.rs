@@ -164,14 +164,7 @@ async fn activate_turn_with_new_review_authority(session: &Arc<Session>) -> Arc<
         .await
         .expect("next turn should accept different approval authority");
     session
-        .start_task(
-            current_turn,
-            Vec::new(),
-            super::NeverEndingTask {
-                kind: crate::state::TaskKind::Regular,
-                listen_to_cancellation_token: true,
-            },
-        )
+        .start_cancellable_turn(current_turn, Vec::new(), TaskKind::Regular)
         .await;
 
     let (active_turn, _, _, _) = session
@@ -302,14 +295,7 @@ async fn request_permissions_routes_to_guardian_when_reviewer_is_enabled() {
     let session = Arc::new(session);
     let turn_context = Arc::new(turn_context_raw);
     session
-        .start_task(
-            Arc::clone(&turn_context),
-            Vec::new(),
-            super::NeverEndingTask {
-                kind: crate::state::TaskKind::Regular,
-                listen_to_cancellation_token: true,
-            },
-        )
+        .start_cancellable_turn(Arc::clone(&turn_context), Vec::new(), TaskKind::Regular)
         .await;
     let step_context = StepContext::for_test(Arc::clone(&turn_context));
 
@@ -767,14 +753,7 @@ async fn strict_auto_review_turn_grant_forces_guardian_for_exec_command_policy_s
     let session = Arc::new(session);
     let turn_context = Arc::new(turn_context_raw);
     session
-        .start_task(
-            Arc::clone(&turn_context),
-            Vec::new(),
-            super::NeverEndingTask {
-                kind: crate::state::TaskKind::Regular,
-                listen_to_cancellation_token: true,
-            },
-        )
+        .start_cancellable_turn(Arc::clone(&turn_context), Vec::new(), TaskKind::Regular)
         .await;
 
     let handler = crate::tools::handlers::ExecCommandHandler::default();
@@ -832,14 +811,7 @@ async fn network_approval_uses_published_task_authority_within_same_turn(
     )
     .await;
     session
-        .start_task(
-            Arc::clone(&turn),
-            Vec::new(),
-            super::NeverEndingTask {
-                kind: crate::state::TaskKind::Regular,
-                listen_to_cancellation_token: true,
-            },
-        )
+        .start_cancellable_turn(Arc::clone(&turn), Vec::new(), TaskKind::Regular)
         .await;
     // Inject later-step authority directly while live policy changes remain gated.
     {
@@ -1461,7 +1433,7 @@ async fn failed_private_guardian_review_flushes_without_requesting_a_checkpoint(
         misalignment: None,
     });
 
-    session.spawn_task(turn, Vec::new(), CompletingTask).await;
+    session.spawn_completing_turn(turn, Vec::new()).await;
     let event = recv_terminal_event(&events, TerminalEventKind::TurnComplete).await;
     assert!(matches!(
         event.msg,
@@ -1509,7 +1481,7 @@ async fn guardian_completion_flushes_deferred_nfs_metadata_before_shutdown() -> 
     };
     assert_eq!(read_model().await, None);
 
-    session.spawn_task(turn, Vec::new(), CompletingTask).await;
+    session.spawn_completing_turn(turn, Vec::new()).await;
     let event = recv_terminal_event(&events, TerminalEventKind::TurnComplete).await;
     assert!(matches!(
         event.msg,

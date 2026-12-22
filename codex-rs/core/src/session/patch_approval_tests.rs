@@ -22,16 +22,7 @@ async fn patch_approval_cancel_only_interrupts_its_requesting_turn() -> anyhow::
     let request_patch = |turn: Arc<TurnContext>, origin: Arc<TurnContext>| {
         let session = Arc::clone(&session);
         tokio::spawn(async move {
-            session
-                .spawn_task(
-                    Arc::clone(&turn),
-                    Vec::new(),
-                    NeverEndingTask {
-                        kind: TaskKind::Regular,
-                        listen_to_cancellation_token: true,
-                    },
-                )
-                .await;
+            session.spawn_cancellable_turn(Arc::clone(&turn)).await;
             session
                 .request_patch_approval(
                     &origin,

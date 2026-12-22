@@ -15,14 +15,7 @@ async fn start_or_steer_preserves_input_when_the_old_turn_finishes() -> anyhow::
     let attempts = gate_host_admission(&mut session);
     let finish = Arc::new(Notify::new());
     session
-        .spawn_task(
-            Arc::clone(&old),
-            Vec::new(),
-            HeldStepTask {
-                kind: TaskKind::Regular,
-                finish: Arc::clone(&finish),
-            },
-        )
+        .spawn_held_turn(Arc::clone(&old), TaskKind::Regular, Arc::clone(&finish))
         .await;
     let limit = Duration::from_secs(5);
     timeout(limit, attempts.recv()).await??.send(()).unwrap();

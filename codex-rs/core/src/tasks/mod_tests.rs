@@ -1,5 +1,3 @@
-use super::SessionTask;
-use super::SessionTaskResult;
 use super::TASK_COMPACT_METRIC;
 use super::emit_compact_metric;
 use super::emit_turn_memory_metric;
@@ -39,9 +37,94 @@ use opentelemetry_sdk::metrics::data::ResourceMetrics;
 use pretty_assertions::assert_eq;
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use tokio_util::sync::CancellationToken;
+use tokio::sync::Notify;
 
-struct PendingTask;
+impl Session {
+    pub(crate) async fn spawn_cancellable_turn(self: &Arc<Self>, ctx: Arc<TurnContext>) {
+        self.prepare_turn_replacement().await;
+        self.start_cancellable_turn(ctx, Vec::new(), TaskKind::Regular)
+            .await;
+    }
+
+    pub(crate) async fn start_cancellable_turn(
+        self: &Arc<Self>,
+        ctx: Arc<TurnContext>,
+        input: Vec<TurnInput>,
+        kind: TaskKind,
+    ) {
+        self.register_turn(
+            ctx,
+            input,
+            /*reservation*/ None,
+            kind,
+            "session_task.never_ending",
+            |token| {
+                let cancellation = token.child_token();
+                Some(Box::pin(async move {
+                    cancellation.cancelled().await;
+                    Ok(())
+                }))
+            },
+        )
+        .await;
+    }
+
+    pub(crate) async fn spawn_uncooperative_turn(
+        self: &Arc<Self>,
+        ctx: Arc<TurnContext>,
+        input: Vec<TurnInput>,
+    ) {
+        self.prepare_turn_replacement().await;
+        self.register_turn(
+            ctx,
+            input,
+            /*reservation*/ None,
+            TaskKind::Regular,
+            "session_task.pending",
+            |_| Some(Box::pin(std::future::pending())),
+        )
+        .await;
+    }
+
+    pub(crate) async fn spawn_completing_turn(
+        self: &Arc<Self>,
+        ctx: Arc<TurnContext>,
+        input: Vec<TurnInput>,
+    ) {
+        self.prepare_turn_replacement().await;
+        self.register_turn(
+            ctx,
+            input,
+            /*reservation*/ None,
+            TaskKind::Regular,
+            "session_task.completing",
+            |_| Some(Box::pin(async { Ok(()) })),
+        )
+        .await;
+    }
+
+    pub(crate) async fn spawn_held_turn(
+        self: &Arc<Self>,
+        ctx: Arc<TurnContext>,
+        kind: TaskKind,
+        finish: Arc<Notify>,
+    ) {
+        self.prepare_turn_replacement().await;
+        self.start_command(
+            ctx,
+            kind,
+            "session_task.step_activation_test",
+            move |_, _, cancellation| async move {
+                tokio::select! {
+                    _ = cancellation.cancelled() => {},
+                    _ = finish.notified() => {},
+                }
+                Ok(())
+            },
+        )
+        .await;
+    }
+}
 
 #[tokio::test]
 async fn subagent_lifecycle_counts_each_regular_attempt_with_bounded_labels() {
@@ -103,7 +186,7 @@ async fn subagent_lifecycle_counts_each_regular_attempt_with_bounded_labels() {
         );
         let turn = session.new_default_turn().await;
         session
-            .spawn_task(Arc::clone(&turn), Vec::new(), PendingTask)
+            .spawn_uncooperative_turn(Arc::clone(&turn), Vec::new())
             .await;
         let _ = session
             .try_finish_turn(turn, Ok(None), /*can_continue*/ false)
@@ -112,7 +195,7 @@ async fn subagent_lifecycle_counts_each_regular_attempt_with_bounded_labels() {
     turn_metrics::register_thread(&session.services.thread_extension_data, &child, &fork);
     let initial = session.new_default_turn().await;
     session
-        .spawn_task(Arc::clone(&initial), Vec::new(), PendingTask)
+        .spawn_uncooperative_turn(Arc::clone(&initial), Vec::new())
         .await;
     let _ = session
         .try_finish_turn(Arc::clone(&initial), Ok(None), /*can_continue*/ false)
@@ -122,7 +205,7 @@ async fn subagent_lifecycle_counts_each_regular_attempt_with_bounded_labels() {
 
     let follow_up = session.new_default_turn().await;
     session
-        .spawn_task(Arc::clone(&follow_up), Vec::new(), PendingTask)
+        .spawn_uncooperative_turn(Arc::clone(&follow_up), Vec::new())
         .await;
     let _ = session
         .try_finish_turn(
@@ -144,12 +227,12 @@ async fn subagent_lifecycle_counts_each_regular_attempt_with_bounded_labels() {
     );
     let resumed = session.new_default_turn().await;
     session
-        .spawn_task(Arc::clone(&resumed), Vec::new(), PendingTask)
+        .spawn_uncooperative_turn(Arc::clone(&resumed), Vec::new())
         .await;
     session.abort_all_tasks(TurnAbortReason::Interrupted).await;
     let suspended = session.new_default_turn().await;
     session
-        .spawn_task(Arc::clone(&suspended), Vec::new(), PendingTask)
+        .spawn_uncooperative_turn(Arc::clone(&suspended), Vec::new())
         .await;
     turn_metrics::record_suspension(&suspended);
     session.abort_all_tasks(TurnAbortReason::Interrupted).await;
@@ -196,31 +279,11 @@ async fn subagent_lifecycle_counts_each_regular_attempt_with_bounded_labels() {
     assert_eq!(actual, expected);
 }
 
-impl SessionTask for PendingTask {
-    fn kind(&self) -> TaskKind {
-        TaskKind::Regular
-    }
-
-    fn span_name(&self) -> &'static str {
-        "session_task.pending"
-    }
-
-    async fn run(
-        self,
-        _session: Arc<Session>,
-        _turn_context: Arc<TurnContext>,
-        _input: Vec<TurnInput>,
-        _cancellation_token: CancellationToken,
-    ) -> SessionTaskResult {
-        std::future::pending().await
-    }
-}
-
 #[tokio::test]
 async fn task_finish_rejects_uploaded_audio_without_losing_other_pending_input() {
     let (session, turn_context, receiver) = make_session_and_context_with_rx().await;
     session
-        .spawn_task(Arc::clone(&turn_context), Vec::new(), PendingTask)
+        .spawn_uncooperative_turn(Arc::clone(&turn_context), Vec::new())
         .await;
     while receiver.try_recv().is_ok() {}
 
@@ -421,7 +484,7 @@ async fn turn_completion_metrics_follow_model_switch(scenario: UsageScenario) {
         .await
         .expect("earlier session usage should be recorded");
     session
-        .spawn_task(Arc::clone(&turn_context), Vec::new(), PendingTask)
+        .spawn_uncooperative_turn(Arc::clone(&turn_context), Vec::new())
         .await;
     let mut expected_usage = Vec::new();
     if matches!(
@@ -750,45 +813,6 @@ fn emit_compact_metric_records_auto_local() {
     );
 }
 
-struct UncooperativeTimedTask {
-    entered: Arc<tokio::sync::Notify>,
-    finish: Arc<tokio::sync::Notify>,
-}
-
-impl SessionTask for UncooperativeTimedTask {
-    fn kind(&self) -> TaskKind {
-        TaskKind::Regular
-    }
-    fn span_name(&self) -> &'static str {
-        "session_task.uncooperative_timing"
-    }
-    async fn run(
-        self,
-        _session: Arc<Session>,
-        context: Arc<TurnContext>,
-        _input: Vec<TurnInput>,
-        _cancellation_token: CancellationToken,
-    ) -> SessionTaskResult {
-        let timing = &context.turn_timing_state;
-        timing.enable_critical_path();
-        let batch = codex_direct_tool_timing::ToolBatchTiming::default();
-        let now = std::time::Instant::now();
-        let _blocking;
-        let _work = timing.direct_tool_timings.start_turn_direct_call(
-            "uncooperative",
-            &context.sub_id,
-            batch.clone(),
-            now,
-            timing.snapshot_path(now),
-        );
-        _blocking = timing.begin_tool_blocking(Some(batch));
-        let _review = _work.start_review();
-        self.entered.notify_one();
-        self.finish.notified().await;
-        Ok(None)
-    }
-}
-
 #[test_case::test_case(false; "forced teardown")]
 #[test_case::test_case(true; "finished before wait")]
 #[tokio::test(flavor = "current_thread")]
@@ -800,13 +824,34 @@ async fn abort_drops_timing_guards_before_profile_completion(finished_before_wai
     let (session, context, _receiver) = make_session_and_context_with_rx().await;
     let entered = Arc::new(tokio::sync::Notify::new());
     let finish = Arc::new(tokio::sync::Notify::new());
+    session.prepare_turn_replacement().await;
     session
-        .spawn_task(
+        .start_command(
             Arc::clone(&context),
-            Vec::new(),
-            UncooperativeTimedTask {
-                entered: Arc::clone(&entered),
-                finish: Arc::clone(&finish),
+            TaskKind::Regular,
+            "session_task.uncooperative_timing",
+            {
+                let entered = Arc::clone(&entered);
+                let finish = Arc::clone(&finish);
+                move |_, context, _| async move {
+                    let timing = &context.turn_timing_state;
+                    timing.enable_critical_path();
+                    let batch = codex_direct_tool_timing::ToolBatchTiming::default();
+                    let now = std::time::Instant::now();
+                    let _blocking;
+                    let _work = timing.direct_tool_timings.start_turn_direct_call(
+                        "uncooperative",
+                        &context.sub_id,
+                        batch.clone(),
+                        now,
+                        timing.snapshot_path(now),
+                    );
+                    _blocking = timing.begin_tool_blocking(Some(batch));
+                    let _review = _work.start_review();
+                    entered.notify_one();
+                    finish.notified().await;
+                    Ok(())
+                }
             },
         )
         .await;

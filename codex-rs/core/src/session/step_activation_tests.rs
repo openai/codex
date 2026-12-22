@@ -9,7 +9,6 @@ use crate::session::Submission;
 use crate::session::handlers::submission_loop;
 use crate::session::step_context::StepContext;
 use crate::session::step_settings::StepSettings;
-use crate::session::tests::HeldStepTask;
 use crate::session::tests::finish_active_task;
 use crate::session::tests::make_session_and_context;
 use crate::session::tests::update_selected_settings_for_test;
@@ -651,14 +650,7 @@ async fn activation_fixture(models: Vec<ModelInfo>) -> ActivationFixture {
     let turn = Arc::clone(&prepared);
     let finish = Arc::new(Notify::new());
     session
-        .spawn_task(
-            prepared,
-            Vec::new(),
-            HeldStepTask {
-                kind: TaskKind::Compact,
-                finish: Arc::clone(&finish),
-            },
-        )
+        .spawn_held_turn(prepared, TaskKind::Compact, Arc::clone(&finish))
         .await;
     ActivationFixture {
         session,
@@ -1036,13 +1028,10 @@ async fn delayed_activation_does_not_retarget_a_task(change: TaskChangeDuringLoo
             };
             let inputs = replacement.next_step_settings.load_full();
             session
-                .spawn_task(
+                .spawn_held_turn(
                     Arc::clone(&replacement),
-                    Vec::new(),
-                    HeldStepTask {
-                        kind: TaskKind::Compact,
-                        finish: Arc::new(Notify::new()),
-                    },
+                    TaskKind::Compact,
+                    Arc::new(Notify::new()),
                 )
                 .await;
             assert!(Arc::ptr_eq(&turn.next_step_settings.load_full(), &original));
@@ -1078,13 +1067,10 @@ async fn country_updates_preserve_captured_steps_without_model_switching() {
     let session = Arc::new(session);
     let turn = Arc::new(turn);
     session
-        .spawn_task(
+        .spawn_held_turn(
             Arc::clone(&turn),
-            Vec::new(),
-            HeldStepTask {
-                kind: TaskKind::Compact,
-                finish: Arc::new(Notify::new()),
-            },
+            TaskKind::Compact,
+            Arc::new(Notify::new()),
         )
         .await;
     let original = turn.next_step_settings.load_full();

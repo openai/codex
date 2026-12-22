@@ -91,13 +91,10 @@ async fn step_discovery_reconciles_mcp_skips_prewarm_and_releases_lock_on_cancel
     let initial_key = recorder.client.cache_key();
 
     session
-        .spawn_task(
+        .spawn_held_turn(
             Arc::clone(&turn_context),
-            Vec::new(),
-            HeldStepTask {
-                kind: TaskKind::Regular,
-                finish: Arc::new(tokio::sync::Notify::new()),
-            },
+            TaskKind::Regular,
+            Arc::new(tokio::sync::Notify::new()),
         )
         .await;
     session.mark_mcp_runtime_dirty(McpRefreshReason::ExplicitInvalidation);

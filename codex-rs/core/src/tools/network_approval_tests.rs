@@ -48,32 +48,6 @@ async fn execution_cancellation_respects_network_approval_boundary(
     timing: ExecutionCancellationTiming,
 ) {
     use crate::session::tests::make_session_and_context_with_rx;
-    use crate::tasks::SessionTask;
-
-    struct PendingTask(CancellationToken);
-    impl SessionTask for PendingTask {
-        fn kind(&self) -> crate::state::TaskKind {
-            crate::state::TaskKind::Regular
-        }
-
-        fn span_name(&self) -> &'static str {
-            "network_approval_test"
-        }
-
-        async fn run(
-            self,
-            _session: Arc<Session>,
-            _ctx: Arc<crate::session::turn_context::TurnContext>,
-            _input: Vec<crate::session::TurnInput>,
-            cancellation_token: CancellationToken,
-        ) -> crate::tasks::SessionTaskResult {
-            tokio::select! {
-                () = self.0.cancelled() => {}
-                () = cancellation_token.cancelled() => {}
-            }
-            Ok(None)
-        }
-    }
 
     let (session, _, events) = make_session_and_context_with_rx().await;
     let (mut turn, _) = session
@@ -96,11 +70,19 @@ async fn execution_cancellation_respects_network_approval_boundary(
         .enable(Feature::CriticalPathTiming)
         .unwrap();
     let finish_turn = CancellationToken::new();
+    let finish = finish_turn.clone();
     session
-        .start_task(
+        .start_command(
             Arc::clone(&turn),
-            Vec::new(),
-            PendingTask(finish_turn.clone()),
+            crate::state::TaskKind::Regular,
+            "network_approval_test",
+            move |_, _, cancellation| async move {
+                tokio::select! {
+                    () = finish.cancelled() => {}
+                    () = cancellation.cancelled() => {}
+                }
+                Ok(())
+            },
         )
         .await;
     let service = &session.services.network_approval;

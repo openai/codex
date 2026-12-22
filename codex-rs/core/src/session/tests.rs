@@ -142,8 +142,6 @@ use crate::rollout::recorder::RolloutRecorder;
 use crate::session::Submission;
 use crate::state::ActiveTurn;
 use crate::state::TaskKind;
-use crate::tasks::SessionTask;
-use crate::tasks::SessionTaskResult;
 use crate::tasks::UserShellCommandMode;
 use crate::tasks::execute_user_shell_command;
 use crate::tools::ToolRouter;
@@ -3713,15 +3711,7 @@ async fn turn_start_lifecycle_exposes_turn_metadata_and_token_baseline() {
     };
 
     let sess = Arc::new(session);
-    sess.spawn_task(
-        Arc::new(turn_context),
-        Vec::new(),
-        NeverEndingTask {
-            kind: TaskKind::Regular,
-            listen_to_cancellation_token: true,
-        },
-    )
-    .await;
+    sess.spawn_cancellable_turn(Arc::new(turn_context)).await;
     sess.abort_all_tasks(TurnAbortReason::Interrupted).await;
 
     let actual = records
@@ -8421,14 +8411,7 @@ async fn new_task_does_not_change_an_already_running_tasks_environments() {
         .await
         .expect("save next task's settings");
     session
-        .spawn_task(
-            running_turn,
-            Vec::new(),
-            HeldStepTask {
-                kind: TaskKind::Regular,
-                finish: Arc::clone(&finish),
-            },
-        )
+        .spawn_held_turn(running_turn, TaskKind::Regular, Arc::clone(&finish))
         .await;
 
     let candidate = session
@@ -8573,36 +8556,7 @@ async fn empty_turn_environments_clear_default_environment() {
 }
 
 #[tokio::test]
-async fn spawn_task_turn_span_inherits_dispatch_trace_context() {
-    struct TraceCaptureTask {
-        captured_trace: Arc<std::sync::Mutex<Option<W3cTraceContext>>>,
-    }
-
-    impl SessionTask for TraceCaptureTask {
-        fn kind(&self) -> TaskKind {
-            TaskKind::Regular
-        }
-
-        fn span_name(&self) -> &'static str {
-            "session_task.trace_capture"
-        }
-
-        async fn run(
-            self,
-            _session: Arc<Session>,
-            _ctx: Arc<TurnContext>,
-            _input: Vec<TurnInput>,
-            _cancellation_token: CancellationToken,
-        ) -> SessionTaskResult {
-            let mut trace = self
-                .captured_trace
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            *trace = current_span_w3c_trace_context();
-            Ok(None)
-        }
-    }
-
+async fn turn_span_inherits_dispatch_trace_context() {
     // Keep fixture creation and cleanup under the ambient subscriber.
     let (sess, tc, rx) = make_session_and_context_with_rx().await;
     let _trace_test_context = install_test_tracing("codex-core-tests");
@@ -8637,11 +8591,18 @@ async fn spawn_task_turn_span_inherits_dispatch_trace_context() {
     let captured_trace = Arc::new(std::sync::Mutex::new(None));
 
     async {
-        sess.spawn_task(
+        let captured_trace = Arc::clone(&captured_trace);
+        sess.prepare_turn_replacement().await;
+        sess.start_command(
             Arc::clone(&tc),
-            Vec::new(),
-            TraceCaptureTask {
-                captured_trace: Arc::clone(&captured_trace),
+            TaskKind::Regular,
+            "session_task.trace_capture",
+            move |_, _, _| async move {
+                let mut trace = captured_trace
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                *trace = current_span_w3c_trace_context();
+                Ok(())
             },
         )
         .await;
@@ -8971,16 +8932,7 @@ async fn submission_loop_channel_close_aborts_active_turn_before_thread_stop_lif
     session.services.extensions = Arc::new(builder.build());
 
     let session = Arc::new(session);
-    session
-        .spawn_task(
-            Arc::new(turn_context),
-            Vec::new(),
-            NeverEndingTask {
-                kind: TaskKind::Regular,
-                listen_to_cancellation_token: true,
-            },
-        )
-        .await;
+    session.spawn_cancellable_turn(Arc::new(turn_context)).await;
 
     let (tx_sub, rx_sub) = async_channel::bounded(1);
     drop(tx_sub);
@@ -9797,13 +9749,7 @@ async fn mcp_elicitation_reviewer_uses_active_reviewer_and_latest_runtime_policy
     )
     .await;
     assert_eq!(old_turn.config.approvals_reviewer, ApprovalsReviewer::User);
-    let task = NeverEndingTask {
-        kind: TaskKind::Regular,
-        listen_to_cancellation_token: true,
-    };
-    session
-        .spawn_task(Arc::clone(&old_turn), Vec::new(), task)
-        .await;
+    session.spawn_cancellable_turn(Arc::clone(&old_turn)).await;
 
     session.mark_mcp_runtime_dirty(McpRefreshReason::ExplicitInvalidation);
     session.refresh_mcp_if_dirty().await;
@@ -9929,9 +9875,7 @@ async fn mcp_elicitation_reviewer_uses_active_reviewer_and_latest_runtime_policy
         )
         .await
         .expect("next turn should start with the same reviewer");
-    session
-        .spawn_task(Arc::clone(&next_turn), Vec::new(), task)
-        .await;
+    session.spawn_cancellable_turn(Arc::clone(&next_turn)).await;
     session.refresh_mcp_if_dirty().await;
     assert_eq!(
         session
@@ -9969,7 +9913,7 @@ async fn mcp_elicitation_reviewer_uses_active_reviewer_and_latest_runtime_policy
     let restricted_turn = session
         .new_turn_with_default_settings("owner-restricted".to_string(), Default::default())
         .await;
-    session.spawn_task(restricted_turn, Vec::new(), task).await;
+    session.spawn_cancellable_turn(restricted_turn).await;
     session.refresh_mcp_if_dirty().await;
     assert_eq!(
         session
@@ -10425,15 +10369,9 @@ async fn spawn_task_does_not_update_previous_turn_settings_for_non_run_turn_task
         client_id: None,
     }];
 
-    sess.spawn_task(
-        Arc::clone(&tc),
-        input,
-        NeverEndingTask {
-            kind: TaskKind::Regular,
-            listen_to_cancellation_token: true,
-        },
-    )
-    .await;
+    sess.prepare_turn_replacement().await;
+    sess.start_cancellable_turn(Arc::clone(&tc), input, TaskKind::Regular)
+        .await;
 
     sess.abort_all_tasks(TurnAbortReason::Interrupted).await;
     assert_eq!(sess.previous_turn_settings().await, None);
@@ -11763,29 +11701,6 @@ async fn realtime_conversation_list_voices_emits_builtin_list() {
     );
 }
 
-#[derive(Clone, Copy)]
-struct CompletingTask;
-
-impl SessionTask for CompletingTask {
-    fn kind(&self) -> TaskKind {
-        TaskKind::Regular
-    }
-
-    fn span_name(&self) -> &'static str {
-        "session_task.completing"
-    }
-
-    async fn run(
-        self,
-        _session: Arc<Session>,
-        _ctx: Arc<TurnContext>,
-        _input: Vec<TurnInput>,
-        _cancellation_token: CancellationToken,
-    ) -> SessionTaskResult {
-        Ok(None)
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TerminalEventKind {
     TurnComplete,
@@ -11915,86 +11830,6 @@ async fn recv_terminal_event(
     .expect("terminal event should be delivered")
 }
 
-#[derive(Clone, Copy)]
-pub(super) struct NeverEndingTask {
-    pub(super) kind: TaskKind,
-    pub(super) listen_to_cancellation_token: bool,
-}
-
-impl NeverEndingTask {
-    pub(super) fn regular() -> Self {
-        Self {
-            kind: TaskKind::Regular,
-            listen_to_cancellation_token: true,
-        }
-    }
-}
-
-impl SessionTask for NeverEndingTask {
-    fn kind(&self) -> TaskKind {
-        self.kind
-    }
-
-    fn span_name(&self) -> &'static str {
-        "session_task.never_ending"
-    }
-
-    async fn run(
-        self,
-        _session: Arc<Session>,
-        _ctx: Arc<TurnContext>,
-        _input: Vec<TurnInput>,
-        cancellation_token: CancellationToken,
-    ) -> SessionTaskResult {
-        if self.listen_to_cancellation_token {
-            cancellation_token.cancelled().await;
-            return Ok(None);
-        }
-        loop {
-            sleep(Duration::from_secs(60)).await;
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-struct ExtensionInterruptedTask;
-
-impl SessionTask for ExtensionInterruptedTask {
-    fn kind(&self) -> TaskKind {
-        TaskKind::Regular
-    }
-
-    fn span_name(&self) -> &'static str {
-        "session_task.extension_interrupted"
-    }
-
-    async fn run(
-        self,
-        session: Arc<Session>,
-        ctx: Arc<TurnContext>,
-        _input: Vec<TurnInput>,
-        cancellation_token: CancellationToken,
-    ) -> SessionTaskResult {
-        session
-            .interrupt_turn_with_warning(
-                Arc::clone(&ctx),
-                EventMsg::Warning(codex_protocol::protocol::WarningEvent {
-                    message: "extension interrupted this turn".into(),
-                }),
-                /*error*/ None,
-            )
-            .await;
-
-        cancellation_token.cancelled().await;
-        Ok(None)
-    }
-}
-
-pub(super) struct HeldStepTask {
-    pub(super) kind: TaskKind,
-    pub(super) finish: Arc<Notify>,
-}
-
 pub(super) async fn finish_active_task(session: &Session, finish: &Notify) {
     finish.notify_one();
     timeout(Duration::from_secs(/*secs*/ 10), async {
@@ -12006,30 +11841,6 @@ pub(super) async fn finish_active_task(session: &Session, finish: &Notify) {
     .expect("original task completed");
 }
 
-impl SessionTask for HeldStepTask {
-    fn kind(&self) -> TaskKind {
-        self.kind
-    }
-
-    fn span_name(&self) -> &'static str {
-        "session_task.step_activation_test"
-    }
-
-    async fn run(
-        self,
-        _session: Arc<Session>,
-        _turn: Arc<TurnContext>,
-        _input: Vec<TurnInput>,
-        cancellation_token: CancellationToken,
-    ) -> SessionTaskResult {
-        tokio::select! {
-            _ = cancellation_token.cancelled() => {},
-            _ = self.finish.notified() => {},
-        }
-        Ok(None)
-    }
-}
-
 #[test_case(TerminalEventKind::TurnComplete; "completion")]
 #[test_case(TerminalEventKind::TurnAborted; "interruption")]
 #[tokio::test]
@@ -12037,14 +11848,7 @@ async fn finished_turn_retains_last_known_step_context(terminal: TerminalEventKi
     let (session, turn, events) = make_session_and_context_with_rx().await;
     let finish = Arc::new(Notify::new());
     session
-        .spawn_task(
-            Arc::clone(&turn),
-            Vec::new(),
-            HeldStepTask {
-                kind: TaskKind::Regular,
-                finish: Arc::clone(&finish),
-            },
-        )
+        .spawn_held_turn(Arc::clone(&turn), TaskKind::Regular, Arc::clone(&finish))
         .await;
     let expected = session
         .capture_step_context(turn, &CancellationToken::new())
@@ -12117,16 +11921,7 @@ async fn remote_compaction_v2_retains_only_the_selected_step(first_attempt: Firs
             &[user_message("before compaction")],
         )
         .await;
-    session
-        .spawn_task(
-            Arc::clone(&turn),
-            Vec::new(),
-            NeverEndingTask {
-                kind: TaskKind::Regular,
-                listen_to_cancellation_token: true,
-            },
-        )
-        .await;
+    session.spawn_cancellable_turn(Arc::clone(&turn)).await;
     let primary_turn = Arc::new(
         turn.with_model("gpt-5.4".to_string(), &session.services.models_manager)
             .await,
@@ -12372,8 +12167,28 @@ async fn extension_interrupt_emits_thread_idle() {
     builder.thread_lifecycle_contributor(Arc::new(ThreadIdleRecorder(idle_tx)));
     session.services.extensions = Arc::new(builder.build());
 
-    Arc::new(session)
-        .spawn_task(Arc::new(turn_context), Vec::new(), ExtensionInterruptedTask)
+    let session = Arc::new(session);
+    session.prepare_turn_replacement().await;
+    session
+        .start_command(
+            Arc::new(turn_context),
+            TaskKind::Regular,
+            "session_task.extension_interrupted",
+            |session, ctx, cancellation_token| async move {
+                session
+                    .interrupt_turn_with_warning(
+                        Arc::clone(&ctx),
+                        EventMsg::Warning(codex_protocol::protocol::WarningEvent {
+                            message: "extension interrupted this turn".into(),
+                        }),
+                        /*error*/ None,
+                    )
+                    .await;
+
+                cancellation_token.cancelled().await;
+                Ok(())
+            },
+        )
         .await;
 
     timeout(StdDuration::from_secs(5), idle_rx.recv())
@@ -12392,15 +12207,9 @@ async fn extension_interrupt_survives_the_calling_runtime() {
         )],
         client_id: None,
     }];
-    sess.spawn_task(
-        Arc::clone(&tc),
-        input,
-        NeverEndingTask {
-            kind: TaskKind::Regular,
-            listen_to_cancellation_token: true,
-        },
-    )
-    .await;
+    sess.prepare_turn_replacement().await;
+    sess.start_cancellable_turn(Arc::clone(&tc), input, TaskKind::Regular)
+        .await;
 
     let session_for_review = Arc::clone(&sess);
     let review_thread = std::thread::spawn(move || {
@@ -12454,8 +12263,7 @@ async fn turn_complete_flushes_terminal_event_after_delivery() {
         content: vec![ResolvedUserInput::text("complete normally".to_string())],
         client_id: None,
     }];
-    sess.spawn_task(Arc::clone(&tc), input, CompletingTask)
-        .await;
+    sess.spawn_completing_turn(Arc::clone(&tc), input).await;
 
     let event = recv_terminal_event(&rx, TerminalEventKind::TurnComplete).await;
     assert!(matches!(event.msg, EventMsg::TurnComplete(_)));
@@ -12479,15 +12287,9 @@ async fn turn_aborted_flushes_terminal_event_after_delivery() {
         content: vec![ResolvedUserInput::text("interrupt me".to_string())],
         client_id: None,
     }];
-    sess.spawn_task(
-        Arc::clone(&tc),
-        input,
-        NeverEndingTask {
-            kind: TaskKind::Regular,
-            listen_to_cancellation_token: true,
-        },
-    )
-    .await;
+    sess.prepare_turn_replacement().await;
+    sess.start_cancellable_turn(Arc::clone(&tc), input, TaskKind::Regular)
+        .await;
 
     let abort_task = tokio::spawn({
         let sess = Arc::clone(&sess);
@@ -12520,15 +12322,13 @@ async fn abort_regular_task_emits_marker_before_turn_aborted(listen_to_cancellat
         content: vec![ResolvedUserInput::text("hello".to_string())],
         client_id: None,
     }];
-    sess.spawn_task(
-        Arc::clone(&tc),
-        input,
-        NeverEndingTask {
-            kind: TaskKind::Regular,
-            listen_to_cancellation_token,
-        },
-    )
-    .await;
+    if listen_to_cancellation_token {
+        sess.prepare_turn_replacement().await;
+        sess.start_cancellable_turn(Arc::clone(&tc), input, TaskKind::Regular)
+            .await;
+    } else {
+        sess.spawn_uncooperative_turn(Arc::clone(&tc), input).await;
+    }
 
     let started = tokio::time::timeout(Duration::from_secs(2), rx.recv())
         .await
@@ -12632,15 +12432,7 @@ async fn task_finish_emits_turn_item_lifecycle_for_leftover_pending_user_input()
         content: vec![ResolvedUserInput::text("hello".to_string())],
         client_id: None,
     }];
-    sess.spawn_task(
-        Arc::clone(&tc),
-        input,
-        NeverEndingTask {
-            kind: TaskKind::Regular,
-            listen_to_cancellation_token: false,
-        },
-    )
-    .await;
+    sess.spawn_uncooperative_turn(Arc::clone(&tc), input).await;
 
     assert!(matches!(
         rx.recv().await.unwrap().msg,
@@ -12816,7 +12608,7 @@ async fn task_finish_emits_thread_idle_lifecycle_after_active_turn_clears() {
 
     let session = Arc::new(session);
     session
-        .spawn_task(Arc::new(turn_context), Vec::new(), CompletingTask)
+        .spawn_completing_turn(Arc::new(turn_context), Vec::new())
         .await;
 
     timeout(StdDuration::from_secs(2), idle_rx.recv())
@@ -12890,15 +12682,7 @@ async fn queue_only_mailbox_mail_waits_for_next_turn_after_answer_boundary() {
         "late queue-only update".to_string(),
         /*trigger_turn*/ false,
     );
-    sess.spawn_task(
-        Arc::clone(&tc),
-        Vec::new(),
-        NeverEndingTask {
-            kind: TaskKind::Regular,
-            listen_to_cancellation_token: true,
-        },
-    )
-    .await;
+    sess.spawn_cancellable_turn(Arc::clone(&tc)).await;
 
     sess.defer_mailbox_delivery_to_next_turn(&tc).await;
     sess.input_queue
@@ -12924,15 +12708,7 @@ async fn queue_only_mailbox_mail_waits_for_next_turn_after_answer_boundary() {
 #[tokio::test]
 async fn trigger_turn_mailbox_mail_waits_for_next_turn_after_answer_boundary() {
     let (sess, tc, _rx) = make_session_and_context_with_rx().await;
-    sess.spawn_task(
-        Arc::clone(&tc),
-        Vec::new(),
-        NeverEndingTask {
-            kind: TaskKind::Regular,
-            listen_to_cancellation_token: true,
-        },
-    )
-    .await;
+    sess.spawn_cancellable_turn(Arc::clone(&tc)).await;
 
     sess.defer_mailbox_delivery_to_next_turn(&tc).await;
     sess.input_queue.enqueue_mailbox_communication(
@@ -12997,15 +12773,7 @@ async fn active_turn_keeps_first_root_when_mail_coalesces(inherited_root: Option
         if index == 0 {
             // The first message is already queued when this independent task
             // starts; the second arrives after its root is established.
-            sess.spawn_task(
-                Arc::clone(&tc),
-                Vec::new(),
-                NeverEndingTask {
-                    kind: TaskKind::Regular,
-                    listen_to_cancellation_token: true,
-                },
-            )
-            .await;
+            sess.spawn_cancellable_turn(Arc::clone(&tc)).await;
         }
     }
 
@@ -13035,15 +12803,7 @@ async fn steered_input_reopens_mailbox_delivery_for_current_turn() {
         "queued child update".to_string(),
         /*trigger_turn*/ false,
     );
-    sess.spawn_task(
-        Arc::clone(&tc),
-        Vec::new(),
-        NeverEndingTask {
-            kind: TaskKind::Regular,
-            listen_to_cancellation_token: true,
-        },
-    )
-    .await;
+    sess.spawn_cancellable_turn(Arc::clone(&tc)).await;
 
     sess.defer_mailbox_delivery_to_next_turn(&tc).await;
     sess.input_queue
@@ -13084,15 +12844,7 @@ async fn stale_defer_mailbox_delivery_does_not_override_steered_input() {
         "queued child update".to_string(),
         /*trigger_turn*/ false,
     );
-    sess.spawn_task(
-        Arc::clone(&tc),
-        Vec::new(),
-        NeverEndingTask {
-            kind: TaskKind::Regular,
-            listen_to_cancellation_token: true,
-        },
-    )
-    .await;
+    sess.spawn_cancellable_turn(Arc::clone(&tc)).await;
 
     sess.defer_mailbox_delivery_to_next_turn(&tc).await;
     sess.input_queue
@@ -13135,15 +12887,7 @@ async fn tool_calls_reopen_mailbox_delivery_for_current_turn() {
         "queued child update".to_string(),
         /*trigger_turn*/ false,
     );
-    sess.spawn_task(
-        Arc::clone(&tc),
-        Vec::new(),
-        NeverEndingTask {
-            kind: TaskKind::Regular,
-            listen_to_cancellation_token: true,
-        },
-    )
-    .await;
+    sess.spawn_cancellable_turn(Arc::clone(&tc)).await;
 
     sess.defer_mailbox_delivery_to_next_turn(&tc).await;
     sess.input_queue

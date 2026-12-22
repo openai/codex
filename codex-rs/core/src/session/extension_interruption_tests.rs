@@ -2,7 +2,6 @@
 #![cfg(test)]
 
 use super::*;
-use crate::session::tests::HeldStepTask;
 use crate::session::tests::make_session_and_context_with_rx;
 use crate::session::tests::make_thread_for_session;
 use crate::state::TaskKind;
@@ -35,13 +34,10 @@ async fn interrupt_with_warning_exports_turn_profile_under_caller_span() -> anyh
     let _subscriber_guard = tracing::subscriber::set_default(subscriber);
     let (session, turn, events) = make_session_and_context_with_rx().await;
     session
-        .spawn_task(
+        .spawn_held_turn(
             Arc::clone(&turn),
-            Vec::new(),
-            HeldStepTask {
-                kind: TaskKind::Regular,
-                finish: Arc::new(Notify::new()),
-            },
+            TaskKind::Regular,
+            Arc::new(Notify::new()),
         )
         .await;
     turn.turn_timing_state
@@ -113,13 +109,10 @@ async fn interrupt_with_warning_exports_turn_profile_under_caller_span() -> anyh
 async fn interrupt_if_no_pending_input_handles_cancelled_submission() {
     let (session, turn_context, rx_event) = make_session_and_context_with_rx().await;
     session
-        .spawn_task(
+        .spawn_held_turn(
             Arc::clone(&turn_context),
-            Vec::new(),
-            HeldStepTask {
-                kind: TaskKind::Regular,
-                finish: Arc::new(Notify::new()),
-            },
+            TaskKind::Regular,
+            Arc::new(Notify::new()),
         )
         .await;
     let cancellation_token = session

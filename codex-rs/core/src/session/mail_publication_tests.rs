@@ -211,11 +211,11 @@ async fn incomplete_sample_keeps_reports_pending_for_the_next_prompt() -> anyhow
         },
     )
     .await;
-    // CompletingTask leaves the queued report for on_task_finished to save without sampling.
+    // Complete without sampling so that turn completion saves the queued report.
     session
         .input_queue
         .enqueue_mailbox_communication(report(FIRST, "Report A"), Default::default());
-    session.spawn_task(turn, Vec::new(), CompletingTask).await;
+    session.spawn_completing_turn(turn, Vec::new()).await;
     recv_terminal_event(&events, TerminalEventKind::TurnComplete).await;
 
     let mut item = ev_assistant_message("msg_partial", "")["item"].take();

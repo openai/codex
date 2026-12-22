@@ -84,9 +84,6 @@ const INTERRUPTION_GRACE: Duration = Duration::from_millis(100);
 const TASK_COMPACT_METRIC: &str = "codex.task.compact";
 static ACTIVE_TURNS: Gauge = Gauge::new("core.turns.active");
 
-#[cfg(test)]
-pub(crate) type SessionTaskResult = CodexResult<Option<String>>;
-
 /// Whether task completion should publish an interrupted turn.
 pub(crate) fn ends_turn_as_interrupted(error: &CodexErr) -> bool {
     matches!(error.details(), CodexErrorDetails::TurnAborted)
@@ -195,64 +192,7 @@ fn bool_tag(value: bool) -> &'static str {
     if value { "true" } else { "false" }
 }
 
-#[cfg(test)]
-pub(crate) trait SessionTask: Send + Sync + 'static {
-    /// Describes the type of work the task performs so the session can
-    /// surface it in telemetry and UI.
-    fn kind(&self) -> TaskKind;
-
-    /// Returns the tracing name for a spawned task span.
-    fn span_name(&self) -> &'static str;
-
-    /// Run a standalone command once admitted.
-    fn run(
-        self,
-        session: Arc<Session>,
-        ctx: Arc<TurnContext>,
-        input: Vec<TurnInput>,
-        cancellation_token: CancellationToken,
-    ) -> impl std::future::Future<Output = SessionTaskResult> + Send;
-}
-
 impl Session {
-    #[cfg(test)]
-    pub async fn spawn_task<T: SessionTask>(
-        self: &Arc<Self>,
-        turn_context: Arc<TurnContext>,
-        input: Vec<TurnInput>,
-        task: T,
-    ) -> TurnInputSubmission {
-        self.prepare_turn_replacement().await;
-        self.start_task(turn_context, input, task).await
-    }
-
-    #[cfg(test)]
-    pub(crate) async fn start_task<T: SessionTask>(
-        self: &Arc<Self>,
-        turn_context: Arc<TurnContext>,
-        input: Vec<TurnInput>,
-        task: T,
-    ) -> TurnInputSubmission {
-        let session = Arc::clone(self);
-        let ctx = Arc::clone(&turn_context);
-        self.register_turn(
-            turn_context,
-            input,
-            /*reservation*/ None,
-            task.kind(),
-            task.span_name(),
-            move |cancel| {
-                let cancellation = cancel.child_token();
-                Some(Box::pin(async move {
-                    task.run(session, ctx, Vec::new(), cancellation)
-                        .await
-                        .map(drop)
-                }))
-            },
-        )
-        .await
-    }
-
     pub(crate) async fn prepare_turn_replacement(self: &Arc<Self>) {
         self.abort_all_tasks(TurnAbortReason::Replaced).await;
         self.clear_connector_selection().await;
