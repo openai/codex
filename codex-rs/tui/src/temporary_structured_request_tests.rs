@@ -147,9 +147,7 @@ async fn managed_workspace_default_respects_read_only_availability() -> color_ey
                     continue;
                 };
                 match *notification {
-                    ServerNotification::ConfigWarning(warning)
-                        if kind == TemporaryThreadKind::Recap =>
-                    {
+                    ServerNotification::ConfigWarning(warning) => {
                         assert!(
                             !warning.summary.contains("`approval_policy`"),
                             "{warning:?}"

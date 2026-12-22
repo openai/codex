@@ -1615,21 +1615,13 @@ impl AppServerSession {
             remove_permission_config_overrides(&mut params.config);
         } else if let Some(StartupApprovalPolicy::Projectless(policy)) =
             choices.map(|choices| &choices.approval_policy)
-            && let Ok(response) = self
-                .request_handle()
-                .request_typed::<ConfigRequirementsReadResponse>(
-                    ClientRequest::ConfigRequirementsRead {
-                        request_id: self.next_request_id(),
-                        params: None,
-                    },
-                )
-                .await
-            && response
-                .requirements
-                .and_then(|r| r.allowed_approval_policies)
-                .is_none_or(|allowed| allowed.contains(policy))
+            && let Some(policy) = crate::config_update::allowed_approval_policy_override(
+                &self.request_handle,
+                Some(*policy),
+            )
+            .await
         {
-            params.approval_policy = Some(*policy);
+            params.approval_policy = Some(policy);
         }
         if self.history_support == ThreadHistorySupport::LegacyOnly {
             params.history_mode = None;
