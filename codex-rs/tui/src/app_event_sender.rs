@@ -124,8 +124,9 @@ impl AppEventSender {
                 AppEvent::BackendCompletion { event, .. } => event.as_ref(),
                 event => event,
             };
-            if let AppEvent::ThreadViewEvent { view_id, .. } = inner
-                && views.iter().any(|sender| sender.view_id() == view_id)
+            if matches!(inner, AppEvent::ConfigToggleSaved(_))
+                || matches!(inner, AppEvent::ThreadViewEvent { view_id, .. }
+                    if views.iter().any(|sender| sender.view_id() == view_id))
             {
                 let _ = new.send(event);
             }

@@ -298,6 +298,7 @@ impl ChatWidget {
             plugin_account_generation: ConnectorScopeGeneration::default(),
             pending_plugin_mentions_refresh: None,
             plugins_fetch_state: PluginListFetchState::default(),
+            pending_plugin_choices: Vec::new(),
             plugin_remote_sections_loading: false,
             plugin_remote_sections_loaded: false,
             plugin_remote_section_errors: Vec::new(),

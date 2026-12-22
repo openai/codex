@@ -1453,14 +1453,8 @@ pub(crate) enum AppEvent {
         enabled: bool,
     },
 
-    /// Result of enabling or disabling a plugin.
-    PluginEnabledSet {
-        owner: BackendId,
-        cwd: PathBuf,
-        plugin_id: String,
-        enabled: bool,
-        result: Result<(), String>,
-    },
+    /// A hook or plugin write completed on its original connection.
+    ConfigToggleSaved(crate::app::config_toggles::Saved),
 
     /// Refresh plugin mention bindings from the current config.
     RefreshPluginMentions,
@@ -2045,13 +2039,6 @@ pub(crate) enum AppEvent {
     /// Trust the current definitions for one or more hooks by stable hook key.
     TrustHooks {
         updates: Vec<crate::hooks_rpc::HookTrustUpdate>,
-    },
-
-    /// Result of persisting hook enabled state.
-    HookEnabledSet {
-        key: String,
-        enabled: bool,
-        result: Result<(), String>,
     },
 
     /// Result of persisting hook trust state.

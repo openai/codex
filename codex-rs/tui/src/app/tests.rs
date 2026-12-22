@@ -40,6 +40,8 @@ mod buffered_replay;
 mod cloud_feedback;
 #[path = "tests/command_auth_daybreak_tests.rs"]
 mod command_auth_daybreak;
+#[path = "tests/config_toggles_tests.rs"]
+mod config_toggles_tests;
 #[path = "tests/connector_policy.rs"]
 mod connector_policy;
 #[path = "tests/disconnect_tests.rs"]
@@ -9240,8 +9242,7 @@ async fn make_test_app() -> Box<App> {
         rate_limit_refresh_state: Default::default(),
         pending_mcp_login_start: None,
         active_mcp_login_ids: HashMap::new(),
-        pending_plugin_enabled_writes: HashMap::new(),
-        pending_hook_enabled_writes: HashMap::new(),
+        pending_toggles: Default::default(),
         _test_codex_home: test_codex_home,
     })
 }
@@ -9353,8 +9354,7 @@ pub(super) async fn make_test_app_with_channels() -> (
             rate_limit_refresh_state: Default::default(),
             pending_mcp_login_start: None,
             active_mcp_login_ids: HashMap::new(),
-            pending_plugin_enabled_writes: HashMap::new(),
-            pending_hook_enabled_writes: HashMap::new(),
+            pending_toggles: Default::default(),
             _test_codex_home: test_codex_home,
         }),
         rx,

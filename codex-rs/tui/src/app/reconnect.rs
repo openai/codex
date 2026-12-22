@@ -534,6 +534,8 @@ impl App {
                 }
             }
         }
+        // Each pending write has a distinct channel lock from for_connection.
+        retained.extend(self.pending_toggles.values().map(|pending| &pending.sender));
         AppEventSender::migrate_views(&retained, receiver, &tx);
         *receiver = rx;
     }
@@ -664,8 +666,6 @@ impl App {
         }
         self.thread_views.current_mut().startup_events.clear();
         self.reconnect.startup_cloud_losses.clear();
-        self.pending_plugin_enabled_writes.clear();
-        self.pending_hook_enabled_writes.clear();
         self.pending_startup_thread_start = matches!(
             self.reconnect.presentation,
             ReconnectPresentation::Startup(_)

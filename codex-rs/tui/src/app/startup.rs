@@ -298,6 +298,8 @@ impl App {
             && archives.values().all(|job| job.resume.is_none())
             && (app_event_rx.is_empty()
                 || (!self.chat_widget.has_pending_submission()
+                    // Apply the previous toggle before the next key reads the checkbox.
+                    && !self.chat_widget.plugin_list_is_active()
                     // Apply earlier effort changes before a trial can switch models.
                     && self.presented_trial().is_none()
                     && !self.backtrack.revert_queued
@@ -1474,8 +1476,7 @@ See the Codex keymap documentation for supported actions and examples."
             rate_limit_refresh_state: Default::default(),
             pending_mcp_login_start: None,
             active_mcp_login_ids: HashMap::new(),
-            pending_plugin_enabled_writes: HashMap::new(),
-            pending_hook_enabled_writes: HashMap::new(),
+            pending_toggles: Default::default(),
             #[cfg(test)]
             _test_codex_home: None,
         };

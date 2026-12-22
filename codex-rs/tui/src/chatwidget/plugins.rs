@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use super::ChatWidget;
 use super::plugin_catalog::marketplace_display_name;
@@ -40,6 +41,14 @@ pub(super) const PLUGINS_CHECK_VIEW_ID: &str = "plugins-check";
 pub(super) const PLUGINS_SELECTION_VIEW_ID: &str = "plugins-selection";
 pub(super) const ALL_PLUGINS_TAB_ID: &str = "all-plugins";
 pub(super) const ADD_MARKETPLACE_TAB_ID: &str = "add-marketplace";
+
+/// The write queue owns the latest choice. Only its editor previews it, until
+/// completion, replacement or disconnect drops the last strong reference.
+pub(crate) struct PluginChoice {
+    pub(crate) cwd: PathBuf,
+    pub(super) id: String,
+    pub(super) enabled: bool,
+}
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct PluginListFetchState {
@@ -800,12 +809,25 @@ impl ChatWidget {
         true
     }
 
+    pub(crate) fn track_plugin_toggle(
+        &mut self,
+        cwd: PathBuf,
+        id: String,
+        enabled: bool,
+    ) -> Arc<PluginChoice> {
+        let choice = Arc::new(PluginChoice { cwd, id, enabled });
+        self.pending_plugin_choices
+            .retain(|item| item.upgrade().is_some_and(|item| item.id != choice.id));
+        self.pending_plugin_choices.push(Arc::downgrade(&choice));
+        self.refresh_plugin_toggles();
+        choice
+    }
+
     pub(crate) fn on_plugin_enabled_set(
         &mut self,
         cwd: PathBuf,
-        plugin_id: String,
-        enabled: bool,
-        result: Result<(), String>,
+        plugin_id: &str,
+        result: Result<Option<bool>, String>,
     ) {
         if self.config.cwd.as_path() != cwd.as_path() {
             return;
@@ -815,30 +837,25 @@ impl ChatWidget {
             self.add_error_message(format!(
                 "Failed to update plugin config for {plugin_id}: {err}"
             ));
-            if let PluginsCacheState::Ready(response) = self.plugins_cache_for_current_cwd() {
-                self.refresh_plugins_popup_if_open(&response);
-            }
-            return;
+        } else if let Ok(Some(enabled)) = result
+            && self.plugins_fetch_state.cache_cwd.as_deref() == Some(cwd.as_path())
+            && let PluginsCacheState::Ready(response) = &mut self.plugins_cache
+        {
+            set_plugin_enabled(response, plugin_id, enabled);
         }
+        self.refresh_plugin_toggles();
+    }
 
-        let refreshed_response = match &mut self.plugins_cache {
-            PluginsCacheState::Ready(response)
-                if self.plugins_fetch_state.cache_cwd.as_deref() == Some(cwd.as_path()) =>
-            {
-                for plugin in response
-                    .marketplaces
-                    .iter_mut()
-                    .flat_map(|marketplace| marketplace.plugins.iter_mut())
-                    .filter(|plugin| plugin.id == plugin_id)
-                {
-                    plugin.enabled = enabled;
-                }
-                Some(response.clone())
-            }
-            _ => None,
-        };
+    pub(crate) fn plugin_list_is_active(&self) -> bool {
+        self.bottom_pane
+            .active_tab_id_for_active_view(PLUGINS_SELECTION_VIEW_ID)
+            .is_some()
+    }
 
-        if let Some(response) = refreshed_response {
+    fn refresh_plugin_toggles(&mut self) {
+        if self.plugin_list_is_active()
+            && let PluginsCacheState::Ready(response) = self.plugins_cache_for_current_cwd()
+        {
             self.refresh_plugins_popup_if_open(&response);
         }
     }
@@ -1095,5 +1112,15 @@ impl ChatWidget {
             PLUGINS_SELECTION_VIEW_ID,
             self.plugins_popup_params(response, active_tab_id, selected_idx),
         );
+    }
+}
+
+pub(super) fn set_plugin_enabled(response: &mut PluginListResponse, id: &str, enabled: bool) {
+    let plugins = response
+        .marketplaces
+        .iter_mut()
+        .flat_map(|marketplace| &mut marketplace.plugins);
+    for plugin in plugins.filter(|plugin| plugin.id == id) {
+        plugin.enabled = enabled;
     }
 }

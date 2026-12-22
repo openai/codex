@@ -4,6 +4,7 @@
 //! use `AppEventSender::send_when_ready` to deliver a scoped completion. Keep the
 //! event loop free to handle input and draw while the worker is running.
 
+use super::config_toggles::Setting;
 use super::model_defaults::ModelSelectionScope;
 use super::rate_limit_refresh::RateLimitReadStatus;
 use super::rate_limit_refresh::RateLimitRefreshOutcome;
@@ -228,6 +229,7 @@ impl App {
                     | AppEvent::ToggleAgentsOverviewPin { .. }
                     | AppEvent::AgentsOverviewPinToggled { .. }
                     | AppEvent::ThreadNameSaved { .. }
+                    | AppEvent::ConfigToggleSaved(_)
                     | AppEvent::ArchivePrimaryChecked(..)
                     | AppEvent::ArchiveFinished { .. }
                     | AppEvent::ResetRemovedVoice(..)
@@ -1201,7 +1203,8 @@ impl App {
                 plugin_id,
                 enabled,
             } => {
-                self.set_plugin_enabled(app_server, cwd, plugin_id, enabled);
+                let choice = self.chat_widget.track_plugin_toggle(cwd, plugin_id.clone(), enabled);
+                self.set_enabled(app_server, Setting::Plugin(plugin_id), enabled, Some(choice));
             }
             AppEvent::PluginInstallLoaded {
                 owner,
@@ -1241,43 +1244,7 @@ impl App {
                     }
                 }
             }
-            AppEvent::PluginEnabledSet {
-                owner,
-                cwd,
-                plugin_id,
-                enabled,
-                result,
-            } => {
-                if result.is_ok() {
-                    self.refresh_parked_plugin_inventory(owner);
-                }
-                let queued_enabled = self
-                    .pending_plugin_enabled_writes
-                    .get_mut(&plugin_id)
-                    .and_then(Option::take);
-                let should_apply_result = if let Some(queued_enabled) = queued_enabled
-                    && (result.is_err() || queued_enabled != enabled)
-                {
-                    self.spawn_plugin_enabled_write(
-                        app_server,
-                        cwd.clone(),
-                        plugin_id.clone(),
-                        queued_enabled,
-                    );
-                    false
-                } else {
-                    true
-                };
-                if should_apply_result {
-                    self.pending_plugin_enabled_writes.remove(&plugin_id);
-                    let update_succeeded = result.is_ok();
-                    if update_succeeded {
-                        self.refresh_plugin_mentions_after_config_write();
-                    }
-                    self.chat_widget
-                        .on_plugin_enabled_set(cwd, plugin_id, enabled, result);
-                }
-            }
+            AppEvent::ConfigToggleSaved(saved) => self.finish_config_toggle(saved),
             AppEvent::FetchMcpInventory { detail, thread_id } => {
                 self.fetch_mcp_inventory(app_server, detail, thread_id);
             }
@@ -2149,37 +2116,13 @@ impl App {
                 self.chat_widget.open_manage_skills_popup();
             }
             AppEvent::SetHookEnabled { key, enabled } => {
-                self.set_hook_enabled(app_server, key, enabled);
+                self.set_enabled(app_server, Setting::Hook(key), enabled, /*plugin*/ None);
             }
             AppEvent::TrustHook { key, current_hash } => {
                 self.trust_hook(app_server, key, current_hash);
             }
             AppEvent::TrustHooks { updates } => {
                 self.trust_hooks(app_server, updates);
-            }
-            AppEvent::HookEnabledSet {
-                key,
-                enabled,
-                result,
-            } => {
-                let queued_enabled = self
-                    .pending_hook_enabled_writes
-                    .get_mut(&key)
-                    .and_then(Option::take);
-                let should_apply_result = if let Some(queued_enabled) = queued_enabled
-                    && (result.is_err() || queued_enabled != enabled)
-                {
-                    self.spawn_hook_enabled_write(app_server, key.clone(), queued_enabled);
-                    false
-                } else {
-                    true
-                };
-                if should_apply_result {
-                    self.pending_hook_enabled_writes.remove(&key);
-                    if let Err(err) = result {
-                        self.chat_widget.add_error_message(err);
-                    }
-                }
             }
             AppEvent::HookTrusted { result } => {
                 if let Err(err) = result {

@@ -2046,14 +2046,18 @@ async fn plugins_popup_toggle_keys_preserve_search_and_selection() {
         other => panic!("expected SetPluginEnabled event, got {other:?}"),
     }
 
-    chat.on_plugin_enabled_set(
-        cwd,
-        "plugin-drive".to_string(),
-        /*enabled*/ true,
-        Ok(()),
-    );
+    // A second row finishes while Drive's re-enable is still pending.
+    let pending =
+        chat.track_plugin_toggle(cwd.clone(), "plugin-drive".into(), /*enabled*/ true);
+    chat.on_plugin_enabled_set(cwd.clone(), "plugin-drive", Ok(Some(false)));
+    chat.on_plugin_enabled_set(cwd.clone(), "plugin-calendar", Ok(Some(false)));
+
+    // Remote sections can arrive between the two saves, rebuilding the list from the cache.
+    let before_refresh = render_bottom_popup(&chat, /*width*/ 100);
+    chat.on_plugin_remote_sections_loaded(cwd.clone(), Vec::new(), Vec::new());
 
     let popup = render_bottom_popup(&chat, /*width*/ 100);
+    assert_eq!(popup, before_refresh);
     assert_chatwidget_snapshot!("plugins_popup_toggle_refresh_preserves_search", popup);
     assert!(
         popup.lines().any(|line| line.trim() == "dr")
@@ -2061,6 +2065,17 @@ async fn plugins_popup_toggle_keys_preserve_search_and_selection() {
             && popup.contains("Tab to disable"),
         "expected the filtered plugin and search query to survive refresh, got:\n{popup}"
     );
+
+    // The disable was acknowledged, but the queued re-enable failed.
+    drop(pending);
+    chat.on_plugin_enabled_set(cwd.clone(), "plugin-drive", Err("write failed".into()));
+    let popup = render_bottom_popup(&chat, /*width*/ 100);
+    assert!(popup.contains("Tab to enable"), "{popup}");
+
+    chat.open_plugin_detail_loading_popup("Drive");
+    let loading = render_bottom_popup(&chat, /*width*/ 100);
+    chat.on_plugin_enabled_set(cwd, "plugin-calendar", Ok(Some(true)));
+    assert_eq!(render_bottom_popup(&chat, /*width*/ 100), loading);
 }
 
 #[tokio::test]
