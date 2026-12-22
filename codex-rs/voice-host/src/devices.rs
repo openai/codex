@@ -195,6 +195,12 @@ impl Devices {
         processor
             .validate_callback_timing(input_frames, output_frames)
             .map_err(io::Error::other)?;
+        // WASAPI shared event-driven capture requires a zero buffer duration.
+        #[cfg(windows)]
+        let input_stream_config = cpal::StreamConfig {
+            buffer_size: cpal::BufferSize::Default,
+            ..input_stream_config
+        };
         let input = stream!(
             input_config.sample_format(),
             build_input,
@@ -204,6 +210,20 @@ impl Devices {
             buffers.clone()
         )
         .map_err(|_| io::Error::other("failed to open microphone"))?;
+        #[cfg(windows)]
+        let input_frames = {
+            // CPAL reports the opened stream's device period in frames.
+            let frames = input
+                .buffer_size()
+                .map_err(|_| io::Error::other("microphone period unavailable"))?;
+            if !(1..=MAX_CALLBACK_FRAMES as u32).contains(&frames) {
+                return Err(io::Error::other("unsupported microphone period"));
+            }
+            processor
+                .validate_callback_timing(frames, output_frames)
+                .map_err(io::Error::other)?;
+            frames
+        };
         let output_stream = stream!(
             output_config.sample_format(),
             build_output,

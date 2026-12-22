@@ -31,9 +31,10 @@ and rejects buffers captured before that cutoff, including buffers crossing it.
 This can discard speech onset; it relies on backend timestamp estimates and does
 not establish a precise physical mute boundary.
 On Linux both streams target 80 ms at 48 kHz and 50 ms at other rates.
-Other platforms target 10 ms. Both stay within the device's supported range
-and the 8,192-frame queue budget. Unknown or incompatible ranges are rejected;
-there is no fallback to an unbounded default. Backends may deliver smaller
+Other platforms target 10 ms. Windows chooses the input buffer for shared
+event-driven capture. Before starting capture, the helper checks the opened
+stream's reported period against the 8,192-frame limit and processing deadline.
+Unknown or incompatible device ranges are rejected. Backends may deliver smaller
 callbacks than requested, so capture and rendered references pack samples into
 full 256-frame queue slots across callbacks without allocating. Each block keeps
 its oldest sample timestamp. Partial blocks are discarded on generation changes
