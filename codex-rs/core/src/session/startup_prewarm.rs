@@ -13,6 +13,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 
+use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::AbortOnDropHandle;
@@ -92,11 +93,17 @@ impl PrewarmState {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct WarmupClaim {
+    // The first swap decides whether to send a speculative request. No data is
+    // published by the flag. The notification wakes the sole capture waiter.
+    claimed: AtomicBool,
+    consumer: Notify,
+}
+
 pub(crate) struct SessionStartupPrewarmHandle {
     task: AbortOnDropHandle<CodexResult<ModelClientSession>>,
-    // The worker and the sole consumer race to claim the warmup. The first swap
-    // decides whether to send a speculative request. No data is published by the flag.
-    warmup_claimed: Arc<AtomicBool>,
+    warmup_claim: Arc<WarmupClaim>,
     started_at: Instant,
     timeout: Duration,
     producer_span_link: Option<SpanLink>,
@@ -114,14 +121,14 @@ pub(crate) enum SessionStartupPrewarmResolution {
 impl SessionStartupPrewarmHandle {
     pub(crate) fn new(
         task: JoinHandle<CodexResult<ModelClientSession>>,
-        warmup_claimed: Arc<AtomicBool>,
+        warmup_claim: Arc<WarmupClaim>,
         started_at: Instant,
         timeout: Duration,
         producer_span_link: Option<SpanLink>,
     ) -> Self {
         Self {
             task: AbortOnDropHandle::new(task),
-            warmup_claimed,
+            warmup_claim,
             started_at,
             timeout,
             producer_span_link,
@@ -142,16 +149,17 @@ impl SessionStartupPrewarmHandle {
         let resolve_started_at = Instant::now();
         let Self {
             mut task,
-            warmup_claimed,
+            warmup_claim,
             started_at,
             timeout,
             producer_span_link,
         } = self;
         let state = if task.is_finished() {
             PrewarmState::Finished
-        } else if warmup_claimed.swap(true, Ordering::Relaxed) {
+        } else if warmup_claim.claimed.swap(true, Ordering::Relaxed) {
             PrewarmState::InFlight
         } else {
+            warmup_claim.consumer.notify_one();
             PrewarmState::BeforeWarmup
         };
         let age_at_first_turn = started_at.elapsed();
@@ -329,8 +337,8 @@ impl Session {
         );
         // Capture before or_current() can substitute the startup request span.
         let producer_span_link = SpanLink::capture(&prewarm_span);
-        let warmup_claimed = Arc::new(AtomicBool::new(false));
-        let worker_claim = Arc::clone(&warmup_claimed);
+        let warmup_claim = Arc::new(WarmupClaim::default());
+        let worker_claim = Arc::clone(&warmup_claim);
         let startup_prewarm = tokio::spawn(
             async move {
                 let result = schedule_startup_prewarm_inner(
@@ -357,7 +365,7 @@ impl Session {
         );
         state.set_session_startup_prewarm(SessionStartupPrewarmHandle::new(
             startup_prewarm,
-            warmup_claimed,
+            warmup_claim,
             started_at,
             websocket_connect_timeout,
             producer_span_link,
@@ -385,7 +393,7 @@ async fn schedule_startup_prewarm_inner(
     session: Arc<Session>,
     mut client_session: ModelClientSession,
     mut input: PrewarmInput,
-    warmup_claimed: &AtomicBool,
+    warmup_claim: &WarmupClaim,
 ) -> CodexResult<ModelClientSession> {
     let prewarm_started_at = Instant::now();
     let websocket_ready = client_session.is_websocket_prewarmed().await;
@@ -451,23 +459,27 @@ async fn schedule_startup_prewarm_inner(
         window_number,
         context_window_id,
     );
-    // Start the handshake with the expected route while capturing tools for generate=false.
+    // A base warmup has no history or image hints to send. When a turn claims
+    // the socket, drop only its speculative capture and finish the handshake.
+    let base_only = matches!(input, PrewarmInput::Base);
     let prepare = async {
         tokio::try_join!(
             async {
                 let started = Instant::now();
-                let step = session
-                    .capture_step_context(
+                let step = tokio::select! {
+                    biased;
+                    () = warmup_claim.consumer.notified(), if base_only => return Ok(None),
+                    step = session.capture_step_context(
                         Arc::clone(&startup_turn_context),
                         &startup_cancellation_token,
-                    )
-                    .await?;
+                    ) => step?,
+                };
                 startup_turn_context.session_telemetry.record_startup_phase(
                     "startup_prewarm_build_tools",
                     started.elapsed(),
                     /*status*/ None,
                 );
-                CodexResult::Ok(step)
+                CodexResult::Ok(Some(step))
             },
             async {
                 let connected = client_session
@@ -500,6 +512,20 @@ async fn schedule_startup_prewarm_inner(
                 Some(status),
             );
         }
+    };
+    let record_consumer_skip = || {
+        record_after_preconnect(Instant::now(), "skipped");
+        startup_turn_context.session_telemetry.counter(
+            "codex.startup_prewarm.skipped",
+            /*inc*/ 1,
+            &[("reason", "consumer")],
+        );
+    };
+    // The turn may also have claimed the socket after capture, during the handshake.
+    let skip_prompt = base_only && warmup_claim.claimed.load(Ordering::Relaxed);
+    let Some(step_context) = step_context.filter(|_| !skip_prompt) else {
+        record_consumer_skip();
+        return Ok(client_session);
     };
     let build_prompt_started_at = Instant::now();
     let prompt_input = if matches!(input, PrewarmInput::History) {
@@ -549,13 +575,8 @@ async fn schedule_startup_prewarm_inner(
     // A consumer arriving after this point waits for completion on the same socket.
     // History uploads and image hints still need their warmup even if a turn is waiting.
     let speculative = startup_prompt.input.is_empty();
-    if warmup_claimed.swap(true, Ordering::Relaxed) && speculative {
-        record_after_preconnect(Instant::now(), "skipped");
-        startup_turn_context.session_telemetry.counter(
-            "codex.startup_prewarm.skipped",
-            /*inc*/ 1,
-            &[("reason", "consumer")],
-        );
+    if warmup_claim.claimed.swap(true, Ordering::Relaxed) && speculative {
+        record_consumer_skip();
         return Ok(client_session);
     }
     // A skipped warmup must leave the first real request free to set the effort baseline.

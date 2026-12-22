@@ -122,7 +122,6 @@ use core_test_support::test_codex::test_codex;
 use core_test_support::test_codex::test_env;
 use core_test_support::test_codex::turn_permission_fields;
 use core_test_support::test_docker_container_name;
-use core_test_support::tracing::NamedTraceEvents;
 use core_test_support::wait_for_event;
 use core_test_support::wait_for_mcp_server;
 use http::StatusCode;
@@ -2029,8 +2028,26 @@ async fn startup_prewarm_connects_before_delayed_mcp_tools_then_reuses_socket(
         responses::ev_completed("turn-1"),
     ];
     let turn_during_discovery = scenario == PrewarmMcpScenario::TurnDuringDiscovery;
-    let mut claimed =
-        turn_during_discovery.then(|| NamedTraceEvents::subscribe("codex.startup_prewarm.claimed"));
+    // Only a real turn invokes this callback, under the catalog lock and before
+    // waiting for the delayed MCP server to finish starting.
+    #[derive(Default)]
+    struct ForegroundStep(tokio::sync::Notify);
+
+    impl codex_extension_api::TurnLifecycleContributor for ForegroundStep {
+        fn refresh_catalog_for_step<'a>(
+            &'a self,
+            _: codex_extension_api::CatalogRefreshInput<'a>,
+        ) -> codex_extension_api::ExtensionFuture<'a, bool> {
+            Box::pin(async move {
+                self.0.notify_one();
+                false
+            })
+        }
+    }
+
+    let foreground = Arc::new(ForegroundStep::default());
+    let mut extensions = codex_extension_api::ExtensionRegistryBuilder::new();
+    extensions.turn_lifecycle_contributor(foreground.clone());
     let requests = if turn_during_discovery {
         vec![turn_events]
     } else {
@@ -2046,6 +2063,7 @@ async fn startup_prewarm_connects_before_delayed_mcp_tools_then_reuses_socket(
     let command = stdio_server_bin()?;
     let service_tier = ServiceTier::Fast.request_value();
     let fixture = test_codex()
+        .with_extensions(Arc::new(extensions.build()))
         .with_model("gpt-5.4")
         .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
         .with_model_info_override("gpt-5.4", move |model| {
@@ -2110,9 +2128,11 @@ async fn startup_prewarm_connects_before_delayed_mcp_tools_then_reuses_socket(
             "the eager socket must close before MCP discovery is released"
         );
     }
-    if let Some(claimed) = &mut claimed {
+    if turn_during_discovery {
         fixture.start_text_turn("hello").await?;
-        claimed.next().await?;
+        tokio::time::timeout(Duration::from_secs(5), foreground.0.notified())
+            .await
+            .context("the first turn should start its own capture while MCP startup is blocked")?;
     }
     std::fs::write(
         fixture.workspace_path("allow-prewarm-mcp-initialize"),
