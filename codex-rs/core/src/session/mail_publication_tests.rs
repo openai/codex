@@ -93,8 +93,6 @@ async fn record_inter_agent_communication_sets_turn_id_in_rollout_and_resume() {
 
 #[tokio::test]
 async fn replacement_keeps_its_mail_while_waiting_for_admission() -> anyhow::Result<()> {
-    use crate::tasks::RegularTask;
-
     core_test_support::skip_if_no_network!(Ok(()));
     let limit = Duration::from_secs(10);
     let (release, wait) = tokio::sync::oneshot::channel();
@@ -121,9 +119,7 @@ async fn replacement_keeps_its_mail_while_waiting_for_admission() -> anyhow::Res
     .await;
     let attempts = gate_host_admission(&mut session);
 
-    session
-        .spawn_task(first, Vec::new(), RegularTask::new())
-        .await;
+    session.spawn_agent_turn(first, Vec::new()).await;
     let first_grant = timeout(limit, attempts.recv()).await??;
     first_grant.send(()).expect("admit first worker");
     timeout(limit, server.wait_for_request_count(/*count*/ 1)).await?;
@@ -133,7 +129,7 @@ async fn replacement_keeps_its_mail_while_waiting_for_admission() -> anyhow::Res
     let old = slot.expect("first turn").detach().expect("running task");
     let next = session.new_default_turn().await;
     session
-        .spawn_task(Arc::clone(&next), Vec::new(), RegularTask::new())
+        .spawn_agent_turn(Arc::clone(&next), Vec::new())
         .await;
     let grant = timeout(limit, attempts.recv()).await??;
     let mail = ["stable", "staging"].map(|target| ResponseItem::AgentMessage {
@@ -184,7 +180,6 @@ async fn incomplete_sample_keeps_reports_pending_for_the_next_prompt() -> anyhow
     use crate::agent_communication::AgentCommunicationKind;
     use crate::agent_communication::MessageDelivery;
     use crate::agent_communication::SamplingPredecessor;
-    use crate::tasks::RegularTask;
     use codex_config::config_toml::ResponseProcessMode;
 
     core_test_support::skip_if_no_network!(Ok(()));
@@ -242,7 +237,7 @@ async fn incomplete_sample_keeps_reports_pending_for_the_next_prompt() -> anyhow
     let second = TurnInput::InterAgentCommunication(report(SECOND, "Report B"));
     for input in [vec![], vec![second]] {
         let next = session.new_default_turn().await;
-        session.spawn_task(next, input, RegularTask::new()).await;
+        session.spawn_agent_turn(next, input).await;
         recv_terminal_event(&events, TerminalEventKind::TurnComplete).await;
     }
     let [first, next]: [_; 2] = requests.requests().try_into().expect("two samples");

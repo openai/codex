@@ -685,12 +685,7 @@ async fn regular_turn_emits_turn_started_with_trace_id_without_waiting_for_start
         ),
     )
     .await;
-    sess.spawn_task(
-        Arc::clone(&tc),
-        Vec::new(),
-        crate::tasks::RegularTask::new(),
-    )
-    .await;
+    sess.spawn_agent_turn(Arc::clone(&tc), Vec::new()).await;
 
     let first = tokio::time::timeout(std::time::Duration::from_millis(200), rx.recv())
         .await
@@ -878,12 +873,7 @@ async fn interrupting_regular_turn_waiting_on_startup_prewarm_emits_turn_aborted
         ),
     )
     .await;
-    sess.spawn_task(
-        Arc::clone(&tc),
-        Vec::new(),
-        crate::tasks::RegularTask::new(),
-    )
-    .await;
+    sess.spawn_agent_turn(Arc::clone(&tc), Vec::new()).await;
 
     let first = tokio::time::timeout(std::time::Duration::from_millis(200), rx.recv())
         .await
@@ -12310,9 +12300,7 @@ async fn interrupting_compaction_fallback_retains_last_known_step_context() {
             &[user_message("before compaction")],
         )
         .await;
-    session
-        .spawn_task(turn, Vec::new(), crate::tasks::RegularTask::new())
-        .await;
+    session.spawn_agent_turn(turn, Vec::new()).await;
     let state = {
         let active = session.active_turn.lock().await;
         Arc::clone(&active.as_ref().expect("active turn").turn_state)

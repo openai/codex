@@ -123,7 +123,7 @@ async fn aborting_a_reservation_keeps_its_input_out_of_the_replacement() {
     let late = TurnInput::ResponseItem(user_message("late").into());
     assert_eq!(
         session
-            .start_reserved_task(first, &reservation, Vec::new(), Some(Box::new(late.into())))
+            .start_reserved_turn(first, &reservation, Vec::new(), Some(Box::new(late.into())))
             .await,
         TurnInputSubmission::NotSubmitted {
             reason: NotSubmittedReason::Superseded

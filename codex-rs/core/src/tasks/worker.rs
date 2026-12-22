@@ -1,10 +1,7 @@
-//! Runs one installed task. After each regular response, the worker either
-//! claims finalization or samples the input that arrived before admission closed.
+//! Admits an installed turn and keeps its execution permit through completion.
 
-use super::RegularTask;
-use super::SessionTask;
-use super::SessionTaskResult;
 use super::admission;
+use super::regular;
 use crate::session::SamplingInterrupt;
 use crate::session::TurnInput;
 use crate::session::session::Session;
@@ -32,86 +29,64 @@ impl Session {
         ctx.terminal_error.lock().await.is_none() && !self.work_budget().is_exhausted()
     }
 
-    pub(super) async fn run_task<T: SessionTask>(
+    pub(super) async fn run_installed_turn(
         self: &Arc<Self>,
         ctx: Arc<TurnContext>,
-        task: T,
-        task_input: Vec<TurnInput>,
-        task_cancellation_token: CancellationToken,
+        task_kind: TaskKind,
+        input: Vec<TurnInput>,
+        cancellation: CancellationToken,
+        command: Option<BoxFuture<'static, CodexResult<Option<String>>>>,
     ) {
-        let task_kind = task.kind();
         let mut _tool_result_capture = None;
-        let mut task_result = async {
-            let mut on_admitted = || {
-                if task_kind == TaskKind::Regular
-                    && self.services.executed_tool_calls.captures_result_bodies()
-                    && self.services.analytics_events_client.is_enabled()
-                {
-                    _tool_result_capture = self.services.executed_tool_calls.begin_turn(&ctx);
-                }
-                ctx.turn_metadata_state.admit_git_enrichment();
-                task.on_admitted(&ctx);
-            };
-            let announce = async {
-                // Reviews forward the start of their delegate.
-                if task_kind != TaskKind::Review {
-                    self.emit_turn_started(&ctx, task_kind).await;
-                }
-            };
-            // A hosted turn must be interruptible while it waits for capacity.
-            // Native turns already have capacity when their start becomes visible.
-            let input = match self.host_turn_admission() {
-                Some(provider) => {
-                    announce.await;
-                    let input =
-                        admission::admit(self, &ctx, provider, &task_cancellation_token).await?;
-                    on_admitted();
-                    input
-                }
-                None => {
-                    on_admitted();
-                    announce.await;
-                    task_input
-                }
-            };
-            let run: BoxFuture<'static, SessionTaskResult> = Box::pin(task.run(
-                Arc::clone(self),
-                Arc::clone(&ctx),
-                input,
-                task_cancellation_token.child_token(),
-            ));
-            run.instrument(trace_span!("session_task.run")).await
-        }
-        .await;
-        loop {
-            let (result, requirements) = match task_result {
-                Ok(Some(output)) => (
-                    Ok(AttemptOutcome::Agent(output.last_agent_message)),
-                    Some(output.mcp_startup_requirements),
-                ),
-                Ok(None) => (Ok(AttemptOutcome::Finished), None),
-                Err(err) => (Err(err), None),
-            };
-            if self
-                .finish_attempt(&ctx, result, &task_cancellation_token)
-                .await
-                .is_break()
+        let agent_turn = command.is_none();
+        let mut on_admitted = || {
+            if task_kind == TaskKind::Regular
+                && self.services.executed_tool_calls.captures_result_bodies()
+                && self.services.analytics_events_client.is_enabled()
             {
-                break;
+                _tool_result_capture = self.services.executed_tool_calls.begin_turn(&ctx);
             }
-            let Some(requirements) = requirements else {
-                break;
-            };
-            task_result = RegularTask::sample(
-                Arc::clone(self),
-                Arc::clone(&ctx),
-                Vec::new(),
-                requirements,
-                /*prewarmed_client_session*/ None,
-                task_cancellation_token.child_token(),
-            )
-            .await;
-        }
+            ctx.turn_metadata_state.admit_git_enrichment();
+            if agent_turn {
+                regular::on_admitted(&ctx);
+            }
+        };
+        let announce = async {
+            // Reviews forward the start of their delegate.
+            if task_kind != TaskKind::Review {
+                self.emit_turn_started(&ctx, task_kind).await;
+            }
+        };
+        // A hosted turn must be interruptible while it waits for capacity.
+        // Native turns already have capacity when their start becomes visible.
+        let admission = match self.host_turn_admission() {
+            Some(provider) => {
+                announce.await;
+                let input = admission::admit(self, &ctx, provider, &cancellation).await;
+                if input.is_ok() {
+                    on_admitted();
+                }
+                input
+            }
+            None => {
+                on_admitted();
+                announce.await;
+                Ok(input)
+            }
+        };
+
+        let result = match (admission, command) {
+            (Err(err), _) => Err(err),
+            (Ok(_), Some(command)) => command
+                .instrument(trace_span!("session_task.run"))
+                .await
+                .map(|_| AttemptOutcome::Finished),
+            (Ok(input), None) => {
+                let run: BoxFuture<'_, ()> = Box::pin(regular::run(self, ctx, input, cancellation));
+                return run.await;
+            }
+        };
+        let _ = self.finish_attempt(&ctx, result, &cancellation).await;
     }
 
     pub(super) async fn finish_attempt(

@@ -254,14 +254,13 @@ async fn cancelled_startup_does_not_record_unselected_review_evidence() {
         )
         .await;
     session
-        .spawn_task(
+        .spawn_agent_turn(
             turn,
             vec![TurnInput::UserInput {
                 metadata: Default::default(),
                 content,
                 client_id: None,
             }],
-            crate::tasks::RegularTask::new(),
         )
         .await;
     let started = tokio::time::timeout(std::time::Duration::from_secs(5), events.recv())
@@ -687,14 +686,13 @@ async fn optional_inputs_survive_a_budget_retry(overflow: bool) {
         elastic: None,
     });
     session
-        .spawn_task(
+        .spawn_agent_turn(
             turn,
             vec![TurnInput::UserInput {
                 metadata: Default::default(),
                 content: vec![ResolvedUserInput::text("pending".into())],
                 client_id: None,
             }],
-            crate::tasks::RegularTask::new(),
         )
         .await;
     loop {

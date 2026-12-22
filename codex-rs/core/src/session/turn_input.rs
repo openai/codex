@@ -33,7 +33,6 @@ use crate::realtime_history::RealtimeHistoryState;
 use crate::state::ActiveTurn;
 use crate::state::RunningTask;
 use crate::state::TurnState;
-use crate::tasks::RegularTask;
 use codex_extension_api::NativeRealtimeOrigin;
 use codex_features::Feature;
 use codex_history::CodexHarnessMetadata;
@@ -652,9 +651,7 @@ impl TurnOffer {
                 .await,
             );
         }
-        Ok(session
-            .spawn_task(turn_context, task_input, RegularTask::new())
-            .await)
+        Ok(session.spawn_agent_turn(turn_context, task_input).await)
     }
 }
 
@@ -908,7 +905,7 @@ async fn start_if_idle(
         turn_context.extension_data.insert(context);
     }
     Ok(session
-        .start_reserved_task(turn_context, &turn_state, task_input, queued)
+        .start_reserved_turn(turn_context, &turn_state, task_input, queued)
         .await)
 }
 
