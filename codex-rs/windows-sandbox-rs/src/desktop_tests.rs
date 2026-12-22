@@ -1,12 +1,14 @@
 use super::DesktopPolicy;
 use super::LaunchDesktop;
 use super::PRIVATE_DESKTOP_PREFIX;
+use super::current_window_station_name;
 use super::shared_private_desktop_for_user;
 use crate::resolved_permissions::ResolvedWindowsSandboxPermissions;
 use crate::setup::SandboxSetupRequest;
 use crate::setup::SetupRootOverrides;
 use crate::spawn_prep::legacy_session_capability_roots;
 use crate::spawn_prep::prepare_legacy_session_security;
+use crate::winutil::to_wide;
 use anyhow::Result;
 use codex_protocol::models::PermissionProfile;
 use codex_protocol::permissions::NetworkSandboxPolicy;
@@ -19,11 +21,63 @@ use std::collections::HashMap;
 use std::os::windows::io::FromRawHandle;
 use std::os::windows::io::OwnedHandle;
 use std::path::Path;
+use std::process::Command;
+use std::ptr;
 use tempfile::TempDir;
 use windows_sys::Win32::NetworkManagement::NetManagement::DNLEN;
 use windows_sys::Win32::NetworkManagement::NetManagement::UNLEN;
 use windows_sys::Win32::Security::Authentication::Identity::GetUserNameExW;
 use windows_sys::Win32::Security::Authentication::Identity::NameSamCompatible;
+use windows_sys::Win32::System::StationsAndDesktops::CreateWindowStationW;
+use windows_sys::Win32::System::StationsAndDesktops::SetProcessWindowStation;
+use windows_sys::Win32::System::SystemServices::MAXIMUM_ALLOWED;
+
+#[test]
+fn private_desktop_uses_process_window_station() -> Result<()> {
+    // Changing the window station affects every thread, so isolate it from other tests.
+    const CHILD: &str = "CODEX_TEST_PRIVATE_DESKTOP_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let output = Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "desktop::tests::private_desktop_uses_process_window_station",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .output()?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("verified private desktop names"),
+            "{stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return Ok(());
+    }
+
+    // Let Windows derive a noninteractive station name from the logon ID. Explicit
+    // names require administrator privileges.
+    let station = unsafe {
+        CreateWindowStationW(
+            ptr::null(),
+            /*dwflags*/ 0,
+            MAXIMUM_ALLOWED,
+            ptr::null(),
+        )
+    };
+    if station.is_null() || unsafe { SetProcessWindowStation(station) } == 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    let station_name = String::from_utf16(&current_window_station_name()?)?;
+    assert!(!station_name.eq_ignore_ascii_case("WinSta0"));
+    let created = LaunchDesktop::prepare(/*logs_base_dir*/ None)?;
+    let name = &created._private_desktop.name;
+    let reopened = LaunchDesktop::open_private(name)?;
+    let expected = to_wide(format!(r"{station_name}\{name}"));
+    assert_eq!(created.startup_name, expected);
+    assert_eq!(reopened.startup_name, expected);
+    println!("verified private desktop names on {station_name}");
+    Ok(())
+}
 
 #[test]
 fn private_desktop_rejects_interactive_and_injected_names() {

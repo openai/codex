@@ -1111,7 +1111,11 @@ fn legacy_tty_powershell_emits_output_and_accepts_input() {
                 "$PID; Write-Output ready".to_string(),
             ],
             cwd.as_path(),
-            HashMap::new(),
+            // PowerShell 7.7 needs SystemRoot to load the module that provides Write-Output.
+            HashMap::from([(
+                "SystemRoot".to_string(),
+                std::env::var("SystemRoot").expect("Windows system root"),
+            )]),
             Some(10_000),
             &[],
             &[],

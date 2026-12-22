@@ -17,6 +17,7 @@ use crate::winutil::resolve_sid;
 use crate::winutil::sid_bytes_from_string;
 use crate::winutil::string_from_sid_bytes;
 use crate::winutil::to_wide;
+use anyhow::Context;
 use anyhow::Result;
 use rand::Rng;
 use rand::SeedableRng;
@@ -61,8 +62,11 @@ use windows_sys::Win32::System::StationsAndDesktops::DESKTOP_SWITCHDESKTOP;
 use windows_sys::Win32::System::StationsAndDesktops::DESKTOP_WRITE_DAC;
 use windows_sys::Win32::System::StationsAndDesktops::DESKTOP_WRITE_OWNER;
 use windows_sys::Win32::System::StationsAndDesktops::DESKTOP_WRITEOBJECTS;
+use windows_sys::Win32::System::StationsAndDesktops::GetProcessWindowStation;
+use windows_sys::Win32::System::StationsAndDesktops::GetUserObjectInformationW;
 use windows_sys::Win32::System::StationsAndDesktops::HDESK;
 use windows_sys::Win32::System::StationsAndDesktops::OpenDesktopW;
+use windows_sys::Win32::System::StationsAndDesktops::UOI_NAME;
 
 const PRIVATE_DESKTOP_PREFIX: &str = "CodexSandboxDesktop-";
 
@@ -214,12 +218,7 @@ impl LaunchDesktop {
     }
 
     pub fn prepare(logs_base_dir: Option<&Path>) -> Result<Self> {
-        let private_desktop = PrivateDesktop::create(logs_base_dir)?;
-        let startup_name = to_wide(format!("Winsta0\\{}", private_desktop.name));
-        Ok(Self {
-            _private_desktop: private_desktop,
-            startup_name,
-        })
+        Self::from_private_desktop(PrivateDesktop::create(logs_base_dir)?)
     }
 
     /// Opens the caller-owned private desktop without creating one or falling back to Default.
@@ -246,18 +245,61 @@ impl LaunchDesktop {
         if handle.is_null() {
             anyhow::bail!("OpenDesktopW failed: {}", unsafe { GetLastError() });
         }
+        Self::from_private_desktop(PrivateDesktop {
+            handle,
+            name: name.to_owned(),
+        })
+    }
+
+    fn from_private_desktop(desktop: PrivateDesktop) -> Result<Self> {
+        // CreateDesktopW and OpenDesktopW use the process's window station. SSH sessions
+        // can use a service station where a child cannot attach to WinSta0.
+        let mut startup_name = current_window_station_name()?;
+        startup_name.push(b'\\' as u16);
+        startup_name.extend(desktop.name.encode_utf16());
+        startup_name.push(0);
         Ok(Self {
-            _private_desktop: PrivateDesktop {
-                handle,
-                name: name.to_owned(),
-            },
-            startup_name: to_wide(format!("Winsta0\\{name}")),
+            _private_desktop: desktop,
+            startup_name,
         })
     }
 
     pub fn startup_info_desktop(&self) -> *mut u16 {
         self.startup_name.as_ptr() as *mut u16
     }
+}
+
+fn current_window_station_name() -> Result<Vec<u16>> {
+    let station = unsafe { GetProcessWindowStation() };
+    if station.is_null() {
+        return Err(std::io::Error::last_os_error()).context("GetProcessWindowStation");
+    }
+    // UOI_NAME reports the size in bytes, including the UTF-16 terminator.
+    let mut bytes = 0;
+    unsafe {
+        GetUserObjectInformationW(station, UOI_NAME, ptr::null_mut(), 0, &mut bytes);
+    }
+    if bytes == 0 {
+        return Err(std::io::Error::last_os_error()).context("query window station name size");
+    }
+    let mut name = vec![0u16; (bytes as usize).div_ceil(size_of::<u16>())];
+    if unsafe {
+        GetUserObjectInformationW(
+            station,
+            UOI_NAME,
+            name.as_mut_ptr().cast(),
+            bytes,
+            &mut bytes,
+        )
+    } == 0
+    {
+        return Err(std::io::Error::last_os_error()).context("read window station name");
+    }
+    anyhow::ensure!(
+        name.pop() == Some(0) && !name.is_empty(),
+        "invalid window station name"
+    );
+    Ok(name)
 }
 
 /// Reuses a private desktop only for the same sandbox account and effective permissions.
