@@ -9,7 +9,7 @@ use codex_protocol::protocol::EventMsg;
 use core_test_support::responses;
 use core_test_support::skip_if_no_network;
 use core_test_support::test_codex::test_codex;
-use core_test_support::wait_for_event_match;
+use core_test_support::wait_for_event;
 use pretty_assertions::assert_eq;
 use std::sync::Arc;
 use tempfile::TempDir;
@@ -37,11 +37,14 @@ async fn local_skill_trust_requires_host_opt_in() -> Result<()> {
     )
     .await;
     test.start_text_turn("Use $demo").await?;
-    let turn_id = wait_for_event_match(&test.codex, |event| match event {
-        EventMsg::TurnComplete(completed) => Some(completed.turn_id.clone()),
-        _ => None,
+    let EventMsg::TurnComplete(completed) = wait_for_event(&test.codex, |event| {
+        matches!(event, EventMsg::TurnComplete(_))
     })
-    .await;
+    .await
+    else {
+        unreachable!();
+    };
+    assert_eq!(completed.error, None);
 
     let request = mock.single_request();
     assert!(request.has_content_kinds(&["skills.selected_skill_instructions"]));
@@ -50,7 +53,10 @@ async fn local_skill_trust_requires_host_opt_in() -> Result<()> {
         .thread_extension_data()
         .get::<GuardianReviewEvidence>()
         .expect("Guardian review evidence");
-    assert_eq!(evidence.trusted_skill_paths(&turn_id), Vec::<String>::new());
+    assert_eq!(
+        evidence.trusted_skill_paths(&completed.turn_id),
+        Vec::<String>::new()
+    );
     Ok(())
 }
 
