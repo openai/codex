@@ -2457,6 +2457,46 @@ pub struct ConfigTomlLoadResult {
     pub config_layer_stack: ConfigLayerStack,
 }
 
+pub fn validate_client_config(cfg: &ConfigToml) -> std::io::Result<()> {
+    if cfg.experimental_thread_store_endpoint.is_some() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "`experimental_thread_store_endpoint` is no longer supported; remove it from config.toml",
+        ));
+    }
+
+    if let Some(profile) = cfg.profile.as_deref() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!(
+                "legacy `profile = \"{profile}\"` config is no longer supported; use `--profile {profile}` with `{profile}.config.toml` instead"
+            ),
+        ));
+    }
+
+    if cfg.approval_policy == Some(AskForApproval::UnlessTrusted) {
+        return Err(std::io::Error::new(
+            ErrorKind::InvalidData,
+            UnsupportedUntrustedApprovalPolicyError,
+        ));
+    }
+    for (slot, dial) in cfg.tui.iter().flat_map(|tui| &tui.quick_dials) {
+        if !matches!(slot.as_bytes(), [b'0'..=b'9']) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("tui.presets.{slot}: slot must be a single digit from 0 to 9"),
+            ));
+        }
+        dial.validate().map_err(|reason| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("tui.presets.{slot}: {reason}"),
+            )
+        })?;
+    }
+    Ok(())
+}
+
 // Only a real override should prevent policy discovery from following the signed-in account.
 fn configured_chatgpt_base_url<'a>(
     config: &'a ConfigToml,
@@ -3681,29 +3721,10 @@ impl Config {
         // Keep the large future off small test thread stacks and share its poll code across callers.
         async move {
         config_layer_stack.validate_project_mitm_profiles()?;
-        if cfg.experimental_thread_store_endpoint.is_some() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "`experimental_thread_store_endpoint` is no longer supported; remove it from config.toml",
-            ));
-        }
+        validate_client_config(&cfg)?;
 
         validate_model_providers(&cfg.model_providers)
             .map_err(|message| std::io::Error::new(std::io::ErrorKind::InvalidInput, message))?;
-        for (slot, dial) in cfg.tui.iter().flat_map(|tui| &tui.quick_dials) {
-            if !matches!(slot.as_bytes(), [b'0'..=b'9']) {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    format!("tui.presets.{slot}: slot must be a single digit from 0 to 9"),
-                ));
-            }
-            dial.validate().map_err(|reason| {
-                std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    format!("tui.presets.{slot}: {reason}"),
-                )
-            })?;
-        }
         if cfg.model_post_turn_compact_threshold_percent.is_some_and(|percent| percent > 100) {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
@@ -3858,15 +3879,6 @@ impl Config {
                 "`permission_profile` and `default_permissions` overrides cannot both be set",
             ));
         }
-        if let Some(profile) = cfg.profile.as_deref() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!(
-                    "legacy `profile = \"{profile}\"` config is no longer supported; use `--profile {profile}` with `{profile}.config.toml` instead"
-                ),
-            ));
-        }
-
         let tool_suggest = resolve_tool_suggest_config(&cfg, &config_layer_stack);
         let feature_overrides = FeatureOverrides {
             web_search_request: override_tools_web_search_request,
@@ -4347,12 +4359,6 @@ impl Config {
             candidate_permission_profile: &permission_profile,
             credential_broker_base_url: cfg.openai_base_url.as_deref(),
         });
-        if cfg.approval_policy == Some(AskForApproval::UnlessTrusted) {
-            return Err(std::io::Error::new(
-                ErrorKind::InvalidData,
-                UnsupportedUntrustedApprovalPolicyError,
-            ));
-        }
         let approval_policy_was_explicit =
             approval_policy_override.is_some() || cfg.approval_policy.is_some();
         let mut approval_policy = approval_policy_override

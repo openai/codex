@@ -224,6 +224,10 @@ fn queue_rejects_unsupported_options() -> Result<()> {
 
 async fn run_remote_queue_command(response: QueueResponse) -> Result<(Output, Value)> {
     let codex_home = TempDir::new()?;
+    std::fs::write(
+        codex_home.path().join("config.toml"),
+        "model_provider = \"server-only\"\n",
+    )?;
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let endpoint = format!("ws://{}", listener.local_addr()?);
     let remote_first = matches!(response, QueueResponse::MethodNotFound);
@@ -259,7 +263,10 @@ async fn run_remote_queue_command(response: QueueResponse) -> Result<(Output, Va
         .args(["--thread", THREAD_ID, "--message", "do the thing"])
         .output()
         .await?;
-    Ok((output, server.await??))
+    let request = tokio::time::timeout(std::time::Duration::from_secs(5), server)
+        .await
+        .with_context(|| String::from_utf8_lossy(&output.stderr).into_owned())???;
+    Ok((output, request))
 }
 
 #[cfg(unix)]
@@ -665,6 +672,10 @@ async fn remote_session_commands_with_workload_identity_use_server_auth() -> Res
         .await?;
     // A separate caller home makes name resolution rely on the selected server.
     let caller_home = TempDir::new()?;
+    std::fs::write(
+        caller_home.path().join("config.toml"),
+        "model_provider = \"server-only\"\n",
+    )?;
     let remote_command = || {
         let mut command = Command::new(&codex);
         command
@@ -872,6 +883,13 @@ fn remote_session_commands_validate_config() -> Result<()> {
             "config.toml",
             "unknown_queue_option = true\n",
         ),
+        (&[], "config.toml", "profile = \"team\"\n"),
+        (&[], "config.toml", "approval_policy = \"untrusted\"\n"),
+        (
+            &["--strict-config"],
+            "config.toml",
+            "[tui.presets.work]\ninput = 'hello'\n",
+        ),
         (&["--profile", "queue"], "queue.config.toml", "model = 42\n"),
         (
             &[],
@@ -911,6 +929,10 @@ fn remote_session_commands_validate_config() -> Result<()> {
 #[tokio::test]
 async fn queue_rejects_local_daemon_that_does_not_support_queueing() -> Result<()> {
     let codex_home = socket_test_home()?;
+    std::fs::write(
+        codex_home.path().join("config.toml"),
+        "model_provider = \"daemon-only\"\n",
+    )?;
     let socket_path = codex_app_server::app_server_control_socket_path(codex_home.path())?;
     std::fs::create_dir_all(
         socket_path
@@ -934,10 +956,15 @@ async fn queue_rejects_local_daemon_that_does_not_support_queueing() -> Result<(
 
     let output = tokio::process::Command::new(codex_utils_cargo_bin::cargo_bin("codex")?)
         .env("CODEX_HOME", codex_home.path())
+        .env("CODEX_EXEC_SERVER_NOISE_ENVIRONMENT_ID", "unused")
+        .arg("--cd")
+        .arg(codex_home.path().join("executor-only"))
         .args(["queue", "--thread", THREAD_ID, "--message", "do the thing"])
         .output()
         .await?;
-    server.await??;
+    tokio::time::timeout(std::time::Duration::from_secs(5), server)
+        .await
+        .with_context(|| String::from_utf8_lossy(&output.stderr).into_owned())???;
 
     assert!(!output.status.success());
     assert!(

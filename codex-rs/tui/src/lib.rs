@@ -401,27 +401,6 @@ impl AppServerTarget {
         )
     }
 
-    fn environment_http_client_factory(
-        &self,
-        config: &Config,
-        policy: &codex_app_server_client::EmbeddedNetworkPolicy,
-    ) -> codex_http_client::HttpClientFactory {
-        let factory = config.http_client_factory();
-        match self {
-            Self::Embedded
-            | Self::LocalDaemon {
-                allow_embedded_fallback: true,
-                ..
-            } => policy.bind(factory),
-            Self::LocalDaemon {
-                allow_embedded_fallback: false,
-                ..
-            }
-            | Self::Remote { .. }
-            | Self::Cloud => factory,
-        }
-    }
-
     fn auth_config_for_cloud_loader(&self, mut auth_config: AuthConfig) -> AuthConfig {
         if matches!(self, Self::Remote { .. }) {
             // Remove local auth restrictions before loading credentials for a remote
