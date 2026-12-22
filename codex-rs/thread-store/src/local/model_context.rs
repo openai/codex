@@ -214,15 +214,15 @@ async fn scan_lineage<T: Send + 'static>(
                 Some(end) => ReverseJsonlScanner::new_at(file, end.end_byte_offset)?,
                 None => ReverseJsonlScanner::new(file)?,
             };
-            while let Some(outcome) = scanner.scan_next_rollout_line()? {
-                let ScanOutcome::Parsed(line) = outcome else {
+            while let Some(outcome) = scanner.scan_next_model_context_item()? {
+                let ScanOutcome::Parsed(item) = outcome else {
                     continue;
                 };
-                if matches!(line.item, RolloutItem::SessionMeta(_)) {
+                if matches!(item, RolloutItem::SessionMeta(_)) {
                     break;
                 }
                 *count += 1;
-                if visit(&mut state, line.item) {
+                if visit(&mut state, item) {
                     break 'segments;
                 }
             }

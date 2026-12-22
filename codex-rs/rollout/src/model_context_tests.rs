@@ -1,5 +1,8 @@
 use super::*;
+use crate::ReverseJsonlScanner;
+use crate::ScanOutcome;
 use pretty_assertions::assert_eq;
+use std::io::Cursor;
 
 fn completion(item: Value) -> Value {
     json!({
@@ -44,6 +47,33 @@ fn model_context_omits_only_arguments_and_results_for_non_widget_mcp_calls() -> 
         call.remove("result");
         assert_eq!(serde_json::to_value(projected)?, record);
     }
+    Ok(())
+}
+
+#[test]
+fn reverse_model_context_scan_checks_the_line_envelope() -> anyhow::Result<()> {
+    let mut record = mcp_completion(json!({"data": "x".repeat(8192)}));
+    let missing_timestamp = record.to_string();
+    record["timestamp"] = json!("2025-01-03T13:00:01Z");
+    let valid = record.to_string();
+    record["ordinal"] = json!("invalid");
+    let mut scanner = ReverseJsonlScanner::new(Cursor::new(format!(
+        "{valid}\n{missing_timestamp}\n{record}\n"
+    )))?;
+    for _ in 0..2 {
+        assert!(matches!(
+            scanner.scan_next_model_context_item()?,
+            Some(ScanOutcome::Rejected(_))
+        ));
+    }
+    let Some(ScanOutcome::Parsed(item)) = scanner.scan_next_model_context_item()? else {
+        anyhow::bail!("expected the valid item");
+    };
+    assert_eq!(
+        serde_json::to_value(item)?,
+        serde_json::to_value(parse_model_context_item(&valid)?)?
+    );
+    assert!(scanner.scan_next_model_context_item()?.is_none());
     Ok(())
 }
 

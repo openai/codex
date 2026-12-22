@@ -81,6 +81,16 @@ pub fn parse_model_context_item(json: &str) -> serde_json::Result<RolloutItem> {
     Ok(item)
 }
 
+/// Decode the persisted envelope, including image references, even when projecting a tool call.
+pub(crate) fn parse_model_context_line(bytes: &[u8]) -> serde_json::Result<RolloutItem> {
+    let mut line = match str::from_utf8(bytes).ok().and_then(project_mcp_completion) {
+        Some(value) => crate::decode_rollout_line(value)?,
+        None => crate::parse_rollout_line_bytes(bytes)?,
+    };
+    project_for_model_context(&mut line.item);
+    Ok(line.item)
+}
+
 fn project_for_model_context(item: &mut RolloutItem) {
     let RolloutItem::EventMsg {
         event: EventMsg::ItemCompleted(completed),

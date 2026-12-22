@@ -207,6 +207,55 @@ async fn loads_recent_context_after_many_empty_wake_turns() {
 }
 
 #[tokio::test]
+async fn fork_context_keeps_tool_output_but_omits_display_data()
+-> Result<(), Box<dyn std::error::Error>> {
+    let home = TempDir::new()?;
+    let uuid = Uuid::from_u128(/*v*/ 1071);
+    let thread_id = ThreadId::from_string(&uuid.to_string())?;
+    let completion: RolloutItem = serde_json::from_value(serde_json::json!({
+        "type": "event_msg",
+        "payload": {
+            "type": "item_completed", "thread_id": thread_id, "turn_id": "turn",
+            "completed_at_ms": 1,
+            "item": {
+                "type": "McpToolCall", "id": "call", "server": "codex_apps",
+                "tool": "lookup", "status": "completed", "arguments": {"q": "query"},
+                "result": {"content": [], "structuredContent": {"data": "x".repeat(8192)}}
+            }
+        }
+    }))?;
+    let output: RolloutItem = serde_json::from_value(serde_json::json!({
+        "type": "response_item", "payload": {
+            "type": "function_call_output", "call_id": "call", "output": "model-visible result"
+        }
+    }))?;
+    let path = write_ordinaled_paginated_rollout(
+        home.path(),
+        "2025-01-03T13-00-10",
+        uuid,
+        [completion.clone(), output.clone()],
+    );
+    let store = LocalThreadStore::new(test_config(home.path()), /*state_db*/ None);
+    let lineage = store
+        .resolve_rollout_lineage(thread_id, /*initial_path*/ None)
+        .await?;
+    let prefix = history_position(&path, thread_id, /*end_ordinal_exclusive*/ 3);
+    let context = load_for_fork(home.path(), lineage, Some(prefix)).await?;
+    let projected = codex_rollout::parse_model_context_item(&serde_json::to_string(&completion)?)?;
+    assert_eq!(
+        serde_json::to_value(&context[1..])?,
+        serde_json::to_value([projected, output.clone()])?
+    );
+
+    let history = read_thread::load_history_items(&path).await?;
+    assert_eq!(
+        serde_json::to_value(&history[1..])?,
+        serde_json::to_value([completion, output])?
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn fork_context_excludes_items_after_frozen_cutoff() -> Result<(), Box<dyn std::error::Error>>
 {
     let home = TempDir::new()?;
