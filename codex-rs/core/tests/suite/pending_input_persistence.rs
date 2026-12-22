@@ -58,6 +58,7 @@ use codex_thread_store::ThreadStore;
 use codex_thread_store::ThreadStoreFuture;
 use codex_thread_store::ThreadStoreResult;
 use codex_thread_store::UpdateThreadMetadataParams;
+use core_test_support::apps_test_server::AppsTestServer;
 use core_test_support::is_remote_test_environment;
 use core_test_support::responses;
 use core_test_support::streaming_sse::StreamingSseChunk;
@@ -984,9 +985,19 @@ async fn steer_during_final_flush_reaches_the_model_before_turn_completion(
     sequence.push(answer_response("second", "answer to the steer"));
     let expected_requests = sequence.len();
     let responses = responses::mount_sse_sequence(&server, sequence).await;
+    let mcp_server = responses::start_mock_server().await;
+    let (calendar, startup) = AppsTestServer::mount_with_startup_control(&mcp_server).await?;
+    let servers = serde_json::from_value(json!({
+        "calendar": {
+            "url": format!("{}/api/codex/ps/mcp", calendar.chatgpt_base_url),
+            "enabled_tools": ["calendar_create_event"],
+        }
+    }))?;
     let store = synchronous_store();
     let test = test_codex()
-        .with_config(|config| {
+        .with_config(move |config| {
+            config.mcp_servers.set(servers).expect("configure calendar");
+            config.mcp_optional_startup_grace = Duration::from_millis(50);
             config
                 .features
                 .enable(Feature::CwdRelativeTurnDiffs)
@@ -1007,24 +1018,23 @@ async fn steer_during_final_flush_reaches_the_model_before_turn_completion(
     };
     let flush = Arc::new(Barrier::new(/*n*/ 2));
     *store.next_flush.lock().await = Some(flush.clone());
+    let prompt = user_message("use [$calendar](mcp://calendar)", /*client_id*/ None);
     let TurnInputSubmission::Started {
         turn_id,
         root_turn_id,
     } = test
         .codex
-        .start_or_steer_turn(user_message("first prompt", None).with_thread_settings(
-            ThreadSettingsOverrides {
-                approval_policy: Some(AskForApproval::Never),
-                sandbox_policy: Some(SandboxPolicy::DangerFullAccess),
-                ..Default::default()
-            },
-        ))
+        .start_or_steer_turn(prompt.with_thread_settings(ThreadSettingsOverrides {
+            approval_policy: Some(AskForApproval::Never),
+            sandbox_policy: Some(SandboxPolicy::DangerFullAccess),
+            ..Default::default()
+        }))
         .await?
     else {
         panic!("expected a new turn");
     };
 
-    // The regular task returned its first answer and is flushing before it completes the turn.
+    // Pause the final flush after the first answer.
     timeout(Duration::from_secs(10), flush.wait()).await?;
     assert_eq!(responses.requests().len(), 2);
     let mut environment = test.executor_environment().request();
@@ -1042,6 +1052,17 @@ async fn steer_during_final_flush_reaches_the_model_before_turn_completion(
         })
         .await?;
     assert_eq!(outcome.await?, TurnSettingsUpdateOutcome::Applied);
+
+    let initial_attempts = startup.initialize_attempts();
+    let release_reconnect = startup.hold_next_successful_initialize();
+    test.codex.submit(Op::RefreshMcpServers).await?;
+    timeout(Duration::from_secs(10), async {
+        while startup.initialize_attempts() == initial_attempts {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
+
     let steer = timeout(
         Duration::from_secs(10),
         test.codex
@@ -1056,6 +1077,18 @@ async fn steer_during_final_flush_reaches_the_model_before_turn_completion(
             root_turn_id
         }
     );
+
+    // The first prompt's mention still requires calendar after the optional startup grace expires.
+    assert!(
+        timeout(
+            Duration::from_millis(250),
+            responses.wait_for_request(/*index*/ 2)
+        )
+        .await
+        .is_err(),
+        "the steered request must wait for calendar to reconnect"
+    );
+    release_reconnect.send(())?;
 
     let mut saw_steered_answer = false;
     let mut final_diff = String::new();
