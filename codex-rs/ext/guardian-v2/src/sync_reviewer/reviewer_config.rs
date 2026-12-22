@@ -21,6 +21,7 @@ pub(crate) fn build_reviewer_config(parent_config: &Config) -> anyhow::Result<Co
     // An explicit disabled config prevents model defaults from reactivating it.
     config.token_budget_startup_config = None;
     config.token_budget = Some(TokenBudgetConfig::default());
+    config.disable_history_notes();
     config.notify = None;
     config.developer_instructions = None;
     config.permissions.approval_policy = Constrained::allow_only(AskForApproval::Never);

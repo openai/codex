@@ -558,6 +558,10 @@ async fn temporary_recap_threads_disable_memories_and_remote_mcp_servers() -> Re
     assert_eq!(starts[0]["config"]["default_permissions"], ":read-only");
     assert_eq!(starts[0]["config"]["features.memories"], false);
     assert_eq!(starts[0]["config"]["features.context_management"], false);
+    assert_eq!(starts[0]["config"]["features.token_budget"], false);
+    assert_eq!(starts[0]["config"]["tools.history"], false);
+    assert_eq!(starts[0]["config"]["tools.notes.enabled"], false);
+    assert_eq!(starts[0]["config"]["tools.notes.recent"], "none");
     assert!(starts[0]["config"].get("features.memory_tool").is_none());
     assert_eq!(
         starts[0]["config"]["mcp_servers"]["filesystem"]["enabled"],

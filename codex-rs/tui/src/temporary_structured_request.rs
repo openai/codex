@@ -105,6 +105,9 @@ pub(crate) async fn start_temporary_thread(
             "tools.experimental_request_user_input.enabled".to_string(),
             false.into(),
         ),
+        ("tools.history".to_string(), false.into()),
+        ("tools.notes.enabled".to_string(), false.into()),
+        ("tools.notes.recent".to_string(), "none".into()),
         ("tools.update_plan.enabled".to_string(), false.into()),
         ("web_search".to_string(), "disabled".into()),
     ]);

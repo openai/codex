@@ -678,6 +678,7 @@ impl ThreadSpawnRequest {
             config.include_environment_context = false;
             config.notify = None;
             config.compact_prompt = None;
+            config.disable_history_notes();
             init.insert(crate::McpServersDisabled);
             init.insert(crate::session::SkipExecutorCapabilityDiscovery);
         }

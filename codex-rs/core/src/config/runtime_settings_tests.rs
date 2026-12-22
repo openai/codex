@@ -44,6 +44,27 @@ use tempfile::tempdir;
 use toml::Value as TomlValue;
 
 #[tokio::test]
+async fn native_tool_overrides_leave_compaction_unchanged() -> anyhow::Result<()> {
+    let home = tempdir()?;
+    for rollover in [false, true] {
+        let settings = format!(
+            "features.token_budget = {rollover}\n[tools]\nhistory = true\nnotes = {{ enabled = false, recent = 'names' }}"
+        );
+        let config = load_base_config(home.abs(), toml::from_str(&settings)?).await?;
+        assert_eq!(config.features.enabled(Feature::TokenBudget), rollover);
+        assert_eq!(
+            config.history_notes(),
+            HistoryNotesConfig {
+                history: true,
+                notes: false,
+                recent_notes: RecentNotes::Names,
+            }
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn load_config_resolves_thread_unload_delay() -> anyhow::Result<()> {
     let codex_home = tempdir()?;
     for (toml, seconds) in [
@@ -234,8 +255,7 @@ async fn load_config_resolves_experimental_request_user_input_enabled() -> std::
                 experimental_request_user_input: Some(ExperimentalRequestUserInput {
                     enabled: false,
                 }),
-                update_plan: None,
-                image_generation: None,
+                ..ToolsToml::default()
             }),
             ..ConfigToml::default()
         },

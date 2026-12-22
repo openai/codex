@@ -4238,6 +4238,24 @@
       },
       "type": "object"
     },
+    "NotesToolConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "description": "Expose Notes tools for reading and writing notes on demand.",
+          "type": "boolean"
+        },
+        "recent": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/RecentNotes"
+            }
+          ],
+          "description": "What to preload when opening a window, independent of tool access. If omitted, preload only when Notes tools are enabled."
+        }
+      },
+      "type": "object"
+    },
     "Notice": {
       "additionalProperties": false,
       "properties": {
@@ -5127,6 +5145,31 @@
         }
       ]
     },
+    "RecentNotes": {
+      "oneOf": [
+        {
+          "description": "Skip the recent notes lookup.",
+          "enum": [
+            "none"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "List paths and metadata.",
+          "enum": [
+            "names"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Include bounded note text where supported, otherwise list paths and metadata.",
+          "enum": [
+            "content"
+          ],
+          "type": "string"
+        }
+      ]
+    },
     "RemoteCompactionSupport": {
       "description": "Remote context-compaction protocols supported by a model provider.",
       "oneOf": [
@@ -5800,8 +5843,15 @@
         "experimental_request_user_input": {
           "$ref": "#/definitions/ExperimentalRequestUserInput"
         },
+        "history": {
+          "description": "Expose History tools and request history ingestion.",
+          "type": "boolean"
+        },
         "image_generation": {
           "$ref": "#/definitions/ImageGenerationToolConfig"
+        },
+        "notes": {
+          "$ref": "#/definitions/NotesToolConfig"
         },
         "update_plan": {
           "$ref": "#/definitions/UpdatePlanToolConfig"
