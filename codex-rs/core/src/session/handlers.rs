@@ -27,9 +27,8 @@ use crate::context::GuardianApprovedAction;
 use crate::review_prompts::resolve_review_request;
 use crate::session::spawn_review_thread;
 use crate::state::PendingApproval;
-use crate::tasks::CompactTask;
+use crate::state::TaskKind;
 use crate::tasks::UserShellCommandMode;
-use crate::tasks::UserShellCommandTask;
 use crate::tasks::execute_user_shell_command;
 use crate::thread_manager::AgentTreeShutdownFailure;
 use crate::thread_manager::thread_store_error_kind;
@@ -228,10 +227,23 @@ pub async fn run_user_shell_command(
     let turn_context = sess
         .new_turn_with_default_settings(sub_id, Default::default())
         .await;
-    sess.spawn_task(
+    sess.prepare_turn_replacement().await;
+    sess.start_command(
         turn_context,
-        Vec::new(),
-        UserShellCommandTask::new(command, timeout_ms),
+        TaskKind::Regular,
+        "session_task.user_shell",
+        move |session, ctx, cancellation| async move {
+            execute_user_shell_command(
+                session,
+                ctx,
+                command,
+                timeout_ms,
+                cancellation,
+                UserShellCommandMode::StandaloneTurn,
+            )
+            .await;
+            Ok(())
+        },
     )
     .await;
 }
@@ -411,7 +423,7 @@ pub async fn compact(sess: &Arc<Session>, sub_id: String) {
         }
         return;
     }
-    // Stop the old turn before the compact task picks up the next turn's environments.
+    // Stop the old turn before compaction picks up the next turn's environments.
     sess.abort_all_tasks(TurnAbortReason::Replaced).await;
     let turn_context = if local_reset {
         sess.new_turn_with_default_settings(sub_id, Default::default())
@@ -427,7 +439,14 @@ pub async fn compact(sess: &Arc<Session>, sub_id: String) {
     };
 
     turn_context.extension_data.insert(StandaloneCompaction);
-    sess.spawn_task(turn_context, Vec::new(), CompactTask).await;
+    sess.prepare_turn_replacement().await;
+    sess.start_command(
+        turn_context,
+        TaskKind::Compact,
+        "session_task.compact",
+        Session::run_manual_compaction,
+    )
+    .await;
 }
 
 pub(super) async fn persist_thread_memory_mode_update(

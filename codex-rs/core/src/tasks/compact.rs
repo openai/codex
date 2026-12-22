@@ -1,73 +1,51 @@
 use std::sync::Arc;
 
-use super::SessionTask;
-use super::SessionTaskResult;
 use super::emit_compact_metric;
-use crate::session::TurnInput;
+use crate::compact_token_budget::run_manual_compact_task;
 use crate::session::session::Session;
 use crate::session::turn_context::TurnContext;
-use crate::state::TaskKind;
 use codex_features::Feature;
 use codex_model_provider::RemoteCompactionSupport;
+use codex_protocol::error::Result as CodexResult;
 use tokio_util::sync::CancellationToken;
 
-#[derive(Clone, Copy, Default)]
-pub(crate) struct CompactTask;
-
-impl SessionTask for CompactTask {
-    fn kind(&self) -> TaskKind {
-        TaskKind::Compact
-    }
-
-    fn span_name(&self) -> &'static str {
-        "session_task.compact"
-    }
-
-    async fn run(
-        self,
-        session: Arc<Session>,
+impl Session {
+    pub(crate) async fn run_manual_compaction(
+        self: Arc<Self>,
         ctx: Arc<TurnContext>,
-        _input: Vec<TurnInput>,
         cancellation_token: CancellationToken,
-    ) -> SessionTaskResult {
+    ) -> CodexResult<()> {
         let _profile_guard = ctx.turn_timing_state.begin_compaction();
         let _compaction_span = tracing::trace_span!(
             "codex.compaction",
             codex.turn.phase = "compaction",
-            conversation.id = %session.thread_id,
+            conversation.id = %self.thread_id,
             turn.id = %ctx.sub_id,
         );
-        // Preparation errors must reach the task runner, which reports them to the client.
-        session.check_rollout_budget()?;
-        let step_context = session
+        // Preparation errors must reach turn completion, which reports them to the client.
+        self.check_rollout_budget()?;
+        let step_context = self
             .capture_step_context(Arc::clone(&ctx), &cancellation_token)
             .await?;
         let world_state = Arc::new(
-            session
-                .build_world_state_for_step(&step_context, /*new_window*/ true)
+            self.build_world_state_for_step(&step_context, /*new_window*/ true)
                 .await?,
         );
         if ctx.config.features.enabled(Feature::TokenBudget) {
             // Preparing the context may wait; this reset never sends a model request.
-            session.check_rollout_budget()?;
-            crate::compact_token_budget::run_manual_compact_task(
-                session,
-                step_context,
-                world_state,
-            )
-            .await?;
-            return Ok(None);
+            self.check_rollout_budget()?;
+            return run_manual_compact_task(self, step_context, world_state).await;
         }
 
         let result = match ctx.provider.capabilities().remote_compaction {
             RemoteCompactionSupport::V2 => {
                 emit_compact_metric(
-                    &session.services.session_telemetry,
+                    &self.services.session_telemetry,
                     "remote_v2",
                     /*manual*/ true,
                 );
                 crate::compact_remote_v2::run_remote_compact_task(
-                    session.clone(),
+                    self.clone(),
                     step_context,
                     world_state,
                 )
@@ -75,11 +53,11 @@ impl SessionTask for CompactTask {
             }
             RemoteCompactionSupport::Unsupported => {
                 emit_compact_metric(
-                    &session.services.session_telemetry,
+                    &self.services.session_telemetry,
                     "local",
                     /*manual*/ true,
                 );
-                crate::compact::run_compact_task(session.clone(), step_context, world_state).await
+                crate::compact::run_compact_task(self.clone(), step_context, world_state).await
             }
         };
         if let Err(err) = result {
@@ -89,11 +67,10 @@ impl SessionTask for CompactTask {
             let error = err.to_codex_protocol_error();
             if error.is_usage_limit() {
                 // Compaction already emitted the error; notify extensions without emitting it twice.
-                session
-                    .emit_turn_error_lifecycle(ctx.as_ref(), error, err.details())
+                self.emit_turn_error_lifecycle(ctx.as_ref(), error, err.details())
                     .await;
             }
         }
-        Ok(None)
+        Ok(())
     }
 }

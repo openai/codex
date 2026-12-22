@@ -77,16 +77,14 @@ use codex_features::Feature;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::CodexErrorDetails;
 use codex_protocol::error::Result as CodexResult;
-pub(crate) use compact::CompactTask;
-pub(crate) use review::ReviewTask;
 pub(crate) use user_shell::UserShellCommandMode;
-pub(crate) use user_shell::UserShellCommandTask;
 pub(crate) use user_shell::execute_user_shell_command;
 
 const INTERRUPTION_GRACE: Duration = Duration::from_millis(100);
 const TASK_COMPACT_METRIC: &str = "codex.task.compact";
 static ACTIVE_TURNS: Gauge = Gauge::new("core.turns.active");
 
+#[cfg(test)]
 pub(crate) type SessionTaskResult = CodexResult<Option<String>>;
 
 /// Whether task completion should publish an interrupted turn.
@@ -197,7 +195,7 @@ fn bool_tag(value: bool) -> &'static str {
     if value { "true" } else { "false" }
 }
 
-/// A task runs once. The session publishes its start and owns terminal cleanup.
+#[cfg(test)]
 pub(crate) trait SessionTask: Send + Sync + 'static {
     /// Describes the type of work the task performs so the session can
     /// surface it in telemetry and UI.
@@ -217,17 +215,18 @@ pub(crate) trait SessionTask: Send + Sync + 'static {
 }
 
 impl Session {
+    #[cfg(test)]
     pub async fn spawn_task<T: SessionTask>(
         self: &Arc<Self>,
         turn_context: Arc<TurnContext>,
         input: Vec<TurnInput>,
         task: T,
     ) -> TurnInputSubmission {
-        self.abort_all_tasks(TurnAbortReason::Replaced).await;
-        self.clear_connector_selection().await;
+        self.prepare_turn_replacement().await;
         self.start_task(turn_context, input, task).await
     }
 
+    #[cfg(test)]
     pub(crate) async fn start_task<T: SessionTask>(
         self: &Arc<Self>,
         turn_context: Arc<TurnContext>,
@@ -243,13 +242,41 @@ impl Session {
             task.kind(),
             task.span_name(),
             move |cancel| {
-                Some(Box::pin(task.run(
-                    session,
-                    ctx,
-                    Vec::new(),
-                    cancel.child_token(),
-                )))
+                let cancellation = cancel.child_token();
+                Some(Box::pin(async move {
+                    task.run(session, ctx, Vec::new(), cancellation)
+                        .await
+                        .map(drop)
+                }))
             },
+        )
+        .await
+    }
+
+    pub(crate) async fn prepare_turn_replacement(self: &Arc<Self>) {
+        self.abort_all_tasks(TurnAbortReason::Replaced).await;
+        self.clear_connector_selection().await;
+    }
+
+    pub(crate) async fn start_command<F>(
+        self: &Arc<Self>,
+        turn_context: Arc<TurnContext>,
+        task_kind: TaskKind,
+        span_name: &'static str,
+        run: impl FnOnce(Arc<Self>, Arc<TurnContext>, CancellationToken) -> F,
+    ) -> TurnInputSubmission
+    where
+        F: Future<Output = CodexResult<()>> + Send + 'static,
+    {
+        let session = Arc::clone(self);
+        let ctx = Arc::clone(&turn_context);
+        self.register_turn(
+            turn_context,
+            Vec::new(),
+            /*reservation*/ None,
+            task_kind,
+            span_name,
+            move |cancel| Some(Box::pin(run(session, ctx, cancel.child_token()))),
         )
         .await
     }
@@ -259,8 +286,7 @@ impl Session {
         turn_context: Arc<TurnContext>,
         input: Vec<TurnInput>,
     ) -> TurnInputSubmission {
-        self.abort_all_tasks(TurnAbortReason::Replaced).await;
-        self.clear_connector_selection().await;
+        self.prepare_turn_replacement().await;
         self.register_turn(
             turn_context,
             input,
@@ -318,7 +344,7 @@ impl Session {
         reservation: Option<&Arc<Mutex<TurnState>>>,
         task_kind: TaskKind,
         span_name: &'static str,
-        command: impl FnOnce(&CancellationToken) -> Option<BoxFuture<'static, SessionTaskResult>>,
+        command: impl FnOnce(&CancellationToken) -> Option<BoxFuture<'static, CodexResult<()>>>,
     ) -> TurnInputSubmission {
         let superseded = |active: Option<&ActiveTurn>| {
             reservation.is_some_and(|state| {

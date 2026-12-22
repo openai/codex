@@ -29,51 +29,45 @@ use codex_features::Feature;
 use codex_thread_store::PersistContext;
 use codex_user_input::ResolvedUserInput;
 
-use super::SessionTask;
-use super::SessionTaskResult;
-
-/// The generated prompt belongs to the reviewer, never to the parent transcript.
-pub(crate) struct ReviewTask {
-    pub(crate) prompt: ResolvedUserInput,
-}
-
-impl SessionTask for ReviewTask {
-    fn kind(&self) -> TaskKind {
-        TaskKind::Review
-    }
-
-    fn span_name(&self) -> &'static str {
-        "session_task.review"
-    }
-
-    async fn run(
-        self,
-        session: Arc<Session>,
+impl Session {
+    /// The generated prompt belongs to the reviewer, never to the parent transcript.
+    pub(crate) async fn start_review(
+        self: &Arc<Self>,
         ctx: Arc<TurnContext>,
-        _input: Vec<crate::session::TurnInput>,
-        cancellation_token: CancellationToken,
-    ) -> SessionTaskResult {
-        session
-            .services
-            .session_telemetry
-            .counter("codex.task.review", /*inc*/ 1, &[]);
+        prompt: ResolvedUserInput,
+    ) {
+        self.start_command(
+            ctx,
+            TaskKind::Review,
+            "session_task.review",
+            move |session, ctx, cancellation| async move {
+                session.services.session_telemetry.counter(
+                    "codex.task.review",
+                    /*inc*/ 1,
+                    &[],
+                );
 
-        // Start sub-codex conversation and get the receiver for events.
-        let output = match start_review_conversation(
-            session.clone(),
-            ctx.clone(),
-            vec![self.prompt],
-            cancellation_token.clone(),
+                let events = start_review_conversation(
+                    Arc::clone(&session),
+                    Arc::clone(&ctx),
+                    vec![prompt],
+                    cancellation.clone(),
+                )
+                .await;
+                let output = match events {
+                    Some(receiver) => {
+                        process_review_events(Arc::clone(&session), Arc::clone(&ctx), receiver)
+                            .await
+                    }
+                    None => None,
+                };
+                if !cancellation.is_cancelled() {
+                    exit_review_mode(session, output, ctx).await;
+                }
+                Ok(())
+            },
         )
-        .await
-        {
-            Some(receiver) => process_review_events(session.clone(), ctx.clone(), receiver).await,
-            None => None,
-        };
-        if !cancellation_token.is_cancelled() {
-            exit_review_mode(session, output, ctx).await;
-        }
-        Ok(None)
+        .await;
     }
 }
 

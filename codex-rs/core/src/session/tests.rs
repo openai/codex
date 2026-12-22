@@ -13185,12 +13185,10 @@ async fn tool_calls_reopen_mailbox_delivery_for_current_turn() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn abort_review_task_emits_exited_then_aborted_and_records_history() {
     let (sess, tc, rx) = make_session_and_context_with_rx().await;
-    sess.spawn_task(
+    sess.prepare_turn_replacement().await;
+    sess.start_review(
         Arc::clone(&tc),
-        Vec::new(),
-        ReviewTask {
-            prompt: ResolvedUserInput::text("start review".into()),
-        },
+        ResolvedUserInput::text("start review".into()),
     )
     .await;
 

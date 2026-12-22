@@ -17,10 +17,8 @@ use crate::exec_env::inject_apply_patch_env;
 use crate::exec_env::inject_session_env;
 use crate::sandboxing::ExecRequest;
 use crate::sandboxing::execute_env;
-use crate::session::TurnInput;
 use crate::session::turn_context::TurnContext;
 use crate::shell::Shell;
-use crate::state::TaskKind;
 use crate::tools::runtimes::RuntimePathPrepends;
 #[cfg(unix)]
 use crate::tools::runtimes::apply_package_path_prepend;
@@ -39,8 +37,6 @@ use codex_sandboxing::SandboxType;
 use codex_shell_command::parse_command::parse_command;
 use codex_thread_store::PersistContext;
 
-use super::SessionTask;
-use super::SessionTaskResult;
 use crate::session::session::Session;
 use codex_protocol::models::PermissionProfile;
 
@@ -48,56 +44,11 @@ const USER_SHELL_TIMEOUT_MS: u64 = 60 * 60 * 1000; // 1 hour
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum UserShellCommandMode {
-    /// Executes as an independent turn lifecycle (emits TurnStarted/TurnComplete
-    /// via task lifecycle plumbing).
+    /// The session emits TurnStarted and TurnComplete for this command.
     StandaloneTurn,
     /// Executes while another turn is already active. This mode must not emit a
     /// second TurnStarted/TurnComplete pair for the same active turn.
     ActiveTurnAuxiliary,
-}
-
-#[derive(Clone)]
-pub(crate) struct UserShellCommandTask {
-    command: String,
-    timeout_ms: Option<u64>,
-}
-
-impl UserShellCommandTask {
-    pub(crate) fn new(command: String, timeout_ms: Option<u64>) -> Self {
-        Self {
-            command,
-            timeout_ms,
-        }
-    }
-}
-
-impl SessionTask for UserShellCommandTask {
-    fn kind(&self) -> TaskKind {
-        TaskKind::Regular
-    }
-
-    fn span_name(&self) -> &'static str {
-        "session_task.user_shell"
-    }
-
-    async fn run(
-        self,
-        session: Arc<Session>,
-        turn_context: Arc<TurnContext>,
-        _input: Vec<TurnInput>,
-        cancellation_token: CancellationToken,
-    ) -> SessionTaskResult {
-        execute_user_shell_command(
-            session,
-            turn_context,
-            self.command,
-            self.timeout_ms,
-            cancellation_token,
-            UserShellCommandMode::StandaloneTurn,
-        )
-        .await;
-        Ok(None)
-    }
 }
 
 pub(crate) async fn execute_user_shell_command(

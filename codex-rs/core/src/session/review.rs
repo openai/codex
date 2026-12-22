@@ -161,8 +161,7 @@ pub(super) async fn spawn_review_thread(
         tc.turn_metadata_state
             .spawn_git_enrichment_task(Arc::clone(&sess.services.git_root_discovery));
     }
-    sess.abort_all_tasks(TurnAbortReason::Replaced).await;
-    sess.clear_connector_selection().await;
+    sess.prepare_turn_replacement().await;
 
     // Announce entering review mode so UIs can switch modes.
     let item = TurnItem::EnteredReviewMode(EnteredReviewModeItem {
@@ -173,15 +172,6 @@ pub(super) async fn spawn_review_thread(
     sess.emit_turn_item_started(&tc, &item).await;
     sess.emit_turn_item_completed(&tc, item).await;
 
-    // TODO(ccunningham): Review turns currently rely on `spawn_task` for TurnComplete but do not
-    // emit a parent TurnStarted. Consider giving review a full parent turn lifecycle
-    // (TurnStarted + TurnComplete) for consistency with other standalone tasks.
-    sess.start_task(
-        tc,
-        Vec::new(),
-        ReviewTask {
-            prompt: review_prompt,
-        },
-    )
-    .await;
+    // The delegate supplies TurnStarted and the parent still publishes TurnComplete.
+    sess.start_review(tc, review_prompt).await;
 }

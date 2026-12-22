@@ -35,7 +35,7 @@ impl Session {
         task_kind: TaskKind,
         input: Vec<TurnInput>,
         cancellation: CancellationToken,
-        command: Option<BoxFuture<'static, CodexResult<Option<String>>>>,
+        command: Option<BoxFuture<'static, CodexResult<()>>>,
     ) {
         let mut _tool_result_capture = None;
         let agent_turn = command.is_none();
@@ -80,7 +80,7 @@ impl Session {
             (Ok(_), Some(command)) => command
                 .instrument(trace_span!("session_task.run"))
                 .await
-                .map(|_| AttemptOutcome::Finished),
+                .map(|()| AttemptOutcome::Finished),
             (Ok(input), None) => {
                 let run: BoxFuture<'_, ()> = Box::pin(regular::run(self, ctx, input, cancellation));
                 return run.await;
