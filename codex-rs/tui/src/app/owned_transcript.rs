@@ -1001,7 +1001,7 @@ impl App {
             now,
             ..
         } = *prepared;
-        let (working_tip, completion_tip) = match prepared.turn_tip.as_ref() {
+        let (mut working_tip, completion_tip) = match prepared.turn_tip.as_ref() {
             Some((TipSurface::Working, tip)) => (Some(tip), None),
             Some((TipSurface::Completion, tip)) => (None, Some(tip)),
             None => (None, None),
@@ -1035,12 +1035,7 @@ impl App {
         let compact = resumed
             .as_ref()
             .map(|offer| HyperlinkLine::from(offer.compact_hint()));
-        // A selection hint must not replace the tip being dragged.
-        let hint = prepared
-            .composer_hint
-            .as_ref()
-            .or(compact.as_ref())
-            .filter(|_| working_tip.is_none());
+        let hint = prepared.composer_hint.as_ref().or(compact.as_ref());
         let rows = &mut self.agents_overview.cloud_rows;
         let waiting = self
             .thread_views
@@ -1057,11 +1052,12 @@ impl App {
         // which can change the footer hint and the composer's measured height.
         let footer = view.footer_with_navigation(footer_width, motion, latest_navigation);
         let max_composer_height = side_pane::composer_height_limit(area.height);
-        let options = |interacting| ComposerRenderOptions {
+        let options = |interacting, working_tip| ComposerRenderOptions {
             unfocused,
             max_height: Some(max_composer_height),
             overlay_top: area.top(),
             floating_shortcuts: prepared.floating_shortcuts,
+            working_tip,
             command_popup_placement: if interacting || unfocused {
                 CommandPopupPlacement::Hidden
             } else {
@@ -1069,11 +1065,6 @@ impl App {
             },
             ..Default::default()
         };
-        let bottom = chat_widget.bottom_pane_renderable(ComposerRenderOptions {
-            footer: prompt_footer.as_ref().or(footer.as_ref()),
-            composer_gap: composer_gap.as_ref(),
-            ..options(view.has_active_interaction())
-        });
         let measure_bottom = |bottom: &dyn Renderable| {
             if agents_overview_present {
                 area.height
@@ -1081,8 +1072,19 @@ impl App {
                 bottom.desired_height(area.width).min(area.height)
             }
         };
-        let bottom_height = measure_bottom(&bottom);
-        drop(bottom);
+        let initial_height = |tip| {
+            measure_bottom(&chat_widget.bottom_pane_renderable(ComposerRenderOptions {
+                footer: prompt_footer.as_ref().or(footer.as_ref()),
+                composer_gap: composer_gap.as_ref(),
+                ..options(view.has_active_interaction(), tip)
+            }))
+        };
+        let mut bottom_height = initial_height(working_tip);
+        // A tip must not take the last visible row of the response.
+        if working_tip.is_some() && bottom_height == area.height {
+            working_tip = None;
+            bottom_height = initial_height(working_tip);
+        }
         let rows_above_composer = area.height - bottom_height;
         let mut bottom_area = Rect::new(
             area.x,
@@ -1090,11 +1092,18 @@ impl App {
             area.width,
             bottom_height,
         );
+        // Leave room for an answer row and the two rows of completion metadata.
+        let reserve_gap = composer_gap.is_none()
+            || (rows_above_composer > 3
+                && self
+                    .threads
+                    .turn_tips
+                    .keep_working_tip_space(&thread_view.transcript_cells, transcript_width));
         let mut transcript_area = Rect::new(
             area.x,
             area.y,
             transcript_width,
-            rows_above_composer.saturating_sub(u16::from(composer_gap.is_none())),
+            rows_above_composer.saturating_sub(u16::from(reserve_gap)),
         );
         chat_widget.rendered_selection.borrow_mut().areas.clear();
         ratatui::widgets::Clear.render(area, frame.buffer);
@@ -1104,21 +1113,19 @@ impl App {
             &thread_view.transcript_cells,
             completion_tip,
         );
-        let gap_has_content = chat_widget.no_modal_or_popup_active()
-            && view.composer_gap_has_content(transcript_width, hint, now);
         if let Some(gap) = composer_gap.as_mut() {
-            // Keep the layout stable when feedback temporarily replaces a tip.
-            gap.needs_separator =
-                rows_above_composer > 1 && prepared.turn_tip.is_none() && gap_has_content;
+            gap.needs_separator = rows_above_composer > 1
+                && prepared.turn_tip.is_none()
+                && chat_widget.no_modal_or_popup_active()
+                && view.composer_gap_has_content(transcript_width, hint, now);
         }
         // Refresh the hint using the rows just painted.
         let footer = prompt_footer
             .or_else(|| view.footer_with_navigation(footer_width, motion, latest_navigation));
         let bottom = chat_widget.bottom_pane_renderable(ComposerRenderOptions {
             footer: footer.as_ref(),
-            working_tip: working_tip.filter(|_| !gap_has_content),
             composer_gap: composer_gap.as_ref(),
-            ..options(view.has_active_interaction())
+            ..options(view.has_active_interaction(), working_tip)
         });
         let updated_bottom_height = measure_bottom(&bottom);
         let mut needs_redraw = updated_bottom_height != bottom_height;
@@ -1370,9 +1377,7 @@ impl App {
             }
         }
         self.present_model_welcome(painted.welcome);
-        if let Some(surface) = painted.shown_tip {
-            self.threads.turn_tips.acknowledge(surface);
-        }
+        self.threads.turn_tips.acknowledge(painted.shown_tip);
         let frames = tui.frame_requester();
         if painted.needs_redraw {
             frames.schedule_frame();

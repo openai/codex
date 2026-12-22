@@ -50,7 +50,7 @@ fn completion_cadence_counts_exposure_and_ignores_duplicate_or_failed_turns() {
         tips.observe(&start, now);
         assert_eq!(tips.starts, turn);
         if turn == 3 {
-            tips.acknowledge(TipSurface::Working);
+            tips.acknowledge(Some(TipSurface::Working));
         }
         tips.observe(&answer(thread, turn), now);
         let status = match turn {
@@ -63,8 +63,8 @@ fn completion_cadence_counts_exposure_and_ignores_duplicate_or_failed_turns() {
             candidates.push(turn);
             // A hidden candidate spends nothing; two painted frames spend only once.
             if turn != 6 {
-                tips.acknowledge(TipSurface::Completion);
-                tips.acknowledge(TipSurface::Completion);
+                tips.acknowledge(Some(TipSurface::Completion));
+                tips.acknowledge(Some(TipSurface::Completion));
             }
         }
         assert!(tips.observe(&completed, now).is_none());
@@ -198,6 +198,7 @@ async fn turn_tip_placements_and_completion_barrier() -> Result<()> {
     let mut screens = Vec::new();
     for (working, rows, width, height) in [
         (true, 1, 80, 12),
+        (true, 1, 80, 9),
         (true, 1, 80, 6),
         (false, 1, 80, 12),
         (false, 1, 80, 24),
@@ -470,7 +471,8 @@ async fn working_tip_stays_put_through_mouse_selection() -> Result<()> {
         }),
     )?;
     let tip_area = app.render_owned_transcript(&mut tui, size)?;
-    assert_eq!(tip_area, initial_area);
+    assert_eq!(tip_area.height, initial_area.height + 1);
+    assert_eq!(tip_area.bottom(), initial_area.bottom());
     assert!(app.threads.turn_tips.current.as_ref().unwrap().shown);
     let before = buffer_text(crate::custom_terminal::test_support::last_rendered_buffer(
         &tui.terminal,
@@ -589,7 +591,13 @@ async fn working_tip_stays_put_through_mouse_selection() -> Result<()> {
 async fn streaming_keeps_the_working_row_and_composer_stable() -> Result<()> {
     // Isolate status layout from the separate folding of completed tool calls.
     // This turn streams a comment and an answer without running tools.
-    for (owned, tips) in [(true, true), (true, false), (false, false)] {
+    let mut completions = Vec::new();
+    for (owned, tips, draft) in [
+        (true, true, false),
+        (true, true, true),
+        (true, false, false),
+        (false, false, false),
+    ] {
         for (width, height, rows) in [(159, 35, 48), (80, 24, 38), (80, 24, 1)] {
             let (mut app, mut events, _ops) =
                 crate::app::tests::make_test_app_with_channels().await;
@@ -616,6 +624,12 @@ async fn streaming_keeps_the_working_row_and_composer_stable() -> Result<()> {
             let current = app.threads.turn_tips.current.as_mut().unwrap();
             current.started_at = Instant::now() - WORKING_DELAY;
             current.template = Some("Try /help.");
+            if draft {
+                app.render_owned_transcript(&mut tui, size)?;
+                assert!(app.threads.turn_tips.current.as_ref().unwrap().shown);
+                app.chat_widget
+                    .restore_user_message_to_composer("Next question".into());
+            }
             let mut prompt_row = None;
             let mut answer_row = None;
             let mut status_row = None;
@@ -644,10 +658,14 @@ async fn streaming_keeps_the_working_row_and_composer_stable() -> Result<()> {
                 let busy = !matches!(step, "done" | "idle");
                 let prompt = row("›").expect("visible composer");
                 let context = format!(
-                    "{step}, owned={owned}, tips={tips}, {width}x{height}, history={rows}\n{frame}"
+                    "{step}, owned={owned}, tips={tips}, draft={draft}, {width}x{height}, history={rows}\n{frame}"
                 );
                 assert_eq!(row("Working").is_some(), busy, "{context}");
-                assert_eq!(row("Tip: Try /help.").is_some(), tips && busy, "{context}");
+                assert_eq!(
+                    row("Tip: Try /help.").is_some(),
+                    tips && !draft && busy,
+                    "{context}"
+                );
                 assert_eq!(
                     frame.matches("to interrupt").count(),
                     usize::from(busy),
@@ -725,7 +743,27 @@ async fn streaming_keeps_the_working_row_and_composer_stable() -> Result<()> {
             );
             draw(&mut app, "done")?;
             draw(&mut app, "idle")?;
+            if tips && width == 80 && rows == 38 {
+                // Keep the project path identical across platforms before the narrow footer wraps.
+                app.chat_widget
+                    .set_status_line(Some("gpt-test default · /tmp/project".into()));
+                for viewport in [size, Size::new(/*width*/ 12, /*height*/ 12)] {
+                    tui.terminal.resize(viewport)?;
+                    app.render_owned_transcript(&mut tui, viewport)?;
+                    let buf =
+                        crate::custom_terminal::test_support::last_rendered_buffer(&tui.terminal);
+                    let screen = crate::chatwidget::tests::helpers::normalize_completion_timestamps(
+                        app.transcript_cells.last().unwrap().as_ref(),
+                        buffer_text(buf),
+                    );
+                    completions.push(format!("draft={draft}, {viewport:?}\n{screen}"));
+                }
+            }
         }
     }
+    insta::assert_snapshot!(
+        "working_tip_completion",
+        crate::chatwidget::tests::helpers::normalize_snapshot_paths(completions.join("\n\n"))
+    );
     Ok(())
 }

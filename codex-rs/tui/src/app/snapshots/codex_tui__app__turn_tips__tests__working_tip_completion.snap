@@ -1,0 +1,83 @@
+---
+source: tui/src/app/turn_tips_tests.rs
+expression: "crate::chatwidget::tests::helpers::normalize_snapshot_paths(completions.join(\"\\n\\n\"))"
+---
+draft=false, Size { width: 80, height: 24 }
+History 28
+History 29
+History 30
+History 31
+History 32
+History 33
+History 34
+History 35
+History 36
+History 37
+
+• Checking files.
+
+• First line.
+  Final line.
+
+  Worked for [duration] • [completion time]
+
+
+
+› Ask Codex to do anything
+
+  gpt-test default · /tmp/project
+  ? for shortcuts
+
+draft=false, Size { width: 12, height: 12 }
+  Final
+  line.
+
+  Worked
+  for <1s •
+  [completion time]
+
+
+› Ask Codex
+
+  gpt-test
+  default…
+
+draft=true, Size { width: 80, height: 24 }
+History 27
+History 28
+History 29
+History 30
+History 31
+History 32
+History 33
+History 34
+History 35
+History 36
+History 37
+
+• Checking files.
+
+• First line.
+  Final line.
+
+  Worked for [duration] • [completion time]
+
+
+› Next question
+
+  gpt-test default · /tmp/project
+
+
+draft=true, Size { width: 12, height: 12 }
+  line.
+
+  Worked
+  for <1s •
+  [completion time]
+
+
+› Next
+  question
+
+  gpt-test
+  default…

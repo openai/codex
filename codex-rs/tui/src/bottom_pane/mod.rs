@@ -2921,8 +2921,7 @@ impl BottomPane {
                     column.push(/*flex*/ 1, RenderableItem::Owned("".into()));
                 }
                 column.push(/*flex*/ 0, RenderableItem::Owned(activity));
-                // A working tip takes the gap below the status, keeping the row above it blank.
-                if !options.question_preview && working_tip.is_none() {
+                if !options.question_preview {
                     column.push(/*flex*/ 1, RenderableItem::Borrowed(gap));
                 }
                 column.into()

@@ -2,6 +2,7 @@
 //! A FIFO completion event anchors the tip after queued history; replay never creates tips.
 
 use super::*;
+use crate::history_cell::FinalMessageSeparator;
 use crate::terminal_hyperlinks::prefix_hyperlink_lines;
 use crate::turn_tip::TurnTip;
 use codex_protocol::models::MessagePhase;
@@ -29,6 +30,7 @@ struct TurnTipState {
     has_final_answer: bool,
     template: Option<&'static str>,
     shown: bool,
+    working_tip_visible: bool,
 }
 
 enum Phase {
@@ -75,6 +77,7 @@ impl TurnTips {
                 has_final_answer: false,
                 template: None,
                 shown: false,
+                working_tip_visible: false,
             });
             return None;
         }
@@ -132,8 +135,35 @@ impl TurnTips {
         }
     }
 
-    pub(super) fn acknowledge(&mut self, surface: TipSurface) {
-        if let Some(current) = self.current.as_mut()
+    /// Keep the answer in place when the shorter completion summary replaces Working and its tip.
+    pub(super) fn keep_working_tip_space(
+        &self,
+        cells: &[Arc<dyn HistoryCell>],
+        width: u16,
+    ) -> bool {
+        let (Some(turn), Some(tail)) = (&self.current, cells.last()) else {
+            return false;
+        };
+        turn.working_tip_visible
+            && matches!(turn.phase, Phase::Finished)
+            && tail
+                .as_any()
+                .downcast_ref::<FinalMessageSeparator>()
+                .is_some_and(|done| {
+                    done.turn_id.as_ref() == Some(&turn.turn_id)
+                        && done.display_lines(width).len() == 1
+                })
+    }
+
+    pub(super) fn acknowledge(&mut self, surface: Option<TipSurface>) {
+        let Some(current) = self.current.as_mut() else {
+            return;
+        };
+        if matches!(current.phase, Phase::Working) {
+            // Typing can hide a previously shown tip before the turn finishes.
+            current.working_tip_visible = surface == Some(TipSurface::Working);
+        }
+        if let Some(surface) = surface
             && !current.shown
         {
             current.shown = true;
