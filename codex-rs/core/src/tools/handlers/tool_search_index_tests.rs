@@ -31,12 +31,13 @@ fn cancelling_the_first_search_preserves_the_pending_build() {
             });
             ready.await.unwrap();
 
+            let select = |entry: &super::ToolSearchEntry| Some(entry.to_loadable_spec());
             let first_build = {
-                let mut search = pin!(handler.search("Create events", /*limit*/ 1, |_| true));
+                let mut search = pin!(handler.search("Create events", /*limit*/ 1, select));
                 assert!(futures::poll!(&mut search).is_pending());
                 handler.index.get().unwrap().clone()
             };
-            let mut search = pin!(handler.search("Create events", /*limit*/ 1, |_| true));
+            let mut search = pin!(handler.search("Create events", /*limit*/ 1, select));
             assert!(futures::poll!(&mut search).is_pending());
             assert!(first_build.same_channel(handler.index.get().unwrap()));
 

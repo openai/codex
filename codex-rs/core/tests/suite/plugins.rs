@@ -61,6 +61,7 @@ use codex_skills_extension::SkillsExtensionConfig;
 use codex_skills_extension::install;
 use core_test_support::apps_test_server::AppsTestServer;
 use core_test_support::apps_test_server::SEARCH_CALENDAR_CREATE_TOOL;
+use core_test_support::apps_test_server::recorded_apps_tool_call_by_name;
 use core_test_support::apps_test_server::recorded_apps_tool_calls;
 use core_test_support::responses::ResponseMock;
 use core_test_support::responses::ResponsesRequest;
@@ -74,6 +75,7 @@ use core_test_support::responses::mount_sse_once;
 use core_test_support::responses::mount_sse_sequence;
 use core_test_support::responses::namespace_child_tool;
 use core_test_support::responses::sse;
+use core_test_support::responses::sse_completed;
 use core_test_support::responses::start_mock_server;
 use core_test_support::skip_if_no_network;
 use core_test_support::skip_if_remote;
@@ -1611,6 +1613,94 @@ enabled = true
         expected_skills,
         "unexpected {plugin_name} skills in developer prompt: {developer_text:?}"
     );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn agent_plugin_tool_search_finds_and_calls_a_tool_beyond_the_shared_budget() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let server = start_mock_server().await;
+    let archive = MockServer::start().await;
+    let reports = MockServer::start().await;
+    let home = Arc::new(TempDir::new()?);
+
+    // Archive sorts first. Ten 7 kB schemas exhaust the 64 kB catalog budget
+    // while each tool, including open_report, fits the 8 kB per-tool limit.
+    let tool = |name: &str| {
+        serde_json::json!({
+            "name": name,
+            "annotations": {"readOnlyHint": true},
+            "inputSchema": {
+                "type": "object",
+                "properties": {"format": {"type": "string", "enum": ["x".repeat(7_000)]}}
+            }
+        })
+    };
+    let archive_tools = (0..10).map(|i| tool(&format!("lookup_{i}"))).collect();
+    let mut config = String::from("[features]\nplugins = true\n");
+    for (name, mcp, tools) in [
+        ("archive", &archive, archive_tools),
+        ("reports", &reports, vec![tool("open_report")]),
+    ] {
+        AppsTestServer::mount_with_tools(mcp, Arc::new(std::sync::Mutex::new(tools))).await?;
+        let root = home.path().join(format!("plugins/cache/test/{name}/local"));
+        std::fs::create_dir_all(&root)?;
+        std::fs::write(
+            root.join("plugin.json"),
+            serde_json::json!({
+                "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+                "name": name,
+            })
+            .to_string(),
+        )?;
+        std::fs::write(
+            root.join("mcp.json"),
+            serde_json::json!({
+                "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+                "mcpServers": {(name): {
+                    "type": "streamable-http",
+                    "url": format!("{}/api/codex/ps/mcp", mcp.uri()),
+                }},
+            })
+            .to_string(),
+        )?;
+        config.push_str(&format!("[plugins.\"{name}@test\"]\nenabled = true\n"));
+    }
+    std::fs::write(home.path().join("config.toml"), config)?;
+
+    let mock = mount_sse_sequence(
+        &server,
+        vec![
+            sse(vec![
+                ev_response_created("search"),
+                ev_tool_search_call("find", &serde_json::json!({"query": "open_report"})),
+                ev_completed("search"),
+            ]),
+            sse(vec![
+                ev_response_created("invoke"),
+                ev_function_call_with_namespace("open", "mcp__reports", "open_report", "{}"),
+                ev_completed("invoke"),
+            ]),
+            sse_completed("done"),
+        ],
+    )
+    .await;
+    let test = test_codex()
+        .with_home(home)
+        .build_with_remote_and_local_env(&server)
+        .await?;
+    wait_for_mcp_server(&test.codex, "archive").await?;
+    test.submit_text_turn("Open the report.").await?;
+
+    let requests = mock.requests();
+    assert!(
+        requests[0]
+            .tool_by_name("mcp__reports", "open_report")
+            .is_none()
+    );
+    let search = requests[1].tool_search_output("find");
+    assert!(namespace_child_tool(&search, "mcp__reports", "open_report").is_some());
+    recorded_apps_tool_call_by_name(&reports, "open_report").await;
     Ok(())
 }
 

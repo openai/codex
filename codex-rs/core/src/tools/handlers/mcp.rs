@@ -63,7 +63,7 @@ const MAX_MCP_NAMESPACE_DESCRIPTION_BYTES: usize = 512 * 1024;
 pub(crate) struct McpHandlerDefinition {
     exposure: McpServerExposure,
     tool_info: ToolInfo,
-    agent_plugin: bool,
+    agent_plugin_spec_bytes: Option<usize>,
     schema_max_bytes: Option<usize>,
     spec: Arc<ToolSpec>,
 }
@@ -83,7 +83,9 @@ impl McpHandlerDefinition {
         Ok(Self {
             exposure,
             tool_info,
-            agent_plugin,
+            agent_plugin_spec_bytes: agent_plugin.then(|| {
+                codex_utils_string::serialized_json_bytes(spec.as_ref()).unwrap_or(usize::MAX)
+            }),
             schema_max_bytes,
             spec,
         })
@@ -98,7 +100,7 @@ impl McpHandlerDefinition {
     ) -> bool {
         self.tool_info == *tool_info
             && self.exposure == exposure
-            && self.agent_plugin == agent_plugin
+            && self.agent_plugin_spec_bytes.is_some() == agent_plugin
             && self.schema_max_bytes == schema_max_bytes
     }
 }
@@ -150,10 +152,6 @@ impl McpHandler {
 
     pub(crate) fn tool_info(&self) -> &ToolInfo {
         &self.definition.tool_info
-    }
-
-    pub(crate) fn model_spec_bytes(&self) -> Result<usize, serde_json::Error> {
-        serde_json::to_vec(&self.definition.spec).map(|spec| spec.len())
     }
 
     fn hook_tool_name(&self) -> HookToolName {
@@ -209,6 +207,7 @@ impl ToolExecutor<ToolInvocation> for McpHandler {
     }
 
     fn search_info(&self) -> Option<ToolSearchInfo> {
+        let agent_plugin = self.definition.agent_plugin_spec_bytes.is_some();
         let source_name = self
             .definition
             .tool_info
@@ -229,17 +228,14 @@ impl ToolExecutor<ToolInvocation> for McpHandler {
         };
         let source_info = (!source_name.is_empty()).then(|| ToolSearchSourceInfo {
             name: source_name.to_string(),
-            description: effective_namespace_description(
-                &self.definition.tool_info,
-                self.definition.agent_plugin,
-            )
-            .map(str::trim)
-            .filter(|description| !description.is_empty())
-            .map(str::to_string),
+            description: effective_namespace_description(&self.definition.tool_info, agent_plugin)
+                .map(str::trim)
+                .filter(|description| !description.is_empty())
+                .map(str::to_string),
         });
 
         ToolSearchInfo::from_shared_spec(
-            build_mcp_search_text(&self.definition.tool_info, self.definition.agent_plugin),
+            build_mcp_search_text(&self.definition.tool_info, agent_plugin),
             Arc::clone(&self.definition.spec),
             source_info,
         )
@@ -460,6 +456,10 @@ impl CoreToolRuntime for McpHandler {
 
     fn is_third_party_tool(&self) -> bool {
         true
+    }
+
+    fn agent_plugin_spec_bytes(&self) -> Option<usize> {
+        self.definition.agent_plugin_spec_bytes
     }
 
     fn mcp_tool_info(&self) -> Option<&ToolInfo> {

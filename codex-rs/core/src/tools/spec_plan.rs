@@ -378,6 +378,21 @@ fn apply_mcp_tool_exposure_policy(
         }
     }
 
+    apply_mcp_exposures(
+        turn_context,
+        model_info,
+        &omitted_exposures_by_tool,
+        registry,
+    );
+}
+
+fn apply_mcp_exposures(
+    turn_context: &TurnContext,
+    model_info: &ModelInfo,
+    omitted_exposures_by_tool: &HashMap<ToolName, ToolExposures>,
+    registry: &mut ToolRegistry,
+) {
+    let strict = code_mode_only_strict_3p_tools(turn_context, model_info);
     let search_enabled = tool_search_enabled(model_info, registry);
     let mode = effective_tool_mode(turn_context, model_info);
     let can_exec = exec_enabled(mode, registry);
@@ -386,6 +401,13 @@ fn apply_mcp_tool_exposure_policy(
         let Some(omitted_exposures) = omitted_exposures_by_tool.get(&tool_name) else {
             continue;
         };
+        // Registration marks aggregate overflow model-only. Preserve the
+        // original catalog when top-level MCP search is unavailable.
+        let native_only = tool.exposure == ToolExposure::DeferredModelOnly;
+        if native_only && (mode == ToolMode::CodeModeOnly || !search_enabled) {
+            tool.exposure = ToolExposure::Hidden;
+            continue;
+        }
         if strict {
             // Ignore MCP/app omit_tools_from; eligible tools must stay deferred in exec.
             // Log conflicts without adding a warning to the model's prompt.
@@ -408,6 +430,12 @@ fn apply_mcp_tool_exposure_policy(
                 .contains(namespace)
         }) {
             exposures = exposures.difference(ToolExposures::DEFERRED | ToolExposures::CODE_MODE);
+        }
+
+        if native_only {
+            // Overflow may be searchable, but must never displace an admitted
+            // tool in the direct or Code Mode catalog.
+            exposures &= ToolExposures::DEFERRED;
         }
 
         // The deferred namespace list skips `functions`, but Code Mode can still

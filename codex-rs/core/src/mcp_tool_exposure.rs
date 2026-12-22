@@ -1,3 +1,6 @@
+mod budget;
+
+pub(crate) use budget::AgentPluginSearchBudget;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::num::NonZeroUsize;
@@ -26,6 +29,7 @@ use crate::search_mcp::check_web_run_policy;
 use crate::search_mcp::is_registered_web_run;
 use crate::tools::handlers::McpHandler;
 use crate::tools::handlers::McpHandlerDefinition;
+use crate::tools::registry::CoreToolRuntime;
 use crate::tools::registry::ToolRegistry;
 
 #[derive(Default)]
@@ -212,28 +216,21 @@ fn append_mcp_tools(
             handler
         };
 
-        let fits_agent_budget = if agent_plugin {
-            handler.model_spec_bytes().is_ok_and(|bytes| {
-                if bytes > MAX_AGENT_PLUGIN_MCP_SPEC_BYTES {
-                    return false;
-                }
-                let next = agent_plugin_bytes.saturating_add(bytes);
-                if next <= MAX_AGENT_PLUGIN_MCP_TOTAL_BYTES {
-                    agent_plugin_bytes = next;
-                    true
-                } else {
-                    false
-                }
-            })
-        } else {
-            true
+        // Keep the original admission order for the eager Code Mode catalog.
+        // Overflow can still participate in native search, subject to policy.
+        let tool_exposure = match handler.agent_plugin_spec_bytes() {
+            None => exposure,
+            Some(bytes) if bytes > MAX_AGENT_PLUGIN_MCP_SPEC_BYTES => ToolExposure::Hidden,
+            Some(bytes) if bytes <= MAX_AGENT_PLUGIN_MCP_TOTAL_BYTES - agent_plugin_bytes => {
+                agent_plugin_bytes += bytes;
+                exposure
+            }
+            Some(_) if search_tool_enabled => ToolExposure::DeferredModelOnly,
+            Some(_) => ToolExposure::Hidden,
         };
-        let tool_exposure = if fits_agent_budget {
-            exposure
-        } else {
-            ToolExposure::Hidden
-        };
-        if registry.register_external_with_exposure(handler, tool_exposure) && fits_agent_budget {
+        if registry.register_external_with_exposure(handler, tool_exposure)
+            && tool_exposure != ToolExposure::Hidden
+        {
             registered_tools.insert(tool_name);
         }
     }
