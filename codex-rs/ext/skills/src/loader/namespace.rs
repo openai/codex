@@ -1,15 +1,15 @@
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::io;
 
 use codex_exec_server::EnvironmentAccess;
-use codex_exec_server::EnvironmentAccessExt;
 use codex_exec_server::GetMetadataOptions;
-use codex_exec_server::ReadFileOptions;
 use codex_utils_path_uri::PathUri;
 use codex_utils_plugins::DISCOVERABLE_PLUGIN_MANIFEST_PATHS;
 use futures::StreamExt;
 
 use super::discovery::MAX_CONCURRENT_SKILL_LOADS;
+use super::discovery::read_discovery_file;
 
 /// Resolves the namespace prefix applied to skill names during one skills scan.
 ///
@@ -123,14 +123,12 @@ impl SkillNamespaceResolver {
             .get(root)
             .and_then(Option::as_ref)
             .cloned()
-            .map(ResolvedSkillNamespace::Plugin)
             .unwrap_or(ResolvedSkillNamespace::Plain);
         let namespace_lookups = namespace_roots.into_iter().map(|namespace_root| {
             let namespace = namespaces_by_lookup_root
                 .get(&namespace_root)
                 .and_then(Option::as_ref)
                 .cloned()
-                .map(ResolvedSkillNamespace::Plugin)
                 .unwrap_or(ResolvedSkillNamespace::Plain);
             (namespace_root, namespace)
         });
@@ -140,7 +138,7 @@ impl SkillNamespaceResolver {
                 .get(&plugin_root)
                 .and_then(Option::as_ref)
                 .cloned()
-                .map(|namespace| (plugin_root, ResolvedSkillNamespace::Plugin(namespace)))
+                .map(|namespace| (plugin_root, namespace))
         });
         let nested_namespaces = namespace_lookups.chain(plugin_lookups).collect();
 
@@ -173,13 +171,16 @@ pub(crate) enum ResolvedSkillNamespace {
     Plain,
     /// Qualify matching skill names with this plugin namespace.
     Plugin(String),
+    /// Falling back to another name could bypass a name-based disable rule.
+    TimedOut,
 }
 
 impl ResolvedSkillNamespace {
-    pub(crate) fn qualify(&self, base_name: &str) -> String {
+    pub(crate) fn qualify(&self, base_name: &str) -> Result<String, String> {
         match self {
-            Self::Plain => base_name.to_string(),
-            Self::Plugin(namespace) => format!("{namespace}:{base_name}"),
+            Self::Plain => Ok(base_name.to_string()),
+            Self::Plugin(namespace) => Ok(format!("{namespace}:{base_name}")),
+            Self::TimedOut => Err("timed out reading plugin manifest".to_string()),
         }
     }
 }
@@ -191,11 +192,11 @@ struct RawPluginManifestName {
     name: String,
 }
 
-/// Returns the plugin manifest `name` defined directly below `plugin_root`.
+/// A timed-out manifest stops the ancestor search just like a valid namespace.
 async fn plugin_namespace_for_root_uri(
     fs: &dyn EnvironmentAccess,
     plugin_root: &PathUri,
-) -> Option<String> {
+) -> Option<ResolvedSkillNamespace> {
     let mut manifest_path = None;
     for relative_path in DISCOVERABLE_PLUGIN_MANIFEST_PATHS {
         let candidate = plugin_root.join(relative_path).ok()?;
@@ -210,17 +211,20 @@ async fn plugin_namespace_for_root_uri(
             Ok(_) | Err(_) => {}
         }
     }
-    let contents = fs
-        .read_file_text(&manifest_path?, ReadFileOptions::default())
-        .await
-        .ok()?;
+    let contents = match read_discovery_file(fs, &manifest_path?).await {
+        Ok(contents) => contents,
+        Err(error) if error.kind() == io::ErrorKind::TimedOut => {
+            return Some(ResolvedSkillNamespace::TimedOut);
+        }
+        Err(_) => return None,
+    };
     let RawPluginManifestName { name: raw_name } = serde_json::from_str(&contents).ok()?;
-    Some(
+    Some(ResolvedSkillNamespace::Plugin(
         plugin_root
             .basename()
             .filter(|_| raw_name.trim().is_empty())
             .unwrap_or(raw_name),
-    )
+    ))
 }
 
 #[cfg(test)]

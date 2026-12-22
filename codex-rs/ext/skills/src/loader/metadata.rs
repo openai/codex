@@ -1,9 +1,7 @@
 use std::io;
 
 use codex_exec_server::EnvironmentAccess;
-use codex_exec_server::EnvironmentAccessExt;
 use codex_exec_server::GetMetadataOptions;
-use codex_exec_server::ReadFileOptions;
 use codex_skills::ParsedSkillMetadata;
 use codex_skills::SkillDependencies;
 use codex_skills::SkillInterface;
@@ -16,6 +14,7 @@ use codex_utils_absolute_path::AbsolutePathBuf;
 
 use super::SKILLS_METADATA_FILENAME;
 use super::discovery::SkillMetadataDiscovery;
+use super::discovery::read_discovery_file;
 
 #[derive(Default)]
 pub(super) struct LoadedSkillMetadata {
@@ -29,76 +28,82 @@ pub(super) async fn load_host_skill_metadata(
     skill_path: &AbsolutePathBuf,
     metadata: &SkillMetadataDiscovery,
     plugin_root: Option<&AbsolutePathBuf>,
-) -> LoadedSkillMetadata {
-    // Fail open: optional metadata should not block loading SKILL.md.
+) -> Result<LoadedSkillMetadata, String> {
     let Some(skill_dir) = skill_path.parent() else {
-        return LoadedSkillMetadata::default();
+        return Ok(LoadedSkillMetadata::default());
     };
+    let ParsedSkillMetadata {
+        interface,
+        dependencies,
+        policy,
+    } = load_skill_metadata(file_system, metadata).await?;
+    let asset_policy = match plugin_root {
+        Some(plugin_root) => SkillInterfaceAssetPolicy::PluginShared { plugin_root },
+        None => SkillInterfaceAssetPolicy::LocalOnly,
+    };
+    Ok(LoadedSkillMetadata {
+        interface: resolve_skill_interface(interface, &skill_dir, asset_policy),
+        dependencies,
+        policy,
+    })
+}
+
+/// Keep optional metadata best-effort, but never drop a skill's policy on a read timeout.
+pub(super) async fn load_skill_metadata(
+    file_system: &dyn EnvironmentAccess,
+    metadata: &SkillMetadataDiscovery,
+) -> Result<ParsedSkillMetadata, String> {
     let metadata_path = match metadata {
         SkillMetadataDiscovery::Present(path) => path,
-        SkillMetadataDiscovery::Absent => return LoadedSkillMetadata::default(),
+        SkillMetadataDiscovery::Absent => return Ok(ParsedSkillMetadata::default()),
         SkillMetadataDiscovery::Probe(path) => {
             match file_system
                 .get_metadata(path, GetMetadataOptions::default())
                 .await
             {
                 Ok(metadata) if metadata.is_file => {}
-                Ok(_) => return LoadedSkillMetadata::default(),
+                Ok(_) => return Ok(ParsedSkillMetadata::default()),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                    return LoadedSkillMetadata::default();
+                    return Ok(ParsedSkillMetadata::default());
                 }
                 Err(error) => {
                     tracing::warn!(
                         "ignoring {path}: failed to stat {label}: {error}",
                         label = SKILLS_METADATA_FILENAME
                     );
-                    return LoadedSkillMetadata::default();
+                    return Ok(ParsedSkillMetadata::default());
                 }
             }
             path
         }
     };
 
-    let contents = match file_system
-        .read_file_text(metadata_path, ReadFileOptions::default())
-        .await
-    {
+    let contents = match read_discovery_file(file_system, metadata_path).await {
         Ok(contents) => contents,
+        Err(error) if error.kind() == io::ErrorKind::TimedOut => {
+            return Err(format!("timed out reading {SKILLS_METADATA_FILENAME}"));
+        }
         Err(error) => {
             tracing::warn!(
                 "ignoring {metadata_path}: failed to read {label}: {error}",
                 label = SKILLS_METADATA_FILENAME
             );
-            return LoadedSkillMetadata::default();
+            return Ok(ParsedSkillMetadata::default());
         }
     };
 
-    let parsed = match parse_skill_metadata(&contents) {
-        Ok(parsed) => parsed,
+    match parse_skill_metadata(&contents) {
+        Ok(parsed) => Ok(parsed),
         Err(error) => {
             tracing::warn!(
                 "ignoring {metadata_path}: invalid {label}: {error}",
                 label = SKILLS_METADATA_FILENAME
             );
-            return LoadedSkillMetadata::default();
+            Ok(ParsedSkillMetadata::default())
         }
-    };
-
-    let ParsedSkillMetadata {
-        interface,
-        dependencies,
-        policy,
-    } = parsed;
-    let asset_policy = match plugin_root {
-        Some(plugin_root) => SkillInterfaceAssetPolicy::PluginShared { plugin_root },
-        None => SkillInterfaceAssetPolicy::LocalOnly,
-    };
-    LoadedSkillMetadata {
-        interface: resolve_skill_interface(interface, &skill_dir, asset_policy),
-        dependencies,
-        policy,
     }
 }
+
 pub(super) fn sanitize_single_line(raw: &str) -> String {
     raw.split_whitespace().collect::<Vec<_>>().join(" ")
 }

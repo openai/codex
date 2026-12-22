@@ -1160,17 +1160,14 @@ async fn review_agent_prefers_only_a_loadable_hosted_skill_and_preserves_local_o
         .find(|s| s.name == "review-agent")
         .unwrap();
     let legacy = original.path_to_skills_md.to_abs_path().unwrap();
-    for config in [
-        path_toggle_config(legacy.as_path(), /*enabled*/ false),
+    let opt_outs = [
         name_toggle_config("review-agent", /*enabled*/ false),
-    ] {
-        let disabled = skills_for_config_with_stack(
-            &service,
-            &cwd,
-            &config_stack(&home, &config),
-            std::slice::from_ref(&root),
-        )
-        .await;
+        path_toggle_config(legacy.as_path(), /*enabled*/ false),
+    ]
+    .map(|config| config_stack(&home, &config));
+    for config in &opt_outs {
+        let disabled =
+            skills_for_config_with_stack(&service, &cwd, config, std::slice::from_ref(&root)).await;
         assert_eq!(
             reviews(&disabled),
             vec![("review-agent".to_string(), false)]
@@ -1191,6 +1188,21 @@ async fn review_agent_prefers_only_a_loadable_hosted_skill_and_preserves_local_o
     other.plugin_identity.plugin_id = "review-agent@another-marketplace".to_string();
     let outcome = skills_for_config_with_stack(&service, &cwd, &stack, &[other]).await;
     assert_eq!(reviews(&outcome).len(), 2);
+
+    // A timeout can leave the bundled skill out of the scan while the hosted copy loads.
+    let backup = home.path().join("bundled.md");
+    fs::rename(&legacy, &backup).unwrap();
+    service.clear_cache();
+    let hosted_only =
+        skills_for_config_with_stack(&service, &cwd, &stack, std::slice::from_ref(&root)).await;
+    assert_eq!(reviews(&hosted_only), reviews(&hosted));
+    for config in &opt_outs {
+        let disabled =
+            skills_for_config_with_stack(&service, &cwd, config, std::slice::from_ref(&root)).await;
+        assert_eq!(reviews(&disabled), Vec::new());
+    }
+    fs::rename(backup, legacy).unwrap();
+
     fs::remove_file(agents.join("openai.yaml")).unwrap();
     service.clear_cache();
     let implicit =

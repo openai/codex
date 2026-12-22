@@ -2,10 +2,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use codex_exec_server::EnvironmentAccess;
-use codex_exec_server::EnvironmentAccessExt;
 use codex_exec_server::EnvironmentAccessKey;
 use codex_exec_server::GetMetadataOptions;
-use codex_exec_server::ReadFileOptions;
 use codex_protocol::protocol::SkillScope;
 use codex_skills::ParsedSkillFrontmatter;
 use codex_skills::SkillError;
@@ -28,6 +26,7 @@ use super::discovery::SkillDiscovery;
 use super::discovery::SkillDiscoveryLayout;
 use super::discovery::SkillMetadataDiscovery;
 use super::discovery::discover_skills;
+use super::discovery::read_discovery_file;
 use super::metadata::LoadedSkillMetadata;
 use super::metadata::load_host_skill_metadata;
 use super::metadata::sanitize_single_line;
@@ -308,7 +307,7 @@ async fn load_skills_under_root(
         let result = result.and_then(|mut skill| {
             skill.name = namespace_resolver
                 .for_skill(&root_uri, &path_uri)
-                .qualify(&skill.name);
+                .qualify(&skill.name)?;
             validate_len(&skill.name, MAX_QUALIFIED_NAME_LEN, "qualified name")
                 .map_err(|error| error.to_string())?;
             Ok(skill)
@@ -354,7 +353,7 @@ async fn parse_skill_file(
     }
     .unwrap_or(SkillMetadataDiscovery::Absent);
     let (contents, loaded_metadata) = tokio::join!(
-        file_system.read_file_text(path_uri, ReadFileOptions::default(),),
+        read_discovery_file(file_system, path_uri),
         load_host_skill_metadata(file_system, path, &metadata, plugin_root),
     );
     let contents = contents.map_err(|error| format!("failed to read file: {error}"))?;
@@ -368,7 +367,7 @@ async fn parse_skill_file(
         interface,
         dependencies,
         policy,
-    } = loaded_metadata;
+    } = loaded_metadata?;
 
     Ok(SkillMetadata {
         name,

@@ -58,7 +58,7 @@ async fn namespaces_for(
 
     skill_paths
         .iter()
-        .map(|path| resolver.for_skill(&root, path).qualify("skill"))
+        .map(|path| resolver.for_skill(&root, path).qualify("skill").unwrap())
         .collect()
 }
 

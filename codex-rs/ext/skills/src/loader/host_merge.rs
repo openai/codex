@@ -8,6 +8,7 @@ use codex_protocol::protocol::SkillScope;
 use codex_skills::LoadedSkillRoot;
 use codex_skills::SkillMetadata;
 use codex_skills::SkillRootSnapshots;
+use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_path_uri::PathUri;
 use codex_utils_plugins::PluginSkillRoot;
 use codex_utils_plugins::migrated_command_skills_root;
@@ -18,6 +19,7 @@ use tokio::sync::Semaphore;
 
 use super::HostSkillRoot;
 use super::MAX_CONCURRENT_ROOT_SCANS;
+use super::SKILLS_FILENAME;
 use super::canonicalize_for_skill_identity;
 use super::host::HostSkillRootSnapshot;
 use super::load_host_skill_root;
@@ -50,6 +52,9 @@ pub(crate) async fn load_and_merge_host_skill_roots_with_request_snapshots(
     request_root_snapshots: Option<&RequestSkillRootSnapshots>,
     rules: &codex_config::SkillConfigRules,
 ) -> SkillLoadOutcome {
+    let system_index = roots
+        .iter()
+        .position(|root| root.scope == SkillScope::System);
     let migrated_command_roots_by_plugin = roots
         .iter()
         .filter_map(HostSkillRoot::plugin_root)
@@ -147,6 +152,9 @@ pub(crate) async fn load_and_merge_host_skill_roots_with_request_snapshots(
         .collect::<Vec<_>>()
         .await;
     indexed_snapshots.sort_unstable_by_key(|(root_index, _, _)| *root_index);
+    let system_root = system_index
+        .and_then(|index| indexed_snapshots.get(index))
+        .map(|(_, _, snapshot)| snapshot.root.clone());
 
     let mut product_filtered_roots = HashSet::new();
     for (_, _, snapshot) in &mut indexed_snapshots {
@@ -200,6 +208,7 @@ pub(crate) async fn load_and_merge_host_skill_roots_with_request_snapshots(
             .into_iter()
             .map(|(_, _, snapshot)| snapshot)
             .collect(),
+        system_root.as_ref(),
         rules,
     );
     outcome.product_filtered_roots = product_filtered_roots;
@@ -208,17 +217,25 @@ pub(crate) async fn load_and_merge_host_skill_roots_with_request_snapshots(
 
 // Match same-named curated plugins by service ID. Never let a replacement
 // broaden invocation permissions or bypass a disabled system skill.
-fn dedup_bundled_skills(skills: &mut Vec<SkillMetadata>, rules: &codex_config::SkillConfigRules) {
+fn dedup_bundled_skills(
+    skills: &mut Vec<SkillMetadata>,
+    system_root: Option<&AbsolutePathBuf>,
+    rules: &codex_config::SkillConfigRules,
+) {
     const REPLACEMENTS: &[(&str, &str)] =
         &[("review-agent", "plugins_6b0f3db8fa94819183ad2c18318fcd06")];
     for &(name, remote_id) in REPLACEMENTS {
         let bundled = |s: &SkillMetadata| s.scope == SkillScope::System && s.name == name;
         let fallback = skills.iter().find(|s| bundled(s));
-        let disabled = fallback.is_some_and(|s| {
-            rules
-                .resolve_disabled_paths([(name, &s.path_to_skills_md)])
-                .contains(&s.path_to_skills_md)
-        });
+        // A timed-out bundled skill still owns its name and path opt-outs.
+        let bundled_path = match fallback {
+            Some(skill) => Some(skill.path_to_skills_md.clone()),
+            None => system_root
+                .map(|root| PathUri::from_abs_path(&root.join(name).join(SKILLS_FILENAME))),
+        };
+        let disabled = bundled_path
+            .as_ref()
+            .is_some_and(|path| rules.resolve_disabled_paths([(name, path)]).contains(path));
         let implicit = fallback.is_some_and(SkillMetadata::allows_implicit_invocation);
         let plugin = format!("{name}@openai-curated-remote");
         let hosted = format!("{name}:{name}");
@@ -245,6 +262,7 @@ fn dedup_bundled_skills(skills: &mut Vec<SkillMetadata>, rules: &codex_config::S
 
 fn merge_host_skill_root_snapshots(
     snapshots: Vec<HostSkillRootSnapshot>,
+    system_root: Option<&AbsolutePathBuf>,
     rules: &codex_config::SkillConfigRules,
 ) -> SkillLoadOutcome {
     let mut skills = Vec::new();
@@ -278,7 +296,7 @@ fn merge_host_skill_root_snapshots(
 
     let mut seen_paths = HashSet::new();
     skills.retain(|skill| seen_paths.insert(skill.path_to_skills_md.clone()));
-    dedup_bundled_skills(&mut skills, rules);
+    dedup_bundled_skills(&mut skills, system_root, rules);
     let retained_paths = skills
         .iter()
         .map(|skill| skill.path_to_skills_md.clone())

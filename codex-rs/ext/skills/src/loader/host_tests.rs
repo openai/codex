@@ -1,11 +1,15 @@
 use std::fs;
+use std::sync::Arc;
+use std::time::Duration;
 
 use codex_exec_server::EnvironmentAccess;
+use codex_exec_server::ExecutorFileSystem;
 use codex_exec_server::FileSystemEnvironmentAccessor;
 use codex_exec_server::LOCAL_FS;
 use codex_protocol::protocol::Product;
 use codex_protocol::protocol::SkillScope;
 use codex_skills::SkillDependencies;
+use codex_skills::SkillError;
 use codex_skills::SkillInterface;
 use codex_skills::SkillMetadata;
 use codex_skills::SkillPolicy;
@@ -19,6 +23,9 @@ use pretty_assertions::assert_eq;
 use tempfile::TempDir;
 
 use crate::loader::MAX_NAME_LEN;
+use crate::loader::io_test_support::ManifestMetadataBehavior;
+use crate::loader::io_test_support::RecordingFileSystem;
+use crate::loader::load_environment_skills_from_root;
 
 use super::HostSkillRoot;
 use super::load_host_skill_root;
@@ -135,6 +142,116 @@ async fn loads_system_skills_without_searching_assets() {
             allow_implicit_invocation: Some(false),
             products: Vec::new(),
         })
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn stalled_skill_read_preserves_other_skills() {
+    let root = TempDir::new().expect("root temp dir");
+    let stalled = write_skill(&root, "stalled", "name: stalled\ndescription: Stalled");
+    let timeout = std::io::Error::from(std::io::ErrorKind::TimedOut);
+    assert_stalled_read_skips_skill(
+        &root,
+        stalled,
+        "stalled/SKILL.md",
+        format!("failed to read file: {timeout}"),
+    )
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn stalled_metadata_read_does_not_expose_a_restricted_skill() {
+    let root = TempDir::new().expect("root temp dir");
+    let skill = write_skill(&root, "private", "name: private\ndescription: Private");
+    write_metadata(
+        &root,
+        "private",
+        "policy:\n  allow_implicit_invocation: false\n  products: [chatgpt]\n",
+    );
+    assert_stalled_read_skips_skill(
+        &root,
+        skill,
+        "private/agents/openai.yaml",
+        "timed out reading openai.yaml".to_string(),
+    )
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn stalled_manifest_read_does_not_expose_an_unqualified_skill() {
+    let root = TempDir::new().expect("root temp dir");
+    let skill = write_skill(
+        &root,
+        "pack/skills/first",
+        "name: first\ndescription: First",
+    );
+    let manifest = "pack/.codex-plugin/plugin.json";
+    fs::create_dir_all(root.path().join("pack/.codex-plugin")).expect("manifest dir");
+    fs::write(root.path().join(manifest), r#"{"name":"linked"}"#).expect("manifest");
+    assert_stalled_read_skips_skill(
+        &root,
+        skill,
+        manifest,
+        "timed out reading plugin manifest".to_string(),
+    )
+    .await;
+}
+
+async fn assert_stalled_read_skips_skill(
+    root: &TempDir,
+    stalled: AbsolutePathBuf,
+    blocked_file: &str,
+    message: String,
+) {
+    let healthy = write_skill(root, "healthy", "name: healthy\ndescription: Healthy");
+    let root_uri = PathUri::from_host_native_path(fs::canonicalize(root.path()).unwrap()).unwrap();
+    let mut recording =
+        RecordingFileSystem::new(LOCAL_FS.as_ref(), ManifestMetadataBehavior::Immediate);
+    recording.blocked_read_file = Some(root_uri.join(blocked_file).unwrap());
+    let fs: Arc<dyn ExecutorFileSystem> = Arc::new(recording);
+    let access = FileSystemEnvironmentAccessor::unrestricted(&fs);
+
+    let start = tokio::time::Instant::now();
+    let (snapshot, environment) = tokio::time::timeout(Duration::from_secs(/*secs*/ 61), async {
+        tokio::join!(
+            load_host_skill_root(root_for(root, SkillScope::User, &access)),
+            load_environment_skills_from_root(&access, &root_uri, Some(Product::Codex)),
+        )
+    })
+    .await
+    .expect("stalled read should time out");
+
+    assert_eq!(start.elapsed(), Duration::from_secs(/*secs*/ 60));
+    let healthy = PathUri::from_abs_path(&healthy);
+    assert_eq!(
+        snapshot
+            .skills
+            .iter()
+            .map(|s| &s.path_to_skills_md)
+            .collect::<Vec<_>>(),
+        vec![&healthy]
+    );
+    assert_eq!(
+        environment
+            .skills
+            .iter()
+            .map(|s| &s.path_to_skills_md)
+            .collect::<Vec<_>>(),
+        vec![&healthy]
+    );
+    let path = PathUri::from_abs_path(&stalled);
+    assert_eq!(
+        environment.warnings,
+        vec![format!(
+            "Failed to load environment skill at {path}: {message}"
+        )]
+    );
+    assert_eq!(
+        snapshot.errors,
+        vec![SkillError {
+            path: stalled,
+            message
+        }]
     );
 }
 
