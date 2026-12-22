@@ -264,6 +264,23 @@ async fn admit_guardian_input(
     Ok(Some(world_state))
 }
 
+/// When a prepared step can replace the one used by Interrupt hooks.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum StepSelection {
+    Immediate,
+    AfterInputHooks,
+    AfterSteerCheck,
+}
+
+impl StepSelection {
+    fn is_speculative(self) -> bool {
+        match self {
+            Self::Immediate => false,
+            Self::AfterInputHooks | Self::AfterSteerCheck => true,
+        }
+    }
+}
+
 /// Takes initial turn input and runs a loop where, at each sampling request,
 /// the model replies with either:
 ///
@@ -611,11 +628,11 @@ pub(crate) async fn run_turn(
         // Note that pending_input would be something like a message the user
         // submitted through the UI while the model was running. Though the UI
         // may support this, the model might not.
-        let pending_input = if can_drain_pending_input
+        let can_take_input = can_drain_pending_input
             && sess
                 .work_budget()
-                .can_receive_turn_input(sess.thread_id(), &turn_context.sub_id)
-        {
+                .can_receive_turn_input(sess.thread_id(), &turn_context.sub_id);
+        let pending_input = if can_take_input {
             sess.take_for_sampling(&turn_context).await?
         } else {
             Vec::new()
@@ -655,6 +672,29 @@ pub(crate) async fn run_turn(
         } else {
             None
         };
+        let selection = if input_step.is_some() {
+            // Guardian already selected the step to admit its input.
+            StepSelection::Immediate
+        } else if pending_input
+            .iter()
+            .any(|entry| entry.additional_context.is_some())
+        {
+            // Keep settings stable across UserPromptSubmit, which can reject the input.
+            StepSelection::AfterInputHooks
+        } else if next_step_context.is_none()
+            && can_take_input
+            && pending_input.is_empty()
+            && turn_context
+                .config
+                .features
+                .enabled(Feature::InstantInterrupt)
+        {
+            // Only retry an empty drain on a continuation. Even a context-only
+            // opener must send its prompt before a late steer can end the turn.
+            StepSelection::AfterSteerCheck
+        } else {
+            StepSelection::Immediate
+        };
         let mut capture_step = async || {
             if !pending_input.is_empty() {
                 let pending_user_input =
@@ -675,6 +715,16 @@ pub(crate) async fn run_turn(
                 required_servers.sort_unstable();
                 required_servers.dedup();
             }
+            if selection.is_speculative() {
+                return sess
+                    .capture_speculative_step_context_with_required_mcp_servers(
+                        Arc::clone(&turn_context),
+                        &cancellation_token,
+                        required_servers,
+                        required_plugins,
+                    )
+                    .await;
+            }
             sess.capture_step_context_with_required_mcp_servers(
                 Arc::clone(&turn_context),
                 &cancellation_token,
@@ -683,12 +733,7 @@ pub(crate) async fn run_turn(
             )
             .await
         };
-        // A settings update during UserPromptSubmit must not split selection from sampling.
-        if input_step.is_none()
-            && pending_input
-                .iter()
-                .any(|entry| entry.additional_context.is_some())
-        {
+        if selection == StepSelection::AfterInputHooks {
             input_step = Some(capture_step().await);
         }
         let input_model = match &input_step {
@@ -739,6 +784,19 @@ pub(crate) async fn run_turn(
             (None, Some(step)) if pending_input.is_empty() => step,
             (None, _) => capture_step().await?,
         };
+        let input_watch = if let Some(preempt) = &step_context.preempt {
+            let watch = sess.watch_user_input(&turn_context, preempt.clone()).await;
+            if selection == StepSelection::AfterSteerCheck && preempt.is_cancelled() {
+                // Pick up the steer before opening a request we'd immediately interrupt.
+                continue;
+            }
+            watch
+        } else {
+            None
+        };
+        if selection.is_speculative() {
+            sess.set_last_known_step_context(&step_context).await;
+        }
         // A decision can arrive while the model is writing a text-only reply.
         let prompt_pending_before_sampling = turn_context
             .retained_prompts
@@ -801,6 +859,7 @@ pub(crate) async fn run_turn(
             Ok(Some((output, notifications, next)))
         }
         .await;
+        drop(input_watch);
         match sampling_request_result {
             Ok(None) => return Ok(None),
             Ok(Some((sampling_request_output, notify_messages, next))) => {
@@ -2147,11 +2206,6 @@ async fn run_sampling_request(
 ) -> CodexResult<Option<(SamplingRequestResult, Vec<String>)>> {
     let turn_context = Arc::clone(&step_context.turn);
     let preempt = step_context.preempt.clone().unwrap_or_default();
-    let _input_watch = if let Some(preempt) = &step_context.preempt {
-        sess.watch_user_input(&turn_context, preempt.clone()).await
-    } else {
-        None
-    };
 
     let mut tool_runtime = ToolCallRuntime::new(
         Arc::clone(&sess),

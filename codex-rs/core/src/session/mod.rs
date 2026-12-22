@@ -4923,13 +4923,29 @@ impl Session {
         turn_context: Arc<TurnContext>,
         cancellation_token: &CancellationToken,
     ) -> CodexResult<Arc<StepContext>> {
+        self.capture_speculative_step_context_with_required_mcp_servers(
+            turn_context,
+            cancellation_token,
+            /*required_servers*/ &[],
+            /*required_plugins*/ &HashSet::new(),
+        )
+        .await
+    }
+
+    async fn capture_speculative_step_context_with_required_mcp_servers(
+        self: &Arc<Self>,
+        turn_context: Arc<TurnContext>,
+        cancellation_token: &CancellationToken,
+        required_servers: &[String],
+        required_plugins: &HashSet<String>,
+    ) -> CodexResult<Arc<StepContext>> {
         let preparation_id = PreparationId::reserve(&turn_context);
         let (step, timing) = self
             .capture_step_context_inner(
                 turn_context,
                 cancellation_token,
-                /*required_servers*/ &[],
-                /*required_plugins*/ &HashSet::new(),
+                required_servers,
+                required_plugins,
                 preparation_id,
             )
             .await?;

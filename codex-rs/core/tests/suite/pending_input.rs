@@ -1,5 +1,7 @@
 use core_test_support::test_codex::local_requests;
 use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use codex_config::config_toml::ResponseProcessMode;
@@ -12,6 +14,10 @@ use codex_core::TurnInputRequest;
 use codex_core::TurnInputSubmission;
 use codex_core::TurnStartOptions;
 use codex_core::config::CurrentTimeReminderConfig;
+use codex_extension_api::ExtensionFuture;
+use codex_extension_api::ExtensionRegistryBuilder;
+use codex_extension_api::StepPreparationInput;
+use codex_extension_api::ToolContributor;
 use codex_extension_items::ExtensionItem;
 use codex_extension_items::sleep::SleepItem;
 use codex_features::Feature;
@@ -34,6 +40,8 @@ use codex_protocol::openai_models::ReasoningEffort;
 use codex_protocol::protocol::AskForApproval;
 use codex_protocol::protocol::CodexErrorInfo;
 use codex_protocol::protocol::EventMsg;
+use codex_protocol::protocol::HookEventName;
+use codex_protocol::protocol::HookRunStatus;
 use codex_protocol::protocol::InterAgentCommunication;
 use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::protocol::Op;
@@ -58,16 +66,21 @@ use core_test_support::streaming_sse::StreamingSseChunk;
 use core_test_support::streaming_sse::StreamingSseServer;
 use core_test_support::streaming_sse::start_streaming_sse_server;
 use core_test_support::test_codex::TestCodex;
+use core_test_support::test_codex::TestCodexBuilder;
+use core_test_support::test_codex::environment_config_for_selection;
 use core_test_support::test_codex::test_codex;
 use core_test_support::test_codex::turn_permission_fields;
 use core_test_support::wait_for_event;
+use core_test_support::wait_for_event_match;
 use core_test_support::wait_for_successful_turn;
 use pretty_assertions::assert_eq;
 use serde_json::Value;
 use serde_json::from_slice;
 use serde_json::json;
 use test_case::test_case;
+use tokio::sync::Notify;
 use tokio::sync::oneshot;
+use tokio::time::timeout;
 use wiremock::Mock;
 use wiremock::Request;
 use wiremock::matchers::method;
@@ -2015,6 +2028,189 @@ async fn turn_interrupt_stops_websocket_inference(
         if interrupt_on_cancel { 3 } else { 2 }
     );
     server.shutdown().await;
+    Ok(())
+}
+
+// Hold tool preparation after the turn has checked its input queue.
+#[derive(Default)]
+struct StepPreparationGate {
+    pause_at: usize,
+    steps: AtomicUsize,
+    preparing: Notify,
+    resume: Notify,
+}
+
+impl StepPreparationGate {
+    async fn steer(&self, thread: &CodexThread, text: &str) -> anyhow::Result<()> {
+        timeout(Duration::from_secs(10), self.preparing.notified()).await?;
+        steer_user_input(thread, text).await;
+        self.resume.notify_one();
+        Ok(())
+    }
+}
+
+impl ToolContributor for StepPreparationGate {
+    fn prepare_for_step<'a>(&'a self, _input: StepPreparationInput<'a>) -> ExtensionFuture<'a, ()> {
+        Box::pin(async move {
+            if self.steps.fetch_add(1, Ordering::Relaxed) == self.pause_at {
+                self.preparing.notify_one();
+                self.resume.notified().await;
+            }
+        })
+    }
+}
+
+fn test_with_paused_step(pause_at: usize) -> (TestCodexBuilder, Arc<StepPreparationGate>) {
+    let preparation = Arc::new(StepPreparationGate {
+        pause_at,
+        ..Default::default()
+    });
+    let mut extensions = ExtensionRegistryBuilder::new();
+    extensions.tool_contributor(preparation.clone());
+    let builder = test_codex().with_extensions(Arc::new(extensions.build()));
+    (builder, preparation)
+}
+
+#[test_case(0, true; "first_request")]
+#[test_case(1, true; "continuation")]
+#[test_case(1, false; "instant_interrupt_disabled")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn steer_during_step_preparation(
+    pause_at: usize,
+    instant_interrupt: bool,
+) -> anyhow::Result<()> {
+    let (builder, preparation) = test_with_paused_step(pause_at);
+    let server = responses::start_mock_server().await;
+    let first = if pause_at == 0 {
+        responses::sse_completed("resp-1")
+    } else {
+        responses::sse(vec![
+            ev_response_created("resp-1"),
+            ev_function_call("call-1", "test_tool", "{}"),
+            ev_completed("resp-1"),
+        ])
+    };
+    let mut bodies = vec![first, responses::sse_completed("resp-2")];
+    if !instant_interrupt {
+        bodies.push(responses::sse_completed("resp-3"));
+    }
+    let requests = responses::mount_sse_sequence(&server, bodies).await;
+    let test = builder
+        .with_config(move |config| {
+            config
+                .features
+                .set_enabled(Feature::InstantInterrupt, instant_interrupt)
+                .expect("set instant interrupt");
+        })
+        .build_with_auto_env(&server)
+        .await?;
+    submit_user_input(&test.codex, "do some work").await;
+    preparation.steer(&test.codex, "change course").await?;
+    wait_for_successful_turn(&test.codex).await;
+
+    let requests = requests.requests();
+    assert_eq!(requests.len(), if instant_interrupt { 2 } else { 3 });
+    assert!(!requests[0].has_message_with_input_texts("user", |texts| texts == ["change course"]));
+    if pause_at == 1 {
+        assert!(requests[1].function_call_output_text("call-1").is_some());
+    }
+    assert_eq!(
+        requests[1].has_message_with_input_texts("user", |texts| texts == ["change course"]),
+        instant_interrupt
+    );
+    let messages = requests
+        .last()
+        .expect("final model request")
+        .message_input_texts("user")
+        .into_iter()
+        .filter(|text| text == "do some work" || text == "change course")
+        .collect::<Vec<_>>();
+    assert_eq!(messages, vec!["do some work", "change course"]);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn interrupt_during_steer_hook_uses_last_executed_step() -> anyhow::Result<()> {
+    let server = responses::start_mock_server().await;
+    let requests = responses::mount_sse_once(
+        &server,
+        responses::sse(vec![
+            ev_response_created("resp-1"),
+            ev_function_call("call-1", "test_tool", "{}"),
+            ev_completed("resp-1"),
+        ]),
+    )
+    .await;
+    let (builder, preparation) = test_with_paused_step(/*pause_at*/ 1);
+    let test = builder
+        .with_config(|config| {
+            config
+                .features
+                .enable(Feature::CodexHooks)
+                .expect("enable hooks");
+            config
+                .features
+                .enable(Feature::InstantInterrupt)
+                .expect("enable instant interrupt");
+        })
+        // The environment hook connects to a listener on the test host.
+        .build(&server)
+        .await?;
+    let gate = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let port = gate.local_addr()?.port();
+    let python = if cfg!(windows) { "python" } else { "python3" };
+    let hold_prompt = format!(
+        r#"{python} -c "import socket; socket.create_connection(('127.0.0.1', {port})).recv(1)""#
+    );
+    let thread = &test.codex;
+    let selection = thread
+        .environment_selections()
+        .await
+        .pop()
+        .expect("local environment");
+    let environment = |step: &str| -> anyhow::Result<_> {
+        let mut config = environment_config_for_selection(&test.config, &selection);
+        config.allow_login_shell = false;
+        config.environment_hooks = serde_json::from_value(json!({
+            "UserPromptSubmit": [{"hooks": [{"type": "command", "command": hold_prompt}]}],
+            "Interrupt": [{"hooks": [{
+                "type": "command",
+                "command": "true",
+                "commandWindows": "Out-Null",
+                "statusMessage": step,
+                "timeout": 3
+            }]}],
+        }))?;
+        Ok(config)
+    };
+    thread
+        .environment_ready(&selection, environment("original")?)
+        .await?;
+    submit_user_input(thread, "do some work").await;
+
+    // The opening step has captured its hooks. Only the continuation sees the update.
+    let (opening_hook, _) = timeout(Duration::from_secs(10), gate.accept()).await??;
+    thread
+        .environment_ready(&selection, environment("continuation")?)
+        .await?;
+    drop(opening_hook);
+
+    preparation.steer(thread, "change course").await?;
+    let (steer_hook, _) = timeout(Duration::from_secs(10), gate.accept()).await??;
+    thread.submit(Op::Interrupt).await?;
+    let interrupt = wait_for_event_match(thread, |event| match event {
+        EventMsg::HookCompleted(hook) if hook.run.event_name == HookEventName::Interrupt => {
+            Some(hook.run.clone())
+        }
+        _ => None,
+    })
+    .await;
+    wait_for_event(thread, |event| matches!(event, EventMsg::TurnAborted(_))).await;
+    drop(steer_hook);
+
+    assert_eq!(interrupt.status_message.as_deref(), Some("original"));
+    assert_eq!(interrupt.status, HookRunStatus::Completed, "{interrupt:?}");
+    requests.single_request();
     Ok(())
 }
 
