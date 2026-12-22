@@ -506,7 +506,7 @@ async fn start_app_server(
     target: &mut AppServerTarget,
     settings: &LocalSettings,
     arg0_paths: Arg0DispatchPaths,
-    config: Config,
+    server_config: impl FnOnce() -> std::io::Result<Config>,
     cli_kv_overrides: Vec<(String, toml::Value)>,
     loader_overrides: LoaderOverrides,
     strict_config: bool,
@@ -518,7 +518,7 @@ async fn start_app_server(
 ) -> color_eyre::Result<AppServerClient> {
     if *target == AppServerTarget::Cloud {
         return cloud_backend::connect_cli(
-            &config,
+            &server_config()?,
             loader_overrides,
             strict_config,
             codex_cloud_config::managed_config_bundle_loader_for_auth,
@@ -530,7 +530,7 @@ async fn start_app_server(
     }
     start_embedded_app_server(
         arg0_paths,
-        config,
+        server_config()?,
         cli_kv_overrides,
         loader_overrides,
         strict_config,
@@ -595,7 +595,7 @@ pub(crate) async fn start_app_server_for_picker(
         &mut target,
         &LocalSettings::from_layers(&config.codex_home, &config.config_layer_stack)?,
         Arg0DispatchPaths::default(),
-        config.clone(),
+        || Ok(config.clone()),
         cli_kv_overrides,
         loader_overrides,
         /*strict_config*/ false,
@@ -1354,24 +1354,26 @@ async fn run_ratatui_app(
         if let Some(client) = connected_client.take() {
             return Ok(client);
         }
-        let mut config = config.clone();
-        let requirements = config.config_layer_stack.requirements_toml();
-        if config.cwd != launch_cwd && requirements.sqlite_home == launch_home {
-            config.sqlite = if requirements.log_dir == launch_logs {
-                launch_storage.clone().enable_delete_mode_on_nfs(
-                    requirements
-                        .unsafe_enforce_sqlite_journal_mode
-                        .unwrap_or_default(),
-                )
-            } else {
-                config.sqlite.with_state_home_from(&launch_storage)?
-            };
-        }
         Box::pin(start_app_server(
             target,
             settings,
             arg0_paths.clone(),
-            config,
+            || {
+                let mut config = config.clone();
+                let requirements = config.config_layer_stack.requirements_toml();
+                if config.cwd != launch_cwd && requirements.sqlite_home == launch_home {
+                    config.sqlite = if requirements.log_dir == launch_logs {
+                        launch_storage.clone().enable_delete_mode_on_nfs(
+                            requirements
+                                .unsafe_enforce_sqlite_journal_mode
+                                .unwrap_or_default(),
+                        )
+                    } else {
+                        config.sqlite.with_state_home_from(&launch_storage)?
+                    };
+                }
+                Ok(config)
+            },
             cli_kv_overrides.clone(),
             loader_overrides.clone(),
             strict_config,

@@ -11,7 +11,6 @@ use crate::bottom_pane::SelectionViewParams;
 use crate::daemon_startup;
 use crate::daemon_startup::CompatibilityError;
 use crate::keymap::RuntimeKeymap;
-use crate::legacy_core::config::Config;
 use crate::render::renderable::ColumnRenderable;
 use crate::render::renderable::Renderable;
 use crate::startup_draft::StartupDraft;
@@ -30,14 +29,15 @@ use tokio_stream::StreamExt;
 pub(super) async fn check(
     startup: &mut StartupDraft,
     target: &AppServerTarget,
-    config: &Config,
+    cwd: &std::path::Path,
+    keymap: &codex_config::types::TuiKeymap,
     cli_kv_overrides: &[(String, toml::Value)],
     mut managed_daemon: bool,
 ) -> io::Result<Option<String>> {
     let issue = match startup
         .run_until(daemon_startup::compatibility_warning(
             target,
-            config,
+            cwd,
             cli_kv_overrides,
         ))
         .await?
@@ -57,7 +57,7 @@ pub(super) async fn check(
             .is_ok_and(|status| status.backend.is_some());
     }
     startup.flush_pending_events().await?;
-    let keymap = RuntimeKeymap::from_config(&config.tui_keymap).map_err(io::Error::other)?;
+    let keymap = RuntimeKeymap::from_config(keymap).map_err(io::Error::other)?;
     let mut view = recovery_view(&issue, managed_daemon, &keymap);
     let mut chord_matcher = crate::keymap::KeyChordMatcher::default();
     let tui = startup.tui_mut();
@@ -125,7 +125,7 @@ pub(super) async fn check(
             startup
                 .run_until(daemon_startup::compatibility_warning(
                     target,
-                    config,
+                    cwd,
                     cli_kv_overrides,
                 ))
                 .await?

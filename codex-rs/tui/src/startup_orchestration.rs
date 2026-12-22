@@ -848,10 +848,19 @@ pub(super) async fn run_main_inner(
             daemon_exclusion = Some("this Windows launcher");
         }
     }
+    let launch_cwd = overrides
+        .cwd
+        .as_deref()
+        .or(loader_overrides.default_cwd.as_deref())
+        .map_or_else(
+            AbsolutePathBuf::current_dir,
+            AbsolutePathBuf::relative_to_current_dir,
+        )?;
     let compatibility_warning = daemon_recovery::check(
         &mut startup_draft,
         &app_server_target,
-        &config,
+        &launch_cwd,
+        &local_settings.tui.keymap,
         &cli_kv_overrides,
         managed_daemon,
     )

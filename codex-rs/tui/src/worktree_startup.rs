@@ -193,16 +193,20 @@ pub(super) async fn prepare(
                 arg0_paths.codex_self_exe.clone(),
                 arg0_paths.codex_linux_sandbox_exe.clone(),
             )?),
-            embedded_network_policy.bind(source.http_client_factory()),
+            embedded_network_policy
+                .bind(settings.http_client_factory(&source.application_network_policy))
+                .with_sensitive_header_protection(),
         )?;
-        let mut lookup_config = source.clone();
-        lookup_config.analytics_enabled = Some(false);
         let mut lookup_target = target.clone();
         let client = Box::pin(start_app_server(
             &mut lookup_target,
             settings,
             arg0_paths.clone(),
-            lookup_config,
+            || {
+                let mut lookup_config = source.clone();
+                lookup_config.analytics_enabled = Some(false);
+                Ok(lookup_config)
+            },
             cli_overrides.clone(),
             loader_overrides.clone(),
             strict_config,
