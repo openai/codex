@@ -10,7 +10,6 @@ use crate::app_event::AppEvent;
 use crate::app_event_sender::AppEventSender;
 use crate::app_server_session::AppServerSession;
 use crate::backend_id::BackendId;
-use crate::legacy_core::config::Config;
 use crate::statusline_metrics::StatuslineMetrics;
 use crate::statusline_provider::LOOKUP_TIMEOUT;
 use crate::statusline_provider::ProviderId;
@@ -210,7 +209,6 @@ impl ChatWidget {
         event: StatuslineReadEvent,
         owner: &AppServerSession,
         metrics: &StatuslineMetrics,
-        config: &Config,
     ) {
         let Some(footer) = self
             .statusline_read
@@ -226,7 +224,7 @@ impl ChatWidget {
         match event.step {
             ReadStep::Start(ready) => {
                 self.recheck_statusline_input(owner).await;
-                metrics.record(config, "codex.statusline.provider_started", &[]);
+                metrics.record("codex.statusline.provider_started", &[]);
                 footer.start(owner, &self.app_event_tx, ready);
             }
             ReadStep::Finished(backend, result) => {
@@ -237,7 +235,6 @@ impl ChatWidget {
                     Ok(tree) => tree,
                     Err(failure) => {
                         metrics.record(
-                            config,
                             "codex.statusline.provider_failed",
                             &[("kind", failure.metric_kind())],
                         );

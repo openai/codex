@@ -1,35 +1,44 @@
-//! Aggregate statusline counters with fixed labels and the current analytics consent.
+//! Aggregate statusline counters with fixed labels and analytics consent captured at launch.
 
 use crate::chatwidget::ChatWidget;
-use crate::legacy_core::config::Config;
 use codex_config::types::DEFAULT_OTEL_ENVIRONMENT;
+use codex_config::types::OtelConfig;
 use codex_config::types::OtelExporterKind;
 use codex_otel::MetricsClient;
 
 #[derive(Default)]
 pub(crate) struct StatuslineMetrics {
     first_prompt_recorded: bool,
-    collector: Option<(MetricsClient, OtelExporterKind)>,
+    collector: Option<MetricsClient>,
+    analytics_enabled: bool,
 }
 
 impl StatuslineMetrics {
-    pub(crate) fn new(config: &Config, metrics: Option<MetricsClient>, originator: &str) -> Self {
-        Self::with_env(config, metrics, originator, |key| std::env::var_os(key))
+    pub(crate) fn new(
+        otel: &OtelConfig,
+        analytics_enabled: Option<bool>,
+        metrics: Option<MetricsClient>,
+        originator: &str,
+    ) -> Self {
+        Self::with_env(otel, analytics_enabled, metrics, originator, |key| {
+            std::env::var_os(key)
+        })
     }
 
     fn with_env(
-        config: &Config,
+        otel: &OtelConfig,
+        analytics_enabled: Option<bool>,
         metrics: Option<MetricsClient>,
         originator: &str,
         get: impl Fn(&str) -> Option<std::ffi::OsString>,
     ) -> Self {
-        let exporter = &config.otel.metrics_exporter;
+        let exporter = &otel.metrics_exporter;
         // The exporter captures resource attributes and headers at launch. Custom values may
         // identify the installation and belong only in an explicitly configured collector.
         let eligible = match exporter {
             OtelExporterKind::None => false,
             OtelExporterKind::Statsig => {
-                config.otel.environment == DEFAULT_OTEL_ENVIRONMENT
+                otel.environment == DEFAULT_OTEL_ENVIRONMENT
                     && codex_otel::bounded_originator_tag_value(originator) == originator
                     && [
                         "OTEL_RESOURCE_ATTRIBUTES",
@@ -45,9 +54,8 @@ impl StatuslineMetrics {
         };
         Self {
             first_prompt_recorded: false,
-            collector: metrics
-                .filter(|_| eligible)
-                .map(|client| (client, exporter.clone())),
+            collector: metrics.filter(|_| eligible),
+            analytics_enabled: analytics_enabled != Some(false),
         }
     }
 
@@ -55,7 +63,7 @@ impl StatuslineMetrics {
         self.first_prompt_recorded = false;
     }
 
-    pub(crate) fn record_first_prompt(&mut self, config: &Config, chat: &ChatWidget) {
+    pub(crate) fn record_first_prompt(&mut self, chat: &ChatWidget) {
         if self.first_prompt_recorded {
             return;
         }
@@ -67,23 +75,16 @@ impl StatuslineMetrics {
         } else {
             "builtin"
         };
-        self.record(config, "codex.statusline.first_prompt", &[("mode", mode)]);
+        self.record("codex.statusline.first_prompt", &[("mode", mode)]);
     }
 
-    pub(crate) fn record(
-        &self,
-        config: &Config,
-        name: &'static str,
-        labels: &[(&'static str, &'static str)],
-    ) {
-        if let Some((client, exporter)) = &self.collector
-            && exporter == &config.otel.metrics_exporter
-        {
+    pub(crate) fn record(&self, name: &'static str, labels: &[(&'static str, &'static str)]) {
+        if let Some(client) = &self.collector {
             let _ = client.counter_with_analytics_consent(
                 name,
                 /*inc*/ 1,
                 labels,
-                config.analytics_enabled != Some(false),
+                self.analytics_enabled,
             );
         }
     }

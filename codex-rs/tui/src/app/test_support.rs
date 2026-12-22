@@ -167,7 +167,7 @@ pub(crate) async fn make_test_app() -> Box<App> {
         config_notification_test_pending: None,
         model_catalog: chat_widget.model_catalog(),
         session_telemetry,
-        terminal_size_tags: Vec::new(),
+        terminal_size_tags: Default::default(),
         backend_event_generations: HashMap::new(),
         backend_registry: Default::default(),
         local_settings: chat_widget.local_settings.clone(),

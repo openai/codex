@@ -2120,7 +2120,7 @@ async fn cloud_async_question_reply_uses_cloud_admission() -> Result<()> {
         let late_answer = catch_up_answer != NoQuestion;
         let (mut app, mut app_events, mut ops) = make_test_app_with_channels().await;
         let metrics = Collector::new();
-        app.statusline_metrics = metrics.metrics(&mut app.config);
+        app.statusline_metrics = metrics.metrics();
         app.local_settings.transcript_mode = crate::transcript_mode::TranscriptMode::Owned;
         let native = matches!(pages, NativeCursor | TurnCursor);
         let malformed = matches!(pages, MissingTurn | RepeatedTurn | EndlessTurns);
@@ -6050,7 +6050,7 @@ async fn first_prompt_counts_once_before_and_after_resume() -> Result<()> {
         .rebuild_config_for_cwd(app.config.cwd.to_path_buf())
         .await?;
     let metrics = Collector::new();
-    app.statusline_metrics = metrics.metrics(&mut app.config);
+    app.statusline_metrics = metrics.metrics();
     let mut server = crate::start_embedded_app_server_for_picker(&app.config).await?;
     let mut tui = crate::tui::test_support::make_test_tui()?;
     let saved = create_history_rollout(&app.config, ThreadHistoryMode::Legacy, "saved prompt")?;

@@ -37,7 +37,7 @@ pub(super) async fn try_submit_user_turn(
         && app.chat_widget.thread_id() == Some(thread_id)
     {
         app.statusline_metrics
-            .record_first_prompt(&app.config, &app.thread_views.current_mut().chat_widget);
+            .record_first_prompt(&app.thread_views.current_mut().chat_widget);
     }
     let intent = if *turn_trigger == "user" {
         match (*cloud_submission, app_server.thread_params_mode()) {

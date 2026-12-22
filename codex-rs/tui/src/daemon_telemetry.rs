@@ -55,16 +55,15 @@ pub(super) async fn record_attempt(
     let _ = metrics.counter("codex.daemon.start", /*inc*/ 1, &tags);
 }
 
-pub(super) async fn record_start(config: &Config, result: &Result<LifecycleOutput, StartError>) {
+pub(super) async fn record_start(
+    config: &Config,
+    analytics_enabled: Option<bool>,
+    result: &Result<LifecycleOutput, StartError>,
+) {
     // Failure can happen before normal TUI telemetry is initialized. This short-lived
     // provider uses exactly the same consent and identity construction as TUI startup.
     let Ok(Ok(Some(otel))) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        codex_app_server_client::build_otel_provider(
-            config,
-            env!("CARGO_PKG_VERSION"),
-            /*service_name_override*/ None,
-            /*default_analytics_enabled*/ true,
-        )
+        startup_orchestration::build_tui_otel_provider(config, analytics_enabled)
     })) else {
         return;
     };

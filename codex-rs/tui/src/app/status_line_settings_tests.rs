@@ -103,7 +103,7 @@ async fn remote_session_saves_to_the_active_local_profile() -> anyhow::Result<()
 async fn failed_write_preserves_the_file_and_the_live_selection() -> anyhow::Result<()> {
     let mut app = make_test_app().await;
     let collector = Collector::new();
-    app.statusline_metrics = collector.metrics(&mut app.config);
+    app.statusline_metrics = collector.metrics();
     let path = app.local_settings.user_config_path.clone();
     for tool in ["usage", "other", "other"] {
         let selection = StatusLineSelection::Mcp(StatusLineProviderId {

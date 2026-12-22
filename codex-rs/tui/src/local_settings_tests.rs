@@ -123,6 +123,7 @@ async fn local_load_preserves_defaults_and_resolved_overrides() -> anyhow::Resul
         ("", None),
         (
             r#"
+analytics.enabled = false
 [tui]
 animations = false
 show_tooltips = false
@@ -165,7 +166,7 @@ fast_default_opt_out = true
         std::fs::create_dir(project.path().join(".codex"))?;
         std::fs::write(
             project.path().join(".codex/config.toml"),
-            "[tui]\ntheme = 'project-theme'\nstatus_line_provider = { server = 'project', tool = 'usage' }\n[tui.default_hosts.project_a]\nuser_a = 'project-override'\nuser_b = 'project-only'\n[tui.default_cloud_environments.project_a]\nuser_a = 'project-override'\nuser_b = 'project-only'\n",
+            "analytics.enabled = true\n[tui]\ntheme = 'project-theme'\nstatus_line_provider = { server = 'project', tool = 'usage' }\n[tui.default_hosts.project_a]\nuser_a = 'project-override'\nuser_b = 'project-only'\n[tui.default_cloud_environments.project_a]\nuser_a = 'project-override'\nuser_b = 'project-only'\n",
         )?;
         crate::legacy_core::config::set_project_trust_level(
             home.path(),
@@ -189,7 +190,7 @@ fast_default_opt_out = true
         if managed_override {
             std::fs::write(
                 &managed,
-                "[tui]\nalternate_screen = 'never'\ndisable_paste_burst = false\n",
+                "analytics.enabled = false\n[tui]\nalternate_screen = 'never'\ndisable_paste_burst = false\n",
             )?;
         }
         let config = ConfigBuilder::default()
@@ -220,6 +221,22 @@ fast_default_opt_out = true
             config.codex_home.clone(),
             crate::system_motion::mode(),
         )?;
+        // Even a trusted project cannot opt the TUI in.
+        assert_eq!(
+            bootstrap.config_toml.analytics.as_ref().unwrap().enabled,
+            Some(true)
+        );
+        assert_eq!(
+            launch_analytics_enabled(&bootstrap.config_layer_stack)?,
+            managed_override.then_some(false),
+        );
+        // A launch flag wins over user settings but cannot override managed consent.
+        let flags = toml::from_str("analytics = [true]")?;
+        let layers = config
+            .config_layer_stack
+            .clone()
+            .with_session_config(flags)?;
+        assert_eq!(launch_analytics_enabled(&layers)?, Some(!managed_override));
         assert_eq!(early.tui.disable_paste_burst, Some(true));
         let mut expected = early;
         expected.history = if config_text.is_empty() {

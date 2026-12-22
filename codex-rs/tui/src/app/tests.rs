@@ -1,8 +1,5 @@
 //! App-level orchestration tests for the TUI.
 
-#[path = "tests/terminal_size_telemetry_tests.rs"]
-mod terminal_size_telemetry_tests;
-
 #[path = "tests/conversation_width_tests.rs"]
 mod conversation_width_tests;
 
@@ -9160,7 +9157,7 @@ async fn make_test_app() -> Box<App> {
         config_notification_test_pending: None,
         model_catalog: chat_widget.model_catalog(),
         session_telemetry,
-        terminal_size_tags: Vec::new(),
+        terminal_size_tags: Default::default(),
         backend_event_generations: HashMap::new(),
         app_event_tx,
         model_offers: Default::default(),
@@ -9272,7 +9269,7 @@ pub(super) async fn make_test_app_with_channels() -> (
             config_notification_test_pending: None,
             model_catalog: chat_widget.model_catalog(),
             session_telemetry,
-            terminal_size_tags: Vec::new(),
+            terminal_size_tags: Default::default(),
             backend_event_generations: HashMap::new(),
             app_event_tx,
             model_offers: Default::default(),

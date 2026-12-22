@@ -1,19 +1,12 @@
 //! Shared terminal-cell buckets and best-effort observations using the existing metrics provider.
 
-use crate::legacy_core::config::Config;
-use codex_config::types::OtelExporterKind;
 use ratatui::layout::Size;
 
-pub(crate) type LaunchTags = Vec<(&'static str, &'static str)>;
-
-pub(crate) fn enabled(config: &Config) -> bool {
-    match config.otel.metrics_exporter {
-        OtelExporterKind::None => false,
-        OtelExporterKind::Statsig => config.analytics_enabled != Some(false),
-        OtelExporterKind::Gateway
-        | OtelExporterKind::OtlpHttp { .. }
-        | OtelExporterKind::OtlpGrpc { .. } => true,
-    }
+/// Launch tags are empty when startup did not install a metrics exporter.
+#[derive(Clone, Default)]
+pub(crate) struct LaunchTags {
+    pub(crate) labels: Vec<(&'static str, &'static str)>,
+    pub(crate) analytics_enabled: bool,
 }
 
 pub(crate) fn tags(size: Size) -> [(&'static str, &'static str); 2] {
@@ -49,18 +42,18 @@ pub(crate) fn read_size() -> Size {
     size.unwrap_or_default()
 }
 
-pub(crate) fn record(context: &LaunchTags, config: &Config, reason: &'static str, size: Size) {
-    if !context.is_empty()
+pub(crate) fn record(context: &LaunchTags, reason: &'static str, size: Size) {
+    if !context.labels.is_empty()
         && let Some(metrics) = codex_otel::global()
     {
-        let mut labels = context.clone();
+        let mut labels = context.labels.clone();
         labels.extend(tags(size));
         labels.push(("observation_reason", reason));
         let _ = metrics.counter_with_analytics_consent(
             "codex.tui.terminal_size",
             /*inc*/ 1,
             &labels,
-            config.analytics_enabled != Some(false),
+            context.analytics_enabled,
         );
     }
 }

@@ -840,7 +840,7 @@ impl Tui {
             shortcut_hud_area: None,
             draw_tx,
             event_broker: Arc::new(event_broker),
-            terminal_size_tags: Vec::new(),
+            terminal_size_tags: Default::default(),
             terminal,
             pending_history_lines: vec![],
             clear_on_draw: None,

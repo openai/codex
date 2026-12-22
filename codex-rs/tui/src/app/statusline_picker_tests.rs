@@ -148,7 +148,7 @@ async fn statusline_picker_disconnect_leaves_the_item_editor_open() -> anyhow::R
 async fn discovery_batch_keeps_the_highlight() -> anyhow::Result<()> {
     let (mut app, owner, _commands, _events) = picker().await?;
     let collector = Collector::new();
-    app.statusline_metrics = collector.metrics(&mut app.config);
+    app.statusline_metrics = collector.metrics();
     let calendar = advertised("work", "calendar", "ui://work/day");
     app.local_settings.tui.status_line_provider =
         Some(Box::new(StatusLineSelection::Mcp((&calendar.id).into())));
@@ -223,7 +223,7 @@ async fn discovery_only_starts_a_reader_on_explicit_selection() -> anyhow::Resul
     let (mut app, mut owner, _requests, mut events) = picker().await?;
     let mut tui = make_test_tui()?;
     let collector = Collector::new();
-    app.statusline_metrics = collector.metrics(&mut app.config);
+    app.statusline_metrics = collector.metrics();
     let thread = ThreadId::new();
     let cwd = app.config.cwd.to_path_buf();
     app.configure_test_session(test_thread_session(thread, cwd));

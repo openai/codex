@@ -431,6 +431,7 @@ impl App {
         mut config: Config,
         local_settings: crate::local_settings::LocalSettings,
         statusline_metrics: crate::statusline_metrics::StatuslineMetrics,
+        log_user_prompt: bool,
         launch_cwd: PathBuf,
         backend_preference_context: backend_selection::BackendPreferenceContext,
         cli_kv_overrides: Vec<(String, TomlValue)>,
@@ -865,7 +866,7 @@ impl App {
             bootstrap.account_email.clone(),
             auth_mode,
             codex_login::default_client::originator().value,
-            config.otel.log_user_prompt,
+            log_user_prompt,
             user_agent(),
             serde_json::from_value(serde_json::json!("cli"))
                 .unwrap_or_else(|err| panic!("cli session source should deserialize: {err}")),
@@ -1975,9 +1976,7 @@ See the Codex keymap documentation for supported actions and examples."
                 // The screen cache is physical geometry, not the inline viewport. This also
                 // notices the final size after returning from a standalone nested screen.
                 let size = tui.terminal.last_known_screen_size;
-                if !crate::terminal_size_telemetry::enabled(&app.config)
-                    || app.terminal_size_tags.is_empty()
-                {
+                if app.terminal_size_tags.labels.is_empty() {
                     pending_resize = None;
                     settled_size_tags = crate::terminal_size_telemetry::tags(size);
                 } else if size != last_screen_size {
@@ -2416,7 +2415,6 @@ See the Codex keymap documentation for supported actions and examples."
                     }
                     Some(_) = deadline(pending_resize.map(|(_, at)| at)) => {
                         if let Some((expected, _)) = pending_resize.take()
-                            && crate::terminal_size_telemetry::enabled(&app.config)
                         {
                             let actual = crate::terminal_size_telemetry::read_size();
                             if actual != expected {
@@ -2424,7 +2422,7 @@ See the Codex keymap documentation for supported actions and examples."
                             } else {
                                 let tags = crate::terminal_size_telemetry::tags(actual);
                                 if tags != settled_size_tags {
-                                    crate::terminal_size_telemetry::record(&app.terminal_size_tags, &app.config, "resize", actual);
+                                    crate::terminal_size_telemetry::record(&app.terminal_size_tags, "resize", actual);
                                 }
                                 settled_size_tags = tags;
                             }

@@ -139,13 +139,11 @@ async fn statusline_reader_waits_for_the_displayed_thread_and_keeps_its_result()
         step: ReadStep::Finished(server.backend_id(), Ok(UiTree(root))),
     };
     let collector = Collector::new();
-    let mut app_config = chat.config.clone();
-    let metrics = collector.metrics(&mut app_config);
+    let metrics = collector.metrics();
     chat.handle_statusline_read(
         finish(token, Some(UiNode::String("Ready".into()))),
         &server,
         &metrics,
-        &app_config,
     )
     .await;
     chat.refresh_status_line();
@@ -154,7 +152,7 @@ async fn statusline_reader_waits_for_the_displayed_thread_and_keeps_its_result()
     Initializing status line…
     Ready
     ");
-    chat.handle_statusline_read(finish(token, /*root*/ None), &server, &metrics, &app_config)
+    chat.handle_statusline_read(finish(token, /*root*/ None), &server, &metrics)
         .await;
     chat.refresh_status_line();
     assert_eq!(footer(&chat).as_deref(), Some(""));
@@ -168,7 +166,7 @@ async fn statusline_reader_waits_for_the_displayed_thread_and_keeps_its_result()
     chat.read_only_history = false;
     chat.refresh_status_line();
     let [resumed] = read_events(&mut rx).try_into().unwrap();
-    chat.handle_statusline_read(finish(token, /*root*/ None), &server, &metrics, &app_config)
+    chat.handle_statusline_read(finish(token, /*root*/ None), &server, &metrics)
         .await;
     assert_eq!(footer(&chat).as_deref(), Some("Initializing status line…"));
     let token = resumed.token;
@@ -184,7 +182,6 @@ async fn statusline_reader_waits_for_the_displayed_thread_and_keeps_its_result()
         finish(token, Some(UiNode::String("old workspace".into()))),
         &server,
         &metrics,
-        &app_config,
     )
     .await;
     let [replacement] = read_events(&mut rx).try_into().unwrap();
@@ -196,7 +193,6 @@ async fn statusline_reader_waits_for_the_displayed_thread_and_keeps_its_result()
         ),
         &server,
         &metrics,
-        &app_config,
     )
     .await;
     let previous = chat.statusline_read.as_ref().unwrap().cancel.clone();
@@ -219,7 +215,6 @@ async fn statusline_reader_waits_for_the_displayed_thread_and_keeps_its_result()
         finish(token, Some(UiNode::String("retired".into()))),
         &server,
         &metrics,
-        &app_config,
     )
     .await;
     assert_eq!(footer(&chat).as_deref(), Some("Initializing status line…"));
@@ -231,7 +226,6 @@ const URI: &str = "ui://fixture/status";
 
 struct Reader {
     collector: Collector,
-    app_config: Config,
     metrics: StatuslineMetrics,
     chat: ChatWidget,
     owner: AppServerSession,
@@ -257,11 +251,9 @@ impl Reader {
             })));
         chat.refresh_status_line();
         let collector = Collector::new();
-        let mut app_config = chat.config.clone();
-        let metrics = collector.metrics(&mut app_config);
+        let metrics = collector.metrics();
         let mut reader = Self {
             collector,
-            app_config,
             metrics,
             chat,
             owner,
@@ -274,7 +266,7 @@ impl Reader {
 
     async fn handle(&mut self, event: StatuslineReadEvent) {
         self.chat
-            .handle_statusline_read(event, &self.owner, &self.metrics, &self.app_config)
+            .handle_statusline_read(event, &self.owner, &self.metrics)
             .await;
     }
 

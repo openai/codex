@@ -48,11 +48,8 @@ impl App {
             (Builtin(_), Builtin(_)) | (Mcp(_), Mcp(_)) => None,
         };
         if let Some(change) = change {
-            self.statusline_metrics.record(
-                &self.config,
-                "codex.statusline.provider_changed",
-                &[("change", change)],
-            );
+            self.statusline_metrics
+                .record("codex.statusline.provider_changed", &[("change", change)]);
         }
         self.local_settings.tui.status_line_provider = Some(Box::new(provider.clone()));
         self.chat_widget.local_settings.tui.status_line_provider = Some(Box::new(provider));

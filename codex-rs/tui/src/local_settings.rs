@@ -151,18 +151,30 @@ impl LocalSettings {
                 .is_some();
         }
         self.tui.animations &= system_motion == crate::motion::MotionMode::Animated;
-        let mut audio = toml::Value::Table(Default::default());
-        for layer in layers.layers_low_to_high() {
-            if !matches!(layer.name, codex_config::ConfigLayerSource::Project { .. })
-                && let Some(value) = layer.config.get("audio")
-            {
-                codex_config::merge_toml_values(&mut audio, value);
-            }
-        }
-        self.audio = audio
+        self.audio = host_settings(layers, "audio")
             .try_into()
             .map_err(|error: toml::de::Error| format!("Invalid machine audio settings: {error}"));
     }
+}
+
+fn host_settings(layers: &ConfigLayerStack, key: &str) -> toml::Value {
+    let mut settings = toml::Value::Table(Default::default());
+    for layer in layers.layers_low_to_high() {
+        if !matches!(layer.name, codex_config::ConfigLayerSource::Project { .. })
+            && let Some(value) = layer.config.get(key)
+        {
+            codex_config::merge_toml_values(&mut settings, value);
+        }
+    }
+    settings
+}
+
+/// TUI consent lasts for the process. A repository cannot opt the user in or out.
+pub(crate) fn launch_analytics_enabled(layers: &ConfigLayerStack) -> std::io::Result<Option<bool>> {
+    let settings: codex_config::types::AnalyticsConfigToml = host_settings(layers, "analytics")
+        .try_into()
+        .map_err(std::io::Error::other)?;
+    Ok(settings.enabled)
 }
 
 fn custom_notification_filters(layers: &ConfigLayerStack) -> bool {

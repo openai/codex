@@ -5,6 +5,23 @@
 
 use super::*;
 
+pub(super) fn build_tui_otel_provider(
+    config: &Config,
+    analytics_enabled: Option<bool>,
+) -> std::result::Result<Option<codex_otel::OtelProvider>, Box<dyn std::error::Error>> {
+    // The shared initializer reads consent from Config. Keep the embedded server's copy intact.
+    let mut config = std::borrow::Cow::Borrowed(config);
+    if config.analytics_enabled != analytics_enabled {
+        config.to_mut().analytics_enabled = analytics_enabled;
+    }
+    codex_app_server_client::build_otel_provider(
+        &config,
+        env!("CARGO_PKG_VERSION"),
+        /*service_name_override*/ None,
+        /*default_analytics_enabled*/ true,
+    )
+}
+
 // Preserve embedded storage failures so the CLI can show diagnostic guidance.
 fn startup_io_error(err: color_eyre::Report) -> std::io::Error {
     err.downcast::<std::io::Error>()
@@ -788,6 +805,8 @@ pub(super) async fn run_main_inner(
         daemon_exclusion = Some(daemon_startup::WSL_DRVFS_EXCLUSION);
     }
     let mut managed_daemon = false;
+    let analytics_enabled =
+        crate::local_settings::launch_analytics_enabled(&config.config_layer_stack)?;
     let mut daemon_start = None;
     if auto_start_daemon && daemon_exclusion.is_none() {
         let output = startup_draft
@@ -799,7 +818,7 @@ pub(super) async fn run_main_inner(
                     codex_app_server_daemon::start_with_features_classified(&Default::default())
                         .await;
                 if result.is_err() {
-                    daemon_telemetry::record_start(&config, &result).await;
+                    daemon_telemetry::record_start(&config, analytics_enabled, &result).await;
                 }
                 match result.map_err(|err| err.error) {
                     Ok(output) => Ok(Some(output)),
@@ -870,7 +889,11 @@ pub(super) async fn run_main_inner(
     };
     if let Some(result) = daemon_start {
         startup_draft
-            .run_until(daemon_telemetry::record_start(&config, &result))
+            .run_until(daemon_telemetry::record_start(
+                &config,
+                analytics_enabled,
+                &result,
+            ))
             .await?;
     }
     let daemon_startup_warning = elevated_warning
@@ -899,12 +922,7 @@ pub(super) async fn run_main_inner(
 
     let otel_originator = originator().value;
     let otel = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        codex_app_server_client::build_otel_provider(
-            &config,
-            env!("CARGO_PKG_VERSION"),
-            /*service_name_override*/ None,
-            /*default_analytics_enabled*/ true,
-        )
+        build_tui_otel_provider(&config, analytics_enabled)
     })) {
         Ok(Ok(otel)) => otel,
         Ok(Err(e)) => {
@@ -935,7 +953,8 @@ pub(super) async fn run_main_inner(
         .and_then(codex_otel::OtelProvider::metrics)
         .cloned();
     let statusline_metrics = crate::statusline_metrics::StatuslineMetrics::new(
-        &config,
+        &config.otel,
+        analytics_enabled,
         metrics.clone(),
         &otel_originator,
     );
@@ -957,7 +976,7 @@ pub(super) async fn run_main_inner(
         (AppServerTarget::Embedded, None) => "auto_start_disabled",
     };
     let daemon_settings = if metrics.is_some() {
-        codex_app_server_daemon::telemetry::settings_tags(&config.codex_home)
+        codex_app_server_daemon::telemetry::settings_tags(&local_settings.codex_home)
             .await
             .to_vec()
     } else {
@@ -984,10 +1003,9 @@ pub(super) async fn run_main_inner(
         startup_draft::StartupDraftSessionAction::New
         | startup_draft::StartupDraftSessionAction::NewWhileRunning => "tui",
     };
-    let analytics_enabled = config.analytics_enabled;
     let launch_telemetry = move |app_server_mode| {
         let Some(metrics) = metrics else {
-            return Vec::new();
+            return crate::terminal_size_telemetry::LaunchTags::default();
         };
         let (terminal_name, multiplexer) = crate::terminal_capabilities::telemetry_labels();
         launch_tags.extend([
@@ -1040,7 +1058,10 @@ pub(super) async fn run_main_inner(
             );
         }
         launch_tags.retain(|(key, _)| !matches!(*key, "terminal_columns" | "terminal_rows"));
-        launch_tags
+        crate::terminal_size_telemetry::LaunchTags {
+            labels: launch_tags,
+            analytics_enabled: analytics_enabled != Some(false),
+        }
     };
     let launch_telemetry = daemon_telemetry::Launch(Some(launch_telemetry));
 
@@ -1183,6 +1204,7 @@ pub(super) async fn run_main_inner(
         config,
         local_settings,
         statusline_metrics,
+        analytics_enabled,
         manually_selected_oss_provider,
         overrides,
         cli_kv_overrides,

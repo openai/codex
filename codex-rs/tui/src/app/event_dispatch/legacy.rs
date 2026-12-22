@@ -135,7 +135,7 @@ impl App {
                 }
             }
             AppEvent::StatuslineRead(event) => {
-                self.thread_views.current_mut().chat_widget.handle_statusline_read(event, app_server, &self.statusline_metrics, &self.config).await;
+                self.thread_views.current_mut().chat_widget.handle_statusline_read(event, app_server, &self.statusline_metrics).await;
             }
             AppEvent::OlderThreadHistoryLoaded { key, cursor, result } => {
                 if key.backend_id != app_server.backend_id() {

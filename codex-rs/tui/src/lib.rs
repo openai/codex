@@ -1274,6 +1274,7 @@ async fn run_ratatui_app(
     initial_config: Config,
     mut local_settings: LocalSettings,
     statusline_metrics: statusline_metrics::StatuslineMetrics,
+    analytics_enabled: Option<bool>,
     manually_selected_oss_provider: Option<String>,
     overrides: ConfigOverrides,
     cli_kv_overrides: Vec<(String, toml::Value)>,
@@ -1350,6 +1351,7 @@ async fn run_ratatui_app(
     let requirements = initial_config.config_layer_stack.requirements_toml();
     let launch_home = requirements.sqlite_home.clone();
     let launch_logs = requirements.log_dir.clone();
+    let log_user_prompt = initial_config.otel.log_user_prompt;
     let launch_cwd = initial_config.cwd.clone();
     let launch_storage = initial_config.sqlite_config().clone();
     let (mut connected_client, network_policy) = connection.unzip();
@@ -2208,6 +2210,7 @@ async fn run_ratatui_app(
             crate::legacy_core::config::StatsigHostIdentity::LocalAccount
         };
         let mut config = config.clone();
+        config.analytics_enabled = analytics_enabled;
         if app_server_target == AppServerTarget::Cloud {
             codex_app_server_client::EmbeddedNetworkPolicy::default().activate(&mut config);
         }
@@ -2220,8 +2223,7 @@ async fn run_ratatui_app(
 
     let display = &local_settings.tui;
     // Count launches that reach final config resolution, regardless of screen policy.
-    if config.analytics_enabled != Some(false)
-        && config.otel.metrics_exporter != codex_config::types::OtelExporterKind::None
+    if tui.terminal_size_tags.analytics_enabled
         && let Some(metrics) = codex_otel::global()
     {
         let _ = metrics.counter(
@@ -2519,6 +2521,7 @@ async fn run_ratatui_app(
         config,
         local_settings,
         statusline_metrics,
+        log_user_prompt,
         current_cwd.to_path_buf(),
         backend_preference_context,
         cli_kv_overrides.clone(),

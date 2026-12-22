@@ -2381,8 +2381,7 @@ impl App {
 
     pub(super) fn handle_thread_event_now(&mut self, event: ThreadBufferedEvent) {
         // Replay has its own handler; suppress repeated notifications for the current turn.
-        if crate::terminal_size_telemetry::enabled(&self.config)
-            && !self.terminal_size_tags.is_empty()
+        if !self.terminal_size_tags.labels.is_empty()
             && let ThreadBufferedEvent::Notification(notification) = &event
             && let ServerNotification::TurnStarted(started) = notification.as_ref()
             && self
@@ -2392,7 +2391,6 @@ impl App {
         {
             crate::terminal_size_telemetry::record(
                 &self.terminal_size_tags,
-                &self.config,
                 "turn_start",
                 crate::terminal_size_telemetry::read_size(),
             );

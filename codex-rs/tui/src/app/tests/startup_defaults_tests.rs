@@ -35,6 +35,7 @@ pub(super) async fn run_startup_for_test(
         config.clone(),
         local_settings,
         Default::default(),
+        config.otel.log_user_prompt,
         config.cwd.to_path_buf(),
         backend_selection::BackendPreferenceContext::new(
             &config,
