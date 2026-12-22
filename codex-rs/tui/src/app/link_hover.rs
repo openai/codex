@@ -107,6 +107,9 @@ impl App {
             return None;
         }
         let view = self.link_view_at(mouse)?;
+        if view.has_selection_range() {
+            return None;
+        }
         let destination = view.reader_link_at(point.x, point.y)?;
         Some((view.link_areas_at(point), Some(destination)))
     }
@@ -115,19 +118,23 @@ impl App {
         let Some((areas, link)) = self.hover_target_areas(Some(mouse), frame.buffer) else {
             return;
         };
-        let point = Position::new(mouse.column, mouse.row);
-        if link.is_none() || painted_link(frame.buffer, point).is_some() {
-            for &area in &areas {
+        let Some(destination) = link else {
+            for area in areas {
                 paint_hover_foreground(area, frame.buffer);
             }
-        } else if let Some(ReaderLink::External(url)) = &link
+            return;
+        };
+        TranscriptView::paint_link_hover(frame.buffer, &areas);
+
+        let point = Position::new(mouse.column, mouse.row);
+        if let ReaderLink::External(url) = &destination
+            && painted_link(frame.buffer, point).is_none()
             && crate::thread_links::thread_id(url).is_none()
         {
             // Internal actions such as “2 replies” have no painted URL to preview.
             return;
         }
 
-        let Some(destination) = link else { return };
         // Leave search, selection and prompt navigation in control of their hints.
         let selection = &self.chat_widget.rendered_selection;
         let view = self.link_view_at(mouse);

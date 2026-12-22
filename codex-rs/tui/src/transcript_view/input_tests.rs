@@ -360,6 +360,37 @@ fn hovering_a_wrapped_link_only_highlights_that_occurrence() {
     }
 }
 
+fn highlighted_text(view: &mut TranscriptView, cells: &[Arc<dyn HistoryCell>]) -> String {
+    let mut buf = Buffer::empty(view.area);
+    let render = || view.render(view.area, &mut buf, cells);
+    crate::terminal_palette::with_test_default_colors(/*colors*/ None, render);
+    let mut text = String::new();
+    for point in buf.area.positions() {
+        let cell = &buf[point];
+        if cell.modifier.contains(Modifier::REVERSED) {
+            text.push_str(cell.symbol());
+        } else if cell.modifier.contains(Modifier::BOLD) && view.raw_link_at(point).is_some() {
+            text.push_str(&format!("[{}]", cell.symbol()));
+        }
+    }
+    crate::terminal_hyperlinks::strip_osc8(&text)
+}
+
+#[test]
+fn select_cursor_stands_out_on_only_the_current_wrapped_link() {
+    use KeyCode::*;
+
+    let url = "https://example.com/notes";
+    let (mut view, cells) = transcript(&format!("See {url}\n\n{url}"), /*width*/ 16);
+    assert!(view.begin_select_mode(&cells));
+    let mut frames = vec![highlighted_text(&mut view, &cells)];
+    for key in [Right, Up, Char('v'), Esc, Char('g')] {
+        view.handle_key(key.into(), &cells);
+        frames.push(highlighted_text(&mut view, &cells));
+    }
+    insta::assert_snapshot!(frames.join(" | "), @"https://exampl[e].com/notes | https://example[.]com/notes | h[t]tps://example.com/notes | t | h[t]tps://example.com/notes | S");
+}
+
 #[test]
 fn select_enter_opens_the_keyboard_cursor_link_unless_text_is_marked() {
     let (mut view, cells) = transcript(
@@ -441,6 +472,8 @@ fn agent_activity_underlines_the_full_wrapped_label() {
         .collect::<Vec<_>>()
         .join("\n");
     insta::assert_snapshot!(picture);
+    assert!(view.begin_select_mode(&cells));
+    insta::assert_snapshot!(highlighted_text(&mut view, &cells), @"`/root/reviewer/verify_the_sidebar_lay[o]ut`");
 }
 
 #[test]
@@ -610,14 +643,17 @@ fn workspace_file_links_show_the_title_with_subtle_hover_and_open_the_same_locat
             .to_string(),
     ];
 
+    let find_hit = (title.x + 1, title.y);
     for (name, point) in [("title", title), ("filename", path)] {
         let mut hovered = idle.clone();
-        view.paint_document_links(&mut hovered, Some(point));
+        hovered[find_hit].modifier.insert(Modifier::REVERSED);
+        TranscriptView::paint_link_hover(&mut hovered, &view.link_areas_at(point));
         observations.push(format!(
-            "{name}: underline={}, hover bold={}, background unchanged={}",
+            "{name}: underline={}, hover reversed={}, background unchanged={}, Find hit={:?}",
             hovered[point].modifier.contains(Modifier::UNDERLINED),
-            hovered[point].modifier.contains(Modifier::BOLD),
+            hovered[point].modifier.contains(Modifier::REVERSED),
             hovered[point].bg == idle[point].bg,
+            hovered[find_hit].modifier,
         ));
         view.handle_mouse(
             mouse(MouseEventKind::Down(MouseButton::Left), point.x, point.y),
@@ -639,9 +675,12 @@ fn workspace_file_links_show_the_title_with_subtle_hover_and_open_the_same_locat
     }
     insta::assert_snapshot!(observations.join("\n"), @"
     • Guide and ./guide.md:3:2
-    title: underline=true, hover bold=true, background unchanged=true
-    filename: underline=false, hover bold=true, background unchanged=true
+    title: underline=true, hover reversed=true, background unchanged=true, Find hit=BOLD | REVERSED
+    filename: underline=false, hover reversed=true, background unchanged=true, Find hit=UNDERLINED | REVERSED
     ");
+    assert!(view.begin_select_mode(&cells));
+    view.handle_key(KeyCode::Char('g').into(), &cells);
+    insta::assert_snapshot!(highlighted_text(&mut view, &cells), @"[G]uide");
 }
 
 #[test]

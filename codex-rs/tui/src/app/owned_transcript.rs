@@ -449,15 +449,6 @@ impl App {
             .mouse
             .filter(|mouse| self.pane_resize.is_none() && !tui.shortcut_hud_contains(*mouse))
             .map(|mouse| (mouse.column, mouse.row).into());
-        let tui_link_position = pointer.filter(|_| {
-            tui.link_hover.mouse.is_some_and(|mouse| {
-                mouse.modifiers.is_empty()
-                    || mouse.modifiers.intersects(
-                        crossterm::event::KeyModifiers::CONTROL
-                            | crossterm::event::KeyModifiers::SUPER,
-                    )
-            })
-        });
         let mut sidebar_targets = Vec::new();
         let sidebar_parent = self.sidebar_parent();
         let center_focused = self.workspace_center_owns_input();
@@ -544,10 +535,6 @@ impl App {
                 .and_then(|id| self.backend_registry.owner(id))
                 .unwrap_or_else(|| self.selected_backend_id());
             let label_style = self.backend_registry.thread_label_style(owner);
-            let link_pointer =
-                tui_link_position.filter(|_| self.chat_widget.no_modal_or_popup_active());
-            self.transcript_view
-                .paint_document_links(frame.buffer, link_pointer);
             if let Some(source) = displayed
                 && let Some(files) = self.local_transcript_files(source)
             {
@@ -606,8 +593,6 @@ impl App {
                                 );
                             },
                         );
-                        peer.transcript_view
-                            .paint_document_links(frame.buffer, link_pointer);
                         if let Some(files) = local_files {
                             let source = panes.passive_thread;
                             peer.transcript_view

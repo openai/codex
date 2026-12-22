@@ -14,6 +14,7 @@ use crossterm::event::KeyEvent;
 use crossterm::event::KeyEventKind;
 use crossterm::event::KeyModifiers;
 use ratatui::buffer::Buffer;
+use ratatui::buffer::CellWidth;
 use ratatui::layout::Rect;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -679,7 +680,17 @@ impl TranscriptView {
                 /*width*/ 1,
                 /*height*/ 1,
             );
-            buf.set_style(area, crate::style::selection_style().not_underlined());
+            let mut cursor = crate::style::selection_style();
+            if !self.is_search_editing() && self.select_cursor_link_in(&visible.layout).is_some() {
+                let point = area.as_position();
+                let areas = self.link_areas_at(point);
+                Self::paint_link_hover(buf, &areas);
+                // The fallback cursor is itself reversed. Keep it opposite its neighbors.
+                if !matches!(areas.as_slice(), [only] if only.width == buf[point].cell_width()) {
+                    cursor = buf[point].style().bold().not_dim().not_reversed();
+                }
+            }
+            buf.set_style(area, cursor.not_underlined());
         }
     }
 

@@ -106,7 +106,7 @@ async fn max_conversation_width_keeps_fullscreen_shell_links_on_continuation_row
     let changed = idle
         .area
         .positions()
-        .filter(|&p| p.y < size.height - 1 && idle[p].fg != hovered[p].fg)
+        .filter(|&p| p.y < size.height - 1 && idle[p].modifier != hovered[p].modifier)
         .map(|p| crate::terminal_hyperlinks::strip_osc8(hovered[p].symbol()))
         .collect::<String>();
     insta::assert_snapshot!(changed, @"https://example.invalid/reports/alpha-bravo-charlie-delta-echo-foxtrot-golf");

@@ -2767,6 +2767,7 @@ async fn fullscreen_composer_remote_images_leave_an_editable_prompt_row() -> Res
 
 #[tokio::test]
 async fn clickable_transcript_foreground_follows_mouse_motion() -> Result<()> {
+    use ratatui::style::Modifier;
     use ratatui::style::Stylize;
 
     let mut app = crate::app::test_support::make_test_app().await;
@@ -2875,12 +2876,16 @@ async fn clickable_transcript_foreground_follows_mouse_motion() -> Result<()> {
                 _ => {}
             }
             for target in area.positions() {
-                assert_ne!(hover[target].fg, rest[target].fg, "{name} at {pointer:?}");
+                assert_ne!(hover[target], rest[target], "{name} at {pointer:?}");
                 let mut hovered_cell = hover[target].clone();
                 hovered_cell.fg = rest[target].fg;
+                hovered_cell.modifier.remove(Modifier::REVERSED);
                 assert_eq!(hovered_cell, rest[target]);
             }
-            if pointer == start {
+            if pointer == start && hover[start].modifier.contains(Modifier::REVERSED) {
+                assert_eq!(hover[start].fg, rest[start].fg);
+                styles.push(format!("{name}: reversed"));
+            } else if pointer == start {
                 styles.push(format!(
                     "{name}: {:?} → {:?}",
                     rest[start].fg, hover[start].fg
