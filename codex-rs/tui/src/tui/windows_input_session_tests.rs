@@ -51,6 +51,22 @@ fn finish(session: &mut InputSession, out: &mut impl Write, mut mode: u32) -> u3
 }
 
 #[test]
+fn exit_restores_reporting_for_the_original_input_reader() {
+    for (initial_mode, expected_mode, expected_output) in [
+        (VT_INPUT, 0x2d8, b"\x1b[?9001h\x1b[?9001h"),
+        (NATIVE, 0xd8, b"\x1b[?9001h\x1b[?9001l"),
+    ] {
+        let mut session = InputSession::new();
+        let mut out = Vec::new();
+        start_framed(&mut session, initial_mode, Enabled, &mut out);
+        let mode = session.reader_mode(/*mode*/ 0xd8);
+        assert_eq!(mode, 0x2d8);
+        assert_eq!(finish(&mut session, &mut out, mode), expected_mode);
+        assert_eq!(out, expected_output);
+    }
+}
+
+#[test]
 fn repeated_setup_keeps_the_first_settings_until_release() {
     let mut session = InputSession::new();
     for (original, interim, expected) in [(NATIVE, VT_INPUT, 0xd8), (VT_INPUT, NATIVE, 0x2d8)] {
@@ -72,6 +88,33 @@ fn repeated_setup_keeps_the_first_settings_until_release() {
         // A second release must leave the next reader's VT setting alone.
         assert_eq!(finish(&mut session, &mut out, interim), interim);
         assert_eq!(out, b"\x1b[?9001h\x1b[?9001h\x1b[?9001l");
+    }
+}
+
+#[test]
+fn failed_picker_reactivation_rolls_back_the_first_reporting_target() {
+    for (initial_mode, reported) in [(NATIVE, Enabled), (VT_INPUT, Disabled)] {
+        let mut session = InputSession::new();
+        let mut out = Vec::new();
+        start_framed(&mut session, initial_mode, reported, &mut out);
+        let result = session.restore(
+            &mut &mut [][..],
+            Some(TerminalHandoff::Picker),
+            /*mouse_active*/ false,
+            |_| Ok(()),
+        );
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::WriteZero);
+
+        // The failed handoff left reporting enabled. Both readers expect it off.
+        session.begin(Some(VT_INPUT), &mut out).unwrap();
+        let result = session.enable(Enabled, &mut out, || {
+            Err(io::ErrorKind::PermissionDenied.into())
+        });
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(out, b"\x1b[?9001h\x1b[?9001h\x1b[?9001h\x1b[?9001l");
+
+        // Rollback succeeded. Cleanup should only need to restore VT input.
+        assert_eq!(finish(&mut session, &mut &mut [][..], NATIVE), initial_mode);
     }
 }
 

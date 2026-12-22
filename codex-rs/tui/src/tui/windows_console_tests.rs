@@ -291,9 +291,9 @@ async fn fullscreen_editor_restores_vt_after_mouse_release() {
 async fn editor_handoff_preserves_partial_paste_and_discards_queued_enter() {
     let test = "editor_handoff_preserves_partial_paste_and_discards_queued_enter";
     let Ok(report) = std::env::var(CHILD_ENV) else {
-        // ConPTY can report 9001 as enabled even before Codex requests it.
-        for (report, restore) in [("1", 'h'), ("2", 'l')] {
-            let output = run_console_test(test, report);
+        // Only an inherited VT reader should get reporting back on after exit.
+        for (case, restore) in [("1", 'l'), ("2", 'l'), ("vt:1", 'h'), ("vt:2", 'l')] {
+            let output = run_console_test(test, case);
             let (first, rest) = output.split_once("editor started").unwrap();
             let (second, exit) = rest.split_once("editor restarted").unwrap();
             let (before_probe, _) = second.split_once("\x1b[?9001$p").unwrap();
@@ -308,9 +308,13 @@ async fn editor_handoff_preserves_partial_paste_and_discards_queued_enter() {
         return;
     };
     let console = InputConsole::new(test).unwrap();
-    // SAFETY: pin the native reader before Codex claims this process's private console.
+    let (original, report) = match report.strip_prefix("vt:") {
+        Some(report) => (0x298, report),
+        None => (0x98, report.as_str()),
+    };
+    // SAFETY: pin the original reader before Codex claims this process's private console.
     assert_ne!(
-        unsafe { SetConsoleMode(console.input.as_raw_handle(), 0x98) },
+        unsafe { SetConsoleMode(console.input.as_raw_handle(), original) },
         0
     );
     super::windows_console::set_input_record_mode().unwrap();
@@ -377,7 +381,7 @@ async fn editor_handoff_preserves_partial_paste_and_discards_queued_enter() {
             assert!(!super::ALTERNATE_SCREEN.is_mouse_active());
             assert_eq!(
                 console_mode(&console.input) & ENABLE_VIRTUAL_TERMINAL_INPUT,
-                0
+                original & ENABLE_VIRTUAL_TERMINAL_INPUT
             );
             writeln!(std::io::stdout(), "editor started")?;
             Ok::<_, std::io::Error>("edited".to_string())

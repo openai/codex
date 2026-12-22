@@ -224,12 +224,19 @@ impl InputSession {
         out: &mut impl Write,
         enable_vt: impl FnOnce() -> io::Result<()>,
     ) -> io::Result<()> {
-        if self.original_vt.is_none() || !matches!(self.reader, Reader::Records) {
+        if !matches!(self.reader, Reader::Records) {
             return Ok(());
         }
+        // ConPTY can report 9001 as enabled for its own transport. Reasserting
+        // it for a native caller makes the next VT app receive raw key reports.
+        let original = match self.original_vt {
+            Some(VirtualTerminalInput::Enabled) => reported,
+            Some(VirtualTerminalInput::Disabled) => Win32InputMode::Disabled,
+            None => return Ok(()),
+        };
         // A failed handoff can leave our own setting visible to the next probe.
         if matches!(self.reporting, Reporting::Unchanged) {
-            self.reporting = Reporting::Restore(reported);
+            self.reporting = Reporting::Restore(original);
         }
         let result = set_reporting(out, Win32InputMode::Enabled).and_then(|()| enable_vt());
         if result.is_ok() {
