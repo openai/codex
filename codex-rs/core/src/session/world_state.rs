@@ -313,14 +313,19 @@ impl Session {
                     .get_agent_path()
                     .unwrap_or_else(codex_protocol::AgentPath::root),
                 window_ids,
-                step_context.token_budget.as_ref(),
+                step_context,
             ));
         }
         let guidance = step_context
             .token_budget
             .as_ref()
             .and_then(|config| config.guidance_message.as_deref())
-            .filter(|_| token_budget_enabled);
+            .filter(|_| token_budget_enabled)
+            // Catalog recovery instructions assume History access. Keep custom prompts intact.
+            .filter(|_| {
+                !turn_context.use_model_token_budget_defaults
+                    || turn_context.config.tool_registry.history != Some(false)
+            });
         world_state.add_section(ContextWindowGuidanceState::new(guidance));
         let realtime = &step_context.realtime;
         world_state.add_section(RealtimeState::new(

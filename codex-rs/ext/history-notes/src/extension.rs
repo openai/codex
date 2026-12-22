@@ -6,6 +6,8 @@ use codex_analytics::AnalyticsEventsClient;
 use codex_analytics::ThreadHintStatus;
 use codex_analytics::ThreadHintStatusEvent;
 use codex_core::config::Config;
+use codex_core::config::HistoryNotesConfig;
+use codex_core::config::RecentNotes;
 use codex_extension_api::ConfigContributor;
 use codex_extension_api::ContentItemKind;
 use codex_extension_api::ContextContributor;
@@ -61,13 +63,10 @@ impl HistoryNotesExtension {
     }
 }
 
-fn backend_if_enabled(thread: &ExtensionData, step: &ExtensionData) -> Option<HttpBackend> {
-    if !step.get::<Config>()?.history_notes_enabled() {
-        return None;
-    }
-    thread
-        .get::<HttpBackend>()
-        .map(|backend| backend.for_step(step))
+pub(crate) fn selection(step: &ExtensionData) -> HistoryNotesConfig {
+    step.get::<Config>()
+        .map(|config| config.history_notes())
+        .unwrap_or_default()
 }
 
 impl ThreadLifecycleContributor<Config> for HistoryNotesExtension {
@@ -109,8 +108,14 @@ impl ContextContributor for HistoryNotesExtension {
         step_store: &'a ExtensionData,
     ) -> ExtensionFuture<'a, Vec<PromptFragment>> {
         Box::pin(async move {
-            let Some(backend) = backend_if_enabled(thread_store, step_store) else {
+            let Some(backend) = thread_store.get::<HttpBackend>() else {
                 return Vec::new();
+            };
+            let backend = match selection(step_store).recent_notes {
+                RecentNotes::None => return Vec::new(),
+                // The unversioned endpoint returns metadata only.
+                RecentNotes::Names => backend.as_ref().clone(),
+                RecentNotes::Content => backend.for_step(step_store),
             };
             let hint_limit = if backend.uses_harness_contract() {
                 MAX_THREAD_HINT_BYTES + MAX_NOTE_CONTENT_BYTES
@@ -166,8 +171,10 @@ impl ToolContributor for HistoryNotesExtension {
         thread: &ExtensionData,
         step: &ExtensionData,
     ) -> Vec<Executor> {
-        let backend = backend_if_enabled(thread, step);
-        history_notes_tools(backend.as_ref(), Some(step))
+        let Some(backend) = thread.get::<HttpBackend>() else {
+            return Vec::new();
+        };
+        history_notes_tools(&backend.for_step(step), selection(step), step)
     }
 }
 

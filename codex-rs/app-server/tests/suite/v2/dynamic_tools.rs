@@ -90,7 +90,9 @@ async fn isolated_dynamic_tools_skip_home_instructions_on_fresh_threads() -> Res
     let home = TempDir::new()?;
     MockResponsesConfig::new(&server.uri())
         .enable_feature(Feature::DeferredExecutor)
+        .disable_feature(Feature::TokenBudget)
         .with_root_config(r#"compact_prompt = "Ambient compaction marker""#)
+        .with_extra_config("[tools]\nhistory = true\nnotes = { enabled = true, recent = 'names' }")
         .write(home.path())?;
     std::fs::write(home.path().join("AGENTS.md"), "Ambient instruction marker")?;
     let workspace = TempDir::new()?;
@@ -277,6 +279,8 @@ async fn isolated_dynamic_tools_skip_home_instructions_on_fresh_threads() -> Res
     assert_eq!(requests.len(), 3);
     for request in &requests {
         assert!(!request.body_contains_text("<environment_context>"));
+        assert!(request.thread_hints().is_empty());
+        assert!(request.turn_metadata_header()["history_ingest_requested"].is_null());
     }
     assert_eq!(
         requests[0].message_input_texts("developer"),

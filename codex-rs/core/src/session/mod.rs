@@ -5987,7 +5987,8 @@ impl Session {
         {
             // Keep the legacy bridge hint when native Notes is disabled. A failed
             // native request must not fall back to the bridge.
-            if !turn_context.config.history_notes_enabled()
+            if !turn_context.config.history_notes().notes
+                && turn_context.config.tool_registry.notes == Default::default()
                 && let Some((text, source_tool_namespace)) = self
                     .services
                     .mcp_runtime
@@ -6030,7 +6031,7 @@ impl Session {
                         .get_agent_path()
                         .unwrap_or_else(codex_protocol::AgentPath::root),
                     auto_compact_window_ids,
-                    step_context.token_budget.as_ref(),
+                    step_context,
                 )
                 .render_with_hints(context_window_hints),
             );

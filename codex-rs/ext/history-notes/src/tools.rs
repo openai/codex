@@ -15,6 +15,7 @@ use crate::requests::NotesReadFile;
 use crate::requests::NotesSearchContents;
 use crate::requests::NotesWriteFile;
 use crate::responses;
+use codex_core::config::HistoryNotesConfig;
 use codex_extension_api::ExtensionData;
 use codex_extension_api::FunctionCallError;
 use codex_extension_api::ResponsesApiTool;
@@ -64,22 +65,26 @@ macro_rules! register_tools {
         })+)+
 
         pub(crate) fn history_notes_tools<B>(
-            backend: Option<&B>,
-            step: Option<&ExtensionData>,
+            backend: &B,
+            selection: HistoryNotesConfig,
+            step: &ExtensionData,
         ) -> Vec<Executor>
         where
             $($(B: Handle<$request>,)+)+
         {
-            let Some(backend) = backend else { return Vec::new() };
-            $(let $catalog = step.and_then(ExtensionData::get::<$messages>);)+
-            vec![$($(Arc::new(HistoryNotesTool::<$request, B> {
-                request: PhantomData,
-                backend: backend.clone(),
-                spec: tool_spec::<$request, <B as Handle<$request>>::Output>(
-                    $catalog.as_deref().and_then(|messages| messages.namespace_description.as_deref()),
-                    $catalog.as_deref().and_then(|messages| messages.$name.as_ref()),
-                ),
-            }) as Executor,)+)+]
+            let mut executors: Vec<Executor> = Vec::new();
+            $(if selection.$catalog {
+                let $catalog = step.get::<$messages>();
+                $(executors.push(Arc::new(HistoryNotesTool::<$request, B> {
+                    request: PhantomData,
+                    backend: backend.clone(),
+                    spec: tool_spec::<$request, <B as Handle<$request>>::Output>(
+                        $catalog.as_deref().and_then(|messages| messages.namespace_description.as_deref()),
+                        $catalog.as_deref().and_then(|messages| messages.$name.as_ref()),
+                    ),
+                }));)+
+            })+
+            executors
         }
     };
 }

@@ -48,6 +48,20 @@ const NATIVE_TOOLS: [(&str, &str, &[&str]); 2] = [
     ),
 ];
 
+fn harness_budget() -> ModelTokenBudgetConfig {
+    ModelTokenBudgetConfig {
+        enabled: true,
+        use_history_notes_extension: true,
+        history_notes_tools_in_code_mode: false,
+        history_notes_api_version: Some("harness_v1".to_string()),
+        reminder_threshold_tokens: 6_144,
+        reminder_message_template: "{n_remaining} tokens remain.".into(),
+        guidance_message: "Save state before resetting context.".into(),
+        auto_compact_fallback_prompt: "Save important state.".into(),
+        auto_compact_fallback_buffer_tokens: 16_384,
+    }
+}
+
 fn hosted_history() -> TestCodexBuilder {
     let auth = CodexAuth::Headers(AuthHeaders::new(HeaderMap::new()));
     let mut extensions = ExtensionRegistryBuilder::<Config>::new();
@@ -298,15 +312,8 @@ text("saved " + saved.new_line_count);
             model.tool_mode = Some(ToolMode::CodeMode);
             model.model_messages.get_or_insert_default().token_budget =
                 Some(ModelTokenBudgetConfig {
-                    enabled: true,
-                    use_history_notes_extension: true,
                     history_notes_tools_in_code_mode: true,
-                    history_notes_api_version: Some("harness_v1".to_string()),
-                    reminder_threshold_tokens: 6_144,
-                    reminder_message_template: "{n_remaining} tokens remain.".into(),
-                    guidance_message: "Save state before resetting context.".into(),
-                    auto_compact_fallback_prompt: "Save important state.".into(),
-                    auto_compact_fallback_buffer_tokens: 16_384,
+                    ..harness_budget()
                 });
         })
         .build_with_auto_env(&server)
@@ -345,5 +352,83 @@ text("saved " + saved.new_line_count);
             .rewrite_known_segments()
             .include_request_settings(),
     ));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tools_and_recent_notes_are_independent() -> Result<(), Box<dyn std::error::Error>> {
+    check_tool_selection(/*rollover*/ true).await
+}
+
+async fn check_tool_selection(rollover: bool) -> Result<(), Box<dyn std::error::Error>> {
+    for (history, notes) in [(false, false), (true, false), (false, true), (true, true)] {
+        for recent in ["none", "names", "content"] {
+            let preload = recent != "none";
+            let server = responses::start_mock_server().await;
+            Mock::given(method("POST"))
+                .and(path("/v1/alpha/notes/v2/thread_hint"))
+                .respond_with(|request: &wiremock::Request| {
+                    let text = match request.headers.get("x-codex-memento-version") {
+                        Some(value) if value == "harness_v1" => {
+                            "Recent notes: checkpoint (note body)"
+                        }
+                        None => "Recent notes: checkpoint",
+                        Some(other) => panic!("unexpected version {other:?}"),
+                    };
+                    ResponseTemplate::new(200).set_body_json(json!({"text": text}))
+                })
+                .expect(u64::from(preload))
+                .mount(&server)
+                .await;
+            let settings = format!(
+                "features.token_budget = {rollover}\n\
+                 [tools]\n\
+                 history = {history}\n\
+                 notes = {{ enabled = {notes}, recent = '{recent}' }}\n"
+            );
+            let home = Arc::new(tempfile::tempdir()?);
+            std::fs::write(home.path().join("config.toml"), settings)?;
+            let test = hosted_history()
+                .with_model_info_override("gpt-5.5", |model| {
+                    model.model_messages.get_or_insert_default().token_budget =
+                        Some(harness_budget());
+                })
+                .with_home(home)
+                .with_config(|config| {
+                    config.model_context_window = Some(100_000);
+                })
+                .build_with_auto_env(&server)
+                .await?;
+            let mock = responses::mount_sse_once(&server, responses::sse_completed("done")).await;
+            test.submit_text_turn("Inspect the checkpoint.").await?;
+            let request = mock.single_request();
+            let metadata = request.turn_metadata_header();
+            let body = request.body_json();
+            let tools = body["tools"].as_array().ok_or("missing tools")?;
+            let has = |name: &str| tools.iter().any(|tool| tool["name"] == name);
+            assert_eq!(
+                (
+                    has("history"),
+                    has("notes"),
+                    has("new_context"),
+                    metadata["history_ingest_requested"].as_bool()
+                ),
+                (history, notes, rollover, history.then_some(true))
+            );
+            let hints = request.thread_hints();
+            assert_eq!(hints.len(), usize::from(history || notes || preload));
+            assert_eq!(
+                hints
+                    .iter()
+                    .any(|hint| hint.contains("Recent notes: checkpoint")),
+                preload
+            );
+            assert_eq!(
+                hints.iter().any(|hint| hint.contains("note body")),
+                recent == "content"
+            );
+            server.verify().await;
+        }
+    }
     Ok(())
 }

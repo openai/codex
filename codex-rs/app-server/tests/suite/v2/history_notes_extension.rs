@@ -205,25 +205,17 @@ async fn app_server_uses_configured_notes_backend_for_context_window_hints(
         })
         .count();
     assert_eq!(bridge_calls, usize::from(!use_history_notes_extension));
-    let developer_messages: Vec<_> = request
-        .message_input_text_groups("developer")
-        .into_iter()
-        .map(|parts| parts.concat())
-        .collect();
-    let context_window = developer_messages
-        .iter()
-        .find(|text| text.contains("<context_window>"))
-        .expect("context-window developer message");
-    let window_body = context_window
-        .split_once("<context_window>")
-        .expect("opening tag")
-        .1
-        .split_once("</context_window>")
-        .expect("closing tag")
-        .0;
+    let hints = request.thread_hints();
+    assert_eq!(hints.len(), usize::from(use_history_notes_extension));
     assert_eq!(
-        window_body.contains(THREAD_HINT),
+        hints.iter().any(|hint| hint.contains(THREAD_HINT)),
         use_history_notes_extension && hint_status == 200 && !hint_text.is_empty(),
+    );
+    assert!(
+        !request
+            .message_input_texts("developer")
+            .join("")
+            .contains(THREAD_HINT)
     );
     assert!(!input.iter().any(|item| {
         item["type"] == "function_call"

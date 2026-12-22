@@ -37,6 +37,12 @@ pub(super) fn apply_experimental_context(
         || !auth.is_some_and(|auth| {
             experimental_context_is_eligible(auth.auth_mode(), auth.account_plan_type())
         })
+        || config
+            .config_layer_stack
+            .effective_config()
+            .get("features")
+            .and_then(|features| features.get("token_budget"))
+            .is_some_and(|value| value.get("enabled").unwrap_or(value).as_bool() == Some(false))
         || config.features.enable(Feature::TokenBudget).is_err()
         || !config.features.enabled(Feature::TokenBudget)
     {

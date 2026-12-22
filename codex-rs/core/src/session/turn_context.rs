@@ -1216,6 +1216,7 @@ impl Session {
         }
         let use_model_token_budget_defaults = self.isolation != SessionIsolation::Explicit
             && per_turn_config.features.enabled(Feature::TokenBudget)
+            && per_turn_config.tool_registry.notes.enabled != Some(false)
             && !has_explicit_settings(&per_turn_config);
         let mut configured_token_budget = per_turn_config.token_budget.take();
         // Both the config layers and the model catalog can supply instruction text.

@@ -400,6 +400,19 @@ impl ResponsesRequest {
             .collect()
     }
 
+    pub fn thread_hints(&self) -> Vec<String> {
+        self.inputs_of_type("function_call_output")
+            .into_iter()
+            .filter(|item| item["namespace"] == "agent" && item["name"] == "thread_hint")
+            .map(|item| {
+                item["output"]
+                    .as_str()
+                    .expect("thread hint text")
+                    .to_owned()
+            })
+            .collect()
+    }
+
     pub fn function_call_output(&self, call_id: &str) -> Value {
         self.call_output(call_id, "function_call_output")
     }
@@ -415,9 +428,7 @@ impl ResponsesRequest {
     pub fn call_output(&self, call_id: &str, call_type: &str) -> Value {
         self.input()
             .iter()
-            .find(|item| {
-                item.get("type").unwrap() == call_type && item.get("call_id").unwrap() == call_id
-            })
+            .find(|item| item["type"] == call_type && item["call_id"] == call_id)
             .cloned()
             .expect("function call output item not found in request")
     }
@@ -486,6 +497,11 @@ impl ResponsesRequest {
             .get(name)
             .and_then(|v| v.to_str().ok())
             .map(str::to_string)
+    }
+
+    pub fn turn_metadata_header(&self) -> Value {
+        let header = self.header("x-codex-turn-metadata").expect("turn metadata");
+        serde_json::from_str(&header).expect("valid turn metadata")
     }
 
     pub fn path(&self) -> String {

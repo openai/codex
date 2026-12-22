@@ -1,11 +1,11 @@
 use super::ContextualUserFragment;
 use super::world_state::PreviousSectionState;
 use super::world_state::WorldStateSection;
-use crate::config::TokenBudgetConfig;
 use crate::context::world_state::Placement;
 use crate::context::world_state::SectionTransition;
 use crate::context::world_state::WorldStateUpdate;
 use crate::context::world_state::WorldStateUpdateContent;
+use crate::session::step_context::StepContext;
 use crate::state::AutoCompactWindowIds;
 use codex_context_fragments::AnnotatedContent;
 use codex_context_fragments::message_from_parts;
@@ -31,12 +31,16 @@ impl TokenBudgetContext {
     pub(crate) fn new(
         agent_path: AgentPath,
         ids: AutoCompactWindowIds,
-        token_budget: Option<&TokenBudgetConfig>,
+        step: &StepContext,
     ) -> Self {
         Self {
             agent_path,
             ids,
-            as_tool_output: token_budget.is_some_and(|budget| budget.context_window_as_tool_output),
+            as_tool_output: step.turn.config.history_notes().enabled()
+                || step
+                    .token_budget
+                    .as_ref()
+                    .is_some_and(|budget| budget.context_window_as_tool_output),
         }
     }
 

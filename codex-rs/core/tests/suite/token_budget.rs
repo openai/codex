@@ -299,18 +299,26 @@ async fn token_budget_guidance_precedes_standalone_context_window(
         "permissions.instructions",
         "tools.deferred_namespaces",
     ]));
-    assert!(request.has_content_kinds(&["token_budget.context_window"; 3]));
-    let developer_texts = request.message_input_texts("developer");
-    let context_window_index = developer_texts
+    let input = request.input();
+    let context_window_index = input
         .iter()
-        .position(|text| text.starts_with(CONTEXT_WINDOW_OPEN_TAG))
+        .position(|item| {
+            item["name"] == "thread_hint"
+                || item["content"][0]["text"]
+                    .as_str()
+                    .is_some_and(|text| text.starts_with(CONTEXT_WINDOW_OPEN_TAG))
+        })
         .expect("context-window metadata should be present");
-    let guidance_index = developer_texts
+    let guidance = format!(
+        "{CONTEXT_WINDOW_GUIDANCE_OPEN_TAG}\n{guidance_message}\n{CONTEXT_WINDOW_GUIDANCE_CLOSE_TAG}"
+    );
+    let guidance_index = input
         .iter()
-        .position(|text| {
-            text == &format!(
-                "{CONTEXT_WINDOW_GUIDANCE_OPEN_TAG}\n{guidance_message}\n{CONTEXT_WINDOW_GUIDANCE_CLOSE_TAG}"
-            )
+        .position(|item| {
+            item["role"] == "developer"
+                && item["content"]
+                    .as_array()
+                    .is_some_and(|parts| parts.iter().any(|part| part["text"] == guidance))
         })
         .expect("context-window guidance should be present");
     assert!(guidance_index < context_window_index);
@@ -392,10 +400,7 @@ async fn experimental_context_requires_capable_model_and_codex_backend(
             .any(|name| name == "new_context"),
         expected_enabled
     );
-    assert_eq!(
-        !token_budget_contexts(&request).is_empty(),
-        expected_enabled
-    );
+    assert_eq!(!request.thread_hints().is_empty(), expected_enabled);
 
     Ok(())
 }
@@ -480,12 +485,12 @@ async fn token_budget_history_notes_can_be_enabled_without_experimental_context(
                 .iter()
                 .any(|name| name == "new_context")
         );
-        assert_eq!(token_budget_contexts(&request).len(), 1);
-        let turn_metadata: Value = serde_json::from_str(
-            &request
-                .header("x-codex-turn-metadata")
-                .expect("request should include turn metadata"),
-        )?;
+        assert_eq!(request.thread_hints().len(), usize::from(use_history_notes));
+        assert_eq!(
+            token_budget_contexts(&request).len(),
+            usize::from(!use_history_notes)
+        );
+        let turn_metadata = request.turn_metadata_header();
         assert_eq!(
             turn_metadata["history_ingest_requested"].as_bool(),
             use_history_notes.then_some(true)
@@ -523,12 +528,9 @@ async fn token_budget_uses_model_message_defaults() -> Result<()> {
         .await?;
 
     let request = response.single_request();
-    let token_budget_context = token_budget_contexts(&request);
-    assert_eq!(token_budget_context.len(), 1);
-    assert!(
-        token_budget_context[0]
-            .starts_with(&format!("{CONTEXT_WINDOW_OPEN_TAG}\nAgent name: /root\n"))
-    );
+    let hints = request.thread_hints();
+    assert_eq!(hints.len(), 1);
+    assert!(hints[0].starts_with("Agent name: /root\n"));
     let developer_texts = request.message_input_texts("developer");
     assert!(developer_texts.iter().any(|text| {
         text == &format!(

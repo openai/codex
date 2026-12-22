@@ -372,6 +372,8 @@ async fn check_thread_title_generation(scenario: TitleScenario) -> color_eyre::R
         format!(
             "model = \"gpt-5.2\"\n\
              model_provider = \"{provider_id}\"\n\n\
+             tools.history = true\n\
+             tools.notes = {{ enabled = true, recent = 'content' }}\n\
              [model_providers.{provider_id}]\n\
              name = \"Thread title test\"\n\
              base_url = \"{}/v1\"\n\
@@ -667,6 +669,8 @@ async fn check_thread_title_generation(scenario: TitleScenario) -> color_eyre::R
     } else if matches!(scenario, TitleScenario::Fallback) {
         assert_eq!(request.body_json()["reasoning"]["effort"], "high");
     }
+    assert!(request.thread_hints().is_empty());
+    assert!(request.turn_metadata_header()["history_ingest_requested"].is_null());
     assert!(
         !request.body_json().to_string().contains("voice-canary"),
         "private voice text leaked into the title request"

@@ -870,10 +870,11 @@ async fn guardian_review_recovers_after_compaction(
     );
 
     assert_eq!(
-        requests[0].has_content_kinds(&["token_budget.context_window"; 3]),
-        !with_parent_checkpoint
+        requests[0].thread_hints().len(),
+        usize::from(!with_parent_checkpoint)
     );
     for request in &guardian_requests {
+        assert!(request.thread_hints().is_empty());
         assert!(!request.has_content_kinds(&["token_budget.context_window"; 3]));
     }
     let compact_requests = requests

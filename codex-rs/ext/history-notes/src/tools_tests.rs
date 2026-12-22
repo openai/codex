@@ -1,3 +1,5 @@
+use codex_core::config::HistoryNotesConfig;
+use codex_extension_api::ExtensionData;
 use codex_http_client::HttpClientFactory;
 use codex_http_client::OutboundProxyPolicy;
 use codex_model_provider::create_model_provider;
@@ -241,9 +243,17 @@ fn bundled_tool_contracts() {
             current_agent_name: "/root".to_owned(),
         }),
     );
-    let specs: Vec<_> = history_notes_tools(Some(&backend), /*step*/ None)
-        .iter()
-        .map(|tool| tool.spec())
-        .collect();
+    let specs: Vec<_> = history_notes_tools(
+        &backend,
+        HistoryNotesConfig {
+            history: true,
+            notes: true,
+            ..Default::default()
+        },
+        &ExtensionData::new("step"),
+    )
+    .iter()
+    .map(|tool| tool.spec())
+    .collect();
     insta::assert_snapshot!(serde_json::to_string_pretty(&specs).unwrap());
 }
