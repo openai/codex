@@ -175,13 +175,12 @@ impl InputConsole {
             unsafe { SetStdHandle(STD_INPUT_HANDLE, input.as_raw_handle()) },
             0
         );
-        let console = Self { input, original };
-        super::windows_console::set_input_record_mode().unwrap();
-        Some(console)
+        Some(Self { input, original })
     }
 
     fn framed(test: &str) -> Option<Self> {
         let console = Self::new(test)?;
+        super::windows_console::set_input_record_mode().unwrap();
         console.inject("\x1b[?2004;1$y\x1b[?9001;2$y");
         super::windows_console::negotiate_framed_paste();
         assert!(super::windows_console::framed_paste_enabled());
@@ -255,6 +254,40 @@ async fn next_input(events: &mut super::TuiEventStream) -> Event {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn fullscreen_editor_restores_vt_after_mouse_release() {
+    let Some(console) = InputConsole::new("fullscreen_editor_restores_vt_after_mouse_release")
+    else {
+        return;
+    };
+    let handle = console.input.as_raw_handle();
+    let mut tui = super::test_support::make_test_tui().unwrap();
+    for original in [0x98, 0x298] {
+        // SAFETY: this process owns the console and both modes are valid for its input handle.
+        assert_ne!(unsafe { SetConsoleMode(handle, original) }, 0);
+        super::windows_console::set_input_record_mode().unwrap();
+        // SAFETY: simulate framed paste setting VT on the same open handle before mouse capture.
+        assert_ne!(unsafe { SetConsoleMode(handle, 0x298) }, 0);
+        tui.set_owned_screen(/*owned*/ true).unwrap();
+        assert!(super::ALTERNATE_SCREEN.is_mouse_active());
+
+        tui.with_restored(super::TerminalHandoff::KeepScreen, || async {
+            assert!(super::ALTERNATE_SCREEN.is_active());
+            assert!(!super::ALTERNATE_SCREEN.is_mouse_active());
+            assert_eq!(
+                console_mode(&console.input) & ENABLE_VIRTUAL_TERMINAL_INPUT,
+                original & ENABLE_VIRTUAL_TERMINAL_INPUT,
+            );
+            Ok::<_, std::io::Error>(())
+        })
+        .await
+        .unwrap();
+
+        tui.set_owned_screen(/*owned*/ false).unwrap();
+        super::windows_console::restore_input_mode(/*handoff*/ None).unwrap();
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn editor_handoff_preserves_partial_paste_and_discards_queued_enter() {
     let test = "editor_handoff_preserves_partial_paste_and_discards_queued_enter";
     let Ok(report) = std::env::var(CHILD_ENV) else {
@@ -275,6 +308,12 @@ async fn editor_handoff_preserves_partial_paste_and_discards_queued_enter() {
         return;
     };
     let console = InputConsole::new(test).unwrap();
+    // SAFETY: pin the native reader before Codex claims this process's private console.
+    assert_ne!(
+        unsafe { SetConsoleMode(console.input.as_raw_handle(), 0x98) },
+        0
+    );
+    super::windows_console::set_input_record_mode().unwrap();
     console.inject(&format!("\x1b[?2004;1$y\x1b[?9001;{report}$y"));
     super::windows_console::negotiate_framed_paste();
     let mut tui = super::test_support::make_test_tui().unwrap();
