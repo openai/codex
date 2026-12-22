@@ -19,7 +19,7 @@ fn retains_different_async_and_deployment_errors_with_activity() {
             activity_id: Ok(activity_id),
         }),
     }
-    .check(|| false)
+    .check(|| Ok(false))
     .unwrap_err();
     assert_eq!(
         error.to_string(),
@@ -44,7 +44,7 @@ fn get_results_errors_keep_original_hresult_and_phase() {
             async_error: Ok(code),
             result: Err(windows::core::Error::from_hresult(code)),
         }
-        .check(|| false)
+        .check(|| Ok(false))
         .unwrap_err();
         assert_eq!(
             error.to_string(),
@@ -72,7 +72,7 @@ fn diagnostic_getter_failures_do_not_mask_completion_or_leak_text() {
                 activity_id: Err(private_error()),
             }),
         }
-        .check(|| false);
+        .check(|| Ok(true));
         if code.is_err() {
             let error = result.unwrap_err();
             assert_eq!(
@@ -93,14 +93,17 @@ fn diagnostic_getter_failures_do_not_mask_completion_or_leak_text() {
 }
 
 #[test]
-fn only_reconciles_a_terminal_service_privilege_error_for_the_registered_target() {
+fn requires_a_ready_target_on_success_or_a_terminal_service_privilege_error() {
     for (status, code, registered, expected) in [
+        (AsyncStatus::Completed, HRESULT(0), true, true),
+        (AsyncStatus::Completed, HRESULT(0), false, false),
+        (AsyncStatus::Canceled, HRESULT(0), true, false),
         (AsyncStatus::Error, DEPLOYMENT_FAILURE, true, true),
         (AsyncStatus::Error, DEPLOYMENT_FAILURE, false, false),
         (AsyncStatus::Canceled, DEPLOYMENT_FAILURE, true, false),
         (AsyncStatus::Error, ACCESS_DENIED, true, false),
     ] {
-        let completion = RegistrationResult {
+        let completion = || RegistrationResult {
             status,
             async_error: Ok(ASYNC_FAILURE),
             result: Ok(DeploymentDetails {
@@ -108,11 +111,29 @@ fn only_reconciles_a_terminal_service_privilege_error_for_the_registered_target(
                 activity_id: Ok(GUID::zeroed()),
             }),
         };
-        let result = completion.check(|| {
-            assert_eq!(status, AsyncStatus::Error);
-            assert_eq!(code, DEPLOYMENT_FAILURE);
-            registered
+        let result = completion().check(|| {
+            assert!(
+                status == AsyncStatus::Completed
+                    || (status == AsyncStatus::Error && code == DEPLOYMENT_FAILURE)
+            );
+            Ok(registered)
         });
         assert_eq!(result.is_ok(), expected);
+        if status == AsyncStatus::Completed && !registered {
+            let message = result.unwrap_err().to_string();
+            assert!(message.starts_with("verify managed runtime package registration:"));
+            assert!(message.contains("activity_id="));
+        }
+        if expected {
+            let error = completion()
+                .check(|| Err(windows::core::Error::from_hresult(ACCESS_DENIED).into()))
+                .unwrap_err();
+            // An inconclusive probe never hides the original deployment error.
+            let original = if code.is_err() { code } else { ACCESS_DENIED };
+            assert_eq!(
+                error.downcast_ref::<windows::core::Error>().unwrap().code(),
+                original
+            );
+        }
     }
 }

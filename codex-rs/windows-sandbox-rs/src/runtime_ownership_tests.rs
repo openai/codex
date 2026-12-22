@@ -54,12 +54,15 @@ fn ready_runtime() -> RuntimeRegistration {
 fn readiness_requires_a_receipt_for_the_current_package_version() {
     let mut runtime = ready_runtime();
     assert!(runtime.ready_for_package(READY_PACKAGE));
+    assert!(!runtime.needs_refresh(READY_PACKAGE));
     assert!(runtime.can_resume_registration());
     assert!(!runtime.ready_for_package("OpenAI.Codex_2.0.0.0_arm64__publisher"));
+    assert!(runtime.needs_refresh("OpenAI.Codex_2.0.0.0_arm64__publisher"));
 
     runtime.ready_package = None;
     assert!(!runtime.ready_for_package(READY_PACKAGE));
     assert!(runtime.can_resume_registration());
+    assert!(runtime.needs_refresh(READY_PACKAGE));
 }
 
 #[test]
@@ -83,6 +86,7 @@ fn readiness_requires_both_distinct_account_receipts() {
     ] {
         assert!(!runtime.ready_for_package(READY_PACKAGE));
         assert!(!runtime.can_resume_registration());
+        assert!(!runtime.needs_refresh("new-package"));
     }
 }
 
@@ -92,6 +96,7 @@ fn readiness_is_revoked_by_the_retirement_fence() {
     runtime.retiring = Some("one-cleanup-generation".into());
     assert!(!runtime.ready_for_package(READY_PACKAGE));
     assert!(!runtime.can_resume_registration());
+    assert!(!runtime.needs_refresh("new-package"));
 }
 
 #[test]
