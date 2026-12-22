@@ -202,6 +202,7 @@ impl ListResourceArgs {
 struct ReadResourceArgs {
     server: String,
     uri: String,
+    origin_call_id: Option<String>,
     environment_id: Option<String>,
 }
 
@@ -210,10 +211,14 @@ impl ReadResourceArgs {
         let Self {
             server,
             uri,
+            origin_call_id,
             environment_id,
         } = parse_args(arguments)?;
         Ok(Self {
             server: normalize_required_string("server", server)?,
+            origin_call_id: origin_call_id
+                .map(|id| normalize_required_string("origin_call_id", id))
+                .transpose()?,
             uri: normalize_required_string("uri", uri)?,
             environment_id: normalize_optional_string(environment_id),
         })

@@ -382,6 +382,31 @@ impl McpRuntime {
             .restore_checkpoint(checkpoint);
     }
 
+    /// Expose only the originating call ID to the model, keeping account details private.
+    pub fn annotate_resource_links(&self, call_id: &str, result: &mut CallToolResult) {
+        self.resource_origins
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .annotate_links(call_id, &mut result.content);
+    }
+
+    /// A missing or expired link must never fall back to a different account.
+    pub async fn read_resource_link(
+        &self,
+        thread_id: ThreadId,
+        call_id: &str,
+        params: ReadResourceRequestParams,
+    ) -> anyhow::Result<ReadResourceResult> {
+        let origin = self
+            .resource_origins
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .find_link(call_id, &params.uri)?
+            .clone();
+        let binding = self.current_apps_binding().await?;
+        read_for_origin(&origin, &binding, thread_id, params).await
+    }
+
     /// Reads a widget through the current binding of the app tool that produced it.
     pub async fn read_resource_for_call(
         &self,
@@ -393,13 +418,15 @@ impl McpRuntime {
             .resource_origins
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .find(call_id)?;
-        let binding = self
-            .current_binding_for_call(&McpServerKey::unscoped(CODEX_APPS_MCP_SERVER_NAME))
-            .await
-            .ok_or_else(|| anyhow::anyhow!("codex_apps MCP server is unavailable"))?;
-
+            .find_widget(call_id)?;
+        let binding = self.current_apps_binding().await?;
         read_for_origin(&origin, &binding, thread_id, params).await
+    }
+
+    async fn current_apps_binding(&self) -> anyhow::Result<Arc<McpBinding>> {
+        self.current_binding_for_call(&McpServerKey::unscoped(CODEX_APPS_MCP_SERVER_NAME))
+            .await
+            .ok_or_else(|| anyhow::anyhow!("codex_apps MCP server is unavailable"))
     }
 
     pub async fn new(input: McpRuntimeInput) -> Self {

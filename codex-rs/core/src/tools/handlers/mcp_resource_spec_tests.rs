@@ -87,6 +87,7 @@ fn read_mcp_resource_tool_matches_expected_spec() {
             McpResourceToolNamespace::McpUtils,
             /*messages*/ None,
             /*include_environment_id*/ false,
+            /*include_origin_call_id*/ true,
         ),
         mcp_namespace_spec(ResponsesApiTool {
             name: "read_mcp_resource".to_string(),
@@ -99,14 +100,18 @@ fn read_mcp_resource_tool_matches_expected_spec() {
                     (
                         "server".to_string(),
                         JsonSchema::string(Some(
-                                "MCP server name exactly as configured. Must match the 'server' field returned by list_mcp_resources."
+                                "MCP server name exactly as configured."
                                     .to_string(),
                             ),),
                     ),
                     (
+                        "origin_call_id".to_string(),
+                        JsonSchema::string(Some("For a resource_link with origin_call_id, copy that ID and URI and use server 'codex_apps'. Omit for listed resources.".to_string())),
+                    ),
+                    (
                         "uri".to_string(),
                         JsonSchema::string(Some(
-                                "Resource URI to read. Must be one of the URIs returned by list_mcp_resources."
+                                "Resource URI from a resource listing or resource_link."
                                     .to_string(),
                             ),),
                     ),

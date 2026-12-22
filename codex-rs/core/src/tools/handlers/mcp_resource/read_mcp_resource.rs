@@ -24,6 +24,7 @@ use super::run_resource_operation;
 pub struct ReadMcpResourceHandler {
     namespace: McpResourceToolNamespace,
     spec: ToolSpec,
+    include_origin_call_id: bool,
 }
 
 impl ToolExecutor<ToolInvocation> for ReadMcpResourceHandler {
@@ -49,10 +50,17 @@ impl ReadMcpResourceHandler {
         namespace: McpResourceToolNamespace,
         messages: Option<&ToolMessage>,
         include_environment_id: bool,
+        include_origin_call_id: bool,
     ) -> Self {
         Self {
             namespace,
-            spec: create_read_mcp_resource_tool(namespace, messages, include_environment_id),
+            include_origin_call_id,
+            spec: create_read_mcp_resource_tool(
+                namespace,
+                messages,
+                include_environment_id,
+                include_origin_call_id,
+            ),
         }
     }
 
@@ -73,6 +81,7 @@ impl ReadMcpResourceHandler {
         let ReadResourceArgs {
             server,
             uri,
+            origin_call_id,
             environment_id,
         } = ReadResourceArgs::parse(arguments.clone())?;
         let server_key = resolve_resource_server(&step_context, &server, environment_id.as_deref());
@@ -90,12 +99,27 @@ impl ReadMcpResourceHandler {
 
         run_resource_operation(&session, &step_context, &call_id, invocation, async {
             let server_key = server_key?;
-            let result = mcp
-                .read_resource(server_key, ReadResourceRequestParams::new(uri.clone()))
-                .await
-                .map_err(|err| {
-                    FunctionCallError::RespondToModel(format!("resources/read failed: {err:#}"))
-                })?;
+            let params = ReadResourceRequestParams::new(uri.clone());
+            let result = if let Some(origin_call_id) = origin_call_id {
+                if !self.include_origin_call_id
+                    || server_key
+                        != &codex_mcp::McpServerKey::unscoped(codex_mcp::CODEX_APPS_MCP_SERVER_NAME)
+                {
+                    return Err(FunctionCallError::RespondToModel(
+                        "origin_call_id requires codex_apps".to_string(),
+                    ));
+                }
+                session
+                    .services
+                    .mcp_runtime
+                    .read_resource_link(session.thread_id, &origin_call_id, params)
+                    .await
+            } else {
+                mcp.read_resource(server_key, params).await
+            }
+            .map_err(|err| {
+                FunctionCallError::RespondToModel(format!("resources/read failed: {err:#}"))
+            })?;
             Ok(ReadResourcePayload {
                 server: server_key.name().to_owned(),
                 environment_id: mcp

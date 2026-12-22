@@ -243,7 +243,7 @@ fn paginated_mcp_arguments_use_encoded_bytes_and_preserve_widget_account_checks(
 
     call.link_id = Some("other".to_string());
     let projected = persisted_mcp_call(call.clone());
-    call.arguments = json!(null);
+    call.arguments = json!({"link_id": "requested"});
     call.mcp_app_resource_uri = None;
     call.mcp_app_ui = None;
     assert_eq!(projected, call);
@@ -266,6 +266,25 @@ fn paginated_mcp_caps_arguments_and_results_independently() {
             .len()
             <= 64 * 1024
     );
+    assert_eq!(persisted_mcp_call(call.clone()), call);
+}
+
+#[test]
+fn paginated_mcp_keeps_links_and_account_mismatches_in_large_calls() {
+    let link = json!({"type": "resource_link", "uri": "package://one", "name": "one"});
+    let call = persisted_mcp_call(
+        serde_json::from_value(json!({
+            "id": "call", "server": "codex_apps", "tool": "export", "status": "completed",
+            "connectorId": "app", "linkId": "personal",
+            "arguments": {"link_id": "work", "q": "x".repeat(256 * 1024)},
+            "result": {"content": [{"type": "text", "text": "y".repeat(128 * 1024)}, link]}
+        }))
+        .unwrap(),
+    );
+    assert_eq!(call.arguments, json!({"link_id": "work"}));
+    let result = call.result.as_ref().unwrap();
+    assert!(result.content.contains(&link));
+    assert!(serde_json::to_vec(result).unwrap().len() <= 64 * 1024);
     assert_eq!(persisted_mcp_call(call.clone()), call);
 }
 

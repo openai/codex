@@ -66,7 +66,11 @@ pub(super) fn create_list_mcp_resources_tool(
         parameters: JsonSchema::object(properties, /*required*/ None, Some(false.into())),
         output_schema: None,
     };
-    resource_tool_spec(namespace, tool, messages, include_environment_id)
+    resource_tool_spec(
+        namespace,
+        with_catalog_tool_message(tool, messages),
+        include_environment_id,
+    )
 }
 
 pub(super) fn create_list_mcp_resource_templates_tool(
@@ -99,29 +103,36 @@ pub(super) fn create_list_mcp_resource_templates_tool(
         parameters: JsonSchema::object(properties, /*required*/ None, Some(false.into())),
         output_schema: None,
     };
-    resource_tool_spec(namespace, tool, messages, include_environment_id)
+    resource_tool_spec(
+        namespace,
+        with_catalog_tool_message(tool, messages),
+        include_environment_id,
+    )
 }
 
 pub(super) fn create_read_mcp_resource_tool(
     namespace: McpResourceToolNamespace,
     messages: Option<&ToolMessage>,
     include_environment_id: bool,
+    include_origin_call_id: bool,
 ) -> ToolSpec {
+    let (server, uri) = if include_origin_call_id {
+        (
+            "MCP server name exactly as configured.",
+            "Resource URI from a resource listing or resource_link.",
+        )
+    } else {
+        (
+            "MCP server name exactly as configured. Must match the 'server' field returned by list_mcp_resources.",
+            "Resource URI to read. Must be one of the URIs returned by list_mcp_resources.",
+        )
+    };
     let properties = BTreeMap::from([
         (
             "server".to_string(),
-            JsonSchema::string(Some(
-                "MCP server name exactly as configured. Must match the 'server' field returned by list_mcp_resources."
-                    .to_string(),
-            )),
+            JsonSchema::string(Some(server.to_string())),
         ),
-        (
-            "uri".to_string(),
-            JsonSchema::string(Some(
-                "Resource URI to read. Must be one of the URIs returned by list_mcp_resources."
-                    .to_string(),
-            )),
-        ),
+        ("uri".to_string(), JsonSchema::string(Some(uri.to_string()))),
     ]);
 
     let tool = ResponsesApiTool {
@@ -138,16 +149,21 @@ pub(super) fn create_read_mcp_resource_tool(
         ),
         output_schema: None,
     };
-    resource_tool_spec(namespace, tool, messages, include_environment_id)
+    let mut tool = with_catalog_tool_message(tool, messages);
+    if include_origin_call_id {
+        tool.parameters.properties.get_or_insert_default().insert(
+            "origin_call_id".to_string(),
+            JsonSchema::string(Some("For a resource_link with origin_call_id, copy that ID and URI and use server 'codex_apps'. Omit for listed resources.".to_string())),
+        );
+    }
+    resource_tool_spec(namespace, tool, include_environment_id)
 }
 
 fn resource_tool_spec(
     namespace: McpResourceToolNamespace,
-    tool: ResponsesApiTool,
-    messages: Option<&ToolMessage>,
+    mut tool: ResponsesApiTool,
     include_environment_id: bool,
 ) -> ToolSpec {
-    let mut tool = with_catalog_tool_message(tool, messages);
     if include_environment_id {
         // Catalog schemas can replace the parameters, but cannot remove environment selection.
         tool.parameters

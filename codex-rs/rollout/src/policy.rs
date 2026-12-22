@@ -324,14 +324,20 @@ fn truncate_mcp_tool_call<'a>(
             > PERSISTED_MCP_ARGUMENTS_MAX_BYTES
     {
         let projected = projected.to_mut();
-        // Without the original arguments, replay can't detect a mismatch between the
-        // requested and resolved accounts. Omit the widget origin to prevent restoring
-        // it under the wrong account.
+        projected.arguments = Value::Null;
         if has_ambiguous_account(call) {
             projected.mcp_app_resource_uri = None;
             projected.mcp_app_ui = None;
+            // Retain the mismatch for resource links when replaying the call.
+            let selector = serde_json::json!({"link_id": call.arguments["link_id"]});
+            if serialized_json_bytes(&selector).unwrap_or(usize::MAX)
+                <= PERSISTED_MCP_ARGUMENTS_MAX_BYTES
+            {
+                projected.arguments = selector;
+            } else {
+                projected.connector_id = None;
+            }
         }
-        projected.arguments = Value::Null;
     }
 
     // Truncation can include serialized metadata in the text preview.

@@ -97,7 +97,7 @@ fn truncate_text_with_plan(
 }
 
 /// Replaces an oversized serialized MCP result with a bounded text preview while preserving its
-/// error status and supported bounded metadata.
+/// error status, small resource links, and supported bounded metadata.
 pub fn truncate_mcp_tool_result(
     result: &CallToolResult,
     max_bytes: usize,
@@ -136,6 +136,25 @@ pub fn truncate_mcp_tool_result(
         }
     }
 
+    // Live events and replay both need typed links to recover the originating account.
+    // Reserve at least half the budget for the preview and metadata.
+    let mut truncated = CallToolResult {
+        content: vec![serde_json::json!({"type": "text", "text": ""})],
+        structured_content: None,
+        is_error: result.is_error,
+        meta,
+    };
+    let mut link_budget = max_bytes / 2;
+    for block in &result.content {
+        if block["type"] == "resource_link"
+            && block["uri"].is_string()
+            && let Ok(bytes) = codex_utils_string::serialized_json_bytes(block)
+            && bytes < link_budget
+        {
+            link_budget -= bytes + 1;
+            truncated.content.push(block.clone());
+        }
+    }
     let mut preview_budget = max_bytes;
     loop {
         let preview = if preview_budget == 0 {
@@ -143,15 +162,7 @@ pub fn truncate_mcp_tool_result(
         } else {
             truncate_text(&serialized, TruncationPolicy::Bytes(preview_budget))
         };
-        let truncated = CallToolResult {
-            content: vec![serde_json::json!({
-                "type": "text",
-                "text": preview,
-            })],
-            structured_content: None,
-            is_error: result.is_error,
-            meta: meta.clone(),
-        };
+        truncated.content[0]["text"] = serde_json::Value::String(preview);
         let Ok(truncated_serialized) = serde_json::to_string(&truncated) else {
             return Cow::Borrowed(result);
         };

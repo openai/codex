@@ -1617,6 +1617,17 @@ fn add_mcp_resource_tools(context: &CoreToolPlanContext<'_>, registry: &mut Tool
                 namespace,
                 messages.and_then(|messages| messages.read_mcp_resource.as_ref()),
                 include_environment_id,
+                context
+                    .turn_context
+                    .config
+                    .features
+                    .enabled(Feature::AppsResourceLinks)
+                    && context
+                        .mcp
+                        .config()
+                        .mcp_server_catalog
+                        .server_by_name(CODEX_APPS_MCP_SERVER_NAME)
+                        .is_some(),
             )),
         ];
         for handler in handlers {

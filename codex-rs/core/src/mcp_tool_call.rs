@@ -910,10 +910,18 @@ async fn handle_approved_mcp_tool_call(
         Some(duration),
     );
 
-    Ok(CompletedMcpToolCall {
-        result: CallToolResult::from_result(result),
-        tool_input,
-    })
+    let mut result = CallToolResult::from_result(result);
+    if server == CODEX_APPS_MCP_SERVER_NAME
+        && turn_context
+            .config
+            .features
+            .enabled(Feature::AppsResourceLinks)
+    {
+        sess.services
+            .mcp_runtime
+            .annotate_resource_links(call_id, &mut result);
+    }
+    Ok(CompletedMcpToolCall { result, tool_input })
 }
 
 fn mcp_tool_call_span(

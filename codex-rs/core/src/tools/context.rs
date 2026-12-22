@@ -289,6 +289,21 @@ impl McpToolOutput {
 
         match &mut payload.body {
             FunctionCallOutputBody::Text(text) => {
+                // Structured content normally replaces the content blocks. Keep hosted
+                // resource references available to direct calls as they are in Code Mode.
+                for block in &self.result.content {
+                    if block["type"] == "resource_link" && block["origin_call_id"].is_string() {
+                        text.push('\n');
+                        text.push_str(
+                            &serde_json::json!({
+                                "type": "resource_link",
+                                "uri": block["uri"],
+                                "origin_call_id": block["origin_call_id"],
+                            })
+                            .to_string(),
+                        );
+                    }
+                }
                 if text.is_empty() {
                     *text = header;
                 } else {

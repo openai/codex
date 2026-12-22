@@ -880,6 +880,9 @@
                 }
               ]
             },
+            "apps_resource_links": {
+              "type": "boolean"
+            },
             "async_compaction": {
               "$ref": "#/definitions/FeatureToml_for_AsyncCompactionConfigToml"
             },
@@ -8766,6 +8769,9 @@
               "type": "object"
             }
           ]
+        },
+        "apps_resource_links": {
+          "type": "boolean"
         },
         "async_compaction": {
           "$ref": "#/definitions/FeatureToml_for_AsyncCompactionConfigToml"
