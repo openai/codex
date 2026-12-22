@@ -3,10 +3,56 @@ use super::MAX_TRUSTED_SKILLS;
 use super::TrustedSkillInvocations;
 use super::TrustedSkillRoots;
 use anyhow::Result;
+use codex_core::context::GuardianReviewEvidence;
+use codex_features::Feature;
+use codex_protocol::protocol::EventMsg;
 use core_test_support::responses;
 use core_test_support::skip_if_no_network;
 use core_test_support::test_codex::test_codex;
+use core_test_support::wait_for_event_match;
 use pretty_assertions::assert_eq;
+use std::sync::Arc;
+use tempfile::TempDir;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn local_skill_trust_requires_host_opt_in() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+
+    let server = responses::start_mock_server().await;
+    let home = Arc::new(TempDir::new()?);
+    let skill = home.path().join("skills/demo");
+    std::fs::create_dir_all(&skill)?;
+    std::fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: demo\ndescription: Demo skill\n---\n\nInspect the project.",
+    )?;
+    let test = test_codex()
+        .with_home(home)
+        .with_config(|config| config.features.enable(Feature::GuardianV2).unwrap())
+        .build_with_auto_env(&server)
+        .await?;
+    let mock = responses::mount_sse_once(
+        &server,
+        responses::sse(vec![responses::ev_completed("done")]),
+    )
+    .await;
+    test.start_text_turn("Use $demo").await?;
+    let turn_id = wait_for_event_match(&test.codex, |event| match event {
+        EventMsg::TurnComplete(completed) => Some(completed.turn_id.clone()),
+        _ => None,
+    })
+    .await;
+
+    let request = mock.single_request();
+    assert!(request.has_content_kinds(&["skills.selected_skill_instructions"]));
+    let evidence = test
+        .codex
+        .thread_extension_data()
+        .get::<GuardianReviewEvidence>()
+        .expect("Guardian review evidence");
+    assert_eq!(evidence.trusted_skill_paths(&turn_id), Vec::<String>::new());
+    Ok(())
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn trusts_only_user_owned_skill_roots() -> Result<()> {

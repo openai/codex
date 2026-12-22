@@ -9,6 +9,7 @@ use codex_login::AuthManager;
 mod async_scorer;
 mod sync_reviewer;
 
+pub use async_scorer::install_local_skill_trust;
 pub use sync_reviewer::install as install_reviewer;
 
 /// Installs the guardian contributors into the extension registry.

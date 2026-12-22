@@ -22,3 +22,4 @@ mod trusted_tools;
 mod wrapper_lag;
 
 pub(crate) use extension::install;
+pub use extension::install_local_skill_trust;
