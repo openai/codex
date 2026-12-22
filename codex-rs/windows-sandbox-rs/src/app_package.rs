@@ -1,6 +1,7 @@
 //! Select the requested runtime without inferring authority from directory or manifest text.
 //! Registered runners still require OS package identity and the exact staged runner image.
 
+use crate::runtime_ownership::RuntimeRegistration;
 use anyhow::Context;
 use anyhow::Result;
 use anyhow::bail;
@@ -152,31 +153,23 @@ pub(crate) fn registered_setup_is_ready(codex_home: &Path) -> Result<bool> {
             return Ok(false);
         }
     }
-    let Some(package) = current_package_full_name()? else {
-        return Ok(false);
-    };
-    let Some(record) = crate::runtime_ownership::load_installation()? else {
-        return Ok(false);
-    };
-    Ok(record.codex_home == codex_home.canonicalize()?
-        && record.runtime()?.ready_for_package(&package))
+    check_registration(codex_home, RuntimeRegistration::ready_for_package)
 }
 
 /// A startup hint only; the service rechecks ownership and readiness under its setup lock.
 #[doc(hidden)]
 pub fn registered_core_needs_refresh(codex_home: &Path) -> Result<bool> {
+    check_registration(codex_home, RuntimeRegistration::needs_refresh)
+}
+
+fn check_registration(home: &Path, check: fn(&RuntimeRegistration, &str) -> bool) -> Result<bool> {
     let Some(package) = current_package_full_name()? else {
         return Ok(false);
     };
     let Some(record) = crate::runtime_ownership::load_installation()? else {
         return Ok(false);
     };
-    let runtime = record.runtime()?;
-    Ok(record.codex_home == codex_home.canonicalize()?
-        && runtime
-            .ready_package
-            .as_deref()
-            .is_some_and(|ready| ready != package && runtime.ready_for_package(ready)))
+    Ok(record.codex_home == home.canonicalize()? && check(record.runtime()?, &package))
 }
 
 /// Consume the service's setup receipt; launching a command never installs a package.

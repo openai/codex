@@ -6,6 +6,7 @@ mod appx_events;
 
 use anyhow::Context;
 use anyhow::Result;
+use anyhow::ensure;
 use windows::Foundation::AsyncStatus;
 use windows::Foundation::IAsyncOperationWithProgress;
 use windows::Management::Deployment::DeploymentProgress;
@@ -41,7 +42,7 @@ impl RegistrationResult {
         }
     }
 
-    pub(super) fn check(self, registered_for_target: impl FnOnce() -> bool) -> Result<()> {
+    pub(super) fn check(self, registered_for_target: impl FnOnce() -> Result<bool>) -> Result<()> {
         let Self {
             status,
             async_error,
@@ -71,6 +72,18 @@ impl RegistrationResult {
             );
             anyhow::Error::new(error).context(summary)
         })?;
+        if extended_error.is_ok() {
+            ensure!(
+                status == AsyncStatus::Completed,
+                "{context} phase=deployment expected completed status"
+            );
+            let check = format!("verify managed runtime package registration: {context}");
+            ensure!(
+                registered_for_target().context(check.clone())?,
+                "{check}: missing package registration or runner alias"
+            );
+            return Ok(());
+        }
         // Windows can report the service privilege error after another deployment
         // registered this same version for the target account. Trust that exact
         // postcondition only for this error. The runner still verifies its image
@@ -79,7 +92,7 @@ impl RegistrationResult {
             && extended_error == HRESULT::from_win32(
                 windows_sys::Win32::Foundation::ERROR_PACKAGED_SERVICE_REQUIRES_ADMIN_PRIVILEGES,
             )
-            && registered_for_target()
+            && matches!(registered_for_target(), Ok(true))
         {
             return Ok(());
         }

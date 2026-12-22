@@ -84,6 +84,10 @@ impl RuntimeRegistration {
         self.can_resume_registration() && self.ready_package.as_deref() == Some(full_name)
     }
 
+    pub(crate) fn needs_refresh(&self, full_name: &str) -> bool {
+        self.ready_package.as_deref() != Some(full_name) && self.can_resume_registration()
+    }
+
     /// Complete account ownership allows registration to resume, not runtime execution.
     /// Callers must still authenticate the owner and verify the live account SIDs/settings.
     pub fn can_resume_registration(&self) -> bool {
