@@ -41,3 +41,26 @@ fn lists_preserve_layout() {
     }
     insta::assert_snapshot!(stages.join("\n---\n"));
 }
+
+#[test]
+fn recovered_tasks_keep_copy_prefixes_and_streaming_boundary() {
+    // The parent starts with a nested list, its first child is empty, and the
+    // last checkbox also arrives as a marker event inside a paragraph.
+    let source = "- [ ] \n  - [X] \n  - [x] done\n\nAfter";
+    let rendered = render_streaming_markdown_lines_with_width_and_cwd(
+        source,
+        Some(24),
+        /*cwd*/ None,
+        &|_| false,
+        ListSpacing::Compact,
+    );
+    assert_eq!(rendered.last_top_level_block_start, source.find("After"));
+    let prefixes = rendered
+        .lines
+        .iter()
+        .filter_map(|line| line.source.as_ref()?.copy.as_ref())
+        .map(|copy| copy.prefix.as_str())
+        .filter(|prefix| !prefix.is_empty())
+        .collect::<Vec<_>>();
+    assert_eq!(prefixes, ["- [ ] ", "  - [x] ", "  - [x] "]);
+}

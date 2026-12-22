@@ -604,6 +604,12 @@ struct LinkState {
     local_label: Vec<(Span<'static>, Vec<crate::markdown_copy::Inline>)>,
 }
 
+/// The first child bounds the source prefix where pulldown-cmark can omit a task marker.
+struct ListItemPrefix {
+    end: usize,
+    own_line: bool,
+}
+
 /// Stateful pulldown-cmark event consumer that builds styled `ratatui` output.
 ///
 /// Tracks inline style nesting, indent/blockquote context, list numbering,
@@ -712,16 +718,36 @@ impl<'a, 'policy> Writer<'a, 'policy> {
     where
         I: Iterator<Item = (Event<'a>, Range<usize>)>,
     {
-        while let Some((ev, range)) = iter.next() {
-            self.handle_event(ev, range, iter);
+        let mut events = iter.peekable();
+        while let Some((event, range)) = events.next() {
+            let item_prefix = if matches!(event, Event::Start(Tag::Item)) {
+                events.peek().map(|(first, child_range)| match first {
+                    Event::End(TagEnd::Item) => ListItemPrefix {
+                        end: range.end,
+                        own_line: true,
+                    },
+                    _ => ListItemPrefix {
+                        end: child_range.start,
+                        own_line: matches!(
+                            first,
+                            Event::Start(Tag::List(_) | Tag::HtmlBlock) | Event::Rule
+                        ),
+                    },
+                })
+            } else {
+                None
+            };
+            self.handle_event(event, range, item_prefix);
         }
         self.flush_current_line();
     }
 
-    fn handle_event<I>(&mut self, event: Event<'a>, range: Range<usize>, iter: &mut I)
-    where
-        I: Iterator<Item = (Event<'a>, Range<usize>)>,
-    {
+    fn handle_event(
+        &mut self,
+        event: Event<'a>,
+        range: Range<usize>,
+        item_prefix: Option<ListItemPrefix>,
+    ) {
         let source = self
             .code_sources
             .iter()
@@ -755,7 +781,7 @@ impl<'a, 'policy> Writer<'a, 'policy> {
                     let prefix = self.copy_prefix(/*pending_marker_line*/ false).len();
                     self.blocks.push(kind, prefix);
                 }
-                self.start_tag(tag, range, iter);
+                self.start_tag(tag, range, item_prefix);
             }
             Event::End(tag) => {
                 self.end_tag(tag, range);
@@ -822,10 +848,12 @@ impl<'a, 'policy> Writer<'a, 'policy> {
         self.push_line(Line::default());
     }
 
-    fn start_tag<I>(&mut self, tag: Tag<'a>, range: Range<usize>, iter: &mut I)
-    where
-        I: Iterator<Item = (Event<'a>, Range<usize>)>,
-    {
+    fn start_tag(
+        &mut self,
+        tag: Tag<'a>,
+        range: Range<usize>,
+        item_prefix: Option<ListItemPrefix>,
+    ) {
         match tag {
             Tag::Paragraph => self.start_paragraph(),
             Tag::Heading { level, .. } => self.start_heading(level),
@@ -863,35 +891,22 @@ impl<'a, 'policy> Writer<'a, 'policy> {
             }
             Tag::Item => {
                 self.start_item();
-                if let Some((next, next_range)) = iter.next() {
-                    // Recover markers consumed without an event before block content or empty items.
-                    let content_start = if matches!(next, Event::End(TagEnd::Item)) {
-                        range.end
-                    } else {
-                        next_range.start
-                    };
-                    if preferences::current().lists
-                        && let Some(prefix) = self.input.get(range.start..content_start)
-                        && let Some(prefix) = prefix.lines().next()
-                        && let Some((_, marker)) = prefix.trim().split_once(char::is_whitespace)
-                        && let Some(checked) = match marker.trim() {
-                            "[ ]" => Some(false),
-                            "[x]" | "[X]" => Some(true),
-                            _ => None,
-                        }
-                    {
-                        self.last_task_marker_end = content_start;
-                        self.task_list_marker(checked);
-                        if matches!(
-                            next,
-                            Event::Start(Tag::List(_) | Tag::HtmlBlock)
-                                | Event::End(TagEnd::Item)
-                                | Event::Rule
-                        ) {
-                            self.push_line(Line::default());
-                        }
+                if let Some(item_prefix) = item_prefix
+                    && preferences::current().lists
+                    && let Some(prefix) = self.input.get(range.start..item_prefix.end)
+                    && let Some(prefix) = prefix.lines().next()
+                    && let Some((_, marker)) = prefix.trim().split_once(char::is_whitespace)
+                    && let Some(checked) = match marker.trim() {
+                        "[ ]" => Some(false),
+                        "[x]" | "[X]" => Some(true),
+                        _ => None,
                     }
-                    self.handle_event(next, next_range, iter);
+                {
+                    self.last_task_marker_end = item_prefix.end;
+                    self.task_list_marker(checked);
+                    if item_prefix.own_line {
+                        self.push_line(Line::default());
+                    }
                 }
             }
             Tag::Emphasis => self.push_inline_style(self.styles.emphasis),
