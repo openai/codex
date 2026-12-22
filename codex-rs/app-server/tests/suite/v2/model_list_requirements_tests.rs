@@ -326,6 +326,45 @@ name = 'Other'
     Ok(())
 }
 
+#[tokio::test]
+async fn model_list_reloads_local_catalog_on_reconnect() -> Result<()> {
+    use super::connection_handling_websocket as ws;
+
+    let home = TempDir::new()?;
+    std::fs::write(
+        home.path().join("config.toml"),
+        "model_provider = 'amazon-bedrock'\nmodel_catalog_json = 'catalog.json'",
+    )?;
+    let path = home.path().join("catalog.json");
+    let mut models = catalog("first")?;
+    models.models.extend(catalog("second")?.models);
+    std::fs::write(&path, serde_json::to_vec(&models)?)?;
+    let (_server, addr) = ws::spawn_websocket_server(home.path()).await?;
+
+    let list = || async {
+        let mut client = ws::connect_websocket(addr).await?;
+        ws::send_initialize_request(&mut client, /*id*/ 1, "catalog_test").await?;
+        ws::read_response_for_id(&mut client, /*id*/ 1).await?;
+        ws::send_request(
+            &mut client,
+            "model/list",
+            /*id*/ 2,
+            Some(json!({"modelProvider": "amazon-bedrock"})),
+        )
+        .await?;
+        let response: ModelListResponse =
+            app_test_support::to_response(ws::read_response_for_id(&mut client, /*id*/ 2).await?)?;
+        client.close(None).await?;
+        Ok::<_, anyhow::Error>(response.data.into_iter().map(|m| m.id).collect::<Vec<_>>())
+    };
+    assert_eq!(list().await?, ["first", "second"]);
+
+    models.models.extend(catalog("third")?.models);
+    std::fs::write(&path, serde_json::to_vec(&models)?)?;
+    assert_eq!(list().await?, ["first", "second", "third"]);
+    Ok(())
+}
+
 /// Warm lists reuse their configuration; a completed login reloads the catalog once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn model_list_reuses_catalog_until_account_change() -> Result<()> {

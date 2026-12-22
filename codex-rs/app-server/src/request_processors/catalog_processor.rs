@@ -216,6 +216,13 @@ impl CatalogRequestProcessor {
             .map(|response| Some(response.into()))
     }
 
+    pub(crate) async fn connection_initialized(&self) {
+        // A daemon can outlive edits to the model_catalog_json file it loaded at startup.
+        if self.config.model_catalog.is_some() {
+            self.model_catalog.invalidate().await;
+        }
+    }
+
     pub(crate) async fn model_list(
         &self,
         params: ModelListParams,

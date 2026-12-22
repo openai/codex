@@ -901,6 +901,8 @@ impl MessageProcessor {
                 ServerNotification::RemoteControlStatusChanged(status),
             )
             .await;
+        // Embedded clients can supply a catalog in memory that a config reload would discard.
+        self.catalog_processor.connection_initialized().await;
         self.connection_initialized(activation.id, activation.request_attestation)
             .await;
         activation.broadcasts.open();
