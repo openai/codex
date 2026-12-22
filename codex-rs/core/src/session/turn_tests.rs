@@ -458,3 +458,75 @@ fn realtime_user_verification_notice_excludes_request_payload() {
         )),
     );
 }
+
+#[tokio::test]
+async fn file_image_model_downshift_uses_the_incoming_turn_gate() {
+    use codex_history::CodexHarnessMetadata;
+    use codex_history::PreviousTurnSettings;
+    use codex_protocol::models::FunctionCallOutputContentItem;
+    use codex_protocol::models::FunctionCallOutputPayload;
+    use codex_protocol::models::ImageDetail;
+    use codex_protocol::models::ImageReference;
+    use codex_utils_output_truncation::TruncationPolicy;
+
+    let (session, mut turn) = make_session_and_context().await;
+    crate::session::tests::update_turn_settings_for_test(&mut turn, |settings| {
+        let model = Arc::make_mut(&mut settings.model_info);
+        model.slug = "gpt-5.2".to_string();
+        model.context_window = Some(5_000);
+        model.effective_context_window_percent = 100;
+    });
+    session
+        .set_previous_turn_settings(Some(PreviousTurnSettings {
+            model: "gpt-5.4".to_string(),
+            comp_hash: None,
+            cyber_access_program: None,
+            realtime_active: None,
+        }))
+        .await;
+    let mut items = [ResponseItemEnvelope {
+        item: ResponseItem::FunctionCallOutput {
+            id: None,
+            call_id: Some("view".to_string()),
+            name: None,
+            namespace: None,
+            output: FunctionCallOutputPayload::from_content_items(vec![
+                FunctionCallOutputContentItem::InputImage {
+                    image: ImageReference::File {
+                        file_id: "preview".to_string(),
+                    },
+                    detail: Some(ImageDetail::Original),
+                },
+            ]),
+            internal_chat_message_metadata_passthrough: None,
+        },
+        metadata: Some(CodexHarnessMetadata {
+            prepared_file_image_dimensions: [("preview".into(), (320, 320))].into(),
+            ..Default::default()
+        }),
+    }];
+    session
+        .state
+        .lock()
+        .await
+        .history
+        .record_annotated_items(&mut items, TruncationPolicy::Tokens(100_000));
+    assert!(session.get_total_token_usage().await > 5_000);
+    Arc::make_mut(&mut turn.config)
+        .features
+        .enable(Feature::FileImageTokenAccounting)
+        .unwrap();
+    let session = Arc::new(session);
+    let turn = Arc::new(turn);
+    let mut client = session.services.model_client.new_session();
+    assert!(
+        !maybe_run_previous_model_inline_compact(
+            &session,
+            &turn,
+            &mut client,
+            &CancellationToken::new()
+        )
+        .await
+        .unwrap()
+    );
+}

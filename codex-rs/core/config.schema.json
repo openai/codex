@@ -1111,6 +1111,9 @@
             "file_backed_tool_audio": {
               "type": "boolean"
             },
+            "file_image_token_accounting": {
+              "type": "boolean"
+            },
             "gateway_setup_wizard": {
               "type": "boolean"
             },
@@ -8934,6 +8937,9 @@
           "type": "boolean"
         },
         "file_backed_tool_audio": {
+          "type": "boolean"
+        },
+        "file_image_token_accounting": {
           "type": "boolean"
         },
         "gateway_setup_wizard": {

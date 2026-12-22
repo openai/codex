@@ -1,6 +1,7 @@
 use super::session::Session;
 use super::turn_context::TurnContext;
 use crate::config::Config;
+use codex_features::Feature;
 use codex_protocol::ContextWindowId;
 use codex_protocol::config_types::AutoCompactTokenLimitScope;
 use codex_protocol::models::ResponseItem;
@@ -111,7 +112,9 @@ async fn context_window_token_status_with_config(
     model_info: &ModelInfo,
 ) -> ContextWindowTokenStatus {
     let state = sess.state.lock().await;
-    let active_context_tokens = state.get_total_token_usage();
+    let active_context_tokens = state.history.total_token_usage_for_compaction(
+        config.features.enabled(Feature::FileImageTokenAccounting),
+    );
 
     // Count either the full active context or only the tokens added after the initial prefix.
     let (auto_compact_scope_tokens, auto_compact_scope_limit, auto_compact_window_prefill_tokens) =

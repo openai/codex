@@ -477,7 +477,19 @@ async fn prepare_image(
         Ok(UploadResult::Inline { bytes }) => ImageReference::Inline {
             image_url: Arc::from(data_url_from_bytes(&prepared.encoded.mime, &bytes)),
         },
-        Ok(UploadResult::File { file_id }) => ImageReference::File { file_id },
+        Ok(UploadResult::File { file_id }) => {
+            if *detail == Some(ImageDetail::Original) {
+                preparation
+                    .history
+                    .get_or_insert_default()
+                    .prepared_file_image_dimensions
+                    .insert(
+                        file_id.clone(),
+                        (prepared.encoded.width, prepared.encoded.height),
+                    );
+            }
+            ImageReference::File { file_id }
+        }
         Err(error) => {
             warn!(kind = ?error.kind(), "failed to upload prepared image");
             ImageReference::Inline {

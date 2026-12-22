@@ -295,7 +295,11 @@ fn raw_items(history: &ContextManager) -> Vec<ResponseItem> {
 }
 
 fn estimate_response_item_model_visible_bytes(item: &ResponseItem) -> i64 {
-    super::estimate_response_item_model_visible_bytes(item, &FileAudioDurations::default())
+    super::estimate_response_item_model_visible_bytes(
+        item,
+        &FileAudioDurations::default(),
+        /*image_dimensions*/ None,
+    )
 }
 
 impl ContextManager {
@@ -3769,6 +3773,66 @@ fn function_call_output_estimates_inline_and_file_images() {
 
     assert_eq!(estimated, expected);
     assert!(estimated < raw_len);
+}
+
+#[test]
+fn file_image_estimate_only_counts_unreported_original_references_with_dimensions() {
+    let mut history = create_history_with_items(vec![]);
+    let image = |id: &str, detail| FunctionCallOutputContentItem::InputImage {
+        image: ImageReference::File {
+            file_id: id.to_string(),
+        },
+        detail: Some(detail),
+    };
+    let mut batch = [ResponseItemEnvelope {
+        item: ResponseItem::FunctionCallOutput {
+            id: None,
+            call_id: Some("view".to_string()),
+            name: None,
+            namespace: None,
+            output: FunctionCallOutputPayload::from_content_items(vec![
+                image("small", ImageDetail::Original),
+                image("small", ImageDetail::Original),
+                image("large", ImageDetail::Original),
+                image("small", ImageDetail::High),
+                image("unknown", ImageDetail::Original),
+                image("invalid", ImageDetail::Original),
+            ]),
+            internal_chat_message_metadata_passthrough: None,
+        },
+        metadata: Some(CodexHarnessMetadata {
+            prepared_file_image_dimensions: [
+                ("small".into(), (33, 64)),
+                ("large".into(), (3201, 3201)),
+                ("invalid".into(), (0, 256)),
+                ("removed".into(), (64, 64)),
+            ]
+            .into(),
+            ..Default::default()
+        }),
+    }];
+    history.record_annotated_items(&mut batch, TruncationPolicy::Tokens(100_000));
+    // Only the two 4-patch references are cheaper than the 10k fallback.
+    assert_eq!(history.get_total_token_usage(), 51_845);
+    assert_eq!(
+        history.total_token_usage_for_compaction(/*use_file_image_dimensions*/ true),
+        31_853
+    );
+    let count = history.raw_items().len();
+    history.update_token_info(
+        &TokenUsage {
+            total_tokens: 1234,
+            ..Default::default()
+        },
+        /*model_context_window*/ None,
+        /*includes_reasoning*/ true,
+        count,
+    );
+    assert_eq!(
+        history.total_token_usage_for_compaction(/*use_file_image_dimensions*/ true),
+        1234
+    );
+    assert_eq!(history.get_total_token_usage(), 1234);
 }
 
 #[test]

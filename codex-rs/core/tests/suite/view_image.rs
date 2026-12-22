@@ -1,5 +1,6 @@
 #![cfg(not(target_os = "windows"))]
 
+use super::image_rollout::RecordingFileAttachmentStore;
 use anyhow::Context;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
@@ -65,6 +66,7 @@ use serde_json::json;
 use std::fs;
 use std::io::Cursor;
 use std::path::PathBuf;
+use std::sync::Arc;
 use tempfile::TempDir;
 use test_case::test_case;
 use tokio::time::Duration;
@@ -415,6 +417,77 @@ async fn user_turn_unified_image_budget_supports_responses_lite_without_original
         ResizeNoticeExpectation::Disabled,
     )
     .await
+}
+
+#[test_case(false, 3; "disabled gate preserves foreground compaction")]
+#[test_case(true, 2; "prepared dimensions avoid foreground compaction")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn file_image_compaction_uses_prepared_dimensions(
+    enabled: bool,
+    expected_requests: usize,
+) -> anyhow::Result<()> {
+    skip_if_no_network!(Ok(()));
+    let server = start_mock_server().await;
+    let store = Arc::new(RecordingFileAttachmentStore::default());
+    let mut builder = test_codex()
+        .with_model("gpt-5.5")
+        .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
+        .with_image_store(store.clone())
+        .with_config(move |config| {
+            config.model_auto_compact_token_limit = Some(105_000);
+            config
+                .features
+                .enable(Feature::UnifiedImageBudget)
+                .expect("enable original detail");
+            config
+                .features
+                .set_enabled(Feature::FileImageTokenAccounting, enabled)
+                .expect("set accounting gate");
+        });
+    let test = builder.build_with_auto_env(&server).await?;
+    write_workspace_png(
+        &test,
+        "preview.png",
+        /*width*/ 320,
+        /*height*/ 320,
+        [255; 4],
+    )
+    .await?;
+    // At 100k tokens a 100-patch image fits but the 10k fallback crosses the threshold.
+    let mut replies = vec![sse(vec![
+        ev_response_created("r1"),
+        ev_function_call("view", "view_image", r#"{"path":"preview.png"}"#),
+        responses::ev_completed_with_tokens("r1", /*total_tokens*/ 100_000),
+    ])];
+    if !enabled {
+        replies.push(sse(vec![
+            json!({"type":"response.output_item.done","item":{
+                "type":"compaction","encrypted_content":"V2_COMPACT_SUMMARY"
+            }}),
+            ev_completed("compact"),
+        ]));
+    }
+    replies.push(sse(vec![
+        ev_assistant_message("m1", "done"),
+        ev_completed("r2"),
+    ]));
+    let mock = mount_sse_sequence(&server, replies).await;
+    test.submit_turn("Inspect preview.png").await?;
+    let requests = mock.requests();
+    assert_eq!(requests.len(), expected_requests);
+    assert_eq!(store.uploads.lock().expect("uploads").len(), 1);
+    if enabled {
+        let output = requests[1].function_call_output("view");
+        assert_eq!(output["output"][0]["file_id"], "file_uploaded_image");
+    } else {
+        assert!(
+            requests[1]
+                .body_json()
+                .to_string()
+                .contains(r#""type":"compaction_trigger""#)
+        );
+    }
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

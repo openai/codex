@@ -1905,7 +1905,9 @@ impl Session {
 
     pub(crate) async fn estimated_tokens_since_last_usage(&self) -> i64 {
         let state = self.state.lock().await;
-        state.history.estimated_tokens_since_last_usage()
+        state
+            .history
+            .estimated_tokens_since_last_usage(/*use_file_image_dimensions*/ false)
     }
 
     pub(crate) async fn total_token_usage(&self) -> Option<TokenUsage> {

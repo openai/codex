@@ -44,7 +44,10 @@ fn history_sums_measured_and_unknown_file_audio() {
         history.estimate_token_count_with_base_instructions(&base),
         Some(12_300)
     );
-    assert_eq!(history.estimated_tokens_since_last_usage(), 12_300);
+    assert_eq!(
+        history.estimated_tokens_since_last_usage(/*use_file_image_dimensions*/ false),
+        12_300
+    );
 }
 
 #[test]

@@ -105,6 +105,12 @@ pub struct CodexHarnessMetadata {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub image_replay_sources: Vec<ImageReplaySource>,
 
+    /// Trusted prepared dimensions keyed by the upload result, local to this envelope.
+    /// Only used until server usage arrives. Replayed references without dimensions
+    /// retain the conservative estimate.
+    #[serde(skip)]
+    pub prepared_file_image_dimensions: BTreeMap<String, (u32, u32)>,
+
     /// Completed file-audio transcripts keyed by the final upload file ID.
     /// Persisted with the item and never model-visible.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

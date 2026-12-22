@@ -27,10 +27,12 @@ pub(super) fn content_item_token_count(
             approx_token_count(text)
         }
         ContentItem::InputImage { .. } if image_budget == RetainedImageBudget::Disabled => 0,
-        ContentItem::InputImage { image, detail } => usize::try_from(
-            approx_tokens_from_byte_count_i64(estimate_image_reference_bytes(image, *detail)),
-        )
-        .unwrap_or(usize::MAX),
+        ContentItem::InputImage { image, detail } => {
+            usize::try_from(approx_tokens_from_byte_count_i64(
+                estimate_image_reference_bytes(image, *detail, /*image_dimensions*/ None),
+            ))
+            .unwrap_or(usize::MAX)
+        }
         ContentItem::InputAudio {
             audio: AudioReference::File { file_id },
         } => audio_durations.tokens(file_id),

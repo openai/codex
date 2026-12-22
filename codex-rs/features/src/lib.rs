@@ -603,6 +603,8 @@ pub enum Feature {
     AsyncCompactionRootOnly,
     /// Include retained images in the remote compaction context budget.
     CompactionImageBudget,
+    /// Use prepared dimensions for original-detail file images pending server usage.
+    FileImageTokenAccounting,
     /// Retain client-authored developer messages across compacted context windows.
     RetainClientDeveloperMessages,
     /// Honor client-requested tool-output retention across context windows.
@@ -3073,6 +3075,13 @@ pub const FEATURES: &[FeatureSpec] = &[
         key: "compaction_image_budget",
         stage: Stage::Stable,
         default_enabled: true,
+    },
+    FeatureSpec {
+        id: Feature::FileImageTokenAccounting,
+        audience: Audience::General,
+        key: "file_image_token_accounting",
+        stage: Stage::UnderDevelopment,
+        default_enabled: false,
     },
     FeatureSpec {
         id: Feature::RetainClientDeveloperMessages,
