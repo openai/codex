@@ -235,19 +235,13 @@ async fn message_file_environment_uses_the_step_snapshot_at_start_and_completion
     );
     // The session has local helpers, but this step selected a remote executor.
     let item = assistant_output_text("![image](./image.png)");
-    let store = ExtensionData::new(turn_context.sub_id.clone());
     let started =
         handle_non_tool_response_item(&session, TurnItemContributorPolicy::Skip, &item, step)
             .await
             .expect("started message");
-    let completed = finalize_non_tool_response_item(
-        &session,
-        TurnItemContributorPolicy::Run(&store),
-        &item,
-        step,
-    )
-    .await
-    .expect("completed message");
+    let completed = finalize_non_tool_response_item(&session, &item, step)
+        .await
+        .expect("completed message");
     let expected = Some(MessageFileEnvironment {
         environment_id: "cloud".to_string(),
         cwd: Some(LegacyAppPathString::from_string("/workspace/repo/src")),
@@ -358,12 +352,12 @@ impl TurnItemContributor for RewriteAgentMessageContributor {
 }
 
 #[tokio::test]
-async fn handle_non_tool_response_item_runs_turn_item_contributors_only_when_requested() {
+async fn contributors_use_the_issuing_turn_store_only_on_completion() {
     let (mut session, turn_context) = make_session_and_context().await;
     let mut builder = codex_extension_api::ExtensionRegistryBuilder::new();
     builder.turn_item_contributor(Arc::new(TestTurnItemContributor));
     session.services.extensions = Arc::new(builder.build());
-    let turn_store = ExtensionData::new(turn_context.sub_id.clone());
+    let turn_store = Arc::clone(&turn_context.extension_data);
     let step = StepContext::for_test(Arc::new(turn_context));
     let item = assistant_output_text(
         "hello<oai-mem-citation>ignored by memory parser</oai-mem-citation> world",
@@ -380,14 +374,10 @@ async fn handle_non_tool_response_item_runs_turn_item_contributors_only_when_req
     };
     assert_eq!(provisional_agent_message.memory_citation, None);
 
-    let turn_item = handle_non_tool_response_item(
-        &session,
-        TurnItemContributorPolicy::Run(&turn_store),
-        &item,
-        &step,
-    )
-    .await
-    .expect("assistant message should parse");
+    let turn_item = finalize_non_tool_response_item(&session, &item, &step)
+        .await
+        .expect("assistant message should parse")
+        .turn_item;
 
     assert!(turn_store.get::<TurnItemContributorRan>().is_some());
     let TurnItem::AgentMessage(agent_message) = turn_item else {
@@ -405,7 +395,7 @@ async fn handle_non_tool_response_item_runs_turn_item_contributors_only_when_req
 }
 
 async fn output_context(session: Arc<Session>, turn_context: Arc<TurnContext>) -> HandleOutputCtx {
-    let step_context = StepContext::for_test(Arc::clone(&turn_context));
+    let step_context = StepContext::for_test(turn_context);
     let (registry, hosted_specs) =
         tool_registry_for_test_step(&session, step_context.as_ref()).await;
     let router = Arc::new(ToolRouter::from_registry(
@@ -422,7 +412,6 @@ async fn output_context(session: Arc<Session>, turn_context: Arc<TurnContext>) -
     HandleOutputCtx {
         sess: session,
         step_context,
-        turn_store: Arc::new(ExtensionData::new(turn_context.sub_id.clone())),
         tool_runtime,
         cancellation_token: CancellationToken::new(),
     }
@@ -595,7 +584,6 @@ async fn finalized_turn_item_defers_mailbox_for_contributed_visible_text(plan_mo
     let mut builder = codex_extension_api::ExtensionRegistryBuilder::new();
     builder.turn_item_contributor(Arc::new(RewriteAgentMessageContributor));
     session.services.extensions = Arc::new(builder.build());
-    let turn_store = ExtensionData::new(turn_context.sub_id.clone());
     let step = StepContext::for_test(Arc::new(turn_context));
     let mut item = assistant_output_text("<oai-mem-citation>hidden only</oai-mem-citation>");
     let ResponseItem::Message {
@@ -609,14 +597,9 @@ async fn finalized_turn_item_defers_mailbox_for_contributed_visible_text(plan_mo
         .get_or_insert_default()
         .content_token_count = Some(23);
 
-    let finalized = finalize_non_tool_response_item(
-        &session,
-        TurnItemContributorPolicy::Run(&turn_store),
-        &item,
-        &step,
-    )
-    .await
-    .expect("assistant message should parse");
+    let finalized = finalize_non_tool_response_item(&session, &item, &step)
+        .await
+        .expect("assistant message should parse");
 
     assert_eq!(
         finalized
@@ -638,18 +621,12 @@ async fn finalized_turn_item_keeps_mailbox_open_for_nonterminal_text(phase: Mess
     let mut builder = codex_extension_api::ExtensionRegistryBuilder::new();
     builder.turn_item_contributor(Arc::new(RewriteAgentMessageContributor));
     session.services.extensions = Arc::new(builder.build());
-    let turn_store = ExtensionData::new(turn_context.sub_id.clone());
     let step = StepContext::for_test(Arc::new(turn_context));
     let item = assistant_output_text_with_phase("still working", Some(phase));
 
-    let finalized = finalize_non_tool_response_item(
-        &session,
-        TurnItemContributorPolicy::Run(&turn_store),
-        &item,
-        &step,
-    )
-    .await
-    .expect("assistant message should parse");
+    let finalized = finalize_non_tool_response_item(&session, &item, &step)
+        .await
+        .expect("assistant message should parse");
 
     assert_eq!(
         finalized

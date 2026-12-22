@@ -249,7 +249,6 @@ pub(crate) struct OutputItemResult {
 pub(crate) struct HandleOutputCtx {
     pub sess: Arc<Session>,
     pub step_context: Arc<StepContext>,
-    pub turn_store: Arc<ExtensionData>,
     pub tool_runtime: ToolCallRuntime,
     pub cancellation_token: CancellationToken,
 }
@@ -270,9 +269,9 @@ pub(crate) async fn apply_turn_item_contributors(
     }
 }
 
-pub(crate) enum TurnItemContributorPolicy<'a> {
+pub(crate) enum TurnItemContributorPolicy {
     Skip,
-    Run(&'a ExtensionData),
+    Run,
 }
 
 pub(crate) struct FinalizedTurnItem {
@@ -290,12 +289,12 @@ pub(crate) struct FinalizedTurnItemFacts {
 
 pub(crate) async fn finalize_non_tool_response_item(
     sess: &Session,
-    contributor_policy: TurnItemContributorPolicy<'_>,
     item: &ResponseItem,
     step_context: &StepContext,
 ) -> Option<FinalizedTurnItem> {
     let turn_item =
-        handle_non_tool_response_item(sess, contributor_policy, item, step_context).await?;
+        handle_non_tool_response_item(sess, TurnItemContributorPolicy::Run, item, step_context)
+            .await?;
     let (memory_citation, last_agent_message, defers_mailbox_delivery_to_next_turn) =
         match &turn_item {
             TurnItem::AgentMessage(agent_message) => {
@@ -420,13 +419,8 @@ pub(crate) async fn handle_output_item_done(
                 .services
                 .executed_tool_calls
                 .observe_non_dispatched_call(&item);
-            let finalized_turn_item = finalize_non_tool_response_item(
-                ctx.sess.as_ref(),
-                TurnItemContributorPolicy::Run(ctx.turn_store.as_ref()),
-                &item,
-                &ctx.step_context,
-            )
-            .await;
+            let finalized_turn_item =
+                finalize_non_tool_response_item(ctx.sess.as_ref(), &item, &ctx.step_context).await;
             let finalized_facts = finalized_turn_item
                 .as_ref()
                 .map(|finalized| finalized.facts.clone());
@@ -503,7 +497,7 @@ pub(crate) async fn handle_output_item_done(
 
 pub(crate) async fn handle_non_tool_response_item(
     sess: &Session,
-    contributor_policy: TurnItemContributorPolicy<'_>,
+    contributor_policy: TurnItemContributorPolicy,
     item: &ResponseItem,
     step_context: &StepContext,
 ) -> Option<TurnItem> {
@@ -536,12 +530,12 @@ pub(crate) async fn handle_non_tool_response_item(
 
 pub(crate) async fn finalize_turn_item(
     sess: &Session,
-    contributor_policy: TurnItemContributorPolicy<'_>,
+    contributor_policy: TurnItemContributorPolicy,
     turn_item: &mut TurnItem,
     step_context: &StepContext,
 ) {
-    if let TurnItemContributorPolicy::Run(turn_store) = contributor_policy {
-        apply_turn_item_contributors(sess, turn_store, turn_item).await;
+    if let TurnItemContributorPolicy::Run = contributor_policy {
+        apply_turn_item_contributors(sess, &step_context.turn.extension_data, turn_item).await;
     }
     if let TurnItem::AgentMessage(agent_message) = &mut *turn_item {
         agent_message.content_format = step_context.message_renderer_format();

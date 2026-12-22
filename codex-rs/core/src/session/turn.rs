@@ -777,7 +777,6 @@ pub(crate) async fn run_turn(
             let Some((mut output, notifications)) = run_sampling_request(
                 Arc::clone(&sess),
                 Arc::clone(&step_context),
-                Arc::clone(&turn_context.extension_data),
                 Arc::clone(&turn_diff_tracker),
                 &mut client_session,
                 sampling_request_input,
@@ -2128,7 +2127,6 @@ impl SamplingInput {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 #[allow(deprecated)]
 #[instrument(level = "trace",
     skip_all,
@@ -2141,7 +2139,6 @@ impl SamplingInput {
 async fn run_sampling_request(
     sess: Arc<Session>,
     step_context: Arc<StepContext>,
-    turn_store: Arc<codex_extension_api::ExtensionData>,
     turn_diff_tracker: SharedTurnDiffTracker,
     client_session: &mut ModelClientSession,
     input: SamplingInput,
@@ -2316,7 +2313,6 @@ async fn run_sampling_request(
             tool_runtime.clone(),
             Arc::clone(&sess),
             sampling_step_context,
-            Arc::clone(&turn_store),
             client_session,
             &responses_metadata,
             reports,
@@ -3156,11 +3152,9 @@ async fn emit_turn_item_in_plan_mode(
 }
 
 /// Handle a completed assistant response item in plan mode, returning true if handled.
-#[allow(clippy::too_many_arguments)]
 async fn handle_assistant_item_done_in_plan_mode(
     sess: &Session,
     step_context: &StepContext,
-    turn_store: &codex_extension_api::ExtensionData,
     item: &ResponseItem,
     state: &mut PlanModeStreamState,
     previously_active_item: Option<&TurnItem>,
@@ -3174,13 +3168,8 @@ async fn handle_assistant_item_done_in_plan_mode(
         maybe_complete_plan_item_from_message(sess, turn_context, state, item).await;
 
         let mut finalized_facts = None;
-        if let Some(mut finalized_turn_item) = finalize_non_tool_response_item(
-            sess,
-            TurnItemContributorPolicy::Run(turn_store),
-            item,
-            step_context,
-        )
-        .await
+        if let Some(mut finalized_turn_item) =
+            finalize_non_tool_response_item(sess, item, step_context).await
         {
             crate::stream_events_utils::apply_answer_moderation(
                 &mut finalized_turn_item.turn_item,
@@ -3259,7 +3248,6 @@ async fn try_run_sampling_request(
     tool_runtime: ToolCallRuntime,
     sess: Arc<Session>,
     step_context: Arc<StepContext>,
-    turn_store: Arc<codex_extension_api::ExtensionData>,
     client_session: &mut ModelClientSession,
     responses_metadata: &CodexResponsesMetadata,
     reports: Vec<u64>,
@@ -3659,7 +3647,6 @@ async fn try_run_sampling_request(
                     && handle_assistant_item_done_in_plan_mode(
                         &sess,
                         &step_context,
-                        turn_store.as_ref(),
                         &item,
                         state,
                         previously_streamed_item.as_ref(),
@@ -3692,7 +3679,6 @@ async fn try_run_sampling_request(
                 let mut ctx = HandleOutputCtx {
                     sess: sess.clone(),
                     step_context: Arc::clone(&step_context),
-                    turn_store: Arc::clone(&turn_store),
                     tool_runtime,
                     cancellation_token: tool_cancellation.child_token(),
                 };

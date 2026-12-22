@@ -348,7 +348,6 @@ async fn plan_mode_uses_contributed_turn_item_for_last_agent_message() {
     let mut builder = codex_extension_api::ExtensionRegistryBuilder::new();
     builder.turn_item_contributor(Arc::new(RewriteAgentMessageContributor));
     session.services.extensions = Arc::new(builder.build());
-    let turn_store = ExtensionData::new(turn_context.sub_id.clone());
     let mut state = PlanModeStreamState::new(/*unfinished_plan_id*/ None);
     let mut last_agent_message = AssistantMessages::default();
     let item = assistant_output_text("original assistant text");
@@ -357,7 +356,6 @@ async fn plan_mode_uses_contributed_turn_item_for_last_agent_message() {
     let handled = handle_assistant_item_done_in_plan_mode(
         &session,
         &step_context,
-        &turn_store,
         &item,
         &mut state,
         /*previously_active_item*/ None,
