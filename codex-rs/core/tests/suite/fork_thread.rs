@@ -4,14 +4,17 @@ use codex_core::ForkSnapshot;
 use codex_core::NewThread;
 use codex_core::TurnInputRequest;
 use codex_core::parse_turn_item;
+use codex_features::Feature;
 use codex_history::InitialHistory;
 use codex_history::ResumedHistory;
+use codex_history::RolloutEventMetadata;
 use codex_history::RolloutItem;
 use codex_protocol::ThreadId;
 use codex_protocol::error::CodexErrorDetails;
 use codex_protocol::items::TurnItem;
 use codex_protocol::mcp::ClientMcpExtensions;
 use codex_protocol::protocol::EventMsg;
+use codex_protocol::protocol::ItemCompletedEvent;
 use codex_protocol::protocol::ThreadHistoryMode;
 use codex_protocol::protocol::ThreadSettingsAppliedEvent;
 use codex_protocol::protocol::ThreadSettingsOverrides;
@@ -29,6 +32,7 @@ use core_test_support::submit_thread_settings;
 use core_test_support::test_codex::test_codex;
 use core_test_support::wait_for_event;
 use pretty_assertions::assert_eq;
+use serde_json::json;
 use wiremock::Mock;
 use wiremock::MockServer;
 use wiremock::ResponseTemplate;
@@ -394,6 +398,69 @@ async fn fork_thread_from_history_does_not_require_source_rollout_path() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn copied_paginated_fork_persists_inherited_history() {
     assert_copied_fork_persists_inherited_history(ThreadHistoryMode::Paginated).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn copied_paginated_fork_uses_child_mcp_argument_policy() -> anyhow::Result<()> {
+    skip_if_no_network!(Ok(()));
+    let server = MockServer::start().await;
+    let test = test_codex()
+        .with_history_mode(ThreadHistoryMode::Paginated)
+        .build_with_auto_env(&server)
+        .await?;
+    let arguments = json!({"message": "x".repeat(256 * 1024)});
+    let completion = RolloutItem::EventMsg {
+        event: EventMsg::ItemCompleted(ItemCompletedEvent {
+            thread_id: test.session_configured.thread_id,
+            turn_id: "turn-1".to_string(),
+            item: TurnItem::McpToolCall(serde_json::from_value(json!({
+                "id": "call", "server": "test", "tool": "echo", "status": "completed",
+                "arguments": arguments, "result": {"content": []}
+            }))?),
+            content_token_count: None,
+            started_at_ms: None,
+            completed_at_ms: 1,
+        }),
+        metadata: Some(RolloutEventMetadata {
+            persist_full_mcp_arguments: true,
+            ..Default::default()
+        }),
+    };
+    test.codex
+        .append_rollout_items(std::slice::from_ref(&completion))
+        .await?;
+    test.codex.flush_rollout().await?;
+    let path = test.codex.rollout_path().expect("parent rollout");
+    let saved = codex_rollout::RolloutRecorder::get_rollout_history(&path).await?;
+    let in_memory = InitialHistory::Forked(vec![completion]);
+
+    // The disk copy has lost the parent's opt-out. The in-memory copy still carries it.
+    for (history, truncate, expected) in [(saved, false, arguments), (in_memory, true, json!(null))]
+    {
+        let mut options = test.start_thread_options().await;
+        options.history_mode = Some(ThreadHistoryMode::Paginated);
+        options
+            .config
+            .features
+            .set_enabled(Feature::TruncateMcpArguments, truncate)?;
+        let child = test
+            .thread_manager
+            .fork_thread_from_history(ForkSnapshot::Interrupted, options, history)
+            .await?;
+        let items = read_rollout_items(&child.thread.rollout_path().expect("child rollout"));
+        let actual = items.iter().find_map(|item| match item.event_msg()? {
+            EventMsg::ItemCompleted(ItemCompletedEvent {
+                item: TurnItem::McpToolCall(call),
+                ..
+            }) => Some(&call.arguments),
+            _ => None,
+        });
+        assert!(
+            actual == Some(&expected),
+            "unexpected arguments with truncate={truncate}"
+        );
+    }
+    Ok(())
 }
 
 async fn assert_copied_fork_persists_inherited_history(history_mode: ThreadHistoryMode) {

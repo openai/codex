@@ -1558,6 +1558,9 @@
             "transcript_v2": {
               "type": "boolean"
             },
+            "truncate_mcp_arguments": {
+              "type": "boolean"
+            },
             "tui_app_server": {
               "type": "boolean"
             },
@@ -9440,6 +9443,9 @@
           "type": "boolean"
         },
         "transcript_v2": {
+          "type": "boolean"
+        },
+        "truncate_mcp_arguments": {
           "type": "boolean"
         },
         "tui_app_server": {

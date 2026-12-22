@@ -3,6 +3,7 @@ use std::borrow::Cow;
 use crate::RolloutItem;
 use crate::protocol::EventMsg;
 use codex_extension_items::ExtensionItem;
+use codex_history::RolloutEventMetadata;
 use codex_protocol::items::CommandExecutionItem;
 use codex_protocol::items::McpToolCallError;
 use codex_protocol::items::McpToolCallItem;
@@ -41,7 +42,7 @@ pub fn persisted_rollout_item(
         RolloutItem::EventMsg {
             event: ev,
             metadata,
-        } => persisted_event_msg(ev, history_mode).map(|event| match event {
+        } => persisted_event_msg(ev, history_mode, metadata.as_ref()).map(|event| match event {
             Cow::Borrowed(_) => Cow::Borrowed(item),
             Cow::Owned(event) => Cow::Owned(RolloutItem::EventMsg {
                 event,
@@ -138,15 +139,18 @@ pub fn should_persist_response_item_for_memories(item: &ResponseItem) -> bool {
     }
 }
 
-fn persisted_event_msg(
-    ev: &EventMsg,
+fn persisted_event_msg<'a>(
+    ev: &'a EventMsg,
     history_mode: ThreadHistoryMode,
-) -> Option<Cow<'_, EventMsg>> {
+    metadata: Option<&RolloutEventMetadata>,
+) -> Option<Cow<'a, EventMsg>> {
     match ev {
         EventMsg::RawResponseCompleted(event) => {
             event.guardian.is_some().then_some(Cow::Borrowed(ev))
         }
-        EventMsg::ItemCompleted(event) => persisted_item_completed_event(ev, event, history_mode),
+        EventMsg::ItemCompleted(event) => {
+            persisted_item_completed_event(ev, event, history_mode, metadata)
+        }
         EventMsg::TokenCount(_)
         | EventMsg::ThreadGoalUpdated(_)
         | EventMsg::ThreadRolledBack(_)
@@ -262,6 +266,7 @@ fn persisted_item_completed_event<'a>(
     ev: &'a EventMsg,
     event: &ItemCompletedEvent,
     history_mode: ThreadHistoryMode,
+    metadata: Option<&RolloutEventMetadata>,
 ) -> Option<Cow<'a, EventMsg>> {
     match history_mode {
         ThreadHistoryMode::Legacy => {
@@ -294,7 +299,7 @@ fn persisted_item_completed_event<'a>(
                 Some(Cow::Owned(EventMsg::ItemCompleted(event)))
             }
             TurnItem::McpToolCall(call) => {
-                let Cow::Owned(call) = truncate_mcp_tool_call(call) else {
+                let Cow::Owned(call) = truncate_mcp_tool_call(call, metadata) else {
                     return Some(Cow::Borrowed(ev));
                 };
                 Some(Cow::Owned(EventMsg::ItemCompleted(ItemCompletedEvent {
@@ -308,11 +313,15 @@ fn persisted_item_completed_event<'a>(
     }
 }
 
-fn truncate_mcp_tool_call(call: &McpToolCallItem) -> Cow<'_, McpToolCallItem> {
+fn truncate_mcp_tool_call<'a>(
+    call: &'a McpToolCallItem,
+    metadata: Option<&RolloutEventMetadata>,
+) -> Cow<'a, McpToolCallItem> {
     let mut projected = Cow::Borrowed(call);
 
-    if serialized_json_bytes(&call.arguments).unwrap_or(usize::MAX)
-        > PERSISTED_MCP_ARGUMENTS_MAX_BYTES
+    if !metadata.is_some_and(|meta| meta.persist_full_mcp_arguments)
+        && serialized_json_bytes(&call.arguments).unwrap_or(usize::MAX)
+            > PERSISTED_MCP_ARGUMENTS_MAX_BYTES
     {
         let projected = projected.to_mut();
         // Without the original arguments, replay can't detect a mismatch between the

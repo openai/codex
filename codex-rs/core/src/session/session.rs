@@ -997,8 +997,19 @@ impl Session {
                 }
                 assign_missing_item_id(&mut item.item, &ids.context_ids);
             };
+            // Copied events are written again. Their write-time policy is absent on disk
+            // and may belong to the parent when the history came from memory.
+            let copies_paginated_history = session_configuration.history_mode
+                == ThreadHistoryMode::Paginated
+                && matches!(
+                    fork_persistence,
+                    ForkPersistence::Copied | ForkPersistence::CopiedDeferred
+                );
             for record in records {
                 match record {
+                    RolloutItem::EventMsg { event, metadata } if copies_paginated_history => {
+                        apply_mcp_argument_policy(&config.features, event, metadata);
+                    }
                     RolloutItem::ResponseItem(item) => prepare_item(item),
                     RolloutItem::Compacted(checkpoint) if restore_fork_window => {
                         if !subagent && let Some(items) = &mut checkpoint.replacement_history {

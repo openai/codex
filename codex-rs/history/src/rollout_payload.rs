@@ -489,6 +489,7 @@ impl From<RolloutItemWire<'_>> for RolloutItem {
                 metadata: (!payload.rejected_audio_file_ids.is_empty()).then(|| {
                     RolloutEventMetadata {
                         rejected_audio_file_ids: payload.rejected_audio_file_ids.into_owned(),
+                        ..Default::default()
                     }
                 }),
             },

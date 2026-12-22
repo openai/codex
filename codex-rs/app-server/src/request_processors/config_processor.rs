@@ -85,6 +85,7 @@ const SUPPORTED_EXPERIMENTAL_FEATURE_ENABLEMENT: &[&str] = &[
     "remote_plugin",
     "chatgpt_account_switching",
     "tool_suggest",
+    "truncate_mcp_arguments",
     "windows_sandbox_service",
 ];
 

@@ -744,6 +744,23 @@ pub(crate) fn assign_missing_item_id(
     }
 }
 
+fn apply_mcp_argument_policy(
+    features: &ManagedFeatures,
+    event: &EventMsg,
+    metadata: &mut Option<RolloutEventMetadata>,
+) {
+    if let EventMsg::ItemCompleted(ItemCompletedEvent {
+        item: TurnItem::McpToolCall(_),
+        ..
+    }) = event
+    {
+        let preserve = !features.enabled(Feature::TruncateMcpArguments);
+        if preserve || metadata.is_some() {
+            metadata.get_or_insert_default().persist_full_mcp_arguments = preserve;
+        }
+    }
+}
+
 impl Session {
     fn compaction_resume_metadata(&self, state: &SessionState) -> CompactionResumeMetadata {
         CompactionResumeMetadata {
@@ -3049,7 +3066,7 @@ impl Session {
                 .record_item_started(item_id.to_owned(), started_at_ms)
                 .await;
         }
-        let metadata = if let EventMsg::TurnComplete(completed) = &msg
+        let mut metadata = if let EventMsg::TurnComplete(completed) = &msg
             && completed.error.is_some()
             && let Some(rejected) = turn_context.extension_data.remove::<RejectedAudioFileIds>()
         {
@@ -3061,10 +3078,12 @@ impl Session {
                 .extend_rejected_audio_file_ids(file_ids.iter().cloned());
             Some(RolloutEventMetadata {
                 rejected_audio_file_ids: file_ids,
+                ..Default::default()
             })
         } else {
             None
         };
+        apply_mcp_argument_policy(&turn_context.config.features, &msg, &mut metadata);
         if let EventMsg::Error(error) = &msg
             && error
                 .codex_error_info

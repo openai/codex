@@ -15,6 +15,8 @@ use codex_app_server_protocol::CapabilityRootLocation;
 use codex_app_server_protocol::ClientInfo;
 use codex_app_server_protocol::ClientRequest;
 use codex_app_server_protocol::EnvironmentAddResponse;
+use codex_app_server_protocol::ExperimentalFeatureEnablementSetParams;
+use codex_app_server_protocol::ExperimentalFeatureEnablementSetResponse;
 use codex_app_server_protocol::InitializeCapabilities;
 use codex_app_server_protocol::ItemCompletedNotification;
 use codex_app_server_protocol::JSONRPCError;
@@ -1335,6 +1337,81 @@ async fn mcp_tool_call_completion_notification_contains_truncated_large_result()
     mcp_server_handle.abort();
     let _ = mcp_server_handle.await;
 
+    Ok(())
+}
+
+#[test_case(false; "default")]
+#[test_case(true; "runtime_opt_out")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn thread_read_oversized_mcp_arguments(opt_out: bool) -> Result<()> {
+    let arguments = json!({"message": "x".repeat(256 * 1024)});
+    let server = create_mock_responses_server_sequence(vec![
+        responses::sse(vec![
+            responses::ev_response_created("resp-1"),
+            responses::ev_function_call_with_namespace(
+                "call-large-args",
+                &format!("mcp__{TEST_SERVER_NAME}"),
+                TEST_TOOL_NAME,
+                &arguments.to_string(),
+            ),
+            responses::ev_completed("resp-1"),
+        ]),
+        create_final_assistant_message_sse_response("done")?,
+    ])
+    .await;
+    let (url, handle) = start_mcp_server(/*sensitive_action*/ None).await?;
+    let home = TempDir::new()?;
+    mcp_tool_config(&server.uri(), &url, LARGE_OUTPUT_AUTO_COMPACT_LIMIT).write(home.path())?;
+    let mut mcp = TestAppServer::builder()
+        .with_codex_home(home.path())
+        .build_initialized()
+        .await?;
+    if opt_out {
+        let id = mcp
+            .send_experimental_feature_enablement_set_request(
+                ExperimentalFeatureEnablementSetParams {
+                    enablement: [(Feature::TruncateMcpArguments.key().to_string(), false)].into(),
+                },
+            )
+            .await?;
+        let _: ExperimentalFeatureEnablementSetResponse = mcp.read_response(id).await?;
+    }
+    let ThreadStartResponse { thread, .. } = mcp
+        .start_thread(ThreadStartParams {
+            history_mode: Some(ThreadHistoryMode::Paginated),
+            ..Default::default()
+        })
+        .await?;
+    mcp.start_turn_and_wait_for_completion(TurnStartParams {
+        thread_id: thread.id.clone(),
+        input: vec![V2UserInput::Text {
+            text: "Call the MCP tool".to_string(),
+            text_elements: Vec::new(),
+        }],
+        ..Default::default()
+    })
+    .await?;
+
+    let read_id = mcp
+        .send_thread_read_request(ThreadReadParams {
+            thread_id: thread.id,
+            include_turns: true,
+        })
+        .await?;
+    let read: ThreadReadResponse = mcp.read_response(read_id).await?;
+    let saved = read
+        .thread
+        .turns
+        .iter()
+        .flat_map(Turn::item_payloads)
+        .find_map(|item| match item {
+            ThreadItemPayload::McpToolCall { arguments, .. } => Some(arguments),
+            _ => None,
+        })
+        .expect("persisted MCP call");
+    let expected = if opt_out { arguments } else { json!(null) };
+    assert!(saved == &expected, "unexpected persisted MCP arguments");
+    handle.abort();
     Ok(())
 }
 

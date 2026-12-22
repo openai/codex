@@ -558,9 +558,11 @@ impl RolloutItem {
     }
 }
 
-/// Host-only data saved with a rollout event to support recovery.
-#[derive(Debug, Clone)]
+/// Host-only data for rollout persistence and recovery.
+#[derive(Debug, Clone, Default)]
 pub struct RolloutEventMetadata {
+    /// Write-time policy only. This flag is never serialized.
+    pub persist_full_mcp_arguments: bool,
     /// Exact audio file identities rejected by the provider for the failed turn.
     pub rejected_audio_file_ids: Vec<String>,
 }
