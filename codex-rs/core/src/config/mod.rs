@@ -50,6 +50,7 @@ use codex_config::types::ApprovalsReviewer;
 use codex_config::types::AuthCredentialsStoreMode;
 use codex_config::types::AuthKeyringBackendKind;
 use codex_config::types::History;
+use codex_config::types::ImageGenerationPromptGuidance;
 use codex_config::types::ImageGenerationSettings;
 use codex_config::types::McpServerConfig;
 use codex_config::types::McpServerTransportConfig;
@@ -1621,12 +1622,21 @@ pub struct TerminalResizeReflowConfig {
 
 impl From<&Config> for ImageGenerationSettings {
     fn from(config: &Config) -> Self {
+        let features = &config.features;
         Self {
             provider: config.model_provider.clone(),
             http_client_factory: config.http_client_factory(),
-            gif_enabled: config.features.image_generation_animation_enabled(),
-            per_environment_context: config.features.enabled(Feature::PerEnvironmentContext),
-            deferred: config.features.defer_image_generation_enabled()
+            gif_enabled: features.image_generation_animation_enabled(),
+            prompt_guidance: match (
+                features.enabled(Feature::ImageGenerationPromptGuidance),
+                features.enabled(Feature::ImageGenerationMinimalRewrite),
+            ) {
+                (false, _) => ImageGenerationPromptGuidance::Control,
+                (true, false) => ImageGenerationPromptGuidance::Contextual,
+                (true, true) => ImageGenerationPromptGuidance::MinimalRewrite,
+            },
+            per_environment_context: features.enabled(Feature::PerEnvironmentContext),
+            deferred: features.defer_image_generation_enabled()
                 && !config
                     .code_mode
                     .excluded_tool_namespaces

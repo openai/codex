@@ -13,6 +13,7 @@ use codex_api::ImageQuality;
 use codex_attachment_store::UploadContent;
 use codex_attachment_store::UploadRequest;
 use codex_attachment_store::UploadResult;
+use codex_config::types::ImageGenerationPromptGuidance;
 use codex_config::types::ImageGenerationSettings;
 use codex_exec_server::CreateDirectoryOptions;
 use codex_exec_server::LOCAL_ENVIRONMENT_ID;
@@ -82,6 +83,25 @@ const MAX_EXECUTOR_GENERATED_IMAGE_BYTES: usize = 32 * 1024 * 1024;
 const MAX_EXECUTOR_GENERATED_IMAGE_BASE64_BYTES: usize =
     MAX_EXECUTOR_GENERATED_IMAGE_BYTES.div_ceil(3) * 4;
 const IMAGEGEN_DESCRIPTION: &str = include_str!("../imagegen_description.md");
+const CONTEXTUAL_PROMPT_GUIDANCE: &str = concat!(
+    "ImageGen sees only the prompt and images you send. Preserve the user's request in their own ",
+    "words. If it depends on earlier context, include just enough to make the request ",
+    "self-contained, including what to change or keep. Leave unspecified creative choices to ",
+    "ImageGen."
+);
+const MINIMAL_REWRITE_PROMPT_GUIDANCE: &str = concat!(
+    "ImageGen sees only the prompt and images you send. Start with the user's own words. When ",
+    "the request is already self-contained, keep it close to the original. Add only the context ",
+    "needed to understand the request, including what to change or preserve. Describe the ",
+    "intended effect and leave the visual solution open. Avoid prescribing composition, ",
+    "typography, colors, or other creative details the user hasn't specified."
+);
+const REAL_WORLD_DETAILS_GUIDANCE: &str = concat!(
+    "When the design could introduce real-world details or claims the user hasn't provided, give ",
+    "ImageGen brief, context-specific guidance to avoid inventing them. Use placeholders where ",
+    "missing information would help complete the layout. Leave room for creative copy, fictional ",
+    "details, and other additions that serve the user's intent."
+);
 const IMAGEGEN_GIF_DESCRIPTION: &str = include_str!("../imagegen_gif_description.md");
 
 #[derive(Clone)]
@@ -90,6 +110,7 @@ pub(crate) struct ImageGenerationTool {
     save_root: Option<AbsolutePathBuf>,
     thread_id: String,
     gif_enabled: bool,
+    prompt_guidance: ImageGenerationPromptGuidance,
     exposure: ToolExposure,
     per_environment_context: bool,
     local_name: Option<Arc<LocalEnvironmentName>>,
@@ -112,6 +133,7 @@ impl ImageGenerationTool {
             save_root,
             thread_id,
             gif_enabled: settings.gif_enabled,
+            prompt_guidance: settings.prompt_guidance,
             exposure,
             per_environment_context: settings.per_environment_context,
             local_name,
@@ -201,7 +223,12 @@ impl ToolExecutor for ImageGenerationTool {
 
     /// Advertises a rewritten prompt, background choice, and optional edit references.
     fn spec(&self) -> ToolSpec {
-        imagegen_tool_spec(self.gif_enabled, self.per_environment_context)
+        imagegen_tool_spec(
+            self.gif_enabled,
+            self.per_environment_context,
+            self.exposure,
+            self.prompt_guidance,
+        )
     }
 
     // TODO(sayan): Allow choosing an environment for workspace saves.
@@ -857,7 +884,31 @@ async fn load_input_image(
 }
 
 /// Builds the namespace function schema exposed to the model.
-fn imagegen_tool_spec(gif_enabled: bool, per_environment_context: bool) -> ToolSpec {
+fn imagegen_tool_spec(
+    gif_enabled: bool,
+    per_environment_context: bool,
+    exposure: ToolExposure,
+    prompt_guidance: ImageGenerationPromptGuidance,
+) -> ToolSpec {
+    let mut description = IMAGEGEN_DESCRIPTION.to_string();
+    let guidance = match prompt_guidance {
+        ImageGenerationPromptGuidance::Control => None,
+        ImageGenerationPromptGuidance::Contextual => Some(CONTEXTUAL_PROMPT_GUIDANCE),
+        ImageGenerationPromptGuidance::MinimalRewrite => Some(MINIMAL_REWRITE_PROMPT_GUIDANCE),
+    };
+    if matches!(exposure, ToolExposure::Deferred)
+        && let Some(guidance) = guidance
+    {
+        description.push_str("- ");
+        description.push_str(guidance);
+        description.push_str("\n\n");
+        description.push_str(REAL_WORLD_DETAILS_GUIDANCE);
+        description.push('\n');
+    }
+    if gif_enabled {
+        description.push('\n');
+        description.push_str(IMAGEGEN_GIF_DESCRIPTION);
+    }
     let generator = SchemaSettings::draft2019_09()
         .with(|settings| settings.inline_subschemas = true)
         .into_generator();
@@ -885,11 +936,7 @@ fn imagegen_tool_spec(gif_enabled: bool, per_environment_context: bool) -> ToolS
         description: default_namespace_description(IMAGE_GEN_NAMESPACE),
         tools: vec![ResponsesApiNamespaceTool::Function(ResponsesApiTool {
             name: IMAGEGEN_TOOL_NAME.to_string(),
-            description: if gif_enabled {
-                format!("{IMAGEGEN_DESCRIPTION}\n{IMAGEGEN_GIF_DESCRIPTION}")
-            } else {
-                IMAGEGEN_DESCRIPTION.to_string()
-            },
+            description,
             strict: false,
             parameters: parse_tool_input_schema(&Value::Object(input_schema))
                 .unwrap_or_else(|err| panic!("imagegen input schema should parse: {err}")),

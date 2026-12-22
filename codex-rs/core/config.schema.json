@@ -1195,6 +1195,12 @@
             "image_generation_animation": {
               "type": "boolean"
             },
+            "image_generation_minimal_rewrite": {
+              "type": "boolean"
+            },
+            "image_generation_prompt_guidance": {
+              "type": "boolean"
+            },
             "image_resize_notice": {
               "type": "boolean"
             },
@@ -9021,6 +9027,12 @@
           "type": "boolean"
         },
         "image_generation_animation": {
+          "type": "boolean"
+        },
+        "image_generation_minimal_rewrite": {
+          "type": "boolean"
+        },
+        "image_generation_prompt_guidance": {
           "type": "boolean"
         },
         "image_resize_notice": {

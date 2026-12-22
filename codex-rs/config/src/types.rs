@@ -72,6 +72,14 @@ const fn default_enabled() -> bool {
     true
 }
 
+/// Prompt guidance added when the model looks up the deferred image generation tool.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImageGenerationPromptGuidance {
+    Control,
+    Contextual,
+    MinimalRewrite,
+}
+
 /// Resolved per-thread settings for the standalone image generation tool.
 pub struct ImageGenerationSettings {
     pub provider: codex_model_provider_info::ModelProviderInfo,
@@ -79,6 +87,7 @@ pub struct ImageGenerationSettings {
     pub gif_enabled: bool,
     pub per_environment_context: bool,
     pub deferred: bool,
+    pub prompt_guidance: ImageGenerationPromptGuidance,
 }
 
 impl ImageGenerationSettings {

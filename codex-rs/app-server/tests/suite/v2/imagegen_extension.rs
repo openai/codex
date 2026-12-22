@@ -1160,14 +1160,38 @@ async fn standalone_image_generation_is_exposed_in_code_mode_only() -> Result<()
         .with_env_overrides(&[("OPENAI_API_KEY", None)])
         .build_initialized_with_timeout(DEFAULT_READ_TIMEOUT)
         .await?;
-    start_image_generation_turn(&mut mcp, ThreadStartParams::default()).await?;
+    start_image_generation_turn(
+        &mut mcp,
+        ThreadStartParams {
+            config: Some(
+                [
+                    ("features.defer_image_generation".into(), json!(false)),
+                    (
+                        "features.image_generation_prompt_guidance".into(),
+                        json!(true),
+                    ),
+                    (
+                        "features.image_generation_minimal_rewrite".into(),
+                        json!(true),
+                    ),
+                ]
+                .into(),
+            ),
+            ..Default::default()
+        },
+    )
+    .await?;
     timeout(
         DEFAULT_READ_TIMEOUT,
         mcp.read_stream_until_notification_message("turn/completed"),
     )
     .await??;
 
-    assert!(response_mock.single_request().body_contains_text(
+    let request = response_mock.single_request();
+    assert!(!request.body_contains_text("Preserve the user's request in their own words"));
+    assert!(!request.body_contains_text("Describe the intended effect"));
+    assert!(!request.body_contains_text("Use placeholders where missing information would help"));
+    assert!(request.body_contains_text(
         r#"declare const tools: { image_gen__imagegen(args: {
   num_last_images_to_include?: number | null;
   prompt: string;
@@ -1287,8 +1311,15 @@ generatedImage(result);
 }
 
 #[cfg(not(windows))]
+#[test_case(false, false; "control")]
+#[test_case(false, true; "minimal_rewrite_requires_guidance")]
+#[test_case(true, false; "contextual")]
+#[test_case(true, true; "minimal_rewrite")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn deferred_gif_edit_from_code_mode_preserves_animation_and_api_defaults() -> Result<()> {
+async fn deferred_gif_edit_from_code_mode_preserves_animation_and_api_defaults(
+    prompt_guidance: bool,
+    minimal_rewrite: bool,
+) -> Result<()> {
     let call_id = "code-mode-gif-edit";
     let server = responses::start_mock_server().await;
     Mock::given(method("POST"))
@@ -1355,6 +1386,14 @@ text(imagegen.description);
                 [
                     ("features.image_generation_animation".into(), json!(true)),
                     ("features.defer_image_generation".into(), json!(true)),
+                    (
+                        "features.image_generation_prompt_guidance".into(),
+                        json!(prompt_guidance),
+                    ),
+                    (
+                        "features.image_generation_minimal_rewrite".into(),
+                        json!(minimal_rewrite),
+                    ),
                 ]
                 .into(),
             ),
@@ -1442,6 +1481,23 @@ text(imagegen.description);
     let requests = response_mock.requests();
     assert_eq!(requests.len(), 2);
     assert!(!requests[0].body_contains_text("image_gen__imagegen(args:"));
+    for (guidance, expected) in [
+        (
+            "Preserve the user's request in their own words",
+            prompt_guidance && !minimal_rewrite,
+        ),
+        (
+            "Describe the intended effect and leave the visual solution open",
+            prompt_guidance && minimal_rewrite,
+        ),
+        (
+            "Use placeholders where missing information would help complete the layout",
+            prompt_guidance,
+        ),
+    ] {
+        assert!(!requests[0].body_contains_text(guidance));
+        assert_eq!(requests[1].body_contains_text(guidance), expected);
+    }
     assert!(requests[1].body_contains_text("gif?:"));
     let output = requests[1].custom_tool_call_output(call_id);
     assert_eq!(

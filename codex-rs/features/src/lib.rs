@@ -462,6 +462,10 @@ pub enum Feature {
     ImageGeneration,
     /// Load the image generation tool definition on demand in code mode.
     DeferImageGeneration,
+    /// Guide prompt writing in the deferred image generation tool description.
+    ImageGenerationPromptGuidance,
+    /// Select the minimal rewrite variant when deferred prompt guidance is enabled.
+    ImageGenerationMinimalRewrite,
     /// Allow the image-generation tool to request a backend-assembled GIF.
     ImageGenerationAnimation,
     /// Omit inline image and audio content from app-server item notifications.
@@ -2508,6 +2512,20 @@ pub const FEATURES: &[FeatureSpec] = &[
         id: Feature::DeferImageGeneration,
         audience: Audience::General,
         key: "defer_image_generation",
+        stage: Stage::UnderDevelopment,
+        default_enabled: false,
+    },
+    FeatureSpec {
+        id: Feature::ImageGenerationPromptGuidance,
+        audience: Audience::General,
+        key: "image_generation_prompt_guidance",
+        stage: Stage::UnderDevelopment,
+        default_enabled: false,
+    },
+    FeatureSpec {
+        id: Feature::ImageGenerationMinimalRewrite,
+        audience: Audience::General,
+        key: "image_generation_minimal_rewrite",
         stage: Stage::UnderDevelopment,
         default_enabled: false,
     },

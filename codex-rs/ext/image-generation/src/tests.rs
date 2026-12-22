@@ -3,6 +3,7 @@ use codex_api::ImageBackground;
 use codex_api::ImageEditRequest;
 use codex_api::ImageGenerationRequest;
 use codex_api::ImageQuality;
+use codex_config::types::ImageGenerationPromptGuidance;
 use codex_exec_server::FileSystemEnvironmentAccessor;
 use codex_exec_server::LOCAL_FS;
 use codex_extension_api::ConversationHistory;
@@ -24,6 +25,7 @@ use codex_protocol::models::ResponseInputItem;
 use codex_protocol::models::ResponseItem;
 use codex_tools::ResponsesApiNamespaceTool;
 use codex_tools::ToolEnvironment;
+use codex_tools::ToolExposure;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_path_uri::PathUri;
 use pretty_assertions::assert_eq;
@@ -205,7 +207,10 @@ fn artifact_path_sanitizes_session_and_call_ids() {
 #[test]
 fn uses_reserved_image_gen_namespace() {
     let ToolSpec::Namespace(spec) = imagegen_tool_spec(
-        /*gif_enabled*/ false, /*per_environment_context*/ false,
+        /*gif_enabled*/ false,
+        /*per_environment_context*/ false,
+        ToolExposure::Direct,
+        ImageGenerationPromptGuidance::Control,
     ) else {
         panic!("imagegen should advertise a namespace tool");
     };
@@ -216,10 +221,65 @@ fn uses_reserved_image_gen_namespace() {
     assert_eq!(function.name, IMAGEGEN_TOOL_NAME);
 }
 
+/// Only the deferred description changes, including for GIF and environment-aware calls.
+#[test]
+fn guidance_only_changes_the_deferred_description() {
+    for gif in [false, true] {
+        for environments in [false, true] {
+            let spec = |exposure, prompt_guidance| {
+                imagegen_tool_spec(gif, environments, exposure, prompt_guidance)
+            };
+            let control = ImageGenerationPromptGuidance::Control;
+            let direct = spec(ToolExposure::Direct, control);
+            assert_eq!(spec(ToolExposure::Deferred, control), direct);
+            let base = super::IMAGEGEN_DESCRIPTION;
+            let gif_suffix = if gif {
+                format!("\n{}", super::IMAGEGEN_GIF_DESCRIPTION)
+            } else {
+                String::new()
+            };
+            for (variant, guidance) in [
+                (
+                    ImageGenerationPromptGuidance::Contextual,
+                    super::CONTEXTUAL_PROMPT_GUIDANCE,
+                ),
+                (
+                    ImageGenerationPromptGuidance::MinimalRewrite,
+                    super::MINIMAL_REWRITE_PROMPT_GUIDANCE,
+                ),
+            ] {
+                assert_eq!(spec(ToolExposure::Direct, variant), direct);
+                let deferred = spec(ToolExposure::Deferred, variant);
+                let line = format!("- {guidance}\n\n{}", super::REAL_WORLD_DETAILS_GUIDANCE);
+                let definitions = codex_tools::collect_code_mode_tool_definitions(
+                    [&deferred],
+                    Default::default(),
+                    Default::default(),
+                );
+                assert!(definitions[0].description.contains(&line));
+
+                let mut expected = direct.clone();
+                let ToolSpec::Namespace(ns) = &mut expected else {
+                    panic!("expected an ImageGen namespace");
+                };
+                let ResponsesApiNamespaceTool::Function(function) = &mut ns.tools[0] else {
+                    panic!("expected an ImageGen function");
+                };
+                assert_eq!(function.description, format!("{base}{gif_suffix}"));
+                function.description = format!("{base}{line}\n{gif_suffix}");
+                assert_eq!(deferred, expected);
+            }
+        }
+    }
+}
+
 #[test]
 fn imagegen_code_mode_declaration_describes_generated_image_result() {
     let spec = imagegen_tool_spec(
-        /*gif_enabled*/ false, /*per_environment_context*/ true,
+        /*gif_enabled*/ false,
+        /*per_environment_context*/ true,
+        ToolExposure::Direct,
+        ImageGenerationPromptGuidance::Control,
     );
     let definitions = codex_tools::collect_code_mode_tool_definitions(
         [&spec],
@@ -246,7 +306,10 @@ fn imagegen_code_mode_declaration_describes_generated_image_result() {
 #[test]
 fn imagegen_output_schema_does_not_change_direct_api_serialization() {
     let spec = imagegen_tool_spec(
-        /*gif_enabled*/ false, /*per_environment_context*/ false,
+        /*gif_enabled*/ false,
+        /*per_environment_context*/ false,
+        ToolExposure::Direct,
+        ImageGenerationPromptGuidance::Control,
     );
     let mut without_output_schema = spec.clone();
     let ToolSpec::Namespace(namespace) = &mut without_output_schema else {
