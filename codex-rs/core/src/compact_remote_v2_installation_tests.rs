@@ -1,4 +1,4 @@
-//! Stale prefixes are skipped or replaced with a fresh request according to caller intent.
+//! Prepared compaction keeps live suffixes and rejects stale prefixes before opening a window.
 
 use super::*;
 use crate::AgentRef;
@@ -19,6 +19,7 @@ use tokio_util::sync::CancellationToken;
 
 #[derive(Clone, Copy)]
 enum HistoryChange {
+    Append,
     Replacement,
     ChangedPrefix,
     Account,
@@ -48,6 +49,7 @@ impl AgentSessionReader for FailingRosterRead {
     }
 }
 
+#[test_case(HistoryChange::Append, CompactionFallback::Skip; "live suffix with History enabled")]
 #[test_case(HistoryChange::Replacement, CompactionFallback::Skip; "replacement optional")]
 #[test_case(HistoryChange::Account, CompactionFallback::Skip; "account optional")]
 #[test_case(HistoryChange::Replacement, CompactionFallback::Foreground; "replacement required")]
@@ -55,7 +57,7 @@ impl AgentSessionReader for FailingRosterRead {
 #[test_case(HistoryChange::ChangedPrefix, CompactionFallback::Foreground; "changed window prefix required")]
 #[test_case(HistoryChange::Account, CompactionFallback::Foreground; "account required")]
 #[tokio::test]
-async fn prepared_prefix_rejection_respects_caller_intent(
+async fn prepared_prefix_installation_respects_caller_intent(
     change: HistoryChange,
     fallback: CompactionFallback,
 ) {
@@ -75,6 +77,7 @@ async fn prepared_prefix_rejection_respects_caller_intent(
                 config.model_provider = provider;
                 config.chatgpt_base_url = server_uri;
                 let _ = config.features.disable(Feature::TokenBudget);
+                config.tool_registry.history = Some(true);
             },
         )
         .await;
@@ -105,7 +108,9 @@ async fn prepared_prefix_rejection_respects_caller_intent(
         generation: history.history_version(),
         len: history.annotated_items().len(),
         auth_owner: match change {
-            HistoryChange::Replacement | HistoryChange::ChangedPrefix => auth,
+            HistoryChange::Append | HistoryChange::Replacement | HistoryChange::ChangedPrefix => {
+                auth
+            }
             HistoryChange::Account => Some(
                 codex_login::AuthManager::from_auth_for_testing_with_home(
                     CodexAuth::from_api_key("other-account"),
@@ -196,7 +201,14 @@ async fn prepared_prefix_rejection_respects_caller_intent(
         )
         .await;
     }
-    // The replacement still fits the captured length, but changes the generation.
+    if matches!(change, HistoryChange::Append) {
+        sess.record_conversation_items(
+            &step.turn,
+            &step.settings.model_info,
+            &[responses::user_message_item("live suffix")],
+        )
+        .await;
+    }
     let before = sess.clone_history().await;
     let window_before = sess.current_window().await;
     assert!(before.annotated_items().len() >= prefix.len);
@@ -204,9 +216,32 @@ async fn prepared_prefix_rejection_respects_caller_intent(
         assert_ne!(before.history_version(), prefix.generation);
         roster.release.notify_one();
     }
-    let installed = compaction
-        .await
-        .expect("reject stale result without failing compaction");
+    let installed = compaction.await.expect("finish prepared compaction");
+    if matches!(change, HistoryChange::Append) {
+        assert!(installed);
+        assert!(requests.requests().is_empty());
+        let after = sess.clone_history().await;
+        let window = sess.current_window().await;
+        assert_ne!(window.2, window_before.2);
+        assert_eq!(
+            after.annotated_items().last(),
+            before.annotated_items().last()
+        );
+        let hints = after
+            .raw_items()
+            .filter_map(|item| match item {
+                ResponseItem::FunctionCallOutput {
+                    name: Some(name),
+                    output,
+                    ..
+                } if name == "thread_hint" => output.text_content(),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(hints.len(), 1);
+        assert!(hints[0].contains(&format!("Current context window id: {}", window.2)));
+        return;
+    }
     // The foreground response has no usage; stale candidate statistics must not leak.
     assert_eq!(
         (

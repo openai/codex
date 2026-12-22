@@ -985,18 +985,25 @@ impl Session {
         let new_thread_ids = (!matches!(initial_history, InitialHistory::Resumed(_)))
             .then(|| prepare_ids(&initial_history));
         let reset_fork_window = config.features.enabled(Feature::TokenBudget);
-        let restore_child_window = matches!(&initial_history, InitialHistory::Forked(_))
-            && session_configuration.session_source.is_non_root_agent()
-            && reset_fork_window;
+        let subagent = session_configuration.session_source.is_non_root_agent();
+        let restore_fork_window = matches!(&initial_history, InitialHistory::Forked(_))
+            && (config.history_notes().enabled() || (subagent && reset_fork_window));
         if let (InitialHistory::Forked(records), Some(ids)) =
             (&mut initial_history, &new_thread_ids)
         {
+            let prepare_item = |item: &mut ResponseItemEnvelope| {
+                if restore_fork_window && !subagent {
+                    TokenBudgetContext::refresh_root_hint(&mut item.item, &ids.initial_window_id);
+                }
+                assign_missing_item_id(&mut item.item, &ids.context_ids);
+            };
             for record in records {
                 match record {
-                    RolloutItem::ResponseItem(item) => {
-                        assign_missing_item_id(&mut item.item, &ids.context_ids)
-                    }
-                    RolloutItem::Compacted(checkpoint) if restore_child_window => {
+                    RolloutItem::ResponseItem(item) => prepare_item(item),
+                    RolloutItem::Compacted(checkpoint) if restore_fork_window => {
+                        if !subagent && let Some(items) = &mut checkpoint.replacement_history {
+                            items.iter_mut().for_each(prepare_item);
+                        }
                         checkpoint.window_number = Some(0);
                         checkpoint.first_window_id = Some(ids.initial_window_id.clone());
                         checkpoint.previous_window_id = None;
@@ -2402,7 +2409,7 @@ impl Session {
             // record_initial_history can emit events. We record only after the SessionConfiguredEvent is emitted.
             Box::pin(sess.record_initial_history(initial_history)).await;
             Box::pin(sess.record_inherited_items(inherited_items)).await?;
-            if restore_child_window {
+            if restore_fork_window {
                 sess.state.lock().await.restore_auto_compact_window(
                     /*window_number*/ 0,
                     initial_auto_compact_window_ids,

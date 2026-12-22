@@ -296,7 +296,7 @@ pub(crate) async fn install_checkpoint(
     let item = TurnItem::ContextCompaction(ContextCompactionItem::new());
     let installation = CompactedHistoryInstallation::AudioBudget {
         snapshot,
-        turn_context: turn,
+        step,
         started_item: &item,
     };
     if !sess

@@ -87,6 +87,16 @@ pub(crate) struct StepContext {
 }
 
 impl StepContext {
+    pub(super) fn token_budget_enabled(&self) -> bool {
+        self.turn.config.features.enabled(Feature::TokenBudget)
+            && self.settings.model_info.resolved_context_window().is_some()
+    }
+
+    /// History and Notes identify windows even when compaction uses summaries.
+    pub(super) fn needs_window_identity(&self) -> bool {
+        self.token_budget_enabled() || self.turn.config.history_notes().enabled()
+    }
+
     pub(super) fn persistent_turn_budget(&self) -> Option<&PersistentTurnBudget> {
         if self.turn.root_capabilities_restricted
             || self.settings.effective_reasoning_effort() != Some(ReasoningEffort::Persistent)

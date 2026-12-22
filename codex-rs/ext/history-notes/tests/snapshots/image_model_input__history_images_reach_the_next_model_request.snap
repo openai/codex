@@ -44,10 +44,13 @@ Settings:
         - message_user: Ask the user questions.
         - multi_agent_v1: Tools for spawning and managing sub-agents.
         </tools>
-02:message/user:
-    <ENVIRONMENT_CONTEXT>
+02:function_call_output/agent.thread_hint:Agent name: /root
+    First context window id: <UUID 1>
+    Current context window id: <UUID 1>
 03:message/user:
+    <ENVIRONMENT_CONTEXT>
+04:message/user:
     Read the image from history.
 -- request 2 (turn) --
-04:function_call/history.read_item:{"item_id":"item","window_id":"window"}
-05:function_call_output:<encrypted_content> | <input_image> | <input_image> | <input_image>
+05:function_call/history.read_item:{"item_id":"item","window_id":"window"}
+06:function_call_output:<encrypted_content> | <input_image> | <input_image> | <input_image>

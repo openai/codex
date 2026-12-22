@@ -4,7 +4,6 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use codex_core::config::Config;
-use codex_core::config::TokenBudgetConfig;
 use codex_extension_api::ExtensionRegistryBuilder;
 use codex_history_notes_extension::install;
 use codex_login::AuthHeaders;
@@ -117,13 +116,13 @@ async fn history_images_reach_the_next_model_request() -> Result<(), Box<dyn std
         "required": ["window_id", "item_id"]
     });
     let catalog_parameters = parameters.clone();
+    let settings = "features.token_budget = false\n\
+                    tools.history = true\n\
+                    tools.notes.enabled = true\n";
+    let home = Arc::new(tempfile::tempdir()?);
+    std::fs::write(home.path().join("config.toml"), settings)?;
     let test = hosted_history()
-        .with_config(|config| {
-            config.token_budget = Some(TokenBudgetConfig {
-                use_history_notes_extension: true,
-                ..TokenBudgetConfig::default()
-            });
-        })
+        .with_home(home)
         .with_model_info_override("gpt-5.5", move |model_info| {
             model_info.supports_experimental_context = true;
             let mut messages = json!({});
@@ -146,10 +145,10 @@ async fn history_images_reach_the_next_model_request() -> Result<(), Box<dyn std
     assert_eq!(requests.len(), 2);
     for request in &requests {
         let body = request.body_json();
+        let tools = body["tools"].as_array().expect("tools");
+        assert!(!tools.iter().any(|tool| tool["name"] == "new_context"));
         for (name, description, tool_names) in NATIVE_TOOLS {
-            let namespace = body["tools"]
-                .as_array()
-                .expect("tools")
+            let namespace = tools
                 .iter()
                 .find(|tool| tool["name"] == name)
                 .expect("native namespace");
@@ -358,6 +357,11 @@ text("saved " + saved.new_line_count);
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn tools_and_recent_notes_are_independent() -> Result<(), Box<dyn std::error::Error>> {
     check_tool_selection(/*rollover*/ true).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tool_selection_with_summaries() -> Result<(), Box<dyn std::error::Error>> {
+    check_tool_selection(/*rollover*/ false).await
 }
 
 async fn check_tool_selection(rollover: bool) -> Result<(), Box<dyn std::error::Error>> {

@@ -299,28 +299,15 @@ impl Session {
             world_state.add_section(top_level);
         }
         world_state.add_section(model_state);
-        let token_budget_enabled = turn_context.config.features.enabled(Feature::TokenBudget)
-            && step_context
-                .settings
-                .model_info
-                .resolved_context_window()
-                .is_some();
-        if token_budget_enabled {
+        if step_context.needs_window_identity() {
             let window_ids = self.state.lock().await.auto_compact_window_ids().clone();
-            world_state.add_section(TokenBudgetContext::new(
-                turn_context
-                    .session_source
-                    .get_agent_path()
-                    .unwrap_or_else(codex_protocol::AgentPath::root),
-                window_ids,
-                step_context,
-            ));
+            world_state.add_section(TokenBudgetContext::new(step_context, window_ids));
         }
         let guidance = step_context
             .token_budget
             .as_ref()
             .and_then(|config| config.guidance_message.as_deref())
-            .filter(|_| token_budget_enabled)
+            .filter(|_| step_context.token_budget_enabled())
             // Catalog recovery instructions assume History access. Keep custom prompts intact.
             .filter(|_| {
                 !turn_context.use_model_token_budget_defaults

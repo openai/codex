@@ -4,8 +4,6 @@
 
 use super::*;
 use crate::compact::build_compaction_replacement_history;
-use crate::context::world_state::split_prefix_updates;
-use crate::context_manager::updates::merge_world_state_updates;
 use crate::session::CompactedHistoryInstallation;
 use crate::session::PrefixCompactionInstallation;
 use codex_rollout_trace::CompactionCheckpointTracePayload;
@@ -244,13 +242,8 @@ async fn build_and_install_compaction(
     let reviewer_compaction_hash = reviewer_compaction_hash(sess, turn_context).await;
     let installed = if let Some((prefix, model_info, cutoff_world_state)) = prefix {
         let (initial_context, world_state_baseline) = sess
-            .build_initial_context_with_world_state(replacement_step_context, &cutoff_world_state)
+            .prepare_initial_context(replacement_step_context, &cutoff_world_state)
             .await;
-        let (prefix_context, initial_context) = split_prefix_updates(initial_context);
-        let initial_context = merge_world_state_updates(initial_context)
-            .into_iter()
-            .map(ResponseItemEnvelope::new)
-            .collect();
         sess.replace_compacted_history(
             compacted_history,
             replacement_step_context.to_turn_context_item(),
@@ -258,7 +251,7 @@ async fn build_and_install_compaction(
             rejected_audio_file_ids,
             CompactedHistoryInstallation::Prefix(PrefixCompactionInstallation {
                 prefix,
-                prefix_context,
+                step: replacement_step_context,
                 initial_context,
                 window_prefix_ids: cutoff_world_state
                     .window_prefix_ids()
@@ -277,14 +270,14 @@ async fn build_and_install_compaction(
         )
         .await
     } else {
-        let (new_history, world_state_baseline) = build_compaction_replacement_history(
-            sess,
-            replacement_step_context,
-            world_state,
-            compacted_history,
-        )
-        .await;
-        let (window_number, window_ids) = sess.advance_auto_compact_window().await;
+        let (new_history, world_state_baseline, (window_number, window_ids)) =
+            build_compaction_replacement_history(
+                sess,
+                replacement_step_context,
+                world_state,
+                compacted_history,
+            )
+            .await;
         let installation = CompactedHistoryMetadata {
             input_goal_ids,
             message: String::new(),

@@ -11519,7 +11519,7 @@ async fn build_initial_context_uses_retained_step_after_model_change() {
             .await
             .unwrap(),
     );
-    let (initial_a, expected_snapshot) = crate::compact::build_compaction_replacement_history(
+    let (initial_a, expected_snapshot, _) = crate::compact::build_compaction_replacement_history(
         &session,
         &step_a,
         &world_a,
@@ -11559,7 +11559,7 @@ async fn build_initial_context_uses_retained_step_after_model_change() {
         .0;
     let initial_b = crate::context_manager::updates::merge_world_state_updates(initial_b);
     let turn_contributions_b = session.build_turn_context_contribution_items(&step_b).await;
-    let (restored_a, restored_snapshot) = crate::compact::build_compaction_replacement_history(
+    let (restored_a, restored_snapshot, _) = crate::compact::build_compaction_replacement_history(
         &session,
         &step_a,
         &world_a,

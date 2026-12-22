@@ -127,6 +127,41 @@ async fn underestimated_audio_evicts_one_occurrence_per_checkpoint() -> Result<(
     Ok(())
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn audio_evictions_keep_one_current_window_hint() -> Result<()> {
+    let server = start_mock_server().await;
+    let mock = mount_response_sequence(
+        &server,
+        vec![
+            accepted("first"),
+            rejection(COMBINED),
+            rejection(COMBINED),
+            accepted("fits"),
+        ],
+    )
+    .await;
+    let test = audio_thread()
+        .with_config(|config| config.tool_registry.history = Some(true))
+        .build_with_auto_env(&server)
+        .await?;
+    assert_eq!(submit(&test, &["old", "recent"]).await?, None);
+    assert_eq!(submit(&test, &["current"]).await?, None);
+    let requests = mock.requests();
+    assert_eq!(requests.len(), 4);
+    for request in requests {
+        let hints = request.thread_hints();
+        assert_eq!(hints.len(), 1);
+        let meta = request.turn_metadata_header();
+        let id = meta["context_window_id"].as_str().context("window ID")?;
+        assert!(
+            hints[0]
+                .lines()
+                .any(|line| line.strip_prefix("Current context window id: ") == Some(id))
+        );
+    }
+    Ok(())
+}
+
 #[test_case(true; "only the accepted retry survives")]
 #[test_case(false; "evicted clips and the invalid replacement all stay out")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

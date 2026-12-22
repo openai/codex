@@ -1,15 +1,14 @@
 use super::ContextualUserFragment;
 use super::world_state::PreviousSectionState;
 use super::world_state::WorldStateSection;
-use crate::context::world_state::Placement;
 use crate::context::world_state::SectionTransition;
 use crate::context::world_state::WorldStateUpdate;
-use crate::context::world_state::WorldStateUpdateContent;
 use crate::session::step_context::StepContext;
 use crate::state::AutoCompactWindowIds;
 use codex_context_fragments::AnnotatedContent;
 use codex_context_fragments::message_from_parts;
 use codex_protocol::AgentPath;
+use codex_protocol::ContextWindowId;
 use codex_protocol::models::ContentItem;
 use codex_protocol::models::ContentItemKind;
 use codex_protocol::models::FunctionCallOutputPayload;
@@ -28,19 +27,43 @@ pub(crate) struct TokenBudgetContext {
 }
 
 impl TokenBudgetContext {
-    pub(crate) fn new(
-        agent_path: AgentPath,
-        ids: AutoCompactWindowIds,
-        step: &StepContext,
-    ) -> Self {
+    pub(crate) fn new(step: &StepContext, ids: AutoCompactWindowIds) -> Self {
         Self {
-            agent_path,
+            agent_path: step
+                .turn
+                .session_source
+                .get_agent_path()
+                .unwrap_or_else(AgentPath::root),
             ids,
+            // Native hints can contain model-written paths and note text.
             as_tool_output: step.turn.config.history_notes().enabled()
                 || step
                     .token_budget
                     .as_ref()
                     .is_some_and(|budget| budget.context_window_as_tool_output),
+        }
+    }
+
+    pub(crate) fn is_window_hint(item: &ResponseItem) -> bool {
+        matches!(item, ResponseItem::FunctionCallOutput {
+            call_id: None, namespace: Some(namespace), name: Some(name), ..
+        } if namespace == "agent" && name == "thread_hint")
+    }
+
+    /// A root fork keeps the same agent path, so a world-state diff will not
+    /// refresh its inherited hint. Replace it before replaying the fork.
+    pub(crate) fn refresh_root_hint(item: &mut ResponseItem, window_id: &ContextWindowId) {
+        if Self::is_window_hint(item) {
+            let mut hint = Self {
+                agent_path: AgentPath::root(),
+                ids: AutoCompactWindowIds::new_initial(window_id.clone()),
+                as_tool_output: true,
+            }
+            .render_with_hints(Vec::new());
+            if let Some(turn_id) = item.turn_id() {
+                hint.set_turn_id_if_missing(turn_id);
+            }
+            *item = hint;
         }
     }
 
@@ -58,8 +81,18 @@ impl TokenBudgetContext {
         lines.join("\n")
     }
 
-    /// Renders the window fields together with any hints supplied for this window.
-    pub(crate) fn render_with_hints(&self, hints: Vec<AnnotatedContent>) -> ResponseItem {
+    /// Stamp installed window hints with the turn that opened the window.
+    pub(crate) fn render_for_step(
+        step: &StepContext,
+        ids: AutoCompactWindowIds,
+        hints: Vec<AnnotatedContent>,
+    ) -> ResponseItem {
+        let mut hint = Self::new(step, ids).render_with_hints(hints);
+        hint.set_turn_id_if_missing(&step.turn.sub_id);
+        hint
+    }
+
+    fn render_with_hints(&self, hints: Vec<AnnotatedContent>) -> ResponseItem {
         if self.as_tool_output {
             let mut text = self.description();
             for hint in hints {
@@ -133,12 +166,7 @@ impl WorldStateSection for TokenBudgetContext {
         };
         if needs_window {
             updates.push(if self.as_tool_output {
-                WorldStateUpdate {
-                    placement: Placement::Standalone,
-                    content: WorldStateUpdateContent::Item(Box::new(
-                        self.render_with_hints(Vec::new()),
-                    )),
-                }
+                WorldStateUpdate::item(self.render_with_hints(Vec::new()))
             } else {
                 WorldStateUpdate::fragment(self.clone()).standalone()
             });
