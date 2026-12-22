@@ -1,5 +1,6 @@
 use codex_config::test_support::CloudConfigBundleFixture;
 use codex_config::types::AuthCredentialsStoreMode;
+use codex_core::CompositePluginProvider;
 use codex_core::ModelClient;
 use codex_core::NewThread;
 use codex_core::Prompt;
@@ -2236,6 +2237,7 @@ async fn prefers_apikey_when_config_prefers_apikey_even_with_chatgpt_tokens() {
             Arc::new(ModelCatalogSettings::disk(config.codex_home.to_path_buf())),
         ),
         codex_core::CodexAppsToolsCache::default(),
+        Arc::new(CompositePluginProvider::local_and_remote()),
         SessionSource::Exec,
         Arc::new(codex_exec_server::EnvironmentManager::default_for_tests()),
         empty_extension_registry(),

@@ -9,6 +9,7 @@ use codex_agent_graph_store::AgentGraphStoreError;
 use codex_agent_graph_store::AgentGraphStoreFuture;
 use codex_agent_graph_store::LocalAgentGraphStore;
 use codex_agent_graph_store::ThreadSpawnEdgeStatus;
+use codex_core_plugins::CompositePluginProvider;
 use opentelemetry::trace::TracerProvider as _;
 use opentelemetry_sdk::error::OTelSdkResult;
 use opentelemetry_sdk::trace::SdkTracerProvider;
@@ -135,6 +136,7 @@ async fn publication_harness(
             crate::test_support::fixed_model_catalog(harness.manager.get_models_manager()),
         ),
         crate::CodexAppsToolsCache::default(),
+        Arc::new(CompositePluginProvider::local_and_remote()),
         SessionSource::Exec,
         harness.manager.environment_manager(),
         empty_extension_registry(),

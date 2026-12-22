@@ -1,3 +1,4 @@
+use codex_core_plugins::CompositePluginProvider;
 use codex_core_plugins::PluginsManager;
 use codex_core_plugins::store::PluginStore;
 use codex_login::AuthManager;
@@ -59,6 +60,7 @@ enabled = false
         AuthManager::from_auth_for_testing(CodexAuth::create_dummy_chatgpt_auth_for_testing()),
         codex_runtime_agent_instance::RuntimeAuthSlot::default(),
         skills_service.clone(),
+        Arc::new(CompositePluginProvider::local_and_remote()),
     );
     let plugin_outcome = plugins_manager.plugins_for_config(&plugins_input).await;
 

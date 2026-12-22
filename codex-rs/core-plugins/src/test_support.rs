@@ -1,3 +1,4 @@
+use crate::CompositePluginProvider;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::fs;
@@ -85,6 +86,7 @@ pub(crate) fn test_plugins_manager_with_options(
         test_auth_manager(auth_mode),
         RuntimeAuthSlot::default(),
         test_skill_root_loader(),
+        Arc::new(CompositePluginProvider::local_and_remote()),
     )
 }
 
@@ -99,6 +101,7 @@ pub(crate) fn test_plugins_manager_with_auth_manager(
         auth_manager,
         RuntimeAuthSlot::default(),
         test_skill_root_loader(),
+        Arc::new(CompositePluginProvider::local_and_remote()),
     )
 }
 

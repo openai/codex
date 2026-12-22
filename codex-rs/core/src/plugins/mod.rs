@@ -10,6 +10,7 @@ mod skill_snapshot_tests;
 pub(crate) mod test_support;
 
 use crate::config::Config;
+use codex_core_plugins::CompositePluginProvider;
 use codex_core_plugins::PluginsManager;
 use codex_login::AuthManager;
 use codex_runtime_agent_instance::RuntimeAuthManager;
@@ -91,5 +92,6 @@ pub async fn plugins_manager_for_config_with_runtime_role(
             config.codex_home.clone(),
             /*bundled_skills_enabled*/ false,
         )),
+        Arc::new(CompositePluginProvider::local_and_remote()),
     ))
 }

@@ -1,6 +1,7 @@
 //! Explicit ThreadManager host for core's context-adapter unit tests.
 //! Application-level tests install the real Guardian extension instead.
 
+use codex_core_plugins::CompositePluginProvider;
 use std::sync::Arc;
 
 use codex_extension_api::SessionIsolation;
@@ -34,6 +35,7 @@ pub(crate) fn install(session: &Session, config: &Config) {
             crate::test_support::fixed_model_catalog(Arc::clone(&session.services.models_manager)),
         ),
         crate::CodexAppsToolsCache::default(),
+        Arc::new(CompositePluginProvider::local_and_remote()),
         SessionSource::Exec,
         session.services.turn_environments.environment_manager(),
         codex_extension_api::empty_extension_registry(),

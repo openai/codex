@@ -1,6 +1,7 @@
 //! Regression coverage for remote mutations and account-bound storage transfers.
 
 use super::*;
+use crate::CompositePluginProvider;
 use crate::remote::REMOTE_GLOBAL_MARKETPLACE_NAME;
 use crate::test_support::load_plugins_config;
 use crate::test_support::test_auth_manager;
@@ -283,6 +284,7 @@ impl PluginTransferTest {
             credentials,
             slot,
             crate::test_support::test_skill_root_loader(),
+            Arc::new(CompositePluginProvider::local_and_remote()),
         ));
         Self {
             api,

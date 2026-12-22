@@ -181,6 +181,7 @@ mod tests {
     use codex_core::ThreadStoreBuilder;
     use codex_core::config::ConfigOverrides;
     use codex_core::init_state_db;
+    use codex_core_plugins::CompositePluginProvider;
     use codex_exec_server::EnvironmentManager;
     use codex_extension_api::NoopExtensionEventSink;
     use codex_home::CodexHomeUserInstructionsProvider;
@@ -558,6 +559,7 @@ enabled = false
                     )),
                 ),
                 codex_core::CodexAppsToolsCache::default(),
+                Arc::new(CompositePluginProvider::local_and_remote()),
                 SessionSource::Exec,
                 Arc::clone(&environment_manager),
                 thread_extensions(

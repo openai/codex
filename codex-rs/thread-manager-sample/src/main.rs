@@ -1,3 +1,4 @@
+use codex_core_api::CompositePluginProvider;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::io::IsTerminal;
@@ -156,6 +157,7 @@ async fn run_main(arg0_paths: Arg0DispatchPaths) -> anyhow::Result<()> {
         &config,
         startup,
         CodexAppsToolsCache::default(),
+        Arc::new(CompositePluginProvider::local_and_remote()),
         SessionSource::Exec,
         environment_manager,
         Arc::new(extensions.build()),

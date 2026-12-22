@@ -22,7 +22,14 @@ pub use marketplace_context::PluginMarketplaceScope;
 
 use super::LoadedPlugin;
 use super::PluginLoadOutcome;
+use crate::CompositePluginProvider;
+use crate::MarketplaceQuery;
+use crate::MarketplaceSources;
 use crate::PluginGitMode;
+use crate::PluginProvider;
+use crate::RemoteMarketplaceProvider;
+use crate::ToolSuggestDiscoverablePlugin;
+use crate::ToolSuggestPluginDiscoveryInput;
 use crate::app_mcp_routing::apply_app_mcp_routing_policy;
 use crate::app_mcp_routing::plugin_supports_apps;
 use crate::installed_marketplaces::installed_marketplace_roots_from_layer_stack;
@@ -728,6 +735,7 @@ pub struct PluginsManager {
     auth_manager: Arc<AuthManager>,
     runtime_auth: RuntimeAuthSlot,
     analytics_events_client: RwLock<Option<AnalyticsEventsClient>>,
+    catalog_provider: Arc<dyn PluginProvider>,
     plugin_install_source: PluginInstallSource,
 }
 
@@ -948,10 +956,12 @@ impl PluginsManager {
             auth_manager,
             runtime_auth,
             Arc::clone(&self.skill_root_loader),
+            Arc::clone(&self.catalog_provider),
         )
         .with_plugin_install_source(self.plugin_install_source)
     }
 
+    // TODO: Remove this constructor once all callers explicitly provide a PluginProvider.
     pub fn new(
         codex_home: PathBuf,
         auth_manager: Arc<AuthManager>,
@@ -963,6 +973,7 @@ impl PluginsManager {
             auth_manager,
             RuntimeAuthSlot::default(),
             skill_root_loader,
+            Arc::new(CompositePluginProvider::local_and_remote()),
         )
     }
 
@@ -972,6 +983,7 @@ impl PluginsManager {
         auth_manager: Arc<AuthManager>,
         runtime_auth: RuntimeAuthSlot,
         skill_root_loader: Arc<dyn SkillRootLoader<PluginSkillRoot>>,
+        catalog_provider: Arc<dyn PluginProvider>,
     ) -> Self {
         // Product restrictions are enforced at marketplace admission time for a given CODEX_HOME:
         // listing, install, and curated refresh all consult this restriction context before new
@@ -1016,8 +1028,43 @@ impl PluginsManager {
             auth_manager,
             runtime_auth,
             analytics_events_client: RwLock::new(None),
+            catalog_provider,
             plugin_install_source: PluginInstallSource::Manual,
         }
+    }
+
+    /// Select registered discovery sources for the effective request settings.
+    /// Installed packages and hooks remain available independently of discovery.
+    pub fn marketplace_sources(
+        &self,
+        remote_plugin_enabled: bool,
+        auth_mode: Option<AuthMode>,
+    ) -> MarketplaceSources {
+        self.catalog_provider.marketplace_sources(MarketplaceQuery {
+            remote_plugin_enabled,
+            auth_mode,
+        })
+    }
+
+    pub fn plugin_provider(&self) -> &dyn PluginProvider {
+        self.catalog_provider.as_ref()
+    }
+
+    pub async fn list_tool_suggest_discoverable_plugins(
+        &self,
+        input: &ToolSuggestPluginDiscoveryInput,
+        auth: Option<&CodexAuth>,
+    ) -> anyhow::Result<Vec<ToolSuggestDiscoverablePlugin>> {
+        if !input.plugins.plugins_enabled {
+            return Ok(vec![]);
+        }
+        let sources = self.marketplace_sources(
+            input.plugins.remote_plugin_enabled,
+            auth.map(CodexAuth::api_auth_mode),
+        );
+        self.catalog_provider
+            .list_suggestions(self, input, auth, sources)
+            .await
     }
 
     pub fn with_plugin_install_source(mut self, source: PluginInstallSource) -> Self {
@@ -1030,7 +1077,10 @@ impl PluginsManager {
     }
 
     fn remote_global_catalog_active(&self, config: &PluginsConfigInput) -> bool {
-        config.remote_plugin_enabled && self.auth_mode().is_some_and(AuthMode::uses_codex_backend)
+        RemoteMarketplaceProvider::is_active(MarketplaceQuery {
+            remote_plugin_enabled: config.remote_plugin_enabled,
+            auth_mode: self.auth_mode(),
+        })
     }
 
     /// Starts the local curated marketplace sync when the remote catalog is unavailable.
@@ -1040,7 +1090,10 @@ impl PluginsManager {
         on_effective_plugins_changed: Option<EffectivePluginsChangedCallback>,
     ) {
         if config.plugins_enabled
-            && !self.remote_global_catalog_active(config)
+            && self
+                .marketplace_sources(config.remote_plugin_enabled, self.auth_mode())
+                .curated_sync()
+                .is_some()
             && MarketplacePolicy::from_requirements(config.config_layer_stack.requirements())
                 .validate_git_source(OPENAI_PLUGINS_GIT_URL, /*ref_name*/ None)
                 .is_ok()

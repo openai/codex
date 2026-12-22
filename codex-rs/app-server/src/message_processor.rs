@@ -1,3 +1,4 @@
+use codex_core_plugins::CompositePluginProvider;
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::Arc;
@@ -421,6 +422,7 @@ impl MessageProcessor {
                 config.as_ref(),
                 startup,
                 codex_core::CodexAppsToolsCache::default(),
+                Arc::new(CompositePluginProvider::local_and_remote()),
                 session_source,
                 environment_manager,
                 thread_extensions(
