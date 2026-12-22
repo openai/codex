@@ -290,7 +290,7 @@ pub(crate) fn update_turn_settings_for_test(
     update(&mut settings);
     let settings = Arc::new(settings);
     turn.initial_settings = Arc::clone(&settings);
-    turn.next_step_settings.store(settings);
+    turn.set_next_step_settings_for_test(settings);
 }
 
 impl StepContext {
@@ -4666,7 +4666,7 @@ async fn turn_context_with_model_updates_model_fields() {
     });
     Arc::make_mut(&mut turn_context.config).service_tier =
         turn_context.initial_settings.service_tier.clone();
-    let captured = turn_context.next_step_settings.load_full();
+    let captured = turn_context.next_step_settings();
     let mut current_selection = captured.selected().clone();
     current_selection.reasoning_summary = Some(ReasoningSummaryConfig::None);
     current_selection.service_tier = None;
@@ -4679,7 +4679,7 @@ async fn turn_context_with_model_updates_model_fields() {
         Arc::clone(turn_context.model_info()),
         &codex_features::Features::with_defaults(),
     ));
-    turn_context.next_step_settings.store(Arc::clone(&current));
+    turn_context.set_next_step_settings_for_test(Arc::clone(&current));
     let updated = turn_context
         .with_model("gpt-5.5".to_string(), &session.services.models_manager)
         .await;
@@ -4715,18 +4715,15 @@ async fn turn_context_with_model_updates_model_fields() {
         ),
     );
     assert!(Arc::ptr_eq(&captured, &turn_context.initial_settings));
-    assert!(Arc::ptr_eq(
-        &current,
-        &turn_context.next_step_settings.load_full()
-    ));
+    assert!(Arc::ptr_eq(&current, &turn_context.next_step_settings()));
     assert!(!Arc::ptr_eq(&captured, &updated.initial_settings));
     assert!(Arc::ptr_eq(
         &updated.initial_settings,
-        &updated.next_step_settings.load_full()
+        &updated.next_step_settings()
     ));
     assert!(!Arc::ptr_eq(
-        &updated.next_step_settings.load_full(),
-        &turn_context.next_step_settings.load_full()
+        &updated.next_step_settings(),
+        &turn_context.next_step_settings()
     ));
     assert_eq!(updated.config.model.as_deref(), Some("gpt-5.5"));
     assert_eq!(updated.collaboration_mode().model(), "gpt-5.5");
@@ -11466,13 +11463,11 @@ async fn build_initial_context_uses_retained_step_after_model_change() {
         .as_mut()
         .unwrap()
         .instructions_template = Some("B instructions".into());
-    turn_context
-        .next_step_settings
-        .store(Arc::new(ResolvedStepSettings::new(
-            Arc::new(selected_b),
-            Arc::new(model_b),
-            &codex_features::Features::default(),
-        )));
+    turn_context.set_next_step_settings_for_test(Arc::new(ResolvedStepSettings::new(
+        Arc::new(selected_b),
+        Arc::new(model_b),
+        &codex_features::Features::default(),
+    )));
     let step_b = session
         .capture_step_context(Arc::clone(&turn_context), &CancellationToken::new())
         .await
@@ -12474,7 +12469,7 @@ async fn turn_completion_emits_turn_item_lifecycle_for_leftover_pending_user_inp
 
     let mut current = tc.initial_settings.as_ref().clone();
     Arc::make_mut(&mut current.model_info).supports_image_detail_original = true;
-    tc.next_step_settings.store(Arc::new(current));
+    tc.set_next_step_settings_for_test(Arc::new(current));
 
     let _ = sess
         .try_finish_turn(Arc::clone(&tc), Ok(None), /*can_continue*/ false)

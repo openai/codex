@@ -125,7 +125,7 @@ impl Session {
         .and_then(|()| {
             self.validate_active_step_settings(
                 &running.turn_context,
-                &running.turn_context.next_step_settings.load(),
+                &running.turn_context.next_step_settings(),
                 configuration,
                 &current,
             )

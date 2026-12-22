@@ -880,7 +880,7 @@ impl Session {
             // A yielded cell can outlive its turn. A task-bound confirmation
             // must never register its reply on a different task.
             if let Some(expected) = expected_task
-                && expected.running(active.as_ref()?).is_none()
+                && expected.running_mut(active.as_mut()?).is_none()
             {
                 return None;
             }
@@ -1075,7 +1075,7 @@ async fn review_guardian_mcp_elicitation(
         .and_then(Value::as_str);
     let approval_context = call_id
         .and_then(|call_id| session.mcp_tool_approval_metadata(&request.server_key, call_id));
-    let step_settings = turn_context.next_step_settings.load_full();
+    let step_settings = turn_context.next_step_settings();
     let reviewer = approval_context.as_ref().map_or_else(
         || step_settings.approvals_reviewer(),
         |context| context.review_context.approvals_reviewer,

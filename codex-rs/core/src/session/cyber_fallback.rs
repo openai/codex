@@ -7,6 +7,7 @@ use super::step_context::StepContext;
 use super::step_settings::ResolvedStepSettings;
 use super::turn_context::PredictionSource;
 use super::turn_context::TurnContext;
+use super::turn_context::publish_next_step_settings;
 use crate::agent::helper_daybreak::saved_choice;
 use crate::state::ActiveTurn;
 use codex_analytics::ModelFallbackSkipReason as Skip;
@@ -178,15 +179,15 @@ impl Admission {
             .map_err(|_| Skip::AccessUnknown)?;
         let input_tokens = session.get_estimated_token_count(turn).await;
 
-        let (active, state) = session.lock_active_with(&session.state).await;
-        let task = active
-            .as_ref()
-            .and_then(ActiveTurn::running)
+        let (mut active, state) = session.lock_active_with(&session.state).await;
+        let running = active
+            .as_mut()
+            .and_then(ActiveTurn::running_mut)
             .ok_or(Skip::AttemptUnsafe)?;
         let config = &state.session_configuration;
         if self.claimed.get().is_none()
-            || !Arc::ptr_eq(turn, &task.turn_context)
-            || task.cancellation_token.is_cancelled()
+            || !Arc::ptr_eq(turn, &running.turn_context)
+            || running.cancellation_token.is_cancelled()
             || step.turn_cancellation.is_cancelled()
             || turn
                 .extension_data
@@ -198,7 +199,7 @@ impl Admission {
             return Err(Skip::AttemptUnsafe);
         }
         let current = &step.settings;
-        if !Arc::ptr_eq(current, &turn.next_step_settings.load())
+        if !Arc::ptr_eq(current, &turn.next_step_settings())
             || !Arc::ptr_eq(current, &turn.initial_settings)
             || current.selected_collaboration_mode().model() != current.model_info.slug
             || config.step_settings.collaboration_mode.model() != current.model_info.slug
@@ -288,7 +289,7 @@ impl Admission {
                 owner: self.owner.clone(),
                 model: model.clone(),
             });
-            turn.next_step_settings.store(Arc::new(settings));
+            publish_next_step_settings(running, settings);
         }
         Ok(model)
     }

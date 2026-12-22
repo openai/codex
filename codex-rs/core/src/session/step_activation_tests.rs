@@ -184,17 +184,21 @@ async fn next_step_waits_for_environment_publication_before_capturing() {
     assert_ne!(primary.cwd, next_cwd);
     primary.cwd = next_cwd.clone();
     primary.workspace_roots = vec![next_cwd.clone()];
-    let mut next_settings = turn.next_step_settings.load_full().as_ref().clone();
+    let mut next_settings = turn.next_step_settings().as_ref().clone();
     Arc::make_mut(&mut next_settings.model_info).slug = "next-step-model".to_string();
 
     let cancellation = CancellationToken::new();
     let capture = session.capture_step_context(Arc::clone(&turn), &cancellation);
     tokio::pin!(capture);
     {
-        let _active = session.active_turn.lock().await;
+        let mut active = session.active_turn.lock().await;
         let mut context = std::task::Context::from_waker(futures::task::noop_waker_ref());
         assert!(std::future::Future::poll(capture.as_mut(), &mut context).is_pending());
-        turn.next_step_settings.store(Arc::new(next_settings));
+        let running = active
+            .as_mut()
+            .and_then(ActiveTurn::running_mut)
+            .expect("running turn");
+        publish_next_step_settings(running, next_settings);
         session
             .services
             .turn_environments
@@ -990,7 +994,7 @@ async fn delayed_activation_does_not_retarget_a_task(change: TaskChangeDuringLoo
         lookup,
     } = activation_fixture(models).await;
     let desired = desired_step_settings(&session).await;
-    let original = turn.next_step_settings.load_full();
+    let original = turn.next_step_settings();
     let update_session = Arc::clone(&session);
     let turn_id = turn.sub_id.clone();
     let update = tokio::spawn(async move {
@@ -1026,7 +1030,7 @@ async fn delayed_activation_does_not_retarget_a_task(change: TaskChangeDuringLoo
                     .new_turn_with_default_settings(turn.sub_id.clone(), Default::default())
                     .await
             };
-            let inputs = replacement.next_step_settings.load_full();
+            let inputs = replacement.next_step_settings();
             session
                 .spawn_held_turn(
                     Arc::clone(&replacement),
@@ -1034,7 +1038,7 @@ async fn delayed_activation_does_not_retarget_a_task(change: TaskChangeDuringLoo
                     Arc::new(Notify::new()),
                 )
                 .await;
-            assert!(Arc::ptr_eq(&turn.next_step_settings.load_full(), &original));
+            assert!(Arc::ptr_eq(&turn.next_step_settings(), &original));
             (replacement, inputs)
         }
     };
@@ -1044,7 +1048,7 @@ async fn delayed_activation_does_not_retarget_a_task(change: TaskChangeDuringLoo
         TurnSettingsUpdateOutcome::TargetUnavailable
     );
     assert!(Arc::ptr_eq(
-        &expected_turn.next_step_settings.load_full(),
+        &expected_turn.next_step_settings(),
         &expected_inputs,
     ));
     assert_eq!(desired_step_settings(&session).await, desired);
@@ -1073,13 +1077,13 @@ async fn country_updates_preserve_captured_steps_without_model_switching() {
             Arc::new(Notify::new()),
         )
         .await;
-    let original = turn.next_step_settings.load_full();
+    let original = turn.next_step_settings();
     let defaults = desired_step_settings(&session).await;
     for request_country in [
         RequestCountry::from_iso_code("DE").unwrap(),
         RequestCountry::UNKNOWN,
     ] {
-        let captured = turn.next_step_settings.load_full();
+        let captured = turn.next_step_settings();
         let expected = captured.request_country().clone();
         assert_eq!(
             session
@@ -1094,7 +1098,7 @@ async fn country_updates_preserve_captured_steps_without_model_switching() {
             TurnSettingsUpdateOutcome::Applied,
         );
         assert_eq!(
-            turn.next_step_settings.load().request_country(),
+            turn.next_step_settings().request_country(),
             &request_country
         );
         assert_eq!(captured.request_country(), &expected);
@@ -1115,7 +1119,7 @@ async fn country_updates_preserve_captured_steps_without_model_switching() {
 #[tokio::test]
 async fn reviewer_only_activation_enforces_managed_authority(required_review: bool) {
     let ActivationFixture { session, turn, .. } = activation_fixture(activation_models()).await;
-    let original = turn.next_step_settings.load_full();
+    let original = turn.next_step_settings();
     let desired = desired_step_settings(&session).await;
     let source = RequirementSource::Unknown;
     let mut sourced = ConfigRequirementsWithSources::default();
@@ -1159,7 +1163,7 @@ async fn reviewer_only_activation_enforces_managed_authority(required_review: bo
             .await,
         TurnSettingsUpdateOutcome::Rejected { .. }
     ));
-    assert!(Arc::ptr_eq(&turn.next_step_settings.load_full(), &original));
+    assert!(Arc::ptr_eq(&turn.next_step_settings(), &original));
     assert_eq!(desired_step_settings(&session).await, desired);
     session.abort_turn(TurnAbortReason::Replaced).await;
 }
@@ -1176,7 +1180,7 @@ async fn delayed_activation_rechecks_live_managed_authorization(
         lookup,
         ..
     } = activation_fixture(activation_models()).await;
-    let original = turn.next_step_settings.load_full();
+    let original = turn.next_step_settings();
     let desired = desired_step_settings(&session).await;
     let update_session = Arc::clone(&session);
     let turn_id = turn.sub_id.clone();
@@ -1257,7 +1261,7 @@ async fn delayed_activation_rechecks_live_managed_authorization(
             reason: expected_error.to_string(),
         }
     );
-    assert!(Arc::ptr_eq(&turn.next_step_settings.load_full(), &original));
+    assert!(Arc::ptr_eq(&turn.next_step_settings(), &original));
     assert_eq!(desired_step_settings(&session).await, desired);
     session.abort_turn(TurnAbortReason::Replaced).await;
 }

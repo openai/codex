@@ -9,6 +9,7 @@ use super::step_settings::ResolvedStepSettings;
 use super::step_settings::StepSettingsConstraints;
 use super::step_settings::StepSettingsUpdate;
 use super::turn_context::TurnContext;
+use super::turn_context::publish_next_step_settings;
 use crate::config::Config;
 use crate::config::ConstraintResult;
 use crate::environment_selection::validate_environment_ids_and_cwds;
@@ -249,12 +250,15 @@ impl LiveTurn {
             && current.settings.reasoning_effort == chat.settings.reasoning_effort
     }
 
-    pub(super) fn running<'a>(&self, active: &'a ActiveTurn) -> Option<&'a RunningTurn> {
+    pub(super) fn running_mut<'a>(
+        &self,
+        active: &'a mut ActiveTurn,
+    ) -> Option<&'a mut RunningTurn> {
         if self.turn_state.as_ptr() != Arc::as_ptr(&active.turn_state) {
             return None;
         }
         active
-            .running()
+            .running_mut()
             .filter(|running| !running.cancellation_token.is_cancelled())
     }
 }
@@ -272,7 +276,7 @@ impl Session {
         Some(LiveTurn {
             turn: Arc::clone(turn),
             turn_state: Arc::downgrade(&active.turn_state),
-            current: turn.next_step_settings.load_full(),
+            current: turn.next_step_settings(),
             subagent_limit: match turn.multi_agent_version {
                 MultiAgentVersion::Disabled => None,
                 version => self
@@ -382,13 +386,16 @@ impl Session {
         });
 
         // Confirm the task we originally targeted is still running.
-        let (active, state) = self.lock_active_with(&self.state).await;
-        let Some(running) = active.as_ref().and_then(|active| target.running(active)) else {
+        let (mut active, state) = self.lock_active_with(&self.state).await;
+        let Some(running) = active
+            .as_mut()
+            .and_then(|active| target.running_mut(active))
+        else {
             return TurnSettingsUpdateOutcome::TargetUnavailable;
         };
         // Client submissions are serialized, but a confirmed tool call can
         // publish while another update is resolving its model outside the lock.
-        if !Arc::ptr_eq(current, &running.turn_context.next_step_settings.load()) {
+        if !Arc::ptr_eq(current, &running.turn_context.next_step_settings()) {
             return TurnSettingsUpdateOutcome::Rejected {
                 reason: "Turn settings changed concurrently. Retry the update.".into(),
             };
@@ -452,10 +459,7 @@ impl Session {
                     source.invalidate_for_model_switch(&running.turn_context.sub_id);
                 }
             }
-            running
-                .turn_context
-                .next_step_settings
-                .store(Arc::new(settings));
+            publish_next_step_settings(running, settings);
         }
         if environments.is_some() {
             self.services.turn_environments.update_selections(proposed);

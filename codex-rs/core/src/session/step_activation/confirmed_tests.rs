@@ -70,7 +70,7 @@ async fn contended_confirmation_releases_the_active_turn_before_waiting() {
         Err("This proposal is no longer active.".to_string())
     );
     assert!(Arc::ptr_eq(
-        &target.turn.next_step_settings.load(),
+        &target.turn.next_step_settings(),
         &target.current
     ));
     assert!(Arc::ptr_eq(

@@ -815,21 +815,21 @@ async fn network_approval_uses_published_task_authority_within_same_turn(
         .await;
     // Inject later-step authority directly while live policy changes remain gated.
     {
-        let active = session.active_turn.lock().await;
+        let mut active = session.active_turn.lock().await;
         let running = active
-            .as_ref()
+            .as_mut()
             .expect("active turn")
-            .running()
-            .expect("active task");
-        let mut settings = running.turn_context.next_step_settings.load_full();
-        update_selected_settings_for_test(Arc::make_mut(&mut settings), |selected| {
+            .running_mut()
+            .expect("running turn");
+        let mut settings = running.turn_context.next_step_settings().as_ref().clone();
+        update_selected_settings_for_test(&mut settings, |selected| {
             selected
                 .approval_policy
                 .set(AskForApproval::OnRequest)
                 .expect("update policy");
             selected.approvals_reviewer = ApprovalsReviewer::User;
         });
-        running.turn_context.next_step_settings.store(settings);
+        crate::session::turn_context::publish_next_step_settings(running, settings);
     }
     let decision = session
         .services

@@ -8,6 +8,7 @@ use crate::config::edit::ConfigEditsBuilder;
 use crate::session::new_submission_id;
 use crate::session::session::Session;
 use crate::session::thread_settings;
+use crate::session::turn_context::publish_next_step_settings;
 use codex_protocol::openai_models::ReasoningEffort;
 use codex_protocol::openai_models::ensure_reasoning_effort_supported;
 use codex_utils_absolute_path::AbsolutePathBuf;
@@ -183,16 +184,13 @@ impl Session {
         // Validate and publish local changes under both locks. The host
         // checks the confirmed limit after both guards leave this scope.
         let (host, previous, next) = {
-            let (active, mut state) = self.lock_active_with(&self.state).await;
-            if cancellation.is_cancelled()
-                || active
-                    .as_ref()
-                    .and_then(|active| target.running(active))
-                    .is_none()
-            {
-                return Err("This proposal is no longer active.".into());
-            }
-            if !Arc::ptr_eq(&target.current, &turn.next_step_settings.load()) {
+            let (mut active, mut state) = self.lock_active_with(&self.state).await;
+            let running = active
+                .as_mut()
+                .filter(|_| !cancellation.is_cancelled())
+                .and_then(|active| target.running_mut(active))
+                .ok_or("This proposal is no longer active.")?;
+            if !Arc::ptr_eq(&target.current, &turn.next_step_settings()) {
                 return Err("Turn settings changed concurrently. Retry the update.".into());
             }
             if let Some(next) = change.max_concurrent_subagents
@@ -266,7 +264,7 @@ impl Session {
                         .effort_before_override
                         .get_or_insert_with(|| selected.collaboration_mode.reasoning_effort());
                     selected.collaboration_mode.settings.reasoning_effort = Some(effort.clone());
-                    turn.next_step_settings.store(Arc::new(settings));
+                    publish_next_step_settings(running, settings);
                     let after = notify.then(|| Self::build_effective_session_config(config));
                     drop(state);
                     drop(active);

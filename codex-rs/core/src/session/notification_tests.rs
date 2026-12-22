@@ -104,7 +104,7 @@ async fn turn_completion_preserves_notification_budget_and_queued_user_input() {
     let mut current = turn.initial_settings.as_ref().clone();
     Arc::make_mut(&mut current.model_info).truncation_policy =
         codex_protocol::openai_models::TruncationPolicyConfig::tokens(/*limit*/ 400);
-    turn.next_step_settings.store(Arc::new(current));
+    turn.set_next_step_settings_for_test(Arc::new(current));
 
     // Stall recording the first batch, then inject while finalization is in progress.
     let state = session.state.lock().await;

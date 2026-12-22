@@ -4346,7 +4346,7 @@ impl Session {
         let active = active.as_ref()?;
         let running = active.running()?;
         let turn_context = Arc::clone(&running.turn_context);
-        let settings = turn_context.next_step_settings.load_full();
+        let settings = turn_context.next_step_settings();
         let strict_auto_review = turn_context.strict_auto_review_enabled();
         let environments = self.services.turn_environments.snapshot_now();
         Some((turn_context, settings, environments, strict_auto_review))
@@ -5019,7 +5019,7 @@ impl Session {
                 .lock_active_with(&self.state)
                 .or_cancel(cancellation_token)
                 .await?;
-            let settings = turn_context.next_step_settings.load_full();
+            let settings = turn_context.next_step_settings();
             let active_collaboration_mode =
                 settings.active_collaboration_mode(state.history.reference_context_item_ref());
             (
