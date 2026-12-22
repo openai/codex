@@ -16,6 +16,7 @@ use codex_config::types::CopyOnSelect;
 use codex_config::types::History;
 use codex_config::types::Notice;
 use codex_config::types::Tui;
+use codex_features::Feature;
 use codex_utils_absolute_path::AbsolutePathBuf;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -28,10 +29,56 @@ pub(crate) struct LocalSettings {
     pub(crate) notices: Notice,
     pub(crate) custom_notification_filters: bool,
     pub(crate) codex_home: AbsolutePathBuf,
+    respect_system_proxy: bool,
+    system_proxy_fallback: bool,
+    psp: bool,
+    pub(crate) check_for_update_on_startup: bool,
     pub(crate) user_config_path: AbsolutePathBuf,
 }
 
+// Only read the flags used by this client. Administrator pins override user choices.
+pub(crate) fn client_features(bootstrap: &ConfigTomlLoadResult) -> impl Fn(Feature) -> bool + '_ {
+    let layers = &bootstrap.config_layer_stack;
+    let configured = bootstrap
+        .config_toml
+        .features
+        .as_ref()
+        .map(codex_features::FeaturesToml::entries)
+        .unwrap_or_default();
+    let required = layers.requirements().feature_requirements.as_ref();
+    move |feature| {
+        layers.feature_policy().allows(feature)
+            && required
+                .and_then(|pin| pin.value.entries.get(feature.key()))
+                .or_else(|| configured.get(feature.key()))
+                .copied()
+                .unwrap_or_else(|| feature.default_enabled())
+    }
+}
+
 impl LocalSettings {
+    #[cfg(not(debug_assertions))]
+    pub(crate) fn http_client_factory(
+        &self,
+        policy: &codex_http_client::NetworkPolicy,
+    ) -> codex_http_client::HttpClientFactory {
+        use codex_http_client::OutboundProxyPolicy;
+        let proxy = if self.respect_system_proxy {
+            OutboundProxyPolicy::RespectSystemProxy
+        } else {
+            OutboundProxyPolicy::ReqwestDefault
+        };
+        let mut http =
+            codex_http_client::HttpClientFactory::new(proxy).with_network_policy(policy.clone());
+        if !self.respect_system_proxy && self.system_proxy_fallback {
+            http = http.with_system_proxy_fallback();
+        }
+        if self.psp {
+            http = http.with_chatgpt_cookies([http::HeaderValue::from_static("oai-chat-psp=true")]);
+        }
+        http
+    }
+
     pub(crate) fn conversation_width(&self, available_width: u16) -> u16 {
         self.tui
             .max_conversation_width
@@ -59,6 +106,7 @@ impl LocalSettings {
         system_motion: crate::motion::MotionMode,
     ) -> Result<Self, toml::de::Error> {
         let config = &bootstrap.config_toml;
+        let layers = &bootstrap.config_layer_stack;
         let mut tui = match &config.tui {
             Some(tui) => tui.clone(),
             None => toml::Value::Table(Default::default()).try_into()?,
@@ -70,7 +118,11 @@ impl LocalSettings {
         );
         tui.session_picker_view = Some(tui.session_picker_view.unwrap_or_default());
         tui.screen_reader_detection_done = None;
+        let enabled = client_features(bootstrap);
         let mut settings = Self {
+            respect_system_proxy: enabled(Feature::RespectSystemProxy),
+            system_proxy_fallback: enabled(Feature::SystemProxyFallback),
+            psp: enabled(Feature::Psp),
             audio: Ok(Default::default()),
             transcript_mode: TranscriptMode::resolve(
                 tui.fullscreen_transcript,
@@ -86,16 +138,22 @@ impl LocalSettings {
                 .map(|required| required.value.clone())
                 .or_else(|| config.log_dir.clone()),
             notices: config.notice.clone().unwrap_or_default(),
-            custom_notification_filters: custom_notification_filters(&bootstrap.config_layer_stack),
-            user_config_path: bootstrap
-                .config_layer_stack
+            custom_notification_filters: custom_notification_filters(layers),
+            check_for_update_on_startup: layers
+                .requirements()
+                .check_for_update_on_startup
+                .as_ref()
+                .map(|required| required.value)
+                .or(config.check_for_update_on_startup)
+                .unwrap_or(true),
+            user_config_path: layers
                 .get_user_config_file()
                 .cloned()
                 .unwrap_or_else(|| codex_home.join("config.toml")),
             codex_home,
         };
         settings.apply_host_preferences(
-            &bootstrap.config_layer_stack,
+            layers,
             system_motion,
             crate::screen_reader::animation_default(),
         );

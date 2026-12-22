@@ -1,19 +1,13 @@
 use super::*;
-use crate::legacy_core::config::ConfigBuilder;
 use pretty_assertions::assert_eq;
 use tempfile::tempdir;
 
 #[tokio::test]
 async fn dismiss_version_creates_cache_file_when_missing() {
     let codex_home = tempdir().expect("temp codex home");
-    let config = ConfigBuilder::default()
-        .codex_home(codex_home.path().to_path_buf())
-        .build()
-        .await
-        .expect("load config");
-    let version_file = version_filepath(&config);
+    let version_file = version_filepath(codex_home.path());
 
-    dismiss_version(&config, "999.0.0")
+    dismiss_version(codex_home.path(), "999.0.0")
         .await
         .expect("dismiss version");
 

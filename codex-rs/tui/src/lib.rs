@@ -1306,6 +1306,10 @@ async fn run_ratatui_app(
     backend_preference_context.cli_cloud_environment = cli.cloud.environment.clone();
     let backend_id = crate::backend_id::BackendId::new();
     let uses_remote_workspace = app_server_target.uses_remote_workspace();
+    let launch_policy = environment_manager
+        .http_client_factory()
+        .network_policy()
+        .clone();
     let workload_identity_selected = is_workload_identity_selected();
 
     tooltips::announcement::prewarm(initial_config.http_client_factory());
@@ -1329,7 +1333,13 @@ async fn run_ratatui_app(
         let skip_update_prompt = cli.prompt.as_ref().is_some_and(|prompt| !prompt.is_empty());
         if !skip_update_prompt {
             startup_draft.flush_pending_events(&mut tui).await?;
-            match update_prompt::run_update_prompt_if_needed(&mut tui, &initial_config).await? {
+            match update_prompt::run_update_prompt_if_needed(
+                &mut tui,
+                &local_settings,
+                &launch_policy,
+            )
+            .await?
+            {
                 UpdatePromptOutcome::Continue => {}
                 UpdatePromptOutcome::RunUpdate(action) => {
                     terminal_restore_guard.restore()?;
@@ -1355,7 +1365,6 @@ async fn run_ratatui_app(
     let launch_cwd = initial_config.cwd.clone();
     let launch_storage = initial_config.sqlite_config().clone();
     let (mut connected_client, network_policy) = connection.unzip();
-    let launch_policy = initial_config.application_network_policy.clone();
     let mut connect =
         async |target: &mut AppServerTarget, config: &Config, bundle: &CloudConfigBundleLoader| {
             if let Some(client) = connected_client.take() {
@@ -1374,7 +1383,7 @@ async fn run_ratatui_app(
                     config.sqlite.with_state_home_from(&launch_storage)?
                 };
             }
-            start_app_server(
+            Box::pin(start_app_server(
                 target,
                 arg0_paths.clone(),
                 config,
@@ -1386,7 +1395,7 @@ async fn run_ratatui_app(
                 environment_manager.clone(),
                 embedded_network_policy.clone(),
                 &mut embedded_storage,
-            )
+            ))
             .await
         };
     if cli.resume_picker && network_policy.is_none() {

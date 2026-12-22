@@ -744,7 +744,7 @@ impl App {
         }
         let mut check_daemon_update =
             matches!(app_server_target, AppServerTarget::LocalDaemon { .. })
-                && config.check_for_update_on_startup
+                && local_settings.check_for_update_on_startup
                 && config.features.enabled(Feature::DaemonUpdates)
                 && app_server.server_version().is_some_and(|server| {
                     crate::update_versions::server_version_notice_kind(CODEX_CLI_VERSION, server)
@@ -1362,7 +1362,10 @@ See the Codex keymap documentation for supported actions and examples."
         });
         let runtime_keymap = startup_try!(runtime_keymap);
         #[cfg(not(debug_assertions))]
-        let upgrade_version = crate::updates::get_upgrade_version(&config);
+        let upgrade_version = crate::updates::get_upgrade_version(
+            &local_settings,
+            environment_manager.http_client_factory().network_policy(),
+        );
 
         let agents_overview =
             agents_overview::AgentsOverviewState::new(local_settings.tui.agents_overview_grouping);

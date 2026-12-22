@@ -1,4 +1,3 @@
-use crate::legacy_core::config::Config;
 use chrono::DateTime;
 use chrono::Utc;
 use serde::Deserialize;
@@ -17,8 +16,8 @@ pub(crate) struct VersionInfo {
 
 const VERSION_FILENAME: &str = "version.json";
 
-pub(crate) fn version_filepath(config: &Config) -> PathBuf {
-    config.codex_home.join(VERSION_FILENAME).into_path_buf()
+pub(crate) fn version_filepath(codex_home: &Path) -> PathBuf {
+    codex_home.join(VERSION_FILENAME)
 }
 
 pub(crate) fn read_version_info(version_file: &Path) -> anyhow::Result<VersionInfo> {
@@ -28,8 +27,8 @@ pub(crate) fn read_version_info(version_file: &Path) -> anyhow::Result<VersionIn
 
 /// Persist a dismissal for the current latest version so we don't show
 /// the update popup again for this version.
-pub(crate) async fn dismiss_version(config: &Config, version: &str) -> anyhow::Result<()> {
-    let version_file = version_filepath(config);
+pub(crate) async fn dismiss_version(codex_home: &Path, version: &str) -> anyhow::Result<()> {
+    let version_file = version_filepath(codex_home);
     let mut info = match read_version_info(&version_file) {
         Ok(info) => info,
         Err(_) => VersionInfo {
